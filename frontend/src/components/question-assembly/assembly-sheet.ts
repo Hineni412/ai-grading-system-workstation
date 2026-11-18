@@ -88,25 +88,6 @@ export function extractPrintedAnswer(answerText: string): string | null {
   return body.innerHTML.trim() || null
 }
 
-const ANALYSIS_MARK = '【'
-
-// 无「故答案为/故选」时，解析展示从第一个【标记起（块级），否则全部。
-export function analysisBlocks(
-  blocks: QuestionBankRichBlock[] | undefined,
-): QuestionBankRichBlock[] | undefined {
-  if (!blocks?.length) return blocks
-  const index = blocks.findIndex(
-    (block) => visibleChars(block.text || block.html || '').visible.includes(ANALYSIS_MARK),
-  )
-  return index > 0 ? blocks.slice(index) : blocks
-}
-
-export function analysisFallback(answerText: string | null | undefined): string {
-  const text = answerText ?? ''
-  const index = text.indexOf(ANALYSIS_MARK)
-  return index > 0 ? text.slice(index) : text
-}
-
 // 与 paper_docx_exporter._canonical_type_group 一致的三归并：
 // 选择（含多选）/填空/解答；解答题子类是标签，不再单独成组。
 export function canonicalTypeGroup(questionType: string | null | undefined): string {

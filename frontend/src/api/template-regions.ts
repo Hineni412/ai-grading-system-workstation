@@ -2,6 +2,7 @@ import { apiClient } from './client'
 import { isRecord } from './validation'
 
 export type PageRole = 'front' | 'back'
+export type UploadPageRole = 'auto' | PageRole
 type DraftStatus = 'missing' | 'compatible' | 'swap_pending' | 'incompatible' | 'corrupt'
 export interface TemplatePage { url: string; width: number; height: number }
 export interface TemplateSummary {
@@ -182,7 +183,7 @@ export function fetchRegionReadiness(id: number, signal?: AbortSignal): Promise<
     },
   })
 }
-export async function uploadTemplate(id: number, file: File, firstPageRole: PageRole): Promise<TemplateSummary> {
+export async function uploadTemplate(id: number, file: File, firstPageRole: UploadPageRole): Promise<TemplateSummary> {
   if (!(file instanceof File) || file.type !== 'application/pdf' || !file.name.toLowerCase().endsWith('.pdf')) throw new Error('Invalid PDF')
   return apiClient.request(`/api/sessions/${sessionId(id)}/template?first_page_role=${firstPageRole}`, {
     method: 'POST', rawBody: file, timeoutMs: 10 * 60_000, decode: decodeTemplate,

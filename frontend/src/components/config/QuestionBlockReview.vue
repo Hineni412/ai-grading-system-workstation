@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
@@ -17,7 +18,6 @@ import {
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import DuplicateCompareDialog from './DuplicateCompareDialog.vue'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import type { ConfigQuestionGenerationState } from '../../api/config-workspace'
@@ -88,7 +88,6 @@ const sourceAssets = computed<ConfigSourceAsset[]>(() => {
 
 const uncertainAssets = computed(() => sourceAssets.value
   .filter((item) => item.assignment_state === 'uncertain'))
-const expandedAnswerQuestionId = ref<string | null>(null)
 
 function richContent(question: ConfigQuestionPreview): NonNullable<ConfigQuestionPreview['rich_content']> {
   return question.rich_content ?? emptyRichContent
@@ -286,18 +285,6 @@ function confirmQuestionType(questionId: string, value: unknown): void {
   ])
 }
 
-function openFullAnswer(questionId: string): void {
-  expandedAnswerQuestionId.value = questionId
-}
-
-function closeFullAnswer(): void {
-  expandedAnswerQuestionId.value = null
-}
-
-const expandedAnswer = computed(() => (
-  props.source.questions.find((question) => question.question_id === expandedAnswerQuestionId.value)
-  ?? null
-))
 
 // 来源被替换（revision 变化）时清空题目决定；首次挂载不清空——store 从
 // 持久化索引恢复的决定本就属于当前 revision，挂载时清空会让决定无法跨刷新保留。
@@ -311,7 +298,6 @@ const selectedQuestionId = ref('')
 const activeFilter = ref<'all' | 'attention' | 'failed' | 'bank'>('all')
 const listRef = ref<HTMLElement | null>(null)
 const streamRef = ref<HTMLElement | null>(null)
-const expandedAnswerIds = ref(new Set<string>())
 const compareQuestionId = ref<string | null>(null)
 
 /** Questions with a visible duplicate tag, in paper order — the dialog's nav list. */
@@ -458,16 +444,6 @@ watch(() => props.source.questions, (questions) => {
   }
 }, { immediate: true })
 
-function isAnswerExpanded(questionId: string): boolean {
-  return expandedAnswerIds.value.has(questionId)
-}
-
-function toggleAnswerExpanded(questionId: string): void {
-  const next = new Set(expandedAnswerIds.value)
-  if (next.has(questionId)) next.delete(questionId)
-  else next.add(questionId)
-  expandedAnswerIds.value = next
-}
 
 function scrollRowIntoView(questionId: string): void {
   const rows = listRef.value?.querySelectorAll<HTMLElement>('[data-question-row]') ?? []
@@ -860,8 +836,7 @@ function assetCountFor(question: ConfigQuestionPreview): number {
               >
                 <header><strong>答案</strong><span class="question-review__answer-status">{{ answerStatus(question) }}</span></header>
                 <div
-                  class="question-review__answer-flow"
-                  :class="{ 'is-clamped': !isAnswerExpanded(question.question_id) }"
+                  class="question-review__answer-flow is-clamped"
                   :data-answer-content="question.question_id"
                 >
                   <QuestionContentRenderer
@@ -873,20 +848,16 @@ function assetCountFor(question: ConfigQuestionPreview): number {
                   />
                 </div>
                 <div class="question-review__answer-actions">
-                  <button
-                    type="button"
-                    class="question-review__answer-expand"
-                    @click="toggleAnswerExpanded(question.question_id)"
-                  >
-                    {{ isAnswerExpanded(question.question_id) ? '收起' : '展开' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="question-review__answer-expand"
-                    @click="openFullAnswer(question.question_id)"
-                  >
-                    查看完整答案
-                  </button>
+                  <QuestionAnswerPreview :title="`本卷 · ${question.question_id}`">
+                    <QuestionContentRenderer :blocks="textBlocks(question, 'answer')" :fallback="question.answer_preview"
+                      :supplemental-image-urls="placedAssets(question.question_id, 'answer').filter(a => !isIgnored(a.asset_id)).map(a => a.asset_url)"
+                      empty-label="答案内容暂未识别。" image-alt="答案配图" media-mode="detail" typeset-text />
+                    <template #stem>
+                      <QuestionContentRenderer :blocks="textBlocks(question, 'question')" :fallback="question.question_preview"
+                        :supplemental-image-urls="placedAssets(question.question_id, 'question').filter(a => !isIgnored(a.asset_id)).map(a => a.asset_url)"
+                        media-mode="detail" typeset-text />
+                    </template>
+                  </QuestionAnswerPreview>
                 </div>
                 <div v-if="placedAssets(question.question_id, 'answer').length" class="question-review__image-well" :data-image-count="placedAssets(question.question_id, 'answer').length" :aria-label="`${question.question_id} 答案图片放置区`">
                   <div
@@ -918,28 +889,6 @@ function assetCountFor(question: ConfigQuestionPreview): number {
       </div>
     </div>
 
-    <Sheet
-      :open="expandedAnswer !== null"
-      @update:open="(value: boolean) => { if (!value) closeFullAnswer() }"
-    >
-      <SheetContent
-        class="question-review__answer-drawer"
-        :aria-describedby="undefined"
-      >
-        <template v-if="expandedAnswer">
-          <SheetHeader class="question-review__answer-head">
-            <small>{{ expandedAnswer.question_id }}</small>
-            <SheetTitle>完整答案</SheetTitle>
-          </SheetHeader>
-          <QuestionContentRenderer
-            :blocks="textBlocks(expandedAnswer, 'answer')"
-            :fallback="expandedAnswer.answer_preview"
-            empty-label="答案内容暂未识别。"
-            media-mode="review"
-          />
-        </template>
-      </SheetContent>
-    </Sheet>
 
     <DuplicateCompareDialog
       :item="compareItem"
@@ -1344,30 +1293,6 @@ function assetCountFor(question: ConfigQuestionPreview): number {
   display: flex;
   gap: var(--space-2);
 }
-
-.question-review__answer-expand {
-  align-self: flex-start;
-  min-height: var(--control-height-default);
-  padding-inline: 8px;
-  border: 0;
-  background: transparent;
-  color: var(--color-accent);
-  font-size: var(--font-size-caption);
-}
-
-.question-review__answer-expand:hover { background: color-mix(in srgb, var(--color-accent) 8%, transparent); }
-
-.question-review__answer-drawer {
-  width: min(720px, 100%);
-  max-width: none;
-  overflow: auto;
-}
-
-.question-review__answer-head {
-  gap: var(--space-1);
-}
-
-.question-review__answer-drawer small { margin: 0; color: var(--color-text-secondary); }
 
 .question-review__paper-panel > header {
   display: flex;

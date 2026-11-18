@@ -16,12 +16,13 @@ import {
   type Region,
   type RegionCommitResponse,
   type RegionWorkspace,
+  type UploadPageRole,
 } from '../api/template-regions'
 import type { EditorState } from '../components/template-regions/TemplateRegionEditor.vue'
 
 export type RegionLoadState = 'idle' | 'loading' | 'ready' | 'error'
 export type RegionSaveState = 'idle' | 'saving' | 'saved' | 'conflict' | 'error'
-export type TemplateUploadState = 'idle' | 'uploading' | 'error'
+export type TemplateUploadState = 'idle' | 'uploading' | 'needs-page-role' | 'error'
 export type TemplateAssignmentState = 'idle' | 'saving' | 'error'
 
 export const useTemplateRegionStore = defineStore('template-regions', () => {
@@ -31,6 +32,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
   const loadState = ref<RegionLoadState>('idle')
   const saveState = ref<RegionSaveState>('idle')
   const uploadState = ref<TemplateUploadState>('idle')
+  const uploadError = ref('')
   const assignmentState = ref<TemplateAssignmentState>('idle')
   const assignmentRetry = ref<{ role: PageRole; fingerprint: string; activePage: PageRole } | null>(null)
   const errorMessage = ref('')
@@ -69,7 +71,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     return missing
   })
   const canAutoPropose = computed(() => editorReady.value && !readOnly.value
-    && scoringConfigured.value && uploadState.value === 'idle' && !assignmentBusy.value
+    && scoringConfigured.value && uploadState.value !== 'uploading' && !assignmentBusy.value
     && !['conflict', 'error', 'saving'].includes(saveState.value))
 
   function cancelAutoProposal(): void {
@@ -107,7 +109,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
       if (questionIds.size === 0) throw new Error('No question anchors')
       autoProposalState.value = 'ready'
       const hasName = result.regions.some((region) => region.mapped_question_id === '__student_name__')
-      autoProposalMessage.value = `已自动框出 ${questionIds.size} 题${hasName ? '和姓名区' : ''}；自动框按整行范围，请检查后完成。`
+      autoProposalMessage.value = `已自动框出 ${questionIds.size} 题${hasName ? '和姓名区' : ''}。`
       // Reuse draft autosave; remount the established editor for this external replacement.
       updateEditor({ revision: revision + 1, active_page: 'front', regions: result.regions })
       editorEpoch.value += 1
@@ -135,6 +137,7 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     loadState.value = 'loading'
     saveState.value = 'idle'
     uploadState.value = 'idle'
+    uploadError.value = ''
     assignmentState.value = 'idle'
     assignmentRetry.value = null
     errorMessage.value = ''
@@ -255,25 +258,41 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
       && !['error', 'conflict'].includes(saveState.value)) await flushDraft()
   }
 
-  async function upload(file: File, firstPageRole: PageRole): Promise<void> {
+  function clearUploadFeedback(): void {
+    if (uploadState.value === 'uploading') return
+    uploadState.value = 'idle'
+    uploadError.value = ''
+  }
+
+  async function upload(file: File, firstPageRole: UploadPageRole): Promise<void> {
     const id = sessionId.value
     if (id === null || !scoringConfigured.value || uploadState.value === 'uploading'
       || assignmentBusy.value || snapshotPending.value) return
+    const requestGeneration = generation
     cancelAutoProposal()
     uploadState.value = 'uploading'
-    errorMessage.value = ''
+    uploadError.value = ''
     try {
       await uploadTemplate(id, file, firstPageRole)
+      if (requestGeneration !== generation) return
       uploadState.value = 'idle'
       await load(id)
     } catch (error) {
+      if (requestGeneration !== generation) return
+      if (error instanceof ApiError && error.code === 'template_page_role_required') {
+        uploadState.value = 'needs-page-role'
+        return
+      }
       const ambiguous = isAmbiguousWriteError(error)
         || (error instanceof ApiError && error.kind === 'server')
-      await load(id)
+      if (ambiguous) {
+        await load(id)
+        if (generation !== requestGeneration + 1) return
+      }
       uploadState.value = 'error'
-      errorMessage.value = ambiguous
+      uploadError.value = ambiguous
         ? '上传结果尚未确认，页面已刷新，请核对当前样卷后再决定是否重新上传。'
-        : '样卷没有上传成功，原有样卷没有改变。'
+        : '样卷上传失败，请检查所选 PDF 后重试。'
     }
   }
 
@@ -543,13 +562,13 @@ export const useTemplateRegionStore = defineStore('template-regions', () => {
     return false
   }
 
-  return { sessionId, workspace, editorState, loadState, saveState, uploadState,
+  return { sessionId, workspace, editorState, loadState, saveState, uploadState, uploadError,
     autoProposalState, autoProposalMessage, editorEpoch, missingQuestionIds, canAutoPropose,
     autoPropose, cancelAutoProposal,
     assignmentState,
     errorMessage, scoringConfigured, editorReady, readOnly, templateReady, hasBindingIssues,
     snapshotPending, draftSyncPending, assignmentNeedsRetry, assignmentBusy,
     draftChoiceRequired, hasUnsavedEdits, hasUnsavedWork, load, updateEditor,
-    flushDraft, upload, assignFirstPageRole, discardDraft, continueDraft,
+    flushDraft, upload, clearUploadFeedback, assignFirstPageRole, discardDraft, continueDraft,
     restartFromFormal, startEditingConfirmed, showPage, commit, retrySnapshot }
 })

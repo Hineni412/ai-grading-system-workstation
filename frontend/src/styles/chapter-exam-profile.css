@@ -1353,26 +1353,8 @@
   max-height: none;
 }
 
-.cep-tv-answer {
-  margin-top: 14px;
-  border-top: 1px solid var(--color-border-subtle);
-  padding-top: 8px;
-}
 
-button.cep-tv-answer-toggle {
-  min-height: 0;
-  padding: 4px 0;
-  border: 0;
-  background: none;
-  color: var(--color-accent);
-  font-size: var(--font-size-dense);
-  cursor: pointer;
-}
 
-.cep-tv-answer-body {
-  padding-top: 8px;
-  color: var(--color-text-secondary);
-}
 
 .cep-tv-source {
   margin-right: auto;

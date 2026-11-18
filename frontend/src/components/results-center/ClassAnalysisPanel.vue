@@ -840,7 +840,6 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
           <div class="class-analysis__scope-row">
           <AppClassFilter :model-value="selectedClass" :classes="analysis.class_names ?? []" all-value=""
             aria-label="查看班级" @update:model-value="onClassScopeChange" @change="load()" />
-          <slot name="scope-actions" />
           <p v-if="data" class="class-analysis__exam-meta">
             满分 {{ formatScore(data.exam.full_score) }} 分 · 参考 {{ data.present }} 人<template
               v-if="data.roster_absent.length"

@@ -83,7 +83,7 @@ onBeforeUnmount(() => controller?.abort())
     class="solution-evidence"
     :class="{ 'is-embedded': embedded }"
     :aria-labelledby="embedded ? undefined : 'solution-evidence-title'"
-    :aria-label="embedded ? '知识点关联' : undefined"
+    :aria-label="embedded ? '原分析的知识点关联' : undefined"
   >
     <header v-if="!embedded" class="solution-evidence__heading">
       <div>
@@ -109,7 +109,7 @@ onBeforeUnmount(() => controller?.abort())
       class="solution-evidence__body"
     >
       <summary v-if="embedded" id="solution-evidence-embed-title">
-        知识点关联
+        原分析的知识点关联
         <StatusBadge
           v-if="response?.available"
           class="solution-evidence__status"
@@ -165,7 +165,7 @@ onBeforeUnmount(() => controller?.abort())
       </div>
 
       <details v-if="classification" class="solution-evidence__summary">
-        <summary>查看整题并集（只读汇总）</summary>
+        <summary>查看原分析的整题并集</summary>
         <dl>
           <div>
             <dt>直接考查词条</dt>

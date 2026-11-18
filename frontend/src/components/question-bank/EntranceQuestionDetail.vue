@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import { computed, ref, watch } from 'vue'
 import { questionBankApi } from '../../api/question-bank'
 import type {
@@ -27,14 +28,12 @@ const TAG_TEXT: Record<string, string> = {
 const occ = computed(() => props.occurrence)
 watch(() => props.occurrence?.question_id, () => {
   shownQuestionId.value = null
-  answerOpen.value = false
 })
 const shownQuestionId = ref<number | null>(null)
 const shownTitle = ref('')
 const shownQid = computed(() => shownQuestionId.value ?? occ.value?.question_id ?? null)
 const detail = ref<QuestionBankDetail | null>(null)
 const detailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-const answerOpen = ref(false)
 const sameItems = ref<EntranceSameTypeItem[]>([])
 const sameState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const sameTab = ref<'ordinary' | 'entrance'>('ordinary')
@@ -73,7 +72,7 @@ async function loadSame() {
     if (sameTab.value === 'entrance' && !sameEntrance.value.length && sameOrdinary.value.length) sameTab.value = 'ordinary'
   } catch { if (my === sameToken) sameState.value = 'error' }
 }
-watch(shownQid, () => { answerOpen.value = false; void loadDetail() }, { immediate: true })
+watch(shownQid, () => { void loadDetail() }, { immediate: true })
 watch(() => props.occurrence?.question_id, () => { corrTier.value = null; corrItems.value = []; void loadSame() }, { immediate: true })
 
 function relationText(item: EntranceSameTypeItem): string {
@@ -150,8 +149,7 @@ function displayName(name: string): string {
     <StatePanel v-else-if="detailState === 'error'" kind="error" title="题目读取失败"><AppButton @click="loadDetail">重试</AppButton></StatePanel>
     <template v-else-if="detail">
       <QuestionContentRenderer :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" />
-      <button type="button" class="entrance-detail__answer" :aria-expanded="answerOpen" @click="answerOpen = !answerOpen">答案与解析 {{ answerOpen ? '▲' : '▼' }}</button>
-      <div v-if="answerOpen" class="entrance-detail__answer-body"><QuestionContentRenderer :blocks="detail.rich_content.answer_blocks" :fallback="detail.answer_text ?? '答案暂未录入'" /></div>
+      <QuestionAnswerPreview :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
     </template>
     <template v-if="!backToReference && cell">
       <h3>考查内容</h3>
@@ -214,7 +212,6 @@ function displayName(name: string): string {
 .entrance-detail__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .entrance-detail__head h3 { margin: 0; }
 .entrance-detail__actions { display: flex; gap: 8px; }
-.entrance-detail__answer { margin: 10px 0 0; padding: 4px 0; background: none; border: none; color: var(--color-accent); cursor: pointer; font: inherit; }
 .entrance-detail__sections { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 0; }
 .entrance-state { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: var(--font-size-caption); }
 .entrance-state.is-learned { background: var(--color-success-subtle); color: var(--color-success); }

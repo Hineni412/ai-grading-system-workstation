@@ -14,7 +14,7 @@ import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import StudentMatchSelect from '../scan-grading/StudentMatchSelect.vue'
 
-const props = withDefaults(defineProps<{ sessionId: number; showTrigger?: boolean; revision?: number }>(), {
+const props = withDefaults(defineProps<{ sessionId: number; triggerTarget?: string; showTrigger?: boolean; revision?: number }>(), {
   showTrigger: true,
 })
 const emit = defineEmits<{
@@ -259,8 +259,8 @@ defineExpose({ openUnlink, openPending, setDisposition, busy })
 </script>
 
 <template>
+  <Teleport v-if="showTrigger && retained.length" :to="triggerTarget || 'body'" :disabled="!triggerTarget" defer>
     <AppButton
-      v-if="showTrigger && retained.length"
       ref="trigger"
       class="paper-assignment-trigger"
       variant="secondary"
@@ -271,6 +271,7 @@ defineExpose({ openUnlink, openPending, setDisposition, busy })
     >
       {{ unclaimed.length ? `待认领答卷 · ${unclaimed.length} 份` : `已弃用答卷 · ${discarded.length} 份` }}
     </AppButton>
+  </Teleport>
   <div v-if="!open && (notice || error)" class="paper-assignment-feedback">
     <span v-if="notice" role="status">{{ notice }}</span>
     <FeedbackBanner v-if="error" tone="error" role="alert" :description="error" action-label="刷新答卷状态" @action="refreshAssignments" />

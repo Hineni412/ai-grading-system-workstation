@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption, OptionGroup as TOptionGroup, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
@@ -105,15 +106,27 @@ const tagRows = computed(() => {
   return rows
 })
 const pointsSection = ref<HTMLElement | null>(null)
-const propertyEditor = ref<HTMLDetailsElement | null>(null)
+const tagsEditing = ref(false)
+const tagMessage = ref('')
+const showLinks = ref(false)
+const tagHeading = ref<HTMLElement | null>(null)
 async function openPointsEditor() {
   editing.value = true
   await nextTick()
   pointsSection.value?.querySelector('header')?.scrollIntoView({ block: 'center' })
 }
 function openPropertyEditor() {
-  if (propertyEditor.value) propertyEditor.value.open = true
-  propertyEditor.value?.querySelector('summary')?.scrollIntoView({ block: 'center' })
+  if (tagsEditing.value || !store.detail) return
+  store.replaceTagDraft(store.detail.tags)
+  tagMessage.value = ''
+  tagsEditing.value = true
+  void loadTypeOptions()
+  if (props.task) tagHeading.value?.scrollIntoView({ block: 'center' })
+}
+function closePropertyEditor() {
+  if (store.detail) store.replaceTagDraft(store.detail.tags)
+  tagsEditing.value = false
+  typeError.value = ''
 }
 const showPatterns = computed(() => Boolean(
   wrongOptionRows.value.length || otherPatterns.value.length || patternEdit.value || patternError.value || patternMessage.value,
@@ -136,8 +149,9 @@ const taskNote = computed(() => {
 })
 async function saveAnnotation() {
   const saved = await review.value?.saveDraft()
-  if (saved) { editing.value = false; emit('saved') }
+  if (saved) finishAnnotation()
 }
+function finishAnnotation() { editing.value = false; emit('saved') }
 function cancelAnnotation() { review.value?.cancelDraft(); editing.value = false }
 
 const curriculum = ref<CurriculumCatalog | null>(null)
@@ -259,10 +273,6 @@ const editableTagTypes = QUESTION_BANK_TAG_TYPES.filter(
 )
 const newTagType = ref<QuestionBankTag['tag_type']>('ability')
 
-// 手动"添加"产生的空标签在保存前保持可编辑输入框；
-// 已有知识点标签只显示最末端节点名，不参与文本编辑。
-const freshlyAddedTags = new WeakSet<QuestionBankTag>()
-
 const tagLabels: Record<string, string> = {
   ability: '能力',
   curriculum_section: '教材小节',
@@ -343,20 +353,6 @@ const skillLabels = computed(() => [
     .filter(Boolean)),
 ])
 
-const coreTagTypes: QuestionBankTag['tag_type'][] = ['ability', 'exam_scope']
-const coreTagStatus = computed(() => [
-  ...coreTagTypes.map((type) => ({
-    type,
-    label: tagLabels[type],
-    complete: store.tagDraft.some((tag) => tag.tag_type === type && tag.tag_value.trim()),
-  })),
-  {
-    type: null,
-    label: '难度',
-    complete: Number(store.detail?.difficulty) >= 1 && Number(store.detail?.difficulty) <= 10,
-  },
-])
-
 const tagKeys = new WeakMap<QuestionBankTag, number>()
 let nextTagKey = 0
 function tagKey(tag: QuestionBankTag): number {
@@ -396,7 +392,6 @@ function tagTone(type: QuestionBankTag['tag_type']): string {
 
 function addTag(tagType: QuestionBankTag['tag_type'] = 'knowledge_point'): void {
   const tag: QuestionBankTag = { tag_type: tagType, tag_value: '', confidence: null }
-  freshlyAddedTags.add(tag)
   store.replaceTagDraft([...store.tagDraft, tag])
 }
 
@@ -423,19 +418,8 @@ function validTags(): boolean {
   ))
 }
 
-async function save(): Promise<void> {
-  if (!validTags()) return
-  store.replaceTagDraft(store.tagDraft.map((tag) => ({
-    ...tag,
-    tag_value: tag.tag_value.trim(),
-  })))
-  await store.saveTags()
-}
-
 const scope = useCurriculumScopeStore()
-const typeOptions = ref<NonNullable<QuestionSkillIndex['types']>>([])
-const typeChapters = ref<{ id: string; label: string }[]>([])
-const typeEditing = ref(false)
+const typeIndex = ref<QuestionSkillIndex | null>(null)
 const typeSaving = ref(false)
 const primaryType = ref('')
 const secondaryTypes = ref<string[]>([])
@@ -446,24 +430,33 @@ function partCorrectionNote(partId: string) {
   return evidence.value?.part_assessments?.find(part => part.part_id === partId)?.corrections
     ?.map(item => `${item.field}：原值 ${item.returned}，保存值 ${item.saved}`).join('；') ?? ''
 }
-const fineKnowledgeKeys = computed(() => new Set([...(store.detail?.labels?.knowledge_points.map(point => point.key) ?? []), ...(curriculum.value?.volumes.flatMap(volume => volume.chapters.flatMap(chapter => chapter.sections.flatMap(section => section.knowledge_points.map(point => point.id)))) ?? [])]))
-function pointKnowledge(point: typeof points.value[number]) {
-  return point.fine_term_links.filter(link => link.role === 'direct' && link.core_resolution.status === 'resolved'
-    && link.core_resolution.stable_keys.some(key => fineKnowledgeKeys.value.has(key))).map(link => knowledgeLeafLabel(link.fine_term_name))
+const hasLinkDetails = computed(() => Object.values(evidence.value?.point_labels ?? {}).some(labels =>
+  labels.prerequisites.length || (labels.skills.length && labels.knowledge.length)))
+function visiblePointLabels(pointId: string) {
+  const labels = evidence.value?.point_labels?.[pointId]
+  if (!labels) return []
+  return [
+    { title: '关键步骤', values: labels.skills },
+    { title: '知识点', values: showLinks.value || !labels.skills.length ? labels.knowledge : [] },
+    { title: '前置', values: showLinks.value ? labels.prerequisites : [] },
+  ].filter(group => group.values.length)
 }
-function pointPrerequisites(point: typeof points.value[number]) {
-  return point.fine_term_links.filter(link => link.role === 'supporting_prerequisite').map(link => knowledgeLeafLabel(link.fine_term_name))
-}
-const typeGroups = computed(() => typeChapters.value.map(chapter => ({
-  ...chapter,
-  options: typeOptions.value.filter(type => type.value.startsWith(`${chapter.id}_`)),
-})))
-const secondaryTypeOptions = computed(() => {
-  const chapter = typeChapters.value.find(entry => primaryType.value.startsWith(`${entry.id}_`))
-  if (!chapter) return []
-  return typeOptions.value.filter(type => type.value !== primaryType.value && type.value.startsWith(`${chapter.id}_`))
+const typeGroups = computed(() => {
+  const index = typeIndex.value
+  if (!index) return []
+  const sections = new Set(store.tagDraft.filter(tag => tag.tag_type === 'curriculum_section').map(tag => tag.tag_value))
+  const chapters = curriculum.value?.volumes.find(volume => volume.id === scope.selectedVolumeId)?.chapters ?? []
+  const allowed = new Set(chapters.filter(chapter => chapter.sections.some(section => sections.has(section.id)))
+    .flatMap(chapter => [chapter.knowledge_id, chapter.id]))
+  const savedPrimary = store.detail?.labels?.primary_type?.key ?? ''
+  return index.chapters.filter(chapter => allowed.has(chapter.id) || savedPrimary.startsWith(`${chapter.id}_`))
+    .map(chapter => ({ ...chapter, options: (index.types ?? []).filter(type => type.value.startsWith(`${chapter.id}_`)) }))
+    .filter(chapter => chapter.options.length)
 })
-async function editTypes() {
+const secondaryTypeOptions = computed(() =>
+  typeGroups.value.find(group => primaryType.value.startsWith(`${group.id}_`))?.options.filter(type => type.value !== primaryType.value) ?? [])
+async function loadTypeOptions() {
+  typeIndex.value = null
   typeError.value = ''
   const id = store.detail?.id
   const volumeId = scope.selectedVolumeId
@@ -472,55 +465,66 @@ async function editTypes() {
   secondaryTypes.value = store.detail?.labels?.secondary_types.map(type => type.key) ?? []
   try {
     const index = await questionBankApi.skillIndex(volumeId)
-    if (store.detail?.id !== id || scope.selectedVolumeId !== volumeId) return
-    const linkedSections = new Set(store.tagDraft.filter(tag => tag.tag_type === 'curriculum_section').map(tag => tag.tag_value))
-    const chapterIds = new Set<string>()
-    for (const volume of curriculum.value?.volumes ?? []) {
-      if (volume.id !== volumeId) continue
-      for (const chapter of volume.chapters) {
-        if (chapter.sections.some(section => linkedSections.has(section.id))) { chapterIds.add(chapter.knowledge_id); chapterIds.add(chapter.id) }
-      }
-    }
-    const primaryChapter = index.chapters.find(chapter => primaryType.value.startsWith(`${chapter.id}_`))?.id
-    if (primaryChapter) chapterIds.add(primaryChapter)
-    typeOptions.value = index.types ?? []
-    typeChapters.value = index.chapters
-      .filter(chapter => chapterIds.has(chapter.id))
-      .map(chapter => ({ id: chapter.id, label: chapter.label }))
-      .filter(chapter => typeOptions.value.some(type => type.value.startsWith(`${chapter.id}_`)))
-    if (!typeChapters.value.length) { typeError.value = '本题关联的小节不在本册，本册暂无可选题型。'; return }
-    typeEditing.value = true
-  } catch { typeError.value = '题型清单暂时无法读取，请重试。' }
+    if (tagsEditing.value && store.detail?.id === id && scope.selectedVolumeId === volumeId) typeIndex.value = index
+  } catch { if (tagsEditing.value && store.detail?.id === id) typeError.value = '题型清单暂时无法读取。重新打开编辑可重试。' }
 }
-async function saveTypes() {
-  const detail = store.detail
-  if (!detail || !primaryType.value || typeSaving.value) return
-  const primary = primaryType.value
-  const secondary = secondaryTypes.value.filter(key => key !== primary)
-  typeSaving.value = true
-  typeError.value = ''
-  try {
-    await questionBankApi.replaceQuestionTypes(detail.id, detail.revision, primary, secondary)
-    if (store.selectedQuestionId !== detail.id) return
-    typeEditing.value = false
-    await store.selectQuestion(detail.id)
-    if (store.selectedQuestionId !== detail.id) return
-    const refreshedEvidence = await questionBankApi.getSolutionEvidence(detail.id, controller.signal)
-    if (store.selectedQuestionId !== detail.id) return
-    evidence.value = refreshedEvidence
-    emit('saved')
-  } catch { if (store.selectedQuestionId === detail.id) typeError.value = '题型保存或最新资料读取未完成。请重新打开核对。' }
-  finally { typeSaving.value = false }
-}
-watch(primaryType, () => {
+function changePrimaryType(key: string) {
+  primaryType.value = key
   const allowed = new Set(secondaryTypeOptions.value.map(type => type.value))
-  secondaryTypes.value = secondaryTypes.value.filter(key => allowed.has(key))
+  secondaryTypes.value = secondaryTypes.value.filter(value => allowed.has(value))
+}
+async function save() {
+  const detail = store.detail
+  if (!detail || typeSaving.value || !validTags()) return
+  const selected = secondaryTypes.value
+  const previous = detail.labels?.secondary_types.map(type => type.key) ?? []
+  const changeType = typeGroups.value.length > 0 && (primaryType.value !== (detail.labels?.primary_type?.key ?? '')
+    || selected.length !== previous.length || selected.some(key => !previous.includes(key)))
+  const tags = store.tagDraft.map(tag => ({ ...tag, tag_value: tag.tag_value.trim() }))
+  const changeTags = tags.length !== detail.tags.length || tags.some((tag, i) => {
+    const old = detail.tags[i]
+    return !old || tag.tag_type !== old.tag_type || tag.tag_value !== old.tag_value || tag.confidence !== old.confidence
+  })
+  if (changeType && !primaryType.value) return
+  typeSaving.value = true
+  let tagsSaved = false
+  try {
+    if (changeTags) {
+      store.replaceTagDraft(tags)
+      if (!await store.saveTags() || store.detail?.id !== detail.id) return
+      tagsSaved = true
+    }
+    if (changeType) {
+      await questionBankApi.replaceQuestionTypes(detail.id, detail.revision, primaryType.value, selected)
+      if (store.selectedQuestionId !== detail.id) return
+      tagsEditing.value = false
+      await store.selectQuestion(detail.id)
+      if (store.detail?.id !== detail.id) return
+      evidenceRequest = questionBankApi.getSolutionEvidence(detail.id, controller.signal)
+      const refreshed = await evidenceRequest
+      if (store.detail?.id !== detail.id) return
+      evidence.value = refreshed
+    }
+    tagsEditing.value = false
+    typeError.value = ''
+    tagMessage.value = '标签已经保存。'
+    if (changeTags || changeType) emit('saved')
+  } catch {
+    if (store.selectedQuestionId === detail.id) typeError.value =
+      (tagsSaved ? '其他标签已保存。' : '') + '题型保存或最新资料读取未完成，请重新打开核对。'
+  } finally { typeSaving.value = false }
+}
+watch(() => store.selectedQuestionId, () => {
+  tagsEditing.value = false
+  typeIndex.value = null
+  typeError.value = ''
+  showLinks.value = false
+  tagMessage.value = ''
 })
-watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeError.value = '' })
 
 </script>
 <template>
-  <div class="qb-annotation" :class="{ 'is-editing': editing || typeEditing || patternEdit }">
+  <div class="qb-annotation" :class="{ 'is-editing': editing || tagsEditing || patternEdit }">
     <p v-if="store.detailState === 'loading'" role="status">正在打开题目详情…</p>
     <div v-else-if="store.detailState === 'error'" role="alert">{{ store.detailError }} <AppButton variant="ghost" size="small" @click="store.selectQuestion(store.selectedQuestionId)">重新打开</AppButton></div>
     <template v-else-if="store.detail">
@@ -531,12 +535,12 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
             <p>{{ taskReason }}</p>
             <p v-if="taskNote" class="qb-task-bar__note">{{ taskNote }}</p>
           </div>
-          <div class="qb-task-bar__actions">
+          <div v-if="!editing && !tagsEditing" class="qb-task-bar__actions">
             <template v-if="task.kind === 'criteria'">
               <AppButton variant="primary" size="small" @click="saveAnnotation">确认无误</AppButton>
               <AppButton variant="secondary" size="small" @click="openPointsEditor">修改判定点</AppButton>
             </template>
-            <AppButton v-else-if="task.kind === 'pool'" variant="primary" size="small" :disabled="typeSaving" @click="editTypes">手动选题型</AppButton>
+            <AppButton v-else-if="task.kind === 'pool'" variant="primary" size="small" :disabled="typeSaving" @click="openPropertyEditor">手动选题型</AppButton>
             <template v-else-if="task.kind === 'source' || task.kind === 'no_link'">
               <AppButton variant="primary" size="small" @click="openPointsEditor">修改判定点</AppButton>
               <AppButton variant="secondary" size="small" @click="openPropertyEditor">编辑标签与小节</AppButton>
@@ -544,244 +548,214 @@ watch(() => store.selectedQuestionId, () => { typeEditing.value = false; typeErr
           </div>
         </div>
         <QuestionInsights :question="question" expandable />
-        <div class="qb-expanded-columns">
-          <div class="qb-expanded-main">
           <div class="qb-expanded-stem">
             <QuestionContentRenderer :blocks="store.detail.rich_content.question_blocks" :fallback="store.detail.question_text" image-alt="题目配图" media-mode="detail" />
-            <details class="qb-answer-section"><summary>答案与解析</summary><p v-if="!store.detail.answer_text?.trim() && !store.detail.rich_content.answer_blocks.length && evidenceAnswer" class="qb-help">原卷未附独立答案，以下显示已保存判定资料中的参考答案。</p><QuestionContentRenderer :blocks="store.detail.rich_content.answer_blocks" :fallback="store.detail.answer_text?.trim() || evidenceAnswer" empty-label="暂未录入答案或解析" image-alt="答案配图" media-mode="detail" /></details>
-            <div class="qb-expanded-links">
+            <QuestionAnswerPreview :title="`第 ${store.detail.question_number || store.detail.id} 题`"
+              :question="{ rich_content: store.detail.rich_content, question_text: store.detail.question_text, answer_text: store.detail.answer_text?.trim() || evidenceAnswer }">
+              <template #notice><p v-if="!store.detail.answer_text?.trim() && !store.detail.rich_content.answer_blocks.length && evidenceAnswer" class="qb-help">原卷未附独立答案，以下显示已保存判定资料中的参考答案。</p></template>
+            </QuestionAnswerPreview>
+            <div v-if="task" class="qb-expanded-links">
               <template v-for="preview in store.detail.previews" :key="preview.preview_type"><AppButton v-if="preview.url" :as="'a'" variant="ghost" size="small" :href="preview.url" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<span v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</span></AppButton></template>
-              <slot name="similar" />
             </div>
           </div>
-          <section ref="pointsSection" class="qb-evidence-summary">
-            <header class="qb-section-heading">
-              <h3>判定点（评分依据） <small v-if="points.length && criterion?.available && criterion.current_version?.quality_status === 'passed' && !store.detail.criteria_needs_review">{{ points.length }} 个判定点 · 全部质检通过</small><small v-else-if="points.length">{{ points.length }} 个判定点</small></h3>
-              <div v-if="editing"><AppButton variant="primary" @click="saveAnnotation">保存</AppButton><AppButton variant="ghost" @click="cancelAnnotation">取消</AppButton></div>
-            </header>
-            <p v-if="editing" class="qb-help">修改不会改写已有考试成绩与报告</p>
-            <FeedbackBanner v-if="evidenceError" role="alert" tone="error" :description="evidenceError" />
-            <p v-else-if="!points.length" class="qb-help">{{ historicalEvidenceNote || '尚无可用判定点，请核对判定点。' }}</p>
-            <template v-for="part in evidence?.available ? evidence.evidence?.parts ?? [] : []" :key="part.part_id">
-            <p v-show="!editing" class="qb-part-heading">{{ part.label || part.part_id }} · {{ responseModeLabels[part.response_mode] }} · 小问难度 {{ partDifficulty(part.part_id) }} <StatusBadge v-if="partCorrectionNote(part.part_id)" tone="warning" label="已校正" :title="partCorrectionNote(part.part_id)" /></p>
-            <div v-for="(point, index) in part.evidence_points" v-show="!editing" :key="point.evidence_point_id" class="qb-evidence-row">
-              <span>{{ index + 1 }}</span>
-              <div><strong>{{ point.target }}</strong><span v-if="store.detail.criteria_needs_review" class="qb-review-badge">待审核</span><p v-if="point.observable_evidence !== point.target">{{ point.observable_evidence }}</p>
-                <p v-if="point.answer_kind === 'conditions'" class="qb-help">按条件判对，参考答案只是示例。</p>
-                <div v-if="pointKnowledge(point).length" class="qb-tagpanel__values">
-                  <span v-for="name in pointKnowledge(point)" :key="name" class="qb-dim-tag is-kp">{{ name }}</span>
+        <div class="qb-expanded-columns">
+          <div class="qb-expanded-main">
+            <section ref="pointsSection" class="qb-evidence-summary">
+              <header class="qb-section-heading">
+                <h3>判定点 <small v-if="points.length">{{ points.length }} 个</small></h3>
+                <div class="qb-point-actions">
+                  <AppButton v-if="hasLinkDetails && !editing" variant="ghost" size="small" :aria-pressed="showLinks" @click="showLinks = !showLinks">{{ showLinks ? '收起关联明细' : '关联明细' }}</AppButton>
+                  <AppButton v-if="!editing && (!task || task.kind === 'pool')" variant="ghost" size="small" @click="openPointsEditor">编辑判定点</AppButton>
+                  <AppButton v-if="editing" variant="ghost" size="small" @click="cancelAnnotation">取消编辑</AppButton>
                 </div>
-                <p v-if="pointPrerequisites(point).length" class="qb-help">前置知识 · {{ pointPrerequisites(point).join('、') }}</p>
-                <div v-for="item in mappedPatterns(point.evidence_point_id)" :key="item.id" class="qb-point-error"><strong>↳ {{ item.pattern }}</strong><p>{{ item.explanation }}</p><AppButton variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton> <AppButton :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton></div>
+              </header>
+              <p v-if="editing" class="qb-help">修改不会改写已有考试成绩与报告</p>
+              <FeedbackBanner v-if="evidenceError" role="alert" tone="error" :description="evidenceError" />
+              <p v-else-if="!points.length" class="qb-help">{{ historicalEvidenceNote || '尚无可用判定点，请核对判定点。' }}</p>
+              <template v-for="part in evidence?.available ? evidence.evidence?.parts ?? [] : []" :key="part.part_id">
+              <p v-show="!editing" class="qb-part-heading">{{ part.label || part.part_id }} · {{ responseModeLabels[part.response_mode] }} · 小问难度 {{ partDifficulty(part.part_id) }} <StatusBadge v-if="partCorrectionNote(part.part_id)" tone="warning" label="已校正" :title="partCorrectionNote(part.part_id)" /></p>
+              <div v-for="(point, index) in part.evidence_points" v-show="!editing" :key="point.evidence_point_id" class="qb-evidence-row">
+                <span>{{ index + 1 }}</span>
+                <div><strong>{{ point.target }}</strong><span v-if="store.detail.criteria_needs_review" class="qb-review-badge">待审核</span><p v-if="point.observable_evidence !== point.target">{{ point.observable_evidence }}</p>
+                  <p v-if="point.answer_kind === 'conditions'" class="qb-help">按条件判对，参考答案只是示例。</p>
+                  <div v-for="group in visiblePointLabels(point.evidence_point_id)" :key="group.title" class="qb-point-links">
+                    <span>{{ group.title }}</span><span>{{ group.values.join('、') }}</span>
+                  </div>
+                  <div v-for="item in mappedPatterns(point.evidence_point_id)" :key="item.id" class="qb-point-error"><strong>↳ {{ item.pattern }}</strong><p>{{ item.explanation }}</p><AppButton variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton> <AppButton :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton></div>
+                </div>
               </div>
-            </div>
-            </template>
-            <div v-show="editing"><TrainingCriterionReview v-if="store.selectedQuestionId" ref="review" :question-id="store.selectedQuestionId" :skill-labels="skillLabels" :loader="loadCriterion" :evidence-loader="loadEvidence" @updated="criterion = $event" /></div>
-          </section>
+              </template>
+              <div v-show="editing"><TrainingCriterionReview v-if="store.selectedQuestionId" ref="review" :question-id="store.selectedQuestionId" :skill-labels="skillLabels" :loader="loadCriterion" :evidence-loader="loadEvidence" @updated="criterion = $event" @saved="finishAnnotation" /></div>
+            </section>
           </div>
           <div class="qb-expanded-side">
-          <aside class="qb-tagpanel" aria-label="题目标签">
-            <div class="qb-section-heading"><h3>题目标签</h3>
-              <details class="qb-card-menu is-text"><summary>编辑 ▾</summary><div @click="($event.currentTarget as HTMLElement).closest('details')?.removeAttribute('open')">
-                <button type="button" :disabled="typeSaving" @click="editTypes">修改题型</button>
-                <button type="button" @click="openPointsEditor">编辑判定点</button>
-                <button type="button" @click="openPropertyEditor">编辑标签与小节</button>
-              </div></details>
-            </div>
-            <div class="qb-tagpanel__rows">
-              <div v-for="row in tagRows.slice(0, 1)" :key="row.key" class="qb-tagpanel__row"><span class="qb-tagpanel__label">{{ row.label }}</span>
-                <div v-if="row.values.length" class="qb-tagpanel__values"><span v-for="value in row.values" :key="value" class="qb-dim-tag" :class="row.cls" :title="value">{{ value }}</span></div>
-                <span v-else class="qb-warning">{{ row.warning }}</span>
+            <aside class="qb-tagpanel" aria-label="题目标签">
+              <div ref="tagHeading" class="qb-section-heading"><h3>题目标签</h3>
+                <AppButton v-if="!tagsEditing && (!task || task.kind === 'criteria')" variant="ghost" size="small" @click="openPropertyEditor">编辑标签</AppButton>
               </div>
-              <div class="qb-tagpanel__row"><span class="qb-tagpanel__label">难度</span>
-                <div class="qb-tagpanel__values"><span class="qb-dim-tag is-diff">难度 {{ store.detail.difficulty || '待定' }}</span><meter min="1" max="10" :value="Number(store.detail.difficulty) || 1" /><small v-for="part in evidence?.part_assessments ?? []" :key="part.part_id" class="qb-help"> · {{ part.part_id }}：{{ part.difficulty ?? '待定' }}</small></div>
+              <div v-if="!tagsEditing" class="qb-tagpanel__rows">
+                <div v-for="row in tagRows.slice(0, 1)" :key="row.key" class="qb-tagpanel__row"><span class="qb-tagpanel__label">{{ row.label }}</span>
+                  <div v-if="row.values.length" class="qb-tagpanel__values"><span v-for="value in row.values" :key="value" class="qb-dim-tag" :class="row.cls" :title="value">{{ value }}</span></div>
+                  <span v-else class="qb-warning">{{ row.warning }}</span>
+                </div>
+                <div class="qb-tagpanel__row"><span class="qb-tagpanel__label">难度</span>
+                  <div class="qb-tagpanel__values"><span class="qb-dim-tag is-diff">难度 {{ store.detail.difficulty || '待定' }}</span><meter min="1" max="10" :value="Number(store.detail.difficulty) || 1" /><small v-for="part in (evidence?.part_assessments?.length ?? 0) > 1 ? evidence?.part_assessments : []" :key="part.part_id" class="qb-help"> · {{ part.part_id }}：{{ part.difficulty ?? '待定' }}</small></div>
+                </div>
+                <div v-for="row in tagRows.slice(1)" :key="row.key" class="qb-tagpanel__row"><span class="qb-tagpanel__label">{{ row.label }}</span>
+                  <div v-if="row.values.length" class="qb-tagpanel__values"><span v-for="value in row.values" :key="value" class="qb-dim-tag" :class="row.cls" :title="value">{{ value }}</span></div>
+                  <span v-else class="qb-warning">{{ row.warning }}</span>
+                </div>
+                <div v-if="!selectedSectionId" class="qb-tagpanel__row"><span class="qb-tagpanel__label">教材小节</span><span class="qb-warning">小节待标定</span></div>
               </div>
-              <div v-for="row in tagRows.slice(1)" :key="row.key" class="qb-tagpanel__row"><span class="qb-tagpanel__label">{{ row.label }}</span>
-                <div v-if="row.values.length" class="qb-tagpanel__values"><span v-for="value in row.values" :key="value" class="qb-dim-tag" :class="row.cls" :title="value">{{ value }}</span></div>
-                <span v-else class="qb-warning">{{ row.warning }}</span>
-              </div>
-              <div v-if="!selectedSectionId" class="qb-tagpanel__row"><span class="qb-tagpanel__label">教材小节</span><span class="qb-warning">小节待标定</span></div>
-            </div>
-            <div v-if="typeEditing" class="qb-type-editor">
-              <label>主题型<TSelect v-select-input v-model="primaryType" class="app-select" aria-label="主题型"><TOption value="" label="请选择题型" /><TOptionGroup v-for="group in typeGroups" :key="group.id" :label="group.label"><TOption v-for="type in group.options" :key="type.value" :value="type.value" :label="(type.label)" /></TOptionGroup></TSelect></label>
-              <fieldset><legend>次题型，最多 2 个</legend><p v-if="!secondaryTypeOptions.length" class="qb-help">与主题型同章的次题型。</p><TCheckbox v-for="type in secondaryTypeOptions" :key="type.value" :checked="secondaryTypes.includes(type.value)" @change="checked => secondaryTypes = checked ? [...secondaryTypes, type.value] : secondaryTypes.filter(value => value !== type.value)" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</TCheckbox></fieldset>
-              <p class="qb-help">保存时同时更新整题标签与当前判定点的题型副本。</p>
-              <AppButton variant="primary" :disabled="!primaryType || typeSaving" @click="saveTypes">{{ typeSaving ? '正在保存…' : '保存题型' }}</AppButton><AppButton variant="ghost" :disabled="typeSaving" @click="typeEditing = false">取消</AppButton>
-            </div><FeedbackBanner v-if="typeError" role="alert" tone="error" :description="typeError" />
-          </aside>
-          <section v-if="showPatterns" class="qb-paper-section qb-patterns" aria-labelledby="qb-patterns-title">
-            <header class="qb-section-heading">
-              <div>
-                <h3 id="qb-patterns-title">本题典型错法</h3>
-              </div>
-            </header>
-            <p v-if="patternEdit" class="qb-help">修改不会改写已有考试成绩与报告。</p>
-            <div v-if="wrongOptionRows.length" class="qb-patterns__group">
-              <h4>错误选项</h4>
-              <div v-for="row in wrongOptionRows" :key="row.letter" class="qb-patterns__option">
-                <strong class="qb-patterns__letter">{{ row.letter }}</strong>
-                <div class="qb-patterns__content">
-                  <p v-if="!row.patterns.length" class="qb-help">暂无该选项的错法说明</p>
-                  <div v-for="item in row.patterns" :key="item.id" class="qb-patterns__item">
-                    <div class="qb-patterns__text">
-                      <strong>{{ item.pattern }}</strong>
-                      <p v-if="item.explanation">{{ item.explanation }}</p>
-                      <p v-if="patternSkillHint(item)" class="qb-patterns__meta">{{ patternSkillHint(item) }}</p>
-                      <p class="qb-patterns__meta">{{ item.category || '未分类' }} · {{ patternSource(item.source) }} · {{ item.has_evidence ? '已有实际作答记录' : '尚无实际作答记录' }}</p>
+              <fieldset v-if="tagsEditing" class="qb-property-editor" :disabled="typeSaving" aria-label="编辑题目标签">
+                <div v-if="typeGroups.length" class="qb-type-editor">
+                  <label>主题型<TSelect v-select-input :value="primaryType" @change="changePrimaryType($event as string)" class="app-select" aria-label="主题型"><TOption value="" label="请选择题型" /><TOptionGroup v-for="group in typeGroups" :key="group.id" :label="group.label"><TOption v-for="type in group.options" :key="type.value" :value="type.value" :label="(type.label)" /></TOptionGroup></TSelect></label>
+                  <fieldset><legend>次题型，最多 2 个</legend><p v-if="!secondaryTypeOptions.length" class="qb-help">与主题型同章的次题型。</p><TCheckbox v-for="type in secondaryTypeOptions" :key="type.value" :checked="secondaryTypes.includes(type.value)" @change="checked => secondaryTypes = checked ? [...secondaryTypes, type.value] : secondaryTypes.filter(value => value !== type.value)" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</TCheckbox></fieldset>
+                </div>
+                  <p v-else-if="typeIndex" class="qb-help">本册暂无与当前小节对应的题型。</p>
+                  <div class="qb-tag-add">
+                    <TSelect v-select-input class="app-select" v-model="newTagType" aria-label="要添加的标签类别">
+                      <TOption v-for="type in editableTagTypes" :key="type" :value="type" :label="(tagLabels[type] || type)" />
+                    </TSelect>
+                    <AppButton type="button" variant="ghost" size="small" @click="addSelectedTag">添加</AppButton>
+                  </div>
+
+                <label v-if="curriculum" class="qb-section-picker">
+                  <span>精确标定教材小节</span>
+                  <TSelect v-select-input class="app-select"
+                    :value="selectedSectionId"
+                    @change="chooseCurriculumSection($event as string)"
+                  >
+                    <TOption value="" label="待标定（不猜测）" />
+                    <TOptionGroup
+                      v-for="group in curriculumGroups"
+                      :key="group.id"
+                      :label="group.label"
+                    >
+                      <TOption
+                        v-for="section in group.chapter.sections"
+                        :key="section.id"
+                        :value="section.id"
+                       :label="(section.label)" />
+                    </TOptionGroup>
+                  </TSelect>
+
+                  <small v-if="hasLegacySection" class="qb-help">
+                    当前教材小节来自旧版目录，目录中已找不到，请重新选择。
+                  </small>
+                </label>
+
+                <div v-if="tagGroups.length" class="qb-tag-editor">
+                  <div
+                    v-for="group in tagGroups"
+                    :key="group.type"
+                    class="qb-tag-group"
+                    :data-tone="tagTone(group.type)"
+                  >
+                    <div class="qb-tag-group__heading">
+                      <strong>{{ group.label }}</strong>
                     </div>
-                    <div class="qb-patterns__actions">
-                      <AppButton type="button" variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton>
-                      <AppButton type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
+                    <div class="qb-tag-group__items">
+                      <div
+                        v-for="{ tag, index } in group.items"
+                        :key="tagKey(tag)"
+                        class="qb-tag-chip"
+                      >
+                        <input class="app-input"
+                          v-model="tag.tag_value"
+                          maxlength="160"
+                          :aria-label="`${group.label}标签值`"
+                          placeholder="标签值"
+                        ><AppIconButton :label="`移除${tag.tag_value || group.label}标签`"
+                          @click="removeTag(index)"
+                         icon="close" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <p v-else-if="store.tagDraft.length" class="qb-help">
+                  当前没有可手动编辑的属性标签。
+                </p>
+                <p v-else class="qb-help">当前没有标签。</p>
+                <div class="qb-point-actions">
+                  <AppButton variant="primary" :disabled="typeSaving || !validTags() || (typeGroups.length > 0 && !!store.detail.labels?.primary_type && !primaryType)" @click="save">{{ typeSaving ? '正在保存…' : '保存标签' }}</AppButton>
+                  <AppButton variant="ghost" :disabled="typeSaving" @click="closePropertyEditor">取消</AppButton>
+                </div>
+              </fieldset>
+              <FeedbackBanner v-if="typeError" role="alert" tone="error" :description="typeError" />
+              <FeedbackBanner v-if="tagsEditing && store.writeMessage && store.writeState !== 'idle'" role="alert" tone="error" :description="store.writeMessage" />
+              <FeedbackBanner v-else-if="tagMessage" role="status" tone="info" :description="tagMessage" />
+            </aside>
+            <section v-if="showPatterns" class="qb-paper-section qb-patterns" aria-labelledby="qb-patterns-title">
+              <header class="qb-section-heading">
+                <div>
+                  <h3 id="qb-patterns-title">本题典型错法</h3>
+                </div>
+              </header>
+              <p v-if="patternEdit" class="qb-help">修改不会改写已有考试成绩与报告。</p>
+              <div v-if="wrongOptionRows.length" class="qb-patterns__group">
+                <h4>错误选项</h4>
+                <div v-for="row in wrongOptionRows" :key="row.letter" class="qb-patterns__option">
+                  <strong class="qb-patterns__letter">{{ row.letter }}</strong>
+                  <div class="qb-patterns__content">
+                    <p v-if="!row.patterns.length" class="qb-help">暂无该选项的错法说明</p>
+                    <div v-for="item in row.patterns" :key="item.id" class="qb-patterns__item">
+                      <div class="qb-patterns__text">
+                        <strong>{{ item.pattern }}</strong>
+                        <p v-if="item.explanation">{{ item.explanation }}</p>
+                        <p v-if="patternSkillHint(item)" class="qb-patterns__meta">{{ patternSkillHint(item) }}</p>
+                        <p class="qb-patterns__meta">{{ item.category || '未分类' }} · {{ patternSource(item.source) }} · {{ item.has_evidence ? '已有实际作答记录' : '尚无实际作答记录' }}</p>
+                      </div>
+                      <div class="qb-patterns__actions">
+                        <AppButton type="button" variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton>
+                        <AppButton type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-            <div v-if="otherPatterns.length" class="qb-patterns__group">
-              <h4>其他典型错法</h4>
-              <div v-for="item in otherPatterns" :key="item.id" class="qb-patterns__item">
-                <div class="qb-patterns__text">
-                  <strong>{{ item.pattern }}</strong>
-                  <p v-if="item.explanation">{{ item.explanation }}</p>
-                  <p v-if="patternSkillHint(item)" class="qb-patterns__meta">{{ patternSkillHint(item) }}</p>
-                  <p class="qb-patterns__meta">{{ item.category || '未分类' }} · {{ patternTrigger(item) }} · {{ patternSource(item.source) }} · {{ item.has_evidence ? '已有实际作答记录' : '尚无实际作答记录' }}</p>
+              <div v-if="otherPatterns.length" class="qb-patterns__group">
+                <h4>其他典型错法</h4>
+                <div v-for="item in otherPatterns" :key="item.id" class="qb-patterns__item">
+                  <div class="qb-patterns__text">
+                    <strong>{{ item.pattern }}</strong>
+                    <p v-if="item.explanation">{{ item.explanation }}</p>
+                    <p v-if="patternSkillHint(item)" class="qb-patterns__meta">{{ patternSkillHint(item) }}</p>
+                    <p class="qb-patterns__meta">{{ item.category || '未分类' }} · {{ patternTrigger(item) }} · {{ patternSource(item.source) }} · {{ item.has_evidence ? '已有实际作答记录' : '尚无实际作答记录' }}</p>
+                  </div>
+                  <div class="qb-patterns__actions">
+                    <AppButton type="button" variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton>
+                    <AppButton type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
+                  </div>
                 </div>
+              </div>
+              <p v-if="!wrongOptionRows.length && !otherPatterns.length" class="qb-help">本题暂无典型错法。</p>
+              <div v-if="patternEdit" class="qb-patterns__editor">
+                <h4>调整典型错法</h4>
+                <label>错法名称<input class="app-input" v-model="patternName" maxlength="80"></label>
+                <label>错误大类<TSelect v-select-input class="app-select" v-model="patternCategory"><TOption value="" label="请选择" /><TOption v-for="category in availableCategories" :key="category" :value="category" :label="(category)" /></TSelect></label>
+                <label>关联关键步骤<TSelect v-select-input class="app-select" v-model="patternSkill"><TOption value="" label="不关联" /><TOption v-for="skill in patternSkillOptions" :key="skill.key" :value="skill.key" :label="(skill.label)" /></TSelect></label>
+                <p v-if="patternEdit.skill_source === 'criterion' && (patternEdit.skill_labels?.length || patternEdit.skill_label)" class="qb-help">
+                  当前关键步骤由判定点得出；选择其他关键步骤将作为教师设定保存。
+                </p>
                 <div class="qb-patterns__actions">
-                  <AppButton type="button" variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton>
-                  <AppButton type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
+                  <AppButton type="button" variant="ghost" size="small" @click="patternEdit = null">取消</AppButton>
+                  <AppButton variant="primary" :disabled="patternSaving || !patternName.trim() || !patternCategory" @click="changePattern(patternEdit, 'edit')">{{ patternSaving ? '正在保存…' : '保存错法' }}</AppButton>
                 </div>
               </div>
-            </div>
-            <p v-if="!wrongOptionRows.length && !otherPatterns.length" class="qb-help">本题暂无典型错法。</p>
-            <div v-if="patternEdit" class="qb-patterns__editor">
-              <h4>调整典型错法</h4>
-              <label>错法名称<input class="app-input" v-model="patternName" maxlength="80"></label>
-              <label>错误大类<TSelect v-select-input class="app-select" v-model="patternCategory"><TOption value="" label="请选择" /><TOption v-for="category in availableCategories" :key="category" :value="category" :label="(category)" /></TSelect></label>
-              <label>关联关键步骤<TSelect v-select-input class="app-select" v-model="patternSkill"><TOption value="" label="不关联" /><TOption v-for="skill in patternSkillOptions" :key="skill.key" :value="skill.key" :label="(skill.label)" /></TSelect></label>
-              <p v-if="patternEdit.skill_source === 'criterion' && (patternEdit.skill_labels?.length || patternEdit.skill_label)" class="qb-help">
-                当前关键步骤由判定点得出；选择其他关键步骤将作为教师设定保存。
-              </p>
-              <div class="qb-patterns__actions">
-                <AppButton type="button" variant="ghost" size="small" @click="patternEdit = null">取消</AppButton>
-                <AppButton variant="primary" :disabled="patternSaving || !patternName.trim() || !patternCategory" @click="changePattern(patternEdit, 'edit')">{{ patternSaving ? '正在保存…' : '保存错法' }}</AppButton>
-              </div>
-            </div>
-            <FeedbackBanner v-if="patternError" role="alert" tone="error" :description="patternError" />
-            <FeedbackBanner v-if="patternMessage" role="status" tone="info" :description="patternMessage" />
-          </section>
+              <FeedbackBanner v-if="patternError" role="alert" tone="error" :description="patternError" />
+              <FeedbackBanner v-if="patternMessage" role="status" tone="info" :description="patternMessage" />
+            </section>
           </div>
         </div>
-
-        <details ref="propertyEditor" class="qb-tags qb-property-editor"><summary>编辑题目属性 / 选择小节</summary>
-            <header class="qb-section-heading">
-              <div>
-                <h3 id="qb-tags-title">标签核对</h3>
-              </div>
-              <div class="qb-tag-add">
-                <TSelect v-select-input class="app-select" v-model="newTagType" aria-label="要添加的标签类别">
-                  <TOption v-for="type in editableTagTypes" :key="type" :value="type" :label="(tagLabels[type] || type)" />
-                </TSelect>
-                <AppButton type="button" variant="ghost" size="small" @click="addSelectedTag">添加</AppButton>
-              </div>
-            </header>
-
-            <div class="qb-core-tags" aria-label="核心标签完整度">
-              <button
-                v-for="status in coreTagStatus"
-                :key="status.label"
-                type="button"
-                :class="{ 'is-complete': status.complete }"
-                @click="!status.complete && status.type && addTag(status.type)"
-              >
-                <span aria-hidden="true">{{ status.complete ? '✓' : '+' }}</span>
-                {{ status.label }}
-              </button>
-            </div>
-
-
-            <label v-if="curriculum" class="qb-section-picker">
-              <span>精确标定教材小节</span>
-              <TSelect v-select-input class="app-select"
-                :value="selectedSectionId"
-                @change="chooseCurriculumSection($event as string)"
-              >
-                <TOption value="" label="待标定（不猜测）" />
-                <TOptionGroup
-                  v-for="group in curriculumGroups"
-                  :key="group.id"
-                  :label="group.label"
-                >
-                  <TOption
-                    v-for="section in group.chapter.sections"
-                    :key="section.id"
-                    :value="section.id"
-                   :label="(section.label)" />
-                </TOptionGroup>
-              </TSelect>
-
-              <small v-if="hasLegacySection" class="qb-help">
-                当前教材小节来自旧版目录，目录中已找不到，请重新选择。
-              </small>
-            </label>
-
-            <div v-if="tagGroups.length" class="qb-tag-editor">
-              <div
-                v-for="group in tagGroups"
-                :key="group.type"
-                class="qb-tag-group"
-                :data-tone="tagTone(group.type)"
-              >
-                <div class="qb-tag-group__heading">
-                  <strong>{{ group.label }}</strong>
-                  <AppButton type="button" variant="ghost" size="small" @click="addTag(group.type)">添加</AppButton>
-                </div>
-                <div class="qb-tag-group__items">
-                  <div
-                    v-for="{ tag, index } in group.items"
-                    :key="tagKey(tag)"
-                    class="qb-tag-chip"
-                  >
-                    <span
-                      v-if="group.type === 'knowledge_point' && !freshlyAddedTags.has(tag)"
-                      :title="tag.tag_value"
-                    >{{ knowledgeLeafLabel(tag.tag_value) }}</span>
-                    <input class="app-input"
-                      v-else
-                      v-model="tag.tag_value"
-                      maxlength="160"
-                      :aria-label="`${group.label}标签值`"
-                      placeholder="标签值"
-                    ><AppIconButton :label="`移除${tag.tag_value || group.label}标签`"
-
-
-
-                      @click="removeTag(index)"
-                     icon="close" />
-                  </div>
-                </div>
-              </div>
-            </div>
-            <p v-else-if="store.tagDraft.length" class="qb-help">
-              当前仅有历史学生层级标签；它会继续保留，但不再参与新筛选和完整度判断。
-            </p>
-            <p v-else class="qb-help">当前没有标签。</p>
-            <FeedbackBanner v-if="store.writeMessage" :class="{ 'is-error': store.writeState !== 'idle' }" role="status" tone="info" :description="store.writeMessage" />
-            <AppButton
-              variant="primary"
-              :disabled="store.writeState === 'saving' || !validTags()"
-              @click="save"
-            >
-              {{ store.writeState === 'saving' ? '正在保存…' : '保存标签' }}
-            </AppButton>
-          </details>
       </div>
     </template>
   </div>
 </template>
 
 <style scoped>
-.qb-part-heading { margin: 6px 0 2px; padding: 4px 8px; background: var(--color-bg-subtle); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.qb-type-editor { display: grid; gap: 10px; margin-top: 12px; }
+.qb-part-heading { margin: 6px 0 2px; padding: 4px 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.qb-type-editor { display: grid; gap: 10px; margin: 0 0 12px; }
 .qb-type-editor fieldset { max-height: 180px; overflow: auto; border: 1px solid var(--color-border-subtle); }
 .qb-type-editor fieldset label { display: block; font-size: var(--font-size-caption); }
 .qb-task-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 14px 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-subtle); }

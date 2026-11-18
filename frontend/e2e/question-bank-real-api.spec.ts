@@ -11,7 +11,7 @@ test('teacher tags survive saving and reopening through the real API', async ({ 
   await expect(page.locator('.qb-question-card')).toHaveCount(1)
   await page.getByRole('button', { name: '第 1 题', exact: true }).click()
   await expect(page.locator('.qb-annotation')).toBeVisible()
-  await page.getByText('编辑题目属性 / 选择小节', { exact: true }).click()
+  await page.getByRole('button', { name: '编辑标签', exact: true }).click()
   const value = 'TEST-保存后的能力标签'
   await page.getByLabel('能力标签值').last().fill(value)
   await page.getByRole('button', { name: '保存标签', exact: true }).click()
@@ -24,7 +24,7 @@ test('teacher tags survive saving and reopening through the real API', async ({ 
   await expect(page.locator('.qb-question-card')).toHaveCount(1)
   await page.getByRole('button', { name: '第 1 题', exact: true }).click()
   await expect(page.locator('.qb-annotation')).toBeVisible()
-  await page.getByText('编辑题目属性 / 选择小节', { exact: true }).click()
+  await page.getByRole('button', { name: '编辑标签', exact: true }).click()
   await expect(page.getByLabel('能力标签值').last()).toHaveValue(value)
 })
 

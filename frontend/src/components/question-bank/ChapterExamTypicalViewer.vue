@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 
 import {
@@ -29,7 +30,7 @@ const TIER_LABELS: Record<ChapterExamCellColumn, string> = { basic: '基础', mi
 const assembly = useAssemblyStore()
 const index = ref(0)
 const pickIndex = ref(0)
-const showAnswer = ref(false)
+const answerPreview = ref<InstanceType<typeof QuestionAnswerPreview> | null>(null)
 const detail = ref<QuestionBankDetail | null>(null)
 const detailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const detailCache = new Map<number, QuestionBankDetail>()
@@ -83,7 +84,6 @@ function step(delta: number): void {
   if (next < 0 || next >= props.cards.length) return
   index.value = next
   pickIndex.value = 0
-  showAnswer.value = false
 }
 
 function selectTier(tier: ChapterExamCellColumn): void {
@@ -137,7 +137,7 @@ function toggleFirstFigure(): void {
     ?.classList.toggle('is-zoom')
 }
 
-watch([() => question.value?.id, showAnswer], () => void nextTick(sizeFigures))
+watch(() => question.value?.id, () => void nextTick(sizeFigures))
 
 // 快捷键在对话框内捕获；输入控件与嵌套浮层（相似题等）不触发。
 function onKeydown(event: KeyboardEvent): void {
@@ -155,7 +155,7 @@ function onKeydown(event: KeyboardEvent): void {
     selectTier(TIER_ORDER[Number(event.key) - 1]!)
   } else if (event.key === 'a' || event.key === 'A') {
     event.preventDefault()
-    showAnswer.value = !showAnswer.value
+    answerPreview.value?.show()
   } else if (event.key === 'f' || event.key === 'F') {
     event.preventDefault()
     toggleFirstFigure()
@@ -212,22 +212,10 @@ function onOpenChange(open: boolean): void {
             image-alt="题目配图"
             media-mode="detail"
           />
-          <section class="cep-tv-answer">
-            <button
-              type="button"
-              class="cep-tv-answer-toggle"
-              :aria-expanded="showAnswer"
-              @click="showAnswer = !showAnswer"
-            >答案与解析 {{ showAnswer ? '▲' : '▼' }}</button>
-            <div v-if="showAnswer" class="cep-tv-answer-body">
-              <QuestionContentRenderer
-                :blocks="detail?.id === pick.question_id ? detail.rich_content.answer_blocks : undefined"
-                :fallback="detail?.id === pick.question_id ? (detail.answer_text ?? '答案暂未录入') : '答案暂未录入'"
-                image-alt="答案配图"
-                media-mode="detail"
-              />
-            </div>
-          </section>
+          <QuestionAnswerPreview v-if="detail?.id === pick.question_id" ref="answerPreview" :key="pick.question_id"
+            :title="`典型题 · 第 ${detail.question_number || detail.id} 题`" :question="detail" />
+          <StatePanel v-else-if="detailState === 'error' && question" kind="error" title="答案暂时无法读取" retry-label="重试" @retry="retry" />
+          <p v-else-if="question && detailState === 'loading'" role="status">正在读取答案…</p>
         </template>
       </div>
     </div>

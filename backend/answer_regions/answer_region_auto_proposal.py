@@ -15,6 +15,7 @@ from backend.reporting.original_paper_exporter import printed_question_candidate
 from backend.question_id_contract import question_id_coordinates
 
 NAME_ID = "__student_name__"
+_COMPLETE_ANCHOR_CONFIDENCE = 0.90
 _NAME_FOLLOWING_LABELS = ("班级", "考号", "学号", "座号")
 _PAGE_HEADING = re.compile(
     r"^(?:[一二三四五六七八九十\d]+[、.．])?"
@@ -42,13 +43,11 @@ def propose_answer_regions(
             bindings[parent] = parent if parent in catalog.parent_question_ids else value
     parents = set(bindings)
     pages = {}
-    ordered_candidates = []
     for page in ("front", "back"):
         path = page_paths.get(page)
         if path is None:
             continue
-        with Image.open(path) as source:
-            image = np.asarray(source.convert("RGB"))[:, :, ::-1].copy()
+        image = _load_page_image(path)
         height, width = image.shape[:2]
         lines = read_ocr_lines(image, page=page, ocr_engine=ocr_engine)
         candidates = printed_question_candidates(lines, parents)
@@ -65,33 +64,33 @@ def propose_answer_regions(
                 for left, right in inferred
             ):
                 columns = inferred
-        for column, (left, right) in enumerate(columns):
-            strip_right = min(width, left + round((right - left) * 0.35))
-            strip_lines = read_ocr_lines(
-                image[:, left:strip_right].copy(), page=page, ocr_engine=ocr_engine,
-                source_size=(width, height), offset=(left, 0),
-            )
-            candidates.extend(printed_question_candidates(strip_lines, parents))
         # Narrow crops truncate header text; retain the whole-page OCR for the name area.
         if page == "front" and not any("姓名" in line["text"] and line["confidence"] >= 0.55 for line in lines):
             lines.extend(read_ocr_lines(
                 image[:max(1, height // 4)].copy(), page=page, ocr_engine=ocr_engine,
                 source_size=(width, height),
             ))
-        pages[page] = {"size": (width, height), "lines": lines, "columns": columns}
-        for column, (left, right) in enumerate(columns):
-            group = [dict(item, column=column) for item in candidates
-                     if left <= item["x"] <= left + (right - left) * 0.25]
-            merged = []
-            for item in sorted(group, key=lambda item: (-item["confidence"], item["x"])):
-                if any(item["question_id"] == other["question_id"]
-                       and abs(item["y"] - other["y"]) <= max(12, item["h"], other["h"])
-                       for other in merged):
-                    continue
-                merged.append(item)
-            ordered_candidates.extend(sorted(merged, key=lambda item: (item["y"], item["x"])))
+        pages[page] = {"size": (width, height), "lines": lines, "columns": columns, "candidates": candidates}
+        del image
 
-    anchors = _recover_circled_anchors(_increasing_anchors(ordered_candidates), pages, parents)
+    ordered_candidates = _ordered_candidates(pages)
+    anchors = _increasing_anchors(ordered_candidates)
+    # Supplemental OCR is needed for gaps, ambiguous numbers and low-confidence anchors.
+    if (len(ordered_candidates) != len(parents) or len(anchors) != len(parents)
+            or any(item["confidence"] < _COMPLETE_ANCHOR_CONFIDENCE for item in anchors)):
+        for page, data in pages.items():
+            image = _load_page_image(page_paths[page])
+            width, height = data["size"]
+            for left, right in data["columns"]:
+                strip_right = min(width, left + round((right - left) * 0.35))
+                strip_lines = read_ocr_lines(
+                    image[:, left:strip_right].copy(), page=page, ocr_engine=ocr_engine,
+                    source_size=(width, height), offset=(left, 0),
+                )
+                data["candidates"].extend(printed_question_candidates(strip_lines, parents))
+            del image
+        anchors = _increasing_anchors(_ordered_candidates(pages))
+    anchors = _recover_circled_anchors(anchors, pages, parents)
     regions = []
     for page, data in pages.items():
         _, height = data["size"]
@@ -148,6 +147,28 @@ def _columns(candidates: list[dict[str, Any]], width: int) -> list[tuple[int, in
             if not any(item["x"] + item["w"] > split + width * 0.04 for item in left_lines):
                 return [(0, split), (split, width)]
     return [(0, width)]
+
+
+def _load_page_image(path: Path) -> np.ndarray:
+    with Image.open(path) as source:
+        return np.asarray(source.convert("RGB"))[:, :, ::-1].copy()
+
+
+def _ordered_candidates(pages: dict[str, Any]) -> list[dict[str, Any]]:
+    ordered = []
+    for data in pages.values():
+        for column, (left, right) in enumerate(data["columns"]):
+            group = [dict(item, column=column) for item in data["candidates"]
+                     if left <= item["x"] <= left + (right - left) * 0.25]
+            merged = []
+            for item in sorted(group, key=lambda item: (-item["confidence"], item["x"])):
+                if any(item["question_id"] == other["question_id"]
+                       and abs(item["y"] - other["y"]) <= max(12, item["h"], other["h"])
+                       for other in merged):
+                    continue
+                merged.append(item)
+            ordered.extend(sorted(merged, key=lambda item: (item["y"], item["x"])))
+    return ordered
 
 
 def _increasing_anchors(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:

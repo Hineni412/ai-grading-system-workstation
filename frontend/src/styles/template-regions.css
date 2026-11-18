@@ -45,35 +45,21 @@
   width: 3px;
   height: 18px;
 }
-.template-regions-view__messages { min-height: 0; }
-.template-regions-view__auto {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-4);
-  background: var(--color-bg-subtle);
-  font-size: var(--font-size-caption);
-}
-.template-regions-view__auto > div { min-width: 0; overflow-wrap: anywhere; }
-.template-regions-view__auto > button { flex: none; }
-.template-regions-view__auto-progress { display: grid; gap: var(--space-1); }
-.template-regions-view__auto-progress strong { color: var(--color-accent); }
-.template-regions-view__auto-progress progress {
-  width: 100%;
-  height: 6px;
-  margin-block-start: var(--space-1);
-  accent-color: var(--color-accent);
-}
+.template-regions-view__messages { display: grid; min-height: 0; min-width: 0; gap: var(--space-2); }
+.template-regions-view__messages:not(:empty) { padding: var(--space-2) var(--space-3); }
+.template-regions-view__auto { width: fit-content; max-width: 100%; font-size: var(--font-size-dense); }
+.template-regions-view__auto-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.template-regions-view__auto-line strong { font-weight: var(--font-weight-semibold); }
+.template-regions-view__auto-detail { color: var(--color-text-secondary); }
+.template-regions-view__spinner { width: 16px; height: 16px; flex: none; color: var(--color-info); }
 .template-regions-view__state, .template-regions-view__snapshot { padding: var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius); background: var(--color-bg-subtle); }
-.template-regions-view.is-focus-layout .template-upload {
+.template-upload {
   display: grid;
-  gap: var(--space-4);
-  padding-block: var(--space-5);
-  border-block-end: var(--border-width) solid var(--color-border-default);
-  grid-template-columns: minmax(0, 1fr) minmax(300px, .7fr);
+  gap: var(--space-3);
+  padding: var(--space-5);
 }
-.template-upload__intro { display: flex; gap: var(--space-5); }
+.template-upload__intro h2 { font-size: var(--font-size-title); }
+.template-upload__intro p { margin-block-start: var(--space-1); }
 .template-upload__thumbs { display: flex; gap: var(--space-2); }
 .template-upload__thumbs figure { margin: 0; text-align: center; }
 .template-upload__thumbs img {
@@ -86,13 +72,15 @@
 }
 .template-upload__thumbs figcaption { font-size: var(--font-size-caption); }
 .template-upload--has-current {
-  display: block;
-  padding: var(--space-1) var(--space-4);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-block-end: var(--border-width) solid var(--color-border-default);
 }
 .template-upload__current {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -109,11 +97,8 @@
   font-weight: var(--font-weight-medium);
 }
 .template-upload__current-copy strong {
-  overflow: hidden;
   color: var(--color-text-primary);
   font-size: var(--font-size-dense);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .template-upload__current > button {
   min-height: var(--control-height-small);
@@ -147,7 +132,7 @@
 .template-upload__replacement[open] > summary::before {
   transform: rotate(90deg);
 }
-.template-upload__current .template-upload__replacement[open] {
+.template-upload__replacement[open] {
   display: grid;
   grid-column: 1 / -1;
   width: 100%;
@@ -172,51 +157,30 @@
   align-items: center;
   gap: var(--space-3);
 }
-.template-upload__source-summary > div:last-child {
-  display: grid;
-  min-width: 0;
-  gap: var(--space-1);
-}
 .template-upload__source-summary p {
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }
-.template-upload:not(.template-upload--has-current) .template-upload__replacement > summary {
-  display: none;
-}
-.template-upload__form { display: flex; align-items: end; justify-content: end; gap: var(--space-3); }
+.template-upload__form { display: grid; grid-template-columns: minmax(0, max-content) max-content; align-items: end; gap: var(--space-3); justify-items: start; }
 .template-upload__replacement-panel .template-upload__form {
-  flex-wrap: wrap;
-  justify-content: start;
   padding-block-start: var(--space-3);
   border-block-start: var(--border-width) solid var(--color-border-subtle);
 }
-.template-upload__form label span, .template-upload__form legend { display: block; margin-block-end: var(--space-1); font-size: var(--font-size-caption); color: var(--color-text-secondary); }
-.template-upload__form fieldset { display: grid; min-width: 260px; gap: var(--space-1); margin: 0; padding: 0; border: 0; }
-.template-upload__role-options { display: flex; gap: var(--space-1); }
-.template-upload__role-options label {
-  display: inline-flex;
-  min-height: var(--control-height-small);
-  align-items: center;
-  gap: var(--space-1);
-  padding-inline: var(--space-2);
+.template-upload__file, .template-upload__file input { min-width: 0; max-width: 100%; }
+.template-upload__file span, .template-upload__form legend { display: block; margin-block-end: var(--space-1); font-size: var(--font-size-dense); color: var(--color-text-secondary); }
+.template-upload__file input::file-selector-button {
+  min-height: var(--control-height-default);
+  margin-inline-end: var(--space-2);
+  padding-inline: var(--space-3);
   border: var(--border-width) solid var(--input);
   border-radius: var(--radius-control);
   background: var(--card);
-  cursor: pointer;
-}
-.template-upload__role-options label.is-selected {
-  border-color: var(--primary);
-  background: var(--color-accent-subtle);
-  color: var(--primary);
-  font-weight: var(--font-weight-semibold);
-}
-.template-upload__assignment {
   color: var(--color-text-primary);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
 }
-.template-upload__form fieldset > small { color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.template-upload__form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.template-upload__page-role, .template-upload__error { grid-column: 1 / -1; width: fit-content; max-width: 100%; }
+.template-upload__page-role-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
+.template-upload__page-role-heading a { color: var(--primary); text-decoration: underline; }
 .template-region-editor button { min-height: var(--control-height-default); padding-inline: var(--space-3); border: var(--border-width) solid var(--primary); border-radius: var(--radius-control); background: var(--primary); color: var(--card); }
 .template-region-editor button.secondary { border-color: var(--input); background: var(--card); color: var(--color-text-primary); }
 .template-region-editor button:disabled { opacity: .55; }
@@ -322,9 +286,6 @@
   min-height: 0;
   border-radius: 0;
 }
-.template-regions-view.is-focus-layout .template-upload--has-current {
-  padding-block: 3px;
-}
 .template-regions-view__snapshot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); border-color: var(--color-warning); background: var(--color-warning-subtle); }
 .template-regions-view__snapshot--confirmed {
   padding-block: var(--space-2);
@@ -338,8 +299,6 @@
 .template-regions-view__prerequisite p { margin-block: var(--space-2) var(--space-4); color: var(--color-text-secondary); }
 .template-regions-view__choice-actions { display: flex; gap: var(--space-2); margin-block-start: var(--space-2); }
 @media (max-width: 1100px) {
-  .template-upload { grid-template-columns: 1fr; }
-  .template-upload__form { justify-content: start; flex-wrap: wrap; }
   .template-regions-view__ruler { align-items: start; flex-direction: column; gap: var(--space-1); padding-block: var(--space-2); }
   .template-regions-view.is-focus-layout .template-regions-view__ruler {
     min-height: 34px;
@@ -351,9 +310,7 @@
 }
 
 @media (max-width: 760px) {
-  .template-upload__current {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
+  .template-upload--has-current, .template-upload__form { grid-template-columns: minmax(0, 1fr); }
   .template-upload__replacement {
     grid-column: 1 / -1;
     justify-self: end;

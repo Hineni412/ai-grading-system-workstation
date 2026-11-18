@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { computed, ref, watch } from 'vue'
 import AppDialog from '../design-system/AppDialog.vue'
 
@@ -55,13 +56,11 @@ const decidedLabel = computed(() => (decided.value ? kindTag.value?.label ?? '' 
 
 const bankDetail = ref<QuestionBankDetail | null>(null)
 const bankState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
-const answerOpen = ref(false)
 let bankRequest = 0
 
 watch(() => props.item?.matched_question_id, async (questionId) => {
   const request = ++bankRequest
   bankDetail.value = null
-  answerOpen.value = false
   if (!questionId) {
     bankState.value = 'idle'
     return
@@ -155,18 +154,16 @@ function decideBankAnswer(): void {
                   :alt="`${question.question_id} 答案图 ${indexOf + 1}`"
                 >
               </div>
-              <details
-                v-if="answerBlocks.length"
-                class="dup-compare__bank-answer"
-              >
-                <summary>本卷答案</summary>
-                <QuestionContentRenderer
-                  :blocks="answerBlocks"
-                  :fallback="question.answer_preview"
-                  empty-label="答案内容暂未识别。"
-                  media-mode="review"
-                />
-              </details>
+              <QuestionAnswerPreview v-if="answerBlocks.length || question.answer_preview || answerAssets.length"
+                label="本卷答案" :title="`本卷 · ${question.question_id}`">
+                <QuestionContentRenderer :blocks="answerBlocks" :fallback="question.answer_preview"
+                  :supplemental-image-urls="answerAssets.map(asset => asset.asset_url)" empty-label="答案内容暂未识别。"
+                  image-alt="本卷答案图" media-mode="detail" typeset-text />
+                <template #stem>
+                  <QuestionContentRenderer :blocks="questionBlocks" :fallback="question.question_preview"
+                    :supplemental-image-urls="questionAssets.map(asset => asset.asset_url)" media-mode="detail" typeset-text />
+                </template>
+              </QuestionAnswerPreview>
             </section>
 
             <section class="dup-compare__pane">
@@ -183,37 +180,23 @@ function decideBankAnswer(): void {
                   image-alt="题目配图"
                   media-mode="detail"
                 />
-                <details
-                  class="dup-compare__bank-answer"
-                  :open="answerOpen"
-                  @toggle="answerOpen = ($event.target as HTMLDetailsElement).open"
-                >
-                  <summary>题库答案</summary>
-                  <QuestionContentRenderer
-                    :blocks="bankDetail.rich_content.answer_blocks"
-                    :fallback="bankDetail.answer_text"
-                    empty-label="暂未录入答案或解析"
-                    image-alt="答案配图"
-                    media-mode="detail"
-                  />
-                </details>
+                <QuestionAnswerPreview :question="bankDetail" label="题库答案" :title="`题库 · 第 ${bankDetail.question_number || bankDetail.id} 题`" />
               </template>
             </section>
           </div>
 
-          <div
-            v-if="item.kind === 'answer_conflict'"
-            class="dup-compare__answers"
-          >
-            <div>
-              <strong>本卷答案</strong>
-              <p>{{ question.answer_preview || '未识别' }}</p>
+          <QuestionAnswerPreview v-if="item.kind === 'answer_conflict'" label="对照两份答案" :title="`${question.question_id} · 答案对照`">
+            <div class="dup-compare__answers">
+              <div>
+                <strong>本卷答案</strong>
+                <p>{{ question.answer_preview || '未识别' }}</p>
+              </div>
+              <div>
+                <strong>题库答案</strong>
+                <p>{{ item.bank_answer_text || '未提供' }}</p>
+              </div>
             </div>
-            <div>
-              <strong>题库答案</strong>
-              <p>{{ item.bank_answer_text || '未提供' }}</p>
-            </div>
-          </div>
+          </QuestionAnswerPreview>
 
           <footer class="dup-compare__foot">
             <div class="dup-compare__nav">
@@ -377,16 +360,6 @@ function decideBankAnswer(): void {
   font-size: var(--font-size-caption);
 }
 
-.dup-compare__bank-answer {
-  margin-block-start: var(--space-2);
-}
-
-.dup-compare__bank-answer summary {
-  color: var(--color-accent);
-  font-size: var(--font-size-caption);
-  cursor: pointer;
-}
-
 .dup-compare__answers {
   flex: none;
   display: grid;
@@ -402,10 +375,11 @@ function decideBankAnswer(): void {
   border-radius: var(--radius-sm);
 }
 
-.dup-compare__answers strong { font-size: var(--font-size-caption); }
+.dup-compare__answers strong { font-size: var(--font-size-body); }
 .dup-compare__answers p {
   margin: var(--space-1) 0 0;
-  font-size: var(--font-size-caption);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .dup-compare__foot {

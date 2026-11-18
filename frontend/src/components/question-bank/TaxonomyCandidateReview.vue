@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
@@ -1083,16 +1084,7 @@ onBeforeUnmount(() => {
               media-mode="detail"
             />
           </section>
-          <details class="qb-paper-section qb-answer-section">
-            <summary>展开答案与解析</summary>
-            <QuestionContentRenderer
-              :blocks="previewQuestion.rich_content.answer_blocks"
-              :fallback="previewQuestion.answer_text"
-              empty-label="暂未录入答案或解析"
-              image-alt="答案配图"
-              media-mode="detail"
-            />
-          </details>
+          <QuestionAnswerPreview :question="previewQuestion" :title="`第 ${previewQuestion.question_number || previewQuestion.id} 题`" />
         </template>
       </template>
     </SheetContent>

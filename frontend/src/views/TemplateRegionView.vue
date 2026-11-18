@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { LoaderCircle } from '@lucide/vue'
 
 import TemplateRegionEditor from '../components/template-regions/TemplateRegionEditor.vue'
 import TemplateUploadPanel from '../components/template-regions/TemplateUploadPanel.vue'
@@ -13,7 +14,7 @@ import BackButton from '../components/design-system/BackButton.vue'
 import { fetchScoreImportState } from '../api/score-import'
 import { useConfirm } from '../composables/useConfirm'
 import { useTemplateRegionStore } from '../stores/template-regions'
-import type { PageRole } from '../api/template-regions'
+import type { PageRole, UploadPageRole } from '../api/template-regions'
 import '../styles/template-regions.css'
 
 const route = useRoute()
@@ -63,6 +64,15 @@ const commitSummary = computed(() => {
 })
 const missingLabels = computed(() => store.missingQuestionIds
   .map((id) => id === '__student_name__' ? '姓名区' : id).join('、'))
+const autoProcessing = computed(() => store.autoProposalState === 'loading')
+const showAutoFeedback = computed(() => store.editorReady && !store.readOnly
+  && Boolean(autoProcessing.value || store.autoProposalMessage || missingLabels.value))
+const autoFeedbackTone = computed(() => {
+  if (autoProcessing.value) return 'info'
+  if (store.autoProposalState === 'error') return 'error'
+  if (missingLabels.value) return 'warning'
+  return store.autoProposalState === 'ready' ? 'success' : 'info'
+})
 
 async function regenerate(): Promise<void> {
   if (store.editorState.regions.length > 0 || store.workspace?.draft.status === 'compatible') {
@@ -127,14 +137,15 @@ function selectStage(stage: 'draft' | 'source' | 'generation' | 'editor' | 'temp
   }
   void router.push({ path: '/sessions', query: { stage } })
 }
-async function replaceTemplate(file: File, role: PageRole): Promise<void> {
-  if (store.workspace && !await confirm({
+async function replaceTemplate(file: File, role: UploadPageRole): Promise<void> {
+  const sessionId = store.sessionId
+  if (role === 'auto' && store.workspace && !await confirm({
     title: '继续上传新样卷？',
     message: '替换样卷后，旧草稿不会自动套用到新样卷。',
     confirmLabel: '继续上传',
     danger: true,
   })) return
-  void store.upload(file, role)
+  if (sessionId === store.sessionId) void store.upload(file, role)
 }
 async function confirmLeave(): Promise<boolean> {
   return !store.hasUnsavedWork || await confirm({
@@ -212,20 +223,23 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         </div>
       </div>
       <div class="template-regions-view__messages">
-        <div v-if="store.editorReady && !store.readOnly" class="template-regions-view__auto" role="status">
-          <div>
-            <div v-if="store.autoProposalState === 'loading'" class="template-regions-view__auto-progress" aria-busy="true">
-              <strong>正在自动框题，请稍候…</strong>
-              <p>正在识别正反面的题号和姓名区；完成后会显示题框，可取消后手动框选。</p>
-              <progress aria-label="正在识别正反面的题号和姓名区"></progress>
-            </div>
-            <p v-else-if="store.autoProposalMessage">{{ store.autoProposalMessage }}</p>
-            <FeedbackBanner v-if="store.autoProposalState !== 'loading' && missingLabels" role="alert" tone="warning"
-              :description="`未框：${missingLabels}，请补框。未框题目不会被批改。`" />
+        <FeedbackBanner v-if="showAutoFeedback" :tone="autoFeedbackTone" class="template-regions-view__auto">
+          <div class="template-regions-view__auto-line">
+            <template v-if="autoProcessing">
+              <LoaderCircle class="template-regions-view__spinner animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <strong>正在自动框题</strong>
+              <span class="template-regions-view__auto-detail">识别两面的题号和姓名区</span>
+              <AppButton type="button" variant="ghost" size="small" aria-label="取消自动框题"
+                @click="store.cancelAutoProposal">取消</AppButton>
+            </template>
+            <template v-else>
+              <strong>{{ store.autoProposalMessage || '题框待补齐' }}</strong>
+              <AppButton type="button" variant="ghost" size="small" :disabled="!store.canAutoPropose"
+                @click="regenerate">重新自动框题</AppButton>
+            </template>
           </div>
-          <AppButton v-if="store.autoProposalState === 'loading'" type="button" variant="secondary" @click="store.cancelAutoProposal">取消自动框题</AppButton>
-          <AppButton v-else type="button" variant="secondary" :disabled="!store.canAutoPropose" @click="regenerate">重新自动框题</AppButton>
-        </div>
+          <p v-if="!autoProcessing && missingLabels" class="template-regions-view__auto-detail">未框 {{ missingLabels }}。请补框，未框题目不会被批改。</p>
+        </FeedbackBanner>
         <FeedbackBanner v-if="store.errorMessage && !['error', 'conflict'].includes(store.saveState)" role="alert" tone="error" :description="store.errorMessage" />
         <FeedbackBanner v-if="store.draftSyncPending" role="alert" tone="warning"
           :description="store.workspace.draft.reason ?? '样卷正反面已交换，请继续同步草稿。'" />
@@ -246,13 +260,21 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       <TemplateUploadPanel
         :template="store.workspace.template"
         :status="store.uploadState"
+        :error-message="store.uploadError"
         :assignment-status="store.assignmentState"
         :draft-sync-pending="store.draftSyncPending"
         :assignment-needs-retry="store.assignmentNeedsRetry"
         :snapshot-pending="store.snapshotPending"
+        @choose="store.clearUploadFeedback"
         @upload="replaceTemplate"
         @assign="store.assignFirstPageRole"
-      />
+      >
+        <template #actions>
+          <AppButton v-if="store.editorReady && !store.readOnly && !showAutoFeedback"
+            type="button" variant="ghost" size="small" :disabled="!store.canAutoPropose"
+            @click="regenerate">重新自动框题</AppButton>
+        </template>
+      </TemplateUploadPanel>
       <TemplateRegionEditor
         v-if="store.editorReady"
         :key="store.editorEpoch"
@@ -285,8 +307,8 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       <p>样卷题框需要使用已保存的题号和评分依据。返回第 4 步保存后再继续。</p>
       <AppButton type="button" variant="ghost" size="small" @click="router.push('/sessions')">返回评分依据</AppButton>
     </section>
-    <TemplateUploadPanel v-else :template="null" :status="store.uploadState"
-      @upload="replaceTemplate" />
+    <TemplateUploadPanel v-else :template="null" :status="store.uploadState" :error-message="store.uploadError"
+      @choose="store.clearUploadFeedback" @upload="replaceTemplate" />
   </article>
 </template>
 

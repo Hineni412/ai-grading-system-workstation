@@ -25,7 +25,7 @@ const props = defineProps<{ questionId: number; skillLabels?: string[];
 }>()
 
 const workspace = ref<TrainingCriterionWorkspace | null>(null)
-const emit = defineEmits<{ updated: [workspace: TrainingCriterionWorkspace] }>()
+const emit = defineEmits<{ updated: [workspace: TrainingCriterionWorkspace]; saved: [] }>()
 const { confirm } = useConfirm()
 watch(workspace, value => { if (value) emit('updated', value) })
 const loadState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -221,6 +221,7 @@ function validDraft(): boolean {
 }
 
 async function saveDraft(): Promise<boolean> {
+  if (writeState.value !== 'idle') return false
   if (!workspace.value || !validDraft()) {
     message.value = '每个判定点都需要编号、目标和可观察依据。'
     return false
@@ -304,6 +305,7 @@ async function regenerate(): Promise<void> {
 
 watch(() => props.questionId, load, { immediate: true })
 onBeforeUnmount(() => loadController?.abort())
+async function saveAndClose() { if (await saveDraft()) emit('saved') }
 function cancelDraft() { syncEditor(current.value); message.value = '' }
 defineExpose({ saveDraft, cancelDraft })
 </script>
@@ -448,7 +450,7 @@ defineExpose({ saveDraft, cancelDraft })
         <AppButton
           variant="primary"
           :disabled="writeState !== 'idle' || !validDraft()"
-          @click="saveDraft"
+          @click="saveAndClose"
         >
           {{ writeState === 'saving' ? '正在保存…' : '保存' }}
         </AppButton>

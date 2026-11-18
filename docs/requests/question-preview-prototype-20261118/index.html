@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>组卷工作台 · 题目预览原型</title>
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="reader.css">
+  <script defer src="material.js"></script>
+  <script defer src="preview.js"></script>
+</head>
+<body>
+  <header class="appbar">
+    <div class="brand"><img src="../../../frontend/src/assets/brand-mark.svg" alt="">阅知</div>
+    <div class="crumb">题库与组卷 <span>／</span> 组卷工作台</div>
+    <small class="prototype-note">交互原型 · 示例数据</small>
+  </header>
+  <main>
+    <header class="pagehead">
+      <div><div class="eyebrow">班级组卷</div><h1>组卷工作台</h1></div>
+      <div class="basket" aria-live="polite"><span class="basket-icon" aria-hidden="true"></span>试卷篮 <b id="basket-count">0</b> 题</div>
+    </header>
+    <div class="scope"><b>当前配题</b><span>平面直角坐标系</span><i></i><span>坐标与对称</span></div>
+    <div id="workspace">
+      <section class="list-pane" aria-labelledby="list-title">
+        <header class="panehead"><h2 id="list-title">候选题 <small>3</small></h2><span>按当前配题顺序</span></header>
+        <div id="list" class="list-scroll"></div>
+      </section>
+      <aside id="inspector" class="inspector" aria-label="当前候选题预览" hidden></aside>
+    </div>
+  </main>
+  <div id="dock-home"></div>
+  <dialog id="compare" aria-labelledby="compare-title">
+    <div class="compare-shell" id="compare-shell"></div>
+    <div id="dialog-dock"></div>
+  </dialog>
+  <template id="controls">
+    <nav id="dock" aria-label="比较三种原型">
+      <button type="button" data-action="cycle" data-step="-1" aria-label="上一个方案">‹</button>
+      <span class="dock-label">原型</span>
+      <button type="button" data-variant="A"><b>A</b> 侧栏伴读</button>
+      <button type="button" data-variant="B"><b>B</b> 卡内切页</button>
+      <button type="button" data-variant="C"><b>C</b> 双栏对照</button>
+      <button type="button" data-action="cycle" data-step="1" aria-label="下一个方案">›</button>
+    </nav>
+  </template>
+</body>
+</html>

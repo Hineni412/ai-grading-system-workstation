@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>阅卷系统 · 通知样式原型</title>
+  <link rel="stylesheet" href="prototype.css">
+  <link rel="stylesheet" href="screens.css">
+</head>
+<body style="margin: 0; background: #eef0f7">
+<!-- preview:start -->
+<div id="notice-layout">
+  <header class="board-head">
+    <div>
+      <h1>通知样式原型</h1>
+      <p>选一个场景，切换样式对照。页面与操作均使用示例数据。</p>
+    </div>
+    <button class="demo-reset" type="button" data-reset>重置演示</button>
+  </header>
+
+  <div class="board-grid">
+    <aside class="scene-rail">
+      <h2>典型场景</h2>
+      <nav data-scenes aria-label="选择典型场景"></nav>
+      <label class="scene-menu">典型场景 <select data-scene-menu></select></label>
+    </aside>
+
+    <main class="board-main">
+      <div class="scene-intro">
+        <p data-location></p>
+        <h2 data-scene-title></h2>
+      </div>
+      <div class="viz-carousel" data-variants aria-label="通知样式"
+           data-previous-label="上一个样式" data-next-label="下一个样式"></div>
+      <!-- offline:start -->
+      <div class="style-dock-shell">
+        <nav class="style-dock" data-offline-styles aria-label="切换通知样式">
+          <button class="dock-arrow" type="button" data-step="-1" aria-label="上一个样式">‹</button>
+          <span class="dock-options" data-style-options></span>
+          <button class="dock-arrow" type="button" data-step="1" aria-label="下一个样式">›</button>
+        </nav>
+      </div>
+      <!-- offline:end -->
+      <div class="design-note">
+        <span class="design-choice" data-recommendation></span>
+        <p data-rationale></p>
+      </div>
+
+      <details class="usage-index">
+        <summary>查看同类通知出现的位置</summary>
+        <dl>
+          <div><dt>学情与出训练</dt><dd>学情筛选区、出训练页首、同质小组、个性化训练草稿</dd></div>
+          <div><dt>题库与组卷</dt><dd>题库首页、题目列表与详情、标签浏览、试卷库、导入任务、题型候选、训练判定点、班级组卷配题区、试卷篮</dd></div>
+          <div><dt>考试准备与批改</dt><dd>当前考试切换、考试工作台、考试配置草稿、上传拆题、模板划区、扫描预检、复核队列</dd></div>
+          <div><dt>成绩与报告</dt><dd>导入成绩、成绩中心、试卷评价、试卷分配工具、个人报告</dd></div>
+          <div><dt>训练回收</dt><dd>扫描训练答卷、单份答卷判定点台账</dd></div>
+          <div><dt>设置与维护</dt><dd>学生名册及导入、考试记录、AI 服务与诊断、数据与备份、空间清理弹窗</dd></div>
+        </dl>
+      </details>
+    </main>
+  </div>
+  <p class="demo-sr-only" data-announcement aria-live="polite"></p>
+</div>
+<!-- preview:end -->
+<script src="scenes.js"></script>
+<script src="knowledge-screens.js"></script>
+<script src="exam-screens.js"></script>
+<script src="prototype.js"></script>
+</body>
+</html>

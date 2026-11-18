@@ -872,6 +872,7 @@ function closeStudentDrawer(restoreFocus = true): void {
     <PageHeader title="成绩中心" title-id="results-center-title">
       <template #meta>
         <span v-if="results">{{ results.session_name }}</span>
+        <div id="results-paper-assignment-trigger" class="contents"></div>
       </template>
       <template #navigation>
         <nav class="results-rail" aria-label="成绩中心页面">
@@ -925,11 +926,13 @@ function closeStudentDrawer(restoreFocus = true): void {
         </PopoverRoot>
       </template>
     </PageHeader>
+
     <PaperAssignmentTools
-      v-if="activeTab !== 'analysis' && sessionStore.selectedSessionId !== null && !isImportSession"
+      v-if="sessionStore.selectedSessionId !== null && !isImportSession"
       ref="paperAssignmentTools"
       :session-id="sessionStore.selectedSessionId"
       :revision="resultsStore.assignmentRevision"
+      trigger-target="#results-paper-assignment-trigger"
       @changed="closeStudentDrawer()"
     />
 
@@ -942,16 +945,7 @@ function closeStudentDrawer(restoreFocus = true): void {
       :initial-class="analysisInitialClass"
       :import-session="isImportSession"
       @open-student="openStudentById"
-    >
-      <template v-if="sessionStore.selectedSessionId !== null && !isImportSession" #scope-actions>
-        <PaperAssignmentTools
-          ref="paperAssignmentTools"
-          :session-id="sessionStore.selectedSessionId"
-          :revision="resultsStore.assignmentRevision"
-          @changed="closeStudentDrawer()"
-        />
-      </template>
-    </ClassAnalysisPanel>
+    />
 
     <CauseAnalysisPanel
       v-else-if="activeTab === 'causes'"

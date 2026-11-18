@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
 from backend.answer_regions.answer_region_commit_service import (
     AnswerRegionCommitResult,
@@ -61,6 +62,8 @@ from backend.exam_intake.template_upload_service import (
     TemplatePageAssignmentUnsupportedError,
     TemplateUploadError,
     TemplateUploadInProgressError,
+    TemplateUploadPageRole,
+    TemplateUploadPageRoleRequiredError,
     TemplateUploadService,
     TemplateUploadTooLargeError,
 )
@@ -162,7 +165,7 @@ def _public_regions(regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def upload_session_template(
     session_id: int,
     request: Request,
-    first_page_role: Literal["front", "back"],
+    first_page_role: TemplateUploadPageRole = "auto",
     db: GradingRepositoryAccess = Depends(get_grading_db),
     service: TemplateUploadService = Depends(get_template_upload_service),
 ) -> TemplateUploadResponse:
@@ -194,7 +197,8 @@ async def upload_session_template(
                 raise TemplateUploadTooLargeError("template upload is too large")
             chunks.append(chunk)
         pdf_bytes = b"".join(chunks)
-        result = service.upload(
+        result = await run_in_threadpool(
+            service.upload,
             db=db,
             session_id=session_id,
             pdf_bytes=pdf_bytes,
@@ -209,6 +213,8 @@ async def upload_session_template(
             "template_upload_in_progress",
             "Another template upload is already active for this session",
         ) from None
+    except TemplateUploadPageRoleRequiredError:
+        raise ApiError(422, "template_page_role_required", "请核对 PDF 第 1 页并选择正反面。") from None
     except TimeoutError:
         raise _region_lock_timeout_error(session_id) from None
     except TemplateUploadError:

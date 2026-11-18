@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import { ChevronRight, GripVertical } from '@lucide/vue'
@@ -279,8 +280,8 @@ watch(
         </p>
         <section v-for="part in rubricParts" :key="part.partId" class="review-answer-panel__part">
           <h5 v-if="rubricParts.length > 1">{{ part.label || part.partId }}</h5>
-          <details class="review-answer-panel__reference">
-            <summary>参考解答与小问规则</summary>
+          <QuestionAnswerPreview label="参考解答与小问规则" :title="[questionId, part.label || part.partId].filter(Boolean).join(' · ')"
+            :question="preview ? { question_text: preview.text, rich_content: preview.rich_content } : null">
             <dl class="review-answer-panel__details">
               <template v-if="part.reference.standard_answer">
                 <dt>{{ part.points.some(point => point.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</dt>
@@ -299,7 +300,7 @@ watch(
                 <dd><QuestionHtmlBlock :text="finalAnswerText(part.reference)" typeset-text /></dd>
               </template>
             </dl>
-          </details>
+          </QuestionAnswerPreview>
           <details
             v-for="point in part.points"
             :key="`${point.part_id}:${point.step_id}`"

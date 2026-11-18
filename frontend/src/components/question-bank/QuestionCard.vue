@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import AppIconButton from '../design-system/AppIconButton.vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { ChevronDown, Ellipsis } from '@lucide/vue'
 import { Card } from 'tdesign-vue-next'
@@ -32,24 +31,21 @@ const knowledgePoints = computed(() => props.question.labels
 function typeLabel(label: string): string {
   return knowledgeLeafLabel(label).replace(/^题型[·：:]\s*/, '')
 }
-const preview = computed(() => bank.detail?.previews.find(item => item.preview_type === 'question' && item.url))
+const previews = computed(() => bank.detail?.id === props.question.id ? bank.detail.previews.filter(item => item.url) : [])
 async function toggle() { await bank.selectQuestion(expanded.value ? null : props.question.id) }
-function clickHeading(event: MouseEvent) {
-  if ((event.target as HTMLElement).closest('button, a, input, label, details')) return
-  void toggle()
-}
 async function basket() {
   if (assembly.loadState === 'idle') await assembly.load()
   if (inBasket.value) await assembly.removeQuestion(props.question.id)
   else await assembly.addQuestions([props.question.id])
 }
 async function remove() {
+  const id = props.question.id
   if (await confirm({
     title: `把第 ${props.question.question_number || props.question.id} 题移出当前题库？`,
     message: '删除后可立即恢复。',
     confirmLabel: '移出',
     danger: true,
-  })) await bank.deleteCurrent()
+  }) && bank.detail?.id === id) await bank.deleteCurrent()
 }
 watch(expanded, async (value, wasExpanded) => {
   if (!value && wasExpanded && !bank.selectedQuestionId) {
@@ -61,26 +57,29 @@ watch(expanded, async (value, wasExpanded) => {
 </script>
 
 <template>
-  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-entrance': !paperMode && isEntranceQuestion(question.exam_reference), 'is-exam-preferred': question.exam_reference?.status === 'matched', 'is-reference-unrecommended': paperMode && question.exam_reference?.status === 'reference' }">
-    <header class="qb-inline-card__heading" @click="clickHeading">
-      <button ref="heading" class="qb-inline-card__title" type="button" :aria-expanded="expanded" :aria-controls="`qb-annotation-${question.id}`" @click="toggle">第 {{ question.question_number || question.id }} 题</button>
-      <span v-if="!paperMode" class="qb-inline-card__source">{{ question.paper_title || '未命名试卷' }}</span>
+  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-entrance': isEntranceQuestion(question.exam_reference), 'is-exam-preferred': question.exam_reference?.status === 'matched' }">
+    <header class="qb-inline-card__heading">
+      <button ref="heading" class="qb-inline-card__title" type="button" :aria-label="`第 ${question.question_number || question.id} 题`" :aria-expanded="expanded" :aria-controls="`qb-annotation-${question.id}`" @click="toggle">
+        <ChevronDown :size="16" aria-hidden="true" /><strong>第 {{ question.question_number || question.id }} 题</strong>
+        <span v-if="!paperMode" class="qb-inline-card__source" :title="question.paper_title || undefined">{{ question.paper_title || '未命名试卷' }}</span>
+      </button>
       <span v-if="badgeLabel" class="qb-badge-label">{{ badgeLabel }}</span>
-      <TCheckbox v-if="!expanded" class="qb-inline-card__select" :aria-label="`选择第 ${question.question_number || question.id} 题`" :checked="bank.selectedQuestionIds.includes(question.id)" :disabled="bank.selectionIsFull && !bank.selectedQuestionIds.includes(question.id)" @change="checked => bank.toggleQuestionSelection(question.id, checked)">选入</TCheckbox>
-      <AppIconButton size="compact" v-if="!expanded" type="button" class="qb-inline-card__chevron" label="展开题目详情" @click="toggle"><ChevronDown class="qb-caret" aria-hidden="true" /></AppIconButton>
-      <div v-if="expanded" class="qb-inline-card__heading-actions">
-      <template v-if="expanded">
-        <AppButton variant="secondary" @click="basket">{{ inBasket ? '已在试卷篮' : '加入试卷篮' }}</AppButton>
-        <details class="qb-card-menu"><summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="题目更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary><div>
-          <button type="button" @click="emit('similar', question)">相似题</button>
-          <a v-if="preview?.url" :href="preview.url" target="_blank" rel="noopener">打开原卷</a>
-          <button type="button" @click="remove">移出题库</button>
-        </div></details>
-        <AppButton variant="ghost" aria-label="收起题目详情" @click="toggle">收起 ▲</AppButton>
-      </template>
+      <div class="qb-inline-card__heading-actions">
+        <TCheckbox v-if="!expanded" class="qb-inline-card__select" :aria-label="`选择第 ${question.question_number || question.id} 题`" :checked="bank.selectedQuestionIds.includes(question.id)" :disabled="bank.selectionIsFull && !bank.selectedQuestionIds.includes(question.id)" @change="checked => bank.toggleQuestionSelection(question.id, checked)">选入</TCheckbox>
+        <AppButton variant="ghost" size="small" @click="emit('similar', question)">相似题</AppButton>
+        <AppButton variant="secondary" size="small" :aria-pressed="inBasket" @click="basket">{{ inBasket ? '已在试卷篮' : '加入试卷篮' }}</AppButton>
+        <div class="qb-inline-card__more">
+          <details v-if="expanded && bank.detail?.id === question.id" class="qb-card-menu">
+            <summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="题目更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
+            <div>
+              <a v-for="preview in previews" :key="preview.preview_type" :href="preview.url!" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<template v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</template></a>
+              <button type="button" @click="remove">移出题库</button>
+            </div>
+          </details>
+        </div>
       </div>
     </header>
-    <ExamReferenceBadge :assessment="question.exam_reference" />
+    <ExamReferenceBadge compact :assessment="question.exam_reference" />
     <div v-if="!expanded" class="qb-inline-card__collapsed">
       <div class="qb-inline-card__stem"><QuestionContentRenderer :blocks="question.rich_content?.question_blocks" :fallback="question.question_text" image-alt="题目配图" media-mode="list" compact /></div>
       <div class="qb-inline-card__tags">
@@ -93,13 +92,12 @@ watch(expanded, async (value, wasExpanded) => {
       </div>
       <QuestionInsights :question="question" />
       <details v-if="question.duplicate_members?.length" class="qb-duplicate-members"><summary>另有 {{ question.duplicate_members.length }} 道相同题 ▸</summary><p v-for="member in question.duplicate_members" :key="member.id"><AppButton :to="{ path: '/question-bank', query: { tab: 'paper', paper: member.paper_id, question: member.id } }" variant="ghost" size="small" :as="RouterLink">第 {{ member.question_number }} 题 · {{ member.paper_title }}</AppButton></p></details>
-      <footer><small>判定点 {{ question.evidence_point_count ?? '待核对' }}<template v-if="question.criteria_needs_review"> · 判定点待审核</template></small><div class="qb-inline-card__footer-actions"><AppButton type="button" variant="ghost" size="small" @click="toggle">展开标注</AppButton><AppButton type="button" variant="ghost" size="small" @click="emit('similar', question)">相似题</AppButton><AppButton variant="secondary" @click="basket">{{ inBasket ? '已在试卷篮' : '加入试卷篮' }}</AppButton></div></footer>
+      <footer><small>判定点 {{ question.evidence_point_count ?? '待核对' }}<template v-if="question.criteria_needs_review"> · 判定点待审核</template></small></footer>
     </div>
-    <QuestionAnnotationPanel v-else :id="`qb-annotation-${question.id}`" :question="question" @saved="bank.loadQuestions(bank.appliedFilters)"><template #similar><AppButton type="button" variant="ghost" size="small" @click="emit('similar', question)">相似题</AppButton></template></QuestionAnnotationPanel>
+    <QuestionAnnotationPanel v-else :id="`qb-annotation-${question.id}`" :question="question" @saved="bank.loadQuestions(bank.appliedFilters)" />
   </Card>
 </template>
 
 <style scoped>
-.is-reference-unrecommended { background: var(--color-bg-subtle); border-color: var(--color-border-default); border-left: 3px solid var(--color-text-muted); }
 .qb-question-card.is-exam-preferred { border-color: var(--color-accent); }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import {
@@ -159,16 +160,7 @@ onBeforeUnmount(() => controller?.abort())
           />
         </section>
 
-        <details class="question-panel__section">
-          <summary>答案与解析</summary>
-          <QuestionContentRenderer
-            :blocks="detail.rich_content.answer_blocks"
-            :fallback="detail.answer_text"
-            empty-label="暂未录入答案或解析"
-            image-alt="答案配图"
-            media-mode="detail"
-          />
-        </details>
+        <QuestionAnswerPreview :question="detail" :title="`第 ${detail.question_number || detail.id} 题`" />
 
         <section v-if="detail.previews.length" class="question-panel__section">
           <h3>原卷预览</h3>
@@ -225,8 +217,6 @@ onBeforeUnmount(() => controller?.abort())
 .question-panel__facts dd { margin: 0; }
 .question-panel__section { margin-top: var(--space-4); }
 .question-panel__section h3 { margin: 0 0 var(--space-2); }
-.question-panel__section summary { cursor: pointer; font-weight: var(--font-weight-semibold); }
-.question-panel__section summary + * { margin-top: var(--space-2); }
 .question-panel__previews { display: grid; gap: var(--space-2); }
 .question-panel__previews a { color: var(--color-accent-active); }
 .question-panel__tag-groups { display: grid; gap: var(--space-3); }

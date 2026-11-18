@@ -662,6 +662,7 @@ export interface QuestionSolutionEvidenceResponse {
   evidence_version_id: string | null
   status: 'proposed' | 'approved' | 'rejected' | 'superseded' | 'stale' | null
   evidence: QuestionSolutionEvidence | null
+  point_labels?: Record<string, { knowledge: string[]; skills: string[]; prerequisites: string[] }>
   part_assessments?: Array<{ part_id: string; difficulty: number | null; source: string; rationale: string; formula_version?: string; review_note?: string; corrections?: Array<{ field: string; returned: number | string; saved: number }> }>
   assessment_revision?: string | null
 }
@@ -1704,9 +1705,12 @@ export function decodeQuestionSolutionEvidenceResponse(
     !isRecord(value)
     || !hasExactKeys(value, [
       'question_id', 'available', 'evidence_version_id', 'status', 'evidence',
+      ...('point_labels' in value ? ['point_labels'] : []),
       ...('part_assessments' in value ? ['part_assessments'] : []),
       ...('assessment_revision' in value ? ['assessment_revision'] : []),
     ])
+    || !(value.point_labels === undefined || (isRecord(value.point_labels) && Object.values(value.point_labels)
+      .every(group => isRecord(group) && isStringArray(group.knowledge) && isStringArray(group.skills) && isStringArray(group.prerequisites))))
     || !(value.assessment_revision === undefined || value.assessment_revision === null || typeof value.assessment_revision === 'string')
     || !(value.part_assessments === undefined || (Array.isArray(value.part_assessments)
       && value.part_assessments.every(part => isRecord(part)

@@ -67,7 +67,7 @@ function collapseOnBlank(event: MouseEvent) {
   const target = event.target
   if (!card || !(target instanceof Element) || !window.getSelection()?.isCollapsed) return
   if (!target.matches(card.contains(target) ? BLANK_IN_CARD : '.qb-ledger, .qb-question-list')) return
-  if (card.querySelector('.qb-annotation.is-editing, details.qb-property-editor[open]')) return
+  if (card.querySelector('.qb-annotation.is-editing')) return
   void store.selectQuestion(null)
 }
 </script>

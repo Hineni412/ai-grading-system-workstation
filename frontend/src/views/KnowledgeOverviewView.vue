@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
+import { ChevronDown } from '@lucide/vue'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { assemblyApi, type AssemblyQuestion } from '../api/assembly'
@@ -9,6 +11,7 @@ import AppButton from '../components/design-system/AppButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
+import StatusBadge from '../components/design-system/StatusBadge.vue'
 import KnowledgeTrainingTabs from '../components/knowledge-training/KnowledgeTrainingTabs.vue'
 import OverviewItemCards from '../components/knowledge-overview/OverviewItemCards.vue'
 import OverviewScopeBar from '../components/knowledge-overview/OverviewScopeBar.vue'
@@ -60,6 +63,9 @@ const related = computed(() => !typeMode.value && overview.value && selected.val
 const keyStepStats = computed(() => store.keyStepStats)
 const keyStepStatsLoading = computed(() => store.keyStepState === 'loading')
 const showsKeySteps = computed(() => view.value === 'students' || selected.value?.kind === 'type')
+const keyStepPublicationPending = computed(() => showsKeySteps.value && store.keyStepPublicationPending)
+const showRefreshStatus = computed(() => store.publicationPending
+  || keyStepPublicationPending.value || (showsKeySteps.value && store.keyStepState === 'error'))
 const definitionOpen = ref(false)
 const definitionClamped = ref(false)
 const keyStepsAll = ref(false)
@@ -100,7 +106,9 @@ function chapterItems(items: TrainingOverviewNode[]) {
 }
 
 function refreshOverview(): void {
-  void store.load(curriculum.selectedVolumeId, true)
+  if (store.publicationPending || store.loadState === 'error' || store.loadState === 'stale-error') {
+    void store.load(curriculum.selectedVolumeId, true)
+  }
   if (showsKeySteps.value) store.ensureKeySteps(curriculum.selectedVolumeId, true)
 }
 
@@ -222,7 +230,8 @@ function onBlank(event: MouseEvent) {
   if (!target.closest('button, [role="button"], summary, a, input, tr, .mastery-map-drawer, .overview-scope-definition')) void close()
 }
 function onEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || document.querySelector('.app-dialog')) return
+  if (event.key !== 'Escape' || event.defaultPrevented || !selectedKey.value
+    || document.querySelector('.app-dialog, .overview-refresh-popover[data-state="open"]')) return
   event.preventDefault()
   void close()
 }
@@ -275,6 +284,24 @@ onBeforeUnmount(() => {
       <template #navigation><KnowledgeTrainingTabs /></template>
     </PageHeader>
     <OverviewScopeBar :weak-share-note="studentMetricNote">
+      <template #scope-status>
+        <div v-if="overview && showRefreshStatus && store.loadState !== 'stale-error'" class="overview-refresh-status">
+          <PopoverRoot>
+            <PopoverTrigger type="button" class="overview-refresh-trigger" aria-label="查看学情更新说明">
+              <StatusBadge tone="info" :label="store.publicationPending || keyStepPublicationPending ? '待更新' : '统计暂不可用'" aria-hidden="true" />
+              <ChevronDown :size="13" aria-hidden="true" />
+            </PopoverTrigger>
+            <PopoverPortal>
+              <PopoverContent class="overview-refresh-popover fx-popover"
+                align="start" :side-offset="6" :collision-padding="12" aria-label="学情刷新说明">
+                <p>{{ store.publicationPending || keyStepPublicationPending ? '发布后会更新，也可以手动更新学情。' : '关键步骤统计暂时无法读取，可以重试。' }}</p>
+                <AppButton variant="ghost" size="small" :disabled="store.loadState === 'loading' || keyStepStatsLoading" @click="refreshOverview">更新学情</AppButton>
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
+          <span v-if="store.publicationPending || keyStepPublicationPending" role="status">{{ store.publicationPending ? '当前显示上次结果' : keyStepStats ? '关键步骤显示上次结果' : '等待关键步骤统计发布' }}</span>
+        </div>
+      </template>
       <div v-if="overview" class="overview-view-switch">
         <div class="app-segmented" role="group" aria-label="学情视图">
           <button type="button" :aria-pressed="view === 'students'" :class="{ 'is-active': view === 'students' }" @click="router.replace({ name: 'knowledge-overview', query: { view: 'students' } })">看学生</button>
@@ -299,13 +326,6 @@ onBeforeUnmount(() => {
         title="当前显示上次成功读取的结果，最新内容暂时无法确认。"
         action-label="重新加载"
         @action="refreshOverview"
-      />
-      <FeedbackBanner
-        v-if="showsKeySteps && store.keyStepState === 'error' && !store.keyStepPublicationPending"
-        tone="warning"
-        title="关键步骤统计暂时无法读取"
-        action-label="重试关键步骤"
-        @action="store.ensureKeySteps(curriculum.selectedVolumeId, true)"
       />
       <KeepAlive>
         <StudentStandingView v-if="view === 'students'" :overview="overview" :stuck-counts="keyStepStats?.student_stuck_counts ?? null" />

@@ -69,6 +69,9 @@ def _selected_editor_snapshot(payload: dict[str, Any], session_id: str | int, di
     db_path = Path(payload["editor_grading_db_path"])
     if not db_path.is_absolute():
         db_path = (directory / db_path).resolve()
+    elif directory.match("config/uploaded") and db_path.parent.name == "databases":
+        # Legacy snapshots stored the previous installation's database path.
+        db_path = (directory.parent.parent / "databases" / db_path.name).resolve()
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
         row = conn.execute("SELECT rubric_path FROM grading_sessions WHERE id=?", (int(session_id),)).fetchone()
     if row is not None and row[0]:

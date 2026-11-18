@@ -90,6 +90,41 @@ def _skill_nodes(conn: sqlite3.Connection, release_id: str | None, keys=None) ->
         parameters)}
 
 
+def point_display_labels(db_path: Path, version: str) -> dict[str, dict[str, list[str]]]:
+    """Resolve this card's adopted links against the vocabulary used by those links."""
+    from question_bank.solution_evidence.part_assessments import reading
+
+    with reading(db_path) as conn:
+        points = load_point_links(db_path, [version], None, connection=conn).get(version, {})
+        links = [link for group in points.values() for link in group
+                 if link.resolution_status == "resolved" and link.stable_key]
+        if not links:
+            return {}
+        names = _skill_nodes(conn, links[0].graph_release_id, {link.stable_key for link in links})
+    result = {}
+    for point_id, group in points.items():
+        labels = {"knowledge": [], "skills": [], "prerequisites": []}
+        for link in group:
+            key = link.stable_key
+            if link.resolution_status != "resolved" or not key or is_type_key(key):
+                continue
+            node = curriculum_knowledge_node(key) or {}
+            if link.role == "supporting_prerequisite":
+                field = "prerequisites"
+            elif link.role == "direct" and key.startswith("sk_"):
+                field = "skills"
+            elif link.role == "direct" and node.get("level") == 3:
+                field = "knowledge"
+            else:
+                continue
+            name = short_node_name(str(names.get(key, {}).get("display_name") or node.get("label") or ""))
+            if name and name not in labels[field]:
+                labels[field].append(name)
+        if any(labels.values()):
+            result[point_id] = labels
+    return result
+
+
 def load_skill_inventory(conn: sqlite3.Connection, question_ids=None, *, include_nodes: bool = True) -> dict[str, Any]:
     """只读题目归属和节点；不打开题目正文或图片。"""
     active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()

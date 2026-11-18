@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { ArrowUp, ArrowDown } from '@lucide/vue'
+import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -11,8 +13,6 @@ import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vu
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import {
   SHEET_CHUNK_SIZE,
-  analysisBlocks,
-  analysisFallback,
   answerSpaceLines,
   canonicalTypeGroup,
   extractPrintedAnswer,
@@ -32,27 +32,13 @@ const wrapRef = ref<HTMLElement | null>(null)
 // 显示题目信息：抽屉默认开，整页默认关；由局部勾选切换。
 const metaOn = ref(props.showMeta ?? props.variant === 'drawer')
 
-// 教师版答案：默认收起为两行，可逐题展开或用分段器全部展开。
-const answerMode = ref<'collapsed' | 'expanded'>('collapsed')
-const answerOverrides = ref(new Map<number, boolean>())
-function answerOpen(questionId: number): boolean {
-  return answerOverrides.value.get(questionId) ?? answerMode.value === 'expanded'
-}
-function toggleAnswer(questionId: number): void {
-  const next = new Map(answerOverrides.value)
-  next.set(questionId, !answerOpen(questionId))
-  answerOverrides.value = next
-}
-function setAnswerMode(mode: 'collapsed' | 'expanded'): void {
-  answerMode.value = mode
-  answerOverrides.value = new Map()
-}
 function setPreviewMode(mode: 'student' | 'teacher'): void {
   void assembly.updateSettings({ preview_mode: mode })
 }
 
 // 题号与轨道按卷面显示顺序编号（与导出的卷面阅读顺序一致）。
 const displayQuestions = computed(() => sheetSections.value.flatMap((section) => section.questions))
+const visibleAnswers = ref(SHEET_CHUNK_SIZE)
 const displayIndexById = computed(() => {
   const map = new Map<number, number>()
   displayQuestions.value.forEach((question, index) => map.set(question.id, index + 1))
@@ -72,13 +58,6 @@ function metaLine(question: AssemblyQuestion): string {
 function printedAnswer(question: AssemblyQuestion): string | null {
   return extractPrintedAnswer(question.answer_text ?? '')
 }
-function answerBlocksFor(question: AssemblyQuestion) {
-  return analysisBlocks(question.rich_content?.answer_blocks)
-}
-function answerFallbackFor(question: AssemblyQuestion): string {
-  return analysisFallback(question.answer_text)
-}
-
 // ↑/↓：按显示顺序移动；题型归组时只在同组相邻题之间移动。
 function canMoveDisplay(question: AssemblyQuestion, direction: -1 | 1): boolean {
   if (assembly.draft.layout_mode === 'grouped_by_type') {
@@ -263,10 +242,16 @@ onBeforeUnmount(() => observer?.disconnect())
         <button type="button" :aria-pressed="assembly.draft.preview_mode !== 'teacher'" @click="setPreviewMode('student')">学生版</button>
         <button type="button" :aria-pressed="assembly.draft.preview_mode === 'teacher'" @click="setPreviewMode('teacher')">教师版</button>
       </div>
-      <div v-if="assembly.draft.preview_mode === 'teacher'" class="app-segmented" role="group" aria-label="答案展开方式">
-        <button type="button" :aria-pressed="answerMode === 'collapsed'" @click="setAnswerMode('collapsed')">答案收起</button>
-        <button type="button" :aria-pressed="answerMode === 'expanded'" @click="setAnswerMode('expanded')">全部展开</button>
-      </div>
+      <QuestionAnswerPreview v-if="assembly.draft.preview_mode === 'teacher' && displayQuestions.length" label="全卷答案" title="教师版 · 全卷答案">
+        <section v-for="(question, index) in displayQuestions.slice(0, visibleAnswers)" :key="question.id" class="aps-answer-entry">
+          <h3>第 {{ index + 1 }} 题</h3>
+          <QuestionContentRenderer :blocks="question.rich_content?.answer_blocks" :fallback="question.answer_text"
+            empty-label="暂未录入答案" image-alt="试卷答案配图" media-mode="detail" typeset-text />
+        </section>
+        <AppButton v-if="displayQuestions.length > visibleAnswers" variant="ghost" @click="visibleAnswers += SHEET_CHUNK_SIZE">
+          继续查看后 {{ Math.min(SHEET_CHUNK_SIZE, displayQuestions.length - visibleAnswers) }} 题
+        </AppButton>
+      </QuestionAnswerPreview>
       <TCheckbox class="aps-meta-toggle" v-model="metaOn">显示题目信息</TCheckbox>
     </div>
     <div class="aps-wrap">
@@ -361,27 +346,11 @@ onBeforeUnmount(() => observer?.disconnect())
               aria-hidden="true"
             ></div>
             <div v-if="assembly.draft.preview_mode === 'teacher'" class="assembly-sheet__answer aps-answer">
-              <template v-if="!answerOpen(question.id) && printedAnswer(question)">
-                <div class="aps-answer__short">
-                  <strong>答案：</strong>
-                  <QuestionHtmlBlock :html="printedAnswer(question)!" typeset-text />
-                </div>
-                <button type="button" class="aps-answer__toggle" @click="toggleAnswer(question.id)">看解析</button>
-              </template>
-              <template v-else>
-                <strong>答案与解析</strong>
-                <div class="aps-answer__body" :class="{ 'is-clamped': !answerOpen(question.id) }">
-                  <QuestionContentRenderer
-                    :blocks="answerBlocksFor(question)"
-                    :fallback="answerFallbackFor(question)"
-                    empty-label="暂未录入答案"
-                    image-alt="试卷答案配图"
-                    media-mode="paper"
-                    dense
-                  />
-                </div>
-                <button type="button" class="aps-answer__toggle" @click="toggleAnswer(question.id)">{{ answerOpen(question.id) ? '收起答案' : '展开' }}</button>
-              </template>
+              <div v-if="printedAnswer(question)" class="aps-answer__short">
+                <strong>答案：</strong>
+                <QuestionHtmlBlock :html="printedAnswer(question)!" typeset-text />
+              </div>
+              <QuestionAnswerPreview :title="`试卷第 ${displayIndexById.get(question.id)} 题`" :question="question" />
             </div>
           </div>
           <p v-if="!section.questions.length" class="aps-empty">拖到这里</p>

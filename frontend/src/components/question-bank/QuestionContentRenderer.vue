@@ -290,9 +290,7 @@ function adjustZoom(delta: number): void {
 }
 
 function handleViewerKey(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    closeImage()
-  } else if (event.key === '+' || event.key === '=') {
+  if (event.key === '+' || event.key === '=') {
     adjustZoom(.25)
   } else if (event.key === '-') {
     adjustZoom(-.25)
@@ -463,11 +461,12 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 
     <AppDialog
       :open="Boolean(activeImageUrl)"
+      class="question-image-dialog"
       :title="`${activeImageAlt || imageAlt}大图查看`"
       layout="fullscreen"
       hide-header
       @update:open="(value: boolean) => { if (!value) closeImage() }"
-      @keydown="handleViewerKey"
+      @keydown.stop="handleViewerKey" @keydown.esc.prevent="closeImage"
     >
       <div
         v-if="activeImageUrl"
@@ -494,6 +493,11 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
     </AppDialog>
   </div>
 </template>
+
+<style>
+.app-dialog-overlay:has(+ .question-image-dialog) { z-index: 1220; }
+.app-dialog.question-image-dialog { z-index: 1221; }
+</style>
 
 <style scoped>
 .question-content {

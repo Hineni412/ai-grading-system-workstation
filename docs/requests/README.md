@@ -11,6 +11,7 @@
 | 状态流程改进完成清单 | [使用者完整清单](state-machine-improvements-20261113.html)、[文字清单](state-machine-improvements-20261113.md) | 42 项已按 13 批实施验收，29 项保留；逐项列明实际结果与验证范围 |
 | AI 自动化开发 | [公开案例与本项目建议](ai-automation-primary-sources-20261110.md) | 郭宇与 yetone 的公开流程、现有复用基础及先从实际问题形成候选的建议；尚未启用自动开发或定时任务 |
 | 班级选择控件 | [12处入口与复用依据](class-selector-unification-investigation-20261109.md) | 9处单选共用班级筛选，两处多选共用勾选外观，导入保留对应下拉；当前界面规则见样式文档，未分班的独立筛选契约沿用原状 |
+| 通知样式 | [可切换原型](notification-layout-prototype-20261117/index.html)、[出现位置与样式建议](notification-layout-prototype-20261117/README.md) | 使用合成数据比较 12 个典型场景的现状与备选 |
 | 扫描图像增强 | [算法调查与匿名实验](scan-image-enhancement-research-20261105.md) | 比较黑笔、打印题干、铅笔作图的对比度、细线与噪声；候选算法尚未接入，实际选择规则见考试阅卷文档 |
 | 试卷删除与共用题保留 | [删除优化设计与验证](paper-delete-optimization-design-20261105.md) | 按现有引用关系删除独有题，保留共用题及资料；实现约定和标明输入范围的性能验证，当前行为以题库产品文档为准 |
 | 作答要求与评分标准 | [题面任务与判定点对应方案](answer-requirements-and-rubric-plan-20261105.md) | 区分题面要求与参考解析，说明混合小问、结果判定、整数赋分和既有代码修复的验证边界；不代表全题库已经核查完成 |

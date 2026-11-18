@@ -751,7 +751,13 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             missing.append('skills')
         if qid not in snapshot.get('primary_types', {}):
             missing.append('types')
-        if not snapshot.get('knowledge_coverage_by_question', snapshot.get('knowledge_by_question', {})).get(qid):
+        version = profiles_all.get(qid, {}).get('evidence_version_id')
+        pending_point_knowledge = any(
+            field == 'knowledge' and pid and marker.get('evidence_version_id') == version
+            and marker.get('scope', {}).get('graph_release_id') == snapshot.get('release')
+            and marker.get('state') not in {'matched', 'no_match'} and (qid, version, pid) not in fine_points
+            for (field, pid), marker in intake_marks.get(qid, {}).items())
+        if pending_point_knowledge or not snapshot.get('knowledge_coverage_by_question', snapshot.get('knowledge_by_question', {})).get(qid):
             missing.append('knowledge_points')
         attribute_gaps = [field for field, pid in intake_marks.get(qid, {})
                           if field in ATTRIBUTES and not pid and (qid, field) not in attribute_present]
@@ -919,7 +925,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                     no_match['skills'] = f'{len(gap_points)} 个判定点已核对六册，无合适关键步骤'
                 knowledge_reasons = {pid: reason for (field, pid), reason in full_unmatched.items() if field == 'knowledge'}
                 required_points = {point['evidence_point_id'] for part in verified.get(qid, profile).get('evidence', {}).get('parts', [])
-                                   for point in part.get('evidence_points', [])}
+                                   for point in part.get('evidence_points', [])
+                                   if (qid, profile.get('evidence_version_id'), point['evidence_point_id']) not in fine_points}
                 if 'knowledge_points' in missing and required_points and required_points <= set(knowledge_reasons):
                     no_match['knowledge_points'] = '已核对六册，无合适细项知识点'
                 attribute_reasons = {field: reason for (field, pid), reason in full_unmatched.items()

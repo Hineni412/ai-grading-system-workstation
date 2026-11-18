@@ -3,6 +3,7 @@ import json
 import copy
 from dataclasses import replace
 from pathlib import Path
+from shutil import copytree
 import pytest
 import path_manager
 from fastapi.testclient import TestClient
@@ -352,6 +353,23 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
             document.new_page(width=512, height=384).insert_text((32, 24), f"{label} page 2")
             return document.tobytes()
 
+    # A back-first scan is assigned from local header evidence and survives reopening.
+    header_box = [[10, 10], [150, 10], [150, 30], [10, 30]]
+    headers = iter([([[header_box, "试卷（反面）", 0.99]], 0),
+                    ([[header_box, "试卷（正面）", 0.99]], 0)])
+    with monkeypatch.context() as recognition:
+        recognition.setattr("backend.document_parsing.local_ocr.get_local_ocr",
+                            lambda: lambda image: next(headers))
+        automatic = client.post(f"{session_url}/template", content=two_page_template("TEST-auto"),
+                                headers=upload_headers)
+    assert automatic.status_code == 201, automatic.text
+    assert automatic.json()["first_page_role"] == "back"
+    assert [(automatic.json()["pages"][side]["width"], automatic.json()["pages"][side]["height"])
+            for side in ("front", "back")] == [(820, 615), (615, 820)]
+    reopened_auto = client.get(f"{session_url}/regions/workspace").json()
+    assert reopened_auto["template"] == automatic.json()
+    assert reopened_auto["formal_regions"] == []
+
     uploaded_template = client.post(f"{session_url}/template?first_page_role=front",
                                     content=two_page_template("Original"), headers=upload_headers)
     assert uploaded_template.status_code == 201, uploaded_template.text
@@ -366,6 +384,18 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     assert draft.status_code == 200, draft.text
     assert draft.json()["issues"] == []
     assert client.get(f"{session_url}/regions/readiness").json()["template_ready"] is False
+
+    # Uncertain auto-detection leaves the current template and saved draft intact.
+    current_template = db.templates.get_session_template(session_id)
+    current_draft = draft_file.read_bytes()
+    with monkeypatch.context() as recognition:
+        recognition.setattr("backend.document_parsing.local_ocr.get_local_ocr", lambda: lambda image: ([], 0))
+        uncertain = client.post(f"{session_url}/template", content=two_page_template("TEST-uncertain"),
+                                headers=upload_headers)
+    assert uncertain.status_code == 422, uncertain.text
+    assert uncertain.json()["error"]["code"] == "template_page_role_required"
+    assert db.templates.get_session_template(session_id) == current_template
+    assert draft_file.read_bytes() == current_draft
 
     save_draft = AnswerRegionDraftService.save
     injected = False
@@ -702,7 +732,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     from PIL import Image
 
     # A Word drawing reused in both the stem and answer must survive upload,
-    # reopening, and both public image previews without a role collision.
+    # reopening after relocation, and both public image previews without a role collision.
     picture = BytesIO()
     Image.new("RGB", (32, 32), "white").save(picture, format="PNG")
     illustrated = Document()
@@ -721,16 +751,21 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     shared_image = client.post(f"/api/sessions/{session_id}/config/sources",
         content=combined.getvalue(), headers={"x-upload-filename": "shared-image.docx"})
     assert shared_image.status_code == 201, shared_image.json()
-    reopened_image = client.get(f"/api/sessions/{session_id}/config/sources/active")
-    assert reopened_image.status_code == 200
+    source_group = Path("config_sources") / f"session-{session_id}"
+    moved_upload = tmp_path / "TEST-moved" / "uploaded"
+    copytree(tmp_path / "uploaded" / source_group, moved_upload / source_group)
+    image_url = f"/api/sessions/{session_id}/config/sources/{shared_image.json()['source_id']}/questions/Q1/assets"
+    with monkeypatch.context() as moved:
+        moved.setitem(client.app.dependency_overrides, get_config_source_service, lambda: ConfigSourceService(moved_upload))
+        reopened_image = client.get(f"/api/sessions/{session_id}/config/sources/active")
+        assert reopened_image.status_code == 200
+        stem_image = client.get(f"{image_url}/question/0")
+        answer_image = client.get(f"{image_url}/answer/0")
     assert reopened_image.json() == shared_image.json()
     image_question = reopened_image.json()["questions"][0]
     assert reopened_image.json()["ambiguous_assets"] == []
     assert not image_question["parse_warnings"]
     assert image_question["has_question_asset"] and image_question["has_answer_asset"]
-    image_url = f"/api/sessions/{session_id}/config/sources/{shared_image.json()['source_id']}/questions/Q1/assets"
-    stem_image = client.get(f"{image_url}/question")
-    answer_image = client.get(f"{image_url}/answer")
     assert stem_image.status_code == answer_image.status_code == 200
     assert stem_image.content == answer_image.content == picture.getvalue()
 
@@ -1058,9 +1093,22 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     assert added_id in {point["point_id"] for point in pending_item["skill_gap_points"]}
     assert pending["completion_summary"]["classification_pending_count"] == 1
     assert not any("score" in key for part in bank_after_failure["parts"] for point in part["evidence_points"] for key in point)
-    envelope = json.loads((tmp_path / "uploaded" / f"evidence_snapshot-{session_id}.json").read_text(encoding="utf-8"))
+    snapshot_name = f"evidence_snapshot-{session_id}.json"
+    envelope = json.loads((tmp_path / "uploaded" / snapshot_name).read_text(encoding="utf-8"))
     assert len(envelope["editor_publications"]) == 1
     assert not Path(envelope["editor_grading_db_path"]).is_absolute()
+    before_move = client.get(url)
+    assert before_move.status_code == 200
+    # An older snapshot stores the original installation's full database path.
+    envelope["editor_grading_db_path"] = str(tmp_path / "TEST-old" / "user_data" / "databases" / db.db_path.name)
+    moved_upload = tmp_path / "config" / "uploaded"
+    moved_upload.mkdir(parents=True)
+    (moved_upload / snapshot_name).write_text(json.dumps(envelope), encoding="utf-8")
+    with monkeypatch.context() as moved:
+        moved.setitem(client.app.dependency_overrides, get_upload_config_dir, lambda: moved_upload)
+        reopened = client.get(url)
+    assert reopened.status_code == 200
+    assert reopened.json() == before_move.json()
     from backend.domain_models import GradingResult, QuestionGradingDetail
     from backend.repositories.students import StudentRecord
     db.students.upsert_students([StudentRecord("TEST-evidence-student", "TEST-student")])

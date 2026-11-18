@@ -18,6 +18,38 @@ ATTRIBUTES = ('ability', 'method', 'thought', 'model', 'special_type')
 FIELDS = ('types', 'knowledge', 'skills', *ATTRIBUTES)
 MARKER = 'intake_classification'
 
+POINT_KNOWLEDGE_RULES = (
+    '逐个判定点独立选知识点。先从目标和可观察依据中指出本步实际完成的数学操作，再选直接描述该操作的教材细项。'
+    '没有贴切的细项就让该步的知识点留空，不拿主题型、章、小节、上一步的操作或整题的宽词填补。'
+    '提交前对照同题中重复使用的知识词：每一步都要能单独说明为什么这个词贴切；'
+    '重复做同一种操作可以用同一个词，动作不同要分别核对。'
+    '例如 √4=2 查求算术平方根，|−3|=3 查求绝对值，2²=4 查乘方，2+3−4=1 查加减混合运算。'
+    '只有该步确实综合多种运算时才选相应混合运算词。两步分别求 |−3| 和 |−5| 可以同标求绝对值。'
+    '知识点留空时仍独立判断关键步骤，前置只标该步确实依赖的内容。'
+)
+
+# Only reject a mixed-operation term when the entire target is a single
+# numeric operation. A radical inside a longer expression proves nothing.
+_NUMBER = r'[+\-−]?(?:\d+(?:\.\d+)?)'
+_SINGLE_OPERATION = re.compile(
+    rf'(?:求出?|计算|化简)?(?:'
+    rf'(?:√|\\sqrt)(?:\{{{_NUMBER}\}}|\({_NUMBER}\)|{_NUMBER})|'
+    rf'\|{_NUMBER}\||'
+    rf'(?:\({_NUMBER}\)|\d+(?:\.\d+)?)(?:\^(?:\{{{_NUMBER}\}}|{_NUMBER})|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|'
+    rf'{_NUMBER}的(?:算术平方根|绝对值))'
+    rf'(?:[=＝]{_NUMBER})?[。.]?'
+)
+
+
+def overly_broad_calculation(point, key):
+    """A stand-alone root, absolute value or power cannot evidence mixed operations."""
+    term = curriculum_knowledge_node(key) or {}
+    if term.get('level') != 3 or '混合运算' not in term['label']:
+        return False
+    target = ''.join(str(point.get('target') or '').split()).strip('$')
+    target = target.replace(r'\left', '').replace(r'\right', '').replace('｜', '|')
+    return _SINGLE_OPERATION.fullmatch(target) is not None
+
 
 def valid_no_match_reason(reason):
     return (isinstance(reason, str) and len(reason.strip()) >= 6
@@ -184,8 +216,6 @@ def build_completion_work(db_path, data_root, ids, governance):
             # Optional blank fields are not gaps. A proposed term is an explicit failed match.
             if not existing.get(field) and (field == 'ability' or saved.get(qid, {}).get((field, ''))):
                 add(field)
-        knowledge_missing = not any((curriculum_knowledge_node(link.stable_key) or {}).get('level') == 3
-            for rows in effective.values() for link in rows if link.resolution_status == 'resolved')
         teacher = any(link.source_kind == 'teacher' for rows in effective.values() for link in rows)
         from question_bank.services.exam_reference import is_entrance_paper
         entrance = is_entrance_paper(question.tagging_context.to_dict())
@@ -195,10 +225,9 @@ def build_completion_work(db_path, data_root, ids, governance):
                 existing_links = effective.get(pid, ())
                 if teacher:
                     continue
-                previously_missing = saved.get(qid, {}).get(('knowledge', pid))
-                if knowledge_missing or (previously_missing and not any(
+                if not any(
                         (curriculum_knowledge_node(link.stable_key) or {}).get('level') == 3
-                        for link in existing_links if link.resolution_status == 'resolved')):
+                        for link in existing_links if link.resolution_status == 'resolved'):
                     add('knowledge', pid, part['part_id'], point)
                 if (not entrance and part.get('response_mode') != 'exact_objective'
                         and pid not in reviews.get(version, {})
@@ -240,7 +269,7 @@ COMPLETION_RULES = (
     '其他字段选择本题实际使用且符合定义的词。候选不足、题面文字相近均不能强行选词。'
     '明确检查完整词表后确无合适词，term_ids 才能为空，并在 reason 说明具体数学内容与候选不适用的理由。'
     '不能把缺资料、无法判断、调用失败或漏回说成无匹配。其余结果 reason 可为空。'
-)
+) + POINT_KNOWLEDGE_RULES
 
 
 def receive_completion(parsed):
@@ -327,8 +356,14 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
                 and role in {'direct', 'supporting_prerequisite'}
                 and len(ids) <= (3 if field == 'knowledge' else 2 if field in ATTRIBUTES else 1)
                 and (bool(ids) or valid_no_match_reason(reason)) and (field, pid) not in duplicates)
-            if not valid:
-                record.update(state='invalid', reason='返回缺失、候选编号无效、重复或缺少明确无匹配理由')
+            invalid_reason = '' if valid else '返回缺失、候选编号无效、重复或缺少明确无匹配理由'
+            if valid and field == 'knowledge':
+                kept = [key for key in ids if not overly_broad_calculation(unit.get('point') or {}, key)]
+                if ids and not kept:
+                    invalid_reason = '该判定点只做一项运算，所选混合运算词条不贴切'
+                ids = kept
+            if invalid_reason:
+                record.update(state='invalid', reason=invalid_reason)
             else:
                 # A teacher or another completed write may have filled the gap.
                 has_field = (any(is_type_key(str(r[0])) for r in conn.execute(

@@ -1940,12 +1940,18 @@ class ConfigSourceService:
                 _image_type(content)
                 whole_pages.append(content)
         private_blocks = copy.deepcopy(list(metadata.private_blocks))
-        if metadata.suffix == ".pdf":
-            for block in private_blocks:
+        for block in private_blocks:
+            if metadata.suffix == ".pdf":
                 block["semantic_source"] = "images"
-        else:
-            for block in private_blocks:
+            else:
                 block.setdefault("semantic_source", "text")
+            for kind in ("question", "answer"):
+                replacements = {
+                    raw_path: str(source_dir / Path(raw_path).name)
+                    for raw_path in _block_image_paths(block, kind)
+                }
+                if any(old != new for old, new in replacements.items()):
+                    _replace_block_paths(block, replacements, kind=kind)
         return ConfigSourceRecord(
             session_id=metadata.session_id,
             source_id=metadata.source_id,
@@ -2239,7 +2245,9 @@ def _semantic_owned_name(raw_path: str, source_dir: Path) -> str:
         clean_root = Path(os.path.abspath(str(source_dir)))
     except (OSError, TypeError, ValueError):
         raise ConfigSourceInvalidError() from None
-    if os.path.normcase(str(clean.parent)) != os.path.normcase(str(clean_root)):
+    # A copied installation keeps the same config_sources/session/source
+    # directory. File contents are read from the current source's inventory.
+    if Path(*clean.parent.parts[-3:]) != Path(*clean_root.parts[-3:]):
         raise ConfigSourceInvalidError()
     return clean.name
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import { ArrowUpRight } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { questionBankApi, type QuestionBankDetail } from '../../api/question-bank'
@@ -89,7 +90,7 @@ onBeforeUnmount(() => controller?.abort())
           <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="load" />
           <template v-else-if="detail">
             <QuestionContentRenderer :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" media-mode="detail" />
-            <details v-if="detail.answer_text || detail.rich_content.answer_blocks.length" class="entrance-trend-evidence__answer"><summary>查看答案与解析</summary><QuestionContentRenderer :blocks="detail.rich_content.answer_blocks" :fallback="detail.answer_text" media-mode="detail" /></details>
+            <QuestionAnswerPreview v-if="detail.answer_text || detail.rich_content.answer_blocks.length" :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
           </template>
         </template>
         <template v-else-if="insight">
@@ -119,8 +120,6 @@ onBeforeUnmount(() => controller?.abort())
 .entrance-trend-evidence__quote blockquote { margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .entrance-trend-evidence__quote p { margin: 0; color: var(--color-text-secondary); font-size: 14px; line-height: 1.7; }
 .entrance-trend-evidence__note { margin: 0; color: var(--color-text-secondary); font-size: 13px; line-height: 1.75; }
-.entrance-trend-evidence__answer { border-top: 1px solid var(--color-border-default); padding-top: 16px; }
-.entrance-trend-evidence__answer summary { cursor: pointer; color: var(--color-accent); margin-bottom: 16px; }
 .entrance-trend-evidence__year { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; border-top: 1px solid var(--color-border-subtle); padding: 14px 0; }
 .entrance-trend-evidence__year h4 { font-size: 14px; margin: 0; padding-top: 2px; }
 .entrance-trend-evidence__year p { margin: 0 0 8px; font-size: 13px; color: var(--color-text-secondary); line-height: 1.8; }

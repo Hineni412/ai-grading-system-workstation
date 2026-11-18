@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { ref, watch } from 'vue'
 
 import { questionBankApi, type QuestionBankDetail } from '../../api/question-bank'
@@ -114,16 +115,7 @@ function onUpdateOpen(open: boolean): void {
           />
         </section>
 
-        <details class="question-preview__section">
-          <summary>答案与解析</summary>
-          <QuestionContentRenderer
-            :blocks="detail.rich_content.answer_blocks"
-            :fallback="detail.answer_text"
-            empty-label="暂未录入答案或解析"
-            image-alt="答案配图"
-            media-mode="detail"
-          />
-        </details>
+        <QuestionAnswerPreview :question="detail" :title="`第 ${detail.question_number || detail.id} 题`" />
       </template>
     </SheetContent>
   </Sheet>
@@ -135,6 +127,4 @@ function onUpdateOpen(open: boolean): void {
 .question-preview__sub { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 .question-preview__section { margin-top: var(--space-4); }
 .question-preview__section h3 { margin: 0 0 var(--space-2); }
-.question-preview__section summary { cursor: pointer; font-weight: var(--font-weight-semibold); }
-.question-preview__section summary + * { margin-top: var(--space-2); }
 </style>

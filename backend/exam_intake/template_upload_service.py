@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,9 +26,16 @@ from path_manager import resolve_stored_file_path
 from backend.config_generation.template_analyzer import create_template_mapping_package
 
 TemplatePageRole = Literal["front", "back"]
+TemplateUploadPageRole = Literal["auto", "front", "back"]
 LOGGER = logging.getLogger(__name__)
 _FRONT_PAGE_FILENAME = "template_front_from_pdf_page.jpg"
 _BACK_PAGE_FILENAME = "template_back_from_pdf_page.jpg"
+_PDF_RENDER_SCALE = 1.6
+_PAGE_SIDE_MARKER = re.compile(
+    r"^(?:[^。；:：]{0,40}(?:试卷|答卷|样卷|答题卡)[—·-]*)?[（(]?(正面|反面)[）)]?$"
+)
+_NAME_FIELD = re.compile(r"姓名(?:[：:_＿]|$)")
+_CLASS_OR_NUMBER_FIELD = re.compile(r"(?:班级|班别|考号|学号|座号)(?:[：:_＿]|$)")
 
 
 class TemplateUploadError(ValueError):
@@ -39,6 +47,10 @@ class TemplateUploadTooLargeError(TemplateUploadError):
 
 
 class TemplateUploadInProgressError(TemplateUploadError):
+    pass
+
+
+class TemplateUploadPageRoleRequiredError(TemplateUploadError):
     pass
 
 
@@ -97,9 +109,9 @@ class TemplateUploadService:
         db: GradingRepositoryAccess,
         session_id: int,
         pdf_bytes: bytes,
-        first_page_role: TemplatePageRole,
+        first_page_role: TemplateUploadPageRole,
     ) -> TemplateUploadResult:
-        if first_page_role not in {"front", "back"}:
+        if first_page_role not in {"auto", "front", "back"}:
             raise TemplateUploadError("invalid first page role")
         if not pdf_bytes or len(pdf_bytes) > self.max_upload_bytes:
             if len(pdf_bytes) > self.max_upload_bytes:
@@ -131,7 +143,7 @@ class TemplateUploadService:
         db: GradingRepositoryAccess,
         session_id: int,
         pdf_bytes: bytes,
-        first_page_role: TemplatePageRole,
+        first_page_role: TemplateUploadPageRole,
         session_dir: Path,
         version_path: Path,
     ) -> TemplateUploadResult:
@@ -164,8 +176,13 @@ class TemplateUploadService:
                     try:
                         if document.page_count < 2:
                             raise TemplateUploadError("template PDF must contain at least two pages")
-                        front_index = 0 if first_page_role == "front" else 1
-                        back_index = 1 if first_page_role == "front" else 0
+                        page_role = (
+                            _detect_first_page_role(document) if first_page_role == "auto" else first_page_role
+                        )
+                        if page_role is None:
+                            raise TemplateUploadPageRoleRequiredError("first page role requires confirmation")
+                        front_index = 0 if page_role == "front" else 1
+                        back_index = 1 - front_index
                         front_size = _render_page(document, front_index, front_temp)
                         back_size = _render_page(document, back_index, back_temp)
                     finally:
@@ -179,7 +196,7 @@ class TemplateUploadService:
                     )
                     _write_manifest(
                         manifest_temp,
-                        first_page_role=first_page_role,
+                        first_page_role=page_role,
                         template_fingerprint=fingerprint,
                         front_size=front_size,
                         back_size=back_size,
@@ -219,7 +236,7 @@ class TemplateUploadService:
                     session_id=int(session_id),
                     template_id=template_id,
                     template_fingerprint=fingerprint,
-                    first_page_role=first_page_role,
+                    first_page_role=page_role,
                     front=TemplatePage(front_path, *front_size),
                     back=TemplatePage(back_path, *back_size),
                     is_confirmed=bool(template.get("is_confirmed")),
@@ -428,9 +445,49 @@ class TemplateUploadService:
             raise TemplateUploadError("template upload is not a valid PDF") from exc
 
 
+def _detect_first_page_role(document: fitz.Document) -> TemplatePageRole | None:
+    import numpy as np
+
+    from backend.document_parsing.local_ocr import get_local_ocr
+    from backend.reporting.original_paper_exporter import printed_question_candidates, read_ocr_lines
+
+    ocr = get_local_ocr()
+    front_candidates: set[int] = set()
+    name_pages = []
+    form_pages = []
+    first_question_pages = []
+    for index in (0, 1):
+        page = document.load_page(index)
+        header = fitz.Rect(page.rect.x0, page.rect.y0, page.rect.x1, page.rect.y0 + page.rect.height / 4)
+        pixels = page.get_pixmap(matrix=fitz.Matrix(_PDF_RENDER_SCALE, _PDF_RENDER_SCALE), clip=header, alpha=False)
+        image = np.frombuffer(pixels.samples, dtype=np.uint8).reshape(pixels.height, pixels.width, 3)
+        try:
+            lines = read_ocr_lines(image[:, :, ::-1].copy(), page=str(index + 1), ocr_engine=ocr)
+        except Exception:
+            return None
+        reliable = [line for line in lines if line["confidence"] >= 0.85]
+        texts = [re.sub(r"\s+", "", line["text"]) for line in reliable]
+        for text in texts:
+            marker = _PAGE_SIDE_MARKER.fullmatch(text)
+            if marker:
+                front_candidates.add(index if marker[1] == "正面" else 1 - index)
+        if any(_NAME_FIELD.search(text) for text in texts):
+            name_pages.append(index)
+            if any(_CLASS_OR_NUMBER_FIELD.search(text) for text in texts):
+                form_pages.append(index)
+        if printed_question_candidates(reliable, {"Q1"}):
+            first_question_pages.append(index)
+
+    if len(name_pages) == 1 and (name_pages == form_pages or name_pages == first_question_pages):
+        front_candidates.add(name_pages[0])
+    if len(front_candidates) != 1:
+        return None
+    return "front" if 0 in front_candidates else "back"
+
+
 def _render_page(document: fitz.Document, page_index: int, output_path: Path) -> tuple[int, int]:
     page = document.load_page(page_index)
-    pixmap = page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(_PDF_RENDER_SCALE, _PDF_RENDER_SCALE), alpha=False)
     image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
     from backend.files.storage_ledger import track_storage_files
     with track_storage_files(output_path):

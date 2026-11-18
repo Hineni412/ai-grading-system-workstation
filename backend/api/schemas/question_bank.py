@@ -440,6 +440,12 @@ class QuestionErrorPatternEditRequest(_QuestionBankModel):
     skill_key: str | None = None
 
 
+class QuestionPointLabels(_QuestionBankModel):
+    knowledge: list[str]
+    skills: list[str]
+    prerequisites: list[str]
+
+
 class QuestionSolutionEvidenceResponse(_QuestionBankModel):
     question_id: int = Field(gt=0)
     available: bool
@@ -449,6 +455,7 @@ class QuestionSolutionEvidenceResponse(_QuestionBankModel):
     )
     status: Literal["proposed", "approved", "rejected", "superseded", "stale"] | None = None
     evidence: dict[str, Any] | None = None
+    point_labels: dict[str, QuestionPointLabels] = Field(default_factory=dict)
     part_assessments: list[dict[str, Any]] = Field(default_factory=list)
     assessment_revision: str | None = None
 

@@ -3329,6 +3329,7 @@ def get_question_solution_evidence(
             "Question not found",
             {"question_id": int(question_id)},
         )
+    from question_bank.services.question_skill_index import point_display_labels
     from question_bank.solution_evidence.part_assessments import load_profiles
     profile = load_profiles(question_bank_db_path, [question_id], data_root=data_root).get(question_id)
     if profile and profile["available"]:
@@ -3336,6 +3337,7 @@ def get_question_solution_evidence(
             question_id=int(question_id), available=True,
             evidence_version_id=profile["evidence_version_id"],
             status=profile["evidence_status"], evidence=profile["evidence"],
+            point_labels=point_display_labels(question_bank_db_path, profile["evidence_version_id"]),
             part_assessments=profile["parts"], assessment_revision=profile["revision"],
         )
     historical = SolutionEvidenceRepository(question_bank_db_path).historical_status(question_id)

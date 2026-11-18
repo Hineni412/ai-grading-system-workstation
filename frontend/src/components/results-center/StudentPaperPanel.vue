@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { importCards, type ImportCardPage } from '../../api/score-import'
 import type {
@@ -557,7 +558,7 @@ function questionKeyEditable(target: EventTarget | null): boolean {
   return target instanceof HTMLElement
     && target.closest(
       'input, textarea, select, [contenteditable]:not([contenteditable="false"]),'
-      + ' [role="combobox"], .t-popup',
+      + ' [role="combobox"], .t-popup, .question-answer-dialog, .question-image-dialog',
     ) !== null
 }
 
@@ -790,11 +791,8 @@ watch(markByItem, () => {
                 <h4 v-if="rubricParts.length > 1" class="paper-rubric-part__label">
                   {{ part.label || part.partId }}
                 </h4>
-                <details
-                  v-if="part.reference.standard_answer || dedupedAnswers(part.reference).length"
-                  class="paper-rubric-details"
-                >
-                  <summary>参考解答</summary>
+                <QuestionAnswerPreview v-if="part.reference.standard_answer || dedupedAnswers(part.reference).length"
+                  label="参考解答" :title="`${item.question_id} · 参考解答`">
                   <dl class="paper-rubric-fields">
                     <template v-if="part.reference.standard_answer">
                       <dt>{{ part.points.some((entry) => entry.point.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</dt>
@@ -809,7 +807,7 @@ watch(markByItem, () => {
                       </dd>
                     </template>
                   </dl>
-                </details>
+                </QuestionAnswerPreview>
                 <div
                   v-for="entry in part.points"
                   :key="`${entry.point.part_id}:${entry.point.step_id}`"
