@@ -48,7 +48,7 @@ from .store import JobRecord, JobStore
 
 _LOCAL_BACKFILL_ERRORS = frozenset({"response_saved", "version_save", "local_storage"})
 _INVALID_BACKFILL_RESULTS = frozenset({
-    "missing_result", "parse", "evidence_validation", "criteria_validation", "source_task_contract",
+    "missing_result", "result_validation", "parse", "evidence_validation", "criteria_validation", "source_task_contract",
 })
 
 

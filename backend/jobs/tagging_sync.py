@@ -65,6 +65,10 @@ _PUBLIC_FAILURE_MESSAGES = {
     'outcome_unknown': '原请求已发送，结果待核对。可从原任务本地恢复已有返回。',
     'cancelled': '已取消，未发送本题剩余资料的请求。',
     'channel_paused': '渠道连续出错，已暂停；本题未发送，可稍后重新分析，不会重复收费。',
+    'first_batch_rejected': '首批分析未通过校验，本题未发送，可以继续补齐。',
+    'not_sent': '任务已停止，本题未发送，可以继续补齐。',
+    'missing_result': '本批已收到返回，其中缺少可归属到本题的结果。',
+    'result_validation': '本题已收到返回，结果未通过校验。',
     "rate_limit": "模型请求过于频繁，请稍后再试。",
     "timeout": "分析超时，可稍后补齐未完成题目。",
     "network": "暂时连不上分析服务，已保存进度。",
@@ -155,6 +159,8 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                     derived_ids.add(qid)
                     needed[qid] = [part for part in needed[qid] if part != 'training_criteria']
         reasons = {qid: _INPUT_FAILURE_MESSAGES.get(code, code) for qid, code in failures.items()}
+        for qid in source_job.result.get('not_sent_question_ids', ()):
+            reasons.setdefault(qid, '原请求尚未发送；本地恢复没有调用模型。')
         recovered_parts = set(derived_ids)
 
         def replan_taxonomy(question: QuestionAnalysisInput) -> QuestionTaxonomySnapshot:
@@ -361,6 +367,11 @@ def _run_tagging_sync_job_locked(**kwargs: Any) -> dict[str, object]:
                   "evidence_failed_question_ids", "criteria_succeeded_question_ids", "criteria_failed_question_ids"):
         members = set(result.get(field, []))
         result[field] = [qid for qid in question_ids if qid in members]
+    not_sent = set(result.get('not_sent_question_ids', ()))
+    if not_sent:
+        result['not_sent_question_ids'] = [qid for qid in question_ids if copies.get(qid, qid) in not_sent]
+        if result.get('stop_category') == 'channel_paused':
+            result['channel_paused_count'] = len(result['not_sent_question_ids'])
     result["tagged_count"] = int(result.get("tagged_count", 0)) + sum(target in result["successful_question_ids"] and target not in complete for target in copies)
     result["skipped_complete_count"] = int(result.get("skipped_complete_count", 0)) + sum(target in complete and all(gaps.get(target, {}).values()) for target in copies)
     result.update(requested_count=len(question_ids),
@@ -973,6 +984,8 @@ def _run_unified_tagging_analysis(
             work_items=work_items,
             progress_callback=analysis_progress,
         )
+    stop_category = str(workflow.get('stop_category') or '')
+    not_sent = set(workflow.get('not_sent_question_ids', ()))
     items = {
         int(item["question_id"]): item
         for item in workflow.get("items", [])
@@ -1001,6 +1014,10 @@ def _run_unified_tagging_analysis(
         if isinstance(item, Mapping) and int(item.get("question_id") or 0) > 0
     }
     for question_id in pending_ids:
+        if question_id in not_sent:
+            category = stop_category if stop_category in {'channel_paused', 'cancelled', 'first_batch_rejected'} else 'not_sent'
+            failures.append(_failure(question_id, category))
+            continue
         item = items.get(question_id)
         if item is None:
             if not any(int(entry["question_id"]) == question_id for entry in failures):
@@ -1141,7 +1158,11 @@ def _run_unified_tagging_analysis(
         for question_id in tag_request_set
         if str(items.get(question_id, {}).get("tag_status")) == "succeeded"
     }
+    reception_failures = {int(row['question_id']) for row in failures
+                          if row['category'] in {'missing_result', 'result_validation'}}
     for question_id in requested_ids:
+        if question_id in not_sent or question_id in reception_failures:
+            continue
         if question_id not in persisted_tag_set and not any(
             int(entry["question_id"]) == question_id
             for entry in failures
@@ -1200,9 +1221,12 @@ def _run_unified_tagging_analysis(
         outcome = "partial" if successful_ids or evidence_success else "failed"
     else:
         outcome = "complete"
-    not_sent = sorted({int(failure['question_id']) for failure in failures if failure.get('category') == 'channel_paused'})
-    context.report(1.0, "tagging_sync", (f'渠道连续出错，已暂停；{len(not_sent)} 道题未发送，可稍后重新分析，不会重复收费。'
-                                       if not_sent else outcome))
+    if not_sent:
+        reason = {'channel_paused': '渠道连续出错，已暂停。',
+                  'first_batch_rejected': '首批分析未通过校验。'}.get(stop_category, '任务已停止。')
+        context.report(1.0, 'tagging_sync', f'{reason}{len(not_sent)} 道题未发送，可以继续补齐。')
+    else:
+        context.report(1.0, 'tagging_sync', outcome)
     return {
         "outcome": outcome,
         "requested_count": len(requested_ids),
@@ -1234,9 +1258,9 @@ def _run_unified_tagging_analysis(
         "criteria_count": len(criterion_success),
         "criteria_needs_review_count": len(criterion_review),
         "analysis_contract": "combined-v3",
-        'channel_paused_count': len(not_sent),
-        'not_sent_question_ids': not_sent,
-        'stop_category': workflow.get('stop_category', ''),
+        'channel_paused_count': len(not_sent) if stop_category == 'channel_paused' else 0,
+        'not_sent_question_ids': sorted(not_sent),
+        'stop_category': stop_category,
         "notes": notes,
         "retryable": bool(
             failures or evidence_failed or criterion_failed

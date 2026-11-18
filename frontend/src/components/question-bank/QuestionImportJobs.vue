@@ -23,7 +23,7 @@ import { CURRICULUM_SCOPE_STORAGE_KEY } from '../../stores/curriculum-scope'
 import { useJobStore } from '../../stores/jobs'
 import { useConfirm } from '../../composables/useConfirm'
 import { useQuestionBankStore } from '../../stores/question-bank'
-import { questionImportOutcome } from '../shell/task-center-format'
+import { questionImportOutcome, taskOutcome } from '../shell/task-center-format'
 
 const props = withDefaults(defineProps<{
   pendingTaxonomyCount?: number
@@ -207,6 +207,7 @@ function jobCompletionNote(job: JobResponse): string {
   if (job.job_type === 'question_import') return questionImportOutcome(job).note
   if (job.status === 'failed') return '标签或判定点没有完成；已保存结果不会撤销。'
   if (job.status === 'cancelled') return '任务已取消；已保存结果不会撤销。'
+  if (Array.isArray(job.result.not_sent_question_ids) && job.result.not_sent_question_ids.length > 0) return taskOutcome(job).note
   const reviewCount = safeCount(job.result, 'criteria_needs_review_count')
   if (reviewCount > 0) return `${reviewCount} 道题的判定点需要审核，本任务不计为分析成功。`
   if (job.result.outcome === 'complete') return '基础分析已保存。完整状态见“处理结果”，明确无匹配的分类不算失败。'

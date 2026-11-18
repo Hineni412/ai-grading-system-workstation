@@ -126,10 +126,16 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
       needsReview: count(summary.scan_issues) + count(summary.unmatched) + count(summary.review) > 0,
     })
   }
-  const notSent = count(result.channel_paused_count) || items(result.not_sent_question_ids)
-    || (result.stop_category === 'channel_paused' ? items(result.not_sent) : 0)
-  if (notSent > 0) return { label: '渠道已暂停', tone: 'warning',
-    note: `渠道连续出错，已暂停；${notSent} 道题未发送，可稍后重新分析，不会重复收费。` }
+  const notSent = items(result.not_sent_question_ids)
+  const channelNotSent = count(result.channel_paused_count)
+    || (result.stop_category === 'channel_paused' ? notSent || items(result.not_sent) : 0)
+  if (channelNotSent > 0) return { label: '渠道已暂停', tone: 'warning',
+    note: `渠道连续出错，已暂停；${channelNotSent} 道题未发送，可稍后重新分析，不会重复收费。` }
+  if (notSent > 0 && ['tagging_sync', 'question_bank_repair'].includes(job.job_type)) {
+    const reason = result.stop_category === 'first_batch_rejected' ? '首批分析未通过校验。' : '任务已停止。'
+    return { label: result.outcome === 'failed' ? '未完成' : '部分完成', tone: 'warning',
+      note: `${reason}${notSent} 道题未发送，可从题库继续补齐。` }
+  }
   if (job.job_type === 'question_bank_repair'
     && typeof result.needs_attention_count === 'number' && Number.isFinite(result.needs_attention_count)) {
     const attention = Math.max(0, Math.trunc(result.needs_attention_count))

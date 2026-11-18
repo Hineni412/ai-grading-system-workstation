@@ -120,6 +120,19 @@ class ProjectionValidationError(ValueError):
     response: GatewayBatchResponse | None = None
 
 
+class _AnalysisFieldsMismatch(ProjectionValidationError):
+    def __init__(self, path: str, missing: Sequence[str], extra: Sequence[str]) -> None:
+        prefix = f"{path}." if path else ""
+        self.missing_paths = tuple(prefix + name for name in missing)
+        self.extra_paths = tuple(prefix + name for name in extra)
+        details = []
+        if self.missing_paths:
+            details.append(f"缺少必填字段 {', '.join(self.missing_paths)}")
+        if self.extra_paths:
+            details.append(f"多出字段 {', '.join(self.extra_paths)}")
+        super().__init__("；".join(details))
+
+
 class GatewayResponseParseError(ValueError):
     """A physical model response arrived but its payload was unusable."""
 
@@ -323,7 +336,9 @@ class QuestionAnalysisInput:
                 sort_keys=True,
                 separators=(",", ":"),
             )
-            if len(serialized) > 60_000:
+            # Scoped feedback uses one already received question result. Keep
+            # its structured contents intact, including long answers.
+            if not repair_context.get("scopes") and len(serialized) > 60_000:
                 raise ValueError("repair_context exceeds the size limit")
             repair_context = json.loads(serialized)
         object.__setattr__(self, "repair_context", repair_context)
@@ -909,7 +924,9 @@ class CombinedQuestionAnalysisModule:
                 selected[qid].clear()
         records = response_archive.records(operation_id)
         attempted: dict[int, set[str]] = {}
-        unsent: set[int] = set()
+        unsent = {qid for qid in selected if "first_batch_rejected" in (
+            original[qid]["tag_error_category"], original[qid]["criteria_error_category"],
+        )}
         for record in reversed(records):
             sources = record.get("question_sources", {})
             members = {int(qid) for qid in sources}
@@ -938,15 +955,16 @@ class CombinedQuestionAnalysisModule:
                     raw, tuple(sorted(members)), output_schema=schema, questions=tuple(inputs.values()),
                 )
             except (ValueError, TypeError) as exc:
-                self.repository.reconcile_request_return(record, accepted=False)
+                category = "result_validation" if isinstance(exc, ProjectionValidationError) else "parse"
+                self.repository.reconcile_request_return(record, error_category=category)
                 for qid in scopes:
                     remaining.setdefault(qid, f"原返回仍不能接收：{_projection_error_detail(exc)}")
                 continue
-            self.repository.reconcile_request_return(record, accepted=True)
+            self.repository.reconcile_request_return(record, error_category=_reception_error_category(items, errors))
             for qid, parts in scopes.items():
                 question = inputs[qid]
                 if qid not in items:
-                    remaining.setdefault(qid, str(errors.get(qid) or "原返回缺少本题完整结果。"))
+                    remaining.setdefault(qid, errors[qid].detail)
                     continue
                 request_question = _saved_request_question(
                     question, sources[str(qid)], items[qid], original[qid].get("training_criteria"),
@@ -1177,6 +1195,7 @@ class CombinedQuestionAnalysisModule:
             ),
             "operation_ids": operation_ids,
             "stop_category": channel_state.get("stop_category", ""),
+            "not_sent_question_ids": sorted(channel_state.get("not_sent_question_ids", ())),
         }
 
     def criterion_audit_summary(
@@ -1375,6 +1394,7 @@ class CombinedQuestionAnalysisModule:
         stop_category = str(channel_state.get("stop_category") or "")
         consecutive_channel_failures = int(channel_state.get('failures', 0))
         canary_succeeded = False
+        canary_needs_repair = False
         feedback_budget = _gateway_feedback_limit(self.gateway)
         should_stop = getattr(self.gateway, "should_stop", None)
 
@@ -1465,7 +1485,7 @@ class CombinedQuestionAnalysisModule:
                         source_attempt.batch.estimated_output_tokens
                     ),
                 ),
-                feedback_left=source_attempt.feedback_left - 1,
+                feedback_left=0 if canary_needs_repair and not canary_succeeded else source_attempt.feedback_left - 1,
                 # Repair attempts carry the original chain's question count so
                 # the progress totals stay stable across retries.
                 question_count=source_attempt.question_count,
@@ -1487,7 +1507,9 @@ class CombinedQuestionAnalysisModule:
                 submit_next(executor)
 
         def finalize(question_count: int) -> None:
-            nonlocal processed_batches, processed_questions
+            nonlocal processed_batches, processed_questions, stop_category
+            if canary_needs_repair and not canary_succeeded and not stop_category:
+                stop_category = "first_batch_rejected"
             processed_batches += 1
             processed_questions += question_count
             self._report_progress(
@@ -1515,9 +1537,8 @@ class CombinedQuestionAnalysisModule:
                     response = future.result()
                 except GatewayResponseParseError as exc:
                     consecutive_channel_failures = 0
-                    # The response arrived but was not usable JSON; hand the
-                    # sanitized error and raw output back to the model once per
-                    # remaining budget unit.
+                    # Unreadable batch text cannot be attributed per question.
+                    # A single-question request can still use its original excerpt.
                     category = _error_category(exc)
                     self.repository.record_request_finished(
                         request_id=attempt.request_id,
@@ -1526,6 +1547,8 @@ class CombinedQuestionAnalysisModule:
                         response=exc.response,
                     )
                     if attempt.feedback_left > 0 and may_dispatch():
+                        previous_result = (_unparsed_question_feedback(exc.raw_text, batch.question_ids[0])
+                                           if len(batch.questions) == 1 else {})
                         submit_repair(
                             executor,
                             questions=tuple(
@@ -1534,9 +1557,7 @@ class CombinedQuestionAnalysisModule:
                                     validation_error=_projection_error_detail(
                                         exc
                                     ),
-                                    previous_result=_raw_text_previous_result(
-                                        exc.raw_text
-                                    ),
+                                    previous_result=previous_result,
                                     scopes=selected,
                                 )
                                 for question in batch.questions
@@ -1591,7 +1612,7 @@ class CombinedQuestionAnalysisModule:
                         questions=batch.questions,
                     )
                 except ProjectionValidationError as exc:
-                    category = _error_category(exc)
+                    category = "result_validation"
                     self.repository.record_request_finished(
                         request_id=attempt.request_id,
                         status="failed",
@@ -1599,6 +1620,10 @@ class CombinedQuestionAnalysisModule:
                         response=response,
                     )
                     if attempt.feedback_left > 0 and may_dispatch():
+                        raw = response.payload.get("results")
+                        grouped, _ = _group_analysis_results(
+                            raw if isinstance(raw, list) else [response.payload], set(batch.question_ids),
+                        )
                         submit_repair(
                             executor,
                             questions=tuple(
@@ -1607,7 +1632,7 @@ class CombinedQuestionAnalysisModule:
                                     validation_error=_projection_error_detail(
                                         exc
                                     ),
-                                    previous_result=response.payload,
+                                    previous_result=_unique_original_result(grouped.get(question.question_id, ()), question.question_id),
                                     scopes=selected,
                                 )
                                 for question in batch.questions
@@ -1648,10 +1673,19 @@ class CombinedQuestionAnalysisModule:
                     fill_available_slots(executor)
                     continue
 
-                canary_succeeded = True
+                if not canary_succeeded and len(batch.questions) > 1 and not items:
+                    missing_shapes = [
+                        {re.sub(r"\[\d+\]", "[]", path) for path in error.field_mismatch.missing_paths}
+                        if error.field_mismatch is not None else set()
+                        for error in item_errors.values()
+                    ]
+                    if set.intersection(*missing_shapes):
+                        canary_needs_repair = True
+                reception_error = _reception_error_category(items, item_errors)
                 self.repository.record_request_finished(
                     request_id=attempt.request_id,
-                    status="succeeded",
+                    status="failed" if reception_error else "succeeded",
+                    error_category=reception_error,
                     response=response,
                 )
                 for merged_question_id, merge_note in merge_notes.items():
@@ -1663,33 +1697,38 @@ class CombinedQuestionAnalysisModule:
                     )
                 failed_feedback: dict[
                     int,
-                    tuple[str, Mapping[str, Any], frozenset[str]],
+                    tuple[str, Mapping[str, Any], frozenset[str], tuple[str, ...]],
                 ] = {}
+                saved_count = 0
                 repair_scopes = attempt.repair_scopes
                 for question in batch.questions:
                     scopes = repair_scopes[question.question_id] if repair_scopes is not None else selected
                     raw = items.get(question.question_id)
                     if raw is None:
-                        detail = item_errors[question.question_id]
+                        error = item_errors[question.question_id]
                         for selected_projection in scopes:
                             note = "tag_error_detail" if selected_projection == "tag" else "criteria_error_detail"
-                            self._record_projection_note(operation_id, question.question_id, note, detail)
+                            self._record_projection_note(operation_id, question.question_id, note, error.detail)
                         self._fail_question(
                             operation_id=operation_id,
                             question=question,
                             scopes=scopes,
-                            category="missing_result",
+                            category=error.category,
                         )
+                        mismatch = error.field_mismatch
                         failed_feedback[question.question_id] = (
-                            detail,
-                            {},
+                            error.detail,
+                            error.previous_result,
                             frozenset(scopes),
+                            (*mismatch.missing_paths, *mismatch.extra_paths) if mismatch is not None else (),
                         )
                         continue
                     pending = {part for part in scopes if self.repository.projection_status(
                         operation_id, question.question_id, part,
                     ) not in {"succeeded", "not_requested"}}
                     failures = self._save_result_projections(operation_id, question, raw, response.model_name, pending)
+                    if not failures:
+                        saved_count += 1
                     failed_here = set()
                     if not any(failure.category == "source_task_contract" for failure in failures.values()):
                         failed_here = {part for part, failure in failures.items()
@@ -1701,33 +1740,29 @@ class CombinedQuestionAnalysisModule:
                             next(failure.detail for part, failure in failures.items() if part in failed_here),
                             raw,
                             frozenset(failed_here),
+                            (),
                         )
+                if not canary_succeeded:
+                    canary_succeeded = saved_count == attempt.question_count if canary_needs_repair else bool(items)
                 if (
                     failed_feedback
                     and attempt.feedback_left > 0
                     and may_dispatch()
                 ):
-                    submit_repair(
-                        executor,
-                        questions=tuple(
-                            _question_with_repair_context(
-                                question,
-                                validation_error=failed_feedback[
-                                    question.question_id
-                                ][0],
-                                previous_result=failed_feedback[question.question_id][1],
-                                scopes=failed_feedback[question.question_id][2],
-                            )
-                            for question in batch.questions
-                            if question.question_id in failed_feedback
-                        ),
-                        source_attempt=attempt,
-                        repair_scopes={
-                            question_id: scopes
-                            for question_id, (_, _, scopes) in
-                            failed_feedback.items()
-                        },
-                    )
+                    repair_questions = []
+                    failed_scopes = {}
+                    for question in batch.questions:
+                        feedback = failed_feedback.get(question.question_id)
+                        if feedback is None:
+                            continue
+                        detail, previous_result, scopes, allowed_changes = feedback
+                        repair_questions.append(_question_with_repair_context(
+                            question, validation_error=detail, previous_result=previous_result,
+                            scopes=scopes, allowed_changes=allowed_changes,
+                        ))
+                        failed_scopes[question.question_id] = scopes
+                    submit_repair(executor, questions=tuple(repair_questions),
+                                  source_attempt=attempt, repair_scopes=failed_scopes)
                     continue
                 finalize(attempt.question_count)
                 fill_available_slots(executor)
@@ -1735,7 +1770,9 @@ class CombinedQuestionAnalysisModule:
         may_dispatch()
         channel_state.update(failures=consecutive_channel_failures, stop_category=stop_category)
         if stop_category and next_batch_index < len(batches):
+            not_sent = channel_state.setdefault("not_sent_question_ids", set())
             for remaining in batches[next_batch_index:]:
+                not_sent.update(remaining.question_ids)
                 self._fail_batch(
                     operation_id=operation_id,
                     batch=remaining,
@@ -3998,6 +4035,7 @@ def validate_combined_output(
     if "$ref" in schema:
         schema = definitions[schema["$ref"].removeprefix("#/$defs/")]
     kind = schema["type"]
+    location = path or "返回"
     valid = {
         "object": isinstance(value, Mapping),
         "array": isinstance(value, list),
@@ -4008,29 +4046,27 @@ def validate_combined_output(
         "null": value is None,
     }
     if not any(valid[key] for key in (kind if isinstance(kind, list) else [kind])):
-        raise ProjectionValidationError(f"{path} 的字段类型不符")
+        raise ProjectionValidationError(f"{location} 的字段类型不符")
     if "enum" in schema and value not in schema["enum"]:
-        raise ProjectionValidationError(f"{path} 超出允许的值")
+        raise ProjectionValidationError(f"{location} 超出允许的值")
     if kind == "object":
         properties = schema["properties"]
         missing = [key for key in schema["required"] if key not in value]
         extra = [key for key in value if key not in properties]
         if missing or extra:
-            raise ProjectionValidationError(
-                f"{path} 的字段不符（缺少：{', '.join(missing) or '无'}；多出：{', '.join(extra) or '无'}）"
-            )
+            raise _AnalysisFieldsMismatch(path, missing, extra)
         for key, content in value.items():
-            validate_combined_output(content, properties[key], definitions=definitions, path=f"{path}.{key}")
+            validate_combined_output(content, properties[key], definitions=definitions, path=f"{path}.{key}" if path else key)
     elif kind == "array":
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
-            raise ProjectionValidationError(f"{path} 的条目数超出允许范围")
-        for index, content in enumerate(value, start=1):
+            raise ProjectionValidationError(f"{location} 的条目数超出允许范围")
+        for index, content in enumerate(value):
             validate_combined_output(content, schema["items"], definitions=definitions, path=f"{path}[{index}]")
     elif kind in ("integer", "number"):
         if not schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf):
-            raise ProjectionValidationError(f"{path} 的数值超出允许范围")
+            raise ProjectionValidationError(f"{location} 的数值超出允许范围")
     elif "pattern" in schema and not re.search(schema["pattern"], value):
-        raise ProjectionValidationError(f"{path} 缺少内容或格式不符")
+        raise ProjectionValidationError(f"{location} 缺少内容或格式不符")
 
 
 def saved_analysis_output_schema(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -4106,31 +4142,18 @@ def _materialize_combined_result(
     return item
 
 
-def receive_analysis_results(
-    payload: Mapping[str, Any],
-    question_ids: Sequence[int],
-    *,
-    output_schema: Mapping[str, Any] | None = None,
-    questions: Sequence[QuestionAnalysisInput] = (),
-) -> tuple[dict[int, Mapping[str, Any]], dict[int, str], dict[int, str]]:
-    """Assign results once, before either import or question-bank persistence.
+@dataclass(frozen=True, slots=True)
+class _RejectedAnalysisResult:
+    detail: str
+    category: Literal["missing_result", "result_validation"]
+    previous_result: Mapping[str, Any] = field(default_factory=dict)
+    field_mismatch: _AnalysisFieldsMismatch | None = None
 
-    Current requests validate with the sent schema before assigning local
-    fields. Historical returns alone use the legacy representation fixes.
-    An identifiable bad result cannot discard sibling questions.
-    """
-    raw = payload.get("results")
-    if not isinstance(raw, list):
-        raise ProjectionValidationError("模型返回缺少题目结果列表，无法读取本批分析")
-    item_schema = None
-    if output_schema is not None:
-        # Check the envelope once, then validate entries independently.
-        validate_combined_output({**payload, "results": []}, output_schema)
-        item_schema = output_schema["properties"]["results"]["items"]
-    inputs = {question.question_id: question for question in questions}
-    expected = set(question_ids)
+
+def _group_analysis_results(
+    raw: Sequence[object], expected: set[int],
+) -> tuple[dict[int, list[Mapping[str, Any]]], list[str]]:
     grouped: dict[int, list[Mapping[str, Any]]] = {}
-    errors: dict[int, str] = {}
     unassigned: list[str] = []
     for item in raw:
         if not isinstance(item, Mapping):
@@ -4148,42 +4171,91 @@ def receive_analysis_results(
         if question_id not in expected:
             unassigned.append(f"返回了本批未请求的题目 {question_id}")
             continue
+        grouped.setdefault(question_id, []).append(item)
+    return grouped, unassigned
+
+
+def _unique_original_result(group: Sequence[Mapping[str, Any]], question_id: int) -> Mapping[str, Any]:
+    if len(group) != 1:
+        return {}
+    result = group[0]
+    nested = result.get("result")
+    if isinstance(nested, Mapping) and nested.get("question_id") is not None:
         try:
-            if item_schema is None:
-                normalized = _normalize_legacy_analysis_result(item, question_id)
-            else:
-                validate_combined_output(
-                    item, item_schema, definitions=output_schema.get("$defs", {}),
-                    path=f"题目 {question_id}",
-                )
-                normalized = _materialize_combined_result(item, inputs.get(question_id))
-        except ValueError as exc:
-            errors[question_id] = str(exc)
-            continue
-        grouped.setdefault(question_id, []).append(normalized)
+            if model_question_id(nested["question_id"]) != question_id:
+                return {}
+        except ValueError:
+            return {}
+    return result
+
+
+def receive_analysis_results(
+    payload: Mapping[str, Any],
+    question_ids: Sequence[int],
+    *,
+    output_schema: Mapping[str, Any] | None = None,
+    questions: Sequence[QuestionAnalysisInput] = (),
+) -> tuple[dict[int, Mapping[str, Any]], dict[int, _RejectedAnalysisResult], dict[int, str]]:
+    """Assign results once, before either import or question-bank persistence.
+
+    Current requests validate with the sent schema before assigning local
+    fields. Historical returns alone use the legacy representation fixes.
+    An identifiable bad result cannot discard sibling questions.
+    """
+    raw = payload.get("results")
+    if not isinstance(raw, list):
+        raise ProjectionValidationError("模型返回缺少题目结果列表，无法读取本批分析")
+    item_schema = None
+    if output_schema is not None:
+        # Check the envelope once, then validate entries independently.
+        validate_combined_output({**payload, "results": []}, output_schema)
+        item_schema = output_schema["properties"]["results"]["items"]
+    inputs = {question.question_id: question for question in questions}
+    expected = set(question_ids)
+    grouped, unassigned = _group_analysis_results(raw, expected)
+    errors: dict[int, _RejectedAnalysisResult] = {}
     items: dict[int, Mapping[str, Any]] = {}
     merge_notes: dict[int, str] = {}
+    definitions = output_schema.get("$defs", {}) if output_schema is not None else {}
     for question_id, group in grouped.items():
-        if question_id in errors:
-            continue
         try:
-            if item_schema is not None and len(group) > 1:
-                raise _DuplicateMergeUnsafeError("当前格式的每道题必须只返回一次")
-            items[question_id], note = _merge_duplicate_results(group)
+            if item_schema is None:
+                normalized = [_normalize_legacy_analysis_result(item, question_id) for item in group]
+            else:
+                if len(group) > 1:
+                    raise _DuplicateMergeUnsafeError("当前格式的每道题必须只返回一次")
+                validate_combined_output(group[0], item_schema, definitions=definitions, path="")
+                normalized = [_materialize_combined_result(group[0], inputs.get(question_id))]
+            items[question_id], note = _merge_duplicate_results(normalized)
             if note:
                 merge_notes[question_id] = note
         except _DuplicateMergeUnsafeError as exc:
-            errors[question_id] = f"题目 {question_id} 返回了内容冲突的重复结果：{exc}"
+            errors[question_id] = _RejectedAnalysisResult(
+                f"题目 {question_id} 返回了内容冲突的重复结果：{exc}", "result_validation",
+            )
+        except ValueError as exc:
+            previous_result = _unique_original_result(group, question_id)
+            errors[question_id] = _RejectedAnalysisResult(
+                f"题目 {question_id}：{exc}", "result_validation", previous_result,
+                exc if previous_result and isinstance(exc, _AnalysisFieldsMismatch) else None,
+            )
     for question_id in expected - items.keys() - errors.keys():
-        errors[question_id] = f"本批没有返回题目 {question_id} 的可识别分析结果"
+        detail = f"本批没有返回题目 {question_id} 的可识别分析结果"
         if unassigned:
-            errors[question_id] += "；" + "；".join(dict.fromkeys(unassigned))
+            detail += "；" + "；".join(dict.fromkeys(unassigned))
+        errors[question_id] = _RejectedAnalysisResult(detail, "missing_result")
     if unassigned:
         for question_id in items:
             merge_notes[question_id] = "；".join(filter(None, (
                 merge_notes.get(question_id), "未采用无法关联到本批题目的额外结果",
             )))
     return items, errors, merge_notes
+
+
+def _reception_error_category(items: Mapping[int, Any], errors: Mapping[int, _RejectedAnalysisResult]) -> str:
+    if items:
+        return ""
+    return "result_validation" if any(error.category == "result_validation" for error in errors.values()) else "missing_result"
 
 
 def _normalize_legacy_analysis_result(raw: Mapping[str, Any], question_id: int) -> dict[str, Any]:
@@ -4625,22 +4697,17 @@ def _gateway_feedback_limit(gateway: object) -> int:
     return max(0, min(5, max((value for value in values if type(value) is int), default=0)))
 
 
-def _repair_previous_result(payload: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Bound the previous model payload handed back as repair feedback."""
-    try:
-        serialized = json.dumps(payload, ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        return {}
-    if len(serialized) <= 40_000:
-        return dict(payload)
-    return {"raw_output": serialized[:8_000]}
-
-
-def _raw_text_previous_result(raw_text: str) -> Mapping[str, Any]:
-    text = str(raw_text or "").strip()
-    if not text:
-        return {}
-    return {"raw_output": text[:8_000]}
+def _unparsed_question_feedback(raw_text: str, question_id: int) -> Mapping[str, Any]:
+    text = raw_text.strip()
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'(?<!\\)"question_id"\s*:\s*', text):
+        try:
+            value, _ = decoder.raw_decode(text, match.end())
+            if model_question_id(value) != question_id:
+                return {}
+        except ValueError:
+            return {}
+    return {"raw_output": text[:8_000]} if text else {}
 
 
 def _with_evidence_part_references(
@@ -4673,6 +4740,7 @@ def _question_with_repair_context(
     validation_error: str,
     previous_result: Mapping[str, Any],
     scopes: Collection[str],
+    allowed_changes: Sequence[str] = (),
 ) -> QuestionAnalysisInput:
     if set(scopes) == {"tag"}:
         question = _with_evidence_part_references(question, previous_result)
@@ -4681,8 +4749,9 @@ def _question_with_repair_context(
         repair_context={
             "mode": "repair_previous_rejected_result",
             "validation_error": validation_error,
-            "previous_result": _repair_previous_result(previous_result),
+            "previous_result": dict(previous_result),
             "scopes": sorted(scopes),
+            **({"allowed_changes": list(allowed_changes)} if 0 < len(allowed_changes) <= 20 else {}),
         },
     )
 

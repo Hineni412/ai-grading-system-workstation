@@ -1456,12 +1456,8 @@ def _combined_prompt(
             if deferred_links:
                 scopes = repair.get('scopes', [])
                 previous = repair.get('previous_result', {})
-                if isinstance(previous, Mapping) and 'raw_output' not in previous:
+                if not scopes and isinstance(previous, Mapping) and 'raw_output' not in previous:
                     fields = set(output_fields) - {'tag_analysis', 'solution_evidence'}
-                    if 'tag' in scopes:
-                        fields.add('tag_analysis')
-                    if 'training_criteria' in scopes:
-                        fields.update(('solution_evidence', 'training_criteria'))
                     repair['previous_result'] = {key: value for key, value in previous.items() if key in fields}
                 if scopes == ['training_criteria']:
                     contract = question_payload['candidate_contract']

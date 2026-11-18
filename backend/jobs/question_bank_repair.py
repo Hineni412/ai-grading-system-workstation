@@ -1151,6 +1151,7 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
                               'skill_count': 0, 'completed_count': 0, 'remaining': []}
     analysis_failures: dict[int, str] = {}
     analysis_result: dict[str, Any] = {}
+    analysis_not_sent: set[int] = set()
     stop_category = ''
 
     def may_dispatch() -> bool:
@@ -1184,13 +1185,16 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
                 part = {'stop_category': 'cancelled'}
             analysis_result['failures'].extend(part.get('failures', []))
             analysis_result['notes'].extend(part.get('notes', []))
+            analysis_not_sent.update(part.get('not_sent_question_ids', ()))
             stop_category = str(part.get('stop_category') or next(
                 (row['category'] for row in part.get('failures', [])
                  if row.get('category') in {'local_storage', 'response_archive', 'outcome_unknown'}), ''))
             if not may_dispatch():
+                unsent = [qid for _, pending in grouped[group_index + 1:] for qid in pending]
+                analysis_not_sent.update(unsent)
                 analysis_result['failures'].extend({'question_id': qid, 'category': stop_category,
                     'message': '任务已停止，后续分析未发送'}
-                    for _, pending in grouped[group_index + 1:] for qid in pending)
+                    for qid in unsent)
                 break
         for failure in analysis_result['failures']:
             question_id = int(failure['question_id'])
@@ -1271,6 +1275,7 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     result['needs_attention_count'] = len(ids) - result['completed_count'] - result['awaiting_classification_count']
     result['outcome'] = 'partial' if result['needs_attention_count'] else 'complete'
     result['stop_category'] = result.get('link_stop_category') or stop_category
+    result['not_sent_question_ids'] = sorted(analysis_not_sent)
     detail = f"补齐 {result['completed_count']}/{len(ids)} 题"
     if context.is_cancel_requested():
         context.report(1.0, 'question_bank_repair', f"已停止发送。{detail}")

@@ -255,17 +255,17 @@ class CombinedAnalysisRepository:
                 (operation_id,),
             )}
 
-    def reconcile_request_return(self, record: Mapping[str, Any], *, accepted: bool) -> None:
+    def reconcile_request_return(self, record: Mapping[str, Any], *, error_category: str) -> None:
         usage = record.get("usage") or {}
         with connect(self.db_path) as connection:
             connection.execute(
                 "UPDATE question_analysis_requests SET status=?,model_name=?,prompt_tokens=?,completion_tokens=?,"
                 "total_tokens=?,latency_ms=?,error_category=?,finished_at=datetime('now','localtime') "
                 "WHERE request_id=? AND operation_id=?",
-                ("succeeded" if accepted else "failed", str(record.get("model_name") or ""),
+                ("failed" if error_category else "succeeded", str(record.get("model_name") or ""),
                  int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
                  int(usage.get("total_tokens") or 0), int(record.get("latency_ms") or 0),
-                 "" if accepted else "parse", record["request_id"], record["operation_id"]))
+                 error_category, record["request_id"], record["operation_id"]))
 
     def begin_operation(
         self,

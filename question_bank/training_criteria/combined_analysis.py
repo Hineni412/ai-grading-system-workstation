@@ -2236,7 +2236,7 @@ class DeferredCombinedQuestionAnalysisModule:
                         raw: object = None
                         try:
                             if question.question_id in item_errors:
-                                raise ValueError(item_errors[question.question_id])
+                                raise ValueError(item_errors[question.question_id].detail)
                             raw = raw_items[question.question_id]
                             accepted = self._accept_result(
                                 source, raw, model_name=response.model_name,

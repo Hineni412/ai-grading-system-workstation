@@ -262,7 +262,11 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         conn.execute("UPDATE question_tags SET tag_value=? WHERE question_id=? AND tag_type='tag_status'", (json.dumps(saved), qid))
     evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
         {'evidence_point_id': 'p1', 'target': '原判定点一'}, {'evidence_point_id': 'p2', 'target': '原判定点二'}]}]}
+    first_batch_ids = [qid + 1, qid + 2]
     with connect(service.db_path, data_root=service.data_root) as conn:
+        conn.executemany("INSERT INTO questions (id, paper_id, question_number, question_text, question_type, answer_text) "
+                         "VALUES (?, 1, ?, ?, '选择题', 'B')",
+                         [(member, str(member), f'TEST-选择题 {member}') for member in first_batch_ids])
         conn.execute('UPDATE questions SET difficulty=? WHERE id=?', ('5', qid))
         conn.execute("INSERT INTO question_part_difficulty_features(question_id,part_id,features_json,"
                      "formula_difficulty,formula_version,source_content_hash) VALUES(?,'part-1','{}',5,'TEST',?)",
@@ -272,6 +276,64 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             ('a' * 64, qid, source_hash, json.dumps(evidence), release_id))
         for point in ('p1', 'p2'):
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',0.75,'link_job')", ('a' * 64, qid, point, release_id))
+
+    # A shared format defect in the combined batch holds the later type-only work.
+    # The teacher can continue just that unsent work without replacing evidence.
+    from copy import deepcopy
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    from tests.test_api_config_editor import _exam_flow__a_item
+    originals = {}
+    paths = {}
+    for index, member in enumerate(first_batch_ids):
+        item = _exam_flow__a_item(member)
+        item['question_type_labels'] = no_match
+        item['reference_assessment_reason'] = 'TEST-' + '长' * 65_000
+        points = item['solution_evidence']['parts'][0]['evidence_points']
+        points.append(deepcopy(points[0]))
+        points[index]['answerKind'] = points[index].pop('answer_kind')
+        points[index]['justification'] = f'TEST-原题答案 {member}'
+        originals[member] = item
+        paths[member] = f'solution_evidence.parts[0].evidence_points[{index}]'
+
+    paid_requests = []
+
+    def combined_reply(**options):
+        assert options['allow_retry'] is False
+        prompt = json.loads(options['kwargs']['input'][-1]['content'][0]['text'])
+        sent = prompt['questions']
+        paid_requests.append([entry['question_id'] for entry in sent])
+        if len(paid_requests) == 2:
+            for entry in sent:
+                member = entry['question_id']
+                repair = entry['repair_context']
+                assert repair['previous_result'] == originals[member]
+                assert repair['allowed_changes'] == [paths[member] + '.answer_kind', paths[member] + '.answerKind']
+        return SimpleNamespace(output_text=json.dumps({'results': list(originals.values())}, ensure_ascii=False),
+                               usage={'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10})
+
+    archive = AnalysisResponseArchive(service.data_root)
+    repository = CombinedAnalysisRepository(service.db_path)
+    module = CombinedQuestionAnalysisModule(repository=repository, tag_writer=tag_writer,
+        gateway=OpenAICombinedAnalysisGateway(protocol_adapter=SimpleNamespace(responses=combined_reply),
+            model_name='TEST-model', response_archive=archive, deferred_links=True,
+            type_only_question_ids=[qid], repair_budget=1))
+    first_questions = _with_type_contracts(QuestionAnalysisInputLoader(db_path=service.db_path,
+        data_root=service.data_root).load(first_batch_ids, curriculum_volume_id=volume['id']), service.db_path, governance)
+    stopped = module.analyze_work_items(operation_id='TEST-type-match-paused', work_items=[
+        *[QuestionAnalysisWorkItem(question=member, analyze_tag=True, analyze_solution_evidence=True)
+          for member in first_questions],
+        QuestionAnalysisWorkItem(question=typed_question, analyze_tag=True, analyze_solution_evidence=False,
+                                 tag_persistence='question_types'),
+    ])
+    assert paid_requests == [first_batch_ids, first_batch_ids]
+    assert stopped['not_sent_question_ids'] == [qid]
+    assert [(row['question_id'], row['tag_error_category']) for row in stopped['items']] == [
+        *[(member, 'result_validation') for member in first_batch_ids], (qid, 'first_batch_rejected')]
+    combined_operation = stopped['operation_ids']['both']
+    assert [(row['state'], row['attempt']) for row in archive.records(combined_operation)] == [('received', 1)] * 2
+    assert repository.operation_summary(combined_operation)['usage']['total_tokens'] == 20
+    assert archive.records(stopped['operation_ids']['tag']) == []
+
     outcome = analyze_type_response({'results': [{'question_id': qid, 'question_type_labels': {
         **no_match, 'primary_type_id': types[1]}}]}, 'TEST-type-match')
     assert outcome['items'][0]['tag_status'] == 'succeeded'
