@@ -23,6 +23,7 @@ router = APIRouter(prefix="/api", tags=["results-center"])
 )
 def get_results_center(
     session_id: int,
+    include_items: bool = True,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     results_service: ResultsCenterService = Depends(
         get_results_center_service
@@ -34,5 +35,6 @@ def get_results_center(
         session_id,
         session,
         manual_context=current_manual_context(session_id, workspace),
+        include_items=include_items,
     )
     return ResultsCenterResponse.model_validate(snapshot, from_attributes=True)

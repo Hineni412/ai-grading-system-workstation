@@ -50,15 +50,7 @@ from question_bank.services.rich_content_service import (
     strip_question_source_score,
     strip_question_source_score_blocks,
 )
-from question_bank.services.similar_question_ranker import (
-    SimilarQuestionIndex,
-)
-from question_bank.services.similar_question_ranker import (
-    build_index as build_similar_question_index,
-)
-from question_bank.services.similar_question_ranker import (
-    dice as similarity_dice,
-)
+from question_bank.services.similar_question_ranker import rank_stored
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_chapter_exam_scope_values,
     curriculum_knowledge_ancestors,
@@ -477,8 +469,6 @@ _READ_RESULT_CACHE: OrderedDict[tuple[object, ...], object] = OrderedDict()
 _CACHE_MISS = object()
 # An index is shared across different target questions; no database-side index
 # or result writes. Keep at most two prepared source generations in memory.
-_SIMILAR_INDEX_CACHE_LOCK = threading.Lock()
-_SIMILAR_INDEX_CACHE: OrderedDict[tuple[object, ...], SimilarQuestionIndex] = OrderedDict()
 _ACTIVE_QUESTION_PREDICATE_SQL = """
     q.id = ?
     AND COALESCE(q.is_deleted, 0) = 0
@@ -2373,29 +2363,6 @@ class QuestionBankReadService:
             _read_result_cache_put(key, result)
         return result
 
-    def _similar_question_index(self, conn, rows, cache_key) -> SimilarQuestionIndex:
-        with _SIMILAR_INDEX_CACHE_LOCK:
-            if cache_key is not None and cache_key in _SIMILAR_INDEX_CACHE:
-                _SIMILAR_INDEX_CACHE.move_to_end(cache_key)
-                return _SIMILAR_INDEX_CACHE[cache_key]
-            resolver = self.current_knowledge
-            public_tags = _load_page_tags(
-                conn, [int(row["id"]) for row in rows], current_knowledge=resolver,
-            )
-            index = build_similar_question_index(
-                rows, public_tags, resolver, db_path=self.db_path,
-                connection=conn, data_root=self.data_root,
-            )
-            if (cache_key is not None
-                    and cache_key[0] == _source_generation_token(self.db_path)
-                    and cache_key[2] == _taxonomy_generation_token()
-                    and cache_key[3] == self._asset_generation(refresh=True)[0]):
-                _SIMILAR_INDEX_CACHE[cache_key] = index
-                _SIMILAR_INDEX_CACHE.move_to_end(cache_key)
-                while len(_SIMILAR_INDEX_CACHE) > 2:
-                    _SIMILAR_INDEX_CACHE.popitem(last=False)
-            return index
-
     def exam_references(self, *, reference_only: bool = False):
         """One saved-evidence rule set for the entrance-exam report paths.
 
@@ -2796,16 +2763,18 @@ class QuestionBankReadService:
         *,
         limit: int,
     ) -> list[dict[str, Any]] | None:
-        cache_key = None
-        if _ACTIVE_READ_SCOPE.get() is None:
-            try:
-                generation = _source_generation_token(self.db_path)
-                asset_generation, _manifest = self._asset_generation()
-                if generation is not None and asset_generation is not None:
-                    cache_key = (generation, self._cache_data_root, _taxonomy_generation_token(), asset_generation)
-            except (AttributeError, OSError):
-                pass
+        from question_bank.services.question_projection import attach_projection
+
+        limit = max(1, min(int(limit), 20))
         with _read_connection(self.db_path) as conn:
+            row = conn.execute("SELECT q.question_text FROM questions q LEFT JOIN papers p ON p.id=q.paper_id "
+                               "WHERE q.id=? AND COALESCE(q.is_deleted,0)=0 AND COALESCE(p.import_status,'')<>'deleted'",
+                               (question_id,)).fetchone()
+            if row is None:
+                return None
+            attach_projection(conn, self.db_path, self.data_root)
+            selected = rank_stored(conn, question_id, row[0], limit)
+            selected_ids = [entry[0] for entry in selected]
             rows = conn.execute(
                 """
                 SELECT
@@ -2835,22 +2804,13 @@ class QuestionBankReadService:
                     p.textbook_version
                 FROM questions q
                 LEFT JOIN papers p ON p.id = q.paper_id
-                WHERE COALESCE(q.is_deleted, 0) = 0
-                  AND COALESCE(p.import_status, '') <> 'deleted'
-                ORDER BY q.id
-                """
+                WHERE q.id IN (SELECT value FROM json_each(?))
+                """, (json.dumps([question_id, *selected_ids]),)
             ).fetchall()
             rows_by_id = {int(row["id"]): row for row in rows}
             target = rows_by_id.get(int(question_id))
             if target is None:
                 return None
-            if (cache_key is not None
-                    and (cache_key[0] != _source_generation_token(self.db_path)
-                         or cache_key[2] != _taxonomy_generation_token())):
-                cache_key = None
-            index = self._similar_question_index(conn, rows, cache_key)
-            selected = index.rank(int(question_id), max(1, min(int(limit), 20)))
-            selected_ids = [candidate_id for candidate_id, _ in selected]
             display_tags = _load_page_tags(
                 conn,
                 [int(question_id), *selected_ids],
@@ -2861,11 +2821,8 @@ class QuestionBankReadService:
             review_ids = self._criteria_needs_review_ids(conn, selected_ids)
 
         items: list[dict[str, Any]] = []
-        target_input = index.questions[index.positions[int(question_id)]]
-        for candidate_id, score in selected:
+        for candidate_id, score, wording_score, candidate_types, target_types in selected:
             candidate = rows_by_id[candidate_id]
-            candidate_input = index.questions[index.positions[candidate_id]]
-            wording_score = similarity_dice(target_input.text_grams, candidate_input.text_grams)
             candidate_tags = display_tags.get(candidate_id, [])
             reasons = _similarity_reasons(
                 target,
@@ -2873,8 +2830,8 @@ class QuestionBankReadService:
                 candidate,
                 candidate_tags,
                 wording_score=wording_score,
-                shared_type_values=tuple(self.current_knowledge.node(key).display_name for key in sorted(target_input.tags.get('type', frozenset()) & candidate_input.tags.get('type', frozenset())) if self.current_knowledge and self.current_knowledge.node(key)),
-                type_values=frozenset(value for key in target_input.tags.get('type', frozenset()) | candidate_input.tags.get('type', frozenset())
+                shared_type_values=tuple(self.current_knowledge.node(key).display_name for key in sorted(target_types & candidate_types) if self.current_knowledge and self.current_knowledge.node(key)),
+                type_values=frozenset(value for key in target_types | candidate_types
                     for value in (key, self.current_knowledge.node(key).display_name if self.current_knowledge and self.current_knowledge.node(key) else key)),
             )
             item = self._public_question_with_rich_content(

@@ -302,9 +302,10 @@ function requireSessionId(sessionId: number): number {
 export function fetchResultsCenter(
   sessionId: number,
   signal?: AbortSignal,
+  includeItems = true,
 ): Promise<ResultsCenterResponse> {
   return apiClient.request(
-    `/api/sessions/${requireSessionId(sessionId)}/results-center`,
+    `/api/sessions/${requireSessionId(sessionId)}/results-center${includeItems ? '' : '?include_items=false'}`,
     {
       decode: decodeResultsCenterResponse,
       signal,

@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 
 import {
   questionBankApi,
-  type ChapterExamChapter,
   type ChapterExamProfile,
   type ChapterExamSection as ChapterExamSectionData,
   type ChapterExamStage,
@@ -54,11 +53,11 @@ let spySettleTimer: ReturnType<typeof setTimeout> | undefined
 let scrollTargetId: string | null | undefined
 let scrollRealigns = 0
 const chapterItems = shallowRef(new Map<number, QuestionBankListItem>())
-const itemsState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-let cacheKey = ''
-let cachePromise: Promise<void> | null = null
+const itemStates = ref(new Map<number, 'loading' | 'missing' | 'error'>())
+const queuedItems = new Set<number>()
+let cardRequest = new AbortController()
+const cardRevision = ref(0)
 let questionReadVersion: number | undefined
-let mounted = true
 
 const similarSource = ref<QuestionBankListItem | null>(null)
 
@@ -80,26 +79,6 @@ const blockIds = computed(() => ['overview', ...chapterSections.value.map(sectio
 const currentSection = computed(
   () => chapterSections.value.find(section => section.id === spySection.value),
 )
-
-type TypicalPick = ChapterExamSectionData['skills'][number]['typical'][number]
-
-function sectionPicks(section: ChapterExamSectionData): TypicalPick[] {
-  return section.skills.flatMap(skill => skill.typical)
-}
-
-function chapterPickIds(chapter: ChapterExamChapter | undefined): number[] {
-  const seen = new Set<number>()
-  const ids: number[] = []
-  for (const section of chapter?.sections ?? []) {
-    for (const pick of sectionPicks(section)) {
-      if (!seen.has(pick.question_id)) {
-        seen.add(pick.question_id)
-        ids.push(pick.question_id)
-      }
-    }
-  }
-  return ids
-}
 
 const masteryNodes = computed(() => new Map<string, TrainingOverviewNode>(
   (masteryStore.overview?.nodes ?? [])
@@ -177,21 +156,15 @@ async function loadProfile(): Promise<void> {
 watch(() => scope.selectedVolumeId, volumeId => {
   if (volumeId) void masteryStore.peek(volumeId, true)
   profile.value = volumeId ? bank.chapterExamProfiles.get(volumeId) ?? null : null
-  chapterItems.value = new Map()
-  itemsState.value = 'idle'
-  cacheKey = ''
-  cachePromise = null
   if (profile.value) restoreLast()
   void loadProfile()
 }, { immediate: true })
 watch(() => bank.readRevision, () => {
   if (scope.selectedVolumeId) void masteryStore.peek(scope.selectedVolumeId, true)
-  cacheKey = ''
-  cachePromise = null
   void loadProfile()
 })
 onBeforeUnmount(() => {
-  mounted = false
+  cardRequest.abort()
   document.removeEventListener('keydown', onEscape)
   if (questionReadVersion !== undefined) bank.cancelQuestionRead(questionReadVersion)
   controller?.abort()
@@ -239,34 +212,42 @@ async function fetchAllPages(
   return { ...first, items, total_pages: 1 }
 }
 
-function ensureChapterItems(chapter: ChapterExamChapter): Promise<void> {
-  const ids = chapterPickIds(chapter).slice(0, 500)
-  const key = `${scope.selectedVolumeId}:${chapter.id}:${ids.join(',')}`
-  if (cacheKey === key && cachePromise) return cachePromise
-  cacheKey = key
-  chapterItems.value = new Map()
-  itemsState.value = ids.length ? 'loading' : 'ready'
-  cachePromise = (async () => {
-    if (!ids.length) return
+// 同次渲染的各小节共用一次题卡请求。
+function requestCard(id: number): void {
+  const state = itemStates.value.get(id)
+  if (chapterItems.value.has(id) || state === 'loading' || state === 'missing') return
+  itemStates.value.set(id, 'loading')
+  queuedItems.add(id)
+  if (queuedItems.size !== 1) return
+  const signal = cardRequest.signal
+  queueMicrotask(async () => {
+    if (signal.aborted) return
+    const ids = [...queuedItems]
+    queuedItems.clear()
     try {
-      const result = await fetchAllPages(baseFilters(ids))
-      if (mounted && cacheKey === key) {
-        chapterItems.value = new Map(result.items.map(item => [item.id, item]))
-        itemsState.value = 'ready'
+      const result = await fetchAllPages(baseFilters(ids), signal)
+      if (signal.aborted) return
+      const items = new Map(chapterItems.value)
+      for (const row of result.items) items.set(row.id, row)
+      chapterItems.value = items
+      for (const id of ids) {
+        if (items.has(id)) itemStates.value.delete(id)
+        else itemStates.value.set(id, 'missing')
       }
     } catch {
-      if (mounted && cacheKey === key) itemsState.value = 'error'
+      if (!signal.aborted) for (const id of ids) itemStates.value.set(id, 'error')
     }
-  })()
-  return cachePromise
+  })
 }
 
-function retryChapterItems(): void {
-  cacheKey = ''
-  cachePromise = null
-  const chapter = currentChapter.value
-  if (chapter) void ensureChapterItems(chapter)
-}
+watch([currentChapter, () => bank.readRevision], () => {
+  cardRequest.abort()
+  cardRequest = new AbortController()
+  queuedItems.clear()
+  chapterItems.value = new Map()
+  itemStates.value.clear()
+  cardRevision.value++
+}, { flush: 'sync' })
 
 function openCell(title: string, ids: number[]): void {
   const unique = [...new Set(ids)]
@@ -433,7 +414,6 @@ watch(currentChapter, (chapter, previous) => {
   void bank.selectQuestion(null)
   drawerOpen.value = false
   cellHeading.value = ''
-  void ensureChapterItems(chapter)
   void nextTick(() => {
     setupSpy()
     scrollToBlock(spySection.value, 'auto')
@@ -553,9 +533,10 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
           :mastery="masteryNodes"
           :mastery-state="masteryState"
           :items="chapterItems"
-          :items-state="itemsState"
+          :item-states="itemStates"
+          :card-revision="cardRevision"
           @cell="openCell"
-          @retry-items="retryChapterItems"
+          @read-card="requestCard"
           @similar="openSimilar"
           @browse="openBrowse"
         />
@@ -586,6 +567,8 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
   <QuestionSimilarSheet :source="similarSource" @close="closeSimilar" />
 
   <ChapterExamTypicalViewer
+    v-if="viewerKey"
+    :key="cardRevision"
     :cards="viewerCards"
     :open-key="viewerKey"
     :items="chapterItems"

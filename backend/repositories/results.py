@@ -1262,6 +1262,19 @@ class ResultRepositoryGateway:
                 )
                 return result_id
 
+    def has_exportable_results(self, session_id: int) -> bool:
+        with self._sessions.session(read_only=True) as session:
+            row = session.connection.execute(
+                """SELECT EXISTS (
+                       SELECT 1 FROM session_results r
+                       JOIN students s ON s.id = r.student_id
+                       JOIN exam_papers p ON p.id = r.paper_id
+                       WHERE r.session_id = ?
+                   ) OR EXISTS (SELECT 1 FROM teacher_score_locks WHERE session_id = ?)""",
+                (session_id, session_id),
+            ).fetchone()
+        return bool(row[0])
+
     def get_session_results(self, session_id: int, *, include_raw_json: bool = True) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
             return ResultRepository(session).get_session_results(session_id, include_raw_json=include_raw_json)

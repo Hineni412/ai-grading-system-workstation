@@ -12,6 +12,7 @@ from backend.api.app import ApiError
 from backend.analysis_review_notes import load_session_notes
 from backend.api.dependencies import (
     get_config_source_service,
+    get_data_root,
     get_grading_db,
     get_job_file_service,
     get_job_manager,
@@ -270,11 +271,11 @@ def get_session_report_context(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     manager: JobManager = Depends(get_job_manager),
     file_service: JobFileService = Depends(get_job_file_service),
+    data_root: Path = Depends(get_data_root),
 ) -> ReportExportContextResponse:
+    from backend.files.session_originals import originals_state
+
     _require_session(db.sessions, session_id)
-    has_results = bool(db.results.get_session_results(int(session_id))) or bool(
-        db.reviews.list_teacher_score_locks(int(session_id))
-    )
     # 生成叙述的任务没有文件。先筛选，再分页，保证数量与历史列表一致。
     jobs = []
     offset = 0
@@ -289,7 +290,8 @@ def get_session_report_context(
     total = len(jobs)
     jobs = jobs[(page - 1) * page_size:page * page_size]
     return ReportExportContextResponse(
-        has_results=has_results,
+        has_results=db.results.has_exportable_results(session_id),
+        originals_available=originals_state(data_root, session_id) not in {"clearing", "cleared"},
         jobs=[
             ReportExportHistoryItem(
                 **_job_response(job).model_dump(),

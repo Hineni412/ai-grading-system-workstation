@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 
 import type {
   ChapterExamCellColumn,
@@ -21,12 +21,13 @@ const props = defineProps<{
   mastery: ReadonlyMap<string, TrainingOverviewNode>
   masteryState: 'idle' | 'loading' | 'ready' | 'error'
   items: ReadonlyMap<number, QuestionBankListItem>
-  itemsState: 'idle' | 'loading' | 'ready' | 'error'
+  itemStates: ReadonlyMap<number, 'loading' | 'missing' | 'error'>
+  cardRevision: number
 }>()
 
 const emit = defineEmits<{
   cell: [title: string, ids: number[]]
-  retryItems: []
+  readCard: [id: number]
   similar: [question: QuestionBankListItem]
   browse: [cardKey: string]
 }>()
@@ -246,6 +247,7 @@ function currentItem(card: ChapterExamTypicalCard): QuestionBankListItem | undef
 
 function selectPick(card: ChapterExamTypicalCard, index: number): void {
   pickIndex[card.key] = index
+  emit('readCard', currentPick(card).question_id)
 }
 
 function openFull(card: ChapterExamTypicalCard): void {
@@ -254,6 +256,13 @@ function openFull(card: ChapterExamTypicalCard): void {
 
 const track = ref<HTMLElement | null>(null)
 const activeCard = ref(0)
+const displayedId = computed(() => {
+  const card = typicalCards.value[activeCard.value]
+  return card ? currentPick(card).question_id : null
+})
+watch([displayedId, () => props.cardRevision], ([id]) => {
+  if (id != null) emit('readCard', id)
+}, { immediate: true })
 
 function scrollToCard(index: number): void {
   const el = track.value?.children.item(Math.max(0, Math.min(index, typicalCards.value.length - 1)))
@@ -432,11 +441,7 @@ function onTrackKeydown(event: KeyboardEvent): void {
 
   <section v-if="typicalCards.length" class="cep-typical" :aria-labelledby="`cep-typical-${section.id}`">
     <h4 :id="`cep-typical-${section.id}`" class="cep-typical-title">典型题 · {{ typicalCards.length }} 个常考{{ targetLabel }}</h4>
-    <p v-if="itemsState === 'idle' || itemsState === 'loading'" class="cep-note">正在读取典型题…</p>
-    <p v-else-if="itemsState === 'error'" class="cep-note">
-      典型题暂时无法读取。<button type="button" class="cep-inline-link" @click="emit('retryItems')">重试</button>
-    </p>
-    <div v-else class="cep-car">
+    <div class="cep-car">
       <div class="cep-car-ctl">
         <button type="button" :disabled="activeCard <= 0" @click="stepCard(-1)">‹ 上一卡</button>
         <span class="cep-car-count">{{ activeCard + 1 }} / {{ typicalCards.length }}</span>
@@ -448,7 +453,7 @@ function onTrackKeydown(event: KeyboardEvent): void {
         class="cep-car-track"
         tabindex="0"
         aria-label="典型题卡片：左右方向键切换，数字键切换难度，Enter 放大浏览"
-        @scroll.passive="onTrackScroll"
+        @scrollend="onTrackScroll"
         @keydown="onTrackKeydown"
       >
         <article v-for="card in typicalCards" :key="card.key" class="cep-qcard">
@@ -475,7 +480,11 @@ function onTrackKeydown(event: KeyboardEvent): void {
               :badge-label="currentPick(card).reason ?? ''"
               @similar="emit('similar', $event)"
             />
-            <p v-else class="cep-note">题面未收录。</p>
+            <p v-else-if="itemStates.get(currentPick(card).question_id) === 'error'" class="cep-note">
+              典型题暂时无法读取。<button type="button" class="cep-inline-link" @click="emit('readCard', currentPick(card).question_id)">重试</button>
+            </p>
+            <p v-else-if="itemStates.get(currentPick(card).question_id) === 'missing'" class="cep-note">题面未收录。</p>
+            <p v-else class="cep-note">正在读取典型题…</p>
             <span class="cep-qcard-fade" aria-hidden="true" />
           </div>
           <button type="button" class="cep-inline-link cep-qcard-more" @click="openFull(card)">放大浏览 ›</button>

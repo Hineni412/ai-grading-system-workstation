@@ -262,6 +262,7 @@ class ReportExportContextResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     has_results: bool
+    originals_available: bool
     jobs: list[ReportExportHistoryItem]
     total: int
     page: int

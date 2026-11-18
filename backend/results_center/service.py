@@ -95,6 +95,7 @@ class ResultsCenterService:
         session: dict[str, Any],
         *,
         manual_context: dict[str, Any] | None = None,
+        include_items: bool = True,
     ) -> ResultsCenterSnapshot:
         items = self.review_service.list_items(
             int(session_id),
@@ -103,15 +104,11 @@ class ResultsCenterService:
             manual_context=manual_context,
             include_evidence=False,
         )
-        public_items = [_public_item(item) for item in items]
-
-        items_by_question: dict[str, list[ResultsCenterItem]] = defaultdict(list)
-        items_by_student: dict[int, list[ResultsCenterItem]] = defaultdict(list)
-        student_identity: dict[int, ReviewItem] = {}
-        for source, public in zip(items, public_items, strict=True):
-            items_by_question[public.question_id].append(public)
-            items_by_student[int(source.student_id)].append(public)
-            student_identity.setdefault(int(source.student_id), source)
+        items_by_question: dict[str, list[ReviewItem]] = defaultdict(list)
+        items_by_student: dict[int, list[ReviewItem]] = defaultdict(list)
+        for item in items:
+            items_by_question[item.question_id].append(item)
+            items_by_student[int(item.student_id)].append(item)
 
         questions = [
             _question_summary(question_id, question_items)
@@ -120,8 +117,8 @@ class ResultsCenterService:
         students = [
             _student_summary(
                 student_id,
-                student_identity[student_id],
                 student_items,
+                include_items=include_items,
             )
             for student_id, student_items in items_by_student.items()
         ]
@@ -151,17 +148,13 @@ class ResultsCenterService:
             highest_score=max(complete_scores) if complete_scores else None,
             lowest_score=min(complete_scores) if complete_scores else None,
             # 合并给分组满分已包含在成员评分项内，不再重复计入卷面总分。
-        max_score=sum(
-            question.max_score
-            for question in questions
-            if not question.combined_group
-        ),
-            ungraded_item_count=_count_status(public_items, "ungraded"),
-            failed_item_count=_count_status(public_items, "failed"),
-            needs_review_item_count=_count_status(public_items, "ai_review"),
-            ai_ready_item_count=_count_status(public_items, "ai_ready"),
+            max_score=sum(question.max_score for question in questions if not question.combined_group),
+            ungraded_item_count=_count_status(items, "ungraded"),
+            failed_item_count=_count_status(items, "failed"),
+            needs_review_item_count=_count_status(items, "ai_review"),
+            ai_ready_item_count=_count_status(items, "ai_ready"),
             teacher_final_item_count=_count_status(
-                public_items,
+                items,
                 "teacher_final",
             ),
         )
@@ -230,7 +223,7 @@ def _review_reason(item: ReviewItem) -> str | None:
 
 def _question_summary(
     question_id: str,
-    items: list[ResultsCenterItem],
+    items: list[ReviewItem],
 ) -> ResultsCenterQuestion:
     scored = [
         float(item.score_awarded)
@@ -250,15 +243,16 @@ def _question_summary(
         ai_ready_count=_count_status(items, "ai_ready"),
         teacher_final_count=_count_status(items, "teacher_final"),
         average_score=_average(scored),
-        combined_group=any(item.combined_group for item in items),
+        combined_group=any(item.metadata.get("combined_group_id") is not None for item in items),
     )
 
 
 def _student_summary(
     student_id: int,
-    identity: ReviewItem,
-    items: list[ResultsCenterItem],
+    items: list[ReviewItem],
+    *, include_items: bool,
 ) -> ResultsCenterStudent:
+    identity = items[0]
     ungraded_count = _count_status(items, "ungraded")
     failed_count = _count_status(items, "failed")
     needs_review_count = _count_status(items, "ai_review")
@@ -287,11 +281,11 @@ def _student_summary(
         failed_count=failed_count,
         needs_review_count=needs_review_count,
         status=status,
-        items=list(items),
+        items=[_public_item(item) for item in items] if include_items else [],
     )
 
 
-def _is_scored(item: ResultsCenterItem) -> bool:
+def _is_scored(item: ReviewItem) -> bool:
     return (
         item.score_awarded is not None
         and item.score_status not in {"ungraded", "failed"}
@@ -299,7 +293,7 @@ def _is_scored(item: ResultsCenterItem) -> bool:
 
 
 def _count_status(
-    items: list[ResultsCenterItem],
+    items: list[ReviewItem],
     score_status: str,
 ) -> int:
     return sum(item.score_status == score_status for item in items)

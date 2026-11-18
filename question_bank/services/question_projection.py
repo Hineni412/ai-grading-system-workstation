@@ -200,6 +200,13 @@ def _projection_store(path: Path) -> Iterator[sqlite3.Connection]:
             _PROJECTION_STORE.reset(token)
 
 
+def display_source(bank: sqlite3.Connection) -> str:
+    from backend.jobs.question_bank_repair import REPAIR_ROW_RULES
+    from question_bank.services.question_read_service import _taxonomy_generation_token
+    return json.dumps([_identity(bank), _data_version(bank, 'materials'), _data_version(bank, 'materials_global'),
+                       _taxonomy_generation_token(), REPAIR_ROW_RULES], ensure_ascii=False)
+
+
 def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
     """Update the existing display projections at the question-bank write boundary.
 
@@ -210,9 +217,9 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
     if _MAINTAINING.get() or (deferred and Path(db_path).resolve() == deferred[0]):
         return
     from backend.jobs.question_bank_repair import refresh_repair_rows, REPAIR_ROW_RULES
+    from question_bank.services.similar_question_ranker import maintain_similarity
     from question_bank.services.question_read_service import (
-        QuestionBankReadService, _ACTIVE_READ_SCOPE, _ActiveQuestionReadScope,
-        _taxonomy_generation_token)
+        QuestionBankReadService, _ACTIVE_READ_SCOPE, _ActiveQuestionReadScope)
     from question_bank.services.question_skill_index import load_skill_inventory, skill_index, _skill_nodes
     from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
     db_path = Path(db_path).resolve()
@@ -220,13 +227,12 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
     path = projection_path(db_path, root)
     active = _MAINTAINING.set(True)
     try:
-        with _lock(path), _projection_store(path), closing(sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True)) as bank:
+        with _lock(path), _projection_store(path) as store, closing(sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True)) as bank:
             bank.row_factory = sqlite3.Row
             bank.execute('PRAGMA busy_timeout=5000')
-            marker = json.dumps([_identity(bank), _data_version(bank, 'materials'),
-                                 _data_version(bank, 'materials_global'), _taxonomy_generation_token(), REPAIR_ROW_RULES],
-                                ensure_ascii=False)
+            marker = display_source(bank)
             refresh_tags = True
+            display_ready = False
             old_source = []
             if path.is_file():
                 with _projection_store(path) as store:
@@ -236,8 +242,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
                             "FROM repair_row_basis WHERE id=1 AND json_valid(basis)").fetchone()
                     except sqlite3.OperationalError:
                         previous = None
-                    if previous and previous[0] == marker and previous[1] == REPAIR_ROW_RULES and previous[2]:
-                        return
+                    display_ready = bool(previous and previous[0] == marker and previous[1] == REPAIR_ROW_RULES and previous[2])
                     try:
                         old_source = json.loads(previous[0]) if previous and previous[0] else []
                         refresh_tags = old_source[3] != json.loads(marker)[3]
@@ -248,6 +253,9 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
             try:
                 changed_ids: set[int] = set()
                 changed_keys: set[str] = set()
+                if display_ready:
+                    maintain_similarity(store, bank, db_path, root, marker)
+                    return
                 refresh_projection(db_path, root, bank, refresh_tags=refresh_tags, changed_ids=changed_ids,
                                    changed_keys=changed_keys)
                 refresh_exam_references(bank, db_path, root)
@@ -291,6 +299,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
                 refresh_repair_rows(QuestionBankReadService(db_path, data_root=root),
                                     question_ids=changed_ids if affected_volumes is not None else None,
                                     display_source=marker)
+                maintain_similarity(store, bank, db_path, root, marker)
             finally:
                 _ACTIVE_READ_SCOPE.reset(scope)
     finally:

@@ -1084,12 +1084,19 @@
 }
 
 .chapter-exam .cep-car-track {
+  --card-width: min(680px, 62%);
   display: flex;
   gap: 14px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   padding-bottom: 8px;
   outline: none;
+}
+
+/* Leave room for the last card to reach the same snap position as the first. */
+.chapter-exam .cep-car-track::after {
+  content: '';
+  flex: 0 0 max(0px, calc(100% - var(--card-width) - 14px));
 }
 
 .chapter-exam .cep-car-track:focus-visible {
@@ -1104,7 +1111,7 @@
 }
 
 .chapter-exam .cep-qcard {
-  flex: 0 0 min(680px, 62%);
+  flex: 0 0 var(--card-width);
   scroll-snap-align: start;
   display: flex;
   flex-direction: column;

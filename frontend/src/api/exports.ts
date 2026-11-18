@@ -58,6 +58,7 @@ export interface ReportHistoryJob extends JobResponse {
 
 export interface ReportContext {
   has_results: boolean
+  originals_available: boolean
   jobs: ReportHistoryJob[]
   total: number
   page: number
@@ -175,6 +176,7 @@ export function decodeReportContext(value: unknown): ReportContext {
   if (
     !isRecord(value)
     || typeof value.has_results !== 'boolean'
+    || typeof value.originals_available !== 'boolean'
     || !Array.isArray(value.jobs)
     || !Number.isSafeInteger(value.total)
     || Number(value.total) < 0
@@ -189,6 +191,7 @@ export function decodeReportContext(value: unknown): ReportContext {
   }
   return {
     has_results: value.has_results,
+    originals_available: value.originals_available,
     jobs: value.jobs.map(decodeReportHistoryJob),
     total: Number(value.total),
     page: Number(value.page),

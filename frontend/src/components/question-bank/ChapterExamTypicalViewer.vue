@@ -50,9 +50,10 @@ watch(() => props.openKey, key => {
   if (found >= 0) index.value = found
 }, { immediate: true })
 
-watch(() => pick.value?.question_id, () => { void loadDetail() })
+watch(() => pick.value?.question_id, () => { void loadDetail() }, { immediate: true })
 
 async function loadDetail(): Promise<void> {
+  const token = ++requestToken
   const id = pick.value?.question_id
   if (!id) {
     detail.value = null
@@ -63,10 +64,8 @@ async function loadDetail(): Promise<void> {
   if (cached) {
     detail.value = cached
     detailState.value = 'ready'
-    prefetchNext()
     return
   }
-  const token = ++requestToken
   detailState.value = 'loading'
   try {
     const value = await questionBankApi.getQuestion(id)
@@ -74,16 +73,9 @@ async function loadDetail(): Promise<void> {
     if (token !== requestToken) return
     detail.value = value
     detailState.value = 'ready'
-    prefetchNext()
   } catch {
     if (token === requestToken) detailState.value = 'error'
   }
-}
-
-function prefetchNext(): void {
-  const next = props.cards[index.value + 1]?.row.typical[0]?.question_id
-  if (!next || detailCache.has(next)) return
-  void questionBankApi.getQuestion(next).then(value => detailCache.set(next, value)).catch(() => {})
 }
 
 function step(delta: number): void {

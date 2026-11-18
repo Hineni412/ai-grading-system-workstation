@@ -5,6 +5,7 @@ student practice eligibility. The experiment remains an independent oracle.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 import statistics
@@ -95,38 +96,17 @@ class SimilarityQuestion:
         object.__setattr__(self, "text_grams", grams(clean_text(self.text)))
 
 
-class SimilarQuestionIndex:
-    """Reusable in-memory corpus. Requests do not mutate the prepared index."""
+WEIGHTED_TAGS = ("type", "skill", "method", "model", "special_type", "thought", "ability")
 
-    def __init__(self, questions: list[SimilarityQuestion]):
-        self.questions = questions
-        self.positions = {q.qid: i for i, q in enumerate(questions)}
-        self.idf = {}
-        for dimension in ("type", "skill", "method", "model", "special_type", "thought", "ability"):
-            count = Counter(v for q in questions for v in q.tags.get(dimension, ()))
-            self.idf[dimension] = {v: 1 + math.log((len(questions) + 1) / (df + 1)) for v, df in count.items()}
-        self.weight_sums = {
-            (q.qid, dim): sum(values.get(t, 1.0) for t in q.tags.get(dim, ()))
-            for dim, values in self.idf.items() for q in questions
-        }
-        documents = [Counter(tokens(q.text)) for q in questions]
-        lengths = np.array([sum(d.values()) for d in documents], dtype=float)
-        avg = max(1., float(lengths.mean())) if documents else 1.
-        postings = defaultdict(list)
-        for i, document in enumerate(documents):
-            for term, tf in document.items():
-                postings[term].append((i, tf))
-        self.postings = {}
-        for term, rows in postings.items():
-            pos = np.array([i for i, _ in rows], dtype=np.intp)
-            tf = np.array([tf for _, tf in rows], dtype=float)
-            idf = math.log(1 + (len(questions) - len(rows) + .5) / (len(rows) + .5))
-            weights = idf * tf * 2.2 / (tf + 1.2 * (.25 + .75 * lengths[pos] / avg))
-            self.postings[term] = pos, weights
+
+class SimilarityRules:
+    def __init__(self, idf):
+        self.idf = idf
 
     def weighted_dice(self, a: SimilarityQuestion, b: SimilarityQuestion, dimension: str) -> float:
         left, right = a.tags.get(dimension, frozenset()), b.tags.get(dimension, frozenset())
-        total = self.weight_sums[a.qid, dimension] + self.weight_sums[b.qid, dimension]
+        weights = self.idf[dimension]
+        total = sum(weights[t] for t in left) + sum(weights[t] for t in right)
         return 2 * sum(self.idf[dimension].get(t, 1) for t in left & right) / total if total else 0.0
 
     @staticmethod
@@ -148,7 +128,7 @@ class SimilarQuestionIndex:
         return .5 * (statistics.mean(max(row) for row in matrix)
                      + statistics.mean(max(row[j] for row in matrix) for j in range(len(b.parts))))
 
-    def components(self, a: SimilarityQuestion, b: SimilarityQuestion) -> dict[str, float]:
+    def components(self, a: SimilarityQuestion, b: SimilarityQuestion, *, wording: float | None = None) -> dict[str, float]:
         scores = {dim: self.weighted_dice(a, b, dim) for dim in self.idf}
         scores["knowledge"] = max(
             dice(a.tags.get("topic", frozenset()), b.tags.get("topic", frozenset())),
@@ -161,12 +141,39 @@ class SimilarQuestionIndex:
         if a.parts and b.parts:
             active.add("demand")
         semantic = sum(WEIGHTS[d] * scores[d] for d in active) / sum(WEIGHTS[d] for d in active)
-        wording = dice(a.text_grams, b.text_grams)
+        if wording is None:
+            wording = dice(a.text_grams, b.text_grams)
         scores["wording"] = wording
         scores["semantic"] = semantic
         scores["difficulty"] = smooth_difficulty(a.difficulty, b.difficulty)
         scores["final"] = max(.88 * semantic + .12 * wording, .55 * wording) * scores["difficulty"]
         return scores
+
+
+class SimilarQuestionIndex(SimilarityRules):
+    """Reusable in-memory corpus. Requests do not mutate the prepared index."""
+
+    def __init__(self, questions: list[SimilarityQuestion]):
+        self.questions = questions
+        self.positions = {q.qid: i for i, q in enumerate(questions)}
+        self.idf = {}
+        for dimension in WEIGHTED_TAGS:
+            count = Counter(v for q in questions for v in q.tags.get(dimension, ()))
+            self.idf[dimension] = {v: 1 + math.log((len(questions) + 1) / (df + 1)) for v, df in count.items()}
+        documents = [Counter(tokens(q.text)) for q in questions]
+        lengths = np.array([sum(d.values()) for d in documents], dtype=float)
+        avg = max(1., float(lengths.mean())) if documents else 1.
+        postings = defaultdict(list)
+        for i, document in enumerate(documents):
+            for term, tf in document.items():
+                postings[term].append((i, tf))
+        self.postings = {}
+        for term, rows in postings.items():
+            pos = np.array([i for i, _ in rows], dtype=np.intp)
+            tf = np.array([tf for _, tf in rows], dtype=float)
+            idf = math.log(1 + (len(questions) - len(rows) + .5) / (len(rows) + .5))
+            weights = idf * tf * 2.2 / (tf + 1.2 * (.25 + .75 * lengths[pos] / avg))
+            self.postings[term] = pos, weights
 
     def bm25(self, target: SimilarityQuestion) -> dict[int, float]:
         score = np.zeros(len(self.questions))
@@ -183,23 +190,20 @@ class SimilarQuestionIndex:
     def rank(self, qid: int, limit: int = 6) -> list[tuple[int, float]]:
         target = self.questions[self.positions[qid]]
         rules = {q.qid: self.components(target, q)["final"] for q in self.questions if q.qid != qid}
-        ordered = self.ordered(rules, RULE_THRESHOLD)
-        lexical = self.ordered(self.bm25(target))[:RRF_WINDOW]
-        allowed = set(ordered)
-        fused = {q: RRF_RULE_WEIGHT / (RRF_K + i) for i, q in enumerate(ordered[:RRF_WINDOW], 1)}
-        for i, q in enumerate(lexical, 1):
-            if q in allowed:
-                fused[q] = fused.get(q, 0) + (1 - RRF_RULE_WEIGHT) / (RRF_K + i)
-        # Constant scaling preserves the frozen B ordering. This is a ranking
-        # score in [0, 1], not a probability of two questions being identical.
-        return [(q, min(1., fused[q] * (RRF_K + 1))) for q in self.ordered(fused)[:limit]]
+        return fuse_rankings(rules, self.bm25(target), limit)
 
 
-def build_index(rows, public_tags, resolver, *, db_path, connection, data_root) -> SimilarQuestionIndex:
-    """Project the same current, source-valid inputs used by original B."""
-    return SimilarQuestionIndex(
-        build_similarity_questions(rows, public_tags, resolver,
-                                   db_path=db_path, connection=connection, data_root=data_root))
+def fuse_rankings(rules, lexical_scores, limit):
+    ordered = SimilarQuestionIndex.ordered(rules, RULE_THRESHOLD)
+    lexical = SimilarQuestionIndex.ordered(lexical_scores)[:RRF_WINDOW]
+    allowed = set(ordered)
+    fused = {q: RRF_RULE_WEIGHT / (RRF_K + i) for i, q in enumerate(ordered[:RRF_WINDOW], 1)}
+    for i, q in enumerate(lexical, 1):
+        if q in allowed:
+            fused[q] = fused.get(q, 0) + (1 - RRF_RULE_WEIGHT) / (RRF_K + i)
+    # Constant scaling preserves the frozen B ordering. This is a ranking
+    # score in [0, 1], not a probability of two questions being identical.
+    return [(q, min(1., fused[q] * (RRF_K + 1))) for q in SimilarQuestionIndex.ordered(fused)[:limit]]
 
 
 def build_similarity_questions(rows, public_tags, resolver, *, db_path, connection,
@@ -250,3 +254,149 @@ def build_similarity_questions(rows, public_tags, resolver, *, db_path, connecti
         questions.append(SimilarityQuestion(qid, row["question_text"] or "", difficulty,
                                             {k: frozenset(v) for k, v in tags.items()}, tuple(parts)))
     return questions
+
+# Pre-tokenized postings use ASCII hex to keep mathematical symbols, whitespace and
+# Chinese substrings distinct. FTS5 maintains document frequencies on insert/delete.
+_SIMILARITY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS similarity_state (
+    id INTEGER PRIMARY KEY, source TEXT NOT NULL, document_count INTEGER NOT NULL, token_count INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS similarity_question (
+    question_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, difficulty REAL,
+    tags TEXT NOT NULL, parts TEXT NOT NULL, gram_count INTEGER NOT NULL, token_count INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS similarity_postings USING fts5(terms, tokenize='ascii');
+CREATE VIRTUAL TABLE IF NOT EXISTS similarity_vocab USING fts5vocab(similarity_postings, 'row');
+CREATE VIRTUAL TABLE IF NOT EXISTS similarity_instances USING fts5vocab(similarity_postings, 'instance');
+"""
+
+
+def _posting(prefix, value):
+    return prefix + value.encode("utf-8").hex()
+
+
+def _feature_terms(question):
+    for dim in (*WEIGHTED_TAGS, "topic", "section", "chapter"):
+        for tag in question.tags.get(dim, ()):
+            yield _posting("t", dim + "\0" + tag)
+    for part in question.parts:
+        for skill in part.skills:
+            yield _posting("s", skill)
+        for topic in part.topics:
+            yield _posting("p", topic)
+
+
+def maintain_similarity(store, bank, db_path, data_root, marker):
+    """Publish changed visible questions and their exact ranking inputs atomically."""
+    from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
+    from question_bank.services.question_read_service import _load_page_tags
+
+    if not store.execute("SELECT 1 FROM sqlite_master WHERE name='similarity_state'").fetchone():
+        store.executescript('BEGIN;\n' + _SIMILARITY_SCHEMA)
+    saved = store.execute("SELECT source FROM similarity_state WHERE id=1").fetchone()
+    if saved and saved[0] == marker:
+        return
+    old = json.loads(saved[0]) if saved else None
+    new = json.loads(marker)
+    versions = dict(bank.execute("""
+        SELECT q.id, COALESCE(v.version, 0) FROM questions q
+        LEFT JOIN papers p ON p.id=q.paper_id LEFT JOIN question_versions v ON v.question_id=q.id
+        WHERE COALESCE(q.is_deleted, 0)=0 AND COALESCE(p.import_status, '') <> 'deleted'
+    """))
+    existing = dict(store.execute("SELECT question_id,version FROM similarity_question"))
+    rebuild = not old or old[0] != new[0] or old[1] > new[1] or old[2:] != new[2:]
+    changed = [qid for qid, version in versions.items() if rebuild or existing.get(qid) != version]
+    removed = existing.keys() - versions.keys()
+    try:
+        resolver = CurrentKnowledgeResolver.from_connection(bank) if changed else None
+    except CurrentKnowledgeUnavailable:
+        resolver = None
+    with store:
+        for qid in [*removed, *changed]:
+            if qid in existing:
+                store.execute("DELETE FROM similarity_postings WHERE rowid=?", (qid,))
+        store.executemany("DELETE FROM similarity_question WHERE question_id=?", ((qid,) for qid in removed))
+        for start in range(0, len(changed), 500):
+            batch = changed[start:start + 500]
+            rows = bank.execute("SELECT id, question_text, difficulty FROM questions "
+                                "WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(batch),)).fetchall()
+            public_tags = _load_page_tags(bank, batch, current_knowledge=resolver)
+            questions = build_similarity_questions(rows, public_tags, resolver, db_path=db_path,
+                                                   connection=bank, data_root=data_root)
+            for question in questions:
+                words = tokens(question.text)
+                postings = [*set(_feature_terms(question)), *(_posting("g", g) for g in question.text_grams),
+                            *(_posting("w", word) for word in words)]
+                tags = {dim: sorted(values) for dim, values in question.tags.items()
+                        if dim in (*WEIGHTED_TAGS, "topic", "section", "chapter")}
+                parts = [[sorted(p.skills), sorted(p.topics), p.mode, sorted(p.operations)] for p in question.parts]
+                store.execute("INSERT OR REPLACE INTO similarity_question VALUES (?,?,?,?,?,?,?)",
+                              (question.qid, versions[question.qid], question.difficulty, json.dumps(tags),
+                               json.dumps(parts), len(question.text_grams), len(words)))
+                store.execute("INSERT INTO similarity_postings(rowid,terms) VALUES (?,?)",
+                              (question.qid, " ".join(postings)))
+        store.execute("INSERT OR REPLACE INTO similarity_state "
+                      "SELECT 1,?,COUNT(*),COALESCE(SUM(token_count),0) FROM similarity_question", (marker,))
+
+
+def _stored_question(row):
+    tags = {key: frozenset(values) for key, values in json.loads(row["tags"]).items()}
+    parts = tuple(SimilarityPart(frozenset(skills), frozenset(topics), mode, frozenset(ops))
+                  for skills, topics, mode, ops in json.loads(row["parts"]))
+    return SimilarityQuestion(row["question_id"], "", row["difficulty"], tags, parts)
+
+
+def rank_stored(bank, question_id, text, limit):
+    """Only a shared feature or wording gram can give a nonzero rule score."""
+    from question_bank.services.question_projection import display_source
+    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+
+    state = None
+    if bank.execute("SELECT 1 FROM proj.sqlite_master WHERE name='similarity_state'").fetchone():
+        state = bank.execute("SELECT document_count,token_count FROM proj.similarity_state WHERE source=?",
+                             (display_source(bank),)).fetchone()
+    if state is None:
+        raise QuestionBankSnapshotUnavailable("相似题索引尚未整理，请先完成题库资料维护。")
+    target_row = bank.execute("SELECT * FROM proj.similarity_question WHERE question_id=?", (question_id,)).fetchone()
+    if target_row is None:
+        return []
+    target = _stored_question(target_row)
+    grams_count = target_row["gram_count"]
+    wanted = {*_feature_terms(target), *(_posting("g", g) for g in grams(clean_text(text)))}
+    n, length_sum = state
+    idf = {dim: {} for dim in WEIGHTED_TAGS}
+    for term, df in bank.execute("SELECT term,doc FROM proj.similarity_vocab WHERE term >= 't' AND term < 'u'"):
+        dim, tag = bytes.fromhex(term[1:]).decode("utf-8").split("\0", 1)
+        if dim in idf:
+            idf[dim][tag] = 1 + math.log((n + 1) / (df + 1))
+    rules = SimilarityRules(idf)
+    scores = {}
+    reasons = {}
+    for row in bank.execute("""
+        SELECT q.*, m.shared_grams FROM (
+            SELECT doc, SUM(substr(term,1,1)='g') AS shared_grams FROM proj.similarity_instances
+            WHERE term IN (SELECT value FROM json_each(?)) AND doc <> ? GROUP BY doc
+        ) m JOIN proj.similarity_question q ON q.question_id=m.doc
+    """, (json.dumps(sorted(wanted)), question_id)):
+        candidate = _stored_question(row)
+        total = grams_count + row["gram_count"]
+        wording = 2 * row["shared_grams"] / total if total else 0.0
+        score = rules.components(target, candidate, wording=wording)["final"]
+        if score >= RULE_THRESHOLD:
+            scores[candidate.qid] = score
+            reasons[candidate.qid] = (wording, candidate.tags.get("type", frozenset()))
+    # BM25's top 80 is over the entire visible corpus, including questions that
+    # fail the semantic rule threshold. Use the same per-token accumulation order.
+    avg = max(1., length_sum / n)
+    lexical = defaultdict(float)
+    for word in set(tokens(text)):
+        postings = bank.execute("""
+            SELECT i.doc, COUNT(*) AS tf, q.token_count FROM proj.similarity_instances i
+            JOIN proj.similarity_question q ON q.question_id=i.doc WHERE i.term=? GROUP BY i.doc
+        """, (_posting("w", word),)).fetchall()
+        weight = math.log(1 + (n - len(postings) + .5) / (len(postings) + .5))
+        for qid, tf, length in postings:
+            if qid != question_id:
+                lexical[qid] += weight * tf * 2.2 / (tf + 1.2 * (.25 + .75 * length / avg))
+    target_types = target.tags.get("type", frozenset())
+    return [(qid, score, *reasons[qid], target_types) for qid, score in fuse_rankings(scores, lexical, limit)]

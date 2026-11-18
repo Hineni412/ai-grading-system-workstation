@@ -7,7 +7,6 @@ import type {
   ReportType,
   ScoreExcelOptions,
 } from '../api/exports'
-import { storageApi } from '../api/ops'
 import {
   TERMINAL_JOB_STATUSES,
   type JobResponse,
@@ -52,7 +51,7 @@ const resultsStore = useResultsCenterStore()
 const actionMessage = ref('')
 const actionError = ref('')
 const confirmingReportDeletion = ref(false)
-const originalsAvailable = ref(true)
+const originalsAvailable = computed(() => fileCenter.reportContext?.originals_available ?? true)
 const excelSettingsOpen = ref(false)
 const excelForceRegenerate = ref(false)
 const hideBottomEnabled = ref(true)
@@ -246,13 +245,7 @@ const refreshedTerminalReportIds = new Set<number>()
 
 watch(
   () => sessionStore.selectedSessionId,
-  (sessionId, _previous, onCleanup) => {
-    let cancelled = false
-    onCleanup(() => { cancelled = true })
-    originalsAvailable.value = true
-    if (sessionId !== null) void storageApi.getOriginals(sessionId).then(value => {
-      if (!cancelled) originalsAvailable.value = !['clearing', 'cleared'].includes(value.originals_state)
-    }).catch(() => { /* Export service still enforces availability. */ })
+  (sessionId) => {
     actionMessage.value = ''
     actionError.value = ''
     excelSettingsOpen.value = false
