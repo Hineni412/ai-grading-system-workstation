@@ -708,7 +708,10 @@ class ScanGradingWorkspace:
             rubric = canonicalize_grading_config_payload(config.payload)["rubric"]
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise GradingConfigChangedError("grading configuration binding cannot be verified") from exc
-        if analysis.get("config_revision") != config.revision:
+        saved_revision = analysis.get("config_revision")
+        if saved_revision != config.revision and not _legacy_preflight_config_matches(
+            saved_revision, config.session, config.payload,
+        ):
             raise GradingConfigChangedError("scan preflight grading configuration changed")
         current_template = self._require_current_preflight_template(session_id, analysis=analysis, db=db)
         stored_template = db.templates.get_session_template(session_id)
@@ -2283,6 +2286,26 @@ class ScanGradingWorkspace:
     @staticmethod
     def _now() -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _legacy_preflight_config_matches(
+    revision: object, session: dict[str, Any], payload: dict[str, Any],
+) -> bool:
+    if not isinstance(revision, str) or re.fullmatch(r"[a-f0-9]{64}", revision) is None:
+        return False
+    # Older preflights recorded the content digest of the loaded configuration.
+    canonical = json.dumps(
+        {
+            "session_id": int(session["id"]),
+            "rubric": payload["rubric"],
+            "answer_key": payload["answer_key"],
+            "source_sha256": str(session.get("source_paper_sha256") or ""),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest() == revision
 
 
 def _preflight_template_fingerprint_matches(current: Any, expected: str) -> bool:

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from backend.api.app import ApiError, ErrorResponse
 from backend.api.dependencies import (
+    get_job_file_service,
     get_job_manager,
     get_ops_self_check_service,
     get_ops_write_service,
@@ -25,6 +26,7 @@ from backend.api.schemas.ops import (
     OpsPreflightResponse,
     OpsSelfCheckResponse,
 )
+from backend.files.service import JobFileService
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.ops.archive import OpsArchiveInvalid, OpsArchiveTooLarge
 from backend.ops.journal import OpsOperationBusy
@@ -194,9 +196,10 @@ def submit_ops_job(
     body: OpsJobSubmitRequest,
     service: OpsWriteService = Depends(get_ops_write_service),
     manager: JobManager = Depends(get_job_manager),
+    file_service: JobFileService = Depends(get_job_file_service),
 ) -> JobResponse:
     try:
-        return _job_response(service.submit(body.confirmation_token, manager))
+        return _job_response(service.submit(body.confirmation_token, manager), file_service)
     except UnsupportedJobTypeError as exc:
         raise ApiError(503, "ops_job_unavailable", "Ops job is temporarily unavailable") from exc
     except Exception as exc:

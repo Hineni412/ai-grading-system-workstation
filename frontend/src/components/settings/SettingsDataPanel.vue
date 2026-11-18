@@ -67,6 +67,7 @@ const canReleaseBatch = computed(() => selectedRows.value.length > 0 && selected
 const canClearBatch = computed(() => selectedRows.value.length > 0 && selectedRows.value.every(row => row.can_clear))
 const backupRunning = computed(() => ops.preflightLoading || ops.submitting || Boolean(ops.activeJob && !TERMINAL_JOB_STATUSES.has(ops.activeJob.status)))
 const backupSucceeded = computed(() => ops.activeJob?.job_type === 'ops_backup' && ops.activeJob.status === 'succeeded')
+const backupDownloadAvailable = computed(() => backupSucceeded.value && typeof ops.activeJob?.result.download_url === 'string')
 const outcome = computed(() => {
   const messages = { prepared: '恢复已准备好，重启应用后生效。', restart_required: '恢复已准备好，重启应用后生效。', applying: '正在应用恢复，现在不能撤销，请等待结果。', applied: '恢复已生效。', rolled_back: '恢复未生效，系统已回退并保留原有数据。', failed: '恢复失败，未确认生效，请先刷新状态。', cancelled: '待执行恢复已撤销。' }
   return ops.operationState ? messages[ops.operationState.status] : ''
@@ -217,6 +218,8 @@ async function confirmDeleteBackup() {
     backupToDelete.value = null
     notice.value = `已删除备份，腾出 ${formatBytes(result.freed_bytes)}。`
     await ops.refreshBackups(opsApi)
+    const active = ops.activeJob
+    if (active?.job_type === 'ops_backup' && active.result.filename === item.filename) await jobs.refresh(active.id)
     await refreshStorage()
     dialog.value = 'restore-pick'
   } catch (reason) { dialogError.value = message(reason) }
@@ -297,15 +300,16 @@ onBeforeUnmount(() => controller.abort())
         <section class="settings-backup" aria-labelledby="settings-backup-title">
           <h3 id="settings-backup-title">备份</h3>
           <div class="settings-backup-last">
-            <span class="settings-note">{{ backupSucceeded ? '备份完成' : '最近备份' }}</span>
+            <span class="settings-note">{{ backupDownloadAvailable ? '备份完成' : '最近备份' }}</span>
             <div class="settings-backup-file"><span>{{ time(latest?.created_at) }}</span><span v-if="latest" class="settings-note settings-num">{{ formatBytes(latest.size_bytes) }}</span></div>
           </div>
           <div v-if="backupRunning" class="settings-inline"><progress class="settings-progress" :value="ops.activeJob?.progress ?? undefined" max="1" /><span class="settings-note">{{ ops.activeJob?.detail || '正在准备…' }}</span></div>
           <div class="settings-backup-actions">
             <AppButton variant="primary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
-            <AppButton v-if="backupSucceeded" variant="secondary" @click="downloadResult">下载</AppButton>
+            <AppButton v-if="backupDownloadAvailable" variant="secondary" @click="downloadResult">下载</AppButton>
             <AppButton variant="ghost" class="settings-danger-ghost" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton>
           </div>
+          <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
           <div class="settings-backup-policy"><span class="settings-note">手动与自动备份默认共留最新 1 份</span><AppHelpTooltip label="备份保留规则"><p>手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p></AppHelpTooltip></div>
           <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
           <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>

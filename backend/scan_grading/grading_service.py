@@ -21,6 +21,7 @@ from backend.domain_models import (
     SecondaryError,
     detail_ai_score,
 )
+from backend.files.page_archive import resolve_original_page_path
 from backend.grading_workflow import (
     preflight_match_status, resolve_legacy_scan_matches, rubric_scoring_item_scores, teacher_lock_scale_changed,
 )
@@ -195,6 +196,7 @@ class GradingService:
         supplement_only: bool = False,
         supplement_run_id: int | None = None,
         should_cancel: Any | None = None,
+        data_root: Path | None = None,
     ) -> Iterable[dict]:
         if resume_run_id is not None and (supplement_run_id is not None or failed_only):
             raise ValueError("resume and supplement cannot target the same job")
@@ -425,12 +427,13 @@ class GradingService:
             yield _finish_run("cancelled")
             return
 
+        page_data_root = data_root if data_root is not None else self.db.db_path.parent.parent
         matched_records: list[tuple[int, ExamPaperGroup, int]] = []
         supplement_fingerprints: set[str] = set()
         supplement_student_ids: set[int] = set()
         if supplement_only:
             supplement_fingerprints, supplement_student_ids = (
-                self._existing_supplement_identities(session_id)
+                self._existing_supplement_identities(session_id, page_data_root)
             )
 
         resumed_items = run_store.pending_items(run.id) if resume_run_id is not None and run_store and run else []
@@ -443,8 +446,9 @@ class GradingService:
                     continue
                 paper_id, student_id = int(item["paper_id"]), int(item["student_id"])
                 group = ExamPaperGroup(
-                    front_image=Path(item["front_image"]),
-                    back_image=Path(item["back_image"]) if item["back_image"] else None,
+                    front_image=resolve_original_page_path(page_data_root, item["front_image"]),
+                    back_image=(resolve_original_page_path(page_data_root, item["back_image"])
+                                if item["back_image"] else None),
                     student_name=item["student_name"],
                     student_id=student_id,
                     detected_name=item["ocr_name"],
@@ -475,8 +479,9 @@ class GradingService:
                 )
             for item in failed_detailed:
                 group = ExamPaperGroup(
-                    front_image=Path(item["front_image"]),
-                    back_image=Path(item["back_image"]) if item["back_image"] else None,
+                    front_image=resolve_original_page_path(page_data_root, item["front_image"]),
+                    back_image=(resolve_original_page_path(page_data_root, item["back_image"])
+                                if item["back_image"] else None),
                     student_name=item["ocr_name"],
                     student_id=item["student_id"],
                     detected_name=item["ocr_name"],
@@ -490,11 +495,6 @@ class GradingService:
                 analysis = scan_analysis
             else:
                 analysis = scanner.analyze(students)
-            if enhance_images:
-                _attach_enhanced_paths(analysis, exams_dir / "_enhanced")
-            else:
-                _clear_enhanced_paths(analysis)
-
             current_decisions = corrected_scan_decisions(analysis.to_dict(), manual_decisions or [], saved_assignments)
             scanned_groups = _apply_manual_decisions(analysis, current_decisions, students)
             self._record_attendance(session_id, students, scanned_groups, analysis.issues)
@@ -515,6 +515,11 @@ class GradingService:
                     if _cancel_requested():
                         yield _finish_run("cancelled")
                         return
+                    # Keep the snapshot's paths as the paper's saved identity.
+                    front, back = group.front_image, group.back_image
+                    group.front_image = resolve_original_page_path(page_data_root, front)
+                    if back is not None:
+                        group.back_image = resolve_original_page_path(page_data_root, back)
                     source_fingerprint = ""
                     if supplement_only:
                         from backend.scan_grading.grading_run_identity import paper_fingerprint
@@ -535,8 +540,8 @@ class GradingService:
                     if student is None:
                         paper_id = self.papers.create_exam_paper(
                             session_id=session_id,
-                            front_image=str(group.front_image),
-                            back_image=str(group.back_image),
+                            front_image=str(front),
+                            back_image=str(back),
                             ocr_name=group.student_name,
                             student_id=None,
                             match_status="unmatched",
@@ -567,8 +572,8 @@ class GradingService:
 
                     paper_id = self.papers.create_exam_paper(
                         session_id=session_id,
-                        front_image=str(group.front_image),
-                        back_image=str(group.back_image),
+                        front_image=str(front),
+                        back_image=str(back),
                         ocr_name=group.student_name,
                         student_id=int(student["id"]),
                         match_status="matched",
@@ -588,8 +593,16 @@ class GradingService:
             yield _finish_run("cancelled")
             return
 
-        if (failed_only or resume_run_id is not None) and enhance_images:
-            _attach_enhanced_paths(ScanAnalysis(groups=[group for _paper_id, group, _student_id in matched_records]), exams_dir / "_enhanced")
+        if enhance_images:
+            _attach_enhanced_paths(
+                (group for _paper_id, group, _student_id in matched_records),
+                exams_dir / "_enhanced",
+                page_data_root,
+            )
+        else:
+            for _paper_id, group, _student_id in matched_records:
+                group.enhanced_front_image = None
+                group.enhanced_back_image = None
 
         total = len(matched_records)
         execution_profile = getattr(
@@ -1125,14 +1138,15 @@ class GradingService:
     def _existing_supplement_identities(
         self,
         session_id: int,
+        data_root: Path,
     ) -> tuple[set[str], set[int]]:
         from backend.scan_grading.grading_run_identity import paper_fingerprint
 
         rows = self.papers.get_session_paper_identities(session_id)
         fingerprints = {
             paper_fingerprint(
-                row["front_image"],
-                row["back_image"] if row["back_image"] else None,
+                resolve_original_page_path(data_root, row["front_image"]),
+                resolve_original_page_path(data_root, row["back_image"]) if row["back_image"] else None,
             )
             for row in rows
         }
@@ -1666,41 +1680,28 @@ def _apply_manual_decisions(
     return apply_scan_manual_decisions(analysis, manual_decisions, students)
 
 
-def _attach_enhanced_paths(analysis: ScanAnalysis, output_dir: Path) -> None:
-    import os
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    tasks = []
-    
-    def process_group_front(g):
-        g.enhanced_front_image = _enhance_or_original(g.front_image, output_dir)
-    def process_group_back(g):
-        g.enhanced_back_image = _enhance_or_original(g.back_image, output_dir)
-    def process_issue_front(i):
-        i.enhanced_front_image = _enhance_or_original(i.front_image, output_dir)
-    def process_issue_back(i):
-        i.enhanced_back_image = _enhance_or_original(i.back_image, output_dir)
-
-    for group in analysis.groups:
-        if group.enhanced_front_image is None:
-            tasks.append(lambda g=group: process_group_front(g))
-        if group.enhanced_back_image is None and group.back_image is not None:
-            tasks.append(lambda g=group: process_group_back(g))
-            
-    for issue in analysis.issues:
-        if issue.enhanced_front_image is None and issue.front_image is not None:
-            tasks.append(lambda i=issue: process_issue_front(i))
-        if issue.back_image is not None and issue.enhanced_back_image is None:
-            tasks.append(lambda i=issue: process_issue_back(i))
-
+def _attach_enhanced_paths(groups: Iterable[ExamPaperGroup], output_dir: Path, data_root: Path) -> None:
+    tasks: list[tuple[ExamPaperGroup, str, Path]] = []
+    for group in groups:
+        for field, original in (("enhanced_front_image", group.front_image),
+                                ("enhanced_back_image", group.back_image)):
+            if original is None:
+                continue
+            stored = getattr(group, field)
+            if stored is not None:
+                enhanced = resolve_original_page_path(data_root, stored)
+                if enhanced.is_file():
+                    setattr(group, field, enhanced)
+                    continue
+            tasks.append((group, field, original))
     if not tasks:
         return
 
     workers = min(len(tasks), os.cpu_count() or 4)
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(t) for t in tasks]
-        for f in as_completed(futures):
-            f.result()
+        futures = [executor.submit(_enhance_or_original, path, output_dir) for _, _, path in tasks]
+        for (group, field, _path), future in zip(tasks, futures, strict=True):
+            setattr(group, field, future.result())
 
 
 def _enhance_or_original(path: Path, output_dir: Path) -> Path:
@@ -1708,15 +1709,6 @@ def _enhance_or_original(path: Path, output_dir: Path) -> Path:
         return enhance_image_file(path, output_dir)
     except Exception:
         return path
-
-
-def _clear_enhanced_paths(analysis: ScanAnalysis) -> None:
-    for group in analysis.groups:
-        group.enhanced_front_image = None
-        group.enhanced_back_image = None
-    for issue in analysis.issues:
-        issue.enhanced_front_image = None
-        issue.enhanced_back_image = None
 
 
 def _env_int(name: str, default: int) -> int:

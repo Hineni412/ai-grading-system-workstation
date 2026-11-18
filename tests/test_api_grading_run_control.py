@@ -370,6 +370,23 @@ def test_start_requires_current_frozen_preflight_and_pending_issue_confirmation(
         first = {"source_label": "001", "front_image": str(scan_file), "back_image": str(scan_file),
                  "student_id": 1, "student_name": "学生甲", "match_method": "exact"}
         analysis["groups"] = [first]
+        import hashlib
+        from backend.config_workspace.publish import load_editor_config
+
+        config = load_editor_config(db, session_id)
+        legacy_binding = {
+            "session_id": session_id, "rubric": config.payload["rubric"],
+            "answer_key": config.payload["answer_key"],
+            "source_sha256": str(config.session.get("source_paper_sha256") or ""),
+        }
+        analysis["config_revision"] = "0" * 64
+        analysis_path.write_text(json.dumps(analysis), encoding="utf-8")
+        stale = client.post(plan_url, json={"grading_mode": "ai"})
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "grading_preflight_stale"
+        analysis["config_revision"] = hashlib.sha256(json.dumps(
+            legacy_binding, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
         analysis_path.write_text(json.dumps(analysis), encoding="utf-8")
 
         unconfirmed = client.post(
@@ -1001,9 +1018,13 @@ def test_supplement_grades_only_new_sources_without_clearing_prior_results(
     tmp_path,
     monkeypatch,
 ):
+    from dataclasses import replace
+
     db, session_id = grading_pause_resume__seed(tmp_path, [(1, "stu1"), (2, "stu2")])
-    first = grading_pause_resume__make_group(tmp_path, "stu1", 1, b"paper-one")
-    second = grading_pause_resume__make_group(tmp_path, "stu2", 2, b"paper-two")
+    scan_dir = tmp_path / "exams" / f"session_{session_id}" / "scans"
+    scan_dir.mkdir(parents=True)
+    first = grading_pause_resume__make_group(scan_dir, "stu1", 1, b"paper-one")
+    second = grading_pause_resume__make_group(scan_dir, "stu2", 2, b"paper-two")
     visible_groups = [first]
     monkeypatch.setattr(
         grading_service,
@@ -1028,7 +1049,24 @@ def test_supplement_grades_only_new_sources_without_clearing_prior_results(
     assert run is not None and run.state == "completed"
     assert grading_pause_resume_patched.call_count == 1
 
-    visible_groups[:] = [first, second]
+    old_root = Path(tmp_path.anchor) / "TEST-previous-installation" / "user_data"
+    with db._connect() as conn:
+        conn.execute("UPDATE exam_papers SET front_image = ?, back_image = ? WHERE session_id = ?", (
+            str(old_root / first.front_image.relative_to(tmp_path)),
+            str(old_root / first.back_image.relative_to(tmp_path)), session_id,
+        ))
+    visible_groups[:] = [first, replace(
+        second, front_image=old_root / second.front_image.relative_to(tmp_path),
+        back_image=old_root / second.back_image.relative_to(tmp_path),
+    )]
+    run_batch = grading_service.run_ai_batch_grading
+    supplement_sources = []
+
+    def record_supplement_sources(**kwargs):
+        supplement_sources.extend((group.front_image, group.back_image) for group in kwargs["paper_groups"])
+        return run_batch(**kwargs)
+
+    monkeypatch.setattr(grading_service, "run_ai_batch_grading", record_supplement_sources)
     supplement_events = list(
         grading_pause_resume__service(db).run_session_grading(
             session_id=session_id,
@@ -1043,7 +1081,9 @@ def test_supplement_grades_only_new_sources_without_clearing_prior_results(
         )
     )
 
+    assert [event["student_name"] for event in supplement_events if event["event"] == "paper_skipped"] == ["stu1"]
     assert sum(event.get("event") == "graded" for event in supplement_events) == 1
+    assert supplement_sources == [(second.front_image, second.back_image)]
     assert grading_pause_resume_patched.call_count == 2
     with db._connect() as conn:
         assert (

@@ -472,6 +472,14 @@ def test_partial_grading_uses_completed_semantics_and_failed_only_recovery(
     reviewed = db.results.get_student_result_for_retry(sid, 2)
     teacher_reviews = reviewed["raw_json"]["teacher_reviews"]
     assert teacher_reviews[locked_old_id]["steps"][0]["score_awarded"] == 5
+    data_root = api_e2e.paths.data_root
+    old_root = Path(data_root.anchor) / "TEST-previous-installation" / "user_data"
+    with db._connect() as conn:
+        paper = conn.execute("SELECT front_image, back_image FROM exam_papers WHERE id = ?",
+                             (reviewed["paper_id"],)).fetchone()
+        conn.execute("UPDATE exam_papers SET front_image = ?, back_image = ? WHERE id = ?", (
+            *(str(old_root / Path(image).relative_to(data_root)) for image in paper), reviewed["paper_id"],
+        ))
     before_ids = api_e2e.result_ids(sid)
     before_calls = Counter(api_e2e.controls.fake_llm_calls)
     first_run = client.get(base + "/grading-workspace").json()["grading_run"]

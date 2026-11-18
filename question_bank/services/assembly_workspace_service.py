@@ -11,6 +11,13 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from backend.file_access import (
+    ControlledFileExpired,
+    ControlledFileForbidden,
+    ControlledFileTypeError,
+    ResolvedFile,
+    resolve_controlled_file,
+)
 from question_bank.services.assembly_basket_state import normalize_question_ids
 
 MAX_ASSEMBLY_QUESTIONS = 500
@@ -144,12 +151,6 @@ class AssemblyRecordCreate:
     source: str | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class ResolvedAssemblyFile:
-    path: Path
-    media_type: str
-
-
 class AssemblyWorkspaceService:
     def __init__(self, data_root: str | Path) -> None:
         self.data_root = Path(data_root)
@@ -235,13 +236,14 @@ class AssemblyWorkspaceService:
         expected_suffix = {"docx": ".docx", "markdown": ".md", "pdf": ".pdf"}[export_format]
         if output_path.suffix.casefold() != expected_suffix:
             raise ValueError("Assembly record file type does not match export format")
+        stored_path = output_path.resolve().relative_to(self.exports_root.resolve()).as_posix()
         record = AssemblyRecord(
             id=datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid4().hex[:8],
             title=_clean_text(create.title, limit=120) or "未命名组卷",
             question_ids=create.draft.basket_ids,
             order_ids=create.draft.order_ids,
             sections=create.draft.sections,
-            output_path=str(output_path),
+            output_path=stored_path,
             export_format=export_format,
             filename=filename,
             include_answer=create.draft.include_answer,
@@ -288,33 +290,25 @@ class AssemblyWorkspaceService:
                 return False
         return True
 
-    def resolve_record_file(self, record_id: str) -> ResolvedAssemblyFile:
+    def resolve_record_file(self, record_id: str) -> ResolvedFile:
         record = self.get_record(record_id)
-        if record is None:
+        if record is None or not record.output_path.strip():
             raise AssemblyRecordFileExpired("Assembly record is unavailable")
-        candidate = Path(record.output_path)
         try:
-            resolved = candidate.resolve(strict=True)
-        except (FileNotFoundError, OSError) as exc:
+            return resolve_controlled_file(
+                record.output_path,
+                root=self.exports_root,
+                data_root=self.data_root,
+                allowed_suffixes=(".docx", ".md", ".pdf"),
+            )
+        except ControlledFileExpired as exc:
             raise AssemblyRecordFileExpired("Assembly export file is unavailable") from exc
-        root = self.exports_root.resolve(strict=False)
-        try:
-            resolved.relative_to(root)
-        except ValueError as exc:
+        except ControlledFileForbidden as exc:
             raise AssemblyRecordFileForbidden(
                 "Assembly export file is outside the allowed storage boundary"
             ) from exc
-        media_types = {
-            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            ".md": "text/markdown",
-            ".pdf": "application/pdf",
-        }
-        media_type = media_types.get(resolved.suffix.casefold())
-        if media_type is None:
-            raise AssemblyRecordFileTypeError("Assembly export file type is not supported")
-        if not resolved.is_file():
-            raise AssemblyRecordFileExpired("Assembly export file is unavailable")
-        return ResolvedAssemblyFile(path=resolved, media_type=media_type)
+        except ControlledFileTypeError as exc:
+            raise AssemblyRecordFileTypeError("Assembly export file type is not supported") from exc
 
     def _read_draft_payload(self) -> Mapping[str, object]:
         try:

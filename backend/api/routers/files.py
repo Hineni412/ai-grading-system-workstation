@@ -71,10 +71,12 @@ def download_job_file(
             headers=NO_STORE_HEADERS,
         ) from exc
     except ControlledFileExpired as exc:
+        message = ("该次备份的文件已不在本机，请在数据与备份中查看现存备份。"
+                   if job.job_type == "ops_backup" else "Job file is no longer available")
         raise ApiError(
             410,
             "job_file_expired",
-            "Job file is no longer available",
+            message,
             {"job_id": int(job_id)},
             headers=NO_STORE_HEADERS,
         ) from exc

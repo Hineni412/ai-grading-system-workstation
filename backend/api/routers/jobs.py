@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from backend.api.app import ApiError
-from backend.api.dependencies import get_job_manager
+from backend.api.dependencies import get_job_file_service, get_job_manager
 from backend.api.schemas.jobs import (
     JobResponse,
     JobStatusBatchItem,
@@ -16,6 +16,8 @@ from backend.api.schemas.jobs import (
     JobSummaryListResponse,
     JobSummaryResponse,
 )
+from backend.file_access import ControlledFileError
+from backend.files.service import JobFileNotFound, JobFileService
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.jobs.store import JobRecord
 from backend.public_data import contains_sensitive_key
@@ -34,12 +36,12 @@ _DOWNLOADABLE_JOB_TYPES = {
 }
 
 
-def _job_response(job: JobRecord) -> JobResponse:
+def _job_response(job: JobRecord, file_service: JobFileService | None = None) -> JobResponse:
     return JobResponse(
         id=job.id,
         job_type=job.job_type,
         payload=dict(job.payload),
-        result=_job_result(job),
+        result=_job_result(job, file_service),
         status=job.status,
         progress=job.progress,
         stage=job.stage,
@@ -53,8 +55,14 @@ def _job_response(job: JobRecord) -> JobResponse:
     )
 
 
-def _job_result(job: JobRecord) -> dict[str, Any]:
+def _job_result(job: JobRecord, file_service: JobFileService | None = None) -> dict[str, Any]:
     result = dict(job.result)
+    if job.job_type == "ops_backup" and job.status == "succeeded" and file_service is not None:
+        try:
+            file_service.resolve(job)
+        except (ControlledFileError, JobFileNotFound):
+            result.pop("download_url", None)
+            return result
     if (
         job.job_type in _DOWNLOADABLE_JOB_TYPES
         and job.status == "succeeded"
@@ -142,6 +150,7 @@ def list_jobs(
 def get_job_status_batch(
     request: JobStatusBatchRequest,
     manager: JobManager = Depends(get_job_manager),
+    file_service: JobFileService = Depends(get_job_file_service),
 ) -> JobStatusBatchResponse:
     """One query for many pollers; per-job shape matches GET /jobs/{id}."""
     unique_ids = list(dict.fromkeys(int(value) for value in request.ids))
@@ -152,7 +161,7 @@ def get_job_status_batch(
                 id=job_id,
                 found=job_id in records,
                 job=(
-                    _job_response(records[job_id])
+                    _job_response(records[job_id], file_service)
                     if job_id in records
                     else None
                 ),
@@ -224,14 +233,16 @@ def submit_job(
 def get_job(
     job_id: int,
     manager: JobManager = Depends(get_job_manager),
+    file_service: JobFileService = Depends(get_job_file_service),
 ) -> JobResponse:
-    return _job_response(_require_job(manager, job_id))
+    return _job_response(_require_job(manager, job_id), file_service)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobResponse)
 def cancel_job(
     job_id: int,
     manager: JobManager = Depends(get_job_manager),
+    file_service: JobFileService = Depends(get_job_file_service),
 ) -> JobResponse:
     job = _require_job(manager, job_id)
     manager.cancel(int(job_id))
@@ -242,4 +253,4 @@ def cancel_job(
         current = _require_job(manager, job_id)
         if current.status == "cancelled" and not current.result:
             settle_interrupted_criterion_backfill(manager.store, get_question_bank_db_path(), current)
-    return _job_response(_require_job(manager, job_id))
+    return _job_response(_require_job(manager, job_id), file_service)

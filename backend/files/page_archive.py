@@ -321,6 +321,12 @@ def _v2_archive_target(resolved_root: Path, relative: str | None, *,
     return None
 
 
+def resolve_original_page_path(data_root: Path, path_value: object) -> Path:
+    """Resolve the stored location of the original without reading an archive alias."""
+    logical, _relative = _page_parts(path_value, Path(data_root).resolve())
+    return logical if logical is not None else Path(str(path_value or ""))
+
+
 def resolve_archived_page_path(data_root: Path, path_value: object) -> Path:
     """Resolve a stored page path to the bytes currently kept for it.
 

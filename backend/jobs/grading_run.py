@@ -95,6 +95,7 @@ def run_grading_job(
         supplement_only=bool(supplement_only),
         supplement_run_id=supplement_run_id,
         should_cancel=should_cancel,
+        data_root=Path(data_root),
     ):
         event_type = str(event.get("event") or "")
         last_event = dict(event)
