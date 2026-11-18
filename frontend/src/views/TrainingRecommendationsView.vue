@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 
 import type { GraphQueryInput } from '../api/graph'
+import { useSemesterPublication } from '../features/evidence-scope/use-semester-publication'
 import { fetchStudents, type StudentSummary } from '../api/students'
 import { knowledgeLeafLabel } from '../api/question-bank'
 import {
@@ -100,8 +101,10 @@ const arrangements = ref<AdoptedChapterGroup[]>(savedPaperSelection?.arrangement
 const groupMessage = ref('')
 const groupChecking = ref(false)
 type PaperSource = { kind: 'idle' } | { kind: 'loading'; key: string }
-  | { kind: 'ready'; key: string; basis: TrainingReadDiagnosis; diagnosis: TrainingDiagnosis | TrainingPaperDiagnosis } | { kind: 'error'; key: string }
+  | { kind: 'ready'; key: string; basis: TrainingReadDiagnosis; diagnosis: TrainingDiagnosis | TrainingPaperDiagnosis; pending: boolean } | { kind: 'error'; key: string }
 const paperSource = shallowRef<PaperSource>({ kind: 'idle' })
+const paperSourceReading = ref(false)
+const paperSourceError = ref(false)
 let paperSourceController: AbortController | null = null
 const draftContext = ref<{ mode: 'individual' | 'shared'; studentCount: number; questionCount: number; difficultyMax: number; purpose: 'training' | 'handout' } | null>(null)
 const workflowStage = ref<'diagnosis' | 'draft' | 'wps' | 'scan'>('diagnosis')
@@ -125,6 +128,11 @@ const draftBack = computed(() => route.query.from === 'workbench'
 let studentsController: AbortController | null = null
 
 const trainingMode = computed<TrainingMode>(() => route.query.mode === 'paper' ? 'paper' : 'setup')
+const publicationPending = computed(() => training.publicationPending
+  || (trainingMode.value === 'paper' && paperSource.value.kind === 'ready'
+    && paperSource.value.key === paperSourceKey.value && paperSource.value.basis === training.diagnosis && paperSource.value.pending))
+const sourceReading = computed(() => training.analysisState === 'loading'
+  || (trainingMode.value === 'paper' && paperSourceReading.value))
 const targetLabel = computed(() => (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'type' ? '题型' : (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'knowledge' ? '知识点' : (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'mixed' ? '训练目标' : '关键步骤')
 const pageCopy = computed(() => trainingMode.value === 'paper' ? { title: '出卷与回收' } : { title: '知识与训练' })
 
@@ -253,25 +261,35 @@ const personalizedExamScope = computed<TrainingExamScopeRequest>(() => ({
   curriculum_volume_id: curriculumScope.selectedVolumeId ?? '',
 }))
 const paperSourceKey = computed(() => JSON.stringify({ scope: sourceStudentScope.value, exam_scope: personalizedExamScope.value }))
-async function loadPaperDiagnosis(): Promise<void> {
+async function loadPaperDiagnosis(force = false): Promise<void> {
   if (trainingMode.value !== 'paper' || !training.hasCurrentDiagnosis) return
   const basis = training.diagnosis
   if (!basis) return
   const key = paperSourceKey.value
-  if (paperSource.value.kind === 'ready' && paperSource.value.key === key && paperSource.value.basis === basis) return
+  const previous = paperSource.value
+  const keepPrevious = previous.kind === 'ready' && previous.key === key && previous.basis === basis
+  if (!force && keepPrevious && !previous.pending) return
   paperSourceController?.abort()
   const controller = new AbortController()
   paperSourceController = controller
-  paperSource.value = { kind: 'loading', key }
+  if (!keepPrevious) paperSource.value = { kind: 'loading', key }
+  paperSourceReading.value = true
+  paperSourceError.value = false
   try {
-    const diagnosis = await trainingApi.diagnosePaper({ scope: sourceStudentScope.value, exam_scope: personalizedExamScope.value }, controller.signal)
+    let pending = false
+    const diagnosis = await trainingApi.diagnosePaper({ scope: sourceStudentScope.value, exam_scope: personalizedExamScope.value }, controller.signal,
+      marked => { pending = marked })
     if (controller.signal.aborted || key !== paperSourceKey.value || basis !== training.diagnosis || !training.hasCurrentDiagnosis) return
-    paperSource.value = { kind: 'ready', key, basis, diagnosis }
+    paperSource.value = { kind: 'ready', key, basis, diagnosis, pending }
   } catch {
     if (controller.signal.aborted || key !== paperSourceKey.value) return
-    paperSource.value = { kind: 'error', key }
+    paperSourceError.value = true
+    if (!keepPrevious) paperSource.value = { kind: 'error', key }
   } finally {
-    if (paperSourceController === controller) paperSourceController = null
+    if (paperSourceController === controller) {
+      paperSourceController = null
+      paperSourceReading.value = false
+    }
   }
 }
 const groupingSettings = computed<TrainingGroupingRequest>(() => ({
@@ -305,6 +323,18 @@ async function analyze(): Promise<void> {
   }
 }
 
+function refreshTrainingData(): void {
+  if (sourceReading.value) return
+  if (training.publicationPending) void analyze()
+  else void loadPaperDiagnosis(true)
+}
+
+useSemesterPublication(
+  () => publicationPending.value ? curriculumScope.selectedVolumeId : null,
+  () => sourceReading.value || groupChecking.value,
+  refreshTrainingData,
+)
+
 async function applyEvidenceScope(query: GraphQueryInput): Promise<void> {
   query = semesterEvidenceQuery(query.scope, curriculumScope.selectedVolumeId)
   chapterScope.value = query
@@ -327,7 +357,7 @@ async function applyEvidenceScope(query: GraphQueryInput): Promise<void> {
 }
 
 async function generatePaperDraft(): Promise<void> {
-  if (groupChecking.value) return
+  if (groupChecking.value || publicationPending.value || sourceReading.value) return
   groupMessage.value = ''
   if (!paperDiagnosis.value) return
   if (paperMode.value === 'shared' && adoptedGroup.value) {
@@ -336,12 +366,18 @@ async function generatePaperDraft(): Promise<void> {
     const basis = training.diagnosis
     const selectionKey = JSON.stringify([adoptedGroup.value.memberIds, adoptedGroup.value.targetKeys, adoptedGroup.value.scopeKeys])
     try {
+      let pending = false
       const response = await trainingApi.diagnose({ scope: sourceStudentScope.value, exam_scope: personalizedExamScope.value,
         grouping: { ...groupingSettings.value, scope_keys: adoptedGroup.value.scopeKeys,
-          member_ids: adoptedGroup.value.memberIds, target_keys: adoptedGroup.value.targetKeys } })
+          member_ids: adoptedGroup.value.memberIds, target_keys: adoptedGroup.value.targetKeys } }, undefined,
+      marked => { pending = marked })
       if (key !== paperSourceKey.value || basis !== training.diagnosis || !adoptedGroup.value
         || selectionKey !== JSON.stringify([adoptedGroup.value.memberIds, adoptedGroup.value.targetKeys, adoptedGroup.value.scopeKeys])) {
         groupMessage.value = '来源范围已变化，已保留当前成员与出卷设置，请重新核对。'
+        return
+      }
+      if (pending) {
+        if (paperSource.value.kind === 'ready') paperSource.value = { ...paperSource.value, pending }
         return
       }
       const checked = response.grouping?.selection
@@ -350,7 +386,7 @@ async function generatePaperDraft(): Promise<void> {
         return
       }
       if (!training.diagnosis) return
-      paperSource.value = { kind: 'ready', key: paperSourceKey.value, basis: training.diagnosis, diagnosis: response }
+      paperSource.value = { kind: 'ready', key: paperSourceKey.value, basis: training.diagnosis, diagnosis: response, pending: false }
       await nextTick()
     } catch {
       groupMessage.value = '小组依据暂时无法核对，已保留成员与出卷设置，请重试。'
@@ -378,8 +414,8 @@ function goPaper(mode: 'individual' | 'shared'): void {
 
 const freshDraftRequested = computed(() => route.query.fresh === '1')
 let freshDraftTriggered = false
-watch([freshDraftRequested, paperDiagnosis, paperSettingsValid, draftRequestState, paperDraft, groupChecking, () => training.refreshing], () => {
-  if (!freshDraftRequested.value || freshDraftTriggered || !paperDraft.value || !paperDiagnosis.value || !paperSettingsValid.value || draftRequestState.value === 'loading' || groupChecking.value || training.refreshing) return
+watch([freshDraftRequested, paperDiagnosis, paperSettingsValid, draftRequestState, paperDraft, groupChecking, publicationPending, sourceReading], () => {
+  if (!freshDraftRequested.value || freshDraftTriggered || !paperDraft.value || !paperDiagnosis.value || !paperSettingsValid.value || draftRequestState.value === 'loading' || groupChecking.value || publicationPending.value || sourceReading.value) return
   freshDraftTriggered = true
   void (async () => {
     await nextTick()
@@ -588,7 +624,7 @@ watch([() => curriculumScope.selectedVolumeId, selectedClass, trainingMode], ([v
 }, { immediate: true })
 
 onMounted(() => void loadStudents())
-onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abort(); training.stopReading() })
+onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abort(); training.stopReading(); mastery.stopReading() })
 </script>
 
 <template>
@@ -612,10 +648,11 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       title="学生名单暂时无法读取。请检查服务后重试；当前筛选没有被清空。"
 
     />
-    <FeedbackBanner v-if="training.errorMessage" tone="error" :title="training.errorMessage" />
+    <FeedbackBanner v-if="training.errorMessage" tone="error" :title="training.errorMessage" action-label="重试诊断" @action="analyze" />
     <FeedbackBanner v-if="groupMessage" tone="info" :title="groupMessage" />
-    <FeedbackBanner v-if="training.refreshing || training.refreshMessage" tone="info"
-      :title="training.refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'" />
+    <FeedbackBanner v-if="publicationPending && !training.errorMessage" tone="info"
+      :description="sourceReading ? '正在读取学情，当前显示上次结果。' : '当前显示上次结果。发布后会更新，也可以手动更新。'"
+      :action-label="sourceReading ? undefined : '更新学情'" @action="refreshTrainingData" />
 
     <section v-if="trainingMode !== 'paper'" class="practice-workspace">
       <StatePanel v-if="!curriculumScope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
@@ -659,8 +696,8 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       />
       <template v-else>
         <StatePanel v-if="paperSource.kind === 'loading'" kind="loading" compact title="正在读取完整出卷依据…" />
-        <FeedbackBanner v-if="paperSource.kind === 'error'" tone="error" title="完整出卷依据暂时无法读取，已保留成员与出卷设置；已有草稿仍可恢复。" />
-        <AppButton v-if="paperSource.kind === 'error'" @click="loadPaperDiagnosis">重新加载出卷依据</AppButton>
+        <FeedbackBanner v-if="paperSourceError" tone="error" title="完整出卷依据暂时无法读取，已保留成员与出卷设置；已有草稿仍可恢复。" />
+        <AppButton v-if="paperSource.kind === 'error'" @click="loadPaperDiagnosis()">重新加载出卷依据</AppButton>
         <div class="paper-console is-reviewing">
           <div class="paper-console__main">
             <div v-if="!draftOpen" class="paper-review-bar">
@@ -671,7 +708,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               <span>{{ (draftContext?.purpose ?? purpose) === 'handout' ? '讲义 · 只打印' : '训练卷 · 可回收' }}</span>
               <AppHelpTooltip v-if="!draftContext" class="paper-settings-summary" label="选题细则"><p>同{{ targetLabel }}最多 {{ maxQuestionsPerSkill }} 道 · 解答题最多 {{ maxWrittenQuestions }} 道</p><p>{{ recentActivityCount === 0 ? '不排除近期原题' : purpose === 'handout' ? `排除最近 ${recentActivityCount} 次已批改考试原题 · 可复用历史训练题` : `排除最近 ${recentActivityCount} 次已批改考试与训练原题` }}</p></AppHelpTooltip>
               <RouterLink class="paper-review-bar__back" :to="paperBackTarget">调整出卷设置</RouterLink>
-              <AppButton v-if="workflowStage === 'diagnosis'" variant="primary" data-testid="generate-paper-draft" :disabled="!paperSettingsValid || !paperDiagnosis || draftRequestState === 'loading' || groupChecking || training.refreshing" :title="training.refreshing ? '正在更新数据，请稍候' : undefined" @click="generatePaperDraft">{{ groupChecking ? '正在核对小组…' : draftRequestState === 'loading' ? '正在生成并核对…' : `生成 ${expectedPaperCount} 份草稿` }}</AppButton>
+              <AppButton v-if="workflowStage === 'diagnosis'" variant="primary" data-testid="generate-paper-draft" :disabled="!paperSettingsValid || !paperDiagnosis || draftRequestState === 'loading' || groupChecking || publicationPending || sourceReading" :title="publicationPending ? '请先更新学情' : undefined" @click="generatePaperDraft">{{ groupChecking ? '正在核对小组…' : draftRequestState === 'loading' ? '正在生成并核对…' : `生成 ${expectedPaperCount} 份草稿` }}</AppButton>
             </div>
             <p v-if="workflowStage === 'diagnosis' && !paperSettingsValid" class="paper-review-hint">
               {{ paperMode === 'shared'
@@ -704,7 +741,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               :scope-keys="paperMode === 'shared' && adoptedGroup ? [] : individualScope.keys"
               :group-scope-keys="paperMode === 'shared' ? adoptedGroup?.scopeKeys : undefined"
               :curriculum-volume-id="curriculumScope.selectedVolumeId"
-              :disabled="!paperSettingsValid || !paperDiagnosis || training.refreshing"
+              :disabled="!paperSettingsValid || !paperDiagnosis || publicationPending || sourceReading"
               @context-change="draftContext = $event"
               @workspace-change="draftWorkspace = $event"
               @focus-consumed="consumeReturnFocus"

@@ -30,13 +30,14 @@ const announcement = ref('')
 const now = ref(Date.now())
 const dockBottom = ref(20)
 let announcementTimer: ReturnType<typeof setTimeout> | undefined
-let clockTimer: ReturnType<typeof setInterval> | undefined
-let expiryTimer: ReturnType<typeof setInterval> | undefined
+let clockTimer: ReturnType<typeof setTimeout> | undefined
+let expiryTimer: ReturnType<typeof setTimeout> | undefined
 let placementFrame: number | undefined
 let placementObserver: MutationObserver | undefined
 
-const entries = computed(() => Object.values(jobs.jobs)
-  .filter(job => jobs.references.has(job.id) && !jobs.references.get(job.id)?.dismissedAt)
+const visibleReferences = computed(() => [...jobs.references.values()].filter(reference => !reference.dismissedAt))
+const entries = computed(() => visibleReferences.value.map(reference => jobs.jobs[reference.id])
+  .filter((job): job is JobResponse => !!job)
   .sort((a, b) => b.id - a.id))
 const active = computed(() => entries.value.filter(job => !TERMINAL_JOB_STATUSES.has(job.status)))
 const attention = computed(() => entries.value.filter(needsAttention))
@@ -47,14 +48,17 @@ const groups = computed(() => [
   { title: '需要处理', items: attention.value },
   { title: '已结束', items: completed.value },
 ])
-const unread = computed(() => entries.value.filter(job => TERMINAL_JOB_STATUSES.has(job.status) && !jobs.references.get(job.id)?.readAt))
+const unread = computed(() => visibleReferences.value.filter(reference => reference.terminal && !reference.readAt))
 const averageProgress = computed(() => active.value.length
   ? active.value.reduce((sum, job) => sum + Math.min(1, Math.max(0, job.progress)), 0) / active.value.length : 1)
 const ringTone = computed(() => active.value.length ? 'active'
-  : unread.value.some(needsAttention) ? 'warning' : unread.value.length ? 'success' : 'neutral')
+  : unread.value.some(reference => {
+    const job = jobs.jobs[reference.id]
+    return job && needsAttention(job)
+  }) ? 'warning' : unread.value.length ? 'success' : 'neutral')
 const ringLabel = computed(() => `任务中心，${active.value.length} 个任务进行中${active.value.length ? `，平均 ${Math.round(averageProgress.value * 100)}%` : ''}；${unread.value.length} 项结果待查看`)
 const cardJobs = computed(() => cards.value.map(id => jobs.jobs[id]).filter((job): job is JobResponse => !!job && !jobs.references.get(job.id)?.dismissedAt))
-watch(() => entries.value.length, count => { if (!count) open.value = false })
+watch(() => visibleReferences.value.length, count => { if (!count) open.value = false })
 const examNames = computed(() => new Map(sessions.sessions.map(session => [session.id, session.name])))
 const paperLabels = ref<Record<number, string>>({})
 const paperIds = ref<Record<number, number | undefined>>({})
@@ -63,10 +67,13 @@ const contextRequests = new Map<number, { version: string; controller: AbortCont
 const paperTaskTypes = new Set(['question_import', 'tagging_sync', 'question_bank_repair', 'criterion_backfill', 'knowledge_link', 'answer_draft', 'taxonomy_suggestion', 'chapter_type_organize', 'question_type_pool', 'question_type_pool_publish'])
 
 function durationMs(job: JobResponse): number {
-  return Math.max(0, (Date.parse(job.finished_at ?? '') || now.value) - Date.parse(job.started_at ?? job.created_at))
+  const end = Date.parse(job.finished_at ?? '')
+  return Math.max(0, (Number.isFinite(end) ? end : Date.now()) - Date.parse(job.started_at ?? job.created_at))
 }
 function elapsed(job: JobResponse): string {
-  const seconds = Math.max(0, Math.floor(durationMs(job) / 1000))
+  const duration = TERMINAL_JOB_STATUSES.has(job.status) ? durationMs(job)
+    : now.value - Date.parse(job.started_at ?? job.created_at)
+  const seconds = Math.max(0, Math.floor(duration / 1000))
   return `已用时 ${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, '0')} 秒`
 }
 function startedAt(job: JobResponse): string {
@@ -75,14 +82,28 @@ function startedAt(job: JobResponse): string {
 function scope(job: JobResponse): string {
   return taskScope(job, examNames.value, paperLabels.value[job.id] ?? (paperTaskTypes.has(job.job_type) ? '正在读取所属试卷…' : undefined))
 }
+const completionDeadlines = computed(() => visibleReferences.value
+  .filter(reference => reference.terminal && reference.readAt)
+  .map(reference => ({ id: reference.id, at: Date.parse(reference.readAt!) + 600_000 })))
+const overflow = computed(() => completed.value.slice(5).map(job => job.id).join(','))
 function expireCompleted(): void {
-  const expired = entries.value.filter(job => {
-    const readAt = jobs.references.get(job.id)?.readAt
-    return TERMINAL_JOB_STATUSES.has(job.status) && !!readAt
-      && Date.now() - Date.parse(readAt) >= 600_000
-  })
-  jobs.dismiss([...new Set([...expired, ...completed.value.slice(5)].map(job => job.id))])
+  clearTimeout(expiryTimer)
+  const timestamp = Date.now()
+  const expired = completionDeadlines.value.filter(deadline => deadline.at <= timestamp).map(deadline => deadline.id)
+  jobs.dismiss([...expired, ...completed.value.slice(5).map(job => job.id)])
+  const next = Math.min(...completionDeadlines.value.filter(deadline => deadline.at > timestamp).map(deadline => deadline.at))
+  if (Number.isFinite(next)) expiryTimer = setTimeout(expireCompleted, next - timestamp)
 }
+watch([completionDeadlines, overflow], expireCompleted, { immediate: true })
+
+function updateElapsed(): void {
+  now.value = Date.now()
+  clockTimer = setTimeout(updateElapsed, 1000 - now.value % 1000)
+}
+watch(() => open.value && active.value.length > 0, showing => {
+  clearTimeout(clockTimer)
+  if (showing) updateElapsed()
+})
 function markVisibleRead(): void {
   for (const job of completed.value) jobs.markRead(job.id)
 }
@@ -109,7 +130,6 @@ watch(() => jobs.completions.length, () => {
     if (job.status === 'cancelled' || durationMs(job) <= 5000) continue
     cards.value = [...cards.value.filter(id => id !== job.id), job.id].slice(-3)
   }
-  expireCompleted()
 }, { immediate: true })
 
 function showNextAnnouncement(): void {
@@ -161,9 +181,7 @@ watch(() => open.value ? entries.value.map(job => `${job.id}:${job.status}`).joi
 async function refresh(): Promise<void> {
   refreshing.value = true
   try {
-    await jobs.initialize()
-    await Promise.all(entries.value.map(job => jobs.refresh(job.id)))
-    expireCompleted()
+    await jobs.refreshTracked(reference => !reference.dismissedAt, { refreshLoaded: true })
     markVisibleRead()
     await loadContexts(true)
   } finally { refreshing.value = false }
@@ -172,7 +190,6 @@ function setOpen(value: boolean): void {
   if (!value) return
   navigationError.value = null
   cards.value = []
-  expireCompleted()
   markVisibleRead()
   void refresh()
 }
@@ -241,9 +258,6 @@ function schedulePlacement(): void {
   if (placementFrame === undefined) placementFrame = requestAnimationFrame(updatePlacement)
 }
 onMounted(() => {
-  expireCompleted()
-  clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
-  expiryTimer = setInterval(expireCompleted, 30_000)
   placementObserver = new MutationObserver(schedulePlacement)
   placementObserver.observe(document.body, { childList: true, subtree: true })
   window.addEventListener('resize', schedulePlacement)
@@ -252,8 +266,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   clearTimeout(announcementTimer)
-  clearInterval(clockTimer)
-  clearInterval(expiryTimer)
+  clearTimeout(clockTimer)
+  clearTimeout(expiryTimer)
   if (placementFrame !== undefined) cancelAnimationFrame(placementFrame)
   placementObserver?.disconnect()
   window.removeEventListener('resize', schedulePlacement)
@@ -266,7 +280,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div class="task-center-dock" :style="{ '--task-center-bottom': `${dockBottom}px` }">
       <PopoverRoot v-model:open="open" @update:open="setOpen">
-        <PopoverTrigger v-if="entries.length" as-child>
+        <PopoverTrigger v-if="visibleReferences.length" as-child>
           <button type="button" class="task-center-ring" :class="`is-${ringTone}`" :aria-label="ringLabel" :title="ringLabel">
             <span class="task-center-ring__graphic" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 20 20">
@@ -286,7 +300,7 @@ onBeforeUnmount(() => {
               <strong>任务中心</strong>
               <AppButton variant="ghost" :disabled="!completed.length && !attention.length" @click="jobs.clearCompleted()">清除已结束</AppButton>
             </header>
-            <StatePanel v-if="!entries.length" kind="empty" compact title="当前没有任务" />
+            <StatePanel v-if="!entries.length && !refreshing" kind="empty" compact title="当前没有任务" />
             <p v-if="refreshing" class="task-center-muted" role="status">正在刷新…</p>
             <p v-if="downloadError" class="is-error" role="alert">{{ downloadError }}</p>
             <template v-for="group in groups" :key="group.title">

@@ -2292,6 +2292,8 @@ class ClassAnalysisStateStore:
             target = self._path(session_id)
             temp = target.with_name(f".{target.stem}.tmp")
             from backend.files.storage_ledger import track_storage_paths
+            from integration.data_generation import notify_source_file_write
+
             with track_storage_paths(self.state_dir.parent.parent, target, temp):
                 try:
                     temp.write_text(
@@ -2302,6 +2304,7 @@ class ClassAnalysisStateStore:
                 except OSError:
                     temp.unlink(missing_ok=True)
                     raise
+                notify_source_file_write(self.state_dir)
             return state
 
     def set_auto_generate(self, session_id: int, enabled: bool) -> dict[str, Any]:

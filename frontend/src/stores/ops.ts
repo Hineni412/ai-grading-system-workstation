@@ -438,6 +438,7 @@ export const useOpsStore = defineStore('ops', () => {
   }
 
   async function recoverTrackedOperation(api: OpsApi = opsApi): Promise<void> {
+    await jobStore.refreshTracked(reference => reference.jobType.startsWith('ops_'))
     const job = newestOpsJob(jobStore.jobs)
     if (!job) return
     activeJobId.value = job.id

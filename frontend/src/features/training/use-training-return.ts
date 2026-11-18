@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { trainingApi, type PersonalizedPaperInstance, type TrainingAssessmentOutcome, type TrainingAssessmentPoint, type TrainingAssessmentQuestion, type TrainingPointState, type TrainingScanBatch, type TrainingScanBatchSummary, type TrainingScanPage, type TrainingSubmission } from '../../api/training'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
+import { subscribeTaskUpdates } from '../../api/jobs'
 import { buildQueue, initialSelection, pointKey, requestToken, reviewBody, submissionKey, type InitialFocus, type ReturnRecord } from './training-return'
 
 export function safeError(error: unknown): string {
@@ -9,7 +10,7 @@ export function safeError(error: unknown): string {
   return '本次操作未完成，已有判定和证据保持不变，请按页面提示重试。'
 }
 function freshRecord(): ReturnRecord {
-  return { assessment: null, feedback: null, loading: true, readError: false, waiting: false, queryPaused: false, busy: '', error: '', message: '', onlyPending: false, page: 1, view: 'points' }
+  return { assessment: null, feedback: null, loading: true, readError: false, waiting: false, busy: '', error: '', message: '', onlyPending: false, page: 1, view: 'points' }
 }
 
 interface BulkReturnAction {
@@ -38,8 +39,10 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   let version = 0
   let active = true
   let selectedInitially = false
-  const timers = new Map<string, ReturnType<typeof setTimeout>>()
-  const failures = new Map<string, number>()
+  const resultReads = new Map<string, Promise<void>>()
+  const pendingAssessments = computed(() => batch.value?.submissions.filter(s =>
+    s.status === 'ready' && records.value[submissionKey(s)]?.waiting) ?? [])
+  let stopUpdates: (() => void) | undefined
   let reading = 0
   const waiters: Array<() => void> = []
   async function read<T>(fn: () => Promise<T>): Promise<T> {
@@ -56,7 +59,8 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
     version++; selectedInitially = false
     if (bulk.value) bulk.value.stop = true
     bulk.value = null
-    timers.forEach(clearTimeout); timers.clear(); failures.clear()
+    stopUpdates?.(); stopUpdates = undefined
+    resultReads.clear()
   }
   function newBatch() {
     invalidate(); batch.value = null; selectedId.value = ''; records.value = {}; notes.value = {}; message.value = ''; errorMessage.value = ''
@@ -82,14 +86,6 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
       else r.error = '掌握度反馈暂时无法读取，请点击“刷新”后查看。'
     }
   }
-  function follow(s: TrainingSubmission, v: number) {
-    if (!valid(v)) return
-    const key = submissionKey(s), r = records.value[key]!
-    clearTimeout(timers.get(key)); timers.delete(key)
-    if ((r.waiting || r.assessment?.status === 'running') && !r.queryPaused) {
-      timers.set(key, setTimeout(() => { void queryResult(s, v) }, 3000))
-    }
-  }
   function accept(s: TrainingSubmission, a: TrainingAssessmentOutcome, v: number) {
     if (!valid(v)) return
     const r = records.value[submissionKey(s)]!
@@ -97,24 +93,54 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
     if (current && (a.review_revision < current.review_revision
       || (a.review_revision === current.review_revision && current.status !== 'running' && a.status === 'running'))) return
     r.assessment = a; r.readError = false; r.waiting = a.status === 'running'; r.loading = false; r.error = ''; r.message = ''
-    follow(s, v)
   }
   async function queryResult(s: TrainingSubmission, v = version): Promise<void> {
     if (!valid(v)) return
     const key = submissionKey(s), r = records.value[key]!
-    r.queryPaused = false
-    try {
-      const a = await read(() => trainingApi.getTrainingAssessment(s.submission_id, s.revision))
-      if (!valid(v)) return
-      failures.set(key, 0); accept(s, a, v)
-      if (a.status !== 'running') await loadFeedback(s, v)
-    } catch {
-      if (!valid(v)) return
-      const n = (failures.get(key) ?? 0) + 1; failures.set(key, n)
-      if (n >= 3) { r.queryPaused = true; r.error = '暂时无法确认后台结果，请重新查询；不会自动追加模型请求。' }
-      else follow(s, v)
-    }
+    const pending = resultReads.get(key)
+    if (pending) return pending
+    const request = Promise.resolve().then(async () => {
+      try {
+        const a = await read(() => trainingApi.getTrainingAssessment(s.submission_id, s.revision))
+        if (!valid(v)) return
+        accept(s, a, v)
+        if (a.status !== 'running') await loadFeedback(s, v)
+      } catch {
+        if (valid(v)) r.error = '暂时无法确认判定结果，请重新查询。'
+      } finally {
+        if (resultReads.get(key) === request) resultReads.delete(key)
+      }
+    })
+    resultReads.set(key, request)
+    return request
   }
+
+  async function followResult(s: TrainingSubmission, v: number): Promise<void> {
+    const key = submissionKey(s)
+    await resultReads.get(key)
+    if (valid(v) && records.value[key]?.waiting) await queryResult(s, v)
+  }
+
+  watch(() => pendingAssessments.value.map(submissionKey).join(','), (keys, previous) => {
+    if (!keys) {
+      stopUpdates?.(); stopUpdates = undefined
+      return
+    }
+    if (!stopUpdates) {
+      stopUpdates = subscribeTaskUpdates(updates => {
+        for (const s of pendingAssessments.value) {
+          if (updates === null || updates.some(update => (
+            update[0] === 'assessment' && update[1] === s.submission_id && update[2] === s.revision
+          ))) void followResult(s, version)
+        }
+      })
+      return
+    }
+    const alreadyFollowing = new Set(previous.split(','))
+    for (const s of pendingAssessments.value) {
+      if (!alreadyFollowing.has(submissionKey(s))) void followResult(s, version)
+    }
+  })
   async function loadSubmission(s: TrainingSubmission, v = version) {
     const key = submissionKey(s)
     if (!valid(v)) return
@@ -134,8 +160,6 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
   }
   async function acceptBatch(value: TrainingScanBatch, v: number) {
     if (!valid(v)) return
-    const keys = new Set(value.submissions.map(submissionKey))
-    for (const [key, timer] of timers) if (!keys.has(key)) { clearTimeout(timer); timers.delete(key) }
     batch.value = value
     for (const s of value.submissions) records.value[submissionKey(s)] ??= freshRecord()
     await Promise.all(value.submissions.map(s => loadSubmission(s, v)))
@@ -245,16 +269,16 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
         }) : null
       if (!a || !valid(v)) return false
       accept(s, a, v)
-      if (action === 'recover' && a.status === 'running') r.message = '原判定仍在运行，页面会继续查询。'
+      if (action === 'recover' && a.status === 'running') r.message = '原判定仍在运行，保存结果后会更新。'
       if (a.status !== 'running') await loadFeedback(s, v)
       return !['failed', 'cancelled', 'running'].includes(a.status)
     } catch (error) {
       if (!valid(v)) return false
       if (isAmbiguousWriteError(error)) {
         r.waiting = true; r.readError = false
-        r.message = '请求等待较久，正在查询后台结果；不会重新发送判定请求。'
+        r.message = '判定请求等待较久。重新查询只读取已有结果。'
         await queryResult(s, v)
-      } else { r.error = safeError(error); follow(s, v) }
+      } else r.error = safeError(error)
       return false
     } finally { if (valid(v)) r.busy = '' }
   }
@@ -313,7 +337,7 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
     }
     if (!valid(v)) return
     const skipped = list.length - succeeded - failed - pending
-    if (kind === 'assess') message.value = [succeeded && `已判定 ${succeeded} 份`, pending && `仍在查询 ${pending} 份的结果`, failed && `${failed} 份未完成`, skipped && `${skipped} 份已跳过`].filter(Boolean).join('，')
+    if (kind === 'assess') message.value = [succeeded && `已判定 ${succeeded} 份`, pending && `等待 ${pending} 份的结果`, failed && `${failed} 份未完成`, skipped && `${skipped} 份已跳过`].filter(Boolean).join('，')
     else {
       const reviews = rows.value.filter(r => r.stage === 'review').length
       message.value = [succeeded && `已更新 ${succeeded} 份掌握度`, reviews && `另有 ${reviews} 份待复核，需逐份确认`, (failed + skipped) && `${failed + skipped} 份未完成，请重试`].filter(Boolean).join('；')

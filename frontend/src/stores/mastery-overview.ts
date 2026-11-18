@@ -1,16 +1,17 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { fetchStudents, type StudentSummary } from '../api/students'
+import { ApiError } from '../api/errors'
 import { trainingApi, type TrainingKeyStepTypeStatsResponse, type TrainingOverview, type TrainingOverviewNode, type TrainingOverviewExamQuestion } from '../api/training'
-import { requestWithRefresh } from '../api/display-refresh'
 import { loadEvidenceScope, saveEvidenceScope, semesterEvidenceQuery } from '../features/evidence-scope/session'
+import { useSemesterPublication } from '../features/evidence-scope/use-semester-publication'
 
 export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
   const overview = shallowRef<TrainingOverview | null>(null)
   const loadState = ref<'idle' | 'loading' | 'ready' | 'error' | 'stale-error'>('idle')
   const errorMessage = ref('')
-  const refreshing = ref(false)
-  const refreshMessage = ref('')
+  const pendingOverviewVolume = ref<string | null>(null)
+  const publicationPending = computed(() => pendingOverviewVolume.value !== null)
   const scopeSelection = ref('all')
   const students = shallowRef<StudentSummary[]>([])
   const studentsError = ref(false)
@@ -19,31 +20,27 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
   let resultKey = ''
   let requestKey = ''
   let request: Promise<void> | null = null
+  let pendingView: 'full' | 'summary' = 'full'
+  let pendingPersistScope = true
   const results = new Map<string, TrainingOverview>()
   function invalidate(event: Event) {
     const path = (event as CustomEvent<string>).detail
     if (/^\/api\/(question-bank|students|sessions|review|training\/(evidence|assessments|submissions))\b/.test(path)) {
+      stopReading()
       results.clear(); resultKey = ''; keyStepKey = ''
-      controller?.abort(); keyStepController?.abort()
-      controller = null; request = null; requestKey = ''
       loadState.value = overview.value ? 'stale-error' : 'error'
-      refreshing.value = false; refreshMessage.value = ''
       errorMessage.value = '数据已更新，请重新读取学情。'
     }
   }
   window.addEventListener('api-data-written', invalidate)
-  onScopeDispose(() => window.removeEventListener('api-data-written', invalidate))
+  onScopeDispose(() => { stopReading(); window.removeEventListener('api-data-written', invalidate) })
 
   async function load(
     volumeId: string | null, force = false, persistScope = true, view: 'full' | 'summary' = 'full',
   ): Promise<void> {
-    if (keyStepKey) {
-      if (force) keyStepKey = ''
-      ensureKeySteps(volumeId)
-    }
     if (!volumeId) {
-      controller?.abort(); overview.value = null; loadState.value = 'idle'; resultKey = ''; requestKey = ''
-      refreshing.value = false; refreshMessage.value = ''
+      stopReading()
+      overview.value = null; loadState.value = 'idle'; resultKey = ''
       return
     }
     const scopeKey = JSON.stringify([volumeId, scopeSelection.value])
@@ -53,49 +50,45 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
     const query = semesterEvidenceQuery(scope, volumeId)
     if (persistScope) saveEvidenceScope(query)
     if (!force && key === resultKey && loadState.value === 'ready' && results.get(key) === overview.value) return
-    if (!force && key === requestKey && request) return request
+    if (key === requestKey && request && !controller?.signal.aborted) return request
     controller?.abort()
     const cached = results.get(scopeKey) ?? results.get(key)
     if (!force && cached) {
       overview.value = cached; resultKey = key; loadState.value = 'ready'
-      refreshing.value = false; refreshMessage.value = ''; errorMessage.value = ''
+      pendingOverviewVolume.value = null; errorMessage.value = ''
       return
     }
     const current = new AbortController()
     controller = current
     requestKey = key
-    if (resultKey !== key) overview.value = null
+    if (resultKey !== key) {
+      overview.value = null
+      pendingOverviewVolume.value = null
+    }
     loadState.value = 'loading'
     errorMessage.value = ''
-    refreshing.value = false
-    refreshMessage.value = ''
     request = (async () => {
-      let sawRefreshing = false
       try {
-        await requestWithRefresh(
-          onRefreshing => trainingApi.overview(
-            { scope: { student_ids: [], ...query.scope },
-              exam_scope: { session_ids: [], ...query.exam_scope },
-              ...(view === 'summary' ? { include_student_detail: false } : {}) },
-            current.signal, onRefreshing),
-          {
-            apply: value => { overview.value = value; resultKey = key; loadState.value = 'ready' },
-            report: (value, exhausted) => {
-              sawRefreshing ||= value
-              refreshing.value = value
-              refreshMessage.value = exhausted ? '仍在后台计算，可稍后刷新页面' : ''
-            },
-            aborted: () => current.signal.aborted,
-          })
+        let pending = false
+        const value = await trainingApi.overview(
+          { scope: { student_ids: [], ...query.scope },
+            exam_scope: { session_ids: [], ...query.exam_scope },
+            ...(view === 'summary' ? { include_student_detail: false } : {}) },
+          current.signal, marked => { pending = marked },
+        )
         if (current.signal.aborted) return
+        overview.value = value
+        resultKey = key
+        pendingView = view
+        pendingPersistScope = persistScope
+        pendingOverviewVolume.value = pending ? volumeId : null
         loadState.value = 'ready'
-        if (overview.value && !refreshing.value) {
-          results.delete(key); results.set(key, overview.value)
+        if (pending) {
+          results.delete(scopeKey)
+          results.delete(`${scopeKey}:summary`)
+        } else {
+          results.delete(key); results.set(key, value)
           while (results.size > 16) results.delete(results.keys().next().value!)
-          if (sawRefreshing && keyStepKey === scopeKey) {
-            keyStepKey = ''
-            ensureKeySteps(volumeId)
-          }
         }
       } catch {
         if (current.signal.aborted) return
@@ -104,7 +97,6 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
       } finally {
         if (controller === current) {
           controller = null; request = null; requestKey = ''
-          refreshing.value = false
         }
       }
     })()
@@ -127,7 +119,7 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
   }
   function peek(volumeId: string | null, includeKeySteps = false, view: 'full' | 'summary' = 'full') {
     restoreScope()
-    if (includeKeySteps) ensureKeySteps(volumeId)
+    if (includeKeySteps) ensureKeySteps(volumeId, keyStepPublicationPending.value)
     return load(volumeId, false, false, view)
   }
   function activate(volumeId: string | null) {
@@ -137,7 +129,13 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
   }
   function selectScope(selection: string, volumeId: string | null) {
     scopeSelection.value = selection
+    if (keyStepKey) ensureKeySteps(volumeId)
     void load(volumeId)
+  }
+
+  function refresh(volumeId: string | null) {
+    if (keyStepKey) ensureKeySteps(volumeId, true)
+    return load(volumeId, true)
   }
 
   // ---- 题卡考情（只读派生数据） ----
@@ -177,43 +175,81 @@ export const useMasteryOverviewStore = defineStore('mastery-overview', () => {
 
   const keyStepStats = shallowRef<TrainingKeyStepTypeStatsResponse | null>(null)
   const keyStepState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const pendingKeyStepVolume = ref<string | null>(null)
+  const keyStepPublicationPending = computed(() => pendingKeyStepVolume.value !== null)
   let keyStepController: AbortController | null = null
   let keyStepKey = ''
 
-  function ensureKeySteps(volumeId: string | null) {
+  function ensureKeySteps(volumeId: string | null, force = false) {
     if (!volumeId) {
       keyStepController?.abort()
       keyStepStats.value = null
       keyStepState.value = 'idle'
+      pendingKeyStepVolume.value = null
       keyStepKey = ''
       return
     }
     const key = JSON.stringify([volumeId, scopeSelection.value])
-    if (key === keyStepKey && (keyStepState.value === 'loading' || keyStepState.value === 'ready')) return
+    if (key === keyStepKey && (keyStepState.value === 'loading' || (!force && keyStepState.value === 'ready'))) return
     keyStepController?.abort()
     const current = new AbortController()
     keyStepController = current
-    if (key !== keyStepKey) keyStepStats.value = null
+    if (key !== keyStepKey) {
+      keyStepStats.value = null
+      pendingKeyStepVolume.value = null
+    }
     keyStepKey = key
     const scope = scopeSelection.value === 'all' ? { mode: 'all' as const }
       : { mode: 'class' as const, class_id: scopeSelection.value, class_ids: [scopeSelection.value] }
     const query = semesterEvidenceQuery(scope, volumeId)
     keyStepState.value = 'loading'
+    let pending = false
     trainingApi.keyStepTypeStats(
       { scope: { student_ids: [], ...query.scope },
         exam_scope: { session_ids: [], ...query.exam_scope } },
-      current.signal,
+      current.signal, marked => { pending = marked },
     ).then(value => {
       if (current.signal.aborted) return
       keyStepStats.value = value
+      pendingKeyStepVolume.value = pending ? volumeId : null
       keyStepState.value = 'ready'
-    }).catch(() => {
+    }).catch(error => {
       if (current.signal.aborted) return
-      keyStepState.value = 'error'
+      if (error instanceof ApiError && error.code === 'training_mastery_pending') {
+        pendingKeyStepVolume.value = volumeId
+        keyStepState.value = 'ready'
+      } else {
+        keyStepState.value = 'error'
+      }
     })
   }
 
-  return { overview, loadState, errorMessage, refreshing, refreshMessage, scopeSelection, students, studentsError,
-    typeNodeByKey, examUsesByQuestion, keyStepStats, keyStepState,
-    load, loadStudents, peek, activate, selectScope, ensureKeySteps }
+  function stopReading(): void {
+    controller?.abort()
+    controller = null; request = null; requestKey = ''
+    if (loadState.value === 'loading') loadState.value = overview.value ? 'ready' : 'idle'
+    pendingOverviewVolume.value = null
+    keyStepController?.abort()
+    keyStepController = null
+    if (keyStepState.value === 'loading' || pendingKeyStepVolume.value) {
+      keyStepKey = ''
+      keyStepState.value = 'idle'
+    }
+    pendingKeyStepVolume.value = null
+  }
+
+  useSemesterPublication(
+    () => pendingOverviewVolume.value,
+    () => loadState.value === 'loading',
+    () => { void load(pendingOverviewVolume.value, true, pendingPersistScope, pendingView) },
+  )
+  useSemesterPublication(
+    () => pendingKeyStepVolume.value,
+    () => keyStepState.value === 'loading',
+    () => ensureKeySteps(pendingKeyStepVolume.value, true),
+  )
+
+  return { overview, loadState, errorMessage, publicationPending, scopeSelection, students, studentsError,
+    typeNodeByKey, examUsesByQuestion, keyStepStats, keyStepState, keyStepPublicationPending,
+    load, loadStudents, peek, activate, selectScope, ensureKeySteps, refresh, stopReading }
 })

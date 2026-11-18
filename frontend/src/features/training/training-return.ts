@@ -9,7 +9,6 @@ export interface ReturnRecord {
   loading: boolean
   readError: boolean
   waiting: boolean
-  queryPaused: boolean
   busy: string
   error: string
   message: string

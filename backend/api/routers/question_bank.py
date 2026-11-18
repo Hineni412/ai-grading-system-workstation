@@ -371,11 +371,6 @@ def json_bytes(payload: Any) -> bytes:
     ).encode("utf-8")
 
 
-def _display_response(content: bytes, refreshing: bool) -> Response:
-    headers = {"X-Data-Refreshing": "1"} if refreshing else None
-    return Response(content=content, media_type="application/json", headers=headers)
-
-
 @router.get("/skill-index", responses=QUESTION_SNAPSHOT_ERROR_RESPONSES)
 def get_skill_index(
     curriculum_volume_id: Annotated[str, Query(min_length=1)],
@@ -387,7 +382,7 @@ def get_skill_index(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except QuestionBankSnapshotError as exc:
         _raise_question_snapshot_api_error(exc)
-    return _display_response(content, False)
+    return Response(content=content, media_type="application/json")
 
 
 @router.get("/exam-reference")
@@ -502,7 +497,7 @@ def get_chapter_exam_profile(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except QuestionBankSnapshotError as exc:
         _raise_question_snapshot_api_error(exc)
-    return _display_response(content, False)
+    return Response(content=content, media_type="application/json")
 
 
 @router.get("/skill-gaps", responses=SKILL_CANDIDATE_ERROR_RESPONSES)
@@ -628,6 +623,8 @@ def get_skill_candidate_run(
         ) from exc
     except (OSError, TimeoutError, RuntimeError, ValueError) as exc:
         _raise_taxonomy_storage_api_error(exc)
+    if latest_job is not None and latest_job.status in {"queued", "running", "paused"}:
+        return {**run, "active_job": _job_response(latest_job)}
     return run
 
 
@@ -1817,7 +1814,7 @@ def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
     preview_data['pool_fingerprint'] = _pool_input_fingerprint(
         {item['id']: item for item in preview_data['items'] if item.get('blocked_kind') == 'type_pool'})
     preview_data.pop('completion_by_question', None)
-    return _display_response(json_bytes(preview_data), False)
+    return Response(content=json_bytes(preview_data), media_type="application/json")
 
 
 @router.get('/submitted-job', response_model=JobResponse,

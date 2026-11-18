@@ -25,6 +25,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { questionBankApi, type QuestionBankListItem, type QuestionBankPaper, type QuestionSkillIndex, type QuestionRepairKind, type QuestionRepairPreview } from '../api/question-bank'
 import PaperLibrary from '../components/question-bank/PaperLibrary.vue'
 import { useJobStore } from '../stores/jobs'
+import { useMasteryOverviewStore } from '../stores/mastery-overview'
 import { useQuestionBankStore } from '../stores/question-bank'
 import { useTaxonomyReviewStore } from '../stores/taxonomy-review'
 import '../styles/question-bank.css'
@@ -44,6 +45,7 @@ const router = useRouter()
 const scope = useCurriculumScopeStore()
 const assembly = useAssemblyStore()
 const bank = useQuestionBankStore()
+const mastery = useMasteryOverviewStore()
 const index = ref<QuestionSkillIndex | null>(null)
 const indexLoading = ref(false)
 const indexError = ref('')
@@ -137,7 +139,7 @@ watch(() => bank.readRevision, () => void loadIndex())
 watch(tab, value => {
   if (value !== 'entrance' && scope.selectedVolumeId && !index.value) void loadIndex()
 })
-onBeforeUnmount(() => { indexController?.abort(); summaryController?.abort() })
+onBeforeUnmount(() => { indexController?.abort(); summaryController?.abort(); mastery.stopReading() })
 function setTab(next: BankTab) { void bank.selectQuestion(null); void router.push({ query: { ...route.query, tab: next, question: undefined } }) }
 function openSkill(key: string) {
   void bank.selectQuestion(null)
@@ -298,8 +300,6 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     <div class="qb-workspace-wrap">
     <div class="qb-workspace">
     <FeedbackBanner v-if="bank.lastDeleted" role="status" tone="warning" :description="bank.writeMessage" action-label="立即恢复" @action="bank.restoreLastDeleted()" />
-    <FeedbackBanner v-if="bank.refreshingReads.size || bank.refreshMessage" role="status" tone="info"
-      :description="bank.refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'" />
     <QuestionTagBrowser v-if="tab === 'tag'" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" />
     <div v-show="tab === 'paper'" class="qb-paper-layout">
       <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="setTab('todo')" @review-criteria="openCriteriaReview" /></aside>

@@ -501,6 +501,10 @@ class SessionRepositoryGateway:
 
     def restore_grading_session(self, session_id: int) -> None:
         self._write("restore_grading_session", session_id)
+        if self._db_path is not None:
+            from backend.files.storage_housekeeping import schedule_storage_reclaim
+
+            schedule_storage_reclaim(self._db_path, "session_scans", session_id)
 
     def _write(self, method_name: str, *args: Any) -> None:
         with self._sessions.session() as session:

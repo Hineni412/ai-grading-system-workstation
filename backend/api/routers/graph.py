@@ -164,6 +164,7 @@ def query_current_graph(
 )
 def get_current_graph_evidence(
     body: CurrentGraphEvidenceRequest,
+    response: Response,
     diagnosis_service: DiagnosisProfileService = Depends(
         get_request_diagnosis_profile_service
     ),
@@ -199,6 +200,8 @@ def get_current_graph_evidence(
             "graph_database_unavailable",
             "Graph data is temporarily unavailable",
         ) from exc
+    if getattr(diagnosis_service, 'stale_semester_publication', False):
+        response.headers["X-Data-Refreshing"] = "1"
     return CurrentGraphEvidenceResponse.model_validate(payload)
 
 

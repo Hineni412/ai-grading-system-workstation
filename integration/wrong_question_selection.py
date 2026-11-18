@@ -311,7 +311,7 @@ def read_summaries(db_path, volume_id, student_ids):
                 "JOIN semester_mastery_publications p USING(volume_id) "
                 "JOIN semester_mastery_updates u USING(volume_id) "
                 "WHERE r.volume_id=? AND r.validity=? "
-                "AND u.source_revision=p.source_revision AND u.natural_week=p.natural_week "
+                "AND u.source_revision=p.source_revision "
                 "AND u.parameter_version=p.parameter_version "
                 "AND r.request_key IN (SELECT ? || value FROM json_each(?))",
                 (volume_id, SUMMARY_VERSION, SUMMARY_PREFIX, json.dumps([str(sid) for sid in student_ids])),

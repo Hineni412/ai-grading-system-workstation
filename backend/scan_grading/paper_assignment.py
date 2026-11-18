@@ -292,6 +292,9 @@ class PaperAssignmentService:
                          source_reason=excluded.source_reason,matched_paper_id=NULL""", (session_id, student_id))
             conn.execute("UPDATE session_attendance SET created_at=? WHERE session_id=? AND student_id=?",
                          (datetime.now().isoformat(sep=" "), session_id, student_id))
+        from backend.files.storage_housekeeping import schedule_storage_reclaim
+
+        schedule_storage_reclaim(self.db.db_path, "session_scans", session_id)
         return {"paper_id": paper_id, "backup_created": True}
 
     def claim(self, session_id: int, paper_id: int, student_id: int, expected_revision: int) -> dict:

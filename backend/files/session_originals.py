@@ -5,18 +5,22 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from backend.answer_regions.answer_region_session_lock import get_answer_region_session_lock
 from backend.repositories.access import as_grading_repositories
 from backend.files.session_cleanup import _collect_other_session_references, _is_under, session_lifecycle_guard
+
+if TYPE_CHECKING:
+    from backend.files.storage_housekeeping import ReclaimPass
 
 LOGGER = logging.getLogger(__name__)
 _MEDIA_SUFFIXES = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -345,6 +349,8 @@ def release_stale_reviewed_session_scans(
     review_service: Any,
     *,
     now: datetime | None = None,
+    session_ids: tuple[int | str, ...] | None = None,
+    plan: ReclaimPass | None = None,
 ) -> list[dict[str, Any]]:
     """Release scan PDFs for fully-reviewed sessions idle at least 7 days.
 
@@ -358,16 +364,28 @@ def release_stale_reviewed_session_scans(
     data_root = Path(data_root)
     current = now or datetime.now()
     released: list[dict[str, Any]] = []
-    for session in db.sessions.list_grading_sessions(include_deleted=False):
-        session_id = int(session["id"])
+    if session_ids is None:
+        sessions = (int(session["id"]) for session in db.sessions.list_grading_sessions(include_deleted=False))
+    else:
+        sessions = (int(session_id) for session_id in session_ids)
+    for session_id in sessions:
         try:
             with session_lifecycle_guard(session_id):
-                measured = measure_session_originals(db, data_root, session_id)
-                if (measured["release_bytes"] <= 0
-                        or originals_state(data_root, session_id) in {"clearing", "cleared"}):
+                if session_ids is not None:
+                    session = db.sessions.get_grading_session(session_id)
+                    if session is None or session.get("is_deleted"):
+                        continue
+                if originals_state(data_root, session_id) in {"clearing", "cleared"}:
+                    continue
+                if measure_session_originals(db, data_root, session_id)["release_bytes"] <= 0:
                     continue
                 last_activity = _session_last_activity(db, session_id)
-                if last_activity is None or current - last_activity < _AUTO_SCAN_RELEASE_MIN_AGE:
+                if last_activity is None:
+                    continue
+                due_at = last_activity + _AUTO_SCAN_RELEASE_MIN_AGE
+                if current < due_at:
+                    if plan is not None:
+                        plan.revisit_at(session_id, due_at.timestamp())
                     continue
                 _impact, reason, _latest_paper = originals_blocked_reason(
                     db, data_root, session_id, workspace, review_service,
@@ -375,11 +393,13 @@ def release_stale_reviewed_session_scans(
                 if reason is not None:
                     continue
                 result = release_session_scans(db, data_root, session_id)
-        except Exception:
+        except Exception as exc:
             LOGGER.warning(
                 "session_scan_auto_release_skipped session_id=%s",
                 session_id, exc_info=True,
             )
+            if plan is not None and isinstance(exc, (OSError, sqlite3.Error)):
+                plan.failed.add(session_id)
             continue
         released.append({"session_id": session_id, **result})
     return released

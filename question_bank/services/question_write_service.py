@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 import threading
 import uuid
-from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from contextlib import ExitStack, closing
 from contextvars import ContextVar
@@ -24,6 +24,7 @@ import anyio
 
 from question_bank.current_knowledge import CurrentKnowledgeResolver
 from question_bank.database.schema import connect, initialize_database
+from backend.files.storage_housekeeping import ReclaimPass, schedule_storage_reclaim
 from backend.files.storage_ledger import track_storage_paths
 from question_bank.models.question import (
     ALLOWED_TAG_TYPES,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
 
 
 LOGGER = logging.getLogger(__name__)
+_IMPORT_UPLOAD_RETENTION = timedelta(days=30)
 _DEFERRED_OWNERSHIP: ContextVar[tuple | None] = ContextVar('question_ownership_write_batch', default=None)
 _REQUEST_LOCKS_GUARD = threading.Lock()
 _REQUEST_LOCKS: dict[str, threading.Lock] = {}
@@ -1521,6 +1523,7 @@ class QuestionBankWriteService:
             except Exception:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise
+        self._schedule_upload_recycle(upload_id)
         return upload
 
     async def stage_upload_stream(
@@ -1580,7 +1583,14 @@ class QuestionBankWriteService:
             except Exception:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise
+        self._schedule_upload_recycle(upload_id)
         return upload
+
+    def _schedule_upload_recycle(self, upload_id: str) -> None:
+        schedule_storage_reclaim(
+            self.data_root, "import_uploads", upload_id,
+            (datetime.now() + _IMPORT_UPLOAD_RETENTION).timestamp(),
+        )
 
     def create_import_request(self, *, upload_id: str) -> QuestionImportRequest:
         upload, _source_path = self._load_staged_upload(upload_id)
@@ -1748,26 +1758,36 @@ class QuestionBankWriteService:
         self,
         *,
         now: datetime | None = None,
+        upload_ids: tuple[int | str, ...] | None = None,
+        plan: ReclaimPass | None = None,
+        imports_active: Callable[[], bool] | None = None,
     ) -> list[dict[str, Any]]:
         """Delete source files of unarchived uploads idle over 30 days.
 
         Keeps ``upload.json`` (marked with ``payload_recycled_at``) and every
         record under ``import_staging/requests/``; a later retry then fails
-        through the normal ``QuestionImportUploadNotFound`` path. The caller
-        must skip this entirely while question-bank import jobs are active.
+        through the normal ``QuestionImportUploadNotFound`` path. When called
+        in the application, due uploads wait for active import jobs to settle.
         """
+        from backend.files.data_transfer_service import ensure_controlled_path
+
         uploads_root = self._controlled_staging_path("uploads")
         current = now or datetime.now()
         recycled: list[dict[str, Any]] = []
-        if not uploads_root.is_dir():
-            return recycled
-        for entry in sorted(uploads_root.iterdir()):
-            if not entry.is_dir():
-                continue
+        if upload_ids is None:
+            entries = sorted(uploads_root.iterdir()) if uploads_root.is_dir() else ()
+        else:
+            entries = (uploads_root / str(upload_id) for upload_id in upload_ids)
+        active = None
+        for entry in entries:
             manifest_path = entry / "upload.json"
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (FileNotFoundError, NotADirectoryError, ValueError):
+                continue
+            except OSError:
+                if plan is not None:
+                    plan.failed.add(entry.name)
                 continue
             if (not isinstance(manifest, dict)
                     or manifest.get("archived_source")
@@ -1777,9 +1797,22 @@ class QuestionBankWriteService:
             source_path = entry / f"source{manifest['suffix']}"
             try:
                 source_stat = source_path.stat()
-            except OSError:
+            except FileNotFoundError:
                 continue
-            if current - datetime.fromtimestamp(source_stat.st_mtime) <= timedelta(days=30):
+            except OSError:
+                if plan is not None:
+                    plan.failed.add(entry.name)
+                continue
+            due_at = datetime.fromtimestamp(source_stat.st_mtime) + _IMPORT_UPLOAD_RETENTION
+            if current < due_at:
+                if plan is not None:
+                    plan.revisit_at(entry.name, due_at.timestamp())
+                continue
+            if active is None:
+                active = imports_active is not None and imports_active()
+            if active:
+                if plan is not None:
+                    plan.blocked.add(entry.name)
                 continue
             with _shared_request_lock(manifest_path):
                 temporary = entry / f".upload.{uuid.uuid4().hex}.tmp"
@@ -1791,6 +1824,7 @@ class QuestionBankWriteService:
                                 or str(manifest.get("upload_id") or "") != entry.name
                                 or str(manifest.get("suffix") or "") not in {".docx", ".pdf"}):
                             continue
+                        ensure_controlled_path(source_path, uploads_root)
                         manifest["payload_recycled_at"] = datetime.now().isoformat()
                         temporary.write_text(
                             json.dumps(manifest, ensure_ascii=False, sort_keys=True),
@@ -1802,10 +1836,14 @@ class QuestionBankWriteService:
                         recycled.append(
                             {"upload_id": entry.name, "freed_bytes": source_stat.st_size}
                         )
-                    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, TypeError, ValueError) as exc:
                         LOGGER.warning(
                             "Question import upload recycle skipped for %s", entry.name
                         )
+                        if plan is not None and isinstance(exc, OSError):
+                            plan.failed.add(entry.name)
                     finally:
                         try:
                             temporary.unlink(missing_ok=True)

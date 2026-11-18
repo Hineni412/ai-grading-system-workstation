@@ -18,6 +18,7 @@ export function loadSessionResults(sessionId: number): Promise<ResultsCenterResp
   return promise
 }
 
-export function invalidateSessionResults(sessionId: number): void {
-  cache.delete(sessionId)
+export function invalidateSessionResults(sessionId?: number): void {
+  if (sessionId === undefined) cache.clear()
+  else cache.delete(sessionId)
 }

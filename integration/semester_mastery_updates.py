@@ -9,16 +9,23 @@ import sqlite3
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from integration.semester_mastery_store import (SemesterMasteryStore, source_revision,
-                                               semester_source_revisions, _code_identity)
+from integration.data_generation import (
+    acknowledge_source_file_write,
+    listen_for_source_writes,
+    source_file_write_state,
+)
+from integration.semester_mastery_store import SemesterMasteryStore, semester_source_revisions, source_revision
 from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
 from question_bank.mastery.model import week_of
 
 _LOG = logging.getLogger(__name__)
 JOB_TYPE = "semester_mastery_update"
+_COALESCE_DELAY = 5.0
+_RETRY_DELAY = 30.0
 
 
 class SemesterMasteryUpdates:
@@ -30,33 +37,84 @@ class SemesterMasteryUpdates:
                                        question_bank_db_path=paths.qb_db_path,
                                        data_root=paths.qb_db_path.parent.parent,
                                        cache_identity=None)
+        self._cause_directory = self._source.data_root / "reports" / ".class_analysis"
         self._stop = threading.Event()
+        self._condition = threading.Condition()
+        self._wake_at: float | None = 0.0  # Check durable targets once on startup.
+        self._source_generation = self._attempt_generation = 0
+        self._job_done = threading.Event()
+        self._subscriptions = ExitStack()
         self._observed = None
         self._source_lock = threading.RLock()
-        self._changed_at = 0.
-        self._retry_after = 0.
+        # Zero permits one retry. None means wait for a new committed source.
+        self._retry_after: float | None = 0.0
         self._job_id = None
+        self._job_generation = None
         self._thread = None
         manager.register(JOB_TYPE, self.run)
 
     def start(self):
+        databases = (self.paths.db_path, self.paths.qb_db_path)
+        with ExitStack() as subscriptions:
+            subscriptions.enter_context(listen_for_source_writes(
+                databases, self._cause_directory, self._source_written))
+            self._thread = threading.Thread(target=self._loop, name="semester-mastery", daemon=True)
+            self._thread.start()
+            self._subscriptions = subscriptions.pop_all()
         self.paths.materialized_mastery = True
-        self._thread = threading.Thread(target=self._loop, name="semester-mastery", daemon=True)
-        self._thread.start()
 
     def stop(self):
         self.paths.materialized_mastery = False
         self._stop.set()
+        self._subscriptions.close()
+        with self._condition:
+            self._condition.notify()
         if self._thread is not None:
             self._thread.join(timeout=10)
 
+    def _wake_after(self, delay, *, source_written=False):
+        with self._condition:
+            if source_written:
+                self._source_generation += 1
+            deadline = time.monotonic() + delay
+            if self._wake_at is None or deadline < self._wake_at:
+                self._wake_at = deadline
+                self._condition.notify()
+
+    def _source_written(self):
+        self._wake_after(_COALESCE_DELAY, source_written=True)
+
+    def _job_completed(self):
+        self._job_done.set()
+        self._wake_after(0)
+
+    def _retry(self):
+        if self._retry_after != 0:
+            self._retry_after = None
+            return
+        self._retry_after = time.monotonic() + _RETRY_DELAY
+        self._wake_after(_RETRY_DELAY)
+
     def _loop(self):
-        while not self._stop.is_set():
+        while True:
+            with self._condition:
+                if self._stop.is_set():
+                    return
+                if self._wake_at is None:
+                    self._condition.wait()
+                    continue
+                delay = self._wake_at - time.monotonic()
+                if delay > 0:
+                    self._condition.wait(delay)
+                    continue
+                # Consume the wakeup before reading. A commit during a check
+                # can schedule the next check independently of this one.
+                self._wake_at = None
             try:
                 self.tick()
             except Exception:
                 _LOG.exception("semester mastery update scheduling failed")
-            self._stop.wait(5)
+                self._retry()
 
     def _refresh_targets(self, now):
         """Classify a fresh source snapshot; serialize scheduler and publisher writes."""
@@ -64,8 +122,9 @@ class SemesterMasteryUpdates:
         from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
 
         with self._source_lock:
-            observed = source_revision(self._source), week_of(now), CURRENT_MASTERY_PARAMETERS.version
-            if observed == self._observed:
+            _, file_write = source_file_write_state(self._cause_directory)
+            observed = source_revision(self._source), CURRENT_MASTERY_PARAMETERS.version
+            if observed == self._observed and file_write is None:
                 return
             # Include empty, training-only and previously known semesters. Read
             # session ownership in the same snapshot as dependency revisions.
@@ -77,32 +136,46 @@ class SemesterMasteryUpdates:
                                if s.get("curriculum_volume_id"))
                 revision = source_revision(service)
                 revisions = semester_source_revisions(service, volumes)
-                changed = self.store.request(volumes, revisions, now, observed_revision=revision)
+                current = self.store.request(volumes, revisions, now, observed_revision=revision)
             # Consume only the snapshot actually classified, never a later live token.
-            self._observed = revision, week_of(now), CURRENT_MASTERY_PARAMETERS.version
-            if changed:
-                self._changed_at = time.monotonic()
+            self._observed = revision, CURRENT_MASTERY_PARAMETERS.version
+            acknowledge_source_file_write(self._cause_directory, file_write)
+            # Readers can be waiting for classification even when their own
+            # semester's publication is still current.
+            for volume in current:
+                self.manager.store.updates.publish(("semester-mastery", volume))
 
     def tick(self):
-        """Only revisions are polled. Page requests never enqueue or prepare results."""
-        if self.manager.is_shutdown:
+        if self._stop.is_set() or self.manager.is_shutdown:
+            return
+        with self._condition:
+            generation = self._source_generation
+        if generation != self._attempt_generation:
+            self._attempt_generation = generation
+            self._retry_after = 0.0
+        if self._retry_after is None:
+            return
+        retry_in = self._retry_after - time.monotonic()
+        if retry_in > 0:
+            self._wake_after(retry_in)
             return
         self._refresh_targets(datetime.now(UTC))
         if self._job_id is not None:
-            job = self.manager.get(self._job_id)
-            if job is not None and job.status in {"queued", "running"}:
+            if not self._job_done.is_set():
                 return
-            if job is not None and job.status == "failed":
-                self._retry_after = time.monotonic() + 30
+            job = self.manager.get(self._job_id)
+            self._job_done.clear()
             self._job_id = None
-        if time.monotonic() < max(self._changed_at + 5, self._retry_after):
-            return
-        if not self.store.pending():
+            if self._job_generation == generation and (job is None or job.status == "failed"):
+                self._retry()
+                return
+        if self._stop.is_set() or not self.store.pending():
             return
         # At most one Job is active. Revisions arriving while it runs only
         # replace the durable targets; they do not queue more fits.
-        job = self.manager.submit(JOB_TYPE, {})
+        job = self.manager.submit(JOB_TYPE, {}, on_complete=self._job_completed)
         self._job_id = job.id
+        self._job_generation = generation
 
     def run(self, context):
         from backend.api.read_connections import request_read_context
@@ -146,7 +219,9 @@ class SemesterMasteryUpdates:
                      "_mastery_observations": exam_observations}, now, CURRENT_MASTERY_PARAMETERS)
                 observations = calculator.model_observations(fit_profile)
                 from question_bank.recommendation.target_matching import target_index
-                inputs = (week_of(now), CURRENT_MASTERY_PARAMETERS, _code_identity(), volume, observations,
+                inputs = (CURRENT_MASTERY_PARAMETERS.prediction_week(now), CURRENT_MASTERY_PARAMETERS,
+                          CURRENT_MASTERY_PARAMETERS.formula_version,
+                          volume, observations,
                           [(node.stable_key, node.display_name) for node in calculator.resolver.nodes],
                           [(r.source_key, r.target_key, r.relation_type) for r in calculator.resolver.relations],
                           target_index(calculator.resolver))
@@ -183,7 +258,7 @@ class SemesterMasteryUpdates:
                 from backend.students.exam_evidence import student_key_step_pages
                 rows = list(semester_assembly_responses(
                     service, volume, profile=profile, mastery=values,
-                    projections=projections, causes=assembly_data))
+                    projections=projections, causes=assembly_data, publication_week=week_of(now)))
                 for sid, detail in student_key_step_pages(
                         service, volume, resolved.students, assessment_rows, projections=projections):
                     context.raise_if_cancelled()
@@ -245,6 +320,7 @@ class SemesterMasteryUpdates:
                         key_step_data=key_step_data, page_responses=rows)
                 if not published:
                     return {"published_semesters": completed, "superseded": True}
+                self.manager.store.updates.publish(("semester-mastery", volume))
                 completed += 1
         return {"published_semesters": completed, "reused_fits": reused}
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Sparkles, Layers, ClipboardCheck, CircleHelp } from '@lucide/vue'
 import { questionBankApi, type QuestionRepairKind, type QuestionRepairPreview, type QuestionSkillIndex } from '../../api/question-bank'
 import { classificationApi, type ClassificationOverview, type ClassificationField, type ClassificationReviewJob, type TaxonomyReviewOperationSummary, type TypeReviewJob } from '../../api/question-bank-classification'
@@ -22,6 +22,7 @@ defineProps<{ index: QuestionSkillIndex | null; pendingCount: number }>()
 const emit = defineEmits<{ openQuestion: [ref: { questionId: number; paperId: number | null }]; skill: [key: string]; taxonomy: []; repair: [kind: QuestionRepairKind] }>()
 const bank = useQuestionBankStore()
 const jobs = useJobStore()
+onMounted(() => { void jobs.refreshTracked(reference => reference.jobType === 'classification_organize') })
 const curriculum = useCurriculumScopeStore()
 const kept = ref<QuestionRepairPreview | null>(null)
 const storedPreview = ref<QuestionRepairPreview | null>(null)

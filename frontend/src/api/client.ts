@@ -45,6 +45,28 @@ export interface ApiClient {
   download(path: string, options?: ApiBinaryRequestOptions): Promise<ApiBinaryResponse>
 }
 
+let dataWrittenChannel: BroadcastChannel | null | undefined
+
+function getDataWrittenChannel(): BroadcastChannel | null {
+  if (dataWrittenChannel === undefined) {
+    try {
+      dataWrittenChannel = new window.BroadcastChannel('ai-grading:api-data-written')
+    } catch {
+      dataWrittenChannel = null
+    }
+  }
+  return dataWrittenChannel
+}
+
+export function onRemoteApiDataWritten(listener: (path: string) => void): () => void {
+  const channel = getDataWrittenChannel()
+  const receive = ({ data }: MessageEvent) => {
+    if (typeof data === 'string') listener(data)
+  }
+  channel?.addEventListener('message', receive)
+  return () => channel?.removeEventListener('message', receive)
+}
+
 function abortAwareDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -244,7 +266,9 @@ export function createApiClient(
               const decoded = options.decode(payload)
               if (pendingMutationKey) pendingMutationIds.delete(pendingMutationKey)
               if (typeof window !== 'undefined' && method !== 'GET' && !options.readOnly) {
-                window.dispatchEvent(new CustomEvent('api-data-written', { detail: path.split('?')[0] }))
+                const route = path.split('?')[0]
+                window.dispatchEvent(new CustomEvent('api-data-written', { detail: route }))
+                getDataWrittenChannel()?.postMessage(route)
               }
               return decoded
             } catch {

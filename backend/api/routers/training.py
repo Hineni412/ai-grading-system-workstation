@@ -8,7 +8,6 @@ import uuid
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict
-from datetime import datetime, UTC
 from hashlib import blake2b
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
@@ -423,8 +422,6 @@ def _build_grouped_diagnosis(service, grouping_module, *, scope_dump, exam_scope
                 # the new publication lands.
                 publication_identity(
                     _service_paths(service).qb_db_path, grouping.curriculum_volume_id),
-                # _recent_question_ids depends on the current day.
-                str(grouping_module.clock().date()),
                 asset_state,
             )
             diagnosis["grouping"] = _GROUPING_RESULT_CACHE.get_or_compute(
@@ -454,8 +451,7 @@ def _grouped_diagnosis_response_bytes(service, module, *, scope, exam_scope, gro
     # The outer response key already covers both source database generations.
     # The saved entry is checked against their logical content revisions, so
     # process-local counters must not appear again in this persistent suffix.
-    day = datetime.now(UTC).date() if callable(module) else module.clock().date()
-    key = ('grouping-public-v2', json.dumps(grouping.model_dump(), sort_keys=True), str(day),
+    key = ('grouping-public-v2', json.dumps(grouping.model_dump(), sort_keys=True),
            asset_state)
     return _diagnosis_response_bytes(service, scope=scope, exam_scope=exam_scope,
         grouping_cache_key=key, diagnosis_factory=factory, include_student_detail=include_student_detail,
@@ -538,14 +534,17 @@ def _saved_page_response(service, kind, scope_dump, exam_scope_dump, grouping=No
     if validity is None:
         return None
     key = _page_request_key(kind, scope_dump, exam_scope_dump, grouping, **request)
-    saved = service._read_semester_publication(
-        lambda store, revision: store.read_response(
-            str(volume_id), key, revision, datetime.now(UTC),
-            allow_stale=service.materialized_mastery), volume_id=str(volume_id))
-    if saved is None:
-        return None
-    content, saved_validity = saved
-    return bytes(content) if saved_validity == validity else None
+
+    def read_valid_response(store, revision):
+        saved = store.read_response(
+            str(volume_id), key, revision,
+            allow_stale=service.materialized_mastery)
+        if saved is None:
+            return None
+        (content, saved_validity), stale = saved
+        return (bytes(content), stale) if saved_validity == validity else None
+
+    return service._read_semester_publication(read_valid_response, volume_id=str(volume_id))
 
 
 def semester_page_responses(service: DiagnosisProfileService, volume_id: str, *, prepared):
@@ -963,12 +962,11 @@ def _published_key_step_type_stats(service, scope, exam_scope):
 
     evidence = service._read_semester_publication(
         lambda store, revision: store.read_key_step_evidence(
-            volume, revision, datetime.now(UTC), select), volume_id=volume)
+            volume, revision, select), volume_id=volume)
     if evidence is not None:
         return _key_step_type_stats(evidence, volume)
     if service.materialized_mastery:
-        service.stale_semester_publication = True
-        raise QuestionBankSnapshotError("学情统计正在后台发布，请稍后重读。")
+        raise ApiError(503, "training_mastery_pending", "关键步骤统计等待后台发布。")
     return None
 
 
@@ -1415,6 +1413,7 @@ def create_personalized_paper_instance(
 def create_personalized_paper_batch(
     draft_id: str,
     body: PersonalizedPaperBatchCreateRequest,
+    request: Request,
     module: PersonalizedPaperModule = Depends(get_personalized_paper_module),
 ) -> PersonalizedPaperBatchResponse:
     try:
@@ -1426,6 +1425,7 @@ def create_personalized_paper_batch(
             actor_ref="local_teacher",
             context_window_tokens=body.context_window_tokens,
             direct_freeze=body.direct_freeze,
+            on_progress=lambda draft, batch: request.app.state.task_updates.publish(("paper-batch", draft, batch)),
         )
     except (
         PersonalizedPaperError,
@@ -1485,12 +1485,14 @@ def get_personalized_paper_batch(
 )
 def cancel_personalized_paper_batch(
     batch_run_id: str,
+    request: Request,
     module: PersonalizedPaperModule = Depends(get_personalized_paper_module),
 ) -> PersonalizedPaperBatchResponse:
     try:
         batch = module.cancel_batch(batch_run_id)
     except (PersonalizedPaperError, OSError, sqlite3.Error, ValueError) as exc:
         _raise_paper_api_error(exc)
+    request.app.state.task_updates.publish(("paper-batch", "", batch["batch_run_id"]))
     return _paper_batch_response(batch)
 
 
@@ -1507,6 +1509,7 @@ def cancel_personalized_paper_batch(
 def retry_personalized_paper_batch(
     batch_run_id: str,
     body: PersonalizedPaperBatchRetryRequest,
+    request: Request,
     module: PersonalizedPaperModule = Depends(get_personalized_paper_module),
 ) -> PersonalizedPaperBatchResponse:
     try:
@@ -1514,6 +1517,7 @@ def retry_personalized_paper_batch(
             batch_run_id,
             student_ids=body.student_ids,
             continue_batch=body.continue_batch,
+            on_progress=lambda draft, batch: request.app.state.task_updates.publish(("paper-batch", draft, batch)),
         )
     except (PersonalizedPaperError, OSError, sqlite3.Error, ValueError) as exc:
         _raise_paper_api_error(exc)
@@ -2285,6 +2289,7 @@ def preview_training_scan_page(
 def start_training_assessment(
     submission_id: str,
     body: TrainingAssessmentStartRequest,
+    request: Request,
     response: Response,
     module: TrainingAssessmentModule = Depends(
         get_training_assessment_module
@@ -2300,6 +2305,8 @@ def start_training_assessment(
         ValueError,
     ) as exc:
         _raise_assessment_api_error(exc)
+    finally:
+        request.app.state.task_updates.publish(("assessment", submission_id, body.expected_revision))
     response.headers.update(NO_STORE_HEADERS)
     return TrainingAssessmentOutcomeResponse.model_validate(
         _public_training_mapping(outcome.to_dict())
@@ -2318,6 +2325,7 @@ def start_training_assessment(
 def start_manual_training_assessment(
     submission_id: str,
     body: TrainingAssessmentStartRequest,
+    request: Request,
     response: Response,
     module: TrainingAssessmentModule = Depends(
         get_training_assessment_module
@@ -2333,6 +2341,8 @@ def start_manual_training_assessment(
         ValueError,
     ) as exc:
         _raise_assessment_api_error(exc)
+    finally:
+        request.app.state.task_updates.publish(("assessment", submission_id, body.expected_revision))
     response.headers.update(NO_STORE_HEADERS)
     return TrainingAssessmentOutcomeResponse.model_validate(
         _public_training_mapping(outcome.to_dict())
@@ -2434,6 +2444,7 @@ def review_training_assessment_point(
 def control_training_assessment(
     submission_id: str,
     body: TrainingAssessmentActionRequest,
+    request: Request,
     response: Response,
     module: TrainingAssessmentModule = Depends(
         get_training_assessment_module
@@ -2466,6 +2477,8 @@ def control_training_assessment(
         ValueError,
     ) as exc:
         _raise_assessment_api_error(exc)
+    finally:
+        request.app.state.task_updates.publish(("assessment", submission_id, body.submission_revision))
     response.headers.update(NO_STORE_HEADERS)
     return TrainingAssessmentOutcomeResponse.model_validate(
         _public_training_mapping(outcome.to_dict())

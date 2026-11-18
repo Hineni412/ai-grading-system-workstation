@@ -11,18 +11,15 @@ import type {
   ResultsScoreStatus,
   ResultsStudentStatus,
 } from '../api/results-center'
-import { personalReportsApi, personalReportStatusText, matchesReportStudent, type PersonalReportState } from '../api/personal-reports'
+import { personalReportStatusText, matchesReportStudent } from '../api/personal-reports'
 import { useJobStore } from '../stores/jobs'
-import { TERMINAL_JOB_STATUSES } from '../api/jobs'
 import PersonalReportReader from '../components/results-center/PersonalReportReader.vue'
 import ReportPipelineButton from '../components/results-center/ReportPipelineButton.vue'
 import PaperAssignmentTools from '../components/results-center/PaperAssignmentTools.vue'
-import { invalidatePipelineStatus } from '../components/results-center/pipeline-status-cache'
 import ClassAnalysisPanel from '../components/results-center/ClassAnalysisPanel.vue'
 import CauseAnalysisPanel from '../components/results-center/CauseAnalysisPanel.vue'
 import ResultsOverviewPanel from '../components/results-center/ResultsOverviewPanel.vue'
 import StudentPaperPanel from '../components/results-center/StudentPaperPanel.vue'
-import { invalidateClassAnalysis } from '../components/results-center/class-analysis-cache'
 import { scoreStatusLabel } from '../components/results-center/student-paper'
 import {
   classRanksOf,
@@ -70,7 +67,6 @@ const paperRefresh = ref<'idle' | 'loading' | 'failed'>('idle')
 const paperSaved = ref(false)
 let paperRefreshVersion = 0
 const paperAssignmentTools = ref<InstanceType<typeof PaperAssignmentTools> | null>(null)
-const assignmentRefresh = ref(0)
 const drawerItemKey = ref<string | null>(null)
 const matrixSort = ref<{
   key: MatrixSortKey
@@ -172,7 +168,7 @@ const activeFilter = computed<DetailFilter>(() => {
     : 'all'
 })
 
-const results = computed(() => resultsStore.results)
+const results = computed(() => resultsStore.sessionId === sessionStore.selectedSessionId ? resultsStore.results : null)
 const classOptions = computed(() => [...new Set(
   (results.value?.students ?? []).map((student) => student.class_name ?? ''),
 )].sort((left, right) => left.localeCompare(right, 'zh-CN', { numeric: true })))
@@ -309,14 +305,14 @@ const matrixQuestions = computed(() => (results.value?.questions ?? []).map((que
 }))
 
 const jobStore = useJobStore()
-const personalStates = ref<PersonalReportState[]>([])
-const personalStateError = ref('')
+const personalStates = computed(() => resultsStore.reportSessionId === sessionStore.selectedSessionId ? resultsStore.reports : [])
+const personalStateError = computed(() => resultsStore.reportSessionId === sessionStore.selectedSessionId ? resultsStore.reportError : '')
 const readerStudentId = ref<number | null>(null)
 const readerReportSessionId = ref<number | undefined>()
 const readerStudents = ref<ResultsCenterStudent[]>([])
 const highlightedStudentId = ref<number | null>(null)
-let personalController: AbortController | null = null
-function reportState(student: ResultsCenterStudent) { return personalStates.value.find(s => s.student_id === student.student_id) }
+const personalStatesByStudent = computed(() => new Map(personalStates.value.map(state => [state.student_id, state])))
+function reportState(student: ResultsCenterStudent) { return personalStatesByStudent.value.get(student.student_id) }
 function reportLabel(student: ResultsCenterStudent) {
   const state = reportState(student)
   return `查看${student.student_name}的个人报告（${state ? personalReportStatusText(state) : '状态读取中'}）`
@@ -329,38 +325,18 @@ const showingReportStates = computed(() => (
   (activeTab.value === 'details' && Boolean(results.value?.students.length)) || selectedStudent.value !== null
 ))
 
-async function refreshPersonalStates() {
-  personalController?.abort()
+function refreshPersonalStates() {
   const sid = sessionStore.selectedSessionId
-  if (sid === null || isImportSession.value) { personalStates.value = []; return }
-  if (!showingReportStates.value) return
-  const next = new AbortController()
-  personalController = next
-  personalStateError.value = ''
-  try {
-    const value = await personalReportsApi.states(sid, next.signal)
-    if (!next.signal.aborted && sessionStore.selectedSessionId === sid) personalStates.value = value
-  } catch { if (!next.signal.aborted) personalStateError.value = '报告状态暂时无法读取。' }
+  if (sid !== null && !isImportSession.value && showingReportStates.value) void resultsStore.loadReportStates(sid)
 }
 watch(
-  [() => sessionStore.selectedSessionId, showingReportStates, () => resultsStore.updatedAt, isImportSession],
-  ([sessionId], previous) => {
-    if (sessionId !== previous?.[0]) {
-      personalStates.value = []
-      readerStudentId.value = null
-    }
-    void refreshPersonalStates()
+  [() => sessionStore.selectedSessionId, showingReportStates, () => resultsStore.reportRevision, isImportSession],
+  ([sessionId, visible, , imported], previous) => {
+    if (sessionId !== previous?.[0]) readerStudentId.value = null
+    if (sessionId !== null && visible && !imported) void resultsStore.ensureReportStates(sessionId)
   },
   { immediate: true },
 )
-const observedReportJobs = new Set<number>()
-watch(() => Object.values(jobStore.jobs).map(j => `${j.id}:${j.status}`).join('|'), () => {
-  for (const job of Object.values(jobStore.jobs)) {
-    if (job.job_type !== 'report_export' || job.payload.report_type !== 'personal_analysis_html') continue
-    if (!TERMINAL_JOB_STATUSES.has(job.status)) observedReportJobs.add(job.id)
-    else if (observedReportJobs.delete(job.id)) void refreshPersonalStates()
-  }
-}, {immediate: true})
 function openPersonalReport(student: ResultsCenterStudent, reportSessionId?: number) {
   readerStudents.value = [...matrixStudents.value]
   if (!readerStudents.value.some(s => s.student_id === student.student_id)) readerStudents.value.push(student)
@@ -394,7 +370,6 @@ watch(results, () => {
   openPersonalReport(student, pending.reportSessionId)
   resultsStore.reportReturn = null
 }, {flush: 'post', immediate: true})
-onBeforeUnmount(() => { personalController?.abort() })
 
 const orderedDrawerItems = computed(() => {
   if (!selectedStudent.value || !results.value) return []
@@ -443,7 +418,7 @@ watch(
       resultsStore.reset()
       return
     }
-    void resultsStore.load(sessionId)
+    void resultsStore.ensure(sessionId)
   },
   { immediate: true },
 )
@@ -504,16 +479,19 @@ watch(
   { immediate: true },
 )
 
-// 成绩刷新后班级分析摘要即过期，总览与诊断会在下次读取时重取。
-watch(
-  () => resultsStore.results,
-  (value) => {
-    const sessionId = sessionStore.selectedSessionId
-    if (value !== null && sessionId !== null) invalidateClassAnalysis(sessionId)
-  },
-)
+watch(() => resultsStore.scoreRevision, () => {
+  const sessionId = sessionStore.selectedSessionId
+  if (sessionId !== null && route.path === '/results') void resultsStore.ensure(sessionId)
+})
 
-// 同场最新「AI 整理」任务供两个诊断页和个人报告刷新使用。
+watch(results, (snapshot) => {
+  if (!snapshot || !selectedStudent.value) return
+  const fresh = snapshot.students.find(student => student.student_id === selectedStudent.value?.student_id)
+  if (fresh) selectedStudent.value = fresh
+  else closeStudentDrawer()
+})
+
+// 同场最新「AI 整理」任务供页面显示进度及结果。
 const pipelineJob = computed(() => {
   const sessionId = sessionStore.selectedSessionId
   if (sessionId === null) return null
@@ -525,36 +503,6 @@ const pipelineJob = computed(() => {
       ))
       .sort((left, right) => right.id - left.id)[0] ?? null
   )
-})
-
-// 管线结束后：班级分析缓存失效、个人报告状态重新读取。
-watch(
-  () => (pipelineJob.value === null ? '' : `${pipelineJob.value.id}:${pipelineJob.value.status}`),
-  (key, previous) => {
-    if (!key || key === previous) return
-    const job = pipelineJob.value
-    const sessionId = sessionStore.selectedSessionId
-    if (job === null || sessionId === null || !TERMINAL_JOB_STATUSES.has(job.status)) return
-    invalidateClassAnalysis(sessionId)
-    void refreshPersonalStates()
-  },
-)
-
-function onVisibilityChange(): void {
-  if (document.visibilityState !== 'visible') return
-  const sessionId = sessionStore.selectedSessionId
-  const updatedAt = resultsStore.updatedAt
-  if (sessionId === null || updatedAt === null) return
-  if (Date.now() - new Date(updatedAt).getTime() > 60_000) {
-    void resultsStore.load(sessionId)
-  }
-}
-
-onMounted(() => {
-  document.addEventListener('visibilitychange', onVisibilityChange)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
 function matchesFilter(
@@ -621,18 +569,6 @@ function refresh(): void {
 }
 
 
-
-function formatUpdatedAt(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  const pad = (value: number) => String(value).padStart(2, '0')
-  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
-  const now = new Date()
-  const sameDay = date.getFullYear() === now.getFullYear()
-    && date.getMonth() === now.getMonth()
-    && date.getDate() === now.getDate()
-  return sameDay ? time : `${date.getMonth() + 1}月${date.getDate()}日 ${time}`
-}
 
 function onMatrixScroll(event: Event): void {
   matrixCollapsed.value = (event.target as HTMLElement).scrollTop > 8
@@ -841,7 +777,7 @@ async function refreshStudentPaper(retry = false): Promise<void> {
   paperRefresh.value = 'loading'
   if (retry && results.value) invalidateWalkthroughData(results.value)
   try {
-    const outcome = await resultsStore.load(sessionId)
+    const outcome = retry ? await resultsStore.load(sessionId) : await resultsStore.ensure(sessionId)
     if (!inSameDrawer()) return
     const fresh = outcome === 'loaded' && results.value?.students.find(student => student.student_id === studentId)
     if (fresh) {
@@ -857,16 +793,6 @@ async function refreshStudentPaper(retry = false): Promise<void> {
     // A read failure must not change the saved score result.
   }
   if (inSameDrawer()) paperRefresh.value = 'failed'
-}
-
-async function onAssignmentChanged(): Promise<void> {
-  const sessionId = sessionStore.selectedSessionId
-  if (sessionId === null) return
-  closeStudentDrawer()
-  invalidatePipelineStatus(sessionId)
-  assignmentRefresh.value++
-  await resultsStore.load(sessionId)
-  void refreshPersonalStates()
 }
 
 function openStudentDrawer(
@@ -946,9 +872,6 @@ function closeStudentDrawer(restoreFocus = true): void {
     <PageHeader title="成绩中心" title-id="results-center-title">
       <template #meta>
         <span v-if="results">{{ results.session_name }}</span>
-        <span v-if="resultsStore.updatedAt">
-          已更新 {{ formatUpdatedAt(resultsStore.updatedAt) }}
-        </span>
       </template>
       <template #navigation>
         <nav class="results-rail" aria-label="成绩中心页面">
@@ -967,10 +890,10 @@ function closeStudentDrawer(restoreFocus = true): void {
       </template>
       <template #actions>
         <ReportPipelineButton
-          :key="assignmentRefresh"
           v-if="sessionStore.selectedSessionId !== null"
           :session-id="sessionStore.selectedSessionId"
           :active-job="pipelineJob"
+          :status-revision="resultsStore.pipelineRevision"
           :import-session="isImportSession"
         />
         <PopoverRoot v-model:open="exportOpen">
@@ -1002,27 +925,38 @@ function closeStudentDrawer(restoreFocus = true): void {
         </PopoverRoot>
       </template>
     </PageHeader>
-    <PaperAssignmentTools v-if="activeTab !== 'analysis' && sessionStore.selectedSessionId !== null && !isImportSession"
-      ref="paperAssignmentTools" :session-id="sessionStore.selectedSessionId" @changed="onAssignmentChanged" />
+    <PaperAssignmentTools
+      v-if="activeTab !== 'analysis' && sessionStore.selectedSessionId !== null && !isImportSession"
+      ref="paperAssignmentTools"
+      :session-id="sessionStore.selectedSessionId"
+      :revision="resultsStore.assignmentRevision"
+      @changed="closeStudentDrawer()"
+    />
 
     <ClassAnalysisPanel
       v-if="activeTab === 'analysis'"
       :session-id="sessionStore.selectedSessionId"
       :pipeline-job="pipelineJob"
+      :revision="resultsStore.analysisRevision"
       :focus-question="analysisFocusQuestion"
       :initial-class="analysisInitialClass"
       :import-session="isImportSession"
       @open-student="openStudentById"
     >
       <template v-if="sessionStore.selectedSessionId !== null && !isImportSession" #scope-actions>
-        <PaperAssignmentTools ref="paperAssignmentTools" :session-id="sessionStore.selectedSessionId" @changed="onAssignmentChanged" />
+        <PaperAssignmentTools
+          ref="paperAssignmentTools"
+          :session-id="sessionStore.selectedSessionId"
+          :revision="resultsStore.assignmentRevision"
+          @changed="closeStudentDrawer()"
+        />
       </template>
     </ClassAnalysisPanel>
 
     <CauseAnalysisPanel
       v-else-if="activeTab === 'causes'"
       :session-id="sessionStore.selectedSessionId"
-      :pipeline-job="pipelineJob"
+      :revision="resultsStore.analysisRevision"
     />
 
     <template v-else-if="activeTab === 'lesson'">
@@ -1045,6 +979,7 @@ function closeStudentDrawer(restoreFocus = true): void {
     <PaperReviewPanel
       v-else-if="activeTab === 'paper'"
       :session-id="sessionStore.selectedSessionId"
+      :revision="resultsStore.analysisRevision"
     />
 
     <template v-else>
@@ -1084,6 +1019,7 @@ function closeStudentDrawer(restoreFocus = true): void {
           v-else-if="activeTab === 'overview'"
           :results="results"
           :session-id="results.session_id"
+          :revision="resultsStore.analysisRevision"
           :scope="overviewScope"
           @open-student="openStudentById"
           @open-question="openQuestionInAnalysis"
@@ -1360,6 +1296,7 @@ function closeStudentDrawer(restoreFocus = true): void {
             ref="studentPaperPanel"
             :session-id="results.session_id"
             :results="results"
+            :assignment-revision="resultsStore.assignmentRevision"
             :student="selectedStudent"
             :items="orderedDrawerItems"
             :initial-item-key="drawerItemKey"
@@ -1378,7 +1315,8 @@ function closeStudentDrawer(restoreFocus = true): void {
       :students="readerStudents" :report-states="personalStates" :student-id="readerStudentId" :session-id="sessionStore.selectedSessionId"
       :report-session-id="readerReportSessionId" :volume-id="sessionStore.currentSession?.curriculum_volume_id"
       :import-session="isImportSession"
-      @close="closePersonalReport" @review="reviewFromPersonalReport" @refreshed="refreshPersonalStates" />
+      :revision="resultsStore.reportRevision"
+      @close="closePersonalReport" @review="reviewFromPersonalReport" />
   </section>
 </template>
 

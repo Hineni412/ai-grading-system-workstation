@@ -31,7 +31,7 @@ import {
   cachedClassAnalysis,
   rememberClassAnalysis,
 } from './class-analysis-cache'
-import { loadComparisonResults } from './comparison-results-cache'
+import { comparisonResultsRevision, loadComparisonResults } from './comparison-results-cache'
 import PaperWalkthrough from './PaperWalkthrough.vue'
 import { walkthroughDataFor } from './paper-walkthrough'
 import {
@@ -71,6 +71,7 @@ import {
 const props = defineProps<{
   results: ResultsCenterResponse
   sessionId: number
+  revision?: number
   scope?: string | null
 }>()
 
@@ -134,9 +135,9 @@ async function loadReviewNotes(sessionId: number): Promise<void> {
 }
 
 watch(
-  [scope, () => props.sessionId, () => props.results],
-  ([scopeKey, sessionId], previous) => {
-    if (previous?.[1] !== sessionId) {
+  [scope, () => props.sessionId, () => props.revision],
+  ([scopeKey, sessionId, revision], previous) => {
+    if (previous?.[1] !== sessionId || previous?.[2] !== revision) {
       mergedController?.abort()
       mergedController = null
       mergedAnalysis.value = cachedClassAnalysis(sessionId, '', 'results_overview')
@@ -226,8 +227,8 @@ async function ensureMerged(sessionId: number): Promise<void> {
       '',
       'results_overview',
     )
-    rememberClassAnalysis(sessionId, '', result, 'results_overview')
     if (!controller.signal.aborted && props.sessionId === sessionId) {
+      rememberClassAnalysis(sessionId, '', result, 'results_overview')
       mergedAnalysis.value = result
     }
   } catch {
@@ -500,7 +501,7 @@ watch(
   { immediate: true },
 )
 
-watch(comparisonId, (sessionId) => {
+watch([comparisonId, () => comparisonId.value === null ? 0 : comparisonResultsRevision(comparisonId.value)], ([sessionId]) => {
   comparisonController?.abort()
   previousResults.value = null
   if (sessionId === null) {

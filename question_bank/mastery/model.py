@@ -46,6 +46,14 @@ class MasteryParameters:
     def version(self):
         return json.dumps(astuple(self), separators=(",", ":"))
 
+    @property
+    def varies_by_week(self) -> bool:
+        return self.tau_theta > 0 or self.tau_kc > 0
+
+    def prediction_week(self, as_of: datetime) -> int | None:
+        """The requested week matters to a prediction only with time variation."""
+        return week_of(as_of) if self.varies_by_week else None
+
 
 def week_of(value: datetime) -> int:
     day = value.astimezone(CHINA).date()

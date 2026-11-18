@@ -235,7 +235,7 @@ onBeforeUnmount(() => {
         <p v-if="mastery.loadState === 'idle' || mastery.loadState === 'loading'" class="qb-chapter-evidence-note" role="status">正在读取班级学情…</p>
         <FeedbackBanner v-else-if="mastery.loadState === 'error' || mastery.loadState === 'stale-error'" role="status" tone="warning"
           :description="mastery.loadState === 'stale-error' ? '显示上次学情，本次刷新失败。' : mastery.errorMessage || '班级学情暂时无法读取。'"
-          action-label="重试学情" @action="mastery.load(scope.selectedVolumeId, true)" />
+          action-label="重试学情" @action="mastery.refresh(scope.selectedVolumeId)" />
       </div>
       <QuestionChapterTree :chapters="index.chapters" :counts="facets?.primary_sections ?? []" :selection="selection.sections" :error="facetsError"
         :overview-nodes="mastery.overview?.nodes ?? []" :overview-state="mastery.loadState"

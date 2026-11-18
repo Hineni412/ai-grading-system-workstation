@@ -21,6 +21,7 @@ from backend.repositories.settings import SettingsRepositoryGateway
 from backend.repositories.students import StudentRepositoryGateway
 from backend.repositories.templates import TemplateRegionRepositoryGateway
 from backend.schema_migrations import ensure_schema_current
+from integration.data_generation import connect_source_writer
 
 
 class _BorrowedSQLiteConnection:
@@ -144,7 +145,7 @@ class DBManager:
     def _connect(self) -> sqlite3.Connection | _BorrowedSQLiteConnection:
         if self._external_connection is not None:
             return _BorrowedSQLiteConnection(self._external_connection)
-        conn = instrument_sqlite_connection(sqlite3.connect(self.db_path))
+        conn = instrument_sqlite_connection(connect_source_writer(self.db_path))
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 5000")

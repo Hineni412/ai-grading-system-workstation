@@ -50,6 +50,7 @@ const props = defineProps<{
   focusQuestion?: string | null
   initialClass?: string | null
   importSession?: boolean
+  revision?: number
   pipelineJob?: JobResponse | null
 }>()
 
@@ -563,14 +564,13 @@ function openStudentReview(questionId: string, record: QuestionRecord, event: Mo
   emit('openStudent', target.student.student_id, target.reviewItemId, event)
 }
 
-// 复核抽屉保存后，父页面先使摘要过期，再按当前题和班级重取诊断。
-watch(() => resultsStore.results, (value, previous) => {
-  if (value !== null && previous !== null && value.session_id === props.sessionId) void load()
-}, { flush: 'post' })
-
 watch(
-  () => props.sessionId,
-  () => {
+  [() => props.sessionId, () => props.revision],
+  ([sessionId], [previousSession]) => {
+    if (sessionId === previousSession) {
+      void load(true)
+      return
+    }
     selectedClass.value = props.initialClass ?? ''
     analysis.value = null
     void load()
@@ -585,15 +585,6 @@ watch(
     if (next === selectedClass.value) return
     selectedClass.value = next
     void load()
-  },
-)
-
-watch(
-  [() => activeJob.value?.id, () => activeJob.value?.status],
-  ([, status]) => {
-    if (status !== undefined && TERMINAL_JOB_STATUSES.has(status)) {
-      void load(true)
-    }
   },
 )
 

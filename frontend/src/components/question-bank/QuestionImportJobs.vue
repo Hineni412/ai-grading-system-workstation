@@ -56,6 +56,7 @@ const volumeOptions = ref<CurriculumVolume[]>([])
 const importVolumeId = ref('')
 
 onMounted(async () => {
+  void jobStore.refreshTracked(reference => ['question_import', 'tagging_sync', 'question_bank_sync', 'chapter_type_organize'].includes(reference.jobType))
   try {
     const catalog = await questionBankApi.getCurriculum(undefined, false)
     volumeOptions.value = catalog.volumes

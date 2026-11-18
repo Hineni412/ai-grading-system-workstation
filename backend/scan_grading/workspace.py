@@ -478,6 +478,9 @@ class ScanGradingWorkspace:
                         "run_id": run.id, "job_id": None, "cancel_requested": True,
                         "cancel_confirmed": True, "updated_at": self._now(),
                     })
+                from backend.files.storage_housekeeping import schedule_storage_reclaim
+
+                schedule_storage_reclaim(self.grading_db_path, "session_scans", session_id)
             elif state != "cancelled":
                 raise ScanGradingWorkspaceError("grading run cannot be cancelled")
             return self.get_grading_run(session_id)
@@ -1067,6 +1070,10 @@ class ScanGradingWorkspace:
                     ignore_errors=True,
                 )
                 path.unlink(missing_ok=True)
+                if self.grading_db_path is not None:
+                    from backend.files.storage_housekeeping import schedule_storage_reclaim
+
+                    schedule_storage_reclaim(self.grading_db_path, "session_scans", session_id)
 
     def _upload_target(self, session_id: int, *, replacement: bool, create: bool = False) -> dict[str, Any]:
         if not replacement:

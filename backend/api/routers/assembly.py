@@ -4,7 +4,6 @@ import json
 import pickle
 import re
 import sqlite3
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -101,11 +100,12 @@ def _assembly_publication(service, volume_id: str, expected: str | None):
     return identity
 
 
-def _exam_basis_key(service, classes, volume):
+def _exam_basis_key(service, classes, volume, *, publication_week=None):
     return (
         service.tag_profile_cache_key(
             scope={"mode": "class", "class_ids": classes, "use_historical_fallback": False},
-            exam_scope={"mode": "semester", "curriculum_volume_id": volume}),
+            exam_scope={"mode": "semester", "curriculum_volume_id": volume},
+            publication_week=publication_week),
         _uploaded_generation(service),
     )
 
@@ -122,7 +122,7 @@ def _read_prepared_assembly(service, volume, key, basis_key):
     if not service.materialized_mastery:
         return None
     saved = service._read_semester_publication(lambda store, revision: store.read_response(
-        volume, key, revision, datetime.now(UTC), validity=json.dumps(basis_key),
+        volume, key, revision, validity=json.dumps(basis_key),
     ), volume_id=volume)
     return None if saved is None else pickle.loads(saved[0])
 
@@ -230,7 +230,11 @@ def compute_assistant_candidates(
         return _compute()
 
     publication = _assembly_publication(diagnosis_service, curriculum_volume_id, expected_publication)
-    diagnosis_key = key_fn(scope=scope, exam_scope=exam_scope)
+    if (publication is not None and not session_ids
+            and isinstance(diagnosis_service, DiagnosisProfileService) and diagnosis_service.materialized_mastery):
+        diagnosis_key = key_fn(scope=scope, exam_scope=exam_scope, publication_week=publication[1])
+    else:
+        diagnosis_key = key_fn(scope=scope, exam_scope=exam_scope)
     uploaded = _uploaded_generation(diagnosis_service)
     data_version = _candidate_data_version(read_service.db_path)
     if (isinstance(diagnosis_service, DiagnosisProfileService)
@@ -281,7 +285,7 @@ def compute_assistant_candidates(
 
 
 def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *,
-                                profile, mastery, projections, causes):
+                                profile, mastery, projections, causes, publication_week: int):
     """Publish the shared exam basis and the usual class shortlists with the term."""
     roster = sorted({student["class_name"] for student in service.db.students.list_students()
                      if student.get("class_name")})
@@ -289,7 +293,8 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
         return
     basis = service.assembly_exam_basis(
         class_ids=roster, volume_id=volume, prepared_causes=causes, prepared_projections=projections)
-    yield (_PUBLISHED_EXAM_BASIS, json.dumps(_exam_basis_key(service, roster, volume)),
+    yield (_PUBLISHED_EXAM_BASIS, json.dumps(_exam_basis_key(service, roster, volume,
+                                                          publication_week=publication_week)),
            pickle.dumps(basis, pickle.HIGHEST_PROTOCOL))
     db_path = service.question_bank_db_path
     read_service = QuestionBankReadService(db_path, data_root=service.data_root)
@@ -323,7 +328,8 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
             )
         except (ValueError, PersonalizedRecommendationError):
             continue
-        key = (service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope), uploaded, version, target_keys)
+        key = (service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope,
+                                             publication_week=publication_week), uploaded, version, target_keys)
         yield (_default_candidates_key(classes), json.dumps(key), pickle.dumps(result, pickle.HIGHEST_PROTOCOL))
 
 
@@ -340,7 +346,8 @@ def get_assistant_exam_questions(
             if not set(classes).issubset(roster):
                 raise ValueError("The selection is outside the loaded roster")
             publication = _assembly_publication(service, volume, body.publication)
-            basis_key = _exam_basis_key(service, roster, volume)
+            basis_key = _exam_basis_key(service, roster, volume,
+                publication_week=publication[1] if publication is not None else None)
             basis = (_read_prepared_assembly(service, volume, _PUBLISHED_EXAM_BASIS, basis_key)
                      if body.roster_class_ids else None)
             if basis is None:

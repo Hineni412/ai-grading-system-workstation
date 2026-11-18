@@ -287,14 +287,12 @@ async function refreshDeepSave(target: ReviewTarget): Promise<void> {
 
 const stopRouteSync = reviewStore.connectRoute(router, sessionStore, activeStudentId)
 
-// 从成绩页进入且带学生参数时，复用成绩快照生成该生各题横条；快照缺失时补一次读取。
+// 从成绩页进入且带学生参数时，复用有效的成绩快照生成该生各题横条。
 const stopStudentStripWatch = watch(
   [activeStudentId, () => sessionStore.selectedSessionId],
   ([studentId, sessionId]) => {
     if (studentId === null || sessionId === null) return
-    if (resultsStore.state === 'loading') return
-    if (resultsStore.sessionId === sessionId && resultsStore.results !== null) return
-    void resultsStore.load(sessionId)
+    void resultsStore.ensure(sessionId)
   },
   { immediate: true },
 )

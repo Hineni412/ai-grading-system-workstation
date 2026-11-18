@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from backend.files.storage_housekeeping import notify_storage_job_cancelled, notify_storage_job_finished
+
 from .store import (
     GradingSessionBusyError,
     JobRecord,
@@ -158,7 +160,13 @@ class JobManager:
             raise ValueError(f"duplicate job type: {clean_type}")
         self._handlers[clean_type] = handler
 
-    def submit(self, job_type: str, payload: dict[str, Any] | None = None) -> JobRecord:
+    def submit(
+        self,
+        job_type: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        on_complete: Callable[[], None] | None = None,
+    ) -> JobRecord:
         clean_type = str(job_type or "").strip()
         handler = self._handlers.get(clean_type)
         if handler is None:
@@ -174,6 +182,8 @@ class JobManager:
                     job = self.store.create_job(clean_type, clean_payload)
             future = self._schedule_locked(job, handler)
         self._watch_completion(job.id, future)
+        if on_complete is not None:
+            future.add_done_callback(lambda _: on_complete())
         return job
 
     def start_existing(self, job_id: int) -> JobRecord:
@@ -462,12 +472,18 @@ class JobManager:
         error_message: str | None = None,
     ) -> Future[None]:
         """Start and register a committed job while the submission lock is held."""
+        def run() -> None:
+            result = None
+            try:
+                result = self._run_job(job.id, handler)
+            finally:
+                notify_storage_job_finished(self.store.db_path, job, result)
+
         try:
-            future = self._executor_for(job.job_type).submit(
-                self._run_job, job.id, handler
-            )
+            future = self._executor_for(job.job_type).submit(run)
         except Exception as exc:
             self.store.finish(job.id, "failed", "job scheduling failed")
+            notify_storage_job_finished(self.store.db_path, job)
             if error_message is not None:
                 raise RuntimeError(error_message) from exc
             raise
@@ -515,7 +531,10 @@ class JobManager:
         return session_config_lock(self._config_lock_root, session_id)
 
     def cancel(self, job_id: int) -> bool:
-        return self.store.request_cancel(int(job_id))
+        cancelled = self.store.request_cancel(int(job_id))
+        if cancelled:
+            notify_storage_job_cancelled(self.store, int(job_id))
+        return cancelled
 
     def wait(self, job_id: int, timeout: float | None = None) -> None:
         with self._lock:
@@ -584,7 +603,7 @@ class JobManager:
             context.report(.9, 'waiting_for_analysis', '等待已排队和进行中的分析入库结束')
             delay.wait(.05)
 
-    def _run_job(self, job_id: int, handler: JobHandler) -> None:
+    def _run_job(self, job_id: int, handler: JobHandler) -> dict[str, Any] | None:
         if not self.store.mark_running(job_id):
             return
         job = self.store.get_job(job_id)
@@ -615,12 +634,9 @@ class JobManager:
             else:
                 self.store.finish(job_id, "failed", error=str(exc) or type(exc).__name__)
             return
+        saved_result = result if isinstance(result, dict) else {}
         try:
-            self.store.finish(
-                job_id,
-                "succeeded",
-                result=result if isinstance(result, dict) else {},
-            )
+            self.store.finish(job_id, "succeeded", result=saved_result)
             self._cleanup_completed_config_retry(job_id)
         except Exception:
             self.store.finish(
@@ -628,6 +644,8 @@ class JobManager:
                 "failed",
                 error="Job result could not be persisted.",
             )
+            return None
+        return saved_result
 
     def _cleanup_completed_config_retry(self, job_id: int) -> None:
         if self._config_lock_root is None:

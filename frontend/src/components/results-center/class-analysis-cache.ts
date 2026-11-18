@@ -25,8 +25,8 @@ export function rememberClassAnalysis(
   cache.set(`${sessionId}::${view}::${className}`, value)
 }
 
-export function invalidateClassAnalysis(sessionId: number): void {
+export function invalidateClassAnalysis(sessionId?: number): void {
   for (const key of [...cache.keys()]) {
-    if (key.startsWith(`${sessionId}::`)) cache.delete(key)
+    if (sessionId === undefined || key.startsWith(`${sessionId}::`)) cache.delete(key)
   }
 }

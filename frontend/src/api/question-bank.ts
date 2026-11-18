@@ -1,4 +1,4 @@
-import { apiClient, refreshHeaderHandler } from './client'
+import { apiClient } from './client'
 import { isNullableString, isRecord } from './validation'
 import { decodeJobResponse, type JobResponse } from './jobs'
 
@@ -2359,6 +2359,7 @@ export interface SkillCandidateRunInfo {
   }
   created_at?: string
   updated_at?: string
+  active_job?: JobResponse
 }
 
 export interface SkillCandidateSummary {
@@ -2503,6 +2504,7 @@ function decodeSkillCandidateRun(value: unknown): SkillCandidateRunInfo {
       .every((key) => isNonnegativeInteger((value.progress as Record<string, unknown>)[key]))) {
     throw new Error('关键步骤候选任务格式不正确')
   }
+  if (value.active_job !== undefined) decodeJobResponse(value.active_job)
   return value as unknown as SkillCandidateRunInfo
 }
 
@@ -2806,10 +2808,9 @@ export const questionBankApi = {
       body: { expected_revision: revision, primary_type_key: primaryTypeKey, secondary_type_keys: secondaryTypeKeys },
       decode: decodeQuestionWriteResult })
   },
-  repairPreview(kind: QuestionRepairKind, signal?: AbortSignal,
-      onRefreshing?: (refreshing: boolean) => void): Promise<QuestionRepairPreview> {
+  repairPreview(kind: QuestionRepairKind, signal?: AbortSignal): Promise<QuestionRepairPreview> {
     return apiClient.request(`/api/question-bank/repair-preview?kind=${kind}`,
-      { decode: decodeRepairPreview, signal, timeoutMs: 60_000, onResponseHeaders: refreshHeaderHandler(onRefreshing) })
+      { decode: decodeRepairPreview, signal, timeoutMs: 60_000 })
   },
   repairSummary(signal?: AbortSignal): Promise<QuestionRepairPreview> {
     return apiClient.request('/api/question-bank/repair-preview?kind=all&response_mode=summary',
@@ -2845,15 +2846,13 @@ export const questionBankApi = {
     return apiClient.request(`/api/question-bank/pool-type-jobs/${jobId}/dismiss`, { method: 'POST',
       decode: decodeJobResponse })
   },
-  skillIndex(curriculumVolumeId: string, signal?: AbortSignal,
-      onRefreshing?: (refreshing: boolean) => void): Promise<QuestionSkillIndex> {
+  skillIndex(curriculumVolumeId: string, signal?: AbortSignal): Promise<QuestionSkillIndex> {
     const parameters = new URLSearchParams({ curriculum_volume_id: curriculumVolumeId })
-    return apiClient.request(`/api/question-bank/skill-index?${parameters}`, { decode: decodeQuestionSkillIndex, signal, timeoutMs: 60_000, onResponseHeaders: refreshHeaderHandler(onRefreshing) })
+    return apiClient.request(`/api/question-bank/skill-index?${parameters}`, { decode: decodeQuestionSkillIndex, signal, timeoutMs: 60_000 })
   },
-  chapterExamProfile(curriculumVolumeId: string, signal?: AbortSignal,
-      onRefreshing?: (refreshing: boolean) => void): Promise<ChapterExamProfile> {
+  chapterExamProfile(curriculumVolumeId: string, signal?: AbortSignal): Promise<ChapterExamProfile> {
     const parameters = new URLSearchParams({ curriculum_volume_id: curriculumVolumeId })
-    return apiClient.request(`/api/question-bank/chapter-exam-profile?${parameters}`, { decode: decodeChapterExamProfile, signal, timeoutMs: 60_000, onResponseHeaders: refreshHeaderHandler(onRefreshing) })
+    return apiClient.request(`/api/question-bank/chapter-exam-profile?${parameters}`, { decode: decodeChapterExamProfile, signal, timeoutMs: 60_000 })
   },
   standardSummary(curriculumVolumeId: string, signal?: AbortSignal): Promise<QuestionStandardSummary> {
     const parameters = new URLSearchParams({ curriculum_volume_id: curriculumVolumeId })

@@ -18,6 +18,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.api.frontend import mount_frontend
+from backend.files.storage_housekeeping import maintain_storage_housekeeping
+from backend.jobs.updates import TaskUpdates
 from backend.performance.metrics import PerformanceSink, request_performance_scope
 from path_manager import PathManager
 from path_manager import get_path_manager as get_default_path_manager
@@ -78,11 +80,6 @@ def _validation_error_details(exc: RequestValidationError) -> dict[str, Any]:
     return {"errors": errors}
 
 
-# Job types that stage or consume question-bank import uploads; stale upload
-# recycling pauses while any of them is active.
-_QUESTION_IMPORT_JOB_TYPES = frozenset({"question_import", "question_bank_sync"})
-
-
 def _storage_housekeeping_enabled() -> bool:
     """Default ON in the app, OFF under pytest; env var overrides."""
     value = os.getenv("AI_GRADING_STORAGE_HOUSEKEEPING", "").strip().casefold()
@@ -91,98 +88,6 @@ def _storage_housekeeping_enabled() -> bool:
     if value in {"1", "true", "on", "yes"}:
         return True
     return "pytest" not in sys.modules
-
-
-def _release_stale_session_scans(paths: PathManager, manager: Any) -> None:
-    from backend.api.dependencies import get_scan_grading_workspace
-    from backend.files.session_originals import release_stale_reviewed_session_scans
-    from backend.repositories.grading_database import open_grading_repositories
-    from backend.review.manual_review_service import ManualReviewService
-    from backend.review.service import ReviewApplicationService
-
-    db = open_grading_repositories(paths.db_path)
-    review_service = ReviewApplicationService(db, ManualReviewService(db))
-    workspace = get_scan_grading_workspace(
-        db=db,
-        manager=manager,
-        exams_dir=paths.exams_dir,
-        templates_dir=paths.templates_dir,
-        data_root=paths.data_root,
-        question_bank_db_path=paths.qb_db_path,
-    )
-    for item in release_stale_reviewed_session_scans(
-        db, paths.data_root, workspace, review_service
-    ):
-        LOGGER.info(
-            "session_scans_auto_released session_id=%s freed_bytes=%s",
-            item["session_id"], item["freed_bytes"],
-        )
-
-
-def _recycle_stale_import_uploads(paths: PathManager, store: Any) -> None:
-    from question_bank.services.question_write_service import QuestionBankWriteService
-
-    if store.has_active_job_types(_QUESTION_IMPORT_JOB_TYPES):
-        return
-    service = QuestionBankWriteService(paths.qb_db_path, data_root=paths.data_root)
-    for item in service.recycle_stale_import_uploads():
-        LOGGER.info(
-            "import_upload_recycled upload_id=%s freed_bytes=%s",
-            item["upload_id"], item["freed_bytes"],
-        )
-
-
-def _reclaim_storage(paths: PathManager, manager: Any) -> None:
-    from contextlib import closing
-    import sqlite3
-
-    from backend.files.service import JobFileService
-    from question_bank.personalized_papers import PersonalizedPaperModule
-    from backend.files.service import obsolete_derived_files
-
-    store = manager.store
-    cutoff = time.time() - 7 * 24 * 60 * 60
-    for db_path in (paths.db_path, paths.qb_db_path):
-        try:
-            with closing(sqlite3.connect(str(db_path))) as connection:
-                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except (OSError, sqlite3.Error):
-            LOGGER.warning("wal_checkpoint_failed")
-    try:
-        obsolete_derived_files(paths.data_root, apply=True)
-    except Exception:
-        LOGGER.warning("obsolete_derived_cleanup_failed")
-    try:
-        JobFileService(paths.reports_dir).reclaim_expired_files(store, cutoff=cutoff)
-    except Exception:
-        LOGGER.warning("temporary_report_cleanup_failed")
-    try:
-        PersonalizedPaperModule(
-            db_path=paths.qb_db_path, data_root=paths.data_root
-        ).reclaim_expired_batch_bundles(cutoff=cutoff)
-    except Exception:
-        LOGGER.warning("temporary_training_bundle_cleanup_failed")
-    if not _storage_housekeeping_enabled():
-        return
-    try:
-        _release_stale_session_scans(paths, manager)
-    except Exception:
-        LOGGER.warning("session_scan_auto_release_failed")
-    try:
-        _recycle_stale_import_uploads(paths, store)
-    except Exception:
-        LOGGER.warning("import_upload_recycle_failed")
-
-
-async def _maintain_storage_housekeeping(paths: PathManager, manager: Any) -> None:
-    while True:
-        worker = asyncio.create_task(asyncio.to_thread(_reclaim_storage, paths, manager))
-        try:
-            await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            await worker
-            raise
-        await asyncio.sleep(60 * 60)
 
 
 @asynccontextmanager
@@ -228,12 +133,15 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             create_ops_write_service(paths) if owns_ops_service else None
         )
         if manager is not None:
+            manager.store.updates = api.state.task_updates
             api.state.job_manager = manager
             from integration.semester_mastery_updates import start_semester_mastery_updates
 
             mastery_updates = start_semester_mastery_updates(paths, manager)
             housekeeping_task = asyncio.create_task(
-                _maintain_storage_housekeeping(paths, manager)
+                maintain_storage_housekeeping(
+                    paths, manager, include_scans_and_uploads=_storage_housekeeping_enabled(),
+                )
             )
         if ops_service is not None:
             api.state.ops_write_service = ops_service
@@ -281,6 +189,7 @@ def create_app(
         },
     )
     api.state.path_manager = paths
+    api.state.task_updates = TaskUpdates()
     project_root = getattr(paths, "project_root", None)
     if project_root is None:
         project_root = PROJECT_ROOT

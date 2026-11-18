@@ -105,7 +105,7 @@ function exportedPersonal() {
 async function openPersonalExport() {
   const sid = sessionStore.selectedSessionId
   if (sid === null) return
-  if (resultsStore.sessionId !== sid || !resultsStore.results) await resultsStore.load(sid)
+  await resultsStore.ensure(sid)
   if (sessionStore.selectedSessionId !== sid) return
   if (!resultsStore.results || resultsStore.sessionId !== sid || resultsStore.state === 'error' || resultsStore.state === 'stale-error') {
     actionError.value = resultsStore.errorMessage || '学生名单暂时无法读取，请重新加载。'

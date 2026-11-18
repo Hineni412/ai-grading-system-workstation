@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from backend.schema_migrations import ensure_schema_current
+from integration.data_generation import connect_source_writer
+
+from .updates import TaskUpdates
 
 JOB_STATUSES = ("queued", "running", "paused", "succeeded", "failed", "cancelled")
 TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
@@ -119,11 +122,13 @@ class _InterruptedQuestionBankSync:
 class JobStore:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
+        self.updates = TaskUpdates()
         self.initialize()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        # Some job transactions also bind configuration or change an exam.
+        conn = connect_source_writer(self.db_path, isolation_level=None)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
@@ -133,6 +138,14 @@ class JobStore:
                 yield conn
         finally:
             conn.close()
+
+    @contextmanager
+    def _change_job(self, job_id: int) -> Iterator[sqlite3.Connection]:
+        with self._connect() as conn:
+            yield conn
+            changed = conn.total_changes > 0
+        if changed:
+            self.updates.publish(("job", int(job_id)))
 
     def initialize(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1546,7 +1559,7 @@ class JobStore:
 
     def recover_classification_result(self, job_id: int, result: dict[str, Any]) -> None:
         """Finish a locally recovered response; never enqueue another paid request."""
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             conn.execute(
                 "UPDATE jobs SET status='succeeded',progress=1,result_json=?,error=NULL, "
                 "stage='分类建议已恢复',detail='已从本机保存的返回恢复，未再次调用模型', "
@@ -1558,7 +1571,7 @@ class JobStore:
         """Close the review flag, preserving the original proposal and request receipt."""
         if outcome not in {"published", "dismissed"}:
             raise ValueError("unsupported classification review outcome")
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             conn.execute(
                 "UPDATE jobs SET result_json=json_set(result_json, '$.outcome', ?), "
                 "updated_at=datetime('now','localtime') WHERE id=? AND status='succeeded' "
@@ -1694,7 +1707,7 @@ class JobStore:
         return None
 
     def mark_running(self, job_id: int) -> bool:
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             cursor = conn.execute(
                 """
                 UPDATE jobs
@@ -1718,17 +1731,18 @@ class JobStore:
     ) -> None:
         bounded_progress = min(1.0, max(0.0, float(progress)))
         clean_stage = str(stage or "").strip() or "running"
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             conn.execute(
                 """
                 UPDATE jobs
-                SET progress = ?,
-                    stage = ?,
-                    detail = ?,
+                SET progress = :progress,
+                    stage = :stage,
+                    detail = :detail,
                     updated_at = datetime('now','localtime')
-                WHERE id = ? AND status NOT IN ('succeeded','failed','cancelled')
+                WHERE id = :job_id AND status NOT IN ('succeeded','failed','cancelled')
+                    AND (progress <> :progress OR stage <> :stage OR detail <> :detail)
                 """,
-                (bounded_progress, clean_stage, str(detail or ""), int(job_id)),
+                {"progress": bounded_progress, "stage": clean_stage, "detail": str(detail or ""), "job_id": int(job_id)},
             )
 
     def finish(
@@ -1744,7 +1758,7 @@ class JobStore:
             raise ValueError(f"unsupported terminal job status: {status}")
         progress = 1.0 if clean_status == "succeeded" else None
         result_json = json.dumps(dict(result or {}), ensure_ascii=False, sort_keys=True)
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             conn.execute(
                 """
                 UPDATE jobs
@@ -1760,8 +1774,8 @@ class JobStore:
                 (clean_status, progress, result_json, error, int(job_id)),
             )
 
-    def request_cancel(self, job_id: int) -> bool:
-        with self._connect() as conn:
+    def request_cancel(self, job_id: int, *, notify: bool = True) -> bool:
+        with (self._change_job(job_id) if notify else self._connect()) as conn:
             cursor = conn.execute(
                 """
                 UPDATE jobs
@@ -1792,7 +1806,7 @@ class JobStore:
     def confirm_cancelled(self, job_id: int, *, result: dict[str, Any] | None = None) -> bool:
         """Finish a running cancellation after its handler has settled business data."""
         result_json = json.dumps(result, ensure_ascii=False, sort_keys=True) if result is not None else None
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             cursor = conn.execute(
                 """
                 UPDATE jobs
@@ -1824,15 +1838,16 @@ class JobStore:
         return [(item.session_id, item.job_id) for item in interrupted]
 
     def record_question_bank_sync_progress(self, job_id: int, result: dict[str, object]) -> None:
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             conn.execute(
-                "UPDATE jobs SET result_json=? WHERE id=? AND job_type='question_bank_sync' AND status='running'",
-                (json.dumps(result, ensure_ascii=False, sort_keys=True), int(job_id)),
+                "UPDATE jobs SET result_json=:result WHERE id=:job_id AND job_type='question_bank_sync' "
+                "AND status='running' AND result_json<>:result",
+                {"result": json.dumps(result, ensure_ascii=False, sort_keys=True), "job_id": int(job_id)},
             )
 
     def settle_criterion_backfill_result(self, job_id: int, result: dict[str, Any]) -> None:
         status = result["status"]
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             conn.execute(
                 """
                 UPDATE jobs
@@ -2313,24 +2328,26 @@ class JobStore:
         result = job.result if job is not None and job.stage == "config_mapping" else checkpoint
         self.finish(job_id, "failed", error=error, result=result)
 
-    def expired_downloadable_jobs(
-        self, *, job_types: tuple[str, ...], finished_before: str
+    def downloadable_jobs(
+        self, *, job_types: tuple[str, ...], finished_before: str | None = None,
     ) -> list[JobRecord]:
         if not job_types:
             return []
         placeholders = ",".join("?" for _ in job_types)
+        cutoff_clause = "AND finished_at <= ?" if finished_before is not None else "AND finished_at IS NOT NULL"
+        parameters = job_types if finished_before is None else (*job_types, finished_before)
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
                 SELECT * FROM jobs
                 WHERE status = 'succeeded' AND job_type IN ({placeholders})
-                  AND finished_at <= ?
+                  {cutoff_clause}
                   AND CASE WHEN json_valid(result_json)
                       THEN COALESCE(json_extract(result_json, '$.file_path'), '') != ''
                       ELSE 0 END
                 ORDER BY id
                 """,
-                (*job_types, finished_before),
+                parameters,
             ).fetchall()
         return [_job_record(row) for row in rows]
 
@@ -2344,7 +2361,7 @@ class JobStore:
         result.pop("file_path", None)
         result["consumed"] = True
         result_json = json.dumps(result, ensure_ascii=False, sort_keys=True)
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             cursor = conn.execute(
                 """
                 UPDATE jobs
@@ -2362,7 +2379,7 @@ class JobStore:
         result: dict[str, Any],
     ) -> bool:
         result_json = json.dumps(dict(result), ensure_ascii=False, sort_keys=True)
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             cursor = conn.execute(
                 "UPDATE jobs SET result_json = ?, updated_at = datetime('now','localtime') "
                 "WHERE id = ? AND job_type = 'config_generation' AND status = 'succeeded'",
@@ -2701,6 +2718,7 @@ class JobStore:
                     conn.rollback()
                     return False
                 conn.commit()
+                self.updates.publish(("job", int(job_id)))
                 return True
             except Exception:
                 conn.rollback()
@@ -2712,7 +2730,7 @@ class JobStore:
         result: dict[str, Any],
     ) -> bool:
         result_json = json.dumps(dict(result), ensure_ascii=False, sort_keys=True)
-        with self._connect() as conn:
+        with self._change_job(job_id) as conn:
             cursor = conn.execute(
                 """
                 UPDATE jobs

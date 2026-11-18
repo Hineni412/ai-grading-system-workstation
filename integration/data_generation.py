@@ -17,7 +17,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -116,6 +117,176 @@ QUESTION_BANK_VERSION_DOMAIN_TABLES: dict[str, frozenset[str]] = {
         }
     ),
 }
+
+_SOURCE_LISTENERS: dict[Path, tuple[Callable[[], None], ...]] = {}
+_SOURCE_LISTENERS_LOCK = threading.Lock()
+_SOURCE_VERSIONS: dict[Path, dict[str, int]] = {}
+_SOURCE_FILE_WRITES: dict[Path, object] = {}
+_SQLITE_WRITES = frozenset({sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE})
+
+
+def _committed_source_versions(connection: sqlite3.Connection) -> dict[str, int]:
+    return dict(sqlite3.Connection.execute(connection, "SELECT domain,version FROM data_versions "
+        "WHERE domain IN ('results','materials','training_records')"))
+
+
+@contextmanager
+def listen_for_source_writes(databases: tuple[Path, ...], cause_directory: Path,
+                             callback: Callable[[], None]) -> Iterator[None]:
+    versions = {}
+    for path in databases:
+        key = Path(path).absolute()
+        try:
+            with closing(sqlite3.connect(key.as_uri() + "?mode=ro", uri=True)) as connection:
+                versions[key] = _committed_source_versions(connection)
+        except sqlite3.Error:
+            versions[key] = {}
+    causes = cause_directory.absolute()
+    keys = (*versions, causes)
+    with _SOURCE_LISTENERS_LOCK:
+        for key, version in versions.items():
+            _SOURCE_VERSIONS.setdefault(key, version)
+        _SOURCE_FILE_WRITES.setdefault(causes, object())  # Startup has yet to classify the files.
+        for key in keys:
+            _SOURCE_LISTENERS[key] = (*_SOURCE_LISTENERS.get(key, ()), callback)
+    try:
+        yield
+    finally:
+        with _SOURCE_LISTENERS_LOCK:
+            for key in keys:
+                remaining = tuple(item for item in _SOURCE_LISTENERS[key] if item is not callback)
+                if remaining:
+                    _SOURCE_LISTENERS[key] = remaining
+                else:
+                    del _SOURCE_LISTENERS[key]
+                    _SOURCE_VERSIONS.pop(key, None)
+                    _SOURCE_FILE_WRITES.pop(key, None)
+
+
+def notify_source_file_write(path: Path) -> None:
+    key = path.absolute()
+    with _SOURCE_LISTENERS_LOCK:
+        callbacks = _SOURCE_LISTENERS.get(key, ())
+        if callbacks:
+            _SOURCE_FILE_WRITES[key] = object()
+    for callback in callbacks:
+        callback()
+
+
+def source_file_write_state(path: Path) -> tuple[bool, object | None]:
+    key = path.absolute()
+    return key in _SOURCE_LISTENERS, _SOURCE_FILE_WRITES.get(key)
+
+
+def acknowledge_source_file_write(path: Path, marker: object | None) -> None:
+    if marker is not None:
+        key = path.absolute()
+        with _SOURCE_LISTENERS_LOCK:
+            if _SOURCE_FILE_WRITES.get(key) is marker:
+                del _SOURCE_FILE_WRITES[key]
+
+
+def connect_source_writer(path: Path, **options) -> sqlite3.Connection:
+    """Open a normal writer, with commit notifications for a subscribed source."""
+    key = Path(path).absolute()
+    if key not in _SOURCE_VERSIONS:
+        return sqlite3.connect(path, **options)
+    connection = sqlite3.connect(path, factory=_SourceWriteConnection, **options)
+    connection.watch_writes(key)
+    return connection
+
+
+class _SourceWriteCursor(sqlite3.Cursor):
+    def execute(self, sql, parameters=(), /):
+        result = super().execute(sql, parameters)
+        self.connection.notice_committed_changes()
+        return result
+
+    def executemany(self, sql, parameters, /):
+        try:
+            return super().executemany(sql, parameters)
+        finally:
+            self.connection.notice_committed_changes()
+
+    def executescript(self, script, /):
+        try:
+            return super().executescript(script)
+        finally:
+            # An earlier statement can commit even if a later one fails.
+            self.connection.notice_committed_changes()
+
+
+class _SourceWriteConnection(sqlite3.Connection):
+    def watch_writes(self, path: Path) -> None:
+        self._source_path = path
+        self._handled_changes = 0
+        # The authorizer only identifies candidate statements on this connection.
+        # Committed versions determine whether cached or rolled-back SQL changed a source.
+        source_writes: set[str | None] = set()
+        self._source_writes = source_writes
+        training_ops = QUESTION_BANK_VERSION_DOMAIN_TABLES["training_ops"]
+
+        def authorize(action, table, _column, schema, trigger):
+            if action in _SQLITE_WRITES and table == "data_versions" and schema == "main":
+                if not (trigger and trigger.startswith("dv_") and trigger[3:-4] in training_ops):
+                    source_writes.add(trigger)
+            return sqlite3.SQLITE_OK
+
+        self.set_authorizer(authorize)
+
+    def notice_committed_changes(self) -> None:
+        if self.in_transaction:
+            return
+        changes = self.total_changes
+        if changes == self._handled_changes:
+            return
+        self._handled_changes = changes
+        if not self._source_writes:
+            return
+        try:
+            current = _committed_source_versions(self)
+        except sqlite3.Error:
+            # The write has already finished. Let the worker check it when readable.
+            current = None
+        with _SOURCE_LISTENERS_LOCK:
+            previous = _SOURCE_VERSIONS.get(self._source_path)
+            if previous is None:
+                return
+            if current is not None:
+                if not any(version > previous.get(domain, -1) for domain, version in current.items()):
+                    return
+                for domain, version in current.items():
+                    previous[domain] = max(version, previous.get(domain, -1))
+            callbacks = _SOURCE_LISTENERS[self._source_path]
+        for callback in callbacks:
+            callback()
+
+    def cursor(self, factory=_SourceWriteCursor):
+        return super().cursor(factory)
+
+    def execute(self, sql, parameters=(), /):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, parameters, /):
+        return self.cursor().executemany(sql, parameters)
+
+    def executescript(self, script, /):
+        return self.cursor().executescript(script)
+
+    def commit(self) -> None:
+        super().commit()
+        self.notice_committed_changes()
+
+    def rollback(self) -> None:
+        super().rollback()
+        self.notice_committed_changes()
+
+    def __exit__(self, exc_type, exc, trace):
+        try:
+            return super().__exit__(exc_type, exc, trace)
+        finally:
+            self.notice_committed_changes()
+
 
 # 未单独列出的表：题库归 materials，阅卷归 results。
 DATA_VERSION_UNTRACKED_TABLES = (

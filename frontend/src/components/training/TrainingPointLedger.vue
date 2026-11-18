@@ -115,8 +115,8 @@ defineExpose({ focusPending })
       <div v-else-if="row.stage === 'scan_issue'"><p>{{ row.submission?.issue_codes.map(issueLabel).join('；') }}</p><p>补传扫描件，或在异常页中匹配到这一份</p><AppButton variant="ghost" :disabled="busy" @click="emit('cancel')">取消这份提交</AppButton></div>
       <div v-else-if="row.stage === 'running'" class="ledger-running">
         <div v-for="n in 3" :key="n" class="ledger-skeleton" aria-hidden="true" />
-        <p>{{ row.record?.message || assessment?.action_message || '正在查询判定结果' }}</p>
-        <AppButton v-if="row.record?.queryPaused" variant="secondary" :disabled="Boolean(row.record?.busy) || busy" @click="emit('query')">重新查询</AppButton>
+        <p>{{ row.record?.message || assessment?.action_message || '正在等待判定结果' }}</p>
+        <AppButton variant="secondary" :disabled="Boolean(row.record?.busy) || busy" @click="emit('query')">重新查询</AppButton>
         <AppButton v-if="assessment" variant="ghost" :disabled="Boolean(row.record?.busy) || busy" @click="emit('recover')">本地恢复判定</AppButton>
       </div>
       <p v-else-if="row.stage === 'cancelled'">这一份没有计入本次回收</p>

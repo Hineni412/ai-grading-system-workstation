@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
+import AppButton from '../design-system/AppButton.vue'
 import { computed, onMounted, watch } from 'vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -21,6 +22,10 @@ watch([() => curriculum.loadState, () => curriculum.selectedVolumeId], () => {
   <div class="knowledge-overview-scope-bar" role="group" aria-label="学生范围">
     <strong>{{ curriculum.selectedVolume?.label || '教学学期' }}</strong>
     <span>本学期 {{ store.overview?.exam_scope.sessions.length ?? '—' }} 场考试 + 已发布训练</span>
+    <template v-if="store.loadState !== 'stale-error' && (store.publicationPending || store.keyStepPublicationPending)">
+      <span role="status">{{ store.publicationPending ? '当前显示上次学情' : store.keyStepStats ? '关键步骤显示上次结果' : '等待关键步骤统计发布' }}</span>
+      <AppButton variant="ghost" size="small" :disabled="store.loadState === 'loading' || store.keyStepState === 'loading'" @click="store.refresh(curriculum.selectedVolumeId)">更新学情</AppButton>
+    </template>
     <AppClassFilter :model-value="store.scopeSelection" :classes="classes" all-value="all"
       aria-label="学情班级" @change="store.selectScope($event ?? 'all', curriculum.selectedVolumeId)" />
     <slot />

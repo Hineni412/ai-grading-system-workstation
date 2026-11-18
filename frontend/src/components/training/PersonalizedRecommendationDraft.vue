@@ -3,7 +3,7 @@ import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import ExamReferenceBadge from '../question-bank/ExamReferenceBadge.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { jobApi, type JobResponse } from '../../api/jobs'
+import { subscribeTaskUpdates, TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import { exportsApi } from '../../api/exports'
 
 import {
@@ -25,6 +25,7 @@ import { isEntranceQuestion, knowledgeLeafLabel } from '../../api/question-bank'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { difficultyLevel } from '../../lib/utils'
+import { useJobStore } from '../../stores/jobs'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import type { StepProgressStep } from '../design-system/StepProgress.vue'
@@ -89,7 +90,16 @@ const actionMessage = ref('')
 const paperInstances = ref<PersonalizedPaperInstance[]>([])
 const returnPanel = ref<InstanceType<typeof TrainingScanBatchPanel> | null>(null)
 function focusReturnPoint() { void returnPanel.value?.focusPending() }
-const handoutJob = ref<JobResponse | null>(null)
+const jobs = useJobStore()
+const handoutJobId = ref<number | null>(null)
+const handoutJob = computed(() => {
+  if (!draft.value) return null
+  const submitted = handoutJobId.value === null ? undefined : jobs.jobs[handoutJobId.value]
+  if (submitted?.payload.draft_id === draft.value.draft_id) return submitted
+  return Object.values(jobs.jobs).filter(job => job.job_type === 'personalized_handout_export'
+    && job.payload.draft_id === draft.value?.draft_id).sort((a, b) => b.id - a.id)[0] ?? null
+})
+const handoutActive = computed(() => !!handoutJob.value && !TERMINAL_JOB_STATUSES.has(handoutJob.value.status))
 const viewStep = ref<'review' | 'print' | 'scan'>('review')
 const scanSection = ref<'scan' | 'judge' | 'publish' | null>(null)
 const scanProgress = ref<{ received: number; total: number; completed: boolean; phase: ReturnPhase | null }>({ received: 0, total: 0, completed: false, phase: null })
@@ -152,9 +162,11 @@ watch(draft, value => emit('contextChange', value ? {
   purpose: value.config.purpose === 'handout' ? 'handout' : 'training',
 } : null))
 const isHandout = computed(() => (draft.value?.config.purpose ?? props.purpose ?? 'training') === 'handout')
-let handoutPollGeneration = 0
+watch(() => isHandout.value && viewStep.value === 'print' ? draft.value?.draft_id : undefined, id => {
+  if (id) void jobs.refreshTracked(reference => reference.jobType === 'personalized_handout_export')
+})
 let componentActive = true
-onBeforeUnmount(() => { componentActive = false; handoutPollGeneration += 1; paperBatchPollGeneration += 1; keyStepController?.abort() })
+onBeforeUnmount(() => { componentActive = false; keyStepController?.abort() })
 const paperBusy = ref('')
 // 整卷体积上限对教师不可见：固定取最大档，硬上限（题量/判定点/图片/页数）仍会拦截。
 const PAPER_CONTEXT_WINDOW = 128000
@@ -181,7 +193,67 @@ watch([workspaceSteps, currentStep, () => draft.value?.revision], () => {
   emit('workspaceChange', draft.value ? { steps: workspaceSteps.value, current: currentStep.value, revision: draft.value.revision } : null)
 }, { immediate: true })
 const paperCancelBusy = ref(false)
-let paperBatchPollGeneration = 0
+let paperActionGeneration = 0
+let paperStatusRead: AbortController | undefined
+let pendingPaperRead: { draftId: string; batchId?: string } | undefined
+
+function stopPaperStatusRead(): void {
+  pendingPaperRead = undefined
+  paperStatusRead?.abort()
+  paperStatusRead = undefined
+}
+
+function acceptPaperBatch(batch: PersonalizedPaperBatch): void {
+  paperBatch.value = batch
+  if (!batch.downloads.manifest) return
+  const updatedIds = new Set(batch.items.map(item => item.paper_instance_id))
+  paperInstances.value = [...batch.items, ...paperInstances.value.filter(item => !updatedIds.has(item.paper_instance_id))]
+}
+
+async function refreshPaperBatch(draftId: string, batchId?: string): Promise<void> {
+  pendingPaperRead = { draftId, batchId }
+  if (paperStatusRead) return
+  const request = new AbortController()
+  paperStatusRead = request
+  try {
+    while (pendingPaperRead && !request.signal.aborted) {
+      const { draftId, batchId } = pendingPaperRead
+      pendingPaperRead = undefined
+      try {
+        const batch = batchId ? await trainingApi.getPaperBatch(batchId, request.signal)
+          : (await trainingApi.listPaperBatches(draftId, request.signal)).find(item => item.status === 'creating')
+        if (!batch || request.signal.aborted || draft.value?.draft_id !== draftId) continue
+        const current = paperBatch.value
+        if (current?.batch_run_id === batch.batch_run_id && current.status === 'cancelled'
+          && batch.status === 'creating' && paperBusy.value !== 'batch-retry') continue
+        acceptPaperBatch(batch)
+      } catch { /* 提交结果或下次重新读取仍可恢复本批。 */ }
+    }
+  } finally { if (paperStatusRead === request) paperStatusRead = undefined }
+}
+
+watch(() => {
+  if (isHandout.value || !draft.value) return null
+  if (paperBusy.value === 'batch' || paperBusy.value === 'batch-retry') return draft.value.draft_id
+  const batch = paperBatch.value
+  return viewStep.value === 'print' && (batch?.status === 'creating' || (batch?.status === 'cancelled' && !batch.downloads.manifest))
+    ? draft.value.draft_id : null
+}, (draftId, _, onCleanup) => {
+  if (!draftId) return
+  const unsubscribe = subscribeTaskUpdates(updates => {
+    const batch = paperBatch.value
+    if (updates === null) {
+      const knownBatch = (batch?.status === 'creating' || batch?.status === 'cancelled' || paperBusy.value === 'batch-retry') ? batch : null
+      void refreshPaperBatch(draftId, knownBatch?.batch_run_id)
+      return
+    }
+    const changed = updates.find(update => update[0] === 'paper-batch' && (
+      update[1] === draftId || (update[1] === '' && update[2] === batch?.batch_run_id)
+    ))
+    if (changed?.[0] === 'paper-batch') void refreshPaperBatch(draftId, changed[2])
+  })
+  onCleanup(() => { unsubscribe(); stopPaperStatusRead() })
+})
 
 const typeMode = computed(() => props.diagnosis?.target_kind === 'type')
 const targetLabel = computed(() => (typeMode.value ? '题型' : props.diagnosis?.target_kind === 'knowledge' ? '知识点' : props.diagnosis?.target_kind === 'mixed' ? '训练目标' : '关键步骤'))
@@ -339,9 +411,9 @@ async function discardDraft(): Promise<void> {
   paperInstances.value = []
   paperBusy.value = ''
   paperBatch.value = null
-  handoutJob.value = null
-  handoutPollGeneration += 1
-  paperBatchPollGeneration += 1
+  handoutJobId.value = null
+  paperActionGeneration += 1
+  stopPaperStatusRead()
   state.value = 'idle'
   errorMessage.value = ''
   actionMessage.value = '已放弃该草稿，回到出卷设置；勾选与设置保持不变，可调整后重新生成。'
@@ -367,9 +439,9 @@ watch(
     paperInstances.value = []
     paperBusy.value = ''
     paperBatch.value = null
-    handoutJob.value = null
-    handoutPollGeneration += 1
-    paperBatchPollGeneration += 1
+    handoutJobId.value = null
+    paperActionGeneration += 1
+    stopPaperStatusRead()
     selectedTargets.value = [...(props.targetKeys ?? [])]
   },
   { immediate: true },
@@ -643,67 +715,63 @@ function instancesForStudent(studentId: string): PersonalizedPaperInstance[] {
     .sort((left, right) => right.series_version - left.series_version)
 }
 
-async function trackHandoutJob(job: JobResponse): Promise<void> {
-  if (!componentActive) return
-  const generation = ++handoutPollGeneration
-  handoutJob.value = job
-  while (generation === handoutPollGeneration && ['queued', 'running'].includes(handoutJob.value.status)) {
-    await new Promise(resolve => globalThis.setTimeout(resolve, 500))
-    if (generation !== handoutPollGeneration) return
-    handoutJob.value = await jobApi.getJob(job.id)
-  }
-  if (generation !== handoutPollGeneration) return
-  if (handoutJob.value.status === 'succeeded') {
-    const skipped = Number(handoutJob.value?.result.skipped_student_count) || 0
+watch(() => handoutJob.value && `${handoutJob.value.id}:${handoutJob.value.status}`, () => {
+  const job = handoutJob.value
+  if (!componentActive || !job || !TERMINAL_JOB_STATUSES.has(job.status)) return
+  if (job.status === 'succeeded') {
+    const skipped = Number(job.result.skipped_student_count) || 0
     actionMessage.value = skipped
       ? `讲义已导出；${skipped} 名学生暂无可配补弱题，已跳过空卷。请下载后打印。`
       : '讲义已导出，请下载后打印；不会产生训练证据。'
   } else {
-    errorMessage.value = String(handoutJob.value.error || '讲义导出未完成，请重新核对草稿来源后再导出。')
+    errorMessage.value = job.error || (job.status === 'cancelled' ? '讲义导出已取消。' : '讲义导出未完成，请重新核对草稿来源后再导出。')
   }
-}
+})
 
 async function exportHandout(format: 'docx' | 'pdf'): Promise<void> {
-  if (!draft.value || !isHandout.value || paperBusy.value || discardingDraft.value) return
+  const current = draft.value
+  if (!current || !isHandout.value || paperBusy.value || handoutActive.value || discardingDraft.value) return
   paperBusy.value = 'handout'
   errorMessage.value = ''
   actionMessage.value = ''
   const submittedSettings = requestSettings.value
-  handoutJob.value = null
+  const stillHere = () => componentActive && draft.value?.draft_id === current.draft_id && submittedSettings === requestSettings.value
   try {
-    const job = await trainingApi.exportHandout(draft.value.draft_id, {
-      expected_revision: draft.value.revision,
+    const job = await trainingApi.exportHandout(current.draft_id, {
+      expected_revision: current.revision,
       format,
     })
-    if (!componentActive || submittedSettings !== requestSettings.value) return
-    await trackHandoutJob(job)
+    jobs.track(job, { announce: !stillHere() })
+    if (stillHere()) handoutJobId.value = job.id
   } catch (error) {
-    if (!componentActive || submittedSettings !== requestSettings.value) return
-    if (isAmbiguousWriteError(error) || (error instanceof ApiError && error.kind === 'contract') || handoutJob.value) errorMessage.value = '导出请求结果暂未确认，请稍后查看任务结果后重试。'
+    if (!stillHere()) return
+    if (isAmbiguousWriteError(error) || (error instanceof ApiError && error.kind === 'contract')) errorMessage.value = '导出请求结果暂未确认，请先到任务中心查看。'
     else {
       errorMessage.value = safeError(error, '讲义暂时无法导出，请重新核对草稿来源。')
     }
-  } finally { paperBusy.value = '' }
+  } finally { if (stillHere()) paperBusy.value = '' }
 }
 
 async function downloadHandout(): Promise<void> {
-  if (!handoutJob.value?.result.download_url || paperBusy.value) return
+  const job = handoutJob.value
+  if (!job?.result.download_url || paperBusy.value) return
   paperBusy.value = 'handout-download'
   try {
-    const file = await exportsApi.downloadJobFile(handoutJob.value.id)
+    const file = await exportsApi.downloadJobFile(job.id)
     const url = URL.createObjectURL(file.blob)
     const anchor = document.createElement('a')
     anchor.href = url; anchor.download = file.filename; anchor.click()
     URL.revokeObjectURL(url)
-    handoutJob.value = await jobApi.getJob(handoutJob.value.id)
+    await jobs.refresh(job.id)
     actionMessage.value = '讲义已下载，本机副本已删除；需要时可以再次导出。'
   } catch { errorMessage.value = '讲义暂时无法下载，请稍后重试。' }
   finally { paperBusy.value = '' }
 }
 
 async function createPaperBatch(): Promise<void> {
-  if (!draft.value || paperBusy.value || isHandout.value || discardingDraft.value) return
-  const studentIds = draft.value.students
+  const current = draft.value
+  if (!current || paperBusy.value || isHandout.value || discardingDraft.value) return
+  const studentIds = current.students
     .filter((student) => (
       student.items.length > 0
       && student.selection_mode !== 'maintenance_fallback'
@@ -716,65 +784,48 @@ async function createPaperBatch(): Promise<void> {
   paperBusy.value = 'batch'
   errorMessage.value = ''
   actionMessage.value = ''
+  const generation = ++paperActionGeneration
+  const stillHere = () => componentActive && draft.value?.draft_id === current.draft_id && paperActionGeneration === generation
   try {
-    const pollGeneration = ++paperBatchPollGeneration
-    const createPromise = trainingApi.createPaperBatch(
-      draft.value.draft_id,
+    const batch = await trainingApi.createPaperBatch(
+      current.draft_id,
       {
-        expected_draft_revision: draft.value.revision,
+        expected_draft_revision: current.revision,
         student_ids: studentIds,
         context_window_tokens: PAPER_CONTEXT_WINDOW,
         direct_freeze: true,
       },
     )
-    void pollCreatingBatch(draft.value.draft_id, pollGeneration)
-    paperBatch.value = await createPromise
-    paperBatchPollGeneration += 1
-    paperInstances.value = [
-      ...paperBatch.value.items,
-      ...paperInstances.value.filter((existing) => !paperBatch.value?.items.some(
-        (item) => item.paper_instance_id === existing.paper_instance_id,
-      )),
-    ]
+    if (!stillHere()) return
+    stopPaperStatusRead()
+    acceptPaperBatch(batch)
     viewStep.value = 'print'
-    actionMessage.value = paperBatch.value.status === 'cancelled'
-      ? `批次已停止；已保留 ${paperBatch.value.succeeded_count} 份完成卷，未开始学生可另行重试。`
-      : !paperBatch.value.succeeded_count
-        ? `${paperBatch.value.failed_count} 名学生都没有生成成功，原因见下方。`
-        : paperBatch.value.failed_count
-          ? `已生成 ${paperBatch.value.succeeded_count} 份实名 PDF 试卷，${paperBatch.value.failed_count} 人失败，可保留成功卷后单独重试。`
-          : `已生成 ${paperBatch.value.succeeded_count} 份实名 PDF 试卷，下载 ZIP 后即可打印。`
+    actionMessage.value = batch.status === 'cancelled'
+      ? `批次已停止；已保留 ${batch.succeeded_count} 份完成卷，未开始学生可另行重试。`
+      : !batch.succeeded_count
+        ? `${batch.failed_count} 名学生都没有生成成功，原因见下方。`
+        : batch.failed_count
+          ? `已生成 ${batch.succeeded_count} 份实名 PDF 试卷，${batch.failed_count} 人失败，可保留成功卷后单独重试。`
+          : `已生成 ${batch.succeeded_count} 份实名 PDF 试卷，下载 ZIP 后即可打印。`
   } catch (error) {
-    errorMessage.value = safeError(error, '批量 PDF 试卷暂时无法生成；已有卷和推荐草稿均未改变。')
+    if (stillHere()) errorMessage.value = safeError(error, '批量 PDF 试卷暂时无法生成；已有卷和推荐草稿均未改变。')
   } finally {
-    paperBusy.value = ''
-  }
-}
-
-async function pollCreatingBatch(draftId: string, generation: number): Promise<void> {
-  while (generation === paperBatchPollGeneration && paperBusy.value === 'batch') {
-    await new Promise((resolve) => globalThis.setTimeout(resolve, 300))
-    if (generation !== paperBatchPollGeneration || paperBusy.value !== 'batch') return
-    try {
-      const batches = await trainingApi.listPaperBatches(draftId)
-      const creating = batches.find((item) => item.status === 'creating')
-      if (creating) paperBatch.value = creating
-    } catch {
-      // The create request remains authoritative; polling only exposes cancellation state.
-    }
+    if (stillHere()) paperBusy.value = ''
   }
 }
 
 async function cancelPaperBatch(): Promise<void> {
   if (!paperBatch.value || paperBatch.value.status !== 'creating' || paperCancelBusy.value) return
+  const draftId = draft.value?.draft_id
+  const batchId = paperBatch.value.batch_run_id
   paperCancelBusy.value = true
   try {
-    paperBatch.value = await trainingApi.cancelPaperBatch(
-      paperBatch.value.batch_run_id,
-    )
-    actionMessage.value = '已停止尚未开始的试卷。已开始的试卷收尾后会计入批次结果。'
+    const stopped = await trainingApi.cancelPaperBatch(batchId)
+    if (!componentActive || draft.value?.draft_id !== draftId || paperBatch.value?.batch_run_id !== batchId || paperBatch.value.downloads.manifest) return
+    acceptPaperBatch(stopped)
+    if (stopped.status === 'cancelled') actionMessage.value = '已停止尚未开始的试卷。已开始的试卷收尾后会计入批次结果。'
   } catch {
-    errorMessage.value = '批量停止请求暂时未生效；请稍后从批次记录重新检查。'
+    if (componentActive && draft.value?.draft_id === draftId) errorMessage.value = '批量停止请求暂未确认，请查看批次状态。'
   } finally {
     paperCancelBusy.value = false
   }
@@ -782,37 +833,38 @@ async function cancelPaperBatch(): Promise<void> {
 
 async function retryFailedPaperBatch(): Promise<void> {
   const batch = paperBatch.value
+  const draftId = draft.value?.draft_id
   const continueBatch = paperBatchNeedsContinuation.value
   if (!batch || paperBusy.value || (!continueBatch && !batch.failures.length)) return
   const finishPackaging = continueBatch && settledPaperCount.value === batch.requested_count
   paperBusy.value = 'batch-retry'
   errorMessage.value = ''
   actionMessage.value = ''
+  const generation = ++paperActionGeneration
+  const stillHere = () => componentActive && draft.value?.draft_id === draftId && paperActionGeneration === generation
   try {
-    paperBatch.value = await trainingApi.retryPaperBatch(
+    const updated = await trainingApi.retryPaperBatch(
       batch.batch_run_id,
       continueBatch ? [] : batch.failures.map((item) => item.student_id),
       continueBatch,
     )
-    paperInstances.value = [
-      ...paperBatch.value.items,
-      ...paperInstances.value.filter((existing) => !paperBatch.value?.items.some(
-        (item) => item.paper_instance_id === existing.paper_instance_id,
-      )),
-    ]
+    if (!stillHere()) return
+    stopPaperStatusRead()
+    acceptPaperBatch(updated)
     actionMessage.value = finishPackaging
       ? '原批次结果已保存。'
-      : paperBatch.value.failed_count
-      ? !paperBatch.value.succeeded_count
-        ? `重试后仍有 ${paperBatch.value.failed_count} 名学生没有生成成功，原因见下方。`
-        : `已保留成功卷；仍有 ${paperBatch.value.failed_count} 名学生需要处理。`
+      : updated.failed_count
+      ? !updated.succeeded_count
+        ? `重试后仍有 ${updated.failed_count} 名学生没有生成成功，原因见下方。`
+        : `已保留成功卷；仍有 ${updated.failed_count} 名学生需要处理。`
       : '失败学生已补齐，成功卷没有重复生成。'
   } catch (error) {
+    if (!stillHere()) return
     errorMessage.value = error instanceof ApiError && error.code === 'personalized_paper_batch_in_progress'
       ? '原批次还有试卷正在收尾，请稍后刷新批次，再重试需要处理的学生。'
       : safeError(error, '失败学生暂时无法重试；已完成卷保持不变。')
   } finally {
-    paperBusy.value = ''
+    if (stillHere()) paperBusy.value = ''
   }
 }
 
@@ -993,9 +1045,9 @@ async function editItem(
       <section v-show="viewStep === 'print'" class="personalized-print">
         <section v-if="isHandout" class="personalized-batch-panel" aria-label="讲义导出">
           <div><h3>{{ effectivePaperMode === 'shared' ? '小组讲义' : '一人一份讲义' }}</h3><p>每名学生一份学生版和一份含答案版，打包为 ZIP。讲义只打印，不回收、不更新掌握度。</p></div>
-          <AppButton variant="primary" data-testid="export-handout" :disabled="Boolean(paperBusy) || !eligiblePaperCount || discardingDraft" @click="exportHandout('pdf')">{{ paperBusy === 'handout' ? '正在导出讲义…' : '导出 PDF（直接打印）' }}</AppButton>
-          <AppButton variant="secondary" data-testid="export-handout-docx" :disabled="Boolean(paperBusy) || !eligiblePaperCount || discardingDraft" @click="exportHandout('docx')">导出 Word（可编辑）</AppButton>
-          <p v-if="handoutJob && ['queued', 'running'].includes(handoutJob.status)" role="status">正在导出讲义 · {{ Math.round(handoutJob.progress * 100) }}%</p>
+          <AppButton variant="primary" data-testid="export-handout" :disabled="Boolean(paperBusy) || handoutActive || !eligiblePaperCount || discardingDraft" @click="exportHandout('pdf')">{{ paperBusy === 'handout' || handoutActive ? '正在导出讲义…' : '导出 PDF（直接打印）' }}</AppButton>
+          <AppButton variant="secondary" data-testid="export-handout-docx" :disabled="Boolean(paperBusy) || handoutActive || !eligiblePaperCount || discardingDraft" @click="exportHandout('docx')">导出 Word（可编辑）</AppButton>
+          <p v-if="handoutJob && handoutActive" role="status">正在导出讲义 · {{ Math.round(handoutJob.progress * 100) }}%</p>
           <AppButton v-if="handoutJob?.result.download_url" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadHandout">下载讲义 ZIP</AppButton>
         </section>
         <section v-else class="personalized-batch-panel" aria-labelledby="personalized-batch-title">

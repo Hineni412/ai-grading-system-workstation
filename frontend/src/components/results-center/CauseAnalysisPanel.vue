@@ -2,7 +2,6 @@
 import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
-import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { formatClassName as classLabel } from '../../utils/class-label'
@@ -19,7 +18,7 @@ import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.vue'
 
-const props = defineProps<{ sessionId: number | null; pipelineJob?: JobResponse | null }>()
+const props = defineProps<{ sessionId: number | null; revision?: number }>()
 
 const overview = ref<CauseOverview | null>(null)
 const loading = ref(false)
@@ -94,11 +93,7 @@ async function load(): Promise<void> {
     if (controller === current) loading.value = false
   }
 }
-const finishedPipelineId = computed(() => {
-  const job = props.pipelineJob
-  return job && TERMINAL_JOB_STATUSES.has(job.status) ? job.id : null
-})
-watch([() => props.sessionId, scope, finishedPipelineId], ([sessionId, className, jobId], [previousSession, previousClass]) => {
+watch([() => props.sessionId, scope, () => props.revision], ([sessionId, className], [previousSession, previousClass]) => {
   const newScope = sessionId !== previousSession || className !== previousClass
   if (newScope) {
     overview.value = null
@@ -109,7 +104,7 @@ watch([() => props.sessionId, scope, finishedPipelineId], ([sessionId, className
     expandedStudents.value.clear()
     showAllRepeatStudents.value = false
   }
-  if (newScope || jobId !== null) void load()
+  void load()
 }, { immediate: true })
 onBeforeUnmount(() => controller?.abort())
 

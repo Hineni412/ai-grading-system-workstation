@@ -2149,6 +2149,7 @@ export const trainingApi = {
   keyStepTypeStats(
     body: TrainingOverviewRequest,
     signal?: AbortSignal,
+    onRefreshing?: (refreshing: boolean) => void,
   ): Promise<TrainingKeyStepTypeStatsResponse> {
     return apiClient.request('/api/training/key-step-type-stats', {
       method: 'POST', readOnly: true,
@@ -2156,6 +2157,7 @@ export const trainingApi = {
       signal,
       decode: decodeKeyStepTypeStats,
       timeoutMs: 120_000,
+      onResponseHeaders: refreshHeaderHandler(onRefreshing),
     })
   },
 
@@ -2287,15 +2289,23 @@ export const trainingApi = {
 
   async listPaperBatches(
     draftId: string,
+    signal?: AbortSignal,
   ): Promise<PersonalizedPaperBatch[]> {
     const result = await apiClient.request(
       `/api/training/personalized-drafts/${draftId}/paper-batches`,
       {
         decode: decodePersonalizedPaperBatchList,
+        signal,
         timeoutMs: 30_000,
       },
     )
     return result.items
+  },
+
+  getPaperBatch(batchRunId: string, signal?: AbortSignal): Promise<PersonalizedPaperBatch> {
+    return apiClient.request(`/api/training/paper-batches/${batchRunId}`, {
+      decode: decodePersonalizedPaperBatch, signal, timeoutMs: 30_000,
+    })
   },
 
   cancelPaperBatch(

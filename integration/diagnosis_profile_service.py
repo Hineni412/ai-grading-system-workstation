@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime
-from question_bank.mastery.model import week_of
 import os
 import pickle
 import sqlite3
@@ -127,10 +126,6 @@ def _normalized_profile_scope(
     if exam_scope.get("mode") == "semester":
         normalized["use_historical_fallback"] = False
     return normalized
-
-
-def _profile_semantics() -> tuple:
-    return ("exam-source-scores-v4", str(week_of(datetime.now(UTC))))
 
 
 class DiagnosisSnapshot(TypedDict, total=False):
@@ -306,6 +301,7 @@ class DiagnosisProfileService:
         scope: Mapping[str, Any],
         exam_scope: Mapping[str, Any],
         live: bool = False,
+        publication_week: int | None = None,
     ) -> tuple[str, ...]:
         """Exact key under which build_tag_profiles caches this request."""
 
@@ -317,14 +313,24 @@ class DiagnosisProfileService:
             *_path_generation(source_paths[0]),
             *_path_generation(source_paths[1], _QB_VERSION_DOMAINS),
         )
+        if publication_week is not None:
+            # Stored assembly responses use the week they were produced in.
+            # Keep their validity keys readable as the wall clock advances.
+            week = str(publication_week)
+            semantics = ("exam-source-scores-v4", week)
+        else:
+            parameters = CURRENT_MASTERY_PARAMETERS
+            prediction_week = None if self.materialized_mastery else parameters.prediction_week(datetime.now(UTC))
+            week = "" if prediction_week is None else str(prediction_week)
+            semantics = ("exam-source-scores-v4", parameters.version)
         source_identity = (*source_identity,
             *self._cause_changes(exam_scope),
-            json.dumps(_profile_semantics(), default=str))
+            json.dumps(semantics, default=str))
         return (
             "\u0000".join(source_identity),
             "tag-profile",
             str(self.data_root),
-            str(week_of(datetime.now(UTC))),
+            week,
             json.dumps(scope, ensure_ascii=False, sort_keys=True, default=str),
             json.dumps(exam_scope, ensure_ascii=False, sort_keys=True, default=str),
         )
@@ -387,9 +393,8 @@ class DiagnosisProfileService:
 
     def semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True, allowed_student_ids=None, target_keys=()):
         """Query a published current semester; retain exact fitting for rare conditions."""
-        from question_bank.mastery.model import week_of
-
         parameters = parameters or CURRENT_MASTERY_PARAMETERS
+        explicit_as_of = as_of is not None
         as_of = as_of or datetime.now(UTC)
         if not isinstance(as_of, datetime) or as_of.tzinfo is None:
             raise ValueError("mastery clock must include a timezone")
@@ -397,11 +402,12 @@ class DiagnosisProfileService:
         volume = str(exam_scope.get("curriculum_volume_id") or "")
         common = (exam_scope.get("mode") == "semester" and volume
                   and not exclude_training_evidence_ids and evidence_until is None
-                  and parameters == CURRENT_MASTERY_PARAMETERS
-                  and week_of(as_of) == week_of(datetime.now(UTC)))
+                  and parameters == CURRENT_MASTERY_PARAMETERS)
         if common:
             values = self._read_semester_publication(lambda store, revision: store.read(
-                volume, revision, as_of, parameters, student_ids=allowed_student_ids,
+                volume, revision, parameters,
+                prediction_week=parameters.prediction_week(as_of) if explicit_as_of else None,
+                student_ids=allowed_student_ids,
                 include_unobserved=include_unobserved, target_keys=target_keys,
                 allow_stale=self.materialized_mastery), volume_id=volume)
             if values is not None:
@@ -465,8 +471,7 @@ class DiagnosisProfileService:
             if not self.materialized_mastery:
                 # Without the publish job nothing refreshes it: compute live.
                 return None
-            # The publish job refreshes this volume; the response tells the
-            # client to poll for the new publication instead of waiting here.
+            # Return the previous publication while the publisher prepares this volume.
             self.stale_semester_publication = True
         return payload
 
@@ -495,7 +500,7 @@ class DiagnosisProfileService:
 
         if prepared is None:
             saved = self._read_semester_publication(lambda store, revision: store.read_profile(
-                str(exam_scope["curriculum_volume_id"]), revision, datetime.now(UTC), select,
+                str(exam_scope["curriculum_volume_id"]), revision, select,
                 view_kind=view_kind, include_unobserved=include_unobserved,
                 include_mastery=include_group and (include_unobserved or view_kind != "diagnosis"),
                 allow_stale=self.materialized_mastery),
@@ -573,14 +578,11 @@ class DiagnosisProfileService:
         return result if include_source_details else self._summary_tag_profile_snapshot(result)
 
     def _calculate_semester_mastery(self, profile, *, exclude_training_evidence_ids=frozenset(), as_of=None, parameters=None, evidence_until=None, include_unobserved=True, allowed_student_ids=None, target_keys=()):
-        from datetime import UTC, datetime
-        from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
-        from question_bank.mastery.model import week_of
         parameters = parameters or CURRENT_MASTERY_PARAMETERS
         as_of = as_of or datetime.now(UTC)
         exam_scope = self.mastery_exam_scope(profile.get("exam_scope") or {})
         key = (*self.tag_profile_cache_key(scope={"mode": "all", "use_historical_fallback": False}, exam_scope=exam_scope),
-            "mastery", str(week_of(as_of)), ",".join(sorted(exclude_training_evidence_ids)),
+            "mastery", str(parameters.prediction_week(as_of)), ",".join(sorted(exclude_training_evidence_ids)),
             parameters.version,
             evidence_until.isoformat() if evidence_until is not None else "")
         if not include_unobserved:
@@ -1530,7 +1532,7 @@ class DiagnosisProfileService:
             published = SemesterMasteryStore(
                 self.question_bank_db_path, read_connection=self.question_bank_connection,
             ).read_assembly(
-                volume_id, source_revision(self, volume_id), datetime.now(UTC),
+                volume_id, source_revision(self, volume_id),
                 session_ids=[int(s["id"]) for s in sessions], student_ids=students,
                 include_sources=True, include_error_details=False,
             )

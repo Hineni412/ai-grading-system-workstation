@@ -1,15 +1,14 @@
 """Published semester results; source evidence and the fitting formula stay elsewhere."""
 from __future__ import annotations
 
-import functools
 import json
-import os
 import pickle
 import sqlite3
 from contextlib import ExitStack, closing, contextmanager
 from hashlib import blake2b
 from pathlib import Path
 
+from integration.data_generation import source_file_write_state
 from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS, CurrentMastery
 from question_bank.mastery.model import week_of
 from question_bank.stored_json import encode_stored_blob, stored_blob
@@ -17,6 +16,8 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 
 _VALUE_PREFIX = b"SMV1\0"
 _KEY_STEP_EVIDENCE = "key-step-evidence-v3:"
+# Bump when the published projections change. Fitting uses the model's formula version.
+_PUBLICATION_VERSION = "semester-mastery-v4"
 
 
 def _value_contexts(blob):
@@ -68,30 +69,17 @@ def _profile_header(result):
     return header
 
 
-@functools.cache
-def _code_identity() -> str:
-    root = Path(__file__).resolve().parents[1]
-    items = []
-    directories = [root / name for name in ("backend", "integration", "question_bank")]
-    while directories:
-        with os.scandir(directories.pop()) as entries:
-            for entry in entries:
-                if entry.is_dir(follow_symlinks=False) and entry.name != "__pycache__":
-                    directories.append(entry.path)
-                elif entry.name.endswith((".py", ".json")) and entry.is_file():
-                    path = Path(entry.path)
-                    if not path.suffix:
-                        continue
-                    stat = entry.stat()
-                    items.append((path.relative_to(root).as_posix(), stat.st_size, stat.st_mtime_ns))
-    digest = blake2b(digest_size=16)
-    for item in sorted(items):
-        digest.update(json.dumps(item).encode())
-    return digest.hexdigest()
+def _cause_revision(directory: Path) -> str:
+    from integration.diagnosis_profile_service import _session_error_file_state
+
+    # Include each file's metadata: replacing an older file may leave the
+    # directory's newest timestamp unchanged.
+    states = [_session_error_file_state(path) for path in sorted(directory.glob("*.json"))]
+    return blake2b(json.dumps(states).encode(), digest_size=16).hexdigest()
 
 
 def source_revision(service, volume_id=None) -> str:
-    from integration.diagnosis_profile_service import _dir_generation, _QB_VERSION_DOMAINS
+    from integration.diagnosis_profile_service import _QB_VERSION_DOMAINS, _session_error_file_state
 
     # Publications survive processes. Read durable domain revisions from the
     # same pinned connections as the evidence, never a monitor's local commits.
@@ -117,22 +105,33 @@ def source_revision(service, volume_id=None) -> str:
     for path in (service.grading_db_path, service.question_bank_db_path):
         stat = path.stat()
         files.append((stat.st_dev, stat.st_ino))
-    causes = _dir_generation(service.data_root / "reports" / ".class_analysis")
-    observed = json.dumps(("semester-mastery-v3", identity, files, causes,
-                           _code_identity()), separators=(",", ":"))
+    directory = service.data_root / "reports" / ".class_analysis"
+    database_revision = json.dumps((_PUBLICATION_VERSION, identity, files), separators=(",", ":"))
     if volume_id is None:
-        return observed
+        return json.dumps((database_revision, _cause_revision(directory)), separators=(",", ":"))
     # Reads only consult the classified target. A new global write remains
-    # visibly refreshing until tick classifies it, even when no fit is needed.
+    # visibly refreshing until the worker classifies it, even when no fit is needed.
     store = SemesterMasteryStore(service.question_bank_db_path,
                                  read_connection=getattr(service, "question_bank_connection", None))
     with store._read_transaction() as connection:
         row = connection.execute(
             "SELECT source_revision,observed_revision FROM semester_mastery_updates WHERE volume_id=?",
             (str(volume_id),)).fetchone()
-    if row is not None and row[1] == observed:
-        return str(row[0])
-    return json.dumps(("unclassified", observed), separators=(",", ":"))
+    if row is not None:
+        try:
+            observed = json.loads(row[1])
+        except (TypeError, ValueError):
+            observed = None
+        if isinstance(observed, list) and observed and observed[0] == database_revision:
+            watched, file_write = source_file_write_state(directory)
+            # Offline readers have no in-process signal. Check only files in
+            # this saved semester target, with no directory enumeration.
+            if file_write is None and (watched or all(
+                _session_error_file_state(Path(state[0])) == tuple(state)
+                for state in json.loads(row[0])[-1]
+            )):
+                return str(row[0])
+    return json.dumps(("unclassified", database_revision), separators=(",", ":"))
 
 
 def semester_source_revisions(service, volumes):
@@ -176,12 +175,12 @@ def semester_source_revisions(service, volumes):
                     training[current].append((evidence, int(revision), payload))
         identity = [(str(path.resolve()), path.stat().st_dev, path.stat().st_ino)
                     for path in (service.grading_db_path, service.question_bank_db_path)]
-        shared = (identity, _code_identity(), bank_versions.get("materials_global", 0),
+        shared = (identity, bank_versions.get("materials_global", 0),
                   grading_versions.get("mastery-global", 0))
         if grading_versions.get("mastery-tracking") != 1:
             raise RuntimeError("按学期更新需要先完成考试数据库升级。")
         directory = service.data_root / "reports" / ".class_analysis"
-        return {volume: json.dumps(("semester-mastery-v2", volume, shared,
+        return {volume: json.dumps((_PUBLICATION_VERSION, volume, shared,
                     [(sid, grading_versions.get(f"mastery-session:{sid}", 0)) for sid in ids],
                     linked[volume], training[volume],
                     [_session_error_file_state(directory / f"{sid}.json") for sid in ids]),
@@ -193,6 +192,13 @@ def publication_identity(db_path, volume_id, *, read_connection=None):
     if not volume_id:
         return None
     return SemesterMasteryStore(db_path, read_connection=read_connection).publication_identity(str(volume_id))
+
+
+def _matches_target(publication, revision, parameter_version):
+    # natural_week records when these values were calculated. Only a new
+    # source or parameter version settles whether a publication is current.
+    return (publication is not None and publication[0] == revision
+            and publication[2] == parameter_version)
 
 
 class SemesterMasteryStore:
@@ -215,8 +221,8 @@ class SemesterMasteryStore:
                 connection.execute("BEGIN")
                 yield connection
 
-    def read(self, volume_id, revision, as_of, parameters, *, student_ids=None,
-             include_unobserved=True, target_keys=(), allow_stale=True):
+    def read(self, volume_id, revision, parameters, *, prediction_week=None,
+             student_ids=None, include_unobserved=True, target_keys=(), allow_stale=True):
         """None means not published. An empty dict is a published empty semester.
 
         A stale publication still answers: the caller flags the response for
@@ -227,9 +233,9 @@ class SemesterMasteryStore:
                 "SELECT source_revision,natural_week,parameter_version,value_contexts_blob "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,),
             ).fetchone()
-            if publication is None:
+            if publication is None or (prediction_week is not None and publication[1] != prediction_week):
                 return None
-            stale = publication[:3] != (revision, week_of(as_of), parameters.version)
+            stale = not _matches_target(publication, revision, parameters.version)
             if stale and not allow_stale:
                 return None
             contexts = _value_contexts(publication[3])
@@ -265,7 +271,7 @@ class SemesterMasteryStore:
         return inputs[4] if inputs is not None else None
 
     def request(self, volumes, revision, as_of, *, observed_revision=None):
-        """Return whether a semester target changed, excluding observation-only writes."""
+        """Classify the sources and return semesters whose publication is already current."""
         rows = []
         for volume in sorted(set(volumes)):
             source = revision[volume] if isinstance(revision, dict) else revision
@@ -273,24 +279,26 @@ class SemesterMasteryStore:
                          observed_revision if observed_revision is not None else source))
         with closing(self._connect(writable=True)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            previous = {row[0]: tuple(row[1:]) for row in connection.execute(
+            publications = {row[0]: tuple(row[1:]) for row in connection.execute(
                 "SELECT volume_id,source_revision,natural_week,parameter_version "
-                "FROM semester_mastery_updates")}
-            changed = any(previous.get(row[0]) != row[1:4] for row in rows)
+                "FROM semester_mastery_publications")}
             connection.executemany(
                 "INSERT INTO semester_mastery_updates "
                 "(volume_id,source_revision,natural_week,parameter_version,observed_revision) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(volume_id) DO UPDATE SET "
-                "source_revision=excluded.source_revision,natural_week=excluded.natural_week,"
+                "natural_week=CASE WHEN source_revision<>excluded.source_revision "
+                "OR parameter_version<>excluded.parameter_version THEN excluded.natural_week ELSE natural_week END,"
+                "source_revision=excluded.source_revision,"
                 "parameter_version=excluded.parameter_version,observed_revision=excluded.observed_revision,"
                 "requested_at=CASE WHEN source_revision<>excluded.source_revision "
-                "OR natural_week<>excluded.natural_week OR parameter_version<>excluded.parameter_version "
+                "OR parameter_version<>excluded.parameter_version "
                 "THEN datetime('now') ELSE requested_at END "
                 "WHERE source_revision<>excluded.source_revision OR observed_revision<>excluded.observed_revision "
-                "OR natural_week<>excluded.natural_week OR parameter_version<>excluded.parameter_version",
+                "OR parameter_version<>excluded.parameter_version",
                 rows,
             )
-        return changed
+        return [volume for volume, source, _, parameters, _ in rows
+                if _matches_target(publications.get(volume), source, parameters)]
 
     def reusable_fit(self, volume_id, inputs):
         """Exact input comparison during publication work; no hashing or page-time scan."""
@@ -299,7 +307,12 @@ class SemesterMasteryStore:
             row = connection.execute(
                 "SELECT fit_inputs_blob,source_revision,natural_week,parameter_version,published_at,value_contexts_blob "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,)).fetchone()
-            if row is None or row[0] is None or pickle.loads(stored_blob(row[0])) != inputs:
+            if row is None or row[0] is None:
+                return None
+            saved = pickle.loads(stored_blob(row[0]))
+            # Older static fits stored the calendar week in the first slot.
+            start = 0 if inputs[1].varies_by_week else 1
+            if saved is None or saved[start:] != inputs[start:]:
                 return None
             contexts = _value_contexts(row[5])
             values = {(str(student), str(key)): _read_value(blob, contexts) for student, key, blob in connection.execute(
@@ -307,7 +320,7 @@ class SemesterMasteryStore:
                 "WHERE volume_id=? ORDER BY student_id,stable_key", (volume_id,))}
             return values, tuple(row[1:5])
 
-    def read_profile(self, volume_id, revision, as_of, select_students, *, view_kind,
+    def read_profile(self, volume_id, revision, select_students, *, view_kind,
                      include_unobserved=True, include_mastery=True, allow_stale=True):
         """Read selected students and their mastery from one published transaction."""
         column = "profile_blob" if view_kind == "diagnosis" else "overview_blob"
@@ -319,7 +332,7 @@ class SemesterMasteryStore:
             ).fetchone()
             if row is None or row[0] is None:
                 return None
-            stale = tuple(row[1:4]) != (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
+            stale = not _matches_target(row[1:4], revision, CURRENT_MASTERY_PARAMETERS.version)
             if stale and not allow_stale:
                 return None
             contexts = _value_contexts(row[4]) if include_mastery else ()
@@ -343,7 +356,7 @@ class SemesterMasteryStore:
             metadata["students"] = [students[student] for student in selected]
             return (metadata, mastery), stale
 
-    def read_assembly(self, volume_id, revision, as_of, *, session_ids, student_ids,
+    def read_assembly(self, volume_id, revision, *, session_ids, student_ids,
                       include_sources=False, include_error_details=True):
         """Read the published cause projection for the requested exam/student scope."""
         with self._read_transaction() as connection:
@@ -354,8 +367,7 @@ class SemesterMasteryStore:
             ).fetchone()
             if row is None or not row[3]:
                 return None
-            stale = tuple(row[:3]) != (
-                revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
+            stale = not _matches_target(row, revision, CURRENT_MASTERY_PARAMETERS.version)
             sessions = json.dumps(sorted({int(value) for value in session_ids}))
             students = json.dumps(sorted({str(value) for value in student_ids}))
             availability = {
@@ -396,7 +408,7 @@ class SemesterMasteryStore:
                 result = (*result, profile.get("_exam_source_metadata") or {})
             return result, stale
 
-    def read_key_step_evidence(self, volume_id, revision, as_of, select_students):
+    def read_key_step_evidence(self, volume_id, revision, select_students):
         """Read the small scope index and only selected students' point records."""
         with closing(self._connect()) as connection:
             connection.execute("BEGIN")
@@ -407,7 +419,7 @@ class SemesterMasteryStore:
                 (volume_id, _KEY_STEP_EVIDENCE)).fetchone()
             if row is None:
                 return None
-            stale = tuple(row[:3]) != (revision, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version)
+            stale = not _matches_target(row, revision, CURRENT_MASTERY_PARAMETERS.version)
             metadata = pickle.loads(stored_blob(row[3]))
             selected = set(select_students(metadata))
             metadata["students"] = [student for student in metadata["students"]
@@ -420,7 +432,7 @@ class SemesterMasteryStore:
                     (volume_id, json.dumps([_KEY_STEP_EVIDENCE + student for student in sorted(selected)])))}
             return metadata, stale
 
-    def read_response(self, volume_id, request_key, revision, as_of, *, allow_stale=True, validity=None):
+    def read_response(self, volume_id, request_key, revision, *, allow_stale=True, validity=None):
         """((content, validity), stale) like read/read_profile, or None."""
         with self._read_transaction() as connection:
             row = connection.execute(
@@ -429,8 +441,7 @@ class SemesterMasteryStore:
             ).fetchone()
             if row is None:
                 return None
-            stale = tuple(row) != (revision, week_of(as_of),
-                                   CURRENT_MASTERY_PARAMETERS.version)
+            stale = not _matches_target(row, revision, CURRENT_MASTERY_PARAMETERS.version)
             if stale and not allow_stale:
                 return None
             saved = connection.execute(
@@ -471,7 +482,7 @@ class SemesterMasteryStore:
                 "SELECT u.volume_id FROM semester_mastery_updates u "
                 "LEFT JOIN semester_mastery_publications p USING(volume_id) "
                 "WHERE p.volume_id IS NULL OR u.source_revision<>p.source_revision "
-                "OR u.natural_week<>p.natural_week OR u.parameter_version<>p.parameter_version "
+                "OR u.parameter_version<>p.parameter_version "
                 "OR p.assembly_ready=0 OR p.value_contexts_blob IS NULL "
                 "OR NOT EXISTS (SELECT 1 FROM semester_mastery_responses r WHERE r.volume_id=u.volume_id "
                 "AND r.validity<>'key-step-evidence') "
@@ -503,7 +514,7 @@ class SemesterMasteryStore:
                 "FROM semester_mastery_updates u LEFT JOIN semester_mastery_publications p USING(volume_id) "
                 "WHERE u.volume_id=?", (volume_id,),
             ).fetchone()
-            if target is None or tuple(target[:3]) != expected:
+            if not _matches_target(target, revision, CURRENT_MASTERY_PARAMETERS.version):
                 return False
             keep_values = (
                 reused_from is not None and tuple(target[3:7]) == reused_from

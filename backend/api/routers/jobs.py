@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import ExitStack, suppress
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 
 from backend.api.app import ApiError
 from backend.api.dependencies import get_job_file_service, get_job_manager
@@ -20,6 +25,7 @@ from backend.file_access import ControlledFileError
 from backend.files.service import JobFileNotFound, JobFileService
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.jobs.store import JobRecord
+from backend.jobs.updates import TaskUpdate
 from backend.public_data import contains_sensitive_key
 
 router = APIRouter(prefix="/api", tags=["jobs"])
@@ -152,7 +158,7 @@ def get_job_status_batch(
     manager: JobManager = Depends(get_job_manager),
     file_service: JobFileService = Depends(get_job_file_service),
 ) -> JobStatusBatchResponse:
-    """One query for many pollers; per-job shape matches GET /jobs/{id}."""
+    """Read known jobs together; per-job shape matches GET /jobs/{id}."""
     unique_ids = list(dict.fromkeys(int(value) for value in request.ids))
     records = manager.store.get_jobs(unique_ids)
     return JobStatusBatchResponse(
@@ -168,6 +174,48 @@ def get_job_status_batch(
             )
             for job_id in unique_ids
         ],
+    )
+
+
+@router.get("/jobs/events", response_class=StreamingResponse)
+async def task_events(
+    request: Request,
+    manager: JobManager = Depends(get_job_manager),
+) -> StreamingResponse:
+    async def stream() -> AsyncIterator[str]:
+        loop = asyncio.get_running_loop()
+        wake = asyncio.Event()
+        pending: set[TaskUpdate] = set()
+        closed = False
+
+        def receive(update: TaskUpdate | None) -> None:
+            nonlocal closed
+            if update is None:
+                closed = True
+            else:
+                pending.add(update)
+            wake.set()
+
+        def notify(update: TaskUpdate | None) -> None:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(receive, update)
+
+        with ExitStack() as subscriptions:
+            for updates in {request.app.state.task_updates, manager.store.updates}:
+                subscriptions.enter_context(updates.listen(notify))
+            yield "event: ready\ndata: {}\n\n"
+            while not closed:
+                await wake.wait()
+                wake.clear()
+                if pending and not closed:
+                    data = json.dumps(list(pending), separators=(",", ":"))
+                    pending.clear()
+                    yield f"data: {data}\n\n"
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -245,12 +293,18 @@ def cancel_job(
     file_service: JobFileService = Depends(get_job_file_service),
 ) -> JobResponse:
     job = _require_job(manager, job_id)
-    manager.cancel(int(job_id))
     if job.job_type == "criterion_backfill" and job.status == "queued":
         from backend.api.dependencies import get_question_bank_db_path
         from backend.jobs.criterion_backfill import settle_interrupted_criterion_backfill
 
-        current = _require_job(manager, job_id)
-        if current.status == "cancelled" and not current.result:
-            settle_interrupted_criterion_backfill(manager.store, get_question_bank_db_path(), current)
+        # A queued backfill's terminal receipt includes the settled question-bank result.
+        manager.store.request_cancel(job_id, notify=False)
+        try:
+            current = _require_job(manager, job_id)
+            if current.status == "cancelled" and not current.result:
+                settle_interrupted_criterion_backfill(manager.store, get_question_bank_db_path(), current)
+        finally:
+            manager.store.updates.publish(("job", job_id))
+    else:
+        manager.cancel(int(job_id))
     return _job_response(_require_job(manager, job_id), file_service)

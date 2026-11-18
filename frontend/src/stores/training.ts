@@ -8,7 +8,6 @@ import {
   type TrainingExamScopeRequest,
   type TrainingStudentScopeRequest,
 } from '../api/training'
-import { requestWithRefresh } from '../api/display-refresh'
 
 export type TrainingRequestState =
   | 'idle'
@@ -78,9 +77,7 @@ export const useTrainingStore = defineStore('training', () => {
   const diagnosis = shallowRef<TrainingReadDiagnosis | null>(null)
   const analysisState = ref<TrainingRequestState>('idle')
   const errorMessage = ref('')
-  // 服务端后台重算期间先展示上次结果；60 次轮询后提示稍后再看。
-  const refreshing = ref(false)
-  const refreshMessage = ref('')
+  const publicationPending = ref(false)
 
   let generation = 0
   let diagnosisController: AbortController | null = null
@@ -194,23 +191,21 @@ export const useTrainingStore = defineStore('training', () => {
     diagnosisScopeKey.value = ''
     analysisState.value = 'idle'
     errorMessage.value = ''
-    refreshing.value = false
-    refreshMessage.value = ''
+    publicationPending.value = false
   }
 
   function stopReading(): void {
-    if (diagnosisController === null) return
+    if (diagnosisController === null && !publicationPending.value) return
     generation += 1
-    diagnosisController.abort()
+    diagnosisController?.abort()
     diagnosisController = null
     analysisRequest = null
-    // Keep the displayed snapshot, but resume an interrupted refresh on re-entry.
+    // Re-entry can read an interrupted request or a new publication for this scope.
     diagnosisScopeKey.value = ''
     analysisState.value = diagnosis.value
       ? diagnosis.value.students.some(student => student.weak_points.length > 0) ? 'ready' : 'empty'
       : 'idle'
-    refreshing.value = false
-    refreshMessage.value = ''
+    publicationPending.value = false
   }
 
   function setStudentScope(next: TrainingStudentScopeUpdate): void {
@@ -253,7 +248,7 @@ export const useTrainingStore = defineStore('training', () => {
       diagnosisController?.abort()
       diagnosis.value = cached; diagnosisScopeKey.value = scopeKey()
       analysisState.value = cached.students.some(student => student.weak_points.length > 0) ? 'ready' : 'empty'
-      errorMessage.value = ''; refreshing.value = false; refreshMessage.value = ''
+      errorMessage.value = ''; publicationPending.value = false
       return Promise.resolve(cached)
     }
     const promise = performAnalyze(api, key)
@@ -272,59 +267,36 @@ export const useTrainingStore = defineStore('training', () => {
     diagnosisController = controller
     const requestGeneration = generation
     const requestScopeKey = scopeKey()
-    diagnosisScopeKey.value = ''
     analysisState.value = 'loading'
     errorMessage.value = ''
-    refreshing.value = false
-    refreshMessage.value = ''
     const obsolete = () =>
       controller.signal.aborted
       || requestGeneration !== generation
       || requestScopeKey !== scopeKey()
     try {
-      const next = await requestWithRefresh(
-        onRefreshing => api.diagnoseDisplay(body, controller.signal, onRefreshing),
-        {
-          apply: value => {
-            // 服务端回的上次结果仍属于当前范围，按就绪处理以展示与出卷依据。
-            diagnosis.value = value
-            diagnosisScopeKey.value = requestScopeKey
-            analysisState.value = value.students.some(
-              (student) => student.weak_points.length > 0,
-            ) ? 'ready' : 'empty'
-          },
-          report: (value, exhausted) => {
-            refreshing.value = value
-            refreshMessage.value = exhausted ? '仍在后台计算，可稍后刷新页面' : ''
-          },
-          aborted: obsolete,
-        },
-      )
+      let pending = false
+      const next = await api.diagnoseDisplay(body, controller.signal, marked => { pending = marked })
       if (obsolete()) return null
+      publicationPending.value = pending
       diagnosis.value = next
       diagnosisScopeKey.value = requestScopeKey
       analysisState.value = next.students.some(
         (student) => student.weak_points.length > 0,
       ) ? 'ready' : 'empty'
-      if (!refreshing.value) {
+      if (pending) {
+        groupDiagnosisCache.clear()
+      } else {
         diagnosisResults.delete(cacheKey); diagnosisResults.set(cacheKey, next)
         while (diagnosisResults.size > 8) diagnosisResults.delete(diagnosisResults.keys().next().value!)
       }
       return next
     } catch (error) {
-      if (
-        controller.signal.aborted
-        || requestGeneration !== generation
-        || requestScopeKey !== scopeKey()
-      ) return null
+      if (obsolete()) return null
       analysisState.value = 'error'
       errorMessage.value = '薄弱点诊断暂时无法完成，请保留当前范围后重试。'
       throw error
     } finally {
-      if (diagnosisController === controller) {
-        diagnosisController = null
-        refreshing.value = false
-      }
+      if (diagnosisController === controller) diagnosisController = null
     }
   }
 
@@ -353,8 +325,7 @@ export const useTrainingStore = defineStore('training', () => {
     diagnosis,
     analysisState,
     errorMessage,
-    refreshing,
-    refreshMessage,
+    publicationPending,
     hasCurrentDiagnosis,
     cachedGroupDiagnosis,
     groupDiagnosisBasis,

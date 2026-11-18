@@ -55,13 +55,16 @@ function trackRequests(page) {
     if (!row) return
     row.status = response.status()
     row.requestId = response.headers()['x-request-id']
+    // Task events keep delivering changes after the page is ready.
+    if (response.request().resourceType() === 'eventsource') end(response.request(), false)
   })
   function end(request, failed) {
     const row = operation?.rows.get(request)
-    if (!row) return
+    if (!row || row.failed !== undefined) return
     operation.pending -= 1
     operation.lastActivity = performance.now()
-    const browserDuration = request.timing().responseEnd
+    const timing = request.timing()
+    const browserDuration = request.resourceType() === 'eventsource' ? timing.responseStart : timing.responseEnd
     row.ms = Math.round(browserDuration >= 0 ? browserDuration : operation.lastActivity - row.start)
     row.failed = failed
   }
@@ -148,7 +151,7 @@ async function run() {
         if (heapError) throw heapError
         const endHeap = await heapSample(cdp)
         const api = await Promise.all([...operation.rows].map(async ([request, row]) => {
-          const bytes = row.failed ? null : (await request.sizes()).responseBodySize
+          const bytes = row.failed || request.resourceType() === 'eventsource' ? null : (await request.sizes()).responseBodySize
           return {
             path: row.path,
             method: row.method,

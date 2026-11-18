@@ -11,28 +11,32 @@ import PaperCoverage from './PaperCoverage.vue'
 import { displayRate, dots, pct, rules } from './display'
 import './paper-review.css'
 
-const props = defineProps<{ sessionId: number | null }>()
+const props = defineProps<{ sessionId: number | null; revision?: number }>()
 
 const review = ref<PaperReview | null>(null), cls = ref(''), loading = ref(true), error = ref('')
 const table = ref<InstanceType<typeof PaperTable> | null>(null)
 let controller: AbortController | null = null, request = 0, alive = true
 function message(e: unknown) { return e instanceof Error ? e.message : '读取失败，请重试。' }
-async function load(session: number | null) {
+async function load(session: number | null, keepView = false) {
   const current = ++request
   controller?.abort(); controller = new AbortController()
-  review.value = null; cls.value = ''; error.value = ''
+  if (!keepView) { review.value = null; cls.value = '' }
+  error.value = ''
   if (session == null) { loading.value = false; return }
   loading.value = true
   try {
     const data = await paperReviewApi.get(session, controller.signal)
     if (current !== request || !alive) return
     review.value = data
+    if (cls.value && !Object.hasOwn(data.classes, cls.value)) cls.value = ''
   } catch (e) { if (current===request && alive) error.value=message(e) }
   finally { if (current===request && alive) loading.value=false }
 }
 function watchEntries(kind: PaperMark) { const data=review.value; return data ? data.review_lists[kind].flatMap(entry=> { const item=data.items.find(i=>i.id===entry.id); return item ? [{...entry,item}] : [] }) : [] }
 async function go(id: string) { await nextTick(); await table.value?.go(id) }
-watch(() => props.sessionId, load, { immediate: true })
+watch([() => props.sessionId, () => props.revision], ([session], [previousSession]) => {
+  void load(session, session === previousSession)
+}, { immediate: true })
 onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
 </script>
 <template>
@@ -44,8 +48,9 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
           aria-label="班级切换" @update:model-value="cls = $event ?? ''" /><span v-if="cls" class="pr-hint">仅题卡和表格的得分率按本班，其余按全场</span>
       </div>
       <div class="pr-content">
-        <StatePanel v-if="loading" kind="loading" title="正在计算试卷评价" description="读取本场成绩、已保存错因和章节考情。" />
-        <StatePanel v-else-if="error" kind="error" title="试卷评价暂时无法读取" :description="error" retry-label="重新读取" @retry="load(sessionId)" />
+        <FeedbackBanner v-if="error && review" tone="warning" title="当前显示上次读取的试卷评价" :description="error" action-label="重新读取" @action="load(sessionId, true)" />
+        <StatePanel v-if="loading && !review" kind="loading" title="正在计算试卷评价" description="读取本场成绩、已保存错因和章节考情。" />
+        <StatePanel v-else-if="error && !review" kind="error" title="试卷评价暂时无法读取" :description="error" retry-label="重新读取" @retry="load(sessionId)" />
         <StatePanel v-else-if="!review || review.status==='no_data'" kind="empty" title="暂无可评价的成绩" description="本页只评价有完整评分的参考学生。批改后再来查看。" />
         <template v-else>
           <FeedbackBanner v-if="review.small_sample" tone="warning" title="人数较少，区分度等指标仅供参考" />

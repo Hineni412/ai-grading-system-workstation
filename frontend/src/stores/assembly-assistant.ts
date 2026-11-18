@@ -1,8 +1,8 @@
-import { computed, reactive, ref, shallowRef, watch, onScopeDispose } from 'vue'
+import { computed, reactive, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamBatch, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion } from '../api/assembly'
 import { ApiError } from '../api/errors'
-import { DISPLAY_REFRESH_INTERVAL_MS, DISPLAY_REFRESH_MAX_TRIES } from '../api/display-refresh'
+import { useSemesterPublication } from '../features/evidence-scope/use-semester-publication'
 
 const INITIAL_PAGE_SIZE = 4
 const PAGE_SIZE = 12
@@ -28,8 +28,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const examPublicationPending = ref(false)
   const candidatePublicationPending = ref(false)
   const publicationPending = computed(() => examPublicationPending.value || candidatePublicationPending.value)
-  let refreshAttempts = 0
-  const refreshMessage = ref('')
   let subsetController: AbortController | undefined
   const publication = computed(() => examBatch.value?.publication ?? null)
   const includedView = computed<AssemblyExamResult | null>(() => {
@@ -340,26 +338,12 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     }
   }
 
-  watch([publicationPending, readingBasis, state], ([pending, reading, candidateState], _previous, onCleanup) => {
-    if (!pending) {
-      refreshAttempts = 0
-      refreshMessage.value = ''
-      return
-    }
-    if (reading || candidateState === 'loading' || batchState.value === 'error') return
-    if (refreshAttempts >= DISPLAY_REFRESH_MAX_TRIES) {
-      refreshMessage.value = '仍在后台计算，可稍后刷新页面'
-      return
-    }
-    const minimum = examResult.value?.exams.length ? 750 : 50
-    const delay = Math.min(DISPLAY_REFRESH_INTERVAL_MS, Math.max(minimum, 50 * 2 ** refreshAttempts))
-    const timer = setTimeout(() => {
-      refreshAttempts += 1
-      void loadExams()
-    }, delay)
-    onCleanup(() => clearTimeout(timer))
-  })
+  useSemesterPublication(
+    () => publicationPending.value ? filters.curriculum_volume_id : null,
+    () => readingBasis.value || state.value === 'loading',
+    () => { void loadExams() },
+  )
 
   return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, setRoster, selectClasses, setVolume, selectSkill, scheduleSearch, search, loadMore, previewsFor,
-    examResult, examState, publication, threshold, sort, loadExams, publicationPending, refreshMessage, readingBasis, stopReading }
+    examResult, examState, publication, threshold, sort, loadExams, publicationPending, readingBasis, stopReading }
 })

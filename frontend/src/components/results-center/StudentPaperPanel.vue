@@ -60,6 +60,7 @@ const props = defineProps<{
   initialItemKey?: string | null
   editable?: boolean
   imported?: boolean
+  assignmentRevision?: number
   refreshingSavedScore?: boolean
 }>()
 
@@ -610,6 +611,10 @@ watch(() => props.student.student_id, () => {
   deduction.value = { key: null, state: 'idle', text: null }
   submitFailed.value = ''
   imageFailed.value = { front: false, back: false }
+})
+
+watch(() => props.assignmentRevision, () => {
+  if (props.imported) loadWorkspace()
 })
 
 watch(() => props.initialItemKey, (key) => {

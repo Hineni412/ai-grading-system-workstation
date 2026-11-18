@@ -21,7 +21,6 @@ import {
   type QuestionRepairPreview,
 } from '../api/question-bank'
 import { ApiError } from '../api/errors'
-import { requestWithRefresh } from '../api/display-refresh'
 import type { PaperQuestionRef } from '../components/question-bank/paper-analysis-status'
 
 export type QuestionBankListState =
@@ -134,8 +133,6 @@ function safeMessage(): string {
   return '题库暂时无法更新，请稍后重试。'
 }
 
-export const REFRESH_EXHAUSTED_MESSAGE = '仍在后台计算，可稍后刷新页面'
-
 function copyDetail(value: QuestionBankDetail): QuestionBankDetail {
   return structuredClone(toRaw(value))
 }
@@ -151,25 +148,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   const skillIndexRequests = new Map<string, Promise<QuestionSkillIndex>>()
   const chapterExamRequests = new Map<string, Promise<ChapterExamProfile>>()
   const listSnapshots = new Map<string, QuestionBankListResponse>()
-  // 服务端有更新时会先回上次结果再后台重算：每个作用域一份在途标记，
-  // 值为所属请求链，让旧链路的中止清理不会误删新链路的标记。
-  const refreshingReads = ref(new Map<string, Promise<unknown>>())
-  const freshReads = new Set<string>()
-  const refreshMessage = ref('')
-
-  function reportRefresh(key: string, owner: Promise<unknown>, refreshing: boolean, exhausted: boolean, stale: boolean): void {
-    if (stale) return
-    if (refreshing) {
-      freshReads.delete(key)
-      refreshingReads.value.set(key, owner)
-      if (exhausted) refreshMessage.value = REFRESH_EXHAUSTED_MESSAGE
-    } else {
-      freshReads.add(key)
-      if (refreshingReads.value.get(key) === owner) refreshingReads.value.delete(key)
-      if (!refreshingReads.value.size) refreshMessage.value = ''
-    }
-  }
-
   function invalidateReadSnapshots(): void {
     readRevision.value += 1
     skillIndexes.value.clear()
@@ -183,9 +161,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     papers.value = papers.value.map(paper => ({ ...paper, analysis_loaded: false }))
     paperAnalysisRequests.clear()
     listSnapshots.clear()
-    refreshingReads.value.clear()
-    freshReads.clear()
-    refreshMessage.value = ''
     invalidateRepairPreviews()
     cancelQuestionRead()
   }
@@ -197,26 +172,16 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
 
   function loadSkillIndex(volumeId: string, signal?: AbortSignal): Promise<QuestionSkillIndex> {
     const cached = skillIndexes.value.get(volumeId)
-    if (cached && freshReads.has(`skill-index:${volumeId}`)) return waitForRead(Promise.resolve(cached), signal)
+    if (cached) return waitForRead(Promise.resolve(cached), signal)
     let request = skillIndexRequests.get(volumeId)
     if (!request) {
       const revision = readRevision.value
-      const key = `skill-index:${volumeId}`
-      const created: Promise<QuestionSkillIndex> = requestWithRefresh(
-        onRefreshing => questionBankApi.skillIndex(volumeId, undefined, onRefreshing),
-        {
-          apply: value => skillIndexes.value.set(volumeId, value),
-          report: (refreshing, exhausted) => reportRefresh(
-            key, created, refreshing, exhausted, readRevision.value !== revision),
-          aborted: () => readRevision.value !== revision,
-        },
-      ).then(value => {
+      const created = questionBankApi.skillIndex(volumeId).then(value => {
         if (readRevision.value !== revision) throw new DOMException('Aborted', 'AbortError')
+        skillIndexes.value.set(volumeId, value)
         return value
       }).finally(() => {
         if (skillIndexRequests.get(volumeId) === created) skillIndexRequests.delete(volumeId)
-        if (refreshingReads.value.get(key) === created) refreshingReads.value.delete(key)
-        if (!refreshingReads.value.size) refreshMessage.value = ''
       })
       skillIndexRequests.set(volumeId, created)
       request = created
@@ -261,26 +226,16 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
 
   function loadChapterExamProfile(volumeId: string, signal?: AbortSignal): Promise<ChapterExamProfile> {
     const cached = chapterExamProfiles.value.get(volumeId)
-    if (cached && freshReads.has(`chapter-exam:${volumeId}`)) return waitForRead(Promise.resolve(cached), signal)
+    if (cached) return waitForRead(Promise.resolve(cached), signal)
     let request = chapterExamRequests.get(volumeId)
     if (!request) {
       const revision = readRevision.value
-      const key = `chapter-exam:${volumeId}`
-      const created: Promise<ChapterExamProfile> = requestWithRefresh(
-        onRefreshing => questionBankApi.chapterExamProfile(volumeId, undefined, onRefreshing),
-        {
-          apply: value => chapterExamProfiles.value.set(volumeId, value),
-          report: (refreshing, exhausted) => reportRefresh(
-            key, created, refreshing, exhausted, readRevision.value !== revision),
-          aborted: () => readRevision.value !== revision,
-        },
-      ).then(value => {
+      const created = questionBankApi.chapterExamProfile(volumeId).then(value => {
         if (readRevision.value !== revision) throw new DOMException('Aborted', 'AbortError')
+        chapterExamProfiles.value.set(volumeId, value)
         return value
       }).finally(() => {
         if (chapterExamRequests.get(volumeId) === created) chapterExamRequests.delete(volumeId)
-        if (refreshingReads.value.get(key) === created) refreshingReads.value.delete(key)
-        if (!refreshingReads.value.size) refreshMessage.value = ''
       })
       chapterExamRequests.set(volumeId, created)
       request = created
@@ -324,8 +279,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     revision: string
   } | null>(null)
 
-  // 缺失清单（全部试卷，按补齐范围区分）的读取缓存放 store 层：待处理卡片和
-  // 补齐弹窗共用同一份结果，弹窗打开时先显示缓存、后台再核对最新数据。
+  // 待处理卡片和补齐弹窗共用缺失清单，题库写入后重新读取。
   const repairPreviews = ref(new Map<QuestionRepairKind, QuestionRepairPreview>())
   const repairPreviewRequests = new Map<QuestionRepairKind, Promise<QuestionRepairPreview>>()
   const repairPreviewLoading = ref(new Set<QuestionRepairKind>())
@@ -336,24 +290,16 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   ): Promise<QuestionRepairPreview> {
     const key = kind
     const cached = repairPreviews.value.get(key)
-    if (cached && freshReads.has(`repair:${key}`)) return waitForRead(Promise.resolve(cached), signal)
+    if (cached) return waitForRead(Promise.resolve(cached), signal)
     let request = repairPreviewRequests.get(key)
     if (!request) {
       // 发起方的中止信号直接传给请求；加入在途请求的中止只结束自己的等待。
-      const created: Promise<QuestionRepairPreview> = requestWithRefresh(
-        onRefreshing => questionBankApi.repairPreview(kind, signal, onRefreshing),
-        {
-          apply: value => repairPreviews.value.set(key, value),
-          report: (refreshing, exhausted) => reportRefresh(
-            `repair:${key}`, created, refreshing, exhausted,
-            signal?.aborted === true || repairPreviewRequests.get(key) !== created),
-          aborted: () => signal?.aborted === true || repairPreviewRequests.get(key) !== created,
-        },
-      )
+      const created = questionBankApi.repairPreview(kind, signal)
         .then(value => {
           if (signal?.aborted || repairPreviewRequests.get(key) !== created) {
             throw new DOMException('Aborted', 'AbortError')
           }
+          repairPreviews.value.set(key, value)
           return value
         })
         .finally(() => {
@@ -361,8 +307,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
             repairPreviewRequests.delete(key)
             repairPreviewLoading.value.delete(key)
           }
-          if (refreshingReads.value.get(`repair:${key}`) === created) refreshingReads.value.delete(`repair:${key}`)
-          if (!refreshingReads.value.size) refreshMessage.value = ''
         })
       request = created
       repairPreviewRequests.set(key, request)
@@ -386,7 +330,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
       repairPreviews.value.delete(key)
       repairPreviewRequests.delete(key)
       repairPreviewLoading.value.delete(key)
-      freshReads.delete(`repair:${key}`)
     }
   }
 
@@ -789,8 +732,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     skillIndexes,
     chapterExamProfiles,
     readRevision,
-    refreshingReads,
-    refreshMessage,
     loadSkillIndex,
     loadExamReference,
     examReferenceProfiles,

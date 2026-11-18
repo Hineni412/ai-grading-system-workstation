@@ -6,11 +6,13 @@ import { fetchGraphEvidence, type GraphEvidenceItem, type GraphQueryInput } from
 import { formatScore } from '../lib/format'
 import { knowledgeLeafLabel } from '../api/question-bank'
 import BackButton from '../components/design-system/BackButton.vue'
+import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import BankQuestionSheet from '../components/students/BankQuestionSheet.vue'
 import EvidencePreviewDialog from '../components/students/EvidencePreviewDialog.vue'
 import { loadEvidenceScope, semesterEvidenceQuery } from '../features/evidence-scope/session'
+import { useSemesterPublication } from '../features/evidence-scope/use-semester-publication'
 import { useSessionStore } from '../stores/session'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 
@@ -69,6 +71,7 @@ const backTarget = { name: 'knowledge-overview' }
 const backDestination = '学情'
 
 const loadState = ref<'loading' | 'ready' | 'error'>('loading')
+const publicationPending = ref(false)
 const preview = ref<{ url: string; label: string } | null>(null)
 const knowledgeSessions = ref<KnowledgeSessionGroup[]>([])
 const questionSessions = ref<QuestionSessionGroup[]>([])
@@ -131,12 +134,17 @@ async function loadKnowledgeEvidence(): Promise<void> {
     const query: GraphQueryInput = semesterEvidenceQuery(groupMode.value
         ? (saved?.scope ?? { mode: 'all' })
         : { mode: 'selected', student_ids: [studentId.value] }, curriculumScope.selectedVolumeId)
-    const first = await fetchGraphEvidence(query, knowledgeKey.value, active.signal, 1)
+    const key = knowledgeKey.value
+    let pending = false
+    const trackPublication = (marked: boolean) => { pending ||= marked }
+    const first = await fetchGraphEvidence(query, key, active.signal, 1, trackPublication)
     const items = [...first.items]
     for (let nextPage = 2; nextPage <= first.total_pages; nextPage += 1) {
-      const response = await fetchGraphEvidence(query, knowledgeKey.value, active.signal, nextPage)
+      if (active.signal.aborted) return
+      const response = await fetchGraphEvidence(query, key, active.signal, nextPage, trackPublication)
       items.push(...response.items)
     }
+    if (active.signal.aborted) return
     // 只保留答错项。
     const wrong = items.filter((item) => item.score_awarded < item.full_score).map(toRow)
     if (groupMode.value) {
@@ -176,6 +184,7 @@ async function loadKnowledgeEvidence(): Promise<void> {
       knowledgeSessions.value = sortSessions([...bySessionMap.values()])
       questionSessions.value = []
     }
+    publicationPending.value = pending
     loadState.value = 'ready'
   } catch {
     if (active.signal.aborted) return
@@ -186,8 +195,14 @@ async function loadKnowledgeEvidence(): Promise<void> {
 }
 
 function retry(): void {
-  void loadKnowledgeEvidence()
+  if (loadState.value !== 'loading') void loadKnowledgeEvidence()
 }
+
+useSemesterPublication(
+  () => publicationPending.value ? curriculumScope.selectedVolumeId : null,
+  () => loadState.value === 'loading',
+  retry,
+)
 
 function toggleQuestion(key: string): void {
   expandedQuestions.value = expandedQuestions.value.includes(key)
@@ -217,12 +232,14 @@ function redirectToOverview(): void {
   })
 }
 function reloadSemester(): void {
+  publicationPending.value = false
+  controller?.abort()
   if (curriculumScope.loadState !== 'ready') return
   knowledgeSessions.value = []
   questionSessions.value = []
   if (knowledgeMode.value || groupMode.value) void loadKnowledgeEvidence()
 }
-watch([() => curriculumScope.loadState, () => curriculumScope.selectedVolumeId], reloadSemester)
+watch([() => curriculumScope.loadState, () => curriculumScope.selectedVolumeId, studentId, knowledgeKey, groupMode], reloadSemester)
 watch([knowledgeMode, groupMode], ([knowledge, group]) => {
   if (!knowledge && !group) redirectToOverview()
 })
@@ -255,9 +272,12 @@ onBeforeUnmount(() => {
     </PageHeader>
 
 
-    <StatePanel v-if="loadState === 'loading'" kind="loading" title="正在读取学生的作答证据……" />
+    <FeedbackBanner v-if="publicationPending" :tone="loadState === 'error' ? 'warning' : 'info'"
+      :description="loadState === 'error' ? '更新作答证据暂时失败，当前显示上次结果。' : loadState === 'loading' ? '正在读取作答证据，当前显示上次结果。' : '当前显示上次作答证据。发布后会更新，也可以手动更新。'"
+      :action-label="loadState === 'loading' ? undefined : '更新作答证据'" @action="retry" />
+    <StatePanel v-if="loadState === 'loading' && !publicationPending" kind="loading" title="正在读取学生的作答证据……" />
     <StatePanel
-      v-else-if="loadState === 'error'"
+      v-else-if="loadState === 'error' && !publicationPending"
       kind="error"
       title="作答证据暂时无法读取。请检查服务后重试。"
       retry-label="重新加载"

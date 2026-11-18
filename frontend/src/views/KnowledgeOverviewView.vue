@@ -3,12 +3,7 @@ import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { assemblyApi, type AssemblyQuestion } from '../api/assembly'
-import {
-  trainingApi,
-  type TrainingKeyStepTypeStatsResponse,
-  type TrainingOverviewNode,
-  type TrainingOverviewRequest,
-} from '../api/training'
+import type { TrainingOverviewNode } from '../api/training'
 import AppIconButton from '../components/design-system/AppIconButton.vue'
 import AppButton from '../components/design-system/AppButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
@@ -62,16 +57,15 @@ const selectedKey = computed(() => typeof route.query.focus === 'string' ? route
 const selected = computed(() => view.value === 'types'
   ? overview.value?.nodes.find(n => isItem(n) && n.knowledge_key === selectedKey.value) ?? null : null)
 const related = computed(() => !typeMode.value && overview.value && selected.value ? relatedNodes(overview.value, selectedKey.value) : [])
-const keyStepStats = ref<TrainingKeyStepTypeStatsResponse | null>(null)
-const keyStepStatsLoading = ref(false)
+const keyStepStats = computed(() => store.keyStepStats)
+const keyStepStatsLoading = computed(() => store.keyStepState === 'loading')
+const showsKeySteps = computed(() => view.value === 'students' || selected.value?.kind === 'type')
 const definitionOpen = ref(false)
 const definitionClamped = ref(false)
 const keyStepsAll = ref(false)
 const openKeyStep = ref('')
 const typicalOpen = ref(false)
 const openOtherGroups = ref<Set<string>>(new Set())
-let keyStepStatsScope = ''
-let keyStepController: AbortController | null = null
 
 const studentsById = computed(() =>
   new Map((overview.value?.students ?? []).map(s => [s.student_id, s])))
@@ -105,37 +99,9 @@ function chapterItems(items: TrainingOverviewNode[]) {
   return typeMode.value ? items.filter(n => n.kind !== 'type' || n.evidence_student_count > 0) : items
 }
 
-function overviewRequestBody(): TrainingOverviewRequest | null {
-  if (!curriculum.selectedVolumeId) return null
-  const scope = store.scopeSelection === 'all'
-    ? { mode: 'all' as const }
-    : { mode: 'class' as const, class_id: store.scopeSelection, class_ids: [store.scopeSelection] }
-  const query = semesterEvidenceQuery(scope, curriculum.selectedVolumeId)
-  return {
-    scope: { student_ids: [], ...query.scope },
-    exam_scope: { session_ids: [], ...query.exam_scope },
-  }
-}
-
-async function loadKeyStepStats(): Promise<void> {
-  const body = overviewRequestBody()
-  if (!body) return
-  const scopeKey = JSON.stringify(body)
-  if (keyStepStatsScope === scopeKey && keyStepStats.value) return
-  keyStepController?.abort()
-  const active = new AbortController()
-  keyStepController = active
-  keyStepStatsLoading.value = true
-  try {
-    const result = await trainingApi.keyStepTypeStats(body, active.signal)
-    if (active.signal.aborted) return
-    keyStepStats.value = result
-    keyStepStatsScope = scopeKey
-  } catch {
-    if (!active.signal.aborted) keyStepStats.value = null
-  } finally {
-    if (keyStepController === active) keyStepStatsLoading.value = false
-  }
+function refreshOverview(): void {
+  void store.load(curriculum.selectedVolumeId, true)
+  if (showsKeySteps.value) store.ensureKeySteps(curriculum.selectedVolumeId, true)
 }
 
 const typeKeySteps = computed(() => {
@@ -216,7 +182,7 @@ watch([selected, () => curriculum.selectedVolumeId, () => store.scopeSelection, 
   openKeyStep.value = ''
   typicalOpen.value = false
   openOtherGroups.value = new Set()
-  if (node?.kind === 'type' || view.value === 'students') void loadKeyStepStats()
+  if (node?.kind === 'type' || view.value === 'students') store.ensureKeySteps(curriculum.selectedVolumeId)
 })
 const hiddenTypeCount = computed(() => typeMode.value
   ? (overview.value?.nodes ?? []).filter(n => n.kind === 'type' && n.in_volume !== false && n.evidence_student_count === 0).length
@@ -295,11 +261,11 @@ onMounted(() => {
     query: view.value === 'types' ? queryFor()
       : { view: 'students', ...(typeof route.query.student === 'string' ? { student: route.query.student } : {}) },
   })
-  if (view.value === 'students') void loadKeyStepStats()
+  if (view.value === 'students') store.ensureKeySteps(curriculum.selectedVolumeId)
   document.addEventListener('keydown', onEscape)
 })
 onBeforeUnmount(() => {
-  keyStepController?.abort()
+  store.stopReading()
   document.removeEventListener('keydown', onEscape)
 })
 </script>
@@ -324,7 +290,7 @@ onBeforeUnmount(() => {
       kind="error"
       :title="store.errorMessage || '学情暂时无法读取'"
       retry-label="重新加载"
-      @retry="store.load(curriculum.selectedVolumeId, true)"
+      @retry="refreshOverview"
     />
     <template v-if="overview">
       <FeedbackBanner
@@ -332,12 +298,14 @@ onBeforeUnmount(() => {
         tone="warning"
         title="当前显示上次成功读取的结果，最新内容暂时无法确认。"
         action-label="重新加载"
-        @action="store.load(curriculum.selectedVolumeId, true)"
+        @action="refreshOverview"
       />
       <FeedbackBanner
-        v-if="store.refreshing || store.refreshMessage"
-        tone="info"
-        :title="store.refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'"
+        v-if="showsKeySteps && store.keyStepState === 'error' && !store.keyStepPublicationPending"
+        tone="warning"
+        title="关键步骤统计暂时无法读取"
+        action-label="重试关键步骤"
+        @action="store.ensureKeySteps(curriculum.selectedVolumeId, true)"
       />
       <KeepAlive>
         <StudentStandingView v-if="view === 'students'" :overview="overview" :stuck-counts="keyStepStats?.student_stuck_counts ?? null" />

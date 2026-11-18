@@ -97,6 +97,10 @@ def confirm_import_answer_diagnoses(session_id: int, request: ImportDiagnosisCon
         raise ApiError(409, 'diagnosis_stale', str(exc)) from exc
     except (KeyError, TypeError, ValueError) as exc:
         raise ApiError(422, 'invalid_diagnosis', str(exc)) from exc
+    if validated or request.checks:
+        from backend.files.storage_housekeeping import schedule_storage_reclaim
+
+        schedule_storage_reclaim(db.db_path, "session_scans", session_id)
     # This branch intentionally has no report trigger and no score confirmation.
     return {'status': 'confirmed'}
 

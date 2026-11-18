@@ -175,14 +175,21 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     import uvicorn
 
+    from backend.api.app import app
+
+    class LocalServer(uvicorn.Server):
+        async def shutdown(self, sockets=None):
+            app.state.task_updates.close()
+            await super().shutdown(sockets=sockets)
+
     log_config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
     log_config["loggers"]["ai_grading.api"] = {
         "handlers": ["default"], "level": "INFO", "propagate": False,
     }
     url = f"http://{args.host}:{args.port}/"
-    server = uvicorn.Server(
+    server = LocalServer(
         uvicorn.Config(
-            "backend.api.app:app",
+            app,
             host=args.host,
             port=args.port,
             log_config=log_config,

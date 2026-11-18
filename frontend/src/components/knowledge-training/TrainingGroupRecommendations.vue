@@ -13,8 +13,8 @@ import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import { ApiError } from '../../api/errors'
-import { requestWithRefresh } from '../../api/display-refresh'
 import { useTrainingStore } from '../../stores/training'
+import { useSemesterPublication } from '../../features/evidence-scope/use-semester-publication'
 
 const props = defineProps<{
   diagnosis: TrainingReadDiagnosis
@@ -50,8 +50,7 @@ watch(busy, (value) => {
   if (value) busyTimer = setInterval(() => { busySeconds.value += 1 }, 1000)
 })
 const stale = ref(false)
-const refreshing = ref(false)
-const refreshMessage = ref('')
+const publicationPending = ref(false)
 const message = ref('')
 const showAll = ref(false)
 const showAdd = ref(false)
@@ -85,7 +84,7 @@ const overlaps = computed(() => props.arrangements.filter(group => !(group.group
   && JSON.stringify([...group.targetKeys].sort()) === JSON.stringify([...targetKeys.value].sort()))
   && group.memberIds.some(id => memberIds.value.includes(id)) && group.targetKeys.some(key => targetKeys.value.includes(key))))
 const ready = computed(() => editing.value && checked.value?.ready && !busy.value && !stale.value
-  && !refreshing.value && !props.disabled
+  && !publicationPending.value && !props.disabled
   && (!overlaps.value.length || overlapConfirmed.value) && targetKeys.value.length > 0 && memberIds.value.length >= 2)
 
 function percent(value: number | null): string { return value === null ? '—' : `${Math.round(value * 100)}%` }
@@ -170,6 +169,7 @@ async function refresh(force = false): Promise<void> {
     result.value = null
     checked.value = null
     latestDiagnosis.value = null
+    publicationPending.value = false
     busy.value = false
     stale.value = true
     return
@@ -179,8 +179,6 @@ async function refresh(force = false): Promise<void> {
   controller = next
   busy.value = true
   message.value = ''
-  refreshing.value = false
-  refreshMessage.value = ''
   try {
     const base = { scope: props.scope, exam_scope: props.examScope, grouping: { ...props.settings },
       response_mode: 'display' }
@@ -197,18 +195,12 @@ async function refresh(force = false): Promise<void> {
         ...originalResult, grouping: { ...originalResult.grouping, selection },
       }
     }
-    const diagnosis = cached ?? await requestWithRefresh(
-      onRefreshing => trainingApi.diagnoseDisplay(body, next.signal, onRefreshing),
-      {
-        report: (value, exhausted) => {
-          refreshing.value = value
-          refreshMessage.value = exhausted ? '仍在后台计算，可稍后刷新页面' : ''
-        },
-        aborted: () => current !== revision || next.signal.aborted,
-      })
-    if (current !== revision) return
+    let pending = false
+    const diagnosis = cached ?? await trainingApi.diagnoseDisplay(body, next.signal, marked => { pending = marked })
+    if (current !== revision || next.signal.aborted) return
     if (!diagnosis.grouping) throw new Error('分组结果不可用')
-    if (!cached) training.rememberGroupDiagnosis(key, props.diagnosis, diagnosis)
+    publicationPending.value = pending
+    if (!cached && !pending) training.rememberGroupDiagnosis(key, props.diagnosis, diagnosis)
     result.value = diagnosis.grouping
     latestDiagnosis.value = diagnosis
     checked.value = diagnosis.grouping.selection ?? null
@@ -270,9 +262,15 @@ async function adopt(): Promise<void> {
   message.value = ''
   try {
     // Adoption reads complete references, while preview caches hold display data.
+    let pending = false
     const diagnosis = await trainingApi.diagnose({ scope: props.scope, exam_scope: props.examScope,
-      grouping: { ...props.settings, member_ids: [...memberIds.value], target_keys: [...targetKeys.value] } }, next.signal)
+      grouping: { ...props.settings, member_ids: [...memberIds.value], target_keys: [...targetKeys.value] } }, next.signal,
+    marked => { pending = marked })
     if (current !== revision || next.signal.aborted || basis !== props.diagnosis) return
+    if (pending) {
+      publicationPending.value = true
+      return
+    }
     const selection = diagnosis.grouping?.selection
     if (!selection) throw new Error('小组依据不可用')
     checked.value = selection
@@ -290,7 +288,6 @@ async function adopt(): Promise<void> {
 function closeEditor(): void {
   if (timer) clearTimeout(timer)
   controller?.abort(); revision += 1; busy.value = false
-  refreshing.value = false; refreshMessage.value = ''
   editing.value = false
   checked.value = null
   stale.value = false
@@ -300,7 +297,10 @@ function closeEditor(): void {
 
 watch([sourceKey, diagnosisBasis, () => props.disabled], (_value, previous) => {
   overlapConfirmed.value = false
-  if (previous?.length && (previous[0] !== sourceKey.value || previous[1] !== diagnosisBasis.value)) latestDiagnosis.value = null
+  if (previous?.length && (previous[0] !== sourceKey.value || previous[1] !== diagnosisBasis.value)) {
+    latestDiagnosis.value = null
+    publicationPending.value = false
+  }
   if (props.editor && JSON.stringify(props.editor.scopeKeys) === JSON.stringify(props.settings.scope_keys) && !editing.value) {
     editing.value = true
     memberIds.value = [...props.editor.memberIds]
@@ -322,7 +322,12 @@ watch([sourceKey, diagnosisBasis, () => props.disabled], (_value, previous) => {
   stale.value = true
   void refresh()
 }, { immediate: true })
-onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = false; refreshMessage.value = ''; if (timer) clearTimeout(timer); if (busyTimer) clearInterval(busyTimer) })
+useSemesterPublication(
+  () => publicationPending.value && !props.disabled && props.examScope.mode === 'semester' ? props.examScope.curriculum_volume_id : null,
+  () => busy.value,
+  () => { void refresh(true) },
+)
+onBeforeUnmount(() => { controller?.abort(); revision += 1; if (timer) clearTimeout(timer); if (busyTimer) clearInterval(busyTimer) })
 </script>
 
 <template>
@@ -333,8 +338,8 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
     </header>
     <p v-if="scope.score_rate_min != null || scope.score_rate_max != null" class="training-groups__note">已启用辅助条件：在得分率 {{ Math.round((scope.score_rate_min ?? 0) * 100) }}%–{{ Math.round((scope.score_rate_max ?? 1) * 100) }}% 范围内推荐。</p>
     <FeedbackBanner v-if="message" role="alert" tone="warning" :description="message" />
-    <FeedbackBanner v-if="refreshing || refreshMessage" tone="info"
-      :description="refreshMessage || '数据有更新，正在重新计算。当前显示上次结果，算完自动刷新。'" />
+    <FeedbackBanner v-else-if="publicationPending" tone="info"
+      description="当前显示上次结果。发布后会更新，也可以手动刷新建议。" />
     <StatePanel v-if="!result && busy" kind="loading" title="正在生成小组建议…"
       :description="`已用 ${busySeconds} 秒，人数越多用时越长`" />
     <template v-if="!editing">
@@ -403,7 +408,7 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; refreshing.value = f
       <FeedbackBanner v-for="issue in checked?.issues ?? []" :key="issue" tone="warning" :description="issue" />
       <p v-for="warning in checked?.warnings ?? []" :key="warning" class="training-groups__note">{{ warning }}</p>
       <FeedbackBanner v-if="overlaps.length" tone="warning" description="与本页此前生成草稿的小组有成员及目标重合。请调整名单或目标；确需重复训练时，请先核对安排。"><TCheckbox v-model="overlapConfirmed">已核对重合，仍采用本组</TCheckbox></FeedbackBanner>
-      <footer><span>{{ memberIds.length }} 人 · {{ targetKeys.length }} 个训练目标</span><AppButton variant="primary" :disabled="!ready" :title="refreshing ? '正在更新数据，请稍候' : undefined" @click="adopt">采用小组并核对出卷设置</AppButton></footer>
+      <footer><span>{{ memberIds.length }} 人 · {{ targetKeys.length }} 个训练目标</span><AppButton variant="primary" :disabled="!ready" :title="publicationPending ? '请先刷新建议' : undefined" @click="adopt">采用小组并核对出卷设置</AppButton></footer>
     </section>
     <details v-if="result?.unassigned.length" class="training-groups__unassigned"><summary>暂未推荐 {{ result.unassigned.length }} 人<span v-if="unassignedBreakdown">（{{ unassignedBreakdown }}）</span> · 查看原因</summary><p v-for="student in result.unassigned" :key="student.student_id"><strong>{{ student.student_name }} · {{ classLabel(student.class_id) }}</strong>：{{ student.reason }}</p></details>
     <AppHelpTooltip class="training-groups__explanation" label="分组与统计说明"><p v-if="result?.summary">范围内 {{ result.summary.student_count }} 人 · 有直接失分需要 {{ result.summary.students_with_needs }} 人<template v-if="result.summary.unlinked_loss_count"> · 另有 {{ result.summary.unlinked_loss_count }} 处失分的判定点未关联{{ targetLabel }}，不计入补弱</template> · 已编组 {{ result.summary.grouped_student_count }} 人（{{ result.summary.group_count }} 组） · 暂未推荐 {{ result.unassigned.length }} 人</p><p>无证据不推断薄弱；明显不同需求可安排个人训练。</p></AppHelpTooltip>

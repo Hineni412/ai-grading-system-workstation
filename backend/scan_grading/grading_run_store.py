@@ -14,6 +14,7 @@ from typing import Literal
 from uuid import uuid4
 
 from backend.schema_migrations import ensure_schema_current
+from integration.data_generation import connect_source_writer
 
 ITEM_STATUSES = (
     "pending",
@@ -158,7 +159,7 @@ class GradingRunStore:
 
     def _connect(self) -> sqlite3.Connection:
         # autocommit 模式，便于显式 BEGIN IMMEDIATE 做并发保护。
-        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        conn = connect_source_writer(self.db_path, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 5000")

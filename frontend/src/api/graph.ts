@@ -1,4 +1,4 @@
-import { apiClient } from './client'
+import { apiClient, refreshHeaderHandler } from './client'
 import {
   normalizeGraphQuery,
   type GraphCoverage,
@@ -467,6 +467,7 @@ export function fetchGraphEvidence(
   stableKey: string,
   signal?: AbortSignal,
   page = 1,
+  onRefreshing?: (refreshing: boolean) => void,
 ): Promise<GraphEvidenceResponse> {
   const normalized = normalizeGraphQuery(query)
   const [key] = normalizeStableKeys([stableKey])
@@ -480,5 +481,6 @@ export function fetchGraphEvidence(
       page: normalizedPage,
     }),
     signal,
+    onResponseHeaders: refreshHeaderHandler(onRefreshing),
   })
 }

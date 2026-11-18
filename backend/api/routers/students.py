@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pickle
-from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -287,7 +286,7 @@ def get_student_key_step_repeats(
         saved = service._read_semester_publication(
             lambda store, revision: store.read_response(
                 curriculum_volume_id, f"student-key-steps:{student_id}", revision,
-                datetime.now(UTC), allow_stale=False),
+                allow_stale=False),
             volume_id=curriculum_volume_id,
         )
     if saved is not None:

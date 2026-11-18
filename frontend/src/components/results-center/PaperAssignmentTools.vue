@@ -14,7 +14,7 @@ import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import StudentMatchSelect from '../scan-grading/StudentMatchSelect.vue'
 
-const props = withDefaults(defineProps<{ sessionId: number; showTrigger?: boolean }>(), {
+const props = withDefaults(defineProps<{ sessionId: number; showTrigger?: boolean; revision?: number }>(), {
   showTrigger: true,
 })
 const emit = defineEmits<{
@@ -41,6 +41,7 @@ const notice = ref('')
 const side = ref<'front' | 'back'>('front')
 const trigger = ref<InstanceType<typeof AppButton>>()
 let detailRequest = 0
+let assignmentsRequest = 0
 let mounted = true
 const retained = computed(() => assignments.value?.papers.filter(row => row.student_id === null) ?? [])
 const unclaimed = computed(() => retained.value.filter(row => !row.discarded))
@@ -59,8 +60,15 @@ function current(sessionId: number): boolean {
 }
 
 async function reload(sessionId: number): Promise<void> {
+  const request = ++assignmentsRequest
   const data = await paperAssignmentsApi.list(sessionId)
-  if (current(sessionId)) assignments.value = data
+  if (current(sessionId) && request === assignmentsRequest) assignments.value = data
+}
+function reloadTrigger(sessionId: number): void {
+  if (!props.showTrigger) return
+  void reload(sessionId).catch(() => {
+    if (current(sessionId)) error.value = '答卷归属暂时无法读取，请重试。'
+  })
 }
 watch(() => props.sessionId, (sessionId) => {
   open.value = false
@@ -72,12 +80,9 @@ watch(() => props.sessionId, (sessionId) => {
   notice.value = ''
   error.value = ''
   detailRequest++
-  if (props.showTrigger) {
-    void reload(sessionId).catch(() => {
-      if (current(sessionId)) error.value = '答卷归属暂时无法读取，请重试。'
-    })
-  }
+  reloadTrigger(sessionId)
 }, { immediate: true })
+watch(() => props.revision, () => reloadTrigger(props.sessionId))
 onBeforeUnmount(() => { mounted = false })
 
 function closeDialog(): void {

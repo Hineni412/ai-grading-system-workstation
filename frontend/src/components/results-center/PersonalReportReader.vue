@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ResultsCenterStudent } from '../../api/results-center'
 import { personalReportsApi, personalReportStatusText, type PersonalReportExam, type PersonalReportState } from '../../api/personal-reports'
-import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import { useJobStore } from '../../stores/jobs'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -17,11 +16,11 @@ const props = withDefaults(defineProps<{
   reportSessionId?: number
   volumeId?: string | null
   importSession?: boolean
+  revision?: number
 }>(), { importSession: false })
 const emit = defineEmits<{
   close: [studentId: number]
   review: [studentId: number, questionId: string, reportSessionId: number]
-  refreshed: []
 }>()
 const jobs = useJobStore()
 const currentStudentId = ref(props.studentId)
@@ -57,25 +56,13 @@ async function load() {
   } catch { if (!next.signal.aborted) error.value = '本学期报告暂时无法读取，请重试。' }
   finally { if (controller === next) loading.value = false }
 }
-watch(currentStudentId, () => void load(), { immediate: true })
+watch([currentStudentId, () => props.revision], () => void load(), { immediate: true })
 watch(reportSession, () => { message.value = '' })
 watch(src, () => { ready.value = false })
 function bodyLoaded() {
   const document = iframe.value?.contentDocument
   ready.value = Boolean(document && !document.getElementById('report-details-loading'))
 }
-const watchedJobs = new Set<number>()
-function affectsReport(job: { job_type: string; payload: Record<string, unknown> }): boolean {
-  if (job.job_type === 'report_export' && job.payload.report_type === 'personal_analysis_html') return true
-  return job.job_type === 'class_analysis_generate' && job.payload.session_id === props.sessionId
-}
-watch(() => Object.values(jobs.jobs).filter(affectsReport).map(j => `${j.id}:${j.status}`).join('|'), () => {
-  for (const job of Object.values(jobs.jobs)) {
-    if (!affectsReport(job)) continue
-    if (!TERMINAL_JOB_STATUSES.has(job.status)) watchedJobs.add(job.id)
-    else if (watchedJobs.delete(job.id)) { void load(); emit('refreshed') }
-  }
-}, { immediate: true })
 function move(delta: number) {
   const next = props.students[position.value + delta]
   if (next) currentStudentId.value = next.student_id

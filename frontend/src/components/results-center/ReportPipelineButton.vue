@@ -2,18 +2,19 @@
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Sparkles } from '@lucide/vue'
-import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
+import { findLatestJob, jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import { reportPipelineApi, reportPipelineOutcome, type ReportPipelineStatus } from '../../api/report-pipeline'
 import { useJobStore } from '../../stores/jobs'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { formatTokenCount } from '../file-center/report-format'
-import { cachedPipelineStatus, invalidatePipelineStatus, requestPipelineStatus } from './pipeline-status-cache'
+import { cachedPipelineStatus, requestPipelineStatus } from './pipeline-status-cache'
 
 const props = withDefaults(defineProps<{
   sessionId: number
   activeJob: JobResponse | null
+  statusRevision?: number
   importSession?: boolean
 }>(), { importSession: false })
 
@@ -23,6 +24,7 @@ const loading = ref(false)
 const revalidating = ref(false)
 const submitting = ref(false)
 const status = ref<ReportPipelineStatus | null>(null)
+const restoredOutcome = ref<JobResponse | null>(null)
 const error = ref('')
 const regenerateExisting = ref(false)
 const selectedScope = ref<'causes' | 'reports' | 'themes'>('causes')
@@ -57,7 +59,7 @@ const noModelNeeded = computed(() => props.importSession && totalCalls.value ===
   && Boolean(status.value?.causes.pending_questions))
 const sendsPersonalImages = computed(() => (status.value?.personal_reports.call_count ?? 0) > 0)
 const lastOutcome = computed(() => {
-  const job = props.activeJob
+  const job = props.activeJob ?? restoredOutcome.value
   if (!job || !TERMINAL_JOB_STATUSES.has(job.status)) return ''
   return reportPipelineOutcome(job.result)
     || (job.status === 'failed' ? '本次整理中断' : job.status === 'cancelled' ? '本次整理已取消' : '')
@@ -69,31 +71,38 @@ const badgeCount = computed(() => {
   return value.causes.call_count + value.personal_reports.call_count + value.themes.call_count
 })
 
-// 预取：挂载、切换考试或整理任务进入终态后，先备好缓存，弹窗打开即显示。
+function showStatus(value: ReportPipelineStatus) {
+  status.value = value
+  const id = value.active_job_id
+  if (id === null || jobs.references.has(id)) return
+  void jobApi.getJob(id).then(job => {
+    if (!jobs.references.has(id)) jobs.track(job, { announce: false })
+  }).catch(() => {})
+}
+
+// 预取：场次首次显示或整理依据变化时读取，重进优先复用有效结果。
 async function prefetchStatus(sessionId: number): Promise<void> {
+  const revision = props.statusRevision
   try {
     const value = await requestPipelineStatus(sessionId)
-    if (props.sessionId === sessionId && !regenerateExisting.value) status.value = value
+    if (props.sessionId === sessionId && props.statusRevision === revision && !regenerateExisting.value) showStatus(value)
   } catch { /* 预取失败不打扰用户，打开弹窗时再提示 */ }
 }
 
-watch(() => props.sessionId, (sessionId) => {
-  controller?.abort()
-  open.value = false
-  regenerateExisting.value = false
-  status.value = cachedPipelineStatus(sessionId)
-  void prefetchStatus(sessionId)
-}, { immediate: true })
-
-watch(() => props.activeJob?.status, (value, previous) => {
-  if (value && TERMINAL_JOB_STATUSES.has(value) && value !== previous) {
-    invalidatePipelineStatus(props.sessionId)
-    void prefetchStatus(props.sessionId)
+watch([() => props.sessionId, () => props.statusRevision], ([sessionId], [previousSession]) => {
+  if (sessionId !== previousSession) {
+    controller?.abort()
+    open.value = false
+    regenerateExisting.value = false
+    restoredOutcome.value = null
+    status.value = cachedPipelineStatus(sessionId)
   }
-})
+  if (!cachedPipelineStatus(sessionId)) void prefetchStatus(sessionId)
+}, { immediate: true })
 
 async function openDialog() {
   const sessionId = props.sessionId
+  const revision = props.statusRevision
   open.value = true
   regenerateExisting.value = false
   error.value = ''
@@ -104,9 +113,16 @@ async function openDialog() {
   controller?.abort()
   const next = new AbortController()
   controller = next
+  if (!props.activeJob && !restoredOutcome.value && [...jobs.references.values()].some(ref =>
+    ref.jobType === 'class_analysis_generate' && ref.terminal)) {
+    void findLatestJob(sessionId, 'class_analysis_generate', next.signal).then(job => {
+      if (!next.signal.aborted && props.sessionId === sessionId && job && jobs.references.has(job.id)) restoredOutcome.value = job
+    }).catch(() => {})
+  }
   try {
     const value = await requestPipelineStatus(sessionId)
-    if (controller === next && props.sessionId === sessionId && !next.signal.aborted && !regenerateExisting.value) status.value = value
+    if (controller === next && props.sessionId === sessionId && props.statusRevision === revision
+      && !next.signal.aborted && !regenerateExisting.value) showStatus(value)
   } catch {
     if (controller === next && props.sessionId === sessionId && !next.signal.aborted) error.value = 'AI 整理状态暂时无法读取，请重试。'
   } finally {

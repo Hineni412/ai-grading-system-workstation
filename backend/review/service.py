@@ -930,10 +930,15 @@ class ReviewApplicationService:
         *,
         manual_context: dict[str, Any] | None = None,
     ) -> ReviewConfirmationResult:
-        return self._confirm(
+        result = self._confirm(
             session_id, session, question_id, items,
             manual_context=manual_context,
         )
+        if result.updated_details or result.updated_results:
+            from backend.files.storage_housekeeping import schedule_storage_reclaim
+
+            schedule_storage_reclaim(self.db.db_path, "session_scans", session_id)
+        return result
 
     def _confirm(
         self,

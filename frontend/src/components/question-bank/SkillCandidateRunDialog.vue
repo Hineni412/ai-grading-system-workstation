@@ -24,7 +24,6 @@ const state = ref<'loading' | 'ready' | 'error' | 'submitting' | 'ambiguous' | '
 const message = ref('')
 const showItems = ref(false)
 let controller: AbortController | undefined
-let pollTimer: ReturnType<typeof setInterval> | undefined
 let returnTarget: HTMLElement | null = null
 let token = ''
 let pendingFingerprint = ''
@@ -44,11 +43,10 @@ const progress = computed(() => {
   const current = run.value?.progress
   return current ? { total: current.total, processed: current.processed, completed: current.completed, failed: current.failed } : { total: 0, processed: 0, completed: 0, failed: 0 }
 })
-const running = computed(() => !!run.value && !TERMINAL_RUN_STATUSES.has(run.value.status))
+const running = computed(() => !!run.value && (Boolean(activeJob.value) || !TERMINAL_RUN_STATUSES.has(run.value.status)))
 const failedBatches = computed(() => run.value?.batches.filter((batch) => batch.status === 'failed') ?? [])
 const plannedCount = computed(() => preview.value ? Math.min(preview.value.counts.ready, preview.value.max_per_run) : 0)
 
-function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined } }
 function savePending(payload: Record<string, unknown>) { localStorage.setItem(storageKey.value, JSON.stringify(payload)) }
 function clearPending() { localStorage.removeItem(storageKey.value) }
 
@@ -69,27 +67,33 @@ async function loadPreview() {
   }
 }
 
-async function loadRun(runId: string) {
-  stopPoll()
+async function loadRun(runId: string, restoreJob = true) {
+  controller?.abort()
+  const request = new AbortController()
+  controller = request
   const wasAmbiguous = state.value === 'ambiguous'
   try {
-    const value = await questionBankApi.skillCandidateRun(runId, controller?.signal)
+    const value = await questionBankApi.skillCandidateRun(runId, request.signal)
+    if (request.signal.aborted) return
+    if (value.curriculum_volume_id !== props.volumeId) { void loadPreview(); return }
     run.value = value
-    if (!wasAmbiguous) state.value = 'running'
-    if (TERMINAL_RUN_STATUSES.has(value.status)) void finish()
-    else if (!activeJob.value) pollTimer = setInterval(() => void loadRun(runId), 2000)
+    if (restoreJob && value.active_job) jobs.track(value.active_job, { announce: false })
+    if (!wasAmbiguous) { state.value = 'running'; message.value = '' }
+    if (!running.value) await finish(runId, request.signal)
   } catch {
-    if (!wasAmbiguous) message.value = '整理任务进度暂时无法读取，请稍后重试。'
+    if (!request.signal.aborted && !wasAmbiguous) {
+      if (!run.value) state.value = 'error'
+      message.value = '整理任务进度暂时无法读取，请稍后重试。'
+    }
   }
 }
 
-async function finish() {
-  stopPoll()
+async function finish(runId: string, signal: AbortSignal) {
   try {
-    const list = await questionBankApi.skillCandidates(props.volumeId)
-    suggestionCount.value = list.suggestions.filter((item) => item.run_id === run.value?.run_id).length
-  } catch { suggestionCount.value = null }
-  emit('changed')
+    const list = await questionBankApi.skillCandidates(props.volumeId, signal)
+    if (!signal.aborted) suggestionCount.value = list.suggestions.filter(item => item.run_id === runId).length
+  } catch { if (!signal.aborted) suggestionCount.value = null }
+  if (!signal.aborted) emit('changed')
 }
 
 async function start() {
@@ -161,9 +165,13 @@ async function retryFailed() {
 watch(() => props.open, (open, previous) => {
   if (!open) {
     if (previous && activeJob.value) jobs.announce(activeJob.value.id)
-    controller?.abort(); stopPoll(); return
+    controller?.abort(); return
   }
   returnTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  preview.value = null
+  run.value = null
+  state.value = 'loading'
+  message.value = ''
   suggestionCount.value = null
   const pendingRaw = localStorage.getItem(storageKey.value)
   if (pendingRaw) {
@@ -196,15 +204,19 @@ watch(() => props.open, (open, previous) => {
   void loadPreview()
 }, { immediate: true })
 
-watch(() => trackedJob.value?.status, (status, previous) => {
-  if (!status || status === previous || !TERMINAL_JOB_STATUSES.has(status)) return
+watch(() => {
+  const job = props.open ? trackedJob.value : undefined
+  return job && [job.id, job.status, job.stage, job.detail, job.cancel_requested].join('|')
+}, (_, previous) => {
+  const job = trackedJob.value
   const runId = run.value?.run_id
-  if (runId) void questionBankApi.skillCandidateRun(runId).then((value) => { run.value = value; void finish() }).catch(() => emit('changed'))
+  if (props.open && runId && job && (previous || (running.value && TERMINAL_JOB_STATUSES.has(job.status)))) {
+    void loadRun(runId, false)
+  }
 })
-watch(running, (value) => { if (value && !activeJob.value && !pollTimer) pollTimer = setInterval(() => { const id = run.value?.run_id; if (id) void loadRun(id) }, 2000) })
 
 function restoreFocus(event: Event) { event.preventDefault(); returnTarget?.focus({ preventScroll: true }) }
-onBeforeUnmount(() => { controller?.abort(); stopPoll() })
+onBeforeUnmount(() => { controller?.abort() })
 </script>
 
 <template>
@@ -238,6 +250,7 @@ onBeforeUnmount(() => { controller?.abort(); stopPoll() })
             <li v-for="batch in failedBatches" :key="batch.batch_id">第 {{ batch.chapter_key }} 章：{{ batch.error?.message || '整理未完成' }}</li>
           </ul>
           <footer>
+            <AppButton v-if="running && (!activeJob || message)" variant="secondary" @click="loadRun(run.run_id)">刷新整理进度</AppButton>
             <AppButton v-if="running" variant="primary" @click="emit('close')">转到后台</AppButton>
             <template v-else>
               <AppButton v-if="failedBatches.length && run.retryable" variant="secondary"

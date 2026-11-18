@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
 from backend.file_access import ControlledFileForbidden, resolve_controlled_path
+from backend.files import storage_housekeeping
 from backend.files.data_transfer_service import ensure_controlled_path
 from question_bank.database.schema import connect, initialize_database
 from question_bank.document_pipeline import build_math_expression
@@ -617,6 +619,7 @@ class PersonalizedPaperModule:
         actor_ref: str,
         context_window_tokens: int = 32_768,
         direct_freeze: bool = False,
+        on_progress: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         clean_draft_id = _identifier(draft_id, "draft_id")
         clean_token = _token(operation_token)
@@ -649,7 +652,7 @@ class PersonalizedPaperModule:
             raise PaperBatchInProgress(batch_run_id)
         try:
             return self._create_or_resume_batch(
-                batch_run_id, clean_token, draft, paper_batch_id, targets, request,
+                batch_run_id, clean_token, draft, paper_batch_id, targets, request, on_progress,
             )
         finally:
             lock.release()
@@ -662,6 +665,7 @@ class PersonalizedPaperModule:
         paper_batch_id: str,
         targets: Sequence[str],
         request: Mapping[str, Any],
+        on_progress: Callable[[str, str], None] | None,
     ) -> dict[str, Any]:
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -685,7 +689,7 @@ class PersonalizedPaperModule:
                 if batch["status"] == "cancelled" or batch["manifest_path"]:
                     return self._public_batch(batch_run_id)
                 request = json.loads(batch["request_json"])
-        return self._run_batch(batch_run_id, operation_token, draft, request)
+        return self._run_batch(batch_run_id, operation_token, draft, request, on_progress)
 
     def _run_batch(
         self,
@@ -693,7 +697,11 @@ class PersonalizedPaperModule:
         operation_token: str,
         draft: Mapping[str, Any],
         request: Mapping[str, Any],
+        on_progress: Callable[[str, str], None] | None,
     ) -> dict[str, Any]:
+        draft_id = str(draft["draft_id"])
+        if on_progress is not None:
+            on_progress(draft_id, batch_run_id)
         with connect(self.db_path) as connection:
             queued = connection.execute(
                 """SELECT student_id, status FROM personalized_paper_batch_items
@@ -769,7 +777,12 @@ class PersonalizedPaperModule:
                 if wave[0]["status"] == "pending" and self._batch_status(batch_run_id) != "creating":
                     break
                 list(pool.map(create_item, wave))
-        return self._finish_batch(batch_run_id, direct_freeze=direct_freeze)
+                if on_progress is not None:
+                    on_progress(draft_id, batch_run_id)
+        result = self._finish_batch(batch_run_id, direct_freeze=direct_freeze)
+        if on_progress is not None:
+            on_progress(draft_id, batch_run_id)
+        return result
 
     def cancel_batch(self, batch_run_id: str) -> dict[str, Any]:
         clean_id = _identifier(batch_run_id, "batch_run_id")
@@ -808,6 +821,7 @@ class PersonalizedPaperModule:
         *,
         student_ids: Sequence[str] = (),
         continue_batch: bool = False,
+        on_progress: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         """Resume interrupted items or explicitly retry failed students only."""
 
@@ -820,11 +834,18 @@ class PersonalizedPaperModule:
         if not lock.acquire(blocking=False):
             raise PaperBatchInProgress(clean_id)
         try:
-            return self._retry_batch(clean_id, requested, continue_batch=continue_batch)
+            return self._retry_batch(clean_id, requested, continue_batch=continue_batch, on_progress=on_progress)
         finally:
             lock.release()
 
-    def _retry_batch(self, batch_run_id: str, requested: set[str], *, continue_batch: bool) -> dict[str, Any]:
+    def _retry_batch(
+        self,
+        batch_run_id: str,
+        requested: set[str],
+        *,
+        continue_batch: bool,
+        on_progress: Callable[[str, str], None] | None,
+    ) -> dict[str, Any]:
         with connect(self.db_path) as connection:
             connection.execute("BEGIN")
             batch = self._batch_row(connection, batch_run_id)
@@ -839,7 +860,7 @@ class PersonalizedPaperModule:
         draft = self._training_draft(str(batch["draft_id"]), int(batch["draft_revision"]))
         # Continuation keeps the original claims and status. New claims recheck stop in SQLite.
         if continue_batch:
-            return self._run_batch(batch_run_id, str(batch["operation_token"]), draft, request)
+            return self._run_batch(batch_run_id, str(batch["operation_token"]), draft, request, on_progress)
 
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -873,7 +894,7 @@ class PersonalizedPaperModule:
                 self._save_batch_counts(connection, batch_run_id)
         if not targets:
             return self._finish_or_read_batch(current_batch, request)
-        return self._run_batch(batch_run_id, str(batch["operation_token"]), draft, request)
+        return self._run_batch(batch_run_id, str(batch["operation_token"]), draft, request, on_progress)
 
     def _finish_or_read_batch(self, batch, request: Mapping[str, Any]) -> dict[str, Any]:
         batch_run_id = str(batch["batch_run_id"])
@@ -906,6 +927,8 @@ class PersonalizedPaperModule:
                    SET manifest_path = ?, bundle_path = ? WHERE batch_run_id = ?""",
                 (downloads["manifest_path"], downloads["bundle_path"], batch_run_id),
             )
+        if downloads["bundle_path"]:
+            self._schedule_bundle_reclaim(batch_run_id)
         return self._public_batch(batch_run_id)
 
     def _fail_missing_batch_artifacts(self, batch_run_id: str, *, direct_freeze: bool) -> None:
@@ -1182,20 +1205,37 @@ class PersonalizedPaperModule:
                     staged = Path(temporary) / "papers.zip"
                     self._write_review_bundle(staged, manifest_path, manifest["items"])
                     _atomic_publish(staged, path)
+            self._schedule_bundle_reclaim(clean_id)
         if not path.is_file():
             raise PaperArtifactNotFound(kind)
         return path, media_type
 
-    def reclaim_expired_batch_bundles(self, *, cutoff: float) -> int:
-        with connect(self.db_path) as connection:
+    def _schedule_bundle_reclaim(self, batch_run_id: str) -> None:
+        storage_housekeeping.schedule_storage_reclaim(
+            self.data_root, "training_bundles", batch_run_id,
+            time.time() + storage_housekeeping.DOWNLOAD_RETENTION_SECONDS,
+        )
+
+    def reclaim_expired_batch_bundles(
+        self, *, cutoff: float, batch_ids: tuple[int | str, ...] | None = None,
+        plan: storage_housekeeping.ReclaimPass | None = None,
+    ) -> int:
+        where = ""
+        if batch_ids is not None:
+            where = "AND batch_run_id IN (" + ",".join("?" for _ in batch_ids) + ")"
+        with connect(self.db_path, update_read_models=False) as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT batch_run_id, bundle_path, frozen_bundle_path
                 FROM personalized_paper_batches WHERE status != 'creating'
-                """
+                  AND (bundle_path IS NOT NULL OR frozen_bundle_path IS NOT NULL)
+                  {where}
+                """,
+                batch_ids or (),
             ).fetchall()
         removed = 0
         for row in rows:
+            batch_run_id = str(row["batch_run_id"])
             for column, name in (
                 ("bundle_path", "papers.zip"),
                 ("frozen_bundle_path", "frozen-papers.zip"),
@@ -1206,17 +1246,23 @@ class PersonalizedPaperModule:
                     path = self._absolute_artifact(str(row[column]))
                     modified = path.stat()
                     if modified.st_mtime > cutoff:
+                        if plan is not None:
+                            plan.revisit_at(batch_run_id, modified.st_mtime + storage_housekeeping.DOWNLOAD_RETENTION_SECONDS)
                         continue
                     if self.consume_batch_bundle(
-                        str(row["batch_run_id"]), name, path, modified.st_mtime_ns
+                        batch_run_id, name, path, modified.st_mtime_ns, raise_io_errors=plan is not None,
                     ):
                         removed += 1
-                except (OSError, PersonalizedPaperError):
+                except (FileNotFoundError, PersonalizedPaperError):
                     continue
+                except (OSError, sqlite3.Error):
+                    if plan is not None:
+                        plan.failed.add(batch_run_id)
         return removed
 
     def consume_batch_bundle(
-        self, batch_run_id: str, name: str, path: Path, modified_ns: int
+        self, batch_run_id: str, name: str, path: Path, modified_ns: int,
+        *, raise_io_errors: bool = False,
     ) -> bool:
         if name not in {"papers.zip", "frozen-papers.zip"}:
             return False
@@ -1249,8 +1295,11 @@ class PersonalizedPaperModule:
             with track_storage_files(path):
                 path.unlink()
             return True
-        except (OSError, PersonalizedPaperError, ValueError, TypeError, KeyError,
-                sqlite3.Error, zipfile.BadZipFile):
+        except (FileNotFoundError, PersonalizedPaperError, ValueError, TypeError, KeyError, zipfile.BadZipFile):
+            return False
+        except (OSError, sqlite3.Error):
+            if raise_io_errors:
+                raise
             return False
 
     def _publish_frozen_batch(self, batch_run_id: str) -> Path:
@@ -1324,6 +1373,7 @@ class PersonalizedPaperModule:
                 """,
                 (relative, batch_run_id),
             )
+        self._schedule_bundle_reclaim(batch_run_id)
         return destination
 
     def _publish_review_batch(

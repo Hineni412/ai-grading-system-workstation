@@ -8,6 +8,7 @@ from pathlib import Path
 
 from backend.performance.metrics import instrument_sqlite_connection
 from backend.schema_migrations import ensure_schema_current
+from integration.data_generation import connect_source_writer
 from question_bank.relations.bootstrap import (
     bootstrap_governed_knowledge_identities,
 )
@@ -25,7 +26,7 @@ def connect(
         yield external_connection
         return
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = instrument_sqlite_connection(sqlite3.connect(db_path))
+    conn = instrument_sqlite_connection(connect_source_writer(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")

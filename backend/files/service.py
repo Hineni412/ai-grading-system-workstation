@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ from backend.file_access import (
     stored_file_location,
 )
 from backend.files.data_transfer_service import ensure_controlled_path
+from backend.files import storage_housekeeping
 from backend.jobs.store import JobRecord, JobStore
 
 
@@ -120,7 +122,8 @@ class JobFileService:
             allowed_suffixes=rule.allowed_suffixes,
         )
 
-    def should_consume(self, job: JobRecord) -> bool:
+    @staticmethod
+    def should_consume(job: JobRecord) -> bool:
         rule = JOB_FILE_RULES.get(job.job_type)
         if not (rule and rule.consume_after_download):
             return False
@@ -170,34 +173,60 @@ class JobFileService:
         if self._unlink_file(job, resolved.path, modified_ns=modified_ns):
             store.clear_downloadable_file(job.id)
 
-    def reclaim_expired_files(self, store: JobStore, *, cutoff: float) -> int:
-        jobs = store.expired_downloadable_jobs(
-            job_types=tuple(
-                name for name, rule in JOB_FILE_RULES.items()
-                if rule.consume_after_download
-            ),
-            finished_before=datetime.fromtimestamp(cutoff).isoformat(sep=" "),
-        )
+    def reclaim_expired_files(
+        self, store: JobStore, *, cutoff: float,
+        job_ids: tuple[int | str, ...] | None = None,
+        plan: storage_housekeeping.ReclaimPass | None = None,
+    ) -> int:
+        finished_before = datetime.fromtimestamp(cutoff).isoformat(sep=" ")
+        if job_ids is None:
+            jobs = store.downloadable_jobs(
+                job_types=tuple(name for name, rule in JOB_FILE_RULES.items() if rule.consume_after_download),
+                finished_before=finished_before if plan is None else None,
+            )
+        else:
+            jobs = store.get_jobs([int(job_id) for job_id in job_ids]).values()
         removed = 0
         for job in jobs:
-            if not self.should_consume(job):
+            if (job.status != "succeeded" or not self.should_consume(job)
+                    or not job.finished_at or not job.result.get("file_path")):
                 continue
-            try:
-                resolved = self.resolve(job)
-                modified = resolved.path.stat()
-                if modified.st_mtime > cutoff:
+            if plan is not None or job_ids is not None:
+                try:
+                    finished = datetime.fromisoformat(job.finished_at).timestamp()
+                except (OverflowError, OSError, ValueError):
                     continue
-                if self._unlink_file(job, resolved.path, modified_ns=modified.st_mtime_ns):
-                    store.clear_downloadable_file(job.id)
+                if finished > cutoff:
+                    if plan is not None:
+                        plan.revisit_at(job.id, finished + storage_housekeeping.DOWNLOAD_RETENTION_SECONDS)
+                    continue
+            try:
+                try:
+                    resolved = self.resolve(job)
+                    modified = resolved.path.stat()
+                except (ControlledFileExpired, FileNotFoundError):
+                    pass  # Clear a stale saved download reference below.
+                else:
+                    if modified.st_mtime > cutoff:
+                        if plan is not None:
+                            plan.revisit_at(job.id, modified.st_mtime + storage_housekeeping.DOWNLOAD_RETENTION_SECONDS)
+                        continue
+                    if not self._unlink_file(job, resolved.path, modified_ns=modified.st_mtime_ns,
+                                             raise_io_errors=plan is not None):
+                        continue
                     removed += 1
-            except ControlledFileExpired:
                 store.clear_downloadable_file(job.id)
-            except (ControlledFileError, OSError):
+            except ControlledFileError:
                 continue
+            except (OSError, sqlite3.Error):
+                if plan is None:
+                    continue
+                plan.failed.add(job.id)
         return removed
 
     def _unlink_file(
-        self, job: JobRecord, path: Path, *, modified_ns: int | None = None
+        self, job: JobRecord, path: Path, *, modified_ns: int | None = None,
+        raise_io_errors: bool = False,
     ) -> bool:
         try:
             root = self.reports_dir.absolute()
@@ -213,7 +242,11 @@ class JobFileService:
             return True
         except FileNotFoundError:
             return True
-        except (ControlledFileError, OSError, ValueError):
+        except OSError:
+            if raise_io_errors:
+                raise
+            return False
+        except (ControlledFileError, ValueError):
             return False
 
 

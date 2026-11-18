@@ -89,6 +89,73 @@ interface JobIdListResponse {
   items: Array<{ id: number; job_type: string }>
 }
 
+type TaskUpdate =
+  | ['job', number]
+  | ['paper-batch', string, string]
+  | ['assessment', string, number]
+  | ['semester-mastery', string]
+
+type TaskUpdateListener = (updates: TaskUpdate[] | null) => void
+const taskListeners = new Set<{ receive: TaskUpdateListener; disconnected?: () => void }>()
+let taskSource: EventSource | null = null
+let taskSourceReady = false
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+let reconnectDelay = 1000
+
+function connectTaskSource(): void {
+  if (!taskListeners.size || taskSource || reconnectTimer !== undefined || typeof EventSource === 'undefined') return
+  const source = new EventSource('/api/jobs/events')
+  taskSource = source
+  source.addEventListener('ready', () => {
+    if (source !== taskSource) return
+    taskSourceReady = true
+    reconnectDelay = 1000
+    for (const entry of taskListeners) entry.receive(null)
+  })
+  source.onmessage = (event: MessageEvent<string>) => {
+    if (source !== taskSource) return
+    const updates: unknown = JSON.parse(event.data)
+    if (!Array.isArray(updates)) return
+    const data = updates.filter((update): update is TaskUpdate => Array.isArray(update)
+      && ((update[0] === 'job' && Number.isSafeInteger(update[1]))
+        || (update[0] === 'paper-batch' && typeof update[1] === 'string' && typeof update[2] === 'string')
+        || (update[0] === 'assessment' && typeof update[1] === 'string' && Number.isSafeInteger(update[2]))
+        || (update[0] === 'semester-mastery' && typeof update[1] === 'string')))
+    for (const entry of taskListeners) entry.receive(data)
+  }
+  source.onerror = () => {
+    if (source !== taskSource) return
+    taskSourceReady = false
+    for (const entry of taskListeners) entry.disconnected?.()
+    // Native reconnection handles a dropped stream. HTTP errors can close it permanently.
+    if (source.readyState === EventSource.CLOSED) {
+      taskSource = null
+      reconnectTimer = setTimeout(() => { reconnectTimer = undefined; connectTaskSource() }, reconnectDelay)
+      reconnectDelay = Math.min(30_000, reconnectDelay * 2)
+    }
+  }
+}
+
+/** A null update means the stream is ready. Consumers reread what they follow. */
+export function subscribeTaskUpdates(receive: TaskUpdateListener, disconnected?: () => void): () => void {
+  const listener = { receive, disconnected }
+  taskListeners.add(listener)
+  if (taskSourceReady) queueMicrotask(() => {
+    if (taskSourceReady && taskListeners.has(listener)) receive(null)
+  })
+  connectTaskSource()
+  return () => {
+    taskListeners.delete(listener)
+    if (taskListeners.size) return
+    taskSource?.close()
+    taskSource = null
+    taskSourceReady = false
+    clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+    reconnectDelay = 1000
+  }
+}
+
 function isJobStatus(value: unknown): value is JobStatus {
   return typeof value === 'string' && JOB_STATUSES.some((status) => status === value)
 }
@@ -174,6 +241,7 @@ function decodeJobIdList(value: unknown): JobIdListResponse {
 export async function findLatestJob(
   sessionId: number,
   jobType: string,
+  signal?: AbortSignal,
 ): Promise<JobResponse | null> {
   if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
     throw new Error('Invalid session id')
@@ -188,15 +256,16 @@ export async function findLatestJob(
   })
   const page = await apiClient.request(`/api/jobs?${query.toString()}`, {
     decode: decodeJobIdList,
+    signal,
   })
   const summary = page.items[0]
   if (!summary || summary.job_type !== cleanJobType) return null
-  return jobApi.getJob(summary.id)
+  return jobApi.getJob(summary.id, signal)
 }
 
 export const jobApi: JobApi = {
   async listActiveJobs() {
-    return apiClient.request('/api/jobs?status=queued&status=running&page_size=50', {
+    return apiClient.request('/api/jobs?status=queued&status=running&status=paused&page_size=50', {
       decode: decodeJobIdList,
     })
   },

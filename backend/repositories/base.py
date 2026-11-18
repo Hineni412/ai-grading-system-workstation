@@ -9,6 +9,8 @@ from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
+from integration.data_generation import connect_source_writer
+
 
 class RepositoryError(RuntimeError):
     """Base error for repository infrastructure failures."""
@@ -284,7 +286,7 @@ class SQLiteConnectionFactory:
                     check_same_thread=True,
                 )
             else:
-                connection = sqlite3.connect(
+                connection = connect_source_writer(
                     self.database,
                     isolation_level="DEFERRED",
                     check_same_thread=True,
