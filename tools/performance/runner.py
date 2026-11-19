@@ -1,39 +1,24 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from statistics import median
-from threading import RLock
 
 from fastapi.testclient import TestClient
 
-from backend.api.app import create_app
-from backend.api.dependencies import (
-    get_diagnosis_profile_service,
-    get_question_bank_read_service,
-    get_request_diagnosis_profile_service,
-)
-from backend.api.routers.graph import get_current_graph_query_service
 from backend.performance.metrics import (
     InMemoryPerformanceSink,
     RequestPerformanceRecord,
 )
 from integration.diagnosis_profile_service import DiagnosisProfileService
-from path_manager import get_path_manager
 from question_bank.relations.query_service import CurrentKnowledgeGraphQueryService
 from question_bank.services.question_read_service import QuestionBankReadService
-from tools.performance.dataset import BenchmarkDataset, BenchmarkPaths, DatasetManifest
+from tools.performance.dataset import BenchmarkDataset, DatasetManifest, _explicit_path_manager
 from tools.performance.scenarios import BenchmarkScenario, build_scenarios
 
 
-_PATH_CONTEXT_LOCK = RLock()
-_EXPLICIT_PATHS: ContextVar[BenchmarkPaths | None] = ContextVar(
-    "benchmark_explicit_paths",
-    default=None,
-)
 REQUEST_SCOPED_MODE = "request_scoped"
 LEGACY_PER_CALL_MODE = "legacy_per_call"
 CONNECTION_MODES = (REQUEST_SCOPED_MODE, LEGACY_PER_CALL_MODE)
@@ -116,12 +101,13 @@ def run_scale(
     if connection_mode not in CONNECTION_MODES:
         raise BenchmarkRunError("connection_mode:unknown")
     sink = InMemoryPerformanceSink()
-    app = _build_app(dataset, sink, connection_mode=connection_mode)
     used_request_ids: set[str] = set()
     completed: list[RepetitionBenchmarkResult] = []
 
-    with _temporary_path_provider(dataset.paths):
+    with _explicit_path_manager(dataset.paths):
+        app = _build_app(dataset, sink, connection_mode=connection_mode)
         with TestClient(app) as client:
+            _wait_for_startup_publication(app, dataset)
             for repetition in range(1, repetitions + 1):
                 summaries: list[ScenarioSummary] = []
                 for scenario in scenarios:
@@ -208,6 +194,15 @@ def _build_app(
     *,
     connection_mode: str = REQUEST_SCOPED_MODE,
 ):
+    from backend.api.app import create_app
+    from backend.api.dependencies import (
+        get_diagnosis_profile_service,
+        get_path_manager,
+        get_question_bank_read_service,
+        get_request_diagnosis_profile_service,
+    )
+    from backend.api.routers.graph import get_current_graph_query_service
+
     if connection_mode not in CONNECTION_MODES:
         raise BenchmarkRunError("connection_mode:unknown")
     app = create_app(performance_sink=sink, path_manager=dataset.paths)
@@ -233,41 +228,27 @@ def _build_app(
     return app
 
 
-@contextmanager
-def _temporary_path_provider(paths: BenchmarkPaths) -> Iterator[None]:
-    import path_manager
-    from question_bank.taxonomy import governance
+def _wait_for_startup_publication(app, dataset: BenchmarkDataset) -> None:
+    """Measure steady reads after the real application's initial publish."""
+    if not dataset.paths.materialized_mastery:
+        return
+    from integration.semester_mastery_store import SemesterMasteryStore
+    from integration.semester_mastery_updates import JOB_TYPE
+    from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
 
-    with _PATH_CONTEXT_LOCK:
-        original = path_manager.get_path_manager
-        original_taxonomy_paths = governance.get_path_manager
-        original_taxonomy_database = governance.question_bank_db_path
-
-        def scoped_path_provider():
-            explicit = _EXPLICIT_PATHS.get()
-            return explicit if explicit is not None else original()
-
-        def scoped_taxonomy_paths():
-            explicit = _EXPLICIT_PATHS.get()
-            return explicit if explicit is not None else original_taxonomy_paths()
-
-        def scoped_taxonomy_database(project_root=None):
-            explicit = _EXPLICIT_PATHS.get()
-            if explicit is not None and project_root is None:
-                return explicit.qb_db_path
-            return original_taxonomy_database(project_root)
-
-        path_manager.get_path_manager = scoped_path_provider
-        governance.get_path_manager = scoped_taxonomy_paths
-        governance.question_bank_db_path = scoped_taxonomy_database
-        token = _EXPLICIT_PATHS.set(paths)
-        try:
-            yield
-        finally:
-            _EXPLICIT_PATHS.reset(token)
-            path_manager.get_path_manager = original
-            governance.get_path_manager = original_taxonomy_paths
-            governance.question_bank_db_path = original_taxonomy_database
+    volumes = {str(volume['id']) for volume in load_curriculum_catalog()['volumes']}
+    mastery = SemesterMasteryStore(dataset.paths.qb_db_path)
+    jobs = app.state.job_manager.store
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        recent, _ = jobs.list_jobs(job_types=(JOB_TYPE,), limit=1)
+        if recent and recent[0].status == 'failed':
+            raise BenchmarkRunError('scale:startup_publication_failed')
+        if (recent and recent[0].status == 'succeeded'
+                and volumes.issubset(mastery.volumes()) and not mastery.pending()):
+            return
+        time.sleep(0.05)
+    raise BenchmarkRunError('scale:startup_publication_timeout')
 
 
 def _request_id(

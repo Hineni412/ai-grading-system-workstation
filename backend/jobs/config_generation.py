@@ -1638,6 +1638,8 @@ def _publish_config_generation(
     expected_rubric_path = str(inputs.get("expected_rubric_path") or "")
     expected_answer_key_path = str(inputs.get("expected_answer_key_path") or "")
     from backend.score_import.context import is_import_session_data_root
+    from question_bank.services.question_projection import read_model_write_batch
+
     import_mode = is_import_session_data_root(data_root, session_id)
     targeted_mode = bool(inputs.get("regenerate_question_ids"))
     publication: PublishedConfig | None = None
@@ -1712,17 +1714,18 @@ def _publish_config_generation(
                     "id": session_id, "rubric_path": str(publication.rubric_path),
                     "answer_key_path": str(publication.answer_key_path),
                 }, data_root=_infer_data_root(Path(db.db_path)))
-                link_result = link_service.confirm_imported_questions_for_session(
-                    grading_session_id=session_id,
-                    source_questions=(
-                        {"question_id": ref, "bank_question_id": entry["bank_question_id"]}
-                        for ref, entry in adopted_questions.items()
-                    ),
-                    imported_bank_questions=({"id": entry["bank_question_id"]} for entry in adopted_questions.values()),
-                    sync_job_id=context.job_id,
-                    sync_config_revision=revision,
-                    preserve_existing_confirmed=True,
-                )
+                with read_model_write_batch(Path(question_bank_db_path), resolved_data_root):
+                    link_result = link_service.confirm_imported_questions_for_session(
+                        grading_session_id=session_id,
+                        source_questions=(
+                            {"question_id": ref, "bank_question_id": entry["bank_question_id"]}
+                            for ref, entry in adopted_questions.items()
+                        ),
+                        imported_bank_questions=({"id": entry["bank_question_id"]} for entry in adopted_questions.values()),
+                        sync_job_id=context.job_id,
+                        sync_config_revision=revision,
+                        preserve_existing_confirmed=True,
+                    )
                 link_changes = link_result["_rollback_changes"]
                 confirmed_links = {
                     str(link["source_question_id"]): int(link["bank_question_id"])

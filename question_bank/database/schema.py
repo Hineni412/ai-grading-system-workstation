@@ -5,6 +5,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Literal
 
 from backend.performance.metrics import instrument_sqlite_connection
 from backend.schema_migrations import ensure_schema_current
@@ -21,6 +22,7 @@ def connect(
     external_connection: sqlite3.Connection | None = None,
     data_root: Path | None = None,
     update_read_models: bool = True,
+    projection_write_kind: Literal['materials', 'exam_links', 'manual_tags'] | None = None,
 ) -> Iterator[sqlite3.Connection]:
     if external_connection is not None:
         yield external_connection
@@ -34,8 +36,28 @@ def connect(
     root = Path(data_root) if data_root is not None else db_path.parent.parent
     projection = root / 'cache' / 'question_projection.db'
     maintains = update_read_models and (data_root is not None or db_path.parent.name == 'databases')
-    missing_source = _material_versions(conn) if maintains and not projection.is_file() else None
     try:
+        from question_bank.services.question_projection import (
+            ProjectionWrite, active_write_batch, maintain_read_models,
+        )
+        batch = active_write_batch(db_path)
+        starting_source = None
+        question_ids: set[int] = set()
+        generation = None
+        capture = batch is not None or (maintains and projection_write_kind is not None)
+        has_projection = (maintains or capture) and projection.is_file()
+        if capture and has_projection:
+            generation = conn.execute('PRAGMA data_version').fetchone()[0]
+        if generation is not None or (maintains and not has_projection):
+            starting_source = _material_versions(conn)
+        if generation is not None and starting_source is not None:
+            conn.create_function('record_projection_question', 1, question_ids.add)
+            conn.executescript('''
+                CREATE TEMP TRIGGER projection_question_insert AFTER INSERT ON main.question_versions
+                BEGIN SELECT record_projection_question(NEW.question_id); END;
+                CREATE TEMP TRIGGER projection_question_update AFTER UPDATE ON main.question_versions
+                BEGIN SELECT record_projection_question(NEW.question_id); END;
+            ''')
         yield conn
         conn.commit()
     except Exception:
@@ -43,18 +65,29 @@ def connect(
         raise
     finally:
         try:
-            if conn.total_changes and maintains:
+            if conn.total_changes and (maintains or batch is not None):
                 current = _material_versions(conn)
-                previous = missing_source
-                if projection.is_file():
-                    with closing(sqlite3.connect(projection)) as store:
-                        try:
-                            previous = store.execute('SELECT materials,type_global FROM projection_state WHERE id=1').fetchone()
-                        except sqlite3.OperationalError:
-                            previous = None
-                if current != previous:
-                    from question_bank.services.question_projection import maintain_read_models
-                    maintain_read_models(db_path, data_root)
+                write = None
+                if (starting_source and current and current[0] > starting_source[0]
+                        and generation is not None
+                        and conn.execute('PRAGMA data_version').fetchone()[0] == generation):
+                    # The version interval contains only this connection's writes.
+                    # Rolled-back question IDs are harmless extra candidates.
+                    write = ProjectionWrite(starting_source[0], current[0], question_ids,
+                                            projection_write_kind or 'materials')
+                if batch is not None:
+                    if write is not None:
+                        batch.append(write)
+                else:
+                    previous = starting_source
+                    if projection.is_file():
+                        with closing(sqlite3.connect(projection)) as store:
+                            try:
+                                previous = store.execute('SELECT materials,type_global FROM projection_state WHERE id=1').fetchone()
+                            except sqlite3.OperationalError:
+                                previous = None
+                    if current != previous:
+                        maintain_read_models(db_path, data_root, writes=[write] if write else None)
         except Exception:
             # Paid receipts and any earlier explicit commits remain successful.
             logging.getLogger(__name__).warning('题库资料已保存；展示资料未发布，请运行题库展示资料维护。')

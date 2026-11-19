@@ -49,7 +49,7 @@ class SourceQuestionLinkService:
 
     def _confirm_link(self, **fields: Any) -> dict[str, Any]:
         """The caller prepared the database; each link keeps its own transaction."""
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, projection_write_kind='exam_links') as conn:
             return _upsert_link(conn, confidence=1.0, status="confirmed", **fields)
 
     def suggest_link(
@@ -404,7 +404,7 @@ class SourceQuestionLinkService:
         self.initialize_database()
         session_id = _required_text(grading_session_id, "grading_session_id")
         unresolved_ids: list[str] = []
-        with connect(self.db_path) as conn:
+        with connect(self.db_path, projection_write_kind='exam_links') as conn:
             conn.execute("BEGIN IMMEDIATE")
             for change in reversed([dict(item) for item in changes]):
                 source_id = _required_text(

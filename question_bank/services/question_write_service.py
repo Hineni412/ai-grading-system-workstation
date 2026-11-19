@@ -453,7 +453,7 @@ class QuestionBankWriteService:
             copy_duplicate_analysis,
             link_new_question_duplicate,
         )
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
             conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute(
                 """
@@ -548,7 +548,8 @@ class QuestionBankWriteService:
         question_input: Any | None = None,
         derived_by_question: dict[int, Any] | None = None,
     ) -> bool:
-        with connect(self.db_path, data_root=self.data_root, external_connection=connection) as conn:
+        with connect(self.db_path, data_root=self.data_root, external_connection=connection,
+                     projection_write_kind='materials') as conn:
             if fill_missing_only and not conn.in_transaction:
                 conn.execute('BEGIN IMMEDIATE')
             question = conn.execute(
@@ -758,7 +759,8 @@ class QuestionBankWriteService:
         connection = batch.connection if batch is not None else None
         if connection is None:
             initialize_database(self.db_path, data_root=self.data_root)
-        with connect(self.db_path, data_root=self.data_root, external_connection=connection) as conn:
+        with connect(self.db_path, data_root=self.data_root, external_connection=connection,
+                     projection_write_kind='materials') as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
@@ -1014,7 +1016,7 @@ class QuestionBankWriteService:
             raise ValueError("Paper state version is required")
         paper_id = int(paper_id)
         desired = bool(deleted)
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
             conn.execute("BEGIN IMMEDIATE")
             current = _load_paper_state(conn, paper_id)
             if current is None:
@@ -1266,7 +1268,7 @@ class QuestionBankWriteService:
         normalized = {int(qid): str(text).strip() for qid, text in answers.items()}
         if not normalized or any(not text for text in normalized.values()):
             raise ValueError("Reference answers must be nonblank")
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
             conn.execute("BEGIN IMMEDIATE")
             changed: list[int] = []
             for question_id, text in normalized.items():
@@ -1303,7 +1305,7 @@ class QuestionBankWriteService:
     ) -> QuestionWriteResult:
         normalized = _normalize_tags(tags)
         question_id = int(question_id)
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='manual_tags') as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None or bool(state["is_deleted"]):
@@ -1362,7 +1364,7 @@ class QuestionBankWriteService:
         self, question_id: int, *, expected_revision: str,
         primary_type_key: str, secondary_type_keys: Iterable[str] = (),
     ) -> QuestionWriteResult:
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None or bool(state["is_deleted"]):
@@ -1391,7 +1393,7 @@ class QuestionBankWriteService:
 
         additions = _normalize_tags(tags)
         question_id = int(question_id)
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None or bool(state["is_deleted"]):
@@ -1449,7 +1451,7 @@ class QuestionBankWriteService:
     ) -> QuestionWriteResult:
         question_id = int(question_id)
         desired = bool(deleted)
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
             conn.execute("BEGIN IMMEDIATE")
             state = _load_question_state(conn, question_id)
             if state is None:

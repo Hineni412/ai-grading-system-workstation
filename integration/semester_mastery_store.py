@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 import pickle
 import sqlite3
+import zlib
 from contextlib import ExitStack, closing, contextmanager
 from hashlib import blake2b
+from itertools import chain
 from pathlib import Path
 
 from integration.data_generation import source_file_write_state
@@ -17,7 +19,7 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 _VALUE_PREFIX = b"SMV1\0"
 _KEY_STEP_EVIDENCE = "key-step-evidence-v3:"
 # Bump when the published projections change. Fitting uses the model's formula version.
-_PUBLICATION_VERSION = "semester-mastery-v4"
+_PUBLICATION_VERSION = "semester-mastery-v5"
 
 
 def _value_contexts(blob):
@@ -32,8 +34,19 @@ def _read_value(blob, contexts):
     return CurrentMastery(key, name, *body[:4], version, *body[4:])
 
 
-def _student_blob(student):
+def _previous_body(blob):
+    if blob is not None:
+        try:
+            return stored_blob(blob)
+        except (OSError, EOFError, TypeError, zlib.error):
+            # An unreadable derived row can be replaced by a fresh publication.
+            pass
+    return None
+
+
+def _student_blob(student, previous):
     """Keep unused prior-only points packed until a full diagnosis needs them."""
+    previous_body = _previous_body(previous)
     observed, unobserved = [], []
     for index, point in enumerate(student["weak_points"]):
         if point.get("source_question_refs") or (point.get("evidence_count") or 0) > 0:
@@ -42,10 +55,21 @@ def _student_blob(student):
             unobserved.append((index, point))
     payload = student
     if unobserved:
+        packed = None
+        if previous_body is not None:
+            try:
+                saved = pickle.loads(previous_body)
+            except (pickle.UnpicklingError, EOFError, ValueError):
+                saved = None
+            if isinstance(saved, dict):
+                packed = saved.get("_unobserved_weak_points")
+        body = pickle.dumps(unobserved, pickle.HIGHEST_PROTOCOL)
+        if body != _previous_body(packed):
+            packed = encode_stored_blob(body)
         payload = {**student, "weak_points": observed,
-            "_unobserved_weak_points": encode_stored_blob(
-                pickle.dumps(unobserved, pickle.HIGHEST_PROTOCOL))}
-    return encode_stored_blob(pickle.dumps(payload, pickle.HIGHEST_PROTOCOL))
+                   "_unobserved_weak_points": packed}
+    body = pickle.dumps(payload, pickle.HIGHEST_PROTOCOL)
+    return previous if body == previous_body else encode_stored_blob(body)
 
 
 def _student_profile(blob, *, include_unobserved):
@@ -67,6 +91,72 @@ def _profile_header(result):
     header["_student_index"] = [{"id": student["student_id"], "student_code": student["student_code"],
         "name": student["student_name"], "class_name": student["class_id"]} for student in result["students"]]
     return header
+
+
+def _key_step_responses(profile, key_step_data):
+    if key_step_data is None:
+        return
+    fields = ("student_id", "student_name", "student_code", "class_id")
+    header = {"sessions": key_step_data["sessions"],
+              "steps": key_step_data.get("steps") or {},
+              "stuck_counts": key_step_data.get("stuck_counts") or {},
+              "students": [{field: student[field] for field in fields}
+                           for student in key_step_data["students"]],
+              "score_profiles": profile["scope"].get("student_score_profiles") or {}}
+    for student, value in chain((("", header),), key_step_data["rows"].items()):
+        yield (_KEY_STEP_EVIDENCE + str(student), "key-step-evidence",
+               pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
+
+
+def _publish_student_views(connection, volume_id, kind, students):
+    removed = {student_id for (student_id,) in connection.execute(
+        "SELECT student_id FROM semester_mastery_students WHERE volume_id=? AND view_kind=?",
+        (volume_id, kind))}
+    for student in students:
+        student_id = student["student_id"]
+        key = (volume_id, kind, student_id)
+        if str(student_id) in removed:
+            removed.remove(str(student_id))
+            previous, = connection.execute(
+                "SELECT result_blob FROM semester_mastery_students WHERE volume_id=? AND view_kind=? AND student_id=?",
+                key).fetchone()
+            blob = _student_blob(student, previous)
+            if blob is not previous:
+                connection.execute(
+                    "UPDATE semester_mastery_students SET result_blob=? WHERE volume_id=? AND view_kind=? AND student_id=?",
+                    (blob, *key))
+        else:
+            connection.execute(
+                "INSERT INTO semester_mastery_students (volume_id,view_kind,student_id,result_blob) VALUES(?,?,?,?)",
+                (*key, _student_blob(student, None)))
+    connection.executemany(
+        "DELETE FROM semester_mastery_students WHERE volume_id=? AND view_kind=? AND student_id=?",
+        ((volume_id, kind, student_id) for student_id in removed))
+
+
+def _publish_responses(connection, volume_id, rows):
+    removed = {key for (key,) in connection.execute(
+        "SELECT request_key FROM semester_mastery_responses WHERE volume_id=?", (volume_id,))}
+    for request_key, validity, content in rows:
+        request_key = str(request_key)
+        key = (volume_id, request_key)
+        if request_key in removed:
+            removed.remove(request_key)
+            saved_validity, previous = connection.execute(
+                "SELECT validity,content FROM semester_mastery_responses WHERE volume_id=? AND request_key=?",
+                key).fetchone()
+            blob = previous if content == _previous_body(previous) else encode_stored_blob(content)
+            if blob is not previous or validity != saved_validity:
+                connection.execute(
+                    "UPDATE semester_mastery_responses SET validity=?,content=? WHERE volume_id=? AND request_key=?",
+                    (validity, blob, *key))
+        else:
+            connection.execute(
+                "INSERT INTO semester_mastery_responses (volume_id,request_key,validity,content) VALUES(?,?,?,?)",
+                (*key, validity, encode_stored_blob(content)))
+    connection.executemany(
+        "DELETE FROM semester_mastery_responses WHERE volume_id=? AND request_key=?",
+        ((volume_id, key) for key in removed))
 
 
 def _cause_revision(directory: Path) -> str:
@@ -532,8 +622,6 @@ class SemesterMasteryStore:
                     pickle.dumps(tuple(contexts), pickle.HIGHEST_PROTOCOL))
             if not keep_values:
                 connection.execute("DELETE FROM semester_mastery_values WHERE volume_id=?", (volume_id,))
-            connection.execute("DELETE FROM semester_mastery_students WHERE volume_id=?", (volume_id,))
-            connection.execute("DELETE FROM semester_mastery_responses WHERE volume_id=?", (volume_id,))
             metadata = []
             for kind, result in (("diagnosis", profile), ("overview", overview)):
                 metadata.append(encode_stored_blob(pickle.dumps(_profile_header(result), pickle.HIGHEST_PROTOCOL)))
@@ -548,36 +636,10 @@ class SemesterMasteryStore:
                 "published_at=datetime('now')", (volume_id, *expected, *metadata,
                     encode_stored_blob(pickle.dumps(mastery_inputs, pickle.HIGHEST_PROTOCOL)), contexts_blob),
             )
-            if key_step_data is not None:
-                fields = ("student_id", "student_name", "student_code", "class_id")
-                header = {"sessions": key_step_data["sessions"],
-                          "steps": key_step_data.get("steps") or {},
-                          "stuck_counts": key_step_data.get("stuck_counts") or {},
-                          "students": [{field: student[field] for field in fields}
-                                       for student in key_step_data["students"]],
-                          "score_profiles": profile["scope"].get("student_score_profiles") or {}}
-                records = [("", header), *key_step_data["rows"].items()]
-                connection.executemany(
-                    "INSERT INTO semester_mastery_responses "
-                    "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
-                    ((volume_id, _KEY_STEP_EVIDENCE + str(student), "key-step-evidence",
-                      sqlite3.Binary(encode_stored_blob(pickle.dumps(value, pickle.HIGHEST_PROTOCOL))))
-                     for student, value in records))
-            connection.executemany(
-                "INSERT INTO semester_mastery_responses "
-                "(volume_id,request_key,validity,content) VALUES(?,?,?,?)",
-                ((volume_id, str(key), validity, sqlite3.Binary(encode_stored_blob(content)))
-                 for key, validity, content in page_responses))
-            connection.executemany(
-                "INSERT INTO semester_mastery_responses (volume_id,request_key,validity,content) VALUES(?,?,?,?)",
-                ((volume_id, key, validity, sqlite3.Binary(content)) for key, validity, content in wrong_book_rows),
-            )
+            _publish_responses(connection, volume_id, chain(
+                _key_step_responses(profile, key_step_data), page_responses, wrong_book_rows))
             for kind, result in (("diagnosis", profile), ("overview", overview)):
-                connection.executemany(
-                    "INSERT INTO semester_mastery_students (volume_id,view_kind,student_id,result_blob) VALUES(?,?,?,?)",
-                    ((volume_id, kind, student["student_id"], _student_blob(student))
-                     for student in result["students"]),
-                )
+                _publish_student_views(connection, volume_id, kind, result["students"])
             if not keep_values:
                 def value_rows():
                     for (student, key), value in values.items():

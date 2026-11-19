@@ -174,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
                 logical_cpu_count=os.cpu_count() or 1,
                 limitations=(
                     "Only allowlisted SQLite connection boundaries are counted.",
+                    "Timing starts after the application's initial mastery publication.",
                     "Latency is machine-specific and is not a service-level objective.",
                     "The benchmark uses generated data and performs no optimization.",
                 ),

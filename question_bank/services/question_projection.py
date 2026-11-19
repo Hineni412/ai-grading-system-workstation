@@ -22,6 +22,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +35,42 @@ _BATCH = 500
 _LOCKS: dict[str, Any] = {}
 _LOCKS_GUARD = threading.Lock()
 _MAINTAINING: ContextVar[bool] = ContextVar('question_read_models_maintaining', default=False)
-_DEFERRED_WRITE: ContextVar[tuple[Path, Path | None] | None] = ContextVar('question_read_models_batch', default=None)
 _PROJECTION_STORE: ContextVar[tuple[Path, sqlite3.Connection] | None] = ContextVar('question_projection_store', default=None)
+
+
+@dataclass(frozen=True)
+class ProjectionWrite:
+    before: int
+    after: int
+    question_ids: set[int]
+    kind: str
+
+
+_DEFERRED_WRITE: ContextVar[tuple[Path, list[ProjectionWrite]] | None] = ContextVar(
+    'question_read_models_batch', default=None)
+
+
+def active_write_batch(db_path: Path) -> list[ProjectionWrite] | None:
+    batch = _DEFERRED_WRITE.get()
+    return batch[1] if batch and Path(db_path).resolve() == batch[0] else None
+
+
+def covered_question_ids(writes: list[ProjectionWrite], before: int, after: int
+                         ) -> tuple[set[int], set[int]] | None:
+    """Use write-side IDs only when they cover every intervening source revision."""
+    question_ids: set[int] = set()
+    candidate_ids: set[int] = set()
+    for write in writes:
+        if write.after <= before:
+            continue
+        if write.before != before or write.after > after:
+            return None
+        before = write.after
+        question_ids.update(write.question_ids)
+        if write.kind != 'exam_links':
+            candidate_ids.update(write.question_ids)
+    return (question_ids, candidate_ids) if before == after else None
+
 
 _PROFILE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS volume_exam_profile (
@@ -207,14 +242,14 @@ def display_source(bank: sqlite3.Connection) -> str:
                        _taxonomy_generation_token(), REPAIR_ROW_RULES], ensure_ascii=False)
 
 
-def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
+def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
+                         writes: list[ProjectionWrite] | None = None) -> None:
     """Update the existing display projections at the question-bank write boundary.
 
     This is also the explicit rebuild entry for a replaced bank or removed
     derived file. It never calls a model. Reads do not invoke this function.
     """
-    deferred = _DEFERRED_WRITE.get()
-    if _MAINTAINING.get() or (deferred and Path(db_path).resolve() == deferred[0]):
+    if _MAINTAINING.get() or active_write_batch(db_path) is not None:
         return
     from backend.jobs.question_bank_repair import refresh_repair_rows, REPAIR_ROW_RULES
     from question_bank.services.similar_question_ranker import maintain_similarity
@@ -230,6 +265,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
         with _lock(path), _projection_store(path) as store, closing(sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True)) as bank:
             bank.row_factory = sqlite3.Row
             bank.execute('PRAGMA busy_timeout=5000')
+            bank.execute('BEGIN')
             marker = display_source(bank)
             refresh_tags = True
             display_ready = False
@@ -254,11 +290,11 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
                 changed_ids: set[int] = set()
                 changed_keys: set[str] = set()
                 if display_ready:
-                    maintain_similarity(store, bank, db_path, root, marker)
+                    maintain_similarity(store, bank, db_path, root, marker, writes=writes or [])
                     return
                 refresh_projection(db_path, root, bank, refresh_tags=refresh_tags, changed_ids=changed_ids,
-                                   changed_keys=changed_keys)
-                refresh_exam_references(bank, db_path, root)
+                                   changed_keys=changed_keys, writes=writes)
+                refresh_exam_references(bank, db_path, root, writes=writes)
                 inventory = load_skill_inventory(bank, include_nodes=False)
                 reviews = {qid for qid, review in bank.execute(
                     'SELECT question_id,criteria_needs_review FROM proj.question_projection') if review}
@@ -299,7 +335,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None) -> None:
                 refresh_repair_rows(QuestionBankReadService(db_path, data_root=root),
                                     question_ids=changed_ids if affected_volumes is not None else None,
                                     display_source=marker)
-                maintain_similarity(store, bank, db_path, root, marker)
+                maintain_similarity(store, bank, db_path, root, marker, writes=writes or [])
             finally:
                 _ACTIVE_READ_SCOPE.reset(scope)
     finally:
@@ -314,13 +350,14 @@ def read_model_write_batch(db_path: Path, data_root: Path | None, *, require_rea
     if previous and previous[0] == source:
         yield
         return
-    token = _DEFERRED_WRITE.set((source, data_root))
+    writes: list[ProjectionWrite] = []
+    token = _DEFERRED_WRITE.set((source, writes))
     try:
         yield
     finally:
         _DEFERRED_WRITE.reset(token)
         try:
-            maintain_read_models(source, data_root)
+            maintain_read_models(source, data_root, writes=writes)
         except Exception:
             if require_ready:
                 raise
@@ -503,7 +540,8 @@ def _type_rows(bank: sqlite3.Connection, question_ids: list[int], release_id: st
 
 def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Connection,
                        *, refresh_tags: bool = False, changed_ids: set[int] | None = None,
-                       changed_keys: set[str] | None = None) -> Path:
+                       changed_keys: set[str] | None = None,
+                       writes: list[ProjectionWrite] | None = None) -> Path:
     """Bring the projection file up to date with ``question_versions``; return its path."""
     path = projection_path(db_path, data_root)
     with _lock(path):
@@ -541,10 +579,16 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                     and state[5] == type_global and not refresh_tags):
                 store.commit()
                 return path
+            rebuild = state is None or state[:4] != identity or state[4] > materials
+            selected = (covered_question_ids(writes, int(state[4]), materials)
+                        if writes and not rebuild and not refresh_tags and state[5] == type_global else None)
+            source_scope = ' AND q.id IN (SELECT value FROM json_each(?))' if selected is not None else ''
+            stored_scope = ' WHERE question_id IN (SELECT value FROM json_each(?))' if selected is not None else ''
+            parameters = (json.dumps(sorted(selected[0])),) if selected is not None else ()
             versions = {int(qid): int(version) for qid, version in bank.execute(
                 "SELECT q.id, COALESCE(v.version, 0) FROM questions q "
-                "LEFT JOIN question_versions v ON v.question_id = q.id WHERE q.is_deleted = 0")}
-            if state is None or state[:4] != identity or state[4] > materials:
+                "LEFT JOIN question_versions v ON v.question_id = q.id WHERE q.is_deleted = 0" + source_scope, parameters)}
+            if rebuild:
                 stored: dict[int, int] = {}
                 with store:
                     for table in ("question_projection", "question_projection_skill", "question_projection_type",
@@ -558,7 +602,7 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                     store.execute("INSERT OR REPLACE INTO projection_state VALUES (1, ?, ?, ?, ?, ?, ?)",
                                   (*identity, -1, -1))
             else:
-                stored = dict(store.execute("SELECT question_id, version FROM question_projection"))
+                stored = dict(store.execute("SELECT question_id, version FROM question_projection" + stored_scope, parameters))
             removed = [qid for qid in stored if qid not in versions]
             # A reader on an older snapshot never replaces rows a newer one wrote.
             changed = sorted(qid for qid, version in versions.items() if stored.get(qid, -1) < version)
@@ -566,12 +610,12 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                 changed_ids.update(changed)
                 changed_ids.update(removed)
             if changed_keys is not None:
-                selected = (json.dumps([*changed, *removed]),)
+                changed_parameters = (json.dumps([*changed, *removed]),)
                 for table, column in (('question_projection_skill', 'skill_key'),
                                       ('question_projection_type', 'type_key'),
                                       ('question_projection_knowledge', 'knowledge_key')):
                     changed_keys.update(str(row[0]) for row in store.execute(
-                        f'SELECT {column} FROM {table} WHERE question_id IN (SELECT value FROM json_each(?))', selected))
+                        f'SELECT {column} FROM {table} WHERE question_id IN (SELECT value FROM json_each(?))', changed_parameters))
             for start in range(0, len(changed), _BATCH):
                 batch = changed[start:start + _BATCH]
                 batch_parameters = (json.dumps(batch),)
@@ -587,8 +631,11 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                         payload = json.loads(row[13])
                         changed_keys.update(payload.get('skills', {}))
                         changed_keys.update(payload.get('knowledge', []))
-                candidate_rows, candidate_targets, original_keys = _candidate_filter_rows(db_path, data_root, batch, release_id)
-                originals = _original_identity_rows(bank, data_root or db_path.parent.parent, batch, original_keys)
+                candidate_batch = batch if selected is None else [qid for qid in batch if qid in selected[1]]
+                candidate_rows, candidate_targets, originals = [], [], []
+                if candidate_batch:
+                    candidate_rows, candidate_targets, original_keys = _candidate_filter_rows(db_path, data_root, candidate_batch, release_id)
+                    originals = _original_identity_rows(bank, data_root or db_path.parent.parent, candidate_batch, original_keys)
                 changed_texts = [qid for qid in batch if old_texts.get(qid) != texts.get(qid)]
                 changed_stems = [qid for qid in batch if qid not in old_texts or old_texts[qid][0] != texts[qid][0]]
                 wording_profiles, wording_characters = _wording_rows(bank, changed_stems) if changed_stems else ([], [])
@@ -600,7 +647,8 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                     store.execute('DELETE FROM question_text_fts WHERE rowid IN (SELECT value FROM json_each(?))',
                                   (json.dumps(changed_texts),))
                     for table in ("question_candidate_filter", "question_candidate_target"):
-                        store.execute(f"DELETE FROM {table} WHERE question_id IN ({marks})", batch)
+                        store.execute(f"DELETE FROM {table} WHERE question_id IN (SELECT value FROM json_each(?))",
+                                      (json.dumps(candidate_batch),))
                     for table in ('question_wording_profile', 'question_wording_character'):
                         store.execute(f'DELETE FROM {table} WHERE question_id IN (SELECT value FROM json_each(?))',
                                       (json.dumps(changed_stems),))
@@ -669,7 +717,8 @@ def _data_version(bank: sqlite3.Connection, domain: str) -> int:
     return int(row[0]) if row else 0
 
 
-def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: Path | None) -> None:
+def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
+                            *, writes: list[ProjectionWrite] | None = None) -> None:
     """Keep per-question entrance-reference assessments inside the projection file.
 
     Every input moves with ``question_versions`` (tags, evidence, paper rows
@@ -714,24 +763,59 @@ def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: 
         if previous and all(previous.get(k) == v for k, v in quick.items()):
             return
         store.executescript(_SCHEMA)
+        comparable = bool(previous and all(previous.get(key) == value for key, value in quick.items()
+                                          if key != 'materials'))
+        selected = (covered_question_ids(writes, previous['materials'], quick['materials'])
+                    if writes and comparable and 'materials' in previous else None)
+        if selected is not None and writes and all(
+                write.kind in {'manual_tags', 'exam_links'} or not write.question_ids
+                for write in writes if write.after > previous['materials']):
+            ids = (json.dumps(sorted(selected[0])),)
+            states = store.execute("SELECT json_extract(assessment,'$.status') FROM question_exam_reference "
+                                   'WHERE question_id IN (SELECT value FROM json_each(?))', ids).fetchall()
+            # Manual tag replacement preserves primary types. Neither write
+            # changes paper membership, duplicate roots, or ordinary difficulty.
+            if len(states) == len(selected[0]) and all(status == 'ordinary' for (status,) in states):
+                with store:
+                    store.execute('UPDATE question_exam_reference SET version=('
+                                  'SELECT version FROM question_projection p WHERE p.question_id=question_exam_reference.question_id) '
+                                  'WHERE question_id IN (SELECT value FROM json_each(?))', ids)
+                    store.execute('INSERT OR REPLACE INTO exam_reference_state VALUES (1,?)',
+                                  (json.dumps({**previous, **quick}, ensure_ascii=False, sort_keys=True),))
+                return
         stored = {int(qid): (int(version), int(root)) for qid, version, root in store.execute(
-            "SELECT question_id, version, alias_root FROM question_exam_reference")}
-        if (previous and all(previous.get(key) == value for key, value in quick.items() if key != 'materials')
-                and all(group['members'] for group in previous.get('groups', []))):
-            live = {int(qid): int(version) for qid, version in bank.execute(
-                "SELECT q.id,COALESCE(v.version,0) FROM questions q JOIN papers p ON p.id=q.paper_id "
-                "LEFT JOIN question_versions v ON v.question_id=q.id "
-                "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'")}
-            removed_ids = set(stored) - live.keys()
+            'SELECT question_id, version, alias_root FROM question_exam_reference')}
+        if not stored:
+            selected = None
+        known_ids = selected[0] if selected is not None else None
+        parameters = (json.dumps(sorted(known_ids)),) if known_ids is not None else ()
+        restriction = ' WHERE question_id IN (SELECT value FROM json_each(?))' if parameters else ''
+        # The base projection just published the same question versions. An
+        # unchanged question can keep its prior reference version, even when a
+        # change to its duplicate group forces a new assessment.
+        versions = dict(store.execute('SELECT question_id, version FROM question_projection' + restriction, parameters))
+
+        def version(qid):
+            if known_ids is not None and qid not in known_ids and qid in stored:
+                return stored[qid][0]
+            return versions.get(qid, 0)
+
+        if comparable and all(group['members'] for group in previous.get('groups', [])):
+            scope = ' AND q.id IN (SELECT value FROM json_each(?))' if parameters else ''
+            live = {int(qid) for (qid,) in bank.execute(
+                "SELECT q.id FROM questions q JOIN papers p ON p.id=q.paper_id "
+                "WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'" + scope, parameters)}
+            removed_ids = (set(stored) if known_ids is None else stored.keys() & known_ids) - live
             references = {int(row['id']) for row in bank.execute(
                 "SELECT * FROM papers WHERE is_exam_reference AND COALESCE(import_status,'')<>'deleted'")
                 if is_entrance_paper(dict(row)) and is_shenzhen_paper(dict(row))}
             old_references = {pid for group in previous.get('groups', []) for pid in group['paper_ids']}
             if (removed_ids and references == old_references
-                    and all(qid in stored and stored[qid][0] == version for qid, version in live.items())
-                    and not any(root in removed_ids for qid, (_version, root) in stored.items() if qid in live)
-                    and all(live.get(int(qid)) == version for group in previous.get('groups', [])
-                            for qid, version in group['members'].items())):
+                    and all(qid in stored and stored[qid][0] == version(qid) for qid in live)
+                    and not any((root in removed_ids) != (qid in removed_ids)
+                                for qid, (_version, root) in stored.items())
+                    and not any(int(qid) in removed_ids for group in previous.get('groups', [])
+                                for qid in group['members'])):
                 with store:
                     for start in range(0, len(removed_ids), _BATCH):
                         batch = sorted(removed_ids)[start:start + _BATCH]
@@ -741,15 +825,12 @@ def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: 
                                   (json.dumps({**previous, **quick}, ensure_ascii=False, sort_keys=True),))
                 return
         state = load_reference_state(bank)
-        versions = {int(qid): int(version) for qid, version in bank.execute(
-            "SELECT q.id, COALESCE(v.version, 0) FROM questions q "
-            "LEFT JOIN question_versions v ON v.question_id = q.id WHERE q.is_deleted = 0")}
         refs = ExamReferences(state["papers"], state["members"], state["rows"], None,
                               aliases=state["aliases"], numbers=state["numbers"])
         basis = {**quick, "groups": [{
             "id": group["id"], "paper_ids": sorted(group["paper_ids"]),
             "year": group["year"], "weight": group["weight"], "used": bool(group["used"]),
-            "members": {str(qid): versions.get(qid, 0) for qid in group["question_ids"]},
+            "members": {str(qid): version(qid) for qid in group["question_ids"]},
         } for group in sorted(refs.groups, key=lambda group: group["id"])]}
         basis['summary'] = refs.summary()
         active = set(state["rows"])
@@ -762,11 +843,11 @@ def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: 
             changed = sorted(active)
         else:
             changed = [qid for qid in sorted(active)
-                       if stored.get(qid, (-1, 0))[0] != versions.get(qid, 0)]
-            affected = {stored[qid][1] for qid in changed if qid in stored}
+                       if stored.get(qid) != (version(qid), state['aliases'].get(qid, qid))]
+            affected = {stored[qid][1] for qid in [*changed, *removed] if qid in stored}
             affected |= {state["aliases"].get(qid, qid) for qid in changed}
             changed = sorted(set(changed)
-                             | {qid for qid, (_, root) in stored.items() if root in affected}
+                             | {qid for qid, (_, root) in stored.items() if qid in active and root in affected}
                              | {qid for qid in active
                                 if state["aliases"].get(qid, qid) in affected})
         if not changed and not removed:
@@ -824,7 +905,7 @@ def refresh_exam_references(bank: sqlite3.Connection, db_path: Path, data_root: 
             refs.type_names = {
                 key: short_node_name(str((nodes.get(key) or {}).get("display_name") or key))
                 for key in dict.fromkeys(primary_types.values())}
-        rows_out = [(qid, versions.get(qid, 0), int(state["aliases"].get(qid, qid)),
+        rows_out = [(qid, version(qid), int(state["aliases"].get(qid, qid)),
                      json.dumps(refs.assess(qid), ensure_ascii=False, separators=(",", ":")))
                     for qid in changed]
         with store:

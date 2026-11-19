@@ -610,19 +610,30 @@ def _evidence_parts(data, bank_map, snapshot):
             result[item_ref] = resolved
     return result
 
+
+def _pre_exam_cutoff(session):
+    from datetime import timedelta
+    from question_bank.mastery.current import _parse_datetime
+
+    when = None if session.get("is_deleted") else _parse_datetime(session.get("created_at"))
+    # 严格早于本场，不纳入本场作答。
+    return when - timedelta(seconds=1) if when is not None else None
+
+
 def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data, *, target_keys):
     """各题型在本场之前的班级当前掌握度（组卷同款口径，只算本场参考学生）。
     任何一步不可用都返回空表，按考前无数据处理，不阻断页面。"""
-    from datetime import timedelta
     import sqlite3
     from integration.diagnosis_profile_service import DiagnosisProfileService
     from question_bank.current_knowledge import CurrentKnowledgeUnavailable
     from collections import defaultdict
-    from question_bank.mastery.current import _parse_datetime
     from question_bank.solution_evidence.part_assessments import reading
     session = repositories.sessions.get_grading_session(int(session_id)) or {}
     volume = str(session.get("curriculum_volume_id") or "").strip()
     if not volume or bank_path is None or data_root is None or not data.students or not target_keys:
+        return {}
+    cutoff = _pre_exam_cutoff(session)
+    if cutoff is None:
         return {}
     reference = frozenset(str(s.student_id) for s in data.students)
     try:
@@ -632,11 +643,6 @@ def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data, 
                                               grading_db=repositories,
                                               question_bank_connection=connection,
                                               data_root=data_root)
-            session_time = _parse_datetime(
-                service.mastery_session_times(exam_scope=exam_scope).get(str(session_id)))
-            if session_time is None:
-                return {}
-            cutoff = session_time - timedelta(seconds=1)  # 严格早于本场，不纳入本场作答
             per_student = service.semester_mastery_means({"exam_scope": exam_scope},
                 as_of=cutoff, evidence_until=cutoff,
                 allowed_student_ids=reference, target_keys=target_keys)
@@ -736,30 +742,61 @@ def _stamp(path):
 
 
 def _paper_review_signature(db, session_id, reports_dir):
-    """试卷评价全部只读输入的廉价签名；任一输入文件变化即重新计算。"""
-    from pathlib import Path
+    """Track this exam and the semester evidence that can inform its evaluation."""
     from backend.class_analysis import ClassAnalysisStateStore
+    from backend.file_access import ControlledFileForbidden, stored_file_location
     from backend.repositories.access import as_grading_repositories
-    from backend.session_analysis import infer_data_root, question_bank_db_path
+    from backend.score_import.context import import_context_path
+    from backend.session_analysis import _source_session_dir, infer_data_root, question_bank_db_path
+    from integration.data_generation import data_version_token, data_versions, database_change_stamp
     from path_manager import resolve_stored_file_path
+    from question_bank.mastery.current import _parse_datetime
     from question_bank.solution_evidence.evidence_snapshot import snapshot_path
-    from integration.data_generation import data_version_token, database_change_stamp
 
     repositories = as_grading_repositories(db)
+    session_id = int(session_id)
     db_path = repositories.db_path
     bank_path = question_bank_db_path(db_path)
     data_root = infer_data_root(db_path)
-    session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
-    origins = (data_version_token(db_path, 'results') or database_change_stamp(db_path),
-               (data_version_token(bank_path, 'materials', 'training_records')
-                or database_change_stamp(bank_path)) if bank_path and bank_path.exists() else None)
+    session_row = repositories.sessions.get_grading_session(session_id) or {}
+    versions = data_versions(db_path) or {}
     paths = [ClassAnalysisStateStore(reports_dir)._path(session_id)]
     if session_row.get("rubric_path"):
         paths.append(resolve_stored_file_path(session_row["rubric_path"], data_root=data_root))
     if data_root is not None:
-        paths.append(snapshot_path(data_root / "config" / "uploaded", session_id))
-    return ("local_content_v1_type_names_v1", int(session_id), origins, tuple((str(path), _stamp(path)) if path is not None else None
-                 for path in paths), _code_stamps())
+        uploaded = data_root / "config" / "uploaded"
+        paths.extend((snapshot_path(uploaded, session_id),
+                      import_context_path(data_root / "templates", session_id)))
+        if session_row.get("answer_key_path"):
+            try:
+                paths.append(stored_file_location(session_row["answer_key_path"],
+                                                  root=data_root, data_root=data_root))
+            except ControlledFileForbidden:
+                pass  # Compatibility paths remain covered by the exam revision.
+        if session_row.get("source_paper_sha256"):
+            paths.append(_source_session_dir(data_root, session_id) / "active.json")
+    if versions.get("mastery-tracking") == 1:
+        relevant_sessions = [session_id]
+        active_ids = ""
+        volume = str(session_row.get("curriculum_volume_id") or "").strip()
+        cutoff = _pre_exam_cutoff(session_row)
+        if volume and cutoff is not None and bank_path is not None and data_root is not None:
+            history, active_ids = repositories.sessions.paper_review_history(volume)
+            for prior_id, created_at in history:
+                when = _parse_datetime(created_at)
+                if when is not None and when <= cutoff:
+                    relevant_sessions.append(prior_id)
+                    paths.append(snapshot_path(uploaded, prior_id))
+        db_stat = db_path.stat()
+        grading = (str(db_path.resolve()), db_stat.st_dev, db_stat.st_ino,
+                   versions.get("mastery-global", 0), active_ids,
+                   tuple((sid, versions.get(f"mastery-session:{sid}", 0)) for sid in relevant_sessions))
+    else:
+        grading = data_version_token(db_path, "results") or database_change_stamp(db_path)
+    bank = ((data_version_token(bank_path, "materials", "training_records")
+             or database_change_stamp(bank_path)) if bank_path is not None else None)
+    return ("pre_exam_sources_v1", session_id, grading, bank,
+            tuple((str(path), _stamp(path)) for path in paths), _code_stamps())
 
 
 def _code_stamps():

@@ -14,7 +14,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from question_bank.stored_json import encode_stored_blob, load_stored_json, stored_blob
+from question_bank.stored_json import load_stored_json, stored_blob
 
 SUMMARY_PREFIX = "wrong-book:"
 SUMMARY_VERSION = "wrong-book-v5-local-loss"
@@ -60,7 +60,7 @@ def _source(ref):
 
 
 def prepare_summaries(profile, connection, *, db_path, volume_id):
-    """Compute a batch once, using the same frozen identities as diagnosis."""
+    """Prepare response bodies using the same frozen identities as diagnosis."""
     from question_bank.recommendation.personalized import _difficulty_plan
     from question_bank.solution_evidence.part_assessments import load_profiles
     from backend.students.wrong_question_parts import independent_calculation
@@ -226,8 +226,8 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
                 parts.append(part)
             items[source] = parts
         results.append((str(student["student_id"]), items))
-    return [(SUMMARY_PREFIX + sid, SUMMARY_VERSION,
-             encode_stored_blob(pickle.dumps(items, pickle.HIGHEST_PROTOCOL))) for sid, items in results]
+    return [(SUMMARY_PREFIX + sid, SUMMARY_VERSION, pickle.dumps(items, pickle.HIGHEST_PROTOCOL))
+            for sid, items in results]
 
 
 def _training_references(connection, students, volume_id):

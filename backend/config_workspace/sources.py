@@ -16,7 +16,7 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ContextManager, Literal
@@ -463,6 +463,7 @@ class ConfigSourceService:
             source_path = source_dir / f"source{suffix}"
             registry = _OwnedFileRegistry(self._files)
             digest = hashlib.sha256()
+            prefix = b""
             size_bytes = 0
             completed = False
             try:
@@ -476,7 +477,10 @@ class ConfigSourceService:
                         if size_bytes > self.max_upload_bytes:
                             raise ConfigSourceTooLargeError()
                         stream.write(chunk)
-                        digest.update(chunk)
+                        if answer_suffix is None:
+                            digest.update(chunk)
+                            if len(prefix) < 1024:
+                                prefix += chunk[:1024 - len(prefix)]
                     stream.flush()
                 if size_bytes <= 0:
                     raise ConfigSourceInvalidError()
@@ -484,7 +488,7 @@ class ConfigSourceService:
                 # 两份原文件都随来源归档；公开试卷大小仍只计题目文件。
                 answer_bytes: bytes | None = None
                 answer_source_file: str | None = None
-                if answer_safe_filename is not None:
+                if answer_suffix is not None:
                     if (
                         answer_size is None
                         or answer_size <= 0
@@ -498,14 +502,13 @@ class ConfigSourceService:
                     _validate_magic(answer_bytes[:1024], answer_suffix)
                     self._files.atomic_write_bytes(temporary_path, paper_content)
                     size_bytes = len(paper_content)
-                    digest = hashlib.sha256(paper_content)
+                    source_sha256 = hashlib.sha256(paper_content).hexdigest()
                     answer_source_file = f"answer-source{answer_suffix}"
                     _write_bytes_atomic(source_dir / answer_source_file, answer_bytes,
                                         registry=registry, filesystem=self._files)
                 else:
-                    _validate_magic(
-                        self._files.read_bytes(temporary_path)[:1024], suffix
-                    )
+                    _validate_magic(prefix, suffix)
+                    source_sha256 = digest.hexdigest()
                 registry.register(source_path, manifest_owned=True)
                 self._files.replace(temporary_path, source_path)
 
@@ -533,7 +536,6 @@ class ConfigSourceService:
                     _strip_embedded_question_section_heading(block)
                     _align_question_type_with_visible_blank(block)
                 questions = _question_previews(blocks, asset_files)
-                source_sha256 = digest.hexdigest()
                 manifest_path = source_dir / "manifest.json"
                 registry.register(manifest_path, manifest_owned=True)
                 expected_roles = _expected_inventory_roles(
@@ -554,8 +556,14 @@ class ConfigSourceService:
                     or set(registered_names) != set(expected_roles)
                 ):
                     raise ConfigSourceInvalidError()
-                file_inventory: dict[str, dict[str, Any]] = {}
-                for owned_name in sorted(expected_roles):
+                file_inventory: dict[str, dict[str, Any]] = {
+                    source_path.name: {
+                        "role": "source",
+                        "size_bytes": size_bytes,
+                        "sha256": source_sha256,
+                    },
+                }
+                for owned_name in sorted(expected_roles.keys() - {source_path.name}):
                     content = self._files.read_bytes(
                         self._owned_path(source_dir, owned_name)
                     )
@@ -564,13 +572,6 @@ class ConfigSourceService:
                         "size_bytes": len(content),
                         "sha256": hashlib.sha256(content).hexdigest(),
                     }
-                source_inventory = file_inventory.get(source_path.name)
-                if source_inventory != {
-                    "role": "source",
-                    "size_bytes": size_bytes,
-                    "sha256": source_sha256,
-                }:
-                    raise ConfigSourceInvalidError()
                 owned_names = sorted({*expected_roles, "manifest.json"})
                 manifest = {
                     "version": 2,
@@ -606,18 +607,9 @@ class ConfigSourceService:
                 if len((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")) > self.max_manifest_bytes:
                     raise ConfigSourceInvalidError()
                 with session_config_lock(self.upload_config_dir, clean_session_id):
-                    guard = activation_guard() if activation_guard is not None else None
-                    if guard is None:
-                        record = self._activate_source_locked(
-                            clean_session_id, source_dir, manifest_path, manifest,
-                            clean_source_id, source_revision,
-                        )
-                    else:
-                        with guard:
-                            record = self._activate_source_locked(
-                                clean_session_id, source_dir, manifest_path, manifest,
-                                clean_source_id, source_revision,
-                            )
+                    guard = activation_guard() if activation_guard is not None else nullcontext()
+                    with guard:
+                        record = self._activate_source_locked(manifest_path, manifest)
                 completed = True
                 return record
             except ConfigSourceError:
@@ -630,25 +622,20 @@ class ConfigSourceService:
 
     def _activate_source_locked(
         self,
-        session_id: int,
-        source_dir: Path,
         manifest_path: Path,
         manifest: dict[str, Any],
-        source_id: str,
-        source_revision: str,
     ) -> ConfigSourceRecord:
-        self._assert_controlled_directory(source_dir)
-        self._assert_controlled_path(manifest_path)
-        active_path = self._active_path(session_id)
+        self._assert_controlled_directory(manifest_path.parent)
+        active_path = self._active_path(manifest["session_id"])
         self._assert_controlled_path(active_path)
         self._files.write_json_atomic(manifest_path, manifest)
-        record = self._record_from_manifest(manifest_path, manifest)
         final_manifest = self._read_json_object(manifest_path)
         final_metadata = self._metadata_from_manifest(manifest_path, final_manifest)
-        self._validate_generation_integrity(final_metadata)
+        self._validate_activation_inventory(final_metadata)
+        record = self._record_from_metadata(final_metadata)
         self._files.write_json_atomic(
             active_path,
-            {"source_id": source_id, "source_revision": source_revision},
+            {"source_id": manifest["source_id"], "source_revision": manifest["source_revision"]},
         )
         return record
 
@@ -1409,18 +1396,21 @@ class ConfigSourceService:
                 return ()
         return tuple(pending_source_ids)
 
-    def _validate_generation_integrity(
+    def _validate_activation_inventory(
         self,
         metadata: _ConfigSourceMetadata,
     ) -> None:
         try:
             for filename, inventory_entry in sorted(metadata.file_inventory.items()):
+                if inventory_entry["role"] == "source":
+                    # The upload owns and atomically installs these exact bytes.
+                    continue
                 path = self._owned_path(metadata.manifest_path.parent, filename)
                 content = self._files.read_bytes(path)
                 self._validate_inventory_content(metadata, filename, content)
                 if hashlib.sha256(content).hexdigest() != inventory_entry["sha256"]:
                     raise ConfigSourceInvalidError()
-                if inventory_entry["role"] not in {"source", "answer_source"}:
+                if inventory_entry["role"] != "answer_source":
                     _image_type(content)
         except ConfigSourceError:
             raise
@@ -1665,15 +1655,6 @@ class ConfigSourceService:
                 )
                 whole_page_files.append(output.name)
             return blocks, document_text, asset_files, whole_page_files
-
-    def _record_from_manifest(
-        self,
-        manifest_path: Path,
-        manifest: dict[str, Any],
-    ) -> ConfigSourceRecord:
-        return self._record_from_metadata(
-            self._metadata_from_manifest(manifest_path, manifest)
-        )
 
     def _metadata_from_manifest(
         self,

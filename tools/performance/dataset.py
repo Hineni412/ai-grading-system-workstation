@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import gc
 import json
+import os
 import sqlite3
 import tempfile
 from collections.abc import Iterable, Iterator
@@ -10,11 +12,12 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
-from types import FunctionType
+from threading import RLock
 
 from backend.performance.metrics import instrument_sqlite_connection
 from backend.schema_migrations import ensure_schema_current
 from backend.repositories.db_manager import DBManager
+from integration.data_generation import reset_commit_generations
 from question_bank.current_knowledge import (
     CurrentKnowledgeResolver,
     ensure_checked_in_current_standard,
@@ -24,6 +27,7 @@ from question_bank.knowledge_graph_release.loader import (
     load_release,
     load_taxonomy_catalog_for_release,
 )
+from question_bank.services.question_projection import maintain_read_models
 from question_bank.taxonomy.curriculum_catalog import (
     eligible_curriculum_knowledge_nodes,
 )
@@ -34,6 +38,7 @@ _BENCHMARK_KNOWLEDGE_TERM_COUNT = 50
 _BENCHMARK_CURRICULUM_VOLUME_ID = "bnu24-math-g9-upper"
 _GENERATED_TIME = "generated-time"
 _SQLITE_CONNECT = sqlite3.connect
+_PATH_MANAGER_LOCK = RLock()
 _PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUB"
     "AScY42YAAAAASUVORK5CYII="
@@ -76,9 +81,10 @@ LARGE = ScaleDefinition("large_5pct", 1, 25, 2, 7_500, 500, 5)
 SCALES = (SMALL, MEDIUM, LARGE)
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(slots=True, repr=False)
 class BenchmarkPaths:
     project_root: Path = field(repr=False)
+    materialized_mastery: bool = field(default=False, init=False, repr=False)
 
     @classmethod
     def from_root(cls, root: Path) -> BenchmarkPaths:
@@ -260,8 +266,8 @@ def build_benchmark_dataset(
 
     with _explicit_path_manager(paths):
         _initialize_grading_database(paths.db_path)
-    _initialize_question_bank_database(paths.qb_db_path)
-    ensure_checked_in_current_standard(paths.qb_db_path)
+        _initialize_question_bank_database(paths.qb_db_path)
+        ensure_checked_in_current_standard(paths.qb_db_path)
 
     _write_session_rubrics(paths, scale)
     _populate_grading_database(paths.db_path, scale)
@@ -273,6 +279,8 @@ def build_benchmark_dataset(
         asset_path=asset_path.relative_to(paths.data_root).as_posix(),
         preview_path=preview_path.relative_to(paths.data_root).as_posix(),
     )
+    with _explicit_path_manager(paths):
+        maintain_read_models(paths.qb_db_path, paths.data_root)
     backup_paths = _write_backup_metadata(paths, scale.backups, int(seed))
 
     _checkpoint(paths.db_path)
@@ -351,13 +359,25 @@ def _validate_scale(scale: ScaleDefinition) -> None:
 @contextmanager
 def _explicit_path_manager(paths: BenchmarkPaths) -> Iterator[None]:
     import path_manager
+    from question_bank.taxonomy.governance import get_taxonomy_governance
 
-    previous = path_manager._instance
-    path_manager._instance = paths
-    try:
-        yield
-    finally:
-        path_manager._instance = previous
+    with _PATH_MANAGER_LOCK:
+        previous = path_manager._instance
+        previous_root = os.environ.get("AI_GRADING_DATA_DIR")
+        path_manager._instance = paths
+        os.environ["AI_GRADING_DATA_DIR"] = str(paths.data_root)
+        get_taxonomy_governance.cache_clear()
+        try:
+            yield
+        finally:
+            get_taxonomy_governance.cache_clear()
+            reset_commit_generations()
+            gc.collect()
+            path_manager._instance = previous
+            if previous_root is None:
+                os.environ.pop("AI_GRADING_DATA_DIR", None)
+            else:
+                os.environ["AI_GRADING_DATA_DIR"] = previous_root
 
 
 def _initialize_grading_database(db_path: Path) -> None:
@@ -373,17 +393,7 @@ def _initialize_grading_database(db_path: Path) -> None:
 
 def _initialize_question_bank_database(db_path: Path) -> None:
     _prepare_generated_schema("question_bank", db_path)
-    isolated_globals = dict(initialize_database.__globals__)
-    isolated_globals["connect"] = _configured_sqlite_connection
-    isolated_initialize = FunctionType(
-        initialize_database.__code__,
-        isolated_globals,
-        initialize_database.__name__,
-        initialize_database.__defaults__,
-        initialize_database.__closure__,
-    )
-    isolated_initialize.__kwdefaults__ = initialize_database.__kwdefaults__
-    isolated_initialize(db_path)
+    initialize_database(db_path)
 
 
 def _prepare_generated_schema(target: str, db_path: Path) -> None:

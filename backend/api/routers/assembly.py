@@ -65,8 +65,7 @@ from question_bank.services.question_read_service import (
 router = APIRouter(prefix="/api/question-assembly", tags=["question-assembly"])
 NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 _LEADING_SCORE = re.compile(r"^[（(]\s*(\d+)\s*分\s*[）)]")
-# Whole-result cache: keyed on the diagnosis key + request body + exclusions +
-# question-bank commit generation, stored as pickle bytes with single-flight.
+# Whole-result cache for the diagnosis, recent originals and selection rules.
 _ASSISTANT_CACHE = ResultCache(limit=16)
 _EXAM_QUESTIONS_CACHE = ResultCache(limit=8)
 _PUBLISHED_EXAM_BASIS = "assembly-exam-basis-v1"
@@ -110,8 +109,19 @@ def _exam_basis_key(service, classes, volume, *, publication_week=None):
     )
 
 
-def _candidate_data_version(db_path):
-    return data_version_token(db_path, "materials", "training_records", "training_ops") or commit_generation(db_path)
+def _candidate_data_version(db_path, *, purpose, recent_activity_count):
+    domains = ("materials", "training_records")
+    if purpose == "training" and recent_activity_count:
+        # Recent practices use completed marking as well as published evidence.
+        # Handouts only exclude graded exams, independent of export metadata.
+        domains += ("training_ops",)
+    return data_version_token(db_path, *domains) or commit_generation(db_path)
+
+
+def _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys):
+    minimum, maximum, recent, purpose = selection
+    return (diagnosis_key, uploaded, data_version, (float(minimum), float(maximum), recent, purpose),
+            None if target_keys is None else tuple(target_keys))
 
 
 def _default_candidates_key(classes):
@@ -236,14 +246,16 @@ def compute_assistant_candidates(
     else:
         diagnosis_key = key_fn(scope=scope, exam_scope=exam_scope)
     uploaded = _uploaded_generation(diagnosis_service)
-    data_version = _candidate_data_version(read_service.db_path)
+    selection = (difficulty_min, difficulty_max, recent_activity_count, purpose)
+    data_version = _candidate_data_version(read_service.db_path, purpose=purpose,
+                                           recent_activity_count=recent_activity_count)
+    conditions = _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys)
     if (isinstance(diagnosis_service, DiagnosisProfileService)
             and not (session_ids or chapter_id or teaching_progress_chapter_id or question_type)
-            and (difficulty_min, difficulty_max, recent_activity_count, purpose) == _DEFAULT_ASSEMBLY_SELECTION
-            and target_keys):
+            and selection == _DEFAULT_ASSEMBLY_SELECTION and target_keys):
         result = _read_prepared_assembly(
             diagnosis_service, curriculum_volume_id, _default_candidates_key(class_ids),
-            (diagnosis_key, uploaded, data_version, target_keys),
+            conditions,
         )
         if result is not None:
             return result
@@ -264,18 +276,12 @@ def compute_assistant_candidates(
         (
             "assistant-shortlist",
             str(read_service.db_path.resolve(strict=False)),
-            data_version,
             publication,
-            diagnosis_key,
-            uploaded,
+            conditions,
             tuple(class_ids), tuple(session_ids),
             chapter_id,
             teaching_progress_chapter_id,
-            None if target_keys is None else tuple(target_keys),
             question_type,
-            difficulty_min,
-            difficulty_max,
-            recent_activity_count, purpose,
         ),
         _compute_for_cache,
     )
@@ -301,8 +307,8 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
     recommendations = PersonalizedRecommendationModule(db_path=db_path, data_root=service.data_root)
     exam_scope = {"mode": "semester", "session_ids": [], "curriculum_volume_id": volume}
     uploaded = _uploaded_generation(service)
-    version = _candidate_data_version(db_path)
     difficulty_min, difficulty_max, recent_activity_count, purpose = _DEFAULT_ASSEMBLY_SELECTION
+    version = _candidate_data_version(db_path, purpose=purpose, recent_activity_count=recent_activity_count)
     scopes = [roster, *([name] for name in roster)] if len(roster) > 1 else [roster]
     for classes in scopes:
         # The pane still chooses the target. A row is read only for a matching target and rules.
@@ -328,8 +334,9 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
             )
         except (ValueError, PersonalizedRecommendationError):
             continue
-        key = (service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope,
-                                             publication_week=publication_week), uploaded, version, target_keys)
+        diagnosis_key = service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope,
+                                                       publication_week=publication_week)
+        key = _candidate_conditions(diagnosis_key, uploaded, version, _DEFAULT_ASSEMBLY_SELECTION, target_keys)
         yield (_default_candidates_key(classes), json.dumps(key), pickle.dumps(result, pickle.HIGHEST_PROTOCOL))
 
 

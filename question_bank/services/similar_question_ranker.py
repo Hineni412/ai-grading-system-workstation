@@ -286,35 +286,46 @@ def _feature_terms(question):
             yield _posting("p", topic)
 
 
-def maintain_similarity(store, bank, db_path, data_root, marker):
+def maintain_similarity(store, bank, db_path, data_root, marker, *, writes=()):
     """Publish changed visible questions and their exact ranking inputs atomically."""
     from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
+    from question_bank.services.question_projection import covered_question_ids
     from question_bank.services.question_read_service import _load_page_tags
 
     if not store.execute("SELECT 1 FROM sqlite_master WHERE name='similarity_state'").fetchone():
         store.executescript('BEGIN;\n' + _SIMILARITY_SCHEMA)
-    saved = store.execute("SELECT source FROM similarity_state WHERE id=1").fetchone()
+    saved = store.execute("SELECT source,document_count,token_count FROM similarity_state WHERE id=1").fetchone()
     if saved and saved[0] == marker:
         return
     old = json.loads(saved[0]) if saved else None
     new = json.loads(marker)
+    rebuild = not old or old[0] != new[0] or old[1] > new[1] or old[2:] != new[2:]
+    selected = covered_question_ids(writes, old[1], new[1]) if writes and not rebuild else None
+    source_scope = ' AND q.id IN (SELECT value FROM json_each(?))' if selected is not None else ''
+    stored_scope = ' WHERE question_id IN (SELECT value FROM json_each(?))' if selected is not None else ''
+    parameters = (json.dumps(sorted(selected[0])),) if selected is not None else ()
     versions = dict(bank.execute("""
         SELECT q.id, COALESCE(v.version, 0) FROM questions q
         LEFT JOIN papers p ON p.id=q.paper_id LEFT JOIN question_versions v ON v.question_id=q.id
         WHERE COALESCE(q.is_deleted, 0)=0 AND COALESCE(p.import_status, '') <> 'deleted'
-    """))
-    existing = dict(store.execute("SELECT question_id,version FROM similarity_question"))
-    rebuild = not old or old[0] != new[0] or old[1] > new[1] or old[2:] != new[2:]
-    changed = [qid for qid, version in versions.items() if rebuild or existing.get(qid) != version]
+    """ + source_scope, parameters))
+    existing = {qid: (version, tokens) for qid, version, tokens in store.execute(
+        "SELECT question_id,version,token_count FROM similarity_question" + stored_scope, parameters)}
+    changed = [qid for qid, version in versions.items() if rebuild or existing.get(qid, (None, 0))[0] != version]
     removed = existing.keys() - versions.keys()
     try:
         resolver = CurrentKnowledgeResolver.from_connection(bank) if changed else None
     except CurrentKnowledgeUnavailable:
         resolver = None
+    document_count, token_count = saved[1:] if selected is not None else (0, 0)
     with store:
         for qid in [*removed, *changed]:
             if qid in existing:
                 store.execute("DELETE FROM similarity_postings WHERE rowid=?", (qid,))
+                token_count -= existing[qid][1]
+            else:
+                document_count += 1
+        document_count -= len(removed)
         store.executemany("DELETE FROM similarity_question WHERE question_id=?", ((qid,) for qid in removed))
         for start in range(0, len(changed), 500):
             batch = changed[start:start + 500]
@@ -325,6 +336,7 @@ def maintain_similarity(store, bank, db_path, data_root, marker):
                                                    connection=bank, data_root=data_root)
             for question in questions:
                 words = tokens(question.text)
+                token_count += len(words)
                 postings = [*set(_feature_terms(question)), *(_posting("g", g) for g in question.text_grams),
                             *(_posting("w", word) for word in words)]
                 tags = {dim: sorted(values) for dim, values in question.tags.items()
@@ -335,8 +347,11 @@ def maintain_similarity(store, bank, db_path, data_root, marker):
                                json.dumps(parts), len(question.text_grams), len(words)))
                 store.execute("INSERT INTO similarity_postings(rowid,terms) VALUES (?,?)",
                               (question.qid, " ".join(postings)))
-        store.execute("INSERT OR REPLACE INTO similarity_state "
-                      "SELECT 1,?,COUNT(*),COALESCE(SUM(token_count),0) FROM similarity_question", (marker,))
+        if selected is None:
+            document_count, token_count = store.execute(
+                "SELECT COUNT(*),COALESCE(SUM(token_count),0) FROM similarity_question").fetchone()
+        store.execute("INSERT OR REPLACE INTO similarity_state VALUES (1,?,?,?)",
+                      (marker, document_count, token_count))
 
 
 def _stored_question(row):
