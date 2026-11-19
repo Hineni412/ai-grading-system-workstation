@@ -672,6 +672,38 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     manifest = json.loads((source_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["answer_safe_filename"] == "answer.pdf"
     assert all(item["answer"] for item in manifest["asset_files"].values())
+    inventory = manifest["file_inventory"]
+    assert inventory["source.pdf"]["role"] == "source"
+    assert inventory["answer-source.pdf"]["role"] == "answer_source"
+    assert (source_dir / "source.pdf").read_bytes() == paper_bytes
+    assert (source_dir / "answer-source.pdf").read_bytes() == answer_bytes
+    for name, item in inventory.items():
+        data = (source_dir / name).read_bytes()
+        assert (item["size_bytes"], item["sha256"]) == (len(data), hashlib.sha256(data).hexdigest())
+    for question_id, assets in manifest["asset_files"].items():
+        for kind, name in assets.items():
+            if name:
+                assert (inventory[name]["question_id"], inventory[name]["asset_kind"]) == (question_id, kind)
+    assert [inventory[name]["page_index"] for name in manifest["whole_page_files"]] == [1]
+
+    from backend.config_workspace.secure_fs import SecureRootFilesystem
+    write_json = SecureRootFilesystem.write_json_atomic
+
+    def fail_active_write(self, path, value):
+        if path.name == "active.json":
+            raise OSError("TEST active source write interrupted")
+        return write_json(self, path, value)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(SecureRootFilesystem, "write_json_atomic", fail_active_write)
+        failed = client.post(
+            f"/api/sessions/{session_id}/config/sources",
+            content=paper_bytes + answer_bytes,
+            headers={"x-upload-filename": "paper.pdf", "x-answer-filename": "answer.pdf",
+                     "x-answer-size": str(len(answer_bytes))},
+        )
+    assert failed.status_code == 422
+    assert service.load_active_public(session_id=session_id)["source_revision"] == body["source_revision"]
     # 表格题号（1-3）共用同一张答案表裁图。
     table_crops = {
         qid: (source_dir / entry["answer"]).read_bytes()

@@ -522,21 +522,19 @@ class SessionRepositoryGateway:
         with self._sessions.session(read_only=True) as session:
             return SessionRepository(session).get_grading_session(session_id)
 
-    def paper_review_history(self, volume_id: str) -> tuple[list, str]:
+    def paper_review_history(self, volume_id: str) -> tuple[list, frozenset[int]]:
         """Read the grading metadata needed to identify pre-exam evidence."""
         with self._sessions.session(read_only=True) as session, session.transaction():
             rows = session.connection.execute(
-                "SELECT id, created_at FROM grading_sessions "
+                "SELECT id, created_at, rubric_path FROM grading_sessions "
                 "WHERE curriculum_volume_id=? AND is_deleted=0 ORDER BY id",
                 (volume_id,),
             ).fetchall()
             # Compatibility training requests can identify a semester by
             # referenced exam IDs. Scores in those other exams are not inputs.
-            active_ids = session.connection.execute(
-                "SELECT group_concat(id) FROM (SELECT id FROM grading_sessions "
-                "WHERE is_deleted=0 ORDER BY id)"
-            ).fetchone()[0]
-            return [tuple(row) for row in rows], active_ids or ""
+            active_ids = frozenset(row[0] for row in session.connection.execute(
+                "SELECT id FROM grading_sessions WHERE is_deleted=0"))
+            return [tuple(row) for row in rows], active_ids
 
     def session_deletion_impact(self, session_id: int) -> dict[str, Any]:
         with self._sessions.session(read_only=True) as session:

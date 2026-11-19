@@ -329,6 +329,17 @@ def test_current_schema_contract_does_not_replace_migration_checksum_validation(
 
 
 def test_failed_migration_rolls_back_its_partial_schema(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    sources = migrate_db.MigrationFile.from_path(
+        PROJECT_ROOT / "migrations" / "question_bank" / "065_paper_review_sources.sql"
+    )
+    assert not migrate_db._check_destructive(sources)
+    assert migrate_db._check_destructive(
+        replace(sources, sql=sources.sql + "\nDELETE FROM training_evidence_records;"))
+    assert migrate_db._check_destructive(
+        replace(sources, sql=sources.sql.replace("scope=NEW.scope AND ", "")))
+
     database = tmp_path / "grading.db"
     migrations = tmp_path / "migrations"
     migrations.mkdir()

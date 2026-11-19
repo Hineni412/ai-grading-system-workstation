@@ -498,11 +498,13 @@ class ConfigSourceService:
                     staged = self._files.read_bytes(temporary_path)
                     paper_content = staged[: size_bytes - answer_size]
                     answer_bytes = staged[size_bytes - answer_size :]
+                    del staged
                     _validate_magic(paper_content[:1024], suffix)
                     _validate_magic(answer_bytes[:1024], answer_suffix)
                     self._files.atomic_write_bytes(temporary_path, paper_content)
                     size_bytes = len(paper_content)
                     source_sha256 = hashlib.sha256(paper_content).hexdigest()
+                    del paper_content
                     answer_source_file = f"answer-source{answer_suffix}"
                     _write_bytes_atomic(source_dir / answer_source_file, answer_bytes,
                                         registry=registry, filesystem=self._files)
@@ -529,9 +531,7 @@ class ConfigSourceService:
                 except asyncio.CancelledError:
                     await parse_task
                     raise
-                self._enforce_asset_budget(
-                    source_dir, asset_files, whole_page_files, blocks=blocks
-                )
+                del answer_bytes
                 for block in blocks:
                     _strip_embedded_question_section_heading(block)
                     _align_question_type_with_visible_blank(block)
@@ -556,22 +556,13 @@ class ConfigSourceService:
                     or set(registered_names) != set(expected_roles)
                 ):
                     raise ConfigSourceInvalidError()
-                file_inventory: dict[str, dict[str, Any]] = {
-                    source_path.name: {
-                        "role": "source",
-                        "size_bytes": size_bytes,
-                        "sha256": source_sha256,
-                    },
+                budgeted_assets = {
+                    filename for entry in asset_files.values()
+                    for filename in entry.values() if filename
                 }
-                for owned_name in sorted(expected_roles.keys() - {source_path.name}):
-                    content = self._files.read_bytes(
-                        self._owned_path(source_dir, owned_name)
-                    )
-                    file_inventory[owned_name] = {
-                        **expected_roles[owned_name],
-                        "size_bytes": len(content),
-                        "sha256": hashlib.sha256(content).hexdigest(),
-                    }
+                file_inventory = self._staged_inventory(
+                    source_path, size_bytes, source_sha256, expected_roles, budgeted_assets
+                )
                 owned_names = sorted({*expected_roles, "manifest.json"})
                 manifest = {
                     "version": 2,
@@ -628,11 +619,9 @@ class ConfigSourceService:
         self._assert_controlled_directory(manifest_path.parent)
         active_path = self._active_path(manifest["session_id"])
         self._assert_controlled_path(active_path)
+        metadata = self._metadata_from_manifest(manifest_path, manifest)
+        record = self._record_from_metadata(metadata)
         self._files.write_json_atomic(manifest_path, manifest)
-        final_manifest = self._read_json_object(manifest_path)
-        final_metadata = self._metadata_from_manifest(manifest_path, final_manifest)
-        self._validate_activation_inventory(final_metadata)
-        record = self._record_from_metadata(final_metadata)
         self._files.write_json_atomic(
             active_path,
             {"source_id": manifest["source_id"], "source_revision": manifest["source_revision"]},
@@ -741,34 +730,39 @@ class ConfigSourceService:
             finally:
                 parser_registry.cleanup()
 
-    def _enforce_asset_budget(
+    def _staged_inventory(
         self,
-        source_dir: Path,
-        asset_files: dict[str, dict[str, str | None]],
-        whole_page_files: Sequence[str],
-        *,
-        blocks: Sequence[dict[str, Any]] = (),
-    ) -> None:
-        names = [
-            filename
-            for entry in asset_files.values()
-            for filename in entry.values()
-            if isinstance(filename, str) and filename
-        ] + list(whole_page_files) + [
-            item["filename"] for item in _ambiguous_assets_from_blocks(blocks)
-        ]
+        source_path: Path,
+        source_size: int,
+        source_sha256: str,
+        roles: dict[str, dict[str, Any]],
+        budgeted_assets: set[str],
+    ) -> dict[str, dict[str, Any]]:
+        inventory = {source_path.name: {
+            "role": "source", "size_bytes": source_size, "sha256": source_sha256,
+        }}
         total_bytes = 0
         total_pixels = 0
-        for name in dict.fromkeys(names):
-            content = self._files.read_bytes(self._owned_path(source_dir, name))
-            width, height = _image_dimensions(content)
-            image_pixels = width * height
-            if len(content) > self.max_image_bytes or image_pixels > self.max_image_pixels:
+        for name in sorted(roles.keys() - {source_path.name}):
+            role = roles[name]
+            content = self._files.read_bytes(self._owned_path(source_path.parent, name))
+            size = len(content)
+            if not size:
                 raise ConfigSourceInvalidError()
-            total_bytes += len(content)
-            total_pixels += image_pixels
-            if total_bytes > self.max_total_image_bytes or total_pixels > self.max_total_image_pixels:
-                raise ConfigSourceInvalidError()
+            if role["role"] != "answer_source":
+                if name in budgeted_assets or role["role"] != "question_asset":
+                    width, height = _image_dimensions(content)
+                    pixels = width * height
+                    total_bytes += size
+                    total_pixels += pixels
+                    if (size > self.max_image_bytes or pixels > self.max_image_pixels
+                            or total_bytes > self.max_total_image_bytes
+                            or total_pixels > self.max_total_image_pixels):
+                        raise ConfigSourceInvalidError()
+                else:
+                    _image_type(content)
+            inventory[name] = {**role, "size_bytes": size, "sha256": hashlib.sha256(content).hexdigest()}
+        return inventory
 
     def load(
         self,
@@ -1395,27 +1389,6 @@ class ConfigSourceService:
             except SecureFilesystemError:
                 return ()
         return tuple(pending_source_ids)
-
-    def _validate_activation_inventory(
-        self,
-        metadata: _ConfigSourceMetadata,
-    ) -> None:
-        try:
-            for filename, inventory_entry in sorted(metadata.file_inventory.items()):
-                if inventory_entry["role"] == "source":
-                    # The upload owns and atomically installs these exact bytes.
-                    continue
-                path = self._owned_path(metadata.manifest_path.parent, filename)
-                content = self._files.read_bytes(path)
-                self._validate_inventory_content(metadata, filename, content)
-                if hashlib.sha256(content).hexdigest() != inventory_entry["sha256"]:
-                    raise ConfigSourceInvalidError()
-                if inventory_entry["role"] != "answer_source":
-                    _image_type(content)
-        except ConfigSourceError:
-            raise
-        except Exception:
-            raise ConfigSourceInvalidError() from None
 
     def _validate_inventory_content(
         self,
@@ -3259,10 +3232,11 @@ def _image_dimensions(content: bytes) -> tuple[int, int]:
     try:
         with Image.open(io.BytesIO(content)) as image:
             width, height = image.size
+            image_format = str(image.format or "").upper()
             image.verify()
     except Exception:
         raise ConfigSourceInvalidError() from None
-    if width <= 0 or height <= 0:
+    if image_format not in _IMAGE_FORMATS or width <= 0 or height <= 0:
         raise ConfigSourceInvalidError()
     return int(width), int(height)
 

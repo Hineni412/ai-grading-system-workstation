@@ -484,6 +484,43 @@ def training_scope(connection, draft_id):
             frozenset(int(session) for session in scope.get("session_ids", [])))
 
 
+def backfill_training_scopes(connection):
+    """Record legacy training scopes at initialization; drafts are immutable."""
+    pending = connection.execute(
+        "SELECT evidence_id,json_extract(source_json,'$.draft_id') FROM training_evidence_records "
+        "WHERE status='active' AND mastery_volume_id IS NULL").fetchall()
+    scopes = {}
+    for evidence_id, draft_id in pending:
+        if draft_id not in scopes:
+            try:
+                volume, sessions = training_scope(connection, str(draft_id or ""))
+            except (ValueError, TypeError, AttributeError):
+                continue  # The original compatibility reader still handles this record.
+            scopes[draft_id] = volume, json.dumps(sorted(sessions))
+        connection.execute(
+            "UPDATE training_evidence_records SET mastery_volume_id=?,mastery_session_ids_json=? "
+            "WHERE evidence_id=?", (*scopes[draft_id], evidence_id))
+
+
+def training_scope_version(connection, volume, active_session_ids, cutoff):
+    """Latest training change in the volume or a matching legacy scope, before cutoff."""
+    # SQLite treats naive timestamps as UTC, while the calculator uses UTC+8.
+    # Use an indexed superset, then apply the calculator's exact time contract.
+    sql_time = "COALESCE(julianday(occurred_at),0)<=julianday(?,'+8 hours')"
+    if connection.execute(
+            "SELECT 1 FROM training_evidence_records WHERE status='active' "
+            f"AND mastery_volume_id IS NULL AND {sql_time} LIMIT 1", (cutoff.isoformat(),)).fetchone():
+        return None
+    age = cutoff.astimezone(UTC) - datetime(1, 1, 1, tzinfo=UTC)
+    microseconds = (age.days * 86400 + age.seconds) * 1_000_000 + age.microseconds
+    scopes = [f"volume:{volume}", *(f"session:{sid}" for sid in sorted(active_session_ids))]
+    return tuple((scope, version) for scope, version in connection.execute(
+        "SELECT scopes.value,(SELECT revision FROM paper_review_training_revisions r "
+        "WHERE r.scope=scopes.value AND r.occurred_us<=? ORDER BY r.occurred_us DESC LIMIT 1) "
+        "FROM json_each(?) AS scopes ORDER BY scopes.key",
+        (microseconds, json.dumps(scopes))) if version is not None)
+
+
 def _saved_training_target_keys(resolver, stable_key: str) -> tuple[str, ...]:
     targets = resolver.resolve(stable_key)
     return tuple(dict.fromkeys(target.stable_key for target in targets)) or (stable_key,)

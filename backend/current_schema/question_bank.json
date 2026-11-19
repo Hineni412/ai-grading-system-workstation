@@ -35,6 +35,7 @@
     "CREATE TABLE mastery_v2_spot_checks (\n    evaluation_id TEXT NOT NULL,\n    item_hash TEXT NOT NULL,\n    decision TEXT NOT NULL CHECK (decision IN ('accepted', 'rejected')),\n    teacher_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY(evaluation_id, item_hash),\n    CHECK (TRIM(teacher_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    FOREIGN KEY(evaluation_id, item_hash)\n        REFERENCES mastery_v2_evaluation_items(evaluation_id, item_hash)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE paper_permanent_delete_receipts (\n    request_token TEXT PRIMARY KEY,\n    request_fingerprint TEXT NOT NULL,\n    result_json TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n)",
     "CREATE TABLE paper_question_occurrences (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    paper_id INTEGER NOT NULL,\n    question_id INTEGER NOT NULL,\n    question_number TEXT NOT NULL,\n    match_kind TEXT NOT NULL DEFAULT 'exact'\n        CHECK (match_kind IN ('exact')),\n    signature TEXT NOT NULL DEFAULT '',\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    FOREIGN KEY(paper_id) REFERENCES papers(id),\n    FOREIGN KEY(question_id) REFERENCES questions(id)\n)",
+    "CREATE TABLE paper_review_training_revisions (\n    scope TEXT NOT NULL,\n    occurred_us INTEGER NOT NULL,\n    revision INTEGER NOT NULL,\n    PRIMARY KEY(scope, occurred_us)\n) WITHOUT ROWID",
     "CREATE TABLE papers (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                title TEXT,\n                source_file TEXT,\n                year TEXT,\n                province TEXT,\n                city TEXT,\n                district TEXT,\n                exam_type TEXT,\n                grade TEXT,\n                semester TEXT,\n                textbook_version TEXT,\n                import_status TEXT,\n                content_fingerprint TEXT,\n                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))\n            , deleted_at TEXT, deleted_from_status TEXT, delete_operation_id TEXT, folder_name TEXT, is_exam_reference INTEGER NOT NULL DEFAULT 0 CHECK (is_exam_reference IN (0, 1)), year_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (year_confirmed IN (0, 1)))",
     "CREATE TABLE personalized_paper_batch_items (\n    batch_run_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    item_order INTEGER NOT NULL CHECK (item_order >= 1),\n    status TEXT NOT NULL DEFAULT 'pending'\n        CHECK (status IN ('pending', 'running', 'succeeded', 'failed')),\n    paper_instance_id TEXT,\n    error_code TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY(batch_run_id, student_id),\n    CHECK (\n        (status IN ('pending', 'running') AND paper_instance_id IS NULL AND error_code IS NULL)\n        OR (status = 'succeeded' AND paper_instance_id IS NOT NULL AND error_code IS NULL)\n        OR (status = 'failed' AND paper_instance_id IS NULL AND error_code IS NOT NULL)\n    ),\n    FOREIGN KEY(batch_run_id)\n        REFERENCES personalized_paper_batches(batch_run_id)\n        ON DELETE CASCADE,\n    FOREIGN KEY(paper_instance_id)\n        REFERENCES personalized_paper_instances(paper_instance_id)\n        ON DELETE RESTRICT\n)",
     "CREATE TABLE personalized_paper_batches (\n    batch_run_id TEXT PRIMARY KEY,\n    operation_token TEXT NOT NULL UNIQUE,\n    operation_fingerprint TEXT NOT NULL,\n    request_json TEXT NOT NULL,\n    draft_id TEXT NOT NULL,\n    draft_revision INTEGER NOT NULL CHECK (draft_revision >= 1),\n    paper_batch_id TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'creating'\n        CHECK (status IN ('creating', 'complete', 'partial', 'failed', 'cancelled')),\n    requested_count INTEGER NOT NULL DEFAULT 0 CHECK (requested_count >= 0),\n    succeeded_count INTEGER NOT NULL DEFAULT 0 CHECK (succeeded_count >= 0),\n    failed_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_count >= 0),\n    manifest_path TEXT,\n    bundle_path TEXT,\n    frozen_bundle_path TEXT,\n    created_by TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(batch_run_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(operation_fingerprint) = 64),\n    CHECK (length(draft_id) = 64),\n    CHECK (length(paper_batch_id) = 64),\n    FOREIGN KEY(draft_id)\n        REFERENCES personalized_recommendation_drafts(draft_id)\n        ON DELETE RESTRICT\n)",
@@ -68,7 +69,7 @@
     "CREATE TABLE semester_assembly_cause_questions (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    status TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, question_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
     "CREATE TABLE semester_assembly_cause_students (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id),\n    FOREIGN KEY (volume_id, session_id, question_id)\n        REFERENCES semester_assembly_cause_questions(volume_id, session_id, question_id) ON DELETE CASCADE\n)",
     "CREATE TABLE semester_assembly_error_records (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    student_id TEXT NOT NULL,\n    question_id TEXT NOT NULL,\n    record_order INTEGER NOT NULL,\n    kind TEXT,\n    category TEXT,\n    pattern TEXT,\n    pattern_status TEXT,\n    step_id TEXT,\n    step_ids_json TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id, record_order),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
-    "CREATE TABLE semester_mastery_publications (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    profile_blob BLOB NOT NULL,\n    overview_blob BLOB NOT NULL,\n    published_at TEXT NOT NULL DEFAULT (datetime('now'))\n, fit_inputs_blob BLOB, value_contexts_blob BLOB, assembly_ready INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE semester_mastery_publications (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    profile_blob BLOB NOT NULL,\n    overview_blob BLOB NOT NULL,\n    published_at TEXT NOT NULL DEFAULT (datetime('now'))\n, fit_inputs_blob BLOB, value_contexts_blob BLOB, assembly_ready INTEGER NOT NULL DEFAULT 0, student_source TEXT, scope_revision TEXT)",
     "CREATE TABLE semester_mastery_responses (\n    volume_id TEXT NOT NULL,\n    request_key TEXT NOT NULL,\n    validity TEXT NOT NULL,\n    content BLOB NOT NULL,\n    PRIMARY KEY (volume_id, request_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_students (\n    volume_id TEXT NOT NULL,\n    view_kind TEXT NOT NULL CHECK (view_kind IN ('diagnosis', 'overview')),\n    student_id TEXT NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, view_kind, student_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_updates (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    requested_at TEXT NOT NULL DEFAULT (datetime('now'))\n, observed_revision TEXT NOT NULL DEFAULT '')",
@@ -84,7 +85,7 @@
     "CREATE TABLE training_criterion_heads (\n    question_id INTEGER PRIMARY KEY,\n    current_version_id TEXT NOT NULL,\n    approved_version_id TEXT,\n    current_source_hash TEXT NOT NULL,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(current_source_hash) = 64),\n    FOREIGN KEY(question_id) REFERENCES questions(id),\n    FOREIGN KEY(current_version_id)\n        REFERENCES training_criterion_versions(version_id),\n    FOREIGN KEY(approved_version_id)\n        REFERENCES training_criterion_versions(version_id)\n)",
     "CREATE TABLE \"training_criterion_versions\" (\n    version_id TEXT PRIMARY KEY,\n    question_id INTEGER NOT NULL,\n    version_number INTEGER NOT NULL CHECK (version_number >= 1),\n    parent_version_id TEXT,\n    source_content_hash TEXT NOT NULL,\n    schema_version TEXT NOT NULL\n        CHECK (\n            schema_version IN (\n                'training-criteria-draft-v1',\n                'judgment-points-v1'\n            )\n        ),\n    status TEXT NOT NULL\n        CHECK (\n            status IN (\n                'proposed', 'approved', 'rejected', 'superseded', 'stale'\n            )\n        ),\n    source_kind TEXT NOT NULL\n        CHECK (\n            source_kind IN (\n                'combined_model',\n                'confirmed_rubric_adapter',\n                'teacher_manual',\n                'backfill'\n            )\n        ),\n    source_reference TEXT NOT NULL,\n    criteria_json TEXT NOT NULL,\n    criteria_hash TEXT NOT NULL,\n    quality_status TEXT NOT NULL\n        CHECK (quality_status IN ('passed', 'failed')),\n    quality_codes_json TEXT NOT NULL DEFAULT '[]',\n    created_by TEXT NOT NULL,\n    decision_by TEXT,\n    decision_note TEXT,\n    decided_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    criteria_evidence_version_id TEXT,\n    UNIQUE(question_id, version_number),\n    UNIQUE(question_id, source_kind, source_reference),\n    CHECK (length(version_id) = 64),\n    CHECK (length(source_content_hash) = 64),\n    CHECK (length(criteria_hash) = 64),\n    CHECK (TRIM(source_reference) <> ''),\n    CHECK (\n        (typeof(criteria_json) = 'blob' AND substr(criteria_json, 1, 2) = x'1f8b')\n        OR json_valid(criteria_json)\n    ),\n    CHECK (json_valid(quality_codes_json)),\n    FOREIGN KEY(question_id) REFERENCES questions(id)\n)",
     "CREATE TABLE training_evidence_outbox (\n    outbox_id TEXT PRIMARY KEY,\n    evidence_id TEXT NOT NULL,\n    submission_id TEXT NOT NULL,\n    submission_revision INTEGER NOT NULL CHECK (submission_revision >= 1),\n    task_item_code TEXT NOT NULL,\n    source_review_revision INTEGER NOT NULL\n        CHECK (source_review_revision >= 1),\n    action TEXT NOT NULL CHECK (action IN ('publish', 'withdraw')),\n    payload_hash TEXT NOT NULL,\n    payload_json TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending'\n        CHECK (status IN ('pending', 'delivering', 'delivered', 'failed')),\n    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),\n    error_code TEXT,\n    actor_ref TEXT NOT NULL CHECK (TRIM(actor_ref) <> ''),\n    reason TEXT NOT NULL CHECK (TRIM(reason) <> ''),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    delivered_at TEXT,\n    CHECK (length(outbox_id) = 64),\n    CHECK (length(evidence_id) = 64),\n    CHECK (length(payload_hash) = 64),\n    CHECK (json_valid(payload_json)),\n    UNIQUE(evidence_id, source_review_revision, action),\n    FOREIGN KEY(submission_id) REFERENCES training_submissions(submission_id)\n        ON DELETE RESTRICT\n)",
-    "CREATE TABLE \"training_evidence_records\" (\n    evidence_id TEXT PRIMARY KEY,\n    submission_id TEXT NOT NULL,\n    submission_revision INTEGER NOT NULL CHECK (submission_revision >= 1),\n    task_item_code TEXT NOT NULL,\n    source_review_revision INTEGER NOT NULL\n        CHECK (source_review_revision >= 1),\n    status TEXT NOT NULL CHECK (status IN ('active', 'withdrawn')),\n    student_id TEXT NOT NULL CHECK (TRIM(student_id) <> ''),\n    stable_key TEXT NOT NULL CHECK (TRIM(stable_key) <> ''),\n    occurred_at TEXT,\n    achieved_points INTEGER,\n    total_points INTEGER,\n    coverage_ratio REAL,\n    difficulty_weight REAL,\n    evidence_weight REAL,\n    expected_minutes INTEGER,\n    criterion_version_id TEXT NOT NULL,\n    criterion_hash TEXT NOT NULL,\n    payload_hash TEXT NOT NULL,\n    final_points_json TEXT NOT NULL,\n    teacher_corrections_json TEXT NOT NULL,\n    source_json TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(evidence_id) = 64),\n    CHECK (length(criterion_version_id) = 64),\n    CHECK (length(criterion_hash) = 64),\n    CHECK (length(payload_hash) = 64),\n    CHECK (json_valid(final_points_json)),\n    CHECK (json_valid(teacher_corrections_json)),\n    CHECK (json_valid(source_json)),\n    CHECK (\n        (\n            status = 'active'\n            AND occurred_at IS NOT NULL\n            AND achieved_points IS NOT NULL\n            AND total_points IS NOT NULL\n            AND total_points > 0\n            AND achieved_points >= 0\n            AND achieved_points <= total_points\n            AND coverage_ratio IS NOT NULL\n            AND coverage_ratio >= 0.0\n            AND coverage_ratio <= 1.0\n            AND difficulty_weight IS NOT NULL\n            AND difficulty_weight > 0.0\n            AND evidence_weight IS NOT NULL\n            AND evidence_weight > 0.0\n            AND (expected_minutes IS NULL OR expected_minutes > 0)\n        )\n        OR status = 'withdrawn'\n    ),\n    UNIQUE(submission_id, submission_revision, task_item_code),\n    FOREIGN KEY(submission_id) REFERENCES training_submissions(submission_id)\n        ON DELETE RESTRICT\n)",
+    "CREATE TABLE \"training_evidence_records\" (\n    evidence_id TEXT PRIMARY KEY,\n    submission_id TEXT NOT NULL,\n    submission_revision INTEGER NOT NULL CHECK (submission_revision >= 1),\n    task_item_code TEXT NOT NULL,\n    source_review_revision INTEGER NOT NULL\n        CHECK (source_review_revision >= 1),\n    status TEXT NOT NULL CHECK (status IN ('active', 'withdrawn')),\n    student_id TEXT NOT NULL CHECK (TRIM(student_id) <> ''),\n    stable_key TEXT NOT NULL CHECK (TRIM(stable_key) <> ''),\n    occurred_at TEXT,\n    achieved_points INTEGER,\n    total_points INTEGER,\n    coverage_ratio REAL,\n    difficulty_weight REAL,\n    evidence_weight REAL,\n    expected_minutes INTEGER,\n    criterion_version_id TEXT NOT NULL,\n    criterion_hash TEXT NOT NULL,\n    payload_hash TEXT NOT NULL,\n    final_points_json TEXT NOT NULL,\n    teacher_corrections_json TEXT NOT NULL,\n    source_json TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), mastery_volume_id TEXT, mastery_session_ids_json TEXT,\n    CHECK (length(evidence_id) = 64),\n    CHECK (length(criterion_version_id) = 64),\n    CHECK (length(criterion_hash) = 64),\n    CHECK (length(payload_hash) = 64),\n    CHECK (json_valid(final_points_json)),\n    CHECK (json_valid(teacher_corrections_json)),\n    CHECK (json_valid(source_json)),\n    CHECK (\n        (\n            status = 'active'\n            AND occurred_at IS NOT NULL\n            AND achieved_points IS NOT NULL\n            AND total_points IS NOT NULL\n            AND total_points > 0\n            AND achieved_points >= 0\n            AND achieved_points <= total_points\n            AND coverage_ratio IS NOT NULL\n            AND coverage_ratio >= 0.0\n            AND coverage_ratio <= 1.0\n            AND difficulty_weight IS NOT NULL\n            AND difficulty_weight > 0.0\n            AND evidence_weight IS NOT NULL\n            AND evidence_weight > 0.0\n            AND (expected_minutes IS NULL OR expected_minutes > 0)\n        )\n        OR status = 'withdrawn'\n    ),\n    UNIQUE(submission_id, submission_revision, task_item_code),\n    FOREIGN KEY(submission_id) REFERENCES training_submissions(submission_id)\n        ON DELETE RESTRICT\n)",
     "CREATE TABLE training_evidence_sync_events (\n    event_id TEXT PRIMARY KEY,\n    operation_token TEXT NOT NULL UNIQUE,\n    operation_fingerprint TEXT NOT NULL,\n    submission_id TEXT NOT NULL,\n    submission_revision INTEGER NOT NULL CHECK (submission_revision >= 1),\n    source_review_revision INTEGER NOT NULL\n        CHECK (source_review_revision >= 1),\n    action TEXT NOT NULL CHECK (action IN ('publish', 'withdraw')),\n    actor_ref TEXT NOT NULL CHECK (TRIM(actor_ref) <> ''),\n    reason TEXT NOT NULL CHECK (TRIM(reason) <> ''),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(event_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(operation_fingerprint) = 64),\n    FOREIGN KEY(submission_id) REFERENCES training_submissions(submission_id)\n        ON DELETE RESTRICT\n)",
     "CREATE TABLE training_exports (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            task_id INTEGER NOT NULL,\n            variant_id INTEGER,\n            audience TEXT NOT NULL\n                CHECK (audience IN ('student', 'teacher', 'bundle')),\n            export_format TEXT NOT NULL,\n            output_path TEXT,\n            status TEXT NOT NULL DEFAULT 'pending'\n                CHECK (status IN ('pending', 'succeeded', 'failed')),\n            error_message TEXT,\n            retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            FOREIGN KEY(task_id) REFERENCES training_tasks(id),\n            FOREIGN KEY(variant_id) REFERENCES training_variants(id)\n        )",
     "CREATE TABLE training_feedback_snapshots (\n    feedback_id TEXT PRIMARY KEY,\n    submission_id TEXT NOT NULL,\n    submission_revision INTEGER NOT NULL CHECK (submission_revision >= 1),\n    source_review_revision INTEGER NOT NULL\n        CHECK (source_review_revision >= 1),\n    evidence_version TEXT NOT NULL,\n    status TEXT NOT NULL\n        CHECK (status IN ('publication_pending', 'partial', 'complete',\n                          'withdrawn')),\n    feedback_json TEXT NOT NULL,\n    next_draft_id TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(feedback_id) = 64),\n    CHECK (length(evidence_version) = 64),\n    CHECK (next_draft_id IS NULL OR length(next_draft_id) = 64),\n    CHECK (json_valid(feedback_json)),\n    UNIQUE(submission_id, submission_revision),\n    FOREIGN KEY(submission_id) REFERENCES training_submissions(submission_id)\n        ON DELETE RESTRICT,\n    FOREIGN KEY(next_draft_id)\n        REFERENCES personalized_recommendation_drafts(draft_id)\n        ON DELETE RESTRICT\n)",
@@ -104,8 +105,11 @@
     "CREATE TABLE variant_students (\n            variant_id INTEGER NOT NULL,\n            student_id TEXT NOT NULL,\n            student_name_snapshot TEXT,\n            class_id_snapshot TEXT,\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            PRIMARY KEY(variant_id, student_id),\n            FOREIGN KEY(variant_id) REFERENCES training_variants(id)\n        )",
     "CREATE VIEW effective_evidence_point_knowledge_links AS\nSELECT rowid AS link_order, evidence_version_id, question_id, part_id, evidence_point_id,\n       graph_release_id, role, term_id, stable_key, resolution_status, weight,\n       source_kind, source_reference, created_at\nFROM evidence_point_knowledge_links\nUNION ALL\nSELECT l.rowid, l.evidence_version_id, l.question_id, l.part_id, l.evidence_point_id,\n       s.graph_release_id, l.role, l.term_id, l.stable_key, l.resolution_status, l.weight,\n       l.source_kind, COALESCE(s.source_reference, l.source_reference), s.created_at\nFROM evidence_link_release_sources s\nJOIN evidence_point_knowledge_links l\n  ON l.evidence_version_id=s.evidence_version_id AND l.graph_release_id=s.source_release_id\nWHERE NOT EXISTS (\n    SELECT 1 FROM evidence_point_knowledge_links own\n    WHERE own.evidence_version_id=s.evidence_version_id AND own.graph_release_id=s.graph_release_id\n)\nAND (s.allowed_keys_json IS NULL OR l.stable_key IN (SELECT value FROM json_each(s.allowed_keys_json)))\nAND (s.effective_only=0 OR l.source_kind='link_job' OR NOT EXISTS (\n    SELECT 1 FROM evidence_point_knowledge_links preferred\n    WHERE preferred.evidence_version_id=l.evidence_version_id AND preferred.graph_release_id=l.graph_release_id\n      AND preferred.evidence_point_id=l.evidence_point_id AND preferred.source_kind='link_job'\n))",
     "CREATE VIEW knowledge_active_relations AS\nSELECT\n    relation.relation_id,\n    relation.source_key,\n    source_identity.display_name AS source_name,\n    relation.target_key,\n    target_identity.display_name AS target_name,\n    relation.relation_type,\n    relation.rationale,\n    relation.revision,\n    relation.updated_at\nFROM knowledge_relations relation\nJOIN knowledge_tag_identities source_identity\n  ON source_identity.stable_key = relation.source_key\nJOIN knowledge_tag_identities target_identity\n  ON target_identity.stable_key = relation.target_key\nJOIN knowledge_graph_releases current_release\n  ON current_release.release_id = relation.graph_release_id\n AND current_release.status = 'active'\nWHERE relation.status = 'confirmed'\n  AND source_identity.status = 'active'\n  AND target_identity.status = 'active'",
+    "CREATE VIEW paper_review_training_change AS\nSELECT mastery_volume_id AS volume, mastery_session_ids_json AS sessions, occurred_at\nFROM training_evidence_records WHERE 0",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('materials', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('materials_global', 0)",
+    "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('paper_review_parents', 0)",
+    "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('paper_review_training', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('training_ops', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('training_records', 0)",
     "INSERT INTO \"mastery_v2_rollout_state\" (\"singleton_id\", \"enabled\", \"active_parameter_version\", \"approved_evaluation_id\", \"revision\", \"updated_by\", \"reason\") VALUES (1, 0, NULL, NULL, 1, NULL, NULL)",
@@ -447,6 +451,7 @@
     "CREATE INDEX idx_freq_final ON question_frequency_cache(score_final DESC)",
     "CREATE INDEX idx_freq_midterm ON question_frequency_cache(score_midterm DESC)",
     "CREATE INDEX idx_freq_zhongkao ON question_frequency_cache(score_zhongkao DESC)",
+    "CREATE INDEX idx_grading_link_integer_session ON grading_question_links(\n    CAST(grading_session_id AS INTEGER), status\n)",
     "CREATE INDEX idx_grading_question_links_bank_question\n            ON grading_question_links(bank_question_id, status)",
     "CREATE INDEX idx_grading_question_links_session\n            ON grading_question_links(grading_session_id, status)",
     "CREATE INDEX idx_knowledge_alias_lookup\nON knowledge_tag_aliases(normalized_alias, stable_key)",
@@ -511,6 +516,8 @@
     "CREATE INDEX idx_training_criterion_versions_evidence\nON training_criterion_versions(criteria_evidence_version_id)",
     "CREATE INDEX idx_training_criterion_versions_question\nON training_criterion_versions(question_id, version_number DESC)",
     "CREATE INDEX idx_training_criterion_versions_status\nON training_criterion_versions(status, question_id)",
+    "CREATE INDEX idx_training_evidence_active_draft ON training_evidence_records(\n    json_extract(source_json,'$.draft_id')\n) WHERE status='active'",
+    "CREATE INDEX idx_training_evidence_mastery_scope ON training_evidence_records(\n    COALESCE(julianday(occurred_at), 0)\n) WHERE status='active' AND mastery_volume_id IS NULL",
     "CREATE INDEX idx_training_evidence_outbox_status\nON training_evidence_outbox(status, updated_at, outbox_id)",
     "CREATE INDEX idx_training_evidence_student_key\nON training_evidence_records(student_id, stable_key, status, occurred_at)",
     "CREATE INDEX idx_training_evidence_submission\nON training_evidence_records(submission_id, submission_revision, status)",
@@ -531,6 +538,17 @@
     "CREATE INDEX idx_training_tasks_status\n            ON training_tasks(status, created_at)",
     "CREATE INDEX idx_training_variants_task\n            ON training_variants(task_id, status)",
     "CREATE INDEX idx_variant_students_student\n            ON variant_students(student_id, variant_id)",
+    "CREATE TRIGGER paper_review_parent_delete AFTER DELETE ON knowledge_graph_release_relations\nWHEN OLD.relation_type='parent' BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='paper_review_parents';\nEND",
+    "CREATE TRIGGER paper_review_parent_insert AFTER INSERT ON knowledge_graph_release_relations\nWHEN NEW.relation_type='parent' BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='paper_review_parents';\nEND",
+    "CREATE TRIGGER paper_review_parent_update AFTER UPDATE ON knowledge_graph_release_relations\nWHEN (OLD.relation_type='parent' OR NEW.relation_type='parent')\n AND (OLD.release_id IS NOT NEW.release_id OR OLD.relation_type IS NOT NEW.relation_type\n      OR OLD.source_key IS NOT NEW.source_key OR OLD.target_key IS NOT NEW.target_key) BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='paper_review_parents';\nEND",
+    "CREATE TRIGGER paper_review_training_change_insert INSTEAD OF INSERT ON paper_review_training_change\nWHEN NEW.volume IS NOT NULL BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='paper_review_training';\n    INSERT INTO paper_review_training_revisions(scope,occurred_us,revision)\n    SELECT scope,occurred_us,revision FROM (\n        WITH\n        targets(scope) AS (\n            SELECT 'volume:' || NEW.volume WHERE NEW.volume<>''\n            UNION\n            SELECT 'session:' || value FROM json_each(COALESCE(NEW.sessions,'[]')) WHERE NEW.volume=''\n        ),\n        timestamp(raw) AS (SELECT trim(NEW.occurred_at)),\n        zone(raw, suffix, strip) AS (\n            SELECT raw,\n                   CASE WHEN substr(raw,-6,1) IN ('+','-') AND substr(raw,-3,1)=':' THEN substr(raw,-6)\n                        WHEN substr(raw,-1)='Z' THEN '+00:00' ELSE '+08:00' END,\n                   CASE WHEN substr(raw,-6,1) IN ('+','-') AND substr(raw,-3,1)=':' THEN 6\n                        WHEN substr(raw,-1)='Z' THEN 1 ELSE 0 END\n            FROM timestamp\n        ),\n        parts(body, suffix) AS (SELECT substr(raw,1,length(raw)-strip), suffix FROM zone),\n        epoch(second, fraction) AS (\n            SELECT CASE WHEN length(body)=10 THEN unixepoch(body || 'T00:00:00' || suffix)\n                        WHEN length(body)=19 OR (substr(body,20,1)='.' AND length(body)>20\n                            AND substr(body,21) NOT GLOB '*[^0-9]*')\n                        THEN unixepoch(substr(body,1,10) || 'T' || substr(body,12,8) || suffix) END,\n                   CAST(substr(substr(body,21) || '000000',1,6) AS INTEGER)\n            FROM parts\n        )\n        SELECT scope,max(0,COALESCE((second+62135596800)*1000000+fraction,0)) AS occurred_us,\n               version AS revision\n        FROM targets CROSS JOIN epoch CROSS JOIN data_versions\n        WHERE domain='paper_review_training'\n    );\nEND",
+    "CREATE TRIGGER paper_review_training_delete AFTER DELETE ON training_evidence_records\nWHEN OLD.status='active' BEGIN\n    INSERT INTO paper_review_training_change VALUES(OLD.mastery_volume_id,OLD.mastery_session_ids_json,OLD.occurred_at);\nEND",
+    "CREATE TRIGGER paper_review_training_draft_changed AFTER UPDATE OF request_json ON personalized_recommendation_drafts\nWHEN OLD.request_json IS NOT NEW.request_json BEGIN\n    UPDATE training_evidence_records SET mastery_volume_id=NULL,mastery_session_ids_json=NULL\n    WHERE status='active' AND json_extract(source_json,'$.draft_id')=OLD.draft_id;\nEND",
+    "CREATE TRIGGER paper_review_training_draft_deleted AFTER DELETE ON personalized_recommendation_drafts BEGIN\n    UPDATE training_evidence_records SET mastery_volume_id=NULL,mastery_session_ids_json=NULL\n    WHERE status='active' AND json_extract(source_json,'$.draft_id')=OLD.draft_id;\nEND",
+    "CREATE TRIGGER paper_review_training_insert AFTER INSERT ON training_evidence_records\nWHEN NEW.status='active' BEGIN\n    INSERT INTO paper_review_training_change VALUES(NEW.mastery_volume_id,NEW.mastery_session_ids_json,NEW.occurred_at);\nEND",
+    "CREATE TRIGGER paper_review_training_revision_insert BEFORE INSERT ON paper_review_training_revisions BEGIN\n    DELETE FROM paper_review_training_revisions WHERE scope=NEW.scope AND occurred_us>=NEW.occurred_us;\nEND",
+    "CREATE TRIGGER paper_review_training_source_changed AFTER UPDATE OF source_json ON training_evidence_records\nWHEN json_extract(OLD.source_json,'$.draft_id') IS NOT json_extract(NEW.source_json,'$.draft_id')\n AND OLD.mastery_volume_id IS NEW.mastery_volume_id\n AND OLD.mastery_session_ids_json IS NEW.mastery_session_ids_json BEGIN\n    UPDATE training_evidence_records SET mastery_volume_id=NULL,mastery_session_ids_json=NULL\n    WHERE evidence_id=NEW.evidence_id;\nEND",
+    "CREATE TRIGGER paper_review_training_update AFTER UPDATE ON training_evidence_records\nWHEN (OLD.status='active' OR NEW.status='active')\n AND (OLD.status IS NOT NEW.status OR OLD.student_id IS NOT NEW.student_id\n      OR OLD.stable_key IS NOT NEW.stable_key OR OLD.occurred_at IS NOT NEW.occurred_at\n      OR OLD.source_review_revision IS NOT NEW.source_review_revision OR OLD.payload_hash IS NOT NEW.payload_hash\n      OR OLD.criterion_version_id IS NOT NEW.criterion_version_id OR OLD.final_points_json IS NOT NEW.final_points_json\n      OR OLD.source_json IS NOT NEW.source_json OR OLD.mastery_volume_id IS NOT NEW.mastery_volume_id\n      OR OLD.mastery_session_ids_json IS NOT NEW.mastery_session_ids_json) BEGIN\n    INSERT INTO paper_review_training_change\n    SELECT OLD.mastery_volume_id,OLD.mastery_session_ids_json,OLD.occurred_at\n    WHERE OLD.status='active' AND (NEW.status<>'active' OR OLD.occurred_at IS NOT NEW.occurred_at\n        OR OLD.mastery_volume_id IS NOT NEW.mastery_volume_id\n        OR OLD.mastery_session_ids_json IS NOT NEW.mastery_session_ids_json);\n    INSERT INTO paper_review_training_change\n    SELECT NEW.mastery_volume_id,NEW.mastery_session_ids_json,NEW.occurred_at WHERE NEW.status='active';\nEND",
     "CREATE TRIGGER qv_authoring_works_del AFTER DELETE ON authoring_works FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.source_question_id, 1 WHERE OLD.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_authoring_works_ins AFTER INSERT ON authoring_works FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.source_question_id, 1 WHERE NEW.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_authoring_works_upd AFTER UPDATE ON authoring_works FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.source_question_id, 1 WHERE OLD.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.source_question_id, 1 WHERE NEW.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
@@ -870,6 +888,14 @@
     [
       "063_drop_inactive_knowledge_map",
       "08974acab95bbf8288539620b33c47a1"
+    ],
+    [
+      "064_semester_publication_inputs",
+      "b970106c8797a08f9f3e89ec8ac6c76e"
+    ],
+    [
+      "065_paper_review_sources",
+      "405c5d3541b11dbdf75103795f3302c9"
     ]
   ],
   "schema": {
@@ -928,6 +954,11 @@
         "index",
         "idx_freq_zhongkao",
         "create index idx_freq_zhongkao on question_frequency_cache(score_zhongkao desc)"
+      ],
+      [
+        "index",
+        "idx_grading_link_integer_session",
+        "create index idx_grading_link_integer_session on grading_question_links( cast(grading_session_id as integer), status )"
       ],
       [
         "index",
@@ -1248,6 +1279,16 @@
         "index",
         "idx_training_criterion_versions_status",
         "create index idx_training_criterion_versions_status on training_criterion_versions(status, question_id)"
+      ],
+      [
+        "index",
+        "idx_training_evidence_active_draft",
+        "create index idx_training_evidence_active_draft on training_evidence_records( json_extract(source_json,'$.draft_id') ) where status='active'"
+      ],
+      [
+        "index",
+        "idx_training_evidence_mastery_scope",
+        "create index idx_training_evidence_mastery_scope on training_evidence_records( coalesce(julianday(occurred_at), 0) ) where status='active' and mastery_volume_id is null"
       ],
       [
         "index",
@@ -2983,6 +3024,61 @@
         "trigger",
         "dvg_question_document_publication_outbox_upd",
         "create trigger dvg_question_document_publication_outbox_upd after update on question_document_publication_outbox for each row begin update data_versions set version = version + 1 where domain = 'materials_global'; end"
+      ],
+      [
+        "trigger",
+        "paper_review_parent_delete",
+        "create trigger paper_review_parent_delete after delete on knowledge_graph_release_relations when old.relation_type='parent' begin update data_versions set version=version+1 where domain='paper_review_parents'; end"
+      ],
+      [
+        "trigger",
+        "paper_review_parent_insert",
+        "create trigger paper_review_parent_insert after insert on knowledge_graph_release_relations when new.relation_type='parent' begin update data_versions set version=version+1 where domain='paper_review_parents'; end"
+      ],
+      [
+        "trigger",
+        "paper_review_parent_update",
+        "create trigger paper_review_parent_update after update on knowledge_graph_release_relations when (old.relation_type='parent' or new.relation_type='parent') and (old.release_id is not new.release_id or old.relation_type is not new.relation_type or old.source_key is not new.source_key or old.target_key is not new.target_key) begin update data_versions set version=version+1 where domain='paper_review_parents'; end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_change_insert",
+        "create trigger paper_review_training_change_insert instead of insert on paper_review_training_change when new.volume is not null begin update data_versions set version=version+1 where domain='paper_review_training'; insert into paper_review_training_revisions(scope,occurred_us,revision) select scope,occurred_us,revision from ( with targets(scope) as ( select 'volume:' || new.volume where new.volume<>'' union select 'session:' || value from json_each(coalesce(new.sessions,'[]')) where new.volume='' ), timestamp(raw) as (select trim(new.occurred_at)), zone(raw, suffix, strip) as ( select raw, case when substr(raw,-6,1) in ('+','-') and substr(raw,-3,1)=':' then substr(raw,-6) when substr(raw,-1)='z' then '+00:00' else '+08:00' end, case when substr(raw,-6,1) in ('+','-') and substr(raw,-3,1)=':' then 6 when substr(raw,-1)='z' then 1 else 0 end from timestamp ), parts(body, suffix) as (select substr(raw,1,length(raw)-strip), suffix from zone), epoch(second, fraction) as ( select case when length(body)=10 then unixepoch(body || 't00:00:00' || suffix) when length(body)=19 or (substr(body,20,1)='.' and length(body)>20 and substr(body,21) not glob '*[^0-9]*') then unixepoch(substr(body,1,10) || 't' || substr(body,12,8) || suffix) end, cast(substr(substr(body,21) || '000000',1,6) as integer) from parts ) select scope,max(0,coalesce((second+62135596800)*1000000+fraction,0)) as occurred_us, version as revision from targets cross join epoch cross join data_versions where domain='paper_review_training' ); end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_delete",
+        "create trigger paper_review_training_delete after delete on training_evidence_records when old.status='active' begin insert into paper_review_training_change values(old.mastery_volume_id,old.mastery_session_ids_json,old.occurred_at); end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_draft_changed",
+        "create trigger paper_review_training_draft_changed after update of request_json on personalized_recommendation_drafts when old.request_json is not new.request_json begin update training_evidence_records set mastery_volume_id=null,mastery_session_ids_json=null where status='active' and json_extract(source_json,'$.draft_id')=old.draft_id; end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_draft_deleted",
+        "create trigger paper_review_training_draft_deleted after delete on personalized_recommendation_drafts begin update training_evidence_records set mastery_volume_id=null,mastery_session_ids_json=null where status='active' and json_extract(source_json,'$.draft_id')=old.draft_id; end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_insert",
+        "create trigger paper_review_training_insert after insert on training_evidence_records when new.status='active' begin insert into paper_review_training_change values(new.mastery_volume_id,new.mastery_session_ids_json,new.occurred_at); end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_revision_insert",
+        "create trigger paper_review_training_revision_insert before insert on paper_review_training_revisions begin delete from paper_review_training_revisions where scope=new.scope and occurred_us>=new.occurred_us; end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_source_changed",
+        "create trigger paper_review_training_source_changed after update of source_json on training_evidence_records when json_extract(old.source_json,'$.draft_id') is not json_extract(new.source_json,'$.draft_id') and old.mastery_volume_id is new.mastery_volume_id and old.mastery_session_ids_json is new.mastery_session_ids_json begin update training_evidence_records set mastery_volume_id=null,mastery_session_ids_json=null where evidence_id=new.evidence_id; end"
+      ],
+      [
+        "trigger",
+        "paper_review_training_update",
+        "create trigger paper_review_training_update after update on training_evidence_records when (old.status='active' or new.status='active') and (old.status is not new.status or old.student_id is not new.student_id or old.stable_key is not new.stable_key or old.occurred_at is not new.occurred_at or old.source_review_revision is not new.source_review_revision or old.payload_hash is not new.payload_hash or old.criterion_version_id is not new.criterion_version_id or old.final_points_json is not new.final_points_json or old.source_json is not new.source_json or old.mastery_volume_id is not new.mastery_volume_id or old.mastery_session_ids_json is not new.mastery_session_ids_json) begin insert into paper_review_training_change select old.mastery_volume_id,old.mastery_session_ids_json,old.occurred_at where old.status='active' and (new.status<>'active' or old.occurred_at is not new.occurred_at or old.mastery_volume_id is not new.mastery_volume_id or old.mastery_session_ids_json is not new.mastery_session_ids_json); insert into paper_review_training_change select new.mastery_volume_id,new.mastery_session_ids_json,new.occurred_at where new.status='active'; end"
       ],
       [
         "trigger",
@@ -6903,6 +6999,42 @@
           ]
         ]
       },
+      "paper_review_training_revisions": {
+        "checks": [],
+        "columns": {
+          "occurred_us": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "revision": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "scope": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [],
+        "unique_constraints": [
+          [
+            [
+              "scope",
+              "occurred_us"
+            ],
+            0
+          ]
+        ]
+      },
       "papers": {
         "checks": [
           "is_exam_reference in (0, 1)",
@@ -10293,9 +10425,23 @@
             0,
             0
           ],
+          "scope_revision": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
           "source_revision": [
             "text",
             1,
+            "none",
+            0,
+            0
+          ],
+          "student_source": [
+            "text",
+            0,
             "none",
             0,
             0
@@ -12002,6 +12148,20 @@
           "final_points_json": [
             "text",
             1,
+            "none",
+            0,
+            0
+          ],
+          "mastery_session_ids_json": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "mastery_volume_id": [
+            "text",
+            0,
             "none",
             0,
             0

@@ -19,7 +19,7 @@ from question_bank.current_knowledge import (
     CurrentKnowledgeUnavailable,
 )
 from question_bank.database.schema import connect
-from question_bank.mastery.current import CurrentMasteryCalculator
+from question_bank.mastery.current import CurrentMasteryCalculator, training_scope
 from question_bank.recommendation.personalized import (
     PersonalizedRecommendationConfig,
     PersonalizedRecommendationModule,
@@ -95,6 +95,13 @@ class SQLiteTrainingEvidenceSink:
                             "同一证据修订包含不同内容"
                         )
             values = _record_values(payload, target_status)
+            volume, session_ids = None, frozenset()
+            if target_status == "active":
+                try:
+                    volume, session_ids = training_scope(
+                        connection, str(payload["source"].get("draft_id") or ""))
+                except (ValueError, TypeError, AttributeError):
+                    pass  # Leave a conservative marker for legacy training requests.
             connection.execute(
                 """
                 INSERT INTO training_evidence_records (
@@ -105,10 +112,10 @@ class SQLiteTrainingEvidenceSink:
                     evidence_weight, expected_minutes,
                     criterion_version_id, criterion_hash, payload_hash,
                     final_points_json, teacher_corrections_json,
-                    source_json, updated_at
+                    source_json, mastery_volume_id, mastery_session_ids_json, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, datetime('now','localtime')
+                    ?, ?, ?, ?, ?, ?, datetime('now','localtime')
                 )
                 ON CONFLICT(evidence_id) DO UPDATE SET
                     source_review_revision = excluded.source_review_revision,
@@ -129,9 +136,11 @@ class SQLiteTrainingEvidenceSink:
                     teacher_corrections_json =
                         excluded.teacher_corrections_json,
                     source_json = excluded.source_json,
+                    mastery_volume_id = excluded.mastery_volume_id,
+                    mastery_session_ids_json = excluded.mastery_session_ids_json,
                     updated_at = excluded.updated_at
                 """,
-                values,
+                (*values, volume, json.dumps(sorted(session_ids))),
             )
 
 

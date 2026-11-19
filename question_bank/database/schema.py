@@ -117,6 +117,8 @@ def initialize_database(
         allow_existing_migrations=False,
     )
     with connect(db_path, data_root=data_root) as conn:
+        from question_bank.mastery.current import backfill_training_scopes
+        backfill_training_scopes(conn)
         bootstrap_governed_knowledge_identities(
             conn,
             preserve_conflicts=preserve_governed_conflicts,
@@ -171,3 +173,5 @@ def initialize_database(
                 """
             )
         conn.commit()
+        from question_bank.services.question_projection import backfill_review_sections
+        backfill_review_sections(conn, db_path, data_root)

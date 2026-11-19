@@ -319,7 +319,7 @@ def session_bank_map(
     """{本场父级题号: 题库 question_id}；仅本场确认关联。"""
     return {
         parent: int(ctx["bank_id"])
-        for parent, ctx in session_bank_context(question_bank_path, session_id).items()
+        for parent, ctx in session_bank_context(question_bank_path, session_id, include_related=False).items()
     }
 
 

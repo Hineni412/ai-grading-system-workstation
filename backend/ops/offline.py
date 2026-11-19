@@ -305,6 +305,17 @@ def _apply_migrations(*, paths: Any, manifest: OpsOperationManifest, journal: Op
         )
         if report.error:
             raise RuntimeError("migration apply failed")
+        if any(item.name == "065_paper_review_sources" and item.status == "applied" for item in report.results):
+            from question_bank.mastery.current import backfill_training_scopes
+            from question_bank.services.question_projection import backfill_review_sections
+
+            with closing(sqlite3.connect(db_path)) as bank, bank:
+                backfill_training_scopes(bank)
+            # The display database is derived. A damaged or missing projection
+            # can be regenerated via its existing maintenance entry.
+            with contextlib.suppress(OSError, sqlite3.Error, ValueError):
+                with closing(sqlite3.connect(db_path)) as bank:
+                    backfill_review_sections(bank, db_path, Path(paths.data_root))
         _checkpoint_database(db_path)
         _remove_database_companions(db_path)
 

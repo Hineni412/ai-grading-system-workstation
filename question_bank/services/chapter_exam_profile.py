@@ -719,6 +719,11 @@ def _prepare(
     }
 
 
+def review_coverage_skills(section):
+    """Only types/skills supported by at least two exam groups enter paper review."""
+    return [skill for skill in section["skills"] if skill.get("key") and int(skill.get("group_count") or 0) >= 2]
+
+
 def build_volume_exam_profile(
     conn: sqlite3.Connection,
     snapshot: dict[str, Any],

@@ -654,14 +654,16 @@ def _pre_exam_type_priors(repositories, bank_path, data_root, session_id, data, 
         return {}
 
 
-def _coverage_materials(items, materials, read_service):
+def _coverage_volumes():
     from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
-    section_volumes = {}
-    for volume in load_curriculum_catalog()["volumes"]:
-        for chapter in volume["chapters"]:
-            for section in chapter["sections"]:
-                section_volumes[section["id"]] = volume["id"]
-                section_volumes[section["knowledge_id"]] = volume["id"]
+    return {key: volume["id"] for volume in load_curriculum_catalog()["volumes"]
+            for chapter in volume["chapters"] for section in chapter["sections"]
+            for key in (section["id"], section["knowledge_id"])}
+
+
+def _coverage_materials(items, materials, read_service):
+    from question_bank.services.chapter_exam_profile import review_coverage_skills
+    section_volumes = _coverage_volumes()
     touched = {}
     for item in items:
         if section := materials.get(item["bank_question_id"], {}).get("section"):
@@ -674,13 +676,10 @@ def _coverage_materials(items, materials, read_service):
         for chapter in profile["chapters"]:
             for section in chapter["sections"]:
                 sections[section["id"]] = {**section, "chapter": chapter["label"]}
-    reference_ids = {ref["question_id"] for section_id in touched if section_id in sections
-                     for skill in sections[section_id]["skills"]
-                     if skill.get("key") and int(skill.get("group_count") or 0) >= 2
+    section_skills = {section_id: review_coverage_skills(section) for section_id, section in sections.items()}
+    reference_ids = {ref["question_id"] for skills in section_skills.values() for skill in skills
                      for ref in skill.get("typical") or [] if ref.get("question_id")}
-    difficulty_ids = sorted({qid for section_id in touched if section_id in sections
-                            for skill in sections[section_id]["skills"]
-                            if skill.get("key") and int(skill.get("group_count") or 0) >= 2
+    difficulty_ids = sorted({qid for skills in section_skills.values() for skill in skills
                             for stage in (skill.get("cells") or {}).values()
                             for tier in stage.values() for qid in tier})
     difficulties = {}
@@ -702,9 +701,7 @@ def _coverage_materials(items, materials, read_service):
         if section is None:
             continue
         types = []
-        for skill in section["skills"]:
-            if not skill.get("key") or int(skill.get("group_count") or 0) < 2:
-                continue
+        for skill in section_skills[section_id]:
             primary = [item["id"] for item in items if skill["key"] in materials.get(item["bank_question_id"], {}).get("primary", [])]
             secondary = [item["id"] for item in items if skill["key"] in materials.get(item["bank_question_id"], {}).get("secondary", [])]
             qids = [qid for stage in (skill.get("cells") or {}).values() for tier in stage.values() for qid in tier]
@@ -741,6 +738,75 @@ def _stamp(path):
     return (stat.st_mtime_ns, stat.st_size)
 
 
+def _bank_review_sources(bank_path, data_root, sessions, volume, active_ids, cutoff):
+    """Read exact linked-question, chapter and pre-exam training revisions."""
+    import json
+    import sqlite3
+    from integration.data_generation import (
+        data_version_token, database_change_stamp, question_versions_covered)
+    from question_bank.mastery.current import training_scope_version
+    from question_bank.services.question_projection import review_section_versions
+    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+    from question_bank.solution_evidence.part_assessments import reading
+
+    def coarse():
+        token = data_version_token(bank_path, "materials", "training_records")
+        try:
+            return ("whole-bank", token or database_change_stamp(bank_path))
+        except OSError:
+            return (str(bank_path), "missing")
+
+    try:
+        stat = bank_path.stat()
+        identity = (str(bank_path.resolve()), stat.st_dev, stat.st_ino)
+        with reading(bank_path) as bank:
+            versions = dict(bank.execute(
+                "SELECT domain,version FROM data_versions WHERE domain IN "
+                "('materials','training_records','paper_review_parents','paper_review_training')"))
+            if "materials" not in versions or not question_versions_covered(bank, bank_path):
+                return identity, coarse()
+            links = tuple(tuple(row) for row in bank.execute(
+                "SELECT CAST(l.grading_session_id AS INTEGER),l.source_question_id,l.bank_question_id,"
+                "v.version,s.primary_section_id FROM grading_question_links l "
+                "LEFT JOIN question_versions v ON v.question_id=l.bank_question_id "
+                "LEFT JOIN question_scope_summary s ON s.question_id=l.bank_question_id "
+                "WHERE CAST(l.grading_session_id AS INTEGER) IN (SELECT value FROM json_each(?)) "
+                "AND l.status='confirmed' AND l.bank_question_id IS NOT NULL "
+                "ORDER BY l.grading_session_id,l.source_question_id,l.bank_question_id",
+                (json.dumps(sessions),)))
+            if any(row[3] is None for row in links):
+                return identity, coarse()
+            section_volumes = _coverage_volumes()
+            sections = {row[4]: section_volumes[row[4]] for row in links
+                        if row[0] == sessions[0] and row[4] in section_volumes}
+            try:
+                chapters = review_section_versions(bank, bank_path, data_root, sections)
+            except (QuestionBankSnapshotUnavailable, sqlite3.Error):
+                chapters = None
+            has_priors = cutoff is not None and volume and (chapters is None or chapters[1])
+            if not has_priors:
+                links = tuple(row for row in links if row[0] == sessions[0])
+            release = tuple(tuple(row) for row in bank.execute(
+                "SELECT release_id,content_hash,taxonomy_revision FROM knowledge_graph_releases "
+                "WHERE status='active' ORDER BY release_id")) if links else ()
+            if not has_priors:
+                training, parents = (), None
+            else:
+                try:
+                    training = (training_scope_version(bank, volume, active_ids, cutoff)
+                                if "paper_review_training" in versions else None)
+                except (sqlite3.Error, TypeError, ValueError):
+                    training = None
+                if training is None:
+                    training = ("training-domain", versions["training_records"])
+                parents = versions.get("paper_review_parents")
+            return identity, links, release, (
+                ("material-domain", versions["materials"]) if chapters is None or (has_priors and parents is None)
+                else chapters[0]), parents, training
+    except (sqlite3.Error, KeyError, OSError):
+        return coarse()
+
+
 def _paper_review_signature(db, session_id, reports_dir):
     """Track this exam and the semester evidence that can inform its evaluation."""
     from backend.class_analysis import ClassAnalysisStateStore
@@ -775,27 +841,29 @@ def _paper_review_signature(db, session_id, reports_dir):
                 pass  # Compatibility paths remain covered by the exam revision.
         if session_row.get("source_paper_sha256"):
             paths.append(_source_session_dir(data_root, session_id) / "active.json")
+    relevant_sessions = [session_id]
+    active_ids = frozenset()
+    volume = str(session_row.get("curriculum_volume_id") or "").strip()
+    cutoff = _pre_exam_cutoff(session_row) if bank_path is not None and data_root is not None else None
+    if volume and cutoff is not None:
+        history, active_ids = repositories.sessions.paper_review_history(volume)
+        for prior_id, created_at, rubric_path in history:
+            when = _parse_datetime(created_at)
+            if when is not None and when <= cutoff:
+                relevant_sessions.append(prior_id)
+                paths.append(snapshot_path(uploaded, prior_id))
+                if rubric_path:
+                    paths.append(resolve_stored_file_path(rubric_path, data_root=data_root))
     if versions.get("mastery-tracking") == 1:
-        relevant_sessions = [session_id]
-        active_ids = ""
-        volume = str(session_row.get("curriculum_volume_id") or "").strip()
-        cutoff = _pre_exam_cutoff(session_row)
-        if volume and cutoff is not None and bank_path is not None and data_root is not None:
-            history, active_ids = repositories.sessions.paper_review_history(volume)
-            for prior_id, created_at in history:
-                when = _parse_datetime(created_at)
-                if when is not None and when <= cutoff:
-                    relevant_sessions.append(prior_id)
-                    paths.append(snapshot_path(uploaded, prior_id))
         db_stat = db_path.stat()
         grading = (str(db_path.resolve()), db_stat.st_dev, db_stat.st_ino,
-                   versions.get("mastery-global", 0), active_ids,
+                   versions.get("mastery-global", 0),
                    tuple((sid, versions.get(f"mastery-session:{sid}", 0)) for sid in relevant_sessions))
     else:
         grading = data_version_token(db_path, "results") or database_change_stamp(db_path)
-    bank = ((data_version_token(bank_path, "materials", "training_records")
-             or database_change_stamp(bank_path)) if bank_path is not None else None)
-    return ("pre_exam_sources_v1", session_id, grading, bank,
+    bank = (_bank_review_sources(bank_path, data_root, relevant_sessions, volume, active_ids, cutoff)
+            if bank_path is not None else None)
+    return ("pre_exam_sources_v2", session_id, grading, bank,
             tuple((str(path), _stamp(path)) for path in paths), _code_stamps())
 
 
@@ -803,16 +871,22 @@ def _code_stamps():
     """定义本计算的代码文件签名；实现更新后旧结果自动失效。"""
     import sys
     import backend.class_analysis
+    import backend.error_patterns
     import backend.session_analysis
     import integration.diagnosis_profile_service
+    import integration.question_tag_projection_service
     import question_bank.mastery.current
     import question_bank.mastery.model
-    modules = (sys.modules[__name__], backend.class_analysis,
+    import question_bank.services.chapter_exam_profile
+    from question_bank.taxonomy.curriculum_catalog import _CATALOG_PATH
+    modules = (sys.modules[__name__], backend.class_analysis, backend.error_patterns,
                backend.session_analysis,
                question_bank.mastery.current, question_bank.mastery.model,
-               integration.diagnosis_profile_service)
+               integration.diagnosis_profile_service, integration.question_tag_projection_service,
+               question_bank.services.chapter_exam_profile)
     return tuple((str(getattr(m, "__file__", None)),
-                  _stamp(getattr(m, "__file__", None))) for m in modules)
+                  _stamp(getattr(m, "__file__", None))) for m in modules) + (
+        (str(_CATALOG_PATH), _stamp(_CATALOG_PATH)),)
 
 
 def _disk_store(data_root):

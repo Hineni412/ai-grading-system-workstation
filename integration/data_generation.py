@@ -36,6 +36,7 @@ GRADING_VERSION_UNTRACKED_TABLES = frozenset(
         "workspace_ai_handoffs",
         "schema_migrations",
         "data_versions",
+        "semester_student_revisions",  # Written by the source assessment and roster triggers.
     }
 )
 
@@ -52,6 +53,7 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "data_versions",
         # question_versions 由 qv_/qvg_ 触发器维护，自身不再受 dv_ 跟踪。
         "question_versions",
+        "paper_review_training_revisions",  # Written by the source training evidence triggers.
         # Task ledgers are read directly. Saved tags, evidence and criteria
         # carry their own question versions independently of task progress.
         "question_analysis_operations",
@@ -731,6 +733,26 @@ def _question_versions_coverage(connection: sqlite3.Connection) -> bool:
         return False
 
 
+def question_versions_covered(connection: sqlite3.Connection, db_path: _PATH_TYPE) -> bool:
+    """Check the existing per-question tracking without enumerating its rows."""
+    path = Path(db_path).resolve()
+    with _LOCK:
+        return _tracked_question_versions(connection, str(path), _file_identity(path))
+
+
+def _tracked_question_versions(connection, path, identity):
+    try:
+        schema = int(connection.execute("PRAGMA schema_version").fetchone()[0])
+    except (sqlite3.Error, TypeError, ValueError):
+        return False
+    key = (path, identity, schema)
+    if key not in _QV_COVERAGE:
+        while len(_QV_COVERAGE) >= _COVERAGE_LIMIT:
+            _QV_COVERAGE.pop(next(iter(_QV_COVERAGE)))
+        _QV_COVERAGE[key] = _question_versions_coverage(connection)
+    return _QV_COVERAGE[key]
+
+
 def question_version_state(db_path: _PATH_TYPE) -> QuestionVersionState | None:
     """按题版本状态；覆盖不完整（旧库/未迁移）时返回 None，调用方回退全量。
 
@@ -752,20 +774,7 @@ def question_version_state(db_path: _PATH_TYPE) -> QuestionVersionState | None:
         connection = monitor.versions_connection()
         if connection is None:
             return None
-        try:
-            schema_version = int(
-                connection.execute("PRAGMA schema_version").fetchone()[0]
-            )
-        except (sqlite3.Error, TypeError, ValueError):
-            return None
-        coverage_key = (resolved, monitor._identity, schema_version)
-        covered = _QV_COVERAGE.get(coverage_key)
-        if covered is None:
-            covered = _question_versions_coverage(connection)
-            while len(_QV_COVERAGE) >= _COVERAGE_LIMIT:
-                _QV_COVERAGE.pop(next(iter(_QV_COVERAGE)))
-            _QV_COVERAGE[coverage_key] = covered
-        if not covered:
+        if not _tracked_question_versions(connection, resolved, monitor._identity):
             return None
         try:
             row = connection.execute(

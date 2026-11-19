@@ -547,51 +547,66 @@ def _saved_page_response(service, kind, scope_dump, exam_scope_dump, grouping=No
     return service._read_semester_publication(read_valid_response, volume_id=str(volume_id))
 
 
-def semester_page_responses(service: DiagnosisProfileService, volume_id: str, *, prepared):
-    """Yield (request_key, validity, content) for the semester page bodies."""
-    exam_model = TrainingExamScopeRequest(
-        mode="semester", session_ids=[], curriculum_volume_id=volume_id)
-    exam_scope_dump = exam_model.model_dump(exclude_none=True)
+def _semester_page_keys(volume_id, scope):
+    exam_scope = TrainingExamScopeRequest(
+        mode="semester", session_ids=[], curriculum_volume_id=volume_id).model_dump(exclude_none=True)
+    scope = TrainingScopeRequest.model_validate(scope).model_dump(exclude_none=True)
+    return scope, exam_scope, (
+        *(_page_request_key("overview", scope, exam_scope, volume_id=volume_id,
+                           include_student_detail=detail) for detail in (True, False)),
+        _page_request_key("diagnosis", scope, exam_scope, response_mode="display_shared",
+                          include_student_detail=True),
+        _page_request_key("key-step-type-stats", scope, exam_scope),
+    )
 
-    def pages(scope):
-        scope_model = TrainingScopeRequest.model_validate(scope)
-        scope_dump = scope_model.model_dump(exclude_none=True)
+
+def _semester_class_scope(class_id):
+    return {"mode": "class", "student_ids": [], "class_ids": [class_id],
+            "use_historical_fallback": False}
+
+
+def obsolete_semester_page_keys(volume_id, removed_classes):
+    return (key for class_id in removed_classes if class_id
+            for key in _semester_page_keys(volume_id, _semester_class_scope(class_id))[2])
+
+
+def semester_page_responses(service: DiagnosisProfileService, volume_id: str, *, prepared, changes=None):
+    """Yield (request_key, validity, content) for the semester page bodies."""
+    from integration.semester_mastery_store import page_with_shared_scope
+
+    def pages(scope, *, render_stats):
+        scope_dump, exam_scope_dump, keys = _semester_page_keys(volume_id, scope)
         overview_input = service.read_semester_profile(
             scope=scope_dump, exam_scope=exam_scope_dump, view_kind="overview",
             prepared=(prepared["overview"], prepared["mastery"]))
         overview = overview_payload(
             service, scope=scope_dump, exam_scope=exam_scope_dump, volume_id=volume_id,
             prepared_profile=overview_input, resolver=prepared["resolver"])
-        for include_student_detail in (True, False):
-            yield (_page_request_key("overview", scope_dump, exam_scope_dump,
-                                     volume_id=volume_id, include_student_detail=include_student_detail),
-                   "",
-                   _encode_overview(overview if include_student_detail else
-                                    _overview_without_student_detail(overview)))
+        overview["scope"]["scope_revision"] = ""
+        yield (keys[0], "", page_with_shared_scope(_encode_overview(overview)))
+        yield (keys[1], "", page_with_shared_scope(
+            _encode_overview(_overview_without_student_detail(overview))))
         diagnosis = service.read_semester_profile(
             scope=scope_dump, exam_scope=exam_scope_dump, resolver=prepared["resolver"],
             prepared=(prepared["diagnosis"], prepared["mastery"]))
-        content = _validated_diagnosis_json(diagnosis, response_mode="display_shared")
-        yield (_page_request_key("diagnosis", scope_dump, exam_scope_dump,
-                                 response_mode="display_shared",
-                                 include_student_detail=True),
-               "", content)
+        diagnosis["scope"]["scope_revision"] = ""
+        yield (keys[2], "", page_with_shared_scope(
+            _validated_diagnosis_json(diagnosis, response_mode="display_shared")))
+        if not render_stats:
+            return
         selected = {str(student["student_id"]) for student in diagnosis["students"]}
         evidence = prepared["key_steps"]
         stats = _key_step_type_stats({**evidence, "students": diagnosis["students"],
             "rows": {student: rows for student, rows in evidence["rows"].items() if student in selected}},
             volume_id)
-        yield (_page_request_key("key-step-type-stats", scope_dump, exam_scope_dump),
-               "", stats.model_dump_json().encode())
-        return diagnosis
+        yield (keys[3], "", stats.model_dump_json().encode())
 
-    display = yield from pages(
-        {"mode": "all", "student_ids": [], "use_historical_fallback": False})
-    for class_id in sorted({str(student.get("class_id") or "")
-                            for student in display.get("students") or []} - {""}):
-        yield from pages(
-            {"mode": "class", "student_ids": [], "class_ids": [class_id],
-             "use_historical_fallback": False})
+    yield from pages({"mode": "all", "student_ids": [], "use_historical_fallback": False},
+                     render_stats=True)
+    for class_id in sorted({student["class_id"] for student in prepared["diagnosis"]["students"]} - {""}):
+        touched = changes is None or class_id in changes.classes
+        if touched or changes.shared_score_profiles_changed:
+            yield from pages(_semester_class_scope(class_id), render_stats=touched)
 
 
 @router.post(

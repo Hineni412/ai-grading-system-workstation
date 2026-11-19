@@ -13,6 +13,7 @@
     "CREATE TABLE import_fill_checks (\n    session_id INTEGER NOT NULL REFERENCES grading_sessions(id) ON DELETE CASCADE,\n    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,\n    scope_id TEXT NOT NULL,\n    question_ids_json TEXT NOT NULL,\n    official_score REAL,\n    check_score REAL,\n    difference REAL,\n    source_revision TEXT NOT NULL DEFAULT '',\n    state TEXT NOT NULL,\n    revision INTEGER NOT NULL DEFAULT 1,\n    confirmed_revision INTEGER,\n    PRIMARY KEY(session_id, student_id, scope_id)\n)",
     "CREATE TABLE jobs (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    job_type TEXT NOT NULL,\n    payload_json TEXT NOT NULL DEFAULT '{}',\n    result_json TEXT NOT NULL DEFAULT '{}',\n    status TEXT NOT NULL CHECK (\n        status IN ('queued','running','paused','succeeded','failed','cancelled')\n    ),\n    progress REAL NOT NULL DEFAULT 0,\n    stage TEXT NOT NULL DEFAULT 'queued',\n    detail TEXT NOT NULL DEFAULT '',\n    error TEXT,\n    cancel_requested INTEGER NOT NULL DEFAULT 0,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    started_at TEXT,\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    finished_at TEXT\n)",
     "CREATE TABLE schema_migrations (\n            id          INTEGER PRIMARY KEY AUTOINCREMENT,\n            migration_name TEXT NOT NULL UNIQUE,\n            applied_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            checksum    TEXT,\n            success     INTEGER NOT NULL DEFAULT 1\n        )",
+    "CREATE TABLE semester_student_revisions (\n    session_id INTEGER NOT NULL,\n    student_id INTEGER NOT NULL,\n    revision INTEGER NOT NULL,\n    PRIMARY KEY (session_id, student_id)\n) WITHOUT ROWID",
     "CREATE TABLE session_attendance (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    session_id INTEGER NOT NULL,\n                    student_id INTEGER NOT NULL,\n                    attendance_status TEXT NOT NULL,\n                    source_reason TEXT,\n                    matched_paper_id INTEGER,\n                    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                    UNIQUE(session_id, student_id),\n                    FOREIGN KEY(session_id) REFERENCES grading_sessions(id),\n                    FOREIGN KEY(student_id) REFERENCES students(id),\n                    FOREIGN KEY(matched_paper_id) REFERENCES exam_papers(id)\n                )",
     "CREATE TABLE \"session_details\" (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    result_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    score_awarded REAL NOT NULL,\n    deduction_reason TEXT,\n    knowledge_ids TEXT NOT NULL\n        CHECK (\n            json_valid(knowledge_ids)\n            AND json_type(knowledge_ids) = 'array'\n            AND json_array_length(knowledge_ids) > 0\n            AND json_type(knowledge_ids, '$[0]') = 'text'\n            AND TRIM(json_extract(knowledge_ids, '$[0]')) <> ''\n        ),\n    error_category TEXT,\n    error_summary TEXT,\n    confidence_score REAL,\n    secondary_errors_json TEXT NOT NULL DEFAULT '[]', ai_score_awarded REAL\nCHECK (\n    ai_score_awarded IS NULL\n    OR (\n        typeof(ai_score_awarded) IN ('integer', 'real')\n        AND ai_score_awarded >= 0\n    )\n),\n    FOREIGN KEY(result_id) REFERENCES session_results(id)\n)",
     "CREATE TABLE session_results (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    session_id INTEGER NOT NULL,\n                    student_id INTEGER NOT NULL,\n                    paper_id INTEGER NOT NULL,\n                    total_score REAL NOT NULL,\n                    student_score REAL NOT NULL,\n                    needs_human_review INTEGER NOT NULL,\n                    raw_json TEXT NOT NULL,\n                    graded_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), ai_student_score REAL\nCHECK (\n    ai_student_score IS NULL\n    OR (\n        typeof(ai_student_score) IN ('integer', 'real')\n        AND ai_student_score >= 0\n    )\n),\n                    FOREIGN KEY(session_id) REFERENCES grading_sessions(id),\n                    FOREIGN KEY(student_id) REFERENCES students(id),\n                    FOREIGN KEY(paper_id) REFERENCES exam_papers(id)\n                )",
@@ -21,6 +22,7 @@
     "CREATE TABLE teacher_score_locks (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    scan_batch_id TEXT NOT NULL\n        CHECK (TRIM(scan_batch_id) <> ''),\n    student_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL\n        CHECK (TRIM(question_id) <> ''),\n    score_awarded REAL NOT NULL\n        CHECK (\n            typeof(score_awarded) IN ('integer', 'real')\n            AND score_awarded >= 0\n            AND score_awarded <= max_score\n        ),\n    max_score REAL NOT NULL\n        CHECK (\n            typeof(max_score) IN ('integer', 'real')\n            AND max_score > 0\n        ),\n    deduction_reason TEXT,\n    source_target_type TEXT NOT NULL\n        CHECK (TRIM(source_target_type) <> ''),\n    source_target_id INTEGER NOT NULL\n        CHECK (\n            typeof(source_target_id) = 'integer'\n            AND source_target_id > 0\n        ),\n    revision INTEGER NOT NULL DEFAULT 1\n        CHECK (\n            typeof(revision) = 'integer'\n            AND revision >= 1\n        ),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(session_id, scan_batch_id, student_id, question_id),\n    FOREIGN KEY(session_id) REFERENCES grading_sessions(id),\n    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE\n)",
     "CREATE TABLE workspace_ai_handoffs (\n    handoff_id TEXT PRIMARY KEY CHECK (TRIM(handoff_id) <> ''),\n    task_id TEXT NOT NULL REFERENCES workspace_ai_tasks(task_id) ON DELETE CASCADE,\n    work_item_id TEXT NOT NULL CHECK (TRIM(work_item_id) <> ''),\n    module TEXT NOT NULL CHECK (module IN ('teaching_prep', 'class_teacher')),\n    intent TEXT NOT NULL CHECK (intent IN ('create', 'append', 'follow_up', 'plan', 'review')),\n    handling_mode TEXT NOT NULL CHECK (handling_mode IN ('record', 'plan_calendar', 'sop')),\n    destination_key TEXT NOT NULL CHECK (TRIM(destination_key) <> ''),\n    subject_refs_json TEXT NOT NULL DEFAULT '[]',\n    draft_ref_id TEXT NOT NULL CHECK (TRIM(draft_ref_id) <> ''),\n    draft_revision TEXT NOT NULL CHECK (TRIM(draft_revision) <> ''),\n    adoption_state TEXT NOT NULL DEFAULT 'pending'\n        CHECK (adoption_state IN (\n            'pending', 'opened', 'adoption_started', 'adopted',\n            'discarded', 'stale'\n        )),\n    prefill_keys_json TEXT NOT NULL DEFAULT '[]',\n    missing_fields_json TEXT NOT NULL DEFAULT '[]',\n    source_turn_id TEXT,\n    return_destination_key TEXT NOT NULL,\n    return_focus_ref TEXT,\n    expires_on_source_change INTEGER NOT NULL DEFAULT 1\n        CHECK (expires_on_source_change IN (0, 1)),\n    adoption_id TEXT UNIQUE,\n    target_revision TEXT,\n    adopted_object_ref TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(task_id, work_item_id)\n)",
     "CREATE TABLE workspace_ai_tasks (\n    task_id TEXT PRIMARY KEY CHECK (TRIM(task_id) <> ''),\n    operation_id TEXT NOT NULL UNIQUE CHECK (TRIM(operation_id) <> ''),\n    module TEXT NOT NULL CHECK (module IN ('teaching_prep', 'class_teacher')),\n    task_kind TEXT NOT NULL CHECK (TRIM(task_kind) <> ''),\n    source_kind TEXT NOT NULL CHECK (TRIM(source_kind) <> ''),\n    source_ref_id TEXT NOT NULL CHECK (TRIM(source_ref_id) <> ''),\n    source_revision TEXT NOT NULL CHECK (TRIM(source_revision) <> ''),\n    context_refs_json TEXT NOT NULL DEFAULT '[]',\n    prompt_contract_version TEXT NOT NULL CHECK (TRIM(prompt_contract_version) <> ''),\n    request_fingerprint TEXT NOT NULL CHECK (LENGTH(request_fingerprint) = 64),\n    model_destination_fingerprint TEXT NOT NULL\n        CHECK (LENGTH(model_destination_fingerprint) = 64),\n    return_target TEXT NOT NULL CHECK (TRIM(return_target) <> ''),\n    status TEXT NOT NULL DEFAULT 'prepared'\n        CHECK (status IN (\n            'prepared', 'queued', 'running', 'needs_input', 'proposal_ready',\n            'failed_before_dispatch', 'failed', 'result_unknown',\n            'invalid_result', 'cancelled_before_dispatch', 'discarded'\n        )),\n    phase TEXT NOT NULL DEFAULT 'prepared'\n        CHECK (phase IN (\n            'prepared', 'queued', 'claimed', 'send_attempt_reserved',\n            'validating', 'handoff_ready', 'finished'\n        )),\n    progress REAL NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 1),\n    send_attempt_count INTEGER NOT NULL DEFAULT 0\n        CHECK (send_attempt_count IN (0, 1)),\n    dispatch_evidence TEXT NOT NULL DEFAULT 'not_started'\n        CHECK (dispatch_evidence IN (\n            'not_started', 'may_have_started', 'response_persisted'\n        )),\n    cancel_requested INTEGER NOT NULL DEFAULT 0\n        CHECK (cancel_requested IN (0, 1)),\n    proposal_ref_id TEXT,\n    proposal_revision TEXT,\n    job_id INTEGER UNIQUE REFERENCES jobs(id),\n    error_code TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    finished_at TEXT\n)",
+    "CREATE VIEW semester_student_change AS\nSELECT session_id, student_id FROM semester_student_revisions WHERE 0",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('mastery-global', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('mastery-tracking', 1)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('results', 0)",
@@ -90,6 +92,7 @@
     "CREATE INDEX idx_import_pages_student ON import_answer_pages(session_id, student_id, id)",
     "CREATE INDEX idx_jobs_status_created\nON jobs(status, created_at, id)",
     "CREATE INDEX idx_jobs_type_created\nON jobs(job_type, created_at, id)",
+    "CREATE INDEX idx_semester_student_revision\nON semester_student_revisions(session_id, revision)",
     "CREATE INDEX idx_session_attendance_session_status ON session_attendance(session_id, attendance_status)",
     "CREATE INDEX idx_session_details_question\nON session_details(question_id)",
     "CREATE INDEX idx_session_details_result\nON session_details(result_id)",
@@ -149,6 +152,28 @@
     "CREATE TRIGGER ms_teacher_score_locks_delete AFTER DELETE ON teacher_score_locks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
     "CREATE TRIGGER ms_teacher_score_locks_insert AFTER INSERT ON teacher_score_locks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
     "CREATE TRIGGER ms_teacher_score_locks_update AFTER UPDATE ON teacher_score_locks BEGIN\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || OLD.session_id,1 WHERE OLD.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\n  INSERT INTO data_versions(domain,version) SELECT 'mastery-session:' || NEW.session_id,1 WHERE NEW.session_id IS NOT NULL\n  ON CONFLICT(domain) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER semester_import_answer_diagnostics_delete AFTER DELETE ON import_answer_diagnostics BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\nEND",
+    "CREATE TRIGGER semester_import_answer_diagnostics_insert AFTER INSERT ON import_answer_diagnostics BEGIN\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_import_answer_diagnostics_update AFTER UPDATE ON import_answer_diagnostics BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_import_fill_checks_delete AFTER DELETE ON import_fill_checks BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\nEND",
+    "CREATE TRIGGER semester_import_fill_checks_insert AFTER INSERT ON import_fill_checks BEGIN\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_import_fill_checks_update AFTER UPDATE ON import_fill_checks BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_session_attendance_delete AFTER DELETE ON session_attendance BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\nEND",
+    "CREATE TRIGGER semester_session_attendance_insert AFTER INSERT ON session_attendance BEGIN\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_session_attendance_update AFTER UPDATE ON session_attendance BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_session_details_delete AFTER DELETE ON session_details BEGIN\n    INSERT INTO semester_student_change SELECT session_id,student_id FROM session_results WHERE id=OLD.result_id;\nEND",
+    "CREATE TRIGGER semester_session_details_insert AFTER INSERT ON session_details BEGIN\n    INSERT INTO semester_student_change SELECT session_id,student_id FROM session_results WHERE id=NEW.result_id;\nEND",
+    "CREATE TRIGGER semester_session_details_update AFTER UPDATE ON session_details BEGIN\n    INSERT INTO semester_student_change SELECT session_id,student_id FROM session_results WHERE id=OLD.result_id;\n    INSERT INTO semester_student_change SELECT session_id,student_id FROM session_results WHERE id=NEW.result_id;\nEND",
+    "CREATE TRIGGER semester_session_results_delete AFTER DELETE ON session_results BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\nEND",
+    "CREATE TRIGGER semester_session_results_insert AFTER INSERT ON session_results BEGIN\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_session_results_update AFTER UPDATE ON session_results BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_student_change_insert INSTEAD OF INSERT ON semester_student_change\nWHEN NEW.session_id IS NOT NULL AND NEW.student_id IS NOT NULL BEGIN\n    INSERT INTO data_versions(domain, version) VALUES('mastery-students:' || NEW.session_id, 1)\n    ON CONFLICT(domain) DO UPDATE SET version=version+1;\n    INSERT INTO semester_student_revisions(session_id,student_id,revision)\n    SELECT NEW.session_id,NEW.student_id,version FROM data_versions\n    WHERE domain='mastery-students:' || NEW.session_id\n    ON CONFLICT(session_id,student_id) DO UPDATE SET revision=excluded.revision;\nEND",
+    "CREATE TRIGGER semester_students_delete AFTER DELETE ON students BEGIN\n    INSERT INTO semester_student_change SELECT 0,OLD.id;\nEND",
+    "CREATE TRIGGER semester_students_insert AFTER INSERT ON students BEGIN\n    INSERT INTO semester_student_change SELECT 0,NEW.id;\nEND",
+    "CREATE TRIGGER semester_students_update AFTER UPDATE ON students BEGIN\n    INSERT INTO semester_student_change SELECT 0,NEW.id;\nEND",
+    "CREATE TRIGGER semester_teacher_score_locks_delete AFTER DELETE ON teacher_score_locks BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\nEND",
+    "CREATE TRIGGER semester_teacher_score_locks_insert AFTER INSERT ON teacher_score_locks BEGIN\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
+    "CREATE TRIGGER semester_teacher_score_locks_update AFTER UPDATE ON teacher_score_locks BEGIN\n    INSERT INTO semester_student_change SELECT OLD.session_id,OLD.student_id;\n    INSERT INTO semester_student_change SELECT NEW.session_id,NEW.student_id;\nEND",
     "CREATE TRIGGER session_details_knowledge_ids_valid_insert\nBEFORE INSERT ON session_details\nWHEN EXISTS (\n    SELECT 1\n    FROM json_each(NEW.knowledge_ids)\n    WHERE type <> 'text' OR TRIM(CAST(value AS TEXT)) = ''\n)\nBEGIN\n    SELECT RAISE(ABORT, 'session_details.knowledge_ids items must be nonblank text');\nEND",
     "CREATE TRIGGER session_details_knowledge_ids_valid_update\nBEFORE UPDATE OF knowledge_ids ON session_details\nWHEN EXISTS (\n    SELECT 1\n    FROM json_each(NEW.knowledge_ids)\n    WHERE type <> 'text' OR TRIM(CAST(value AS TEXT)) = ''\n)\nBEGIN\n    SELECT RAISE(ABORT, 'session_details.knowledge_ids items must be nonblank text');\nEND",
     "CREATE TRIGGER trg_grading_sessions_unique_name_insert\nBEFORE INSERT ON grading_sessions\nFOR EACH ROW\nWHEN EXISTS (\n    SELECT 1 FROM grading_sessions\n    WHERE lower(trim(session_name)) = lower(trim(NEW.session_name))\n)\nBEGIN\n    SELECT RAISE(ABORT, 'session_name_conflict');\nEND",
@@ -226,6 +251,10 @@
     [
       "017_semester_source_versions",
       "8b46496ac2bbd3bdcd07a5ed1d992c9f"
+    ],
+    [
+      "018_semester_student_revisions",
+      "1e9406a48d5579357c97f7ebba08a34e"
     ]
   ],
   "schema": {
@@ -289,6 +318,11 @@
         "index",
         "idx_jobs_type_created",
         "create index idx_jobs_type_created on jobs(job_type, created_at, id)"
+      ],
+      [
+        "index",
+        "idx_semester_student_revision",
+        "create index idx_semester_student_revision on semester_student_revisions(session_id, revision)"
       ],
       [
         "index",
@@ -834,6 +868,116 @@
         "trigger",
         "ms_teacher_score_locks_update",
         "create trigger ms_teacher_score_locks_update after update on teacher_score_locks begin insert into data_versions(domain,version) select 'mastery-session:' || old.session_id,1 where old.session_id is not null on conflict(domain) do update set version=version+1; insert into data_versions(domain,version) select 'mastery-session:' || new.session_id,1 where new.session_id is not null on conflict(domain) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "semester_import_answer_diagnostics_delete",
+        "create trigger semester_import_answer_diagnostics_delete after delete on import_answer_diagnostics begin insert into semester_student_change select old.session_id,old.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_import_answer_diagnostics_insert",
+        "create trigger semester_import_answer_diagnostics_insert after insert on import_answer_diagnostics begin insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_import_answer_diagnostics_update",
+        "create trigger semester_import_answer_diagnostics_update after update on import_answer_diagnostics begin insert into semester_student_change select old.session_id,old.student_id; insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_import_fill_checks_delete",
+        "create trigger semester_import_fill_checks_delete after delete on import_fill_checks begin insert into semester_student_change select old.session_id,old.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_import_fill_checks_insert",
+        "create trigger semester_import_fill_checks_insert after insert on import_fill_checks begin insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_import_fill_checks_update",
+        "create trigger semester_import_fill_checks_update after update on import_fill_checks begin insert into semester_student_change select old.session_id,old.student_id; insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_attendance_delete",
+        "create trigger semester_session_attendance_delete after delete on session_attendance begin insert into semester_student_change select old.session_id,old.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_attendance_insert",
+        "create trigger semester_session_attendance_insert after insert on session_attendance begin insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_attendance_update",
+        "create trigger semester_session_attendance_update after update on session_attendance begin insert into semester_student_change select old.session_id,old.student_id; insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_details_delete",
+        "create trigger semester_session_details_delete after delete on session_details begin insert into semester_student_change select session_id,student_id from session_results where id=old.result_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_details_insert",
+        "create trigger semester_session_details_insert after insert on session_details begin insert into semester_student_change select session_id,student_id from session_results where id=new.result_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_details_update",
+        "create trigger semester_session_details_update after update on session_details begin insert into semester_student_change select session_id,student_id from session_results where id=old.result_id; insert into semester_student_change select session_id,student_id from session_results where id=new.result_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_results_delete",
+        "create trigger semester_session_results_delete after delete on session_results begin insert into semester_student_change select old.session_id,old.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_results_insert",
+        "create trigger semester_session_results_insert after insert on session_results begin insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_session_results_update",
+        "create trigger semester_session_results_update after update on session_results begin insert into semester_student_change select old.session_id,old.student_id; insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_student_change_insert",
+        "create trigger semester_student_change_insert instead of insert on semester_student_change when new.session_id is not null and new.student_id is not null begin insert into data_versions(domain, version) values('mastery-students:' || new.session_id, 1) on conflict(domain) do update set version=version+1; insert into semester_student_revisions(session_id,student_id,revision) select new.session_id,new.student_id,version from data_versions where domain='mastery-students:' || new.session_id on conflict(session_id,student_id) do update set revision=excluded.revision; end"
+      ],
+      [
+        "trigger",
+        "semester_students_delete",
+        "create trigger semester_students_delete after delete on students begin insert into semester_student_change select 0,old.id; end"
+      ],
+      [
+        "trigger",
+        "semester_students_insert",
+        "create trigger semester_students_insert after insert on students begin insert into semester_student_change select 0,new.id; end"
+      ],
+      [
+        "trigger",
+        "semester_students_update",
+        "create trigger semester_students_update after update on students begin insert into semester_student_change select 0,new.id; end"
+      ],
+      [
+        "trigger",
+        "semester_teacher_score_locks_delete",
+        "create trigger semester_teacher_score_locks_delete after delete on teacher_score_locks begin insert into semester_student_change select old.session_id,old.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_teacher_score_locks_insert",
+        "create trigger semester_teacher_score_locks_insert after insert on teacher_score_locks begin insert into semester_student_change select new.session_id,new.student_id; end"
+      ],
+      [
+        "trigger",
+        "semester_teacher_score_locks_update",
+        "create trigger semester_teacher_score_locks_update after update on teacher_score_locks begin insert into semester_student_change select old.session_id,old.student_id; insert into semester_student_change select new.session_id,new.student_id; end"
       ],
       [
         "trigger",
@@ -2061,6 +2205,42 @@
         },
         "foreign_keys": [],
         "unique_constraints": []
+      },
+      "semester_student_revisions": {
+        "checks": [],
+        "columns": {
+          "revision": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "student_id": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ]
+        },
+        "foreign_keys": [],
+        "unique_constraints": [
+          [
+            [
+              "session_id",
+              "student_id"
+            ],
+            0
+          ]
+        ]
       },
       "session_attendance": {
         "checks": [],

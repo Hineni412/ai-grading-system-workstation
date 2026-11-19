@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -232,6 +232,9 @@ class SemesterMasteryUpdates:
                 else:
                     values, reused_from = reusable
                     reused += 1
+                with closing(service.db._connect()) as grading:
+                    student_source, changes = self.store.student_changes(
+                        volume, revision, grading, resolved, reused_from)
                 assessment_rows = service.db.results.get_active_assessment_evidence(
                     student_ids=student_ids, session_ids=session_ids) if session_ids else []
                 cause_index = service._error_cause_index(session_ids)
@@ -254,13 +257,19 @@ class SemesterMasteryUpdates:
                 # Format pages from this same prepared publication, before any
                 # compression or write. No fresh profile reads or second publish.
                 from backend.api.routers.assembly import semester_assembly_responses
-                from backend.api.routers.training import semester_page_responses
+                from backend.api.routers.training import obsolete_semester_page_keys, semester_page_responses
                 from backend.students.exam_evidence import student_key_step_pages
                 rows = list(semester_assembly_responses(
                     service, volume, profile=profile, mastery=values,
                     projections=projections, causes=assembly_data, publication_week=week_of(now)))
+                detail_students, detail_rows = resolved.students, assessment_rows
+                if changes is not None:
+                    detail_students = [student for student in detail_students
+                                       if str(student["id"]) in changes.student_ids]
+                    detail_rows = [row for row in assessment_rows
+                                   if str(row["student_id"]) in changes.student_ids]
                 for sid, detail in student_key_step_pages(
-                        service, volume, resolved.students, assessment_rows, projections=projections):
+                        service, volume, detail_students, detail_rows, projections=projections):
                     context.raise_if_cancelled()
                     if self._stop.is_set():
                         return {"published_semesters": completed, "interrupted": True}
@@ -268,7 +277,7 @@ class SemesterMasteryUpdates:
                 page_inputs = {"diagnosis": profile, "overview": overview, "mastery": values,
                                "resolver": resolver, "key_steps": key_step_data}
                 del prepared, assessment_rows, overview_rows, exam_observations
-                for row in semester_page_responses(service, volume, prepared=page_inputs):
+                for row in semester_page_responses(service, volume, prepared=page_inputs, changes=changes):
                     context.raise_if_cancelled()
                     if self._stop.is_set():
                         return {"published_semesters": completed, "interrupted": True}
@@ -277,36 +286,37 @@ class SemesterMasteryUpdates:
                 from backend.session_analysis import personal_portrait_items
                 from question_bank.current_knowledge import CurrentKnowledgeUnavailable
                 from question_bank.mastery.current import _parse_datetime
-                covered = []
-                try:
-                    session_times = service.mastery_session_times(exam_scope=exam_scope)
-                    for item in resolved.sessions:
-                        context.raise_if_cancelled()
-                        if self._stop.is_set():
-                            return {"published_semesters": completed, "interrupted": True}
-                        sid = int(item["id"])
-                        cutoff = _parse_datetime(session_times.get(str(sid)))
-                        if cutoff is None:
-                            continue
-                        try:
-                            mastery = service.semester_mastery(
-                                profile, as_of=cutoff, evidence_until=cutoff)
-                        except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
-                                ValueError, TypeError):
-                            continue  # 肖像缺失不阻断发布；该场报告留空。
-                        portrait = {}
-                        for student in resolved.students:
-                            items = personal_portrait_items(mastery, student["id"], resolver)
-                            if items:
-                                portrait[str(student["id"])] = items
-                        rows.append((f"personal-portrait:{sid}", "personal-portrait",
-                                     pickle.dumps(portrait, pickle.HIGHEST_PROTOCOL)))
-                        covered.append(sid)
-                except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
-                        ValueError, TypeError):
-                    pass
-                rows.append(("personal-portrait:index", "personal-portrait",
-                             pickle.dumps(sorted(covered), pickle.HIGHEST_PROTOCOL)))
+                if changes is None or not changes.keep_portraits:
+                    covered = []
+                    try:
+                        session_times = service.mastery_session_times(exam_scope=exam_scope)
+                        for item in resolved.sessions:
+                            context.raise_if_cancelled()
+                            if self._stop.is_set():
+                                return {"published_semesters": completed, "interrupted": True}
+                            sid = int(item["id"])
+                            cutoff = _parse_datetime(session_times.get(str(sid)))
+                            if cutoff is None:
+                                continue
+                            try:
+                                mastery = service.semester_mastery(
+                                    profile, as_of=cutoff, evidence_until=cutoff)
+                            except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
+                                    ValueError, TypeError):
+                                continue  # 肖像缺失不阻断发布；该场报告留空。
+                            portrait = {}
+                            for student in resolved.students:
+                                items = personal_portrait_items(mastery, student["id"], resolver)
+                                if items:
+                                    portrait[str(student["id"])] = items
+                            rows.append((f"personal-portrait:{sid}", "personal-portrait",
+                                         pickle.dumps(portrait, pickle.HIGHEST_PROTOCOL)))
+                            covered.append(sid)
+                    except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
+                            ValueError, TypeError):
+                        pass
+                    rows.append(("personal-portrait:index", "personal-portrait",
+                                 pickle.dumps(sorted(covered), pickle.HIGHEST_PROTOCOL)))
                 context.raise_if_cancelled()
                 if self._stop.is_set():
                     return {"published_semesters": completed, "interrupted": True}
@@ -317,7 +327,10 @@ class SemesterMasteryUpdates:
                     published = self.store.publish(
                         volume, revision, now, values, profile=profile, overview=overview,
                         assembly_data=assembly_data, mastery_inputs=inputs, reused_from=reused_from,
-                        key_step_data=key_step_data, page_responses=rows)
+                        key_step_data=key_step_data, page_responses=rows,
+                        student_source=student_source, changes=changes,
+                        obsolete_pages=obsolete_semester_page_keys(volume, changes.removed_classes)
+                        if changes is not None else ())
                 if not published:
                     return {"published_semesters": completed, "superseded": True}
                 self.manager.store.updates.publish(("semester-mastery", volume))

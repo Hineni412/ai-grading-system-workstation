@@ -194,6 +194,10 @@ _APPROVED_TABLE_DROPS = {
 # "duplicate column" 错误消息模式
 _DUPLICATE_COLUMN_RE = re.compile(r"duplicate column name", re.IGNORECASE)
 
+_PAPER_REVIEW_REVISION_TRIGGER = """CREATE TRIGGER paper_review_training_revision_insert BEFORE INSERT ON paper_review_training_revisions BEGIN
+    DELETE FROM paper_review_training_revisions WHERE scope=NEW.scope AND occurred_us>=NEW.occurred_us;
+END;"""
+
 
 def _check_destructive(migration: "MigrationFile") -> list[str]:
     """检查 SQL 中的破坏性操作，返回警告列表。"""
@@ -201,6 +205,9 @@ def _check_destructive(migration: "MigrationFile") -> list[str]:
     # 去掉注释后检查
     clean = re.sub(r"--.*$", "", migration.sql, flags=re.MULTILINE)
     clean = re.sub(r"/\*.*?\*/", "", clean, flags=re.DOTALL)
+    if migration.name == "065_paper_review_sources" and clean.count(_PAPER_REVIEW_REVISION_TRIGGER) == 1:
+        # This definition only compacts the newly created revision index on later writes.
+        clean = clean.replace(_PAPER_REVIEW_REVISION_TRIGGER, "", 1)
     approved_rebuild_targets = _APPROVED_TABLE_REBUILDS.get(migration.name)
     approved_drop_targets = _APPROVED_TABLE_DROPS.get(migration.name)
     approved_targets = approved_rebuild_targets or approved_drop_targets

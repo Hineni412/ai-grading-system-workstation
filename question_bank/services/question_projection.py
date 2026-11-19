@@ -84,6 +84,13 @@ CREATE TABLE IF NOT EXISTS volume_exam_inputs (
     payload TEXT NOT NULL,
     templates TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS volume_exam_review_sections (
+    volume_id TEXT NOT NULL,
+    section_id TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    has_coverage INTEGER NOT NULL,
+    PRIMARY KEY (volume_id, section_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS question_exam_frequency (
     question_id INTEGER PRIMARY KEY,
     volume_id TEXT NOT NULL,
@@ -257,6 +264,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
         QuestionBankReadService, _ACTIVE_READ_SCOPE, _ActiveQuestionReadScope)
     from question_bank.services.question_skill_index import load_skill_inventory, skill_index, _skill_nodes
     from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
+    volumes = load_curriculum_catalog()["volumes"]
     db_path = Path(db_path).resolve()
     root = Path(data_root) if data_root is not None else db_path.parent.parent
     path = projection_path(db_path, root)
@@ -270,12 +278,15 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
             refresh_tags = True
             display_ready = False
             old_source = []
+            review_sources_ready = False
             if path.is_file():
                 with _projection_store(path) as store:
                     try:
                         previous = store.execute("SELECT json_extract(basis,'$.display_source'),json_extract(basis,'$.rules'),"
                             "json_extract(basis,'$.field_catalog_fingerprints') "
                             "FROM repair_row_basis WHERE id=1 AND json_valid(basis)").fetchone()
+                        review_sources_ready = store.execute(
+                            "SELECT count(*) FROM volume_exam_review_sections WHERE section_id=''").fetchone()[0] == len(volumes)
                     except sqlite3.OperationalError:
                         previous = None
                     display_ready = bool(previous and previous[0] == marker and previous[1] == REPAIR_ROW_RULES and previous[2])
@@ -289,7 +300,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
             try:
                 changed_ids: set[int] = set()
                 changed_keys: set[str] = set()
-                if display_ready:
+                if display_ready and review_sources_ready:
                     maintain_similarity(store, bank, db_path, root, marker, writes=writes or [])
                     return
                 refresh_projection(db_path, root, bank, refresh_tags=refresh_tags, changed_ids=changed_ids,
@@ -300,7 +311,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
                     'SELECT question_id,criteria_needs_review FROM proj.question_projection') if review}
                 affected_volumes = None
                 current_source = json.loads(marker)
-                if (old_source and changed_ids and old_source[0] == current_source[0]
+                if (review_sources_ready and old_source and changed_ids and old_source[0] == current_source[0]
                         and old_source[2:] == current_source[2:]):
                     affected_volumes = {volume for volume, ids in inventory['volumes'].items() if ids & changed_ids}
                     for volume, value in bank.execute('SELECT volume_id,source FROM proj.volume_skill_index'):
@@ -312,7 +323,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
                             affected_volumes.add(volume)
                     if inventory['entrance_ids'] & changed_ids:
                         affected_volumes = None
-                for volume in load_curriculum_catalog()['volumes']:
+                for volume in volumes:
                     volume_id = str(volume['id'])
                     if affected_volumes is not None and volume_id not in affected_volumes:
                         continue
@@ -597,7 +608,7 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                                   "question_candidate_filter", "question_candidate_target", "question_original_identity",
                                   "question_wording_profile", "question_wording_character",
                                   "question_exam_reference", "exam_reference_state", "volume_skill_index",
-                                  "volume_exam_inputs", "question_print_version"):
+                                  "volume_exam_inputs", "volume_exam_review_sections", "question_print_version"):
                         store.execute(f"DELETE FROM {table}")
                     store.execute("INSERT OR REPLACE INTO projection_state VALUES (1, ?, ?, ?, ?, ?, ?)",
                                   (*identity, -1, -1))
@@ -1297,6 +1308,95 @@ def _chapter_profile_inputs(volume_source: str, grouping_source: str) -> list:
             [row for row in grouping[4] if int(row[0]) in question_ids]]
 
 
+def _save_review_sections(bank, store, volume_id, profile):
+    """Publish the chapter inputs used by review, including its typical stems."""
+    from question_bank.services.chapter_exam_profile import review_coverage_skills
+
+    sections = [(chapter["label"], section, review_coverage_skills(section))
+                for chapter in profile["chapters"] for section in chapter["sections"]]
+    difficulty_ids, typical_ids = set(), set()
+    for _label, _section, skills in sections:
+        for skill in skills:
+            difficulty_ids.update(qid for stage in skill["cells"].values()
+                                  for tier in stage.values() for qid in tier)
+            typical_ids.update(ref["question_id"] for ref in skill.get("typical", ()) if ref.get("question_id"))
+    difficulties = dict(bank.execute(
+        "SELECT id,difficulty FROM questions WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(difficulty_ids)),)))
+    stems = dict(bank.execute(
+        "SELECT id,question_text FROM questions WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(typical_ids)),)))
+    rows = [("", "ready", False)]
+    for label, section, skills in sections:
+        basis = [label, section["label"], [
+            (skill["key"], skill["name"], skill["group_count"],
+             [(qid, difficulties.get(qid)) for stage in skill["cells"].values()
+              for tier in stage.values() for qid in tier],
+             [(qid, ref.get("role"), stems.get(qid))
+              for ref in skill.get("typical", ()) if (qid := ref.get("question_id"))])
+            for skill in skills]]
+        revision = hashlib.blake2b(
+            json.dumps(basis, ensure_ascii=False).encode(), digest_size=16).hexdigest()
+        rows.append((section["id"], revision, bool(skills)))
+    store.executemany(
+        "INSERT INTO volume_exam_review_sections(volume_id,section_id,revision,has_coverage) VALUES(?,?,?,?) "
+        "ON CONFLICT(volume_id,section_id) DO UPDATE SET revision=excluded.revision,"
+        "has_coverage=excluded.has_coverage WHERE revision<>excluded.revision",
+        ((volume_id, *row) for row in rows))
+    store.execute(
+        "DELETE FROM volume_exam_review_sections WHERE volume_id=? "
+        "AND section_id NOT IN (SELECT value FROM json_each(?))",
+        (volume_id, json.dumps([section for section, _, _ in rows])))
+
+
+def backfill_review_sections(bank, db_path, data_root):
+    """Derive missing revisions from a previously published chapter profile."""
+    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+
+    path = projection_path(db_path, data_root)
+    if not path.is_file():
+        return
+    with _lock(path), _projection_store(path) as store:
+        try:
+            volumes = store.execute(
+                "SELECT volume_id FROM volume_exam_profile WHERE volume_id NOT IN "
+                "(SELECT volume_id FROM volume_exam_review_sections WHERE section_id='')").fetchall()
+        except sqlite3.OperationalError:
+            try:
+                volumes = store.execute("SELECT volume_id FROM volume_exam_profile").fetchall()
+            except sqlite3.OperationalError:
+                return
+        if not volumes:
+            return
+        try:
+            attach_projection(bank, db_path, data_root)
+        except QuestionBankSnapshotUnavailable:
+            return
+        store.executescript(_PROFILE_SCHEMA)
+        with store:
+            for (volume_id,) in volumes:
+                profile, = store.execute("SELECT profile FROM volume_exam_profile WHERE volume_id=?",
+                                         (volume_id,)).fetchone()
+                _save_review_sections(bank, store, volume_id, json.loads(profile))
+
+
+def review_section_versions(bank, db_path, data_root, sections):
+    """Read only published revisions for the sections that the review will use."""
+    if not sections:
+        return (), False
+    attach_projection(bank, db_path, data_root)
+    volumes = set(sections.values())
+    rows = bank.execute(
+        "SELECT volume_id,section_id,revision,has_coverage FROM proj.volume_exam_review_sections "
+        "WHERE volume_id IN (SELECT value FROM json_each(?)) "
+        "AND section_id IN (SELECT value FROM json_each(?)) ORDER BY volume_id,section_id",
+        (json.dumps(sorted(volumes)), json.dumps(["", *sections]))).fetchall()
+    if {row[0] for row in rows if not row[1]} != volumes:
+        return None
+    relevant = [row for row in rows if sections.get(row[1]) == row[0]]
+    return tuple((row[1], row[2]) for row in relevant), any(row[3] for row in relevant)
+
+
 def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
                         volume_id: str, inventory: dict[str, Any] | None = None,
                         *, snapshot: dict[str, Any] | None = None,
@@ -1321,7 +1421,12 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
         store.executescript(_PROFILE_SCHEMA)
         row = store.execute("SELECT source, profile FROM volume_exam_profile WHERE volume_id=?",
                             (volume_id,)).fetchone()
+        review_ready = store.execute(
+            "SELECT 1 FROM volume_exam_review_sections WHERE volume_id=? AND section_id=''", (volume_id,)).fetchone()
         if row is not None and row[0] == source:
+            if review_ready is None:
+                with store:
+                    _save_review_sections(bank, store, volume_id, json.loads(row[1]))
             return str(row[1]), None
         if row is not None and row[0] == volume_source:
             # Compatibility input: old profiles shared the question-row marker.
@@ -1329,6 +1434,9 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
                 "SELECT rules,release_id,release_hash,catalog,materials,type_global FROM projection_state").fetchone()
             if (state is not None and state[:4] == identity
                     and state[4] == _data_version(bank, "materials") and state[5] == type_global):
+                if review_ready is None:
+                    with store:
+                        _save_review_sections(bank, store, volume_id, json.loads(row[1]))
                 return str(row[1]), None
         if not inventory["nodes"]:
             inventory["nodes"] = _skill_nodes(bank, inventory["release"])
@@ -1362,6 +1470,8 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
             for field in ('by_question', 'primary_types', 'point_counts'):
                 inputs[field] = {key: value for key, value in inputs[field].items() if int(key) in id_set}
             with store:
+                if review_ready is None:
+                    _save_review_sections(bank, store, volume_id, json.loads(row[1]))
                 store.execute('UPDATE volume_exam_profile SET source=? WHERE volume_id=?', (source, volume_id))
                 store.execute('UPDATE volume_exam_inputs SET source=?,payload=? WHERE volume_id=?',
                               (grouping_source, json.dumps(inputs, ensure_ascii=False), volume_id))
@@ -1403,8 +1513,9 @@ def _volume_profile_row(bank: sqlite3.Connection, db_path: Path, data_root: Path
                                    if chapter['knowledge_id'] in chapters]
         inputs = {key: prepared[key] for key in ('papers', 'groups', 'group_of', 'counted', 'recs', 'by_question', 'primary_types', 'point_counts')}
         inputs['counted'] = sorted(inputs['counted'])
-        profile = json.dumps(profile, ensure_ascii=False)
         with store:
+            _save_review_sections(bank, store, volume_id, profile)
+            profile = json.dumps(profile, ensure_ascii=False)
             if previous is None:
                 templates = {key: sorted(value) for key, value in prepared['tpl_sets'].items()}
                 store.execute('INSERT OR REPLACE INTO volume_exam_inputs VALUES (?,?,?,?)',
