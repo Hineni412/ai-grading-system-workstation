@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -682,6 +683,7 @@ def _run_config_generation_job_impl(
         or str(session.get("answer_key_path") or "") != expected_answer_key_path
     ):
         raise ValueError("session config changed before generation started")
+    intake_receipt = (existing_payload or {}).pop("_bank_intake_receipt", {}) if mode == "retry" else {}
     if resume_step == "publication":
         assert existing_payload is not None
         if question_bank_db_path is None:
@@ -842,6 +844,12 @@ def _run_config_generation_job_impl(
     def report(progress: float, stage: str, detail: str = "") -> None:
         context.report(progress, stage, detail)
 
+    # The retry chain uses the same staged source, decisions and curriculum volume.
+    # Keep its bank receipts private, next to the draft rather than in the rubric.
+    question_bank_intake_runner = question_bank_intake_runner or partial(
+        run_deferred_question_bank_intake, intake_receipt=intake_receipt,
+    )
+
     def checkpoint(value: dict[str, Any], *, check_cancel: bool = True) -> None:
         with session_config_lock(Path(upload_config_dir), session_id):
             current_session = db.sessions.get_grading_session(session_id)
@@ -859,7 +867,8 @@ def _run_config_generation_job_impl(
                     source_id=source_id,
                     source_revision=source_revision,
                 )
-            _write_json_atomic(_draft_path(upload_config_dir, context.job_id), value)
+            stored = {**value, "_bank_intake_receipt": intake_receipt} if intake_receipt else value
+            _write_json_atomic(_draft_path(upload_config_dir, context.job_id), stored)
         if check_cancel:
             context.raise_if_cancelled()
 
@@ -917,16 +926,21 @@ def _run_config_generation_job_impl(
     ):
         raise ValueError("本地恢复只处理已有分析结果；本次未调用模型。")
 
+    if previous_artifact and previous_artifact.artifact_id == analysis_artifact_id:
+        analysis_artifact = previous_artifact
+
+    def save_analysis(bundle: DeferredCombinedAnalysisBundle) -> DeferredAnalysisArtifact:
+        nonlocal analysis_artifact
+        if analysis_artifact is None or analysis_artifact.bundle is not bundle:
+            analysis_artifact = artifact_store.save(
+                artifact_id=analysis_artifact_id, session_id=session_id, source_id=source_id,
+                source_revision=source_revision, curriculum_volume_id=curriculum_volume_id, bundle=bundle,
+            )
+        return analysis_artifact
+
     def evidence_checkpoint(bundle: DeferredCombinedAnalysisBundle) -> None:
         nonlocal evidence_reported_count
-        artifact = artifact_store.save(
-            artifact_id=analysis_artifact_id,
-            session_id=session_id,
-            source_id=source_id,
-            source_revision=source_revision,
-            curriculum_volume_id=curriculum_volume_id,
-            bundle=bundle,
-        )
+        save_analysis(bundle)
         draft_bundle = bundle
         if targeted_mode and targeted_source_refs:
             draft_bundle = bundle.filtered(targeted_source_refs)
@@ -975,13 +989,17 @@ def _run_config_generation_job_impl(
             tagging_service=tagging_service,
             volume=volume,
         )
-        gateway = OpenAICombinedAnalysisGateway(
+        from question_bank.training_criteria.repository import AnalysisResponseArchive
+        archive = AnalysisResponseArchive(resolved_data_root)
+        gateway = None if local_only else OpenAICombinedAnalysisGateway(
             protocol_adapter=tagging_service._protocol_adapter(),
             model_name=str(tagging_service.model),
             deferred_links=True,
+            response_archive=archive,
         )
         analysis_module = DeferredCombinedQuestionAnalysisModule(
             gateway=gateway,
+            response_archive=archive,
             taxonomy_governance=taxonomy_governance,
             should_stop=context.is_cancel_requested,
         )
@@ -1206,21 +1224,15 @@ def _run_config_generation_job_impl(
                 context.payload.get("confirm_uncertain_retry")
             ),
             local_only=local_only,
+            continue_unsent=context.payload.get("continue_unsent") is True,
+            same_staged_input=True,
             saved_response=JsonlDiagnosticJournal().saved_response,
             checkpoint=evidence_checkpoint,
         )
     else:
         analysis_bundle = previous_artifact.bundle
     context.raise_if_cancelled()
-    artifact = artifact_store.save(
-        artifact_id=analysis_artifact_id,
-        session_id=session_id,
-        source_id=source_id,
-        source_revision=source_revision,
-        curriculum_volume_id=curriculum_volume_id,
-        bundle=analysis_bundle,
-    )
-    analysis_artifact = artifact
+    artifact = save_analysis(analysis_bundle)
     exam_title = str(session.get("name") or "待命名试卷")
     compose_bundle = analysis_bundle
     intake_artifact = artifact
@@ -1426,6 +1438,7 @@ def _run_config_generation_job_impl(
         total_questions,
         failed_ids,
         uncertain_ids=uncertain_ids,
+        analysis_meta=payload.get("meta"),
         total_batch_count=_batch_count(payload),
         failed_batches=failed_grading_config_batches(payload),
         local_json_repairs=_local_json_repairs(payload),
@@ -1488,10 +1501,6 @@ def _run_config_generation_job_impl(
                 if data_root is not None
                 else _infer_data_root(Path(db.db_path))
             )
-            intake_runner = (
-                question_bank_intake_runner
-                or run_deferred_question_bank_intake
-            )
             intake_asset_overrides: list[dict[str, Any]] | None = None
             asset_overrides_blocked = False
             try:
@@ -1515,7 +1524,7 @@ def _run_config_generation_job_impl(
                 )
             else:
                 try:
-                    intake_result = intake_runner(
+                    intake_result = question_bank_intake_runner(
                         context=context,
                         session_id=session_id,
                         artifact=intake_artifact or analysis_artifact,
@@ -1984,7 +1993,10 @@ def _run_exam_paper_intake(
     authorization = context.payload.get("link_authorization")
     local_only = context.payload.get("local_only") is True
     source_job_id = context.payload.get("source_job_id")
-    if local_only and isinstance(source_job_id, int) and source_job_id > 0 and link_ids:
+    # A saved-but-unapplied B/六册 return can be blocked for new requests.
+    # Free recovery needs its own pending ids, independent of paid eligibility.
+    recovery_ids = sorted(set(saved_ids).intersection(intake_result.get("failed_question_ids") or ()))
+    if local_only and isinstance(source_job_id, int) and source_job_id > 0 and recovery_ids:
         from backend.jobs.knowledge_link_job import recover_knowledge_links
         from question_bank.services.intake_classification import recover_completion
         from question_bank.training_criteria.repository import AnalysisResponseArchive
@@ -1992,7 +2004,7 @@ def _run_exam_paper_intake(
         archive = AnalysisResponseArchive(resolved_data_root)
         source_job = context.store.get_job(source_job_id)
         while (
-            link_ids and source_job is not None
+            recovery_ids and source_job is not None
             and source_job.job_type == "config_generation"
             and source_job.payload.get("session_id") == session_id
             and source_job.payload.get("input_id") == context.payload.get("input_id")
@@ -2002,12 +2014,12 @@ def _run_exam_paper_intake(
                 receipts = archive.link_requests(source_job.id)
                 if receipts:
                     recover_knowledge_links(
-                        context=replace(context, payload={**context.payload, "question_ids": link_ids}),
+                        context=replace(context, payload={**context.payload, "question_ids": recovery_ids}),
                         source_job_id=source_job.id, question_bank_db_path=Path(question_bank_db_path),
                         data_root=resolved_data_root, taxonomy_governance=taxonomy_governance,
                     )
                     recover_completion(
-                        Path(question_bank_db_path), resolved_data_root, link_ids,
+                        Path(question_bank_db_path), resolved_data_root, recovery_ids,
                         source_job_id=source_job.id, taxonomy_governance=taxonomy_governance,
                     )
                     evaluated = _refresh_intake_link_completion(
@@ -2016,6 +2028,7 @@ def _run_exam_paper_intake(
                     )
                     link_items = evaluated["completion"]["items"]
                     link_ids = missing_link_question_ids(link_items)
+                    recovery_ids = sorted(set(recovery_ids).intersection(evaluated["failed_question_ids"]))
             except JobCancellationRequested:
                 raise
             except Exception:
@@ -2456,7 +2469,7 @@ def _config_analysis_sources(
     tagging_service: Any,
     volume: dict[str, Any],
 ) -> tuple[ConfigQuestionAnalysisSource, ...]:
-    provisional, normalized_blocks = config_analysis_source_questions(
+    provisional, _ = config_analysis_source_questions(
         confirmed_blocks,
         question_images,
         curriculum_volume_id=curriculum_volume_id,
@@ -2466,20 +2479,11 @@ def _config_analysis_sources(
         {item.question.question_id: item.question.tagging_context for item in provisional}
     )
     resolved: list[ConfigQuestionAnalysisSource] = []
-    for item, block in zip(provisional, normalized_blocks, strict=True):
+    for item in provisional:
         contract = contracts.get(item.question.question_id)
         if not isinstance(contract, dict):
             raise ValueError("question taxonomy shortlist is unavailable")
-        question = question_analysis_input_from_config_source(
-            block,
-            question_id=item.question.question_id,
-            curriculum_volume_id=curriculum_volume_id,
-            taxonomy_contract=contract,
-            images=item.question.images,
-        )
-        resolved.append(
-            ConfigQuestionAnalysisSource(item.source_question_ref, question)
-        )
+        resolved.append(replace(item, question=replace(item.question, taxonomy_contract=contract)))
     return tuple(resolved)
 
 
@@ -2541,6 +2545,10 @@ def _deferred_analysis_draft(
 ) -> dict[str, Any]:
     failed_refs = list(bundle.failed_source_refs)
     uncertain_refs = list(bundle.uncertain_source_refs)
+    held = bundle.held_source_refs
+    unsent = set(bundle.missing_source_refs) | held | {
+        failure.source_question_ref for failure in bundle.failures if failure.category in {"not_sent", "channel_paused"}
+    }
     taxonomy_review_refs = list(bundle.taxonomy_review_source_refs)
     internal_failure_by_ref: dict[str, Any] = {}
     for failure in bundle.failures:
@@ -2556,7 +2564,7 @@ def _deferred_analysis_draft(
         category = (
             str(failure.category)
             if failure is not None
-            else "analysis_incomplete"
+            else "first_batch_rejected" if reference in held else "not_sent"
         )
         detail = (
             str(failure.validation_error or "")
@@ -2565,6 +2573,13 @@ def _deferred_analysis_draft(
         )
         grouped_refs.setdefault((category, detail), []).append(reference)
     category_copy = {
+        "first_batch_rejected": ("first_batch_rejected", "首批同一位置缺少必填字段，后续题目尚未发送。"),
+        "channel_paused": ("channel_paused", "渠道暂停，这些题目尚未发送。"),
+        "not_sent": ("not_sent", "本题尚未发送，可按首次分析继续。"),
+        "incomplete_response": ("incomplete_response", "已收到不完整的返回，需要确认后才能重新分析。"),
+        "result_validation": ("model_output_contract", "本题已返回，需修复不合格的字段。"),
+        "missing_result": ("missing_result", "本批已收到回复，但没有能对应到这道题的结果，重新分析需单独确认。"),
+        "response_archive": ("local_storage", "付费回执未能保存，已暂停后续请求。"),
         "combined_response_contract": (
             "model_response_parse",
             "模型已返回，但题号或结果列表不完整。",
@@ -2607,7 +2622,7 @@ def _deferred_analysis_draft(
         ),
         "parse": (
             "model_response_parse",
-            "模型已返回，但结果 JSON 无法解析。",
+            "模型已返回，但结果 JSON 无法解析。无法从原请求恢复时，需确认费用后重新分析本题。",
         ),
         "model": (
             "model_request",
@@ -2697,13 +2712,15 @@ def _deferred_analysis_draft(
         failure = failure_by_ref.get(source_ref)
         if source_ref in running_refs:
             state, reason, retryable = "running", "", False
+        elif source_ref in uncertain_set:
+            state, reason, retryable = "failed", "outcome_unknown", True
+        elif source_ref in unsent:
+            state, reason, retryable = "pending", "尚未发送", False
         elif failure is not None:
             reuse_blocked = failure.category in {"duplicate_analysis_missing", "duplicate_content_uncertain"}
             state = "blocked" if failure.category == "local_validation" or reuse_blocked else "failed"
             reason = failure.validation_error if reuse_blocked else failure.category
             retryable = not reuse_blocked
-        elif source_ref in uncertain_set:
-            state, reason, retryable = "failed", "outcome_unknown", True
         elif source_ref in item_refs:
             state, reason, retryable = "passed", "", False
         else:
@@ -2730,6 +2747,8 @@ def _deferred_analysis_draft(
                 {item.request_id for item in bundle.requests}
             ),
             "failed_question_ids": failed_refs,
+            "not_sent_question_ids": [ref for ref in failed_refs if ref in unsent],
+            "first_batch_pending_ids": sorted(bundle.blocking_source_refs),
             "failed_batches": failed_batches,
             "analysis_total_questions": len(bundle.source_fingerprints),
             "uncertain_question_ids": uncertain_refs,
@@ -3129,6 +3148,7 @@ def _summary(
     failed_ids: list[str],
     *,
     uncertain_ids: list[str] | None = None,
+    analysis_meta: Mapping[str, Any] | None = None,
     total_batch_count: int = 0,
     failed_batches: list[dict[str, Any]] | None = None,
     local_json_repairs: list[dict[str, Any]] | None = None,
@@ -3140,21 +3160,27 @@ def _summary(
     retryable_mode: bool = True,
     analysis_reused_question_ids: Sequence[str] | None = None,
 ) -> dict[str, object]:
+    meta = analysis_meta or {}
+    not_sent = list(meta.get("not_sent_question_ids") or [])
+    unsent_set = set(not_sent)
+    failed_ids = [qid for qid in failed_ids if qid not in unsent_set]
     failed_count = len(failed_ids)
     clean_uncertain = list(uncertain_ids or [])
     clean_batches = list(failed_batches or [])
-    is_partial = bool(failed_count or clean_uncertain or score_allocation_pending)
+    is_partial = bool(failed_count or not_sent or clean_uncertain or score_allocation_pending)
     result: dict[str, object] = {
         "session_id": session_id,
         "outcome": "partial" if is_partial else "complete",
         "total_questions": total_questions,
         "generated_questions": max(
             0,
-            total_questions - failed_count - len(clean_uncertain),
+            total_questions - failed_count - len(not_sent) - len(clean_uncertain),
         ),
         "total_batch_count": max(0, int(total_batch_count)),
         "failed_count": failed_count,
         "failed_question_ids": failed_ids,
+        "not_sent_question_ids": not_sent,
+        "first_batch_pending_ids": list(meta.get("first_batch_pending_ids") or []),
         "failed_batch_count": len(clean_batches),
         "failed_batches": clean_batches,
         "local_json_repairs": list(local_json_repairs or []),
@@ -3166,7 +3192,7 @@ def _summary(
             score_allocation_failure_category or ""
         )[:80],
         "retryable": bool(
-            retryable_mode and (failed_count or score_allocation_pending)
+            retryable_mode and (failed_count or not_sent or score_allocation_pending)
         ),
         "uncertain_retry_available": bool(retryable_mode and clean_uncertain),
         "analysis_reused_question_ids": [
@@ -3300,6 +3326,7 @@ def _summary_from_batch_draft(
         total_questions or _question_count(payload, []),
         failed_ids,
         uncertain_ids=uncertain_ids,
+        analysis_meta=payload.get("meta"),
         total_batch_count=_batch_count(payload),
         failed_batches=failed_grading_config_batches(payload),
         local_json_repairs=_local_json_repairs(payload),

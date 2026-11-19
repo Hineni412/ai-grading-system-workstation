@@ -326,7 +326,8 @@ class QuestionAnalysisInput:
                     raise ValueError("repair_context failure_signature is invalid")
             for field_name in ("immutable_fields", "allowed_changes", "scopes"):
                 values = repair_context.get(field_name, [])
-                if not isinstance(values, list) or len(values) > 20 or any(
+                limited = field_name != "allowed_changes" or not repair_context.get("scopes")
+                if not isinstance(values, list) or (limited and len(values) > 20) or any(
                     not str(item or "").strip() for item in values
                 ):
                     raise ValueError(f"repair_context {field_name} is invalid")
@@ -903,8 +904,6 @@ class CombinedQuestionAnalysisModule:
         replan_taxonomy: Callable[[QuestionAnalysisInput], QuestionTaxonomySnapshot] | None = None,
     ) -> Mapping[str, Any]:
         """Re-accept returned content only; this path never accesses the gateway."""
-        from .adapters import parse_combined_response
-
         summary = self.repository.operation_summary(operation_id)
         original = {int(row["question_id"]): row for row in summary["items"]}
         inputs = {q.question_id: q for q in questions if q.question_id in original}
@@ -946,21 +945,21 @@ class CombinedQuestionAnalysisModule:
                 for qid in scopes:
                     remaining.setdefault(qid, "原请求已发送，结果待核对；本地恢复不会重发。")
                 continue
+            if response_archive.incomplete(record):
+                for qid in scopes:
+                    remaining.setdefault(qid, "供应商标记原返回不完整，不能采用。")
+                continue
             try:
-                schema = saved_analysis_output_schema(record)
-                raw = parse_combined_response(
-                    str(record.get("raw_response") or ""), compatibility=schema is None,
-                )
-                items, errors, _ = receive_analysis_results(
-                    raw, tuple(sorted(members)), output_schema=schema, questions=tuple(inputs.values()),
-                )
+                items, errors, _ = receive_archived_analysis(record, tuple(scopes), tuple(inputs[qid] for qid in scopes))
             except (ValueError, TypeError) as exc:
                 category = "result_validation" if isinstance(exc, ProjectionValidationError) else "parse"
                 self.repository.reconcile_request_return(record, error_category=category)
                 for qid in scopes:
                     remaining.setdefault(qid, f"原返回仍不能接收：{_projection_error_detail(exc)}")
                 continue
-            self.repository.reconcile_request_return(record, error_category=_reception_error_category(items, errors))
+            # Only the whole batch can establish that no question was usable.
+            if items or members == set(scopes):
+                self.repository.reconcile_request_return(record, error_category=_reception_error_category(items, errors))
             for qid, parts in scopes.items():
                 question = inputs[qid]
                 if qid not in items:
@@ -1016,6 +1015,8 @@ class CombinedQuestionAnalysisModule:
         operation_id: str,
         work_items: Sequence[QuestionAnalysisWorkItem],
         progress_callback: AnalysisProgressCallback | None = None,
+        first_batch_retry_ids: Collection[int] = (),
+        saved_returns: Mapping[int, tuple[Mapping[str, Any], str]] | None = None,
     ) -> Mapping[str, Any]:
         """Run mixed missing projections behind one stable module boundary.
 
@@ -1066,13 +1067,26 @@ class CombinedQuestionAnalysisModule:
         }
         total_questions = sum(len(group) for group in groups.values())
         completed_questions = 0
-        channel_state: dict[str, Any] = {}
+        channel_state: dict[str, Any] = {"saved_returns": saved_returns or {}}
 
-        for projection in ("both", "tag", "training_criteria"):
-            questions = tuple(groups[projection])
+        prior_gate = AnalysisBatchDispatch(blocked_ids=set(first_batch_retry_ids), first_received=True)
+        # A previous gate can have blockers in more than one projection or batch.
+        waves = (True, False) if first_batch_retry_ids else (False,)
+        grouped = (
+            (repair, projection, tuple(q for q in group if (q.question_id in first_batch_retry_ids) == repair))
+            for repair in waves for projection, group in groups.items()
+        )
+        for repairing_first, projection, questions in grouped:
             if not questions:
                 continue
-            child_operation = _child_operation_id(clean_operation, projection)
+            if first_batch_retry_ids:
+                channel_state["first_received"] = True
+                if not repairing_first:
+                    prior_gate.finish()
+                    if prior_gate.stop_category:
+                        channel_state["stop_category"] = channel_state.get("stop_category") or prior_gate.stop_category
+            root = clean_operation + ":first_batch" if repairing_first else clean_operation
+            child_operation = _child_operation_id(root, projection)
             operation_ids[projection] = child_operation
             self._type_only_items.update(
                 (child_operation, item.question.question_id) for item in normalized
@@ -1108,6 +1122,10 @@ class CombinedQuestionAnalysisModule:
                 progress_callback=report,
                 _channel_state=channel_state,
             )
+            if repairing_first:
+                prior_gate.saved(int(row["question_id"]) for row in summary.get("items", ())
+                                 if all(row.get(key) in {"succeeded", "not_requested"}
+                                        for key in ("tag_status", "criteria_status")))
             summaries.append(summary)
             ids = [question.question_id for question in questions]
             if projection in {"both", "tag"}:
@@ -1195,6 +1213,7 @@ class CombinedQuestionAnalysisModule:
             ),
             "operation_ids": operation_ids,
             "stop_category": channel_state.get("stop_category", ""),
+            "first_batch_pending_ids": sorted(prior_gate.blocked_ids or channel_state.get("first_batch_pending_ids", ())),
             "not_sent_question_ids": sorted(channel_state.get("not_sent_question_ids", ())),
         }
 
@@ -1356,6 +1375,16 @@ class CombinedQuestionAnalysisModule:
             eligible_statuses = {"failed", "cancelled"} if retry else {"pending"}
             if not any(status in eligible_statuses for status in statuses.values()):
                 continue
+            saved = (channel_state or {}).get("saved_returns", {}).get(question.question_id)
+            if saved:
+                raw, model = saved
+                pending = {part for part, status in statuses.items() if status in eligible_statuses}
+                failures = self._save_result_projections(operation_id, question, raw, model, pending)
+                scopes = _model_repairable_projections(failures)
+                if not scopes:
+                    continue
+                question = question_with_repair_context(question, validation_error=failures[scopes[0]].detail,
+                    previous_result=raw, scopes=scopes)
             ready.append(question)
 
         batches = plan_analysis_batches(
@@ -1386,31 +1415,17 @@ class CombinedQuestionAnalysisModule:
             )
         )
         future_map: dict[Future[GatewayBatchResponse], _BatchAttempt] = {}
-        next_batch_index = 0
         repair_request_count = 0
         processed_batches = 0
         processed_questions = 0
         channel_state = channel_state if channel_state is not None else {}
-        stop_category = str(channel_state.get("stop_category") or "")
-        consecutive_channel_failures = int(channel_state.get('failures', 0))
-        canary_succeeded = False
-        canary_needs_repair = False
+        dispatch = AnalysisBatchDispatch(
+            should_stop=getattr(self.gateway, "should_stop", None),
+            stop_category=str(channel_state.get("stop_category") or ""),
+            channel_failures=int(channel_state.get("failures", 0)),
+            first_received=bool(channel_state.get("first_received")),
+        )
         feedback_budget = _gateway_feedback_limit(self.gateway)
-        should_stop = getattr(self.gateway, "should_stop", None)
-
-        def may_dispatch() -> bool:
-            nonlocal stop_category
-            if not stop_category and stop_before_send():
-                stop_category = "cancelled"
-            return not stop_category
-
-        def stop_before_send() -> bool:
-            return bool(stop_category) or (callable(should_stop) and should_stop())
-
-        def stop_after_failure(category: str) -> None:
-            nonlocal stop_category
-            if not stop_category and stops_batch_scheduling(category):
-                stop_category = category
 
         def issue_request(
             executor: ThreadPoolExecutor,
@@ -1441,7 +1456,7 @@ class CombinedQuestionAnalysisModule:
                 projection=projection,
                 operation_id=operation_id,
                 request_id=request_id,
-                **({"should_stop": stop_before_send} if callable(should_stop) else {}),
+                **({"should_stop": lambda: not dispatch.may_send()} if dispatch.should_stop else {}),
             )
             future_map[future] = _BatchAttempt(
                 batch=request_batch,
@@ -1452,16 +1467,17 @@ class CombinedQuestionAnalysisModule:
             )
 
         def submit_next(
-            executor: ThreadPoolExecutor,
+            executor: ThreadPoolExecutor, batch_index: int,
         ) -> None:
-            nonlocal next_batch_index
-            batch_index = next_batch_index
-            next_batch_index += 1
+            batch = batches[batch_index]
+            repairing = any(q.repair_context for q in batch.questions)
             issue_request(
                 executor,
-                request_batch=batches[batch_index],
-                feedback_left=feedback_budget,
-                question_count=len(batches[batch_index].questions),
+                request_batch=batch,
+                feedback_left=0 if repairing else feedback_budget,
+                question_count=len(batch.questions),
+                repair_scopes={q.question_id: frozenset(q.repair_context.get("scopes") or selected)
+                               for q in batch.questions} if repairing else None,
                 request_number=base_request_count + batch_index + 1,
             )
 
@@ -1485,7 +1501,7 @@ class CombinedQuestionAnalysisModule:
                         source_attempt.batch.estimated_output_tokens
                     ),
                 ),
-                feedback_left=0 if canary_needs_repair and not canary_succeeded else source_attempt.feedback_left - 1,
+                feedback_left=0 if dispatch.blocked_ids else source_attempt.feedback_left - 1,
                 # Repair attempts carry the original chain's question count so
                 # the progress totals stay stable across retries.
                 question_count=source_attempt.question_count,
@@ -1498,18 +1514,11 @@ class CombinedQuestionAnalysisModule:
         def fill_available_slots(
             executor: ThreadPoolExecutor,
         ) -> None:
-            active_limit = worker_count if canary_succeeded else 1
-            while (
-                next_batch_index < len(batches)
-                and len(future_map) < active_limit
-                and may_dispatch()
-            ):
-                submit_next(executor)
+            dispatch.fill(len(batches), len(future_map), worker_count, lambda index: submit_next(executor, index))
 
         def finalize(question_count: int) -> None:
-            nonlocal processed_batches, processed_questions, stop_category
-            if canary_needs_repair and not canary_succeeded and not stop_category:
-                stop_category = "first_batch_rejected"
+            nonlocal processed_batches, processed_questions
+            dispatch.finish()
             processed_batches += 1
             processed_questions += question_count
             self._report_progress(
@@ -1536,7 +1545,7 @@ class CombinedQuestionAnalysisModule:
                 try:
                     response = future.result()
                 except GatewayResponseParseError as exc:
-                    consecutive_channel_failures = 0
+                    dispatch.failure("parse", received=True)
                     # Unreadable batch text cannot be attributed per question.
                     # A single-question request can still use its original excerpt.
                     category = _error_category(exc)
@@ -1546,25 +1555,14 @@ class CombinedQuestionAnalysisModule:
                         error_category=category,
                         response=exc.response,
                     )
-                    if attempt.feedback_left > 0 and may_dispatch():
-                        previous_result = (_unparsed_question_feedback(exc.raw_text, batch.question_ids[0])
-                                           if len(batch.questions) == 1 else {})
-                        submit_repair(
-                            executor,
-                            questions=tuple(
-                                _question_with_repair_context(
-                                    question,
-                                    validation_error=_projection_error_detail(
-                                        exc
-                                    ),
-                                    previous_result=previous_result,
-                                    scopes=selected,
-                                )
-                                for question in batch.questions
-                            ),
-                            source_attempt=attempt,
-                        )
-                        continue
+                    if len(batch.questions) == 1 and attempt.feedback_left > 0 and dispatch.may_send():
+                        question = batch.questions[0]
+                        previous = _unparsed_question_feedback(exc.raw_text, question.question_id)
+                        if previous:
+                            submit_repair(executor, questions=(question_with_repair_context(
+                                question, validation_error=_projection_error_detail(exc),
+                                previous_result=previous, scopes=selected),), source_attempt=attempt)
+                            continue
                     self._fail_batch(
                         operation_id=operation_id,
                         batch=batch,
@@ -1573,17 +1571,13 @@ class CombinedQuestionAnalysisModule:
                         detail=_projection_error_detail(exc),
                         repair_scopes=attempt.repair_scopes,
                     )
-                    stop_after_failure(category)
+                    dispatch.failure(category)
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
                 except Exception as exc:
                     deferred = isinstance(exc, LLMRequestDeferred)
-                    category = (stop_category or "cancelled") if deferred else _error_category(exc)
-                    if category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
-                        consecutive_channel_failures += 1
-                        if consecutive_channel_failures >= 3 and not stop_category:
-                            stop_category = 'channel_paused'
+                    category = (dispatch.stop_category or "cancelled") if deferred else _error_category(exc)
                     self.repository.record_request_finished(
                         request_id=attempt.request_id,
                         status="failed",
@@ -1598,12 +1592,12 @@ class CombinedQuestionAnalysisModule:
                         detail=_projection_error_detail(exc),
                         repair_scopes=attempt.repair_scopes,
                     )
-                    stop_after_failure(category)
+                    dispatch.failure(category)
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
 
-                consecutive_channel_failures = 0
+                dispatch.channel_failures = 0
                 try:
                     items, item_errors, merge_notes = receive_analysis_results(
                         response.payload,
@@ -1619,27 +1613,6 @@ class CombinedQuestionAnalysisModule:
                         error_category=category,
                         response=response,
                     )
-                    if attempt.feedback_left > 0 and may_dispatch():
-                        raw = response.payload.get("results")
-                        grouped, _ = _group_analysis_results(
-                            raw if isinstance(raw, list) else [response.payload], set(batch.question_ids),
-                        )
-                        submit_repair(
-                            executor,
-                            questions=tuple(
-                                _question_with_repair_context(
-                                    question,
-                                    validation_error=_projection_error_detail(
-                                        exc
-                                    ),
-                                    previous_result=_unique_original_result(grouped.get(question.question_id, ()), question.question_id),
-                                    scopes=selected,
-                                )
-                                for question in batch.questions
-                            ),
-                            source_attempt=attempt,
-                        )
-                        continue
                     self._fail_batch(
                         operation_id=operation_id,
                         batch=batch,
@@ -1648,7 +1621,18 @@ class CombinedQuestionAnalysisModule:
                         detail=_projection_error_detail(exc),
                         repair_scopes=attempt.repair_scopes,
                     )
-                    stop_after_failure(category)
+                    dispatch.failure(category, received=True)
+                    if attempt.feedback_left > 0 and dispatch.may_send():
+                        raw = response.payload.get("results")
+                        grouped, _ = _group_analysis_results(
+                            raw if isinstance(raw, list) else [response.payload], set(batch.question_ids))
+                        repairs = tuple(question_with_repair_context(
+                            q, validation_error=_projection_error_detail(exc), previous_result=previous, scopes=selected)
+                            for q in batch.questions
+                            if (previous := _unique_original_result(grouped.get(q.question_id, ()), q.question_id)))
+                        if repairs:
+                            submit_repair(executor, questions=repairs, source_attempt=attempt)
+                            continue
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
@@ -1668,19 +1652,12 @@ class CombinedQuestionAnalysisModule:
                         detail=_projection_error_detail(exc),
                         repair_scopes=attempt.repair_scopes,
                     )
-                    stop_after_failure(category)
+                    dispatch.failure(category)
                     finalize(attempt.question_count)
                     fill_available_slots(executor)
                     continue
 
-                if not canary_succeeded and len(batch.questions) > 1 and not items:
-                    missing_shapes = [
-                        {re.sub(r"\[\d+\]", "[]", path) for path in error.field_mismatch.missing_paths}
-                        if error.field_mismatch is not None else set()
-                        for error in item_errors.values()
-                    ]
-                    if set.intersection(*missing_shapes):
-                        canary_needs_repair = True
+                dispatch.receive(batch.question_ids, items, item_errors)
                 reception_error = _reception_error_category(items, item_errors)
                 self.repository.record_request_finished(
                     request_id=attempt.request_id,
@@ -1699,7 +1676,6 @@ class CombinedQuestionAnalysisModule:
                     int,
                     tuple[str, Mapping[str, Any], frozenset[str], tuple[str, ...]],
                 ] = {}
-                saved_count = 0
                 repair_scopes = attempt.repair_scopes
                 for question in batch.questions:
                     scopes = repair_scopes[question.question_id] if repair_scopes is not None else selected
@@ -1715,26 +1691,20 @@ class CombinedQuestionAnalysisModule:
                             scopes=scopes,
                             category=error.category,
                         )
-                        mismatch = error.field_mismatch
-                        failed_feedback[question.question_id] = (
-                            error.detail,
-                            error.previous_result,
-                            frozenset(scopes),
-                            (*mismatch.missing_paths, *mismatch.extra_paths) if mismatch is not None else (),
-                        )
+                        if error.previous_result:
+                            failed_feedback[question.question_id] = (
+                                error.detail, error.previous_result, frozenset(scopes), error.allowed_changes,
+                            )
                         continue
                     pending = {part for part in scopes if self.repository.projection_status(
                         operation_id, question.question_id, part,
                     ) not in {"succeeded", "not_requested"}}
                     failures = self._save_result_projections(operation_id, question, raw, response.model_name, pending)
                     if not failures:
-                        saved_count += 1
-                    failed_here = set()
-                    if not any(failure.category == "source_task_contract" for failure in failures.values()):
-                        failed_here = {part for part, failure in failures.items()
-                            if failure.category in {'tag_validation', 'evidence_validation', 'criteria_validation'}}
+                        dispatch.saved((question.question_id,))
+                    failed_here = _model_repairable_projections(failures)
                     for failure in failures.values():
-                        stop_after_failure(failure.category)
+                        dispatch.failure(failure.category)
                     if failed_here:
                         failed_feedback[question.question_id] = (
                             next(failure.detail for part, failure in failures.items() if part in failed_here),
@@ -1742,12 +1712,10 @@ class CombinedQuestionAnalysisModule:
                             frozenset(failed_here),
                             (),
                         )
-                if not canary_succeeded:
-                    canary_succeeded = saved_count == attempt.question_count if canary_needs_repair else bool(items)
                 if (
                     failed_feedback
                     and attempt.feedback_left > 0
-                    and may_dispatch()
+                    and dispatch.may_send()
                 ):
                     repair_questions = []
                     failed_scopes = {}
@@ -1756,7 +1724,7 @@ class CombinedQuestionAnalysisModule:
                         if feedback is None:
                             continue
                         detail, previous_result, scopes, allowed_changes = feedback
-                        repair_questions.append(_question_with_repair_context(
+                        repair_questions.append(question_with_repair_context(
                             question, validation_error=detail, previous_result=previous_result,
                             scopes=scopes, allowed_changes=allowed_changes,
                         ))
@@ -1767,17 +1735,20 @@ class CombinedQuestionAnalysisModule:
                 finalize(attempt.question_count)
                 fill_available_slots(executor)
 
-        may_dispatch()
-        channel_state.update(failures=consecutive_channel_failures, stop_category=stop_category)
-        if stop_category and next_batch_index < len(batches):
+        dispatch.may_send()
+        channel_state.update(failures=dispatch.channel_failures, stop_category=dispatch.stop_category,
+                             first_received=dispatch.first_received)
+        if dispatch.blocked_ids:
+            channel_state["first_batch_pending_ids"] = set(dispatch.blocked_ids)
+        if dispatch.stop_category and dispatch.next_index < len(batches):
             not_sent = channel_state.setdefault("not_sent_question_ids", set())
-            for remaining in batches[next_batch_index:]:
+            for remaining in batches[dispatch.next_index:]:
                 not_sent.update(remaining.question_ids)
                 self._fail_batch(
                     operation_id=operation_id,
                     batch=remaining,
                     projection=projection,
-                    category=stop_category,
+                    category=dispatch.stop_category,
                 )
                 processed_batches += 1
                 processed_questions += len(remaining.questions)
@@ -4149,6 +4120,71 @@ class _RejectedAnalysisResult:
     previous_result: Mapping[str, Any] = field(default_factory=dict)
     field_mismatch: _AnalysisFieldsMismatch | None = None
 
+    @property
+    def allowed_changes(self) -> tuple[str, ...]:
+        if self.field_mismatch is None:
+            return ()
+        return self.field_mismatch.missing_paths + self.field_mismatch.extra_paths
+
+
+@dataclass
+class AnalysisBatchDispatch:
+    """Advance original batches only after the first reply and any required repair."""
+
+    should_stop: Callable[[], bool] | None = None
+    stop_category: str = ""
+    channel_failures: int = 0
+    next_index: int = 0
+    first_received: bool = False
+    blocked_ids: set[int] = field(default_factory=set)
+
+    def may_send(self) -> bool:
+        if not self.stop_category and self.should_stop and self.should_stop():
+            self.stop_category = "cancelled"
+        return not self.stop_category
+
+    def fill(self, total: int, active: int, limit: int, submit: Callable[[int], None]) -> None:
+        window = limit if self.first_received else 1
+        while not self.blocked_ids and self.next_index < total and active < window and self.may_send():
+            index = self.next_index
+            self.next_index += 1
+            submit(index)
+            active += 1
+
+    def receive(self, question_ids: Sequence[int], items: Mapping, errors: Mapping[int, _RejectedAnalysisResult]) -> bool:
+        self.channel_failures = 0
+        if self.first_received:
+            return False
+        self.first_received = True
+        if len(question_ids) < 2 or items or len(errors) != len(question_ids):
+            return False
+        shapes = [
+            {re.sub(r"\[\d+\]", "[]", path) for path in error.field_mismatch.missing_paths}
+            if error.field_mismatch else set()
+            for error in errors.values()
+        ]
+        if set.intersection(*shapes):
+            self.blocked_ids.update(question_ids)
+        return bool(self.blocked_ids)
+
+    def saved(self, question_ids: Iterable[int]) -> None:
+        self.blocked_ids.difference_update(question_ids)
+
+    def finish(self) -> None:
+        if self.blocked_ids and not self.stop_category:
+            self.stop_category = "first_batch_rejected"
+
+    def failure(self, category: str, *, received: bool = False) -> None:
+        if received:
+            self.channel_failures = 0
+            self.first_received = True
+        elif category in {"timeout", "connection", "rate_limit", "server_transient"}:
+            self.channel_failures += 1
+            if self.channel_failures >= 3 and not self.stop_category:
+                self.stop_category = "channel_paused"
+        if stops_batch_scheduling(category) and not self.stop_category:
+            self.stop_category = category
+
 
 def _group_analysis_results(
     raw: Sequence[object], expected: set[int],
@@ -4189,12 +4225,35 @@ def _unique_original_result(group: Sequence[Mapping[str, Any]], question_id: int
     return result
 
 
+def _apply_field_repair(original: Mapping, reply: Mapping, paths: Collection[str]) -> Mapping:
+    """Take only the named additions/removals from this question's repair."""
+    missing = object()
+
+    def merge(old, new, path):
+        if path in paths:
+            return new
+        if isinstance(old, dict) and isinstance(new, dict):
+            result = {}
+            for key in old.keys() | new.keys():
+                value = merge(old.get(key, missing), new.get(key, missing), f"{path}.{key}" if path else key)
+                if value is not missing:
+                    result[key] = value
+            return result
+        if isinstance(old, list) and isinstance(new, list):
+            return [merge(value, new[index], f"{path}[{index}]") if index < len(new) else value
+                    for index, value in enumerate(old)]
+        return old
+
+    return merge(original, reply, "")
+
+
 def receive_analysis_results(
     payload: Mapping[str, Any],
     question_ids: Sequence[int],
     *,
     output_schema: Mapping[str, Any] | None = None,
     questions: Sequence[QuestionAnalysisInput] = (),
+    selected_ids: Collection[int] | None = None,
 ) -> tuple[dict[int, Mapping[str, Any]], dict[int, _RejectedAnalysisResult], dict[int, str]]:
     """Assign results once, before either import or question-bank persistence.
 
@@ -4213,12 +4272,20 @@ def receive_analysis_results(
     inputs = {question.question_id: question for question in questions}
     expected = set(question_ids)
     grouped, unassigned = _group_analysis_results(raw, expected)
+    if selected_ids is not None:
+        expected.intersection_update(selected_ids)
+        grouped = {qid: group for qid, group in grouped.items() if qid in expected}
     errors: dict[int, _RejectedAnalysisResult] = {}
     items: dict[int, Mapping[str, Any]] = {}
     merge_notes: dict[int, str] = {}
     definitions = output_schema.get("$defs", {}) if output_schema is not None else {}
     for question_id, group in grouped.items():
         try:
+            question = inputs.get(question_id)
+            repair = question.repair_context if question else {}
+            if (len(group) == 1 and repair.get("allowed_changes") and repair.get("scopes")
+                    and repair.get("previous_result") and not repair.get("validation_issues")):
+                group = [_apply_field_repair(repair["previous_result"], group[0], repair["allowed_changes"])]
             if item_schema is None:
                 normalized = [_normalize_legacy_analysis_result(item, question_id) for item in group]
             else:
@@ -4514,22 +4581,85 @@ def _saved_request_projections(record: Mapping[str, Any]) -> dict[str, frozenset
     result = {qid: parts for qid in record.get("question_sources", {})}
     # Directional repairs already carry their per-question scope in the
     # archived prompt. Old receipts retain that input in the same format.
+    for qid, context in saved_repair_contexts(record).items():
+        scopes = context.get("scopes")
+        if qid in result and isinstance(scopes, list) and scopes:
+            result[qid] = parts.intersection(scopes)
+    return result
+
+
+def saved_repair_contexts(record: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     messages = record.get("request", {}).get("input", [])
     try:
         questions = json.loads(messages[1]["content"][0]["text"])["questions"]
     except (IndexError, KeyError, TypeError, ValueError):
-        return result
-    if not isinstance(questions, list):
-        return result
-    for question in questions:
-        if not isinstance(question, Mapping):
+        return {}
+    return {str(q["question_id"]): q["repair_context"] for q in questions
+            if isinstance(q, Mapping) and "question_id" in q and isinstance(q.get("repair_context"), Mapping)}
+
+
+def receive_archived_analysis(record: Mapping[str, Any], ids: Sequence[int], questions: Sequence[QuestionAnalysisInput],
+                              *, contexts: Mapping[str, Mapping[str, Any]] | None = None):
+    from .adapters import parse_combined_response
+
+    schema = saved_analysis_output_schema(record)
+    payload = parse_combined_response(str(record.get("raw_response") or ""), compatibility=schema is None)
+    if contexts is None:
+        contexts = saved_repair_contexts(record)
+    requested = tuple(dataclass_replace(q, repair_context=contexts[str(q.question_id)])
+                      if str(q.question_id) in contexts else q for q in questions)
+    members = tuple(map(int, record.get("question_sources", ()))) or ids
+    return receive_analysis_results(payload, members, output_schema=schema, questions=requested, selected_ids=ids)
+
+
+def prepare_saved_analysis_retry(
+    work_items: Sequence[QuestionAnalysisWorkItem], records: Sequence[Mapping[str, Any]],
+) -> tuple[list[QuestionAnalysisWorkItem], dict[int, tuple[Mapping[str, Any], str]]]:
+    """Bind a manual bank retry to the latest matching physical request for each question."""
+    from .repository import AnalysisResponseArchive
+
+    pending = {item.question.question_id: item for item in work_items if item.projection}
+    prepared = {}
+    saved_returns = {}
+    for record in sorted(records, key=lambda row: row.get("created_at_ns", 0), reverse=True):
+        if not pending:
+            break
+        sources = record.get("question_sources", {})
+        members = [qid for qid in pending if str(qid) in sources]
+        if not members or AnalysisResponseArchive.state(record) == "not_sent":
             continue
-        qid = str(question.get("question_id"))
-        context = question.get("repair_context")
-        scopes = context.get("scopes") if isinstance(context, Mapping) else None
-        if qid in result and isinstance(scopes, list) and scopes:
-            result[qid] = parts.intersection(scopes)
-    return result
+        candidates = {qid: pending.pop(qid) for qid in members}
+        if AnalysisResponseArchive.state(record) != "received" or AnalysisResponseArchive.incomplete(record):
+            continue
+        scopes = _saved_request_projections(record)
+        matched = {qid: item for qid, item in candidates.items()
+                   if sources[str(qid)] == item.question.source_content_hash
+                   and record.get("taxonomy_contracts", {}).get(str(qid)) == item.question.taxonomy_snapshot.to_dict()
+                   and set(_selected_projections(item.projection)) <= scopes[str(qid)]}
+        if not matched:
+            continue
+        contexts = saved_repair_contexts(record)
+        try:
+            accepted, errors, _ = receive_archived_analysis(record, tuple(matched),
+                tuple(item.question for item in matched.values()), contexts=contexts)
+        except (TypeError, ValueError):
+            accepted, errors = {}, {}
+        for qid, item in matched.items():
+            if qid in accepted:
+                saved_returns[qid] = accepted[qid], str(record.get("model_name") or "unknown")
+                continue
+            error = errors.get(qid)
+            prior = contexts.get(str(qid), {})
+            if error and error.previous_result:
+                question = question_with_repair_context(item.question, validation_error=error.detail,
+                    previous_result=error.previous_result, scopes=_selected_projections(item.projection),
+                    allowed_changes=error.allowed_changes)
+            elif prior.get("previous_result"):
+                question = dataclass_replace(item.question, repair_context=prior)
+            else:
+                continue
+            prepared[qid] = dataclass_replace(item, question=question)
+    return [prepared.get(item.question.question_id, item) for item in work_items], saved_returns
 
 
 def gateway_parallel_limit(gateway: QuestionAnalysisGateway) -> int:
@@ -4734,7 +4864,14 @@ def _with_evidence_part_references(
     )
 
 
-def _question_with_repair_context(
+def _model_repairable_projections(failures: Mapping[str, _ProjectionFailure]) -> tuple[str, ...]:
+    if any(failure.category == "source_task_contract" for failure in failures.values()):
+        return ()
+    return tuple(part for part, failure in failures.items()
+                 if failure.category in {"tag_validation", "evidence_validation", "criteria_validation"})
+
+
+def question_with_repair_context(
     question: QuestionAnalysisInput,
     *,
     validation_error: str,
@@ -4751,7 +4888,7 @@ def _question_with_repair_context(
             "validation_error": validation_error,
             "previous_result": dict(previous_result),
             "scopes": sorted(scopes),
-            **({"allowed_changes": list(allowed_changes)} if 0 < len(allowed_changes) <= 20 else {}),
+            **({"allowed_changes": list(allowed_changes)} if allowed_changes else {}),
         },
     )
 

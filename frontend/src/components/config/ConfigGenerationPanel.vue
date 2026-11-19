@@ -49,6 +49,7 @@ const props = withDefaults(defineProps<{
     confirmUncertainRetry?: boolean,
     localOnly?: boolean,
     linkAuthorization?: KnowledgeLinkAuthorization,
+    continueUnsent?: boolean,
   ) => Promise<JobResponse>
   generationLoader?: (sessionId: number, requestToken: string) => Promise<JobResponse>
   requestAbandoner?: (sessionId: number, requestToken: string) => Promise<void>
@@ -168,6 +169,14 @@ const uncertainQuestionIds = computed<string[]>(() => {
   return [...new Set(raw.filter(
     (item): item is string => typeof item === 'string' && item.trim().length > 0,
   ).map((item) => item.trim()))]
+})
+const notSentIds = computed<string[]>(() => {
+  const ids = job.value?.result.not_sent_question_ids
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+})
+const firstBatchPending = computed<string[]>(() => {
+  const ids = job.value?.result.first_batch_pending_ids
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
 })
 const uncertainRetryAvailable = computed(() => (
   job.value?.result.uncertain_retry_available === true
@@ -386,7 +395,8 @@ const questionStatusCopy = computed(() => {
   const parts = [`分析通过 ${passedStateCount.value}/${total} 题`]
   if (redStateCount.value > 0) parts.push(`${redStateCount.value} 题需处理`)
   const pending = Math.max(0, total - passedStateCount.value - redStateCount.value)
-  if (active.value && pending > 0) parts.push(`${pending} 题待完成`)
+  if (notSentIds.value.length) parts.push(`尚未发送 ${notSentIds.value.length} 题`)
+  else if (active.value && pending > 0) parts.push(`${pending} 题待完成`)
   if (intakeBlocked.value && intakePendingCount.value > 0) parts.push(`${intakePendingCount.value} 题入库资料待补齐`)
   return parts.join(' · ')
 })
@@ -438,6 +448,8 @@ function failureCategoryCopy(category: string): string {
   if (category === 'service_config') return '分析服务设置有误（密钥、权限或参数），请检查模型配置'
   if (category === 'model_response_parse') return '模型已返回，但 JSON 无法解析'
   if (category === 'model_output_contract') return '模型已返回，但题目结构不符合约定'
+  if (['first_batch_rejected', 'channel_paused', 'not_sent'].includes(category)) return '尚未发送'
+  if (category === 'missing_result') return '本批已收到回复，但没有返回本题'
   if (category === 'evidence_granularity_insufficient') return '模型已返回，但评分点粒度不足'
   if (category === 'local_validation') return '模型已返回，但本地业务校验未通过'
   if (category === 'duplicate_content_uncertain') return '题库存在相同题干的带图题，图片内容需人工核对'
@@ -628,19 +640,29 @@ async function retrySelected(
   if (current === null || submitting.value || workspacePending.value
     || configStore.sessionId === null) return
   const selectedBatches = failedBatches.value.filter((item) => selectedFailed.value.includes(item.batch_id))
-  const resumeIntakeLocally = resumeComplete && canResumeIntake.value
+  const resumeIntakeLocally = resumeComplete && (canResumeIntake.value || uncertainQuestionIds.value.length > 0)
   const ids = resumeComplete
     ? []
     : confirmUncertainRetry
       ? uncertainQuestionIds.value
       : [...new Set(selectedBatches.flatMap((item) => item.question_ids))]
   if (!resumeComplete && ids.length === 0) return
+  const continueUnsent = !confirmUncertainRetry && firstBatchPending.value.length > 0
+    && firstBatchPending.value.every(id => ids.includes(id)) && notSentIds.value.length > 0
+  if (!resumeComplete && !confirmUncertainRetry) {
+    const continuation = continueUnsent
+      ? `首批全部通过并保存后，继续首次分析尚未发送的 ${notSentIds.value.length} 题，最多 ${notSentIds.value.length} 次。`
+      : ''
+    if (!await confirm({ title: '确认处理所选题目？',
+      message: `${ids.join('、')} 先采用可恢复的本地返回。仍需模型时本次最多 ${ids.length} 次请求，按服务商计费。缺少可对应的原返回时会重新分析所选题。${continuation}`,
+      confirmLabel: '确认处理' })) return
+  }
   const context = configStore.captureGenerationContext()
   const authoritativeTotal = includedSourceQuestionCount.value
     || safeCount(current.result.total_questions)
   const authoritativeIncomplete = Math.min(
     authoritativeTotal,
-    safeCount(current.result.failed_count) + uncertainCount.value,
+    safeCount(current.result.failed_count) + notSentIds.value.length + uncertainCount.value,
   )
   const retainedSummary: ConfigGenerationSummary = {
     totalQuestions: authoritativeTotal,
@@ -654,7 +676,7 @@ async function retrySelected(
   try {
     const next = await props.retryer(
       configStore.sessionId, current.id, ids, requestToken,
-      confirmUncertainRetry, resumeIntakeLocally, linkAuthorization,
+      confirmUncertainRetry, resumeIntakeLocally, linkAuthorization, continueUnsent,
     )
     jobStore.track(next)
     configStore.attachJob(next.id, context, retainedSummary)
@@ -873,6 +895,8 @@ watch(
           这次请求可能已经在模型服务端完成。已有成功题目均保存在本机；确认后只会重新分析
           {{ uncertainQuestionIds.join('、') }}，但极端情况下可能产生一次重复调用费用。
         </p>
+        <AppButton variant="secondary" :disabled="submitting || workspacePending"
+          @click="retrySelected(true)">核对本地返回（免费）</AppButton>
         <AppButton
           v-if="uncertainRetryAvailable"
           name="确认重新分析结果不确定题"
@@ -887,11 +911,12 @@ watch(
           本次共 {{ totalQuestionCount }} 道题
           <template v-if="totalBatchCount">，分为 {{ totalBatchCount }} 个批次</template>；
           <strong>失败 {{ failedCount }} 道题</strong>，已成功 {{ generatedCount }} 道题。
+          <template v-if="notSentIds.length">尚未发送 {{ notSentIds.length }} 题（{{ notSentIds.join('、') }}）。</template>
           <template v-if="retryable">已通过批次保存在本机；失败题补齐并完整入库后才会统一赋分。</template>
         </p>
         <fieldset v-if="retryable">
           <legend>选择要重试的失败批次</legend>
-          <TCheckbox v-for="batch in failedBatches" :key="batch.batch_id" :checked="selectedFailed.includes(batch.batch_id)" @change="checked => selectedFailed = checked ? [...selectedFailed, batch.batch_id] : selectedFailed.filter(value => value !== batch.batch_id)" :value="batch.batch_id" :aria-label="`选择失败批次 ${batch.batch_id}`">
+          <TCheckbox v-for="batch in failedBatches" :key="batch.batch_id" :disabled="batch.category === 'first_batch_rejected' && firstBatchPending.length > 0" :checked="selectedFailed.includes(batch.batch_id)" @change="checked => selectedFailed = checked ? [...selectedFailed, batch.batch_id] : selectedFailed.filter(value => value !== batch.batch_id)" :value="batch.batch_id" :aria-label="`选择失败批次 ${batch.batch_id}`">
 
             <span>
               {{ batch.batch_id }}（{{ batch.question_ids.join('、') }}）：

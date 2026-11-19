@@ -342,6 +342,7 @@ class ConfigGenerationRetryRequest(BaseModel):
     source_job_id: int = Field(gt=0)
     retry_question_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
     confirm_uncertain_retry: bool = False
+    continue_unsent: bool = False
     local_only: bool = False
     link_authorization: dict[str, Any] | None = None
     client_request_token: str | None = Field(

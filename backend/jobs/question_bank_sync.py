@@ -934,6 +934,7 @@ def _adopt_deferred_analysis_with_links(
     confirmed_answers: dict[str, dict[str, Any]] | None = None,
     cancel_check: Callable[[], None] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    saved_adoptions: Mapping[str, dict[str, Any]] | None = None,
     target_question_ids: set[int] | None = None,
     on_committed: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
@@ -973,6 +974,15 @@ def _adopt_deferred_analysis_with_links(
             "retryable": True,
         }
     missing_target_ids = sorted((target_question_ids or set()) - set(bank_ids))
+    # A receipt covers one accepted A result at one confirmed bank question.
+    # Changed items and unresolved writes still go through the normal writer.
+    adopted = {}
+    for item, link in linked_items:
+        saved = (saved_adoptions or {}).get(item.source_question_ref)
+        if (saved and link and saved["question_id"] == link["bank_question_id"]
+                and saved["analysis_hash"] == item.to_checkpoint_dict()["content_hash"]):
+            adopted[item.source_question_ref] = saved
+
 
     # Confirmed links come from the already-initialized import/source-link flow.
     cancellation: JobCancellationRequested | None = None
@@ -990,9 +1000,10 @@ def _adopt_deferred_analysis_with_links(
             data_root=data_root,
             external_connection=connection,
         )
+        pending = [(item, link) for item, link in linked_items if item.source_question_ref not in adopted]
         adoption_ids = sorted({
             int(link["bank_question_id"])
-            for item, link in linked_items
+            for item, link in pending
             if isinstance(link, dict) and item.reused_from_question_id != int(link["bank_question_id"])
         })
         load_failures: dict[int, str] = {}
@@ -1010,7 +1021,7 @@ def _adopt_deferred_analysis_with_links(
                 str(item.question_type_labels['primary_type_id']),
                 *item.question_type_labels['secondary_type_ids'],
             }
-            for item, link in linked_items if isinstance(link, dict) and item.question_type_labels
+            for item, link in pending if isinstance(link, dict) and item.question_type_labels
             and item.question_type_labels.get('primary_type_id')
         }
         contracts = ai_service.taxonomy_contracts(
@@ -1025,7 +1036,7 @@ def _adopt_deferred_analysis_with_links(
         }
         reused_ids = sorted({
             int(item.reused_from_question_id)
-            for item, link in linked_items
+            for item, link in pending
             if isinstance(link, dict) and item.reused_from_question_id is not None
             and item.reused_from_question_id != int(link["bank_question_id"])
         })
@@ -1074,6 +1085,9 @@ def _adopt_deferred_analysis_with_links(
                     if not isinstance(raw_link, dict):
                         missing_links += 1
                         unresolved_source_refs.append(item.source_question_ref)
+                        continue
+                    if item.source_question_ref in adopted:
+                        adoption_results.append(dict(adopted[item.source_question_ref]))
                         continue
                     bank_question_id = int(raw_link["bank_question_id"])
                     # The canonical row already owns its products. An older import
@@ -1388,6 +1402,7 @@ def run_deferred_question_bank_intake(
     type_overrides: Mapping[str, str] | None = None,
     confirmed_duplicates: Mapping[str, int] | None = None,
     source_record: ConfigSourceRecord | None = None,
+    intake_receipt: dict[str, Any] | None = None,
     question_import_runner: QuestionImportRunner = run_question_import_job,
 ) -> dict[str, object]:
     """Import and adopt completed analysis before score publication, without grading links.
@@ -1431,38 +1446,52 @@ def run_deferred_question_bank_intake(
             raise ValueError("已保存的复用题目与同题确认不一致，请先核对题目。")
         clean_confirmed_duplicates[number] = bank_id
 
-    write_service = QuestionBankWriteService(
-        Path(question_bank_db_path),
-        data_root=Path(data_root),
-    )
-    upload = write_service.stage_upload(filename=clean_filename, content=content)
-    request = write_service.create_import_request(upload_id=upload.upload_id)
-    import_context = _ChildJobContext(
-        parent=context,
-        payload={
-            "request_id": request.request_id,
-            "paper_defaults": {
-                "year": str(datetime.now().astimezone().year),
-                "exam_type": "阶段练习",
-                "grade": str(volume["grade"]),
-                "semester": str(volume["semester"]),
-                "textbook_version": str(volume["textbook_version"]),
+    receipt = intake_receipt if intake_receipt is not None else {}
+    import_result = receipt.get("import")
+    if import_result:
+        paper_id = _imported_paper_id(import_result)
+        with connect(question_bank_db_path) as conn:
+            paper_exists = conn.execute("SELECT 1 FROM papers WHERE id=? AND import_status!='deleted'", (paper_id,)).fetchone()
+        if not paper_exists:
+            import_result = None
+            receipt.clear()
+    if not import_result:
+        write_service = QuestionBankWriteService(
+            Path(question_bank_db_path),
+            data_root=Path(data_root),
+        )
+        upload = write_service.stage_upload(filename=clean_filename, content=content)
+        request = write_service.create_import_request(upload_id=upload.upload_id)
+        import_context = _ChildJobContext(
+            parent=context,
+            payload={
+                "request_id": request.request_id,
+                "paper_defaults": {
+                    "year": str(datetime.now().astimezone().year),
+                    "exam_type": "阶段练习",
+                    "grade": str(volume["grade"]),
+                    "semester": str(volume["semester"]),
+                    "textbook_version": str(volume["textbook_version"]),
+                },
+                "asset_overrides": validated_asset_overrides,
+                "type_overrides": clean_type_overrides,
+                "confirmed_duplicates": clean_confirmed_duplicates,
             },
-            "asset_overrides": validated_asset_overrides,
-            "type_overrides": clean_type_overrides,
-            "confirmed_duplicates": clean_confirmed_duplicates,
-        },
-        progress_start=0.91,
-        progress_end=0.95,
-        stage="question_bank_intake",
-    )
-    import_result = question_import_runner(
-        context=import_context,
-        question_bank_db_path=Path(question_bank_db_path),
-        data_root=Path(data_root),
-        write_service=write_service,
-        source_answers=source_record.bank_answer_material() if source_record is not None else {},
-    )
+            progress_start=0.91,
+            progress_end=0.95,
+            stage="question_bank_intake",
+        )
+        import_result = question_import_runner(
+            context=import_context,
+            question_bank_db_path=Path(question_bank_db_path),
+            data_root=Path(data_root),
+            write_service=write_service,
+            source_answers=source_record.bank_answer_material() if source_record is not None else {},
+        )
+        if import_result.get("outcome") == "complete" and _imported_paper_id(import_result):
+            receipt["import"] = {key: import_result[key] for key in (
+                "outcome", "imported_paper_ids", "successful_question_ids", "exact_duplicate_count", "analysis_reused_count",
+            ) if key in import_result}
     context.raise_if_cancelled()
     context.report(0.95, "question_bank_analysis_adoption", "题目记录已导入，正在准备保存判定资料。")
     question_ids = _question_ids(
@@ -1506,7 +1535,16 @@ def run_deferred_question_bank_intake(
         taxonomy_governance=taxonomy_governance,
         cancel_check=context.raise_if_cancelled,
         on_progress=report_adoption,
+        saved_adoptions=receipt.get("adopted"),
     )
+    items_by_ref = {item.source_question_ref: item for item in artifact.bundle.items}
+    receipt["adopted"] = {
+        row["source_question_ref"]: {**row, "analysis_hash": items_by_ref[row["source_question_ref"]].to_checkpoint_dict()["content_hash"]}
+        for row in tagging_result.get("adoption_results", ())
+        if row.get("tag_status") in {"succeeded", "reused", "needs_taxonomy_review"}
+        and row.get("evidence_status") in {"succeeded", "reused", "needs_taxonomy_review"}
+        and row.get("criteria_status") in {"succeeded", "reused", "not_requested"}
+    }
     result = _result(
         session_id=session_id,
         mode="sync",

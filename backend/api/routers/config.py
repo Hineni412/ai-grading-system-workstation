@@ -1230,6 +1230,7 @@ def retry_session_config_generation(
         and request.confirm_uncertain_retry
         and request.retry_question_ids is not None
     )
+    reconcile_uncertain = bool(uncertain_ids) and request.local_only and request.retry_question_ids is None
     if request.confirm_uncertain_retry and (
         request.retry_question_ids is None
         or set(request.retry_question_ids) != set(uncertain_ids)
@@ -1288,6 +1289,7 @@ def retry_session_config_generation(
         or not (
             retry_failed_batches
             or retry_uncertain_results
+            or reconcile_uncertain
             or retry_score_allocation
             or resume_complete_draft
             or resume_saved_intake
@@ -1301,11 +1303,16 @@ def retry_session_config_generation(
             {"source_job_id": int(request.source_job_id)},
         )
     failed_ids = [str(item) for item in source.result.get("failed_question_ids") or []]
+    unsent = set(source.result.get("not_sent_question_ids") or [])
+    blockers = set(source.result.get("first_batch_pending_ids") or [])
+    if request.continue_unsent and (not unsent or request.local_only or request.confirm_uncertain_retry
+                                    or not request.retry_question_ids):
+        raise ApiError(409, "config_generation_retry_not_available", "没有可按本次确认续发的首批后续题目。")
     if request.retry_question_ids is not None:
         selected = set(request.retry_question_ids)
         if (
             not request.confirm_uncertain_retry
-            and any(item not in failed_ids for item in request.retry_question_ids)
+            and (selected - set(failed_ids) - unsent or (blockers and selected & unsent))
         ):
             raise ApiError(
                 409,
@@ -1326,7 +1333,7 @@ def retry_session_config_generation(
                 }.issubset(selected)
                 for qid in item.get("question_ids") or []
             }
-            if failed_batches and selected != complete_selection:
+            if failed_batches and selected != complete_selection and not selected.issubset(blockers | unsent):
                 raise ApiError(
                     409,
                     "config_generation_retry_not_available",
@@ -1354,6 +1361,8 @@ def retry_session_config_generation(
         payload["source_revision"] = source_revision
     if request.retry_question_ids is not None:
         payload["retry_question_ids"] = request.retry_question_ids
+    if request.continue_unsent:
+        payload["continue_unsent"] = True
     if request.confirm_uncertain_retry:
         payload["confirm_uncertain_retry"] = True
     if resume_saved_intake:

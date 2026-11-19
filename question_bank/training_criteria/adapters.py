@@ -577,7 +577,7 @@ class OpenAICombinedAnalysisGateway:
             if archive is not None:
                 saved = archive.receive(operation_id, request_id, raw_text=output_text,
                     model_name=response_model, usage=normalized_usage, latency_ms=latency_ms,
-                    **({"provider_response": response} if backfill_receipt else {}))
+                    provider_response=response)
         output_schema = saved_analysis_output_schema(saved) if saved is not None else output_format["schema"]
         received = GatewayBatchResponse(
             payload={},
@@ -596,7 +596,7 @@ class OpenAICombinedAnalysisGateway:
             latency_ms=latency_ms,
             output_schema=output_schema,
         )
-        if backfill_receipt and saved is not None and archive.incomplete(saved):
+        if saved is not None and archive.incomplete(saved):
             error = ProjectionValidationError("服务商标记本次返回不完整，不能采用原返回。")
             error.response = received
             raise error

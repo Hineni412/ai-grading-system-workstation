@@ -243,9 +243,9 @@ class CombinedAnalysisRepository:
         with connect(self.db_path) as connection:
             return [str(row[0]) for row in connection.execute(
                 "SELECT operation_id FROM question_analysis_operations "
-                "WHERE operation_id IN (?,?,?) OR operation_id GLOB ? ORDER BY created_at,operation_id",
+                "WHERE operation_id IN (?,?,?) OR operation_id GLOB ? OR operation_id GLOB ? ORDER BY created_at,operation_id",
                 (root_operation, root_operation + ":tag", root_operation + ":evidence",
-                 root_operation + ":volume:*"))]
+                 root_operation + ":volume:*", root_operation + ":first_batch*"))]
 
     def request_question_ids(self, operation_id: str) -> set[int]:
         with connect(self.db_path) as connection:

@@ -151,6 +151,7 @@ export interface ConfigGenerationRequest {
 }
 
 export interface ConfigGenerationRetryRequest {
+  continue_unsent?: boolean
   source_job_id: number
   retry_question_ids?: string[]
   confirm_uncertain_retry?: boolean
@@ -678,6 +679,7 @@ export async function retryConfigGeneration(
   confirmUncertainRetry = false,
   localOnly = false,
   linkAuthorization?: KnowledgeLinkAuthorization,
+  continueUnsent = false,
 ): Promise<JobResponse> {
   const id = requireSessionId(sessionId)
   if (!isPositiveInteger(sourceJobId)) throw new Error('Invalid source Job id')
@@ -691,6 +693,7 @@ export async function retryConfigGeneration(
   }
   if (questionIds.length > 0) request.retry_question_ids = questionIds
   if (localOnly) request.local_only = true
+  if (continueUnsent) request.continue_unsent = true
   if (confirmUncertainRetry) request.confirm_uncertain_retry = true
   if (linkAuthorization) request.link_authorization = linkAuthorization
   if (requestToken) request.client_request_token = requireRequestToken(requestToken)

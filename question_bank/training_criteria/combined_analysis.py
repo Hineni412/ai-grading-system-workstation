@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from backend.llm.errors import LLMRequestDeferred, classify_transport_error
@@ -28,7 +28,9 @@ from question_bank.solution_evidence.repository import (
     SolutionEvidenceRepository,
 )
 from question_bank.training_criteria.analysis import (
+    AnalysisBatchDispatch,
     AnalysisProjection,
+    AnalysisRecoveryError,
     GatewayBatchResponse,
     GatewayResponseParseError,
     PlannedAnalysisBatch,
@@ -42,7 +44,9 @@ from question_bank.training_criteria.analysis import (
     plan_analysis_batches,
     gateway_parallel_limit,
     solution_evidence_source_content_hash,
-    stops_batch_scheduling,
+    question_with_repair_context,
+    receive_archived_analysis,
+    saved_repair_contexts,
     training_criteria_from_solution_evidence,
     training_criterion_source_reference,
     normalize_question_type_result,
@@ -175,7 +179,7 @@ class DeferredCombinedAnalysisItem:
     knowledge_candidates: tuple[DeferredKnowledgeCandidate, ...]
     tag_analysis: Mapping[str, Any]
     solution_evidence_payload: Mapping[str, Any]
-    solution_evidence: QuestionSolutionEvidence
+    parsed_evidence: QuestionSolutionEvidence | None
     taxonomy_audit: Mapping[str, Any]
     model_name: str
     operation_id: str
@@ -187,8 +191,23 @@ class DeferredCombinedAnalysisItem:
     # stored analysis. Adoption must not write it back onto the canonical.
     reused_from_question_id: int | None = None
     question_type_labels: Mapping[str, Any] | None = None
+    _checkpoint_resolver: FineTermResolver | None = field(default=None, repr=False, compare=False)
+    _checkpoint_data: Mapping[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
+
+    @property
+    def solution_evidence(self) -> QuestionSolutionEvidence:
+        evidence = self.parsed_evidence
+        if evidence is None:
+            evidence = QuestionSolutionEvidence.from_model_dict(self.solution_evidence_payload,
+                question_id=self.analysis_question_id, source_content_hash=self.source_content_hash,
+                resolver=self._checkpoint_resolver or UnmappedFineTermResolver())
+            object.__setattr__(self, "parsed_evidence", evidence)
+        return evidence
 
     def __post_init__(self) -> None:
+        if self.parsed_evidence is None and self._checkpoint_resolver is not None:
+            # This item was accepted before the local checkpoint was written.
+            return
         reference = str(self.source_question_ref or "").strip()
         operation = str(self.operation_id or "").strip()
         model = str(self.model_name or "").strip()
@@ -435,7 +454,7 @@ class DeferredCombinedAnalysisItem:
         return replace(self, tag_analysis=dict(tag_analysis),
                        knowledge_candidates=tuple(candidates.values()),
                        question_type_labels=question_type_labels,
-                       solution_evidence_payload=payload, solution_evidence=evidence)
+                       solution_evidence_payload=payload, parsed_evidence=evidence)
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -471,8 +490,10 @@ class DeferredCombinedAnalysisItem:
             payload["question_type_labels"] = dict(self.question_type_labels)
         return {**payload, "content_hash": _hash_payload(payload)}
 
-    def to_checkpoint_dict(self) -> dict[str, Any]:
-        return self.to_dict()
+    def to_checkpoint_dict(self) -> Mapping[str, Any]:
+        if self._checkpoint_data is None:
+            object.__setattr__(self, "_checkpoint_data", self.to_dict())
+        return self._checkpoint_data
 
     @classmethod
     def from_dict(
@@ -480,6 +501,7 @@ class DeferredCombinedAnalysisItem:
         payload: Mapping[str, Any],
         *,
         resolver: FineTermResolver,
+        checked_checkpoint: bool = False,
     ) -> DeferredCombinedAnalysisItem:
         version = str(payload.get("schema_version") or "")
         common_keys = {
@@ -559,7 +581,7 @@ class DeferredCombinedAnalysisItem:
             raise ValueError("deferred analysis item version is invalid")
         submitted_hash = _sha256_text(payload.get("content_hash"), "content_hash")
         unhashed = {key: value for key, value in payload.items() if key != "content_hash"}
-        if _hash_payload(unhashed) != submitted_hash:
+        if not checked_checkpoint and _hash_payload(unhashed) != submitted_hash:
             raise ValueError("deferred analysis item content hash does not match")
         raw_evidence = payload.get("solution_evidence_payload")
         raw_tag = payload.get("tag_analysis")
@@ -572,10 +594,10 @@ class DeferredCombinedAnalysisItem:
             raise ValueError("deferred knowledge candidate snapshot is invalid")
         question_id = int(payload.get("analysis_question_id"))
         source_hash = str(payload.get("source_content_hash") or "")
-        normalized_tag = TagAnalysis.from_dict(dict(raw_tag)).to_dict()
+        normalized_tag = dict(raw_tag) if checked_checkpoint else TagAnalysis.from_dict(dict(raw_tag)).to_dict()
         if set(raw_tag) != set(normalized_tag):
             raise ValueError("deferred tag analysis contains unknown fields")
-        evidence = QuestionSolutionEvidence.from_model_dict(
+        evidence = None if checked_checkpoint else QuestionSolutionEvidence.from_model_dict(
             raw_evidence,
             question_id=question_id,
             source_content_hash=source_hash,
@@ -586,7 +608,8 @@ class DeferredCombinedAnalysisItem:
             if version in {"deferred-combined-analysis-item-v3", "deferred-combined-analysis-item-v4", "deferred-combined-analysis-item-v5", "deferred-combined-analysis-item-v6", "deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8"}
             else _legacy_taxonomy_audit(normalized_tag)
         )
-        return cls(
+        item = cls(
+            _checkpoint_resolver=resolver if checked_checkpoint else None,
             source_question_ref=str(payload.get("source_question_ref") or ""),
             analysis_question_id=question_id,
             source_content_hash=source_hash,
@@ -601,7 +624,7 @@ class DeferredCombinedAnalysisItem:
             ),
             tag_analysis=normalized_tag,
             solution_evidence_payload=dict(raw_evidence),
-            solution_evidence=evidence,
+            parsed_evidence=evidence,
             taxonomy_audit=taxonomy_audit,
             reference_assessment=(
                 str(payload.get("reference_assessment") or "insufficient")
@@ -627,6 +650,9 @@ class DeferredCombinedAnalysisItem:
             ),
             operation_id=str(payload.get("operation_id") or ""),
         )
+        if checked_checkpoint:
+            object.__setattr__(item, "_checkpoint_data", dict(payload))
+        return item
 
     @classmethod
     def from_checkpoint_dict(
@@ -683,7 +709,7 @@ def reused_analysis_item(
         knowledge_candidates=candidates,
         tag_analysis=TagAnalysis.from_dict({}).to_dict(),
         solution_evidence_payload=dict(evidence_payload),
-        solution_evidence=evidence,
+        parsed_evidence=evidence,
         taxonomy_audit=_normalize_taxonomy_audit(
             {
                 "schema_version": "deferred-taxonomy-audit-v1",
@@ -718,6 +744,8 @@ class DeferredAnalysisFailure:
     category: str
     validation_error: str = ""
     rejected_result: Mapping[str, Any] | None = None
+    reception_stage: str = ""
+    allowed_changes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not str(self.source_question_ref or "").strip():
@@ -760,6 +788,8 @@ class DeferredAnalysisFailure:
             "request_id": self.request_id,
             "batch_hash": self.batch_hash,
             "category": self.category,
+            "reception_stage": self.reception_stage,
+            "allowed_changes": list(self.allowed_changes),
             "validation_error": self.validation_error,
             "rejected_result": (
                 None
@@ -930,6 +960,20 @@ class DeferredCombinedAnalysisBundle:
         )
 
     @property
+    def held_source_refs(self) -> set[str]:
+        """First-pass questions withheld after a common first-batch defect."""
+        held = {item.source_question_ref for item in self.failures if item.category == "first_batch_rejected"}
+        if any((request.raw_payload or {}).get("held_first_batch") for request in self.requests):
+            held.update(self.missing_source_refs)
+        return held - set(self.uncertain_source_refs)
+
+    @property
+    def blocking_source_refs(self) -> set[str]:
+        accepted = {item.source_question_ref for item in self.items}
+        return {ref for request in self.requests if (request.raw_payload or {}).get("held_first_batch")
+                for ref in request.source_question_refs if ref not in accepted}
+
+    @property
     def taxonomy_review_source_refs(self) -> tuple[str, ...]:
         selected = {
             item.source_question_ref
@@ -964,36 +1008,6 @@ class DeferredCombinedAnalysisBundle:
     def uncertain_source_refs(self) -> tuple[str, ...]:
         return self._request_source_refs_with_statuses(
             {"running", "outcome_unknown"}
-        )
-
-    def mark_interrupted_requests_unknown(self) -> DeferredCombinedAnalysisBundle:
-        latest: dict[str, AnalysisRequestCheckpoint] = {}
-        for request in self.requests:
-            latest[request.request_id] = request
-        interrupted = tuple(
-            request for request in latest.values() if request.status == "running"
-        )
-        if not interrupted:
-            return self
-        terminal = tuple(
-            AnalysisRequestCheckpoint(
-                request_id=request.request_id,
-                request_fingerprint=request.request_fingerprint,
-                batch_hash=request.batch_hash,
-                source_question_refs=request.source_question_refs,
-                status="outcome_unknown",
-                model_name=request.model_name,
-            )
-            for request in interrupted
-        )
-        return DeferredCombinedAnalysisBundle(
-            operation_id=self.operation_id,
-            curriculum_volume_id=self.curriculum_volume_id,
-            items=self.items,
-            failures=self.failures,
-            requests=(*self.requests, *terminal),
-            source_fingerprints=self.source_fingerprints,
-            input_fingerprint=self.input_fingerprint,
         )
 
     def _request_source_refs_with_statuses(
@@ -1057,7 +1071,7 @@ class DeferredCombinedAnalysisBundle:
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
-            "schema_version": "deferred-combined-analysis-v4",
+            "schema_version": "deferred-combined-analysis-v5",
             "operation_id": self.operation_id,
             "curriculum_volume_id": self.curriculum_volume_id,
             "status": self.status,
@@ -1078,6 +1092,7 @@ class DeferredCombinedAnalysisBundle:
         payload: Mapping[str, Any],
         *,
         resolver: FineTermResolver | None = None,
+        checked_checkpoint: bool = False,
     ) -> DeferredCombinedAnalysisBundle:
         _require_exact_keys(
             payload,
@@ -1099,6 +1114,7 @@ class DeferredCombinedAnalysisBundle:
             "deferred-combined-analysis-v2",
             "deferred-combined-analysis-v3",
             "deferred-combined-analysis-v4",
+            "deferred-combined-analysis-v5",
         }:
             raise ValueError("deferred analysis checkpoint version is invalid")
         submitted_hash = _sha256_text(payload.get("content_hash"), "content_hash")
@@ -1140,9 +1156,10 @@ class DeferredCombinedAnalysisBundle:
                         "category",
                         *(
                             {"validation_error", "rejected_result"}
-                            if bundle_version == "deferred-combined-analysis-v4"
+                            if bundle_version in {"deferred-combined-analysis-v4", "deferred-combined-analysis-v5"}
                             else set()
                         ),
+                        *({"reception_stage", "allowed_changes"} if bundle_version == "deferred-combined-analysis-v5" else set()),
                     },
                     "deferred failure",
                 )
@@ -1174,6 +1191,7 @@ class DeferredCombinedAnalysisBundle:
                 DeferredCombinedAnalysisItem.from_dict(
                     item,
                     resolver=effective_resolver,
+                    checked_checkpoint=checked_checkpoint and bundle_version == "deferred-combined-analysis-v5",
                 )
                 for item in raw_items
                 if isinstance(item, Mapping)
@@ -1185,6 +1203,8 @@ class DeferredCombinedAnalysisBundle:
                     request_id=str(item.get("request_id") or ""),
                     batch_hash=str(item.get("batch_hash") or ""),
                     category=str(item.get("category") or "unknown"),
+                    reception_stage=str(item.get("reception_stage") or ""),
+                    allowed_changes=tuple(item.get("allowed_changes") or ()),
                     validation_error=str(
                         item.get("validation_error") or ""
                     ),
@@ -1230,7 +1250,7 @@ class DeferredCombinedAnalysisBundle:
         *,
         resolver: FineTermResolver | None = None,
     ) -> DeferredCombinedAnalysisBundle:
-        return cls.from_dict(payload, resolver=resolver)
+        return cls.from_dict(payload, resolver=resolver, checked_checkpoint=True)
 
 
 class DeferredCombinedQuestionAnalysisModule:
@@ -1239,12 +1259,14 @@ class DeferredCombinedQuestionAnalysisModule:
     def __init__(
         self,
         *,
-        gateway: QuestionAnalysisGateway,
+        gateway: QuestionAnalysisGateway | None,
+        response_archive=None,
         resolver: FineTermResolver | None = None,
         taxonomy_governance: Any | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self.gateway = gateway
+        self.response_archive = response_archive or getattr(gateway, "response_archive", None)
         self.resolver = resolver or UnmappedFineTermResolver()
         self.taxonomy_governance = taxonomy_governance
         self.should_stop = should_stop
@@ -1327,6 +1349,8 @@ class DeferredCombinedQuestionAnalysisModule:
         retry_source_refs: Sequence[str] | None = None,
         retry_uncertain: bool = False,
         local_only: bool = False,
+        continue_unsent: bool = False,
+        same_staged_input: bool = False,
         saved_response: Callable[[str, str], str | None] | None = None,
         checkpoint: Callable[[DeferredCombinedAnalysisBundle], None] | None = None,
     ) -> DeferredCombinedAnalysisBundle:
@@ -1337,25 +1361,24 @@ class DeferredCombinedQuestionAnalysisModule:
         )
         if volume_id != previous.curriculum_volume_id:
             raise ValueError("deferred retry curriculum volume changed")
-        current_fingerprints = tuple(
-            (
-                item.source_question_ref,
-                solution_evidence_source_content_hash(item.question),
-            )
-            for item in normalized
-        )
-        current_input_fingerprint = _hash_payload(
-            {
-                "contract": "combined-v3-memory",
-                "curriculum_volume_id": volume_id,
-                "sources": current_fingerprints,
-            }
-        )
-        if (
-            current_input_fingerprint != previous.input_fingerprint
-            or current_fingerprints != previous.source_fingerprints
-        ):
+        fingerprints = dict(previous.source_fingerprints)
+        if tuple(s.source_question_ref for s in normalized) != tuple(fingerprints):
             raise ValueError("deferred retry input changed")
+        if not same_staged_input and any(solution_evidence_source_content_hash(s.question) != fingerprints[s.source_question_ref]
+                                         for s in normalized):
+            raise ValueError("deferred retry input changed")
+        if previous.uncertain_source_refs:
+            recovered = self._recover_request_receipts(previous, normalized, checkpoint)
+            if recovered is not previous:
+                if retry_uncertain or local_only or not continue_unsent or recovered.uncertain_source_refs:
+                    return recovered
+                previous = recovered
+                if retry_source_refs is not None:
+                    retry_source_refs = [ref for ref in retry_source_refs if ref in recovered.failed_source_refs]
+                    if not retry_source_refs:
+                        retry_source_refs = tuple(recovered.held_source_refs)
+                        if not retry_source_refs or recovered.blocking_source_refs:
+                            return recovered
         failed_refs = set(previous.failed_source_refs)
         uncertain_refs = set(previous.uncertain_source_refs)
         available_refs = uncertain_refs if retry_uncertain else failed_refs
@@ -1383,28 +1406,12 @@ class DeferredCombinedQuestionAnalysisModule:
                 raise ValueError(
                     "retry_source_refs must be a subset of previous failures"
                 )
-        selected = tuple(
-            item
-            for item in normalized
-            if item.source_question_ref in available_refs
-            and (
-                selected_refs is None
-                or item.source_question_ref in selected_refs
-            )
-        )
-        if not selected and not local_only:
-            return previous
-        failure_by_ref = {
-            item.source_question_ref: item
-            for item in previous.failures
-        }
-        selected = tuple(
-            _source_with_repair_context(
-                item,
-                failure_by_ref.get(item.source_question_ref),
-            )
-            for item in selected
-        )
+        held = previous.held_source_refs
+        if held and (previous.blocking_source_refs or selected_refs is None):
+            available_refs -= held
+        selected = tuple(source for source in normalized if source.source_question_ref in available_refs
+                         and (selected_refs is None or source.source_question_ref in selected_refs))
+        failure_by_ref = {failure.source_question_ref: failure for failure in previous.failures}
         pending_refs = {item.source_question_ref for item in selected}
         base_requests = previous.requests
         if retry_uncertain:
@@ -1431,97 +1438,107 @@ class DeferredCombinedQuestionAnalysisModule:
             if not closed_unknown:
                 raise ValueError("uncertain request checkpoint is unavailable")
             base_requests = (*previous.requests, *closed_unknown)
-        recovered_items = []
         requests_by_id = {request.request_id: request for request in previous.requests}
-        if not retry_uncertain:
-            for source in selected:
-                failure = failure_by_ref.get(source.source_question_ref)
-                if failure is None:
-                    continue
-                if failure.category not in {"parse", "combined_item_contract", "question_type_labels", "solution_evidence_contract"}:
-                    continue
-                # Re-read already returned content before spending another request.
-                # Transport uncertainty and downstream mathematical quality failures
-                # are deliberately outside this local representation recovery.
+        recovered, to_send = self._prepare_retry(selected, failure_by_ref, requests_by_id, volume_id,
+            clean_operation, saved_response, retry_uncertain=retry_uncertain)
+        by_ref = {source.source_question_ref: source for source in normalized}
+        items = tuple(self._refresh_saved_tags(item, by_ref[item.source_question_ref]) for item in previous.items)
+        recovered_refs = {item.source_question_ref for item in recovered}
+        run_options = dict(operation_id=clean_operation, curriculum_volume_id=volume_id,
+            source_fingerprints=previous.source_fingerprints, input_fingerprint=previous.input_fingerprint,
+            checkpoint=checkpoint, first_received=True)
+        repaired = self._run(selected_sources=() if local_only else tuple(to_send), base_items=(*items, *recovered),
+            base_failures=tuple(f for f in previous.failures if f.source_question_ref not in recovered_refs),
+            base_requests=base_requests, **run_options)
+        remaining = repaired.held_source_refs
+        if (not continue_unsent or local_only or not remaining or repaired.blocking_source_refs
+                or repaired.uncertain_source_refs or (self.should_stop and self.should_stop())):
+            return repaired
+        # Only original first-pass work held by this operation retains its old authorization.
+        return self._run(selected_sources=tuple(source for source in normalized if source.source_question_ref in remaining),
+            base_items=repaired.items, base_failures=repaired.failures, base_requests=repaired.requests, **run_options)
+
+    def _prepare_retry(self, selected, failures, requests, volume_id, operation_id, saved_response, *, retry_uncertain):
+        from .adapters import parse_combined_response
+
+        recovered, to_send = [], []
+        grouped = {}
+        for source in selected:
+            failure = failures.get(source.source_question_ref)
+            if retry_uncertain or not failure or failure.category in {"first_batch_rejected", "channel_paused", "cancelled"}:
+                to_send.append(source)
+            else:
+                grouped.setdefault(failure.request_id, []).append(source)
+        for request_id, sources in grouped.items():
+            request = requests.get(request_id)
+            metadata = (request.raw_payload or {}) if request else {}
+            receipt = self.response_archive.load(operation_id, request_id) if self.response_archive else None
+            contexts = saved_repair_contexts(receipt) if receipt else {}
+            wire_items, errors, notes = {}, {}, {}
+            raw_text = None
+            schema = metadata.get("output_schema")
+            if receipt is not None:
+                if self.response_archive.state(receipt) == "received" and not self.response_archive.incomplete(receipt):
+                    raw_text = receipt.get("raw_response")
+            elif saved_response and request and schema is not None and any(failures[s.source_question_ref].category == "parse" for s in sources):
+                raw_text = saved_response(request_id, operation_id)
+            if raw_text:
                 try:
-                    qid = source.question.question_id
-                    request = requests_by_id.get(failure.request_id)
-                    saved_payload = (request.raw_payload or {}) if request is not None else {}
-                    rejected = failure.rejected_result
-                    reception_note = ""
-                    if isinstance(rejected, Mapping) and saved_payload.get("rejected_result_validated") is True:
-                        # The writer saved this item after the wire check and local field assignment.
-                        raw = rejected
+                    questions = tuple(s.question for s in sources)
+                    ids = tuple(q.question_id for q in questions)
+                    if receipt is not None:
+                        wire_items, errors, notes = receive_archived_analysis(receipt, ids, questions, contexts=contexts)
                     else:
-                        output_schema = None
-                        questions = (source.question,)
-                        if failure.category == "parse" and saved_response is not None and request is not None:
-                            from .adapters import parse_combined_response
-                            raw_text = saved_response(failure.request_id, clean_operation)
-                            if not raw_text:
-                                continue
-                            output_schema = saved_payload.get("output_schema")
-                            response_payload = parse_combined_response(
-                                raw_text, compatibility=output_schema is None,
-                            )
-                            questions = tuple(
-                                item.question for item in normalized if item.source_question_ref in request.source_question_refs
-                            )
-                        elif isinstance(rejected, Mapping):
-                            response_payload = {"results": [rejected]}
-                        else:
-                            continue
-                        items, errors, notes = receive_analysis_results(
-                            response_payload, tuple(question.question_id for question in questions),
-                            output_schema=output_schema, questions=questions,
-                        )
-                        if qid in errors or qid not in items:
-                            continue
-                        raw = items[qid]
-                        reception_note = notes.get(qid, "")
-                    recovered_items.append(self._accept_result(
-                        source, raw, model_name=(request.model_name if request is not None else "") or "unknown",
-                        operation_id=clean_operation, curriculum_volume_id=volume_id,
-                        reception_note=reception_note,
-                    ))
+                        wire_items, errors, notes = receive_analysis_results(
+                            parse_combined_response(raw_text, compatibility=schema is None), ids,
+                            output_schema=schema, questions=questions)
                 except (ValueError, TypeError):
-                    continue
-        recovered_refs = {item.source_question_ref for item in recovered_items}
-        # Recheck saved tags against the current semantic contract. Keep the
-        # accepted mathematical evidence and any bank reuse provenance intact.
-        source_by_ref = {source.source_question_ref: source for source in normalized}
-        refreshed_items = []
-        for item in previous.items:
-            if item.reused_from_question_id is not None:
-                refreshed_items.append(item)
-                continue
-            refreshed = self._accept_result(
-                source_by_ref[item.source_question_ref],
-                {
-                    "tag_analysis": item.tag_analysis,
-                    "solution_evidence": item.solution_evidence_payload,
-                    "question_type_labels": item.question_type_labels,
-                },
-                model_name=item.model_name, operation_id=clean_operation, curriculum_volume_id=volume_id,
-            )
-            refreshed_items.append(replace(
-                item, tag_analysis=refreshed.tag_analysis, taxonomy_audit=refreshed.taxonomy_audit,
-            ))
-        return self._run(
-            operation_id=clean_operation,
-            curriculum_volume_id=volume_id,
-            selected_sources=() if local_only else tuple(item for item in selected if item.source_question_ref not in recovered_refs),
-            source_fingerprints=current_fingerprints,
-            input_fingerprint=current_input_fingerprint,
-            base_items=(*refreshed_items, *recovered_items),
-            # Keep the previous rejected result until the newly authorized
-            # request has a definite replacement. If the request becomes
-            # uncertain, a later teacher-confirmed retry still has the exact
-            # repair context after restart.
-            base_failures=tuple(item for item in previous.failures if item.source_question_ref not in recovered_refs),
-            base_requests=base_requests,
-            checkpoint=checkpoint,
-        )
+                    pass
+            for source in sources:
+                failure = failures[source.source_question_ref]
+                qid = source.question.question_id
+                raw = wire_items.get(qid)
+                rejection = errors.get(qid)
+                original = rejection.previous_result if rejection else failure.rejected_result
+                changes = rejection.allowed_changes if rejection else failure.allowed_changes
+                if raw is None and not raw_text and original and failure.category != "local_validation":
+                    if failure.reception_stage == "business" or (not failure.reception_stage and metadata.get("rejected_result_validated")):
+                        raw = original
+                    elif schema is not None:
+                        valid, _, _ = receive_analysis_results({"results": [original]}, (qid,),
+                            output_schema=schema, questions=(source.question,))
+                        raw = valid.get(qid)
+                if raw is not None:
+                    try:
+                        recovered.append(self._accept_result(source, raw, model_name=(request.model_name if request else "") or "unknown",
+                            operation_id=operation_id, curriculum_volume_id=volume_id, reception_note=notes.get(qid, "")))
+                        continue
+                    except ValueError:
+                        original = raw
+                if not original and (prior := contexts.get(str(qid), {})).get("previous_result"):
+                    # No replacement could be assigned. The previous outgoing
+                    # repair still identifies its original item unambiguously.
+                    to_send.append(replace(source, question=replace(source.question, repair_context=prior)))
+                else:
+                    to_send.append(_source_with_repair_context(source, failure, original=original, allowed_changes=changes))
+        return recovered, to_send
+
+    def _refresh_saved_tags(
+        self, item: DeferredCombinedAnalysisItem, source: ConfigQuestionAnalysisSource,
+    ) -> DeferredCombinedAnalysisItem:
+        question = source.question
+        snapshot = question.taxonomy_snapshot
+        if item.reused_from_question_id is not None or item.taxonomy_contract_hash == snapshot.content_hash:
+            return item
+        checked = converge_tag_analysis(TagAnalysis.from_dict(dict(item.tag_analysis)), question.tagging_context,
+            governance=self.taxonomy_governance, taxonomy_contract=snapshot, question_ref=item.source_question_ref,
+            model_name=item.model_name)
+        audit = {**item.taxonomy_audit, "taxonomy_revision": snapshot.taxonomy_revision,
+                 "tag_quality_status": checked.quality_status, "quality_notes": list(checked.quality_notes)}
+        if checked.quality_status != "complete":
+            audit["status"] = "needs_review"
+        return replace(item, taxonomy_contract_hash=snapshot.content_hash, taxonomy_audit=audit,
+                       tag_analysis=checked.analysis.to_dict() if checked.analysis else item.tag_analysis)
 
     def reanalyze_selected(
         self,
@@ -1817,8 +1834,59 @@ class DeferredCombinedQuestionAnalysisModule:
             or current_fingerprints != checkpoint_bundle.source_fingerprints
         ):
             raise ValueError("deferred retry input changed")
-        recovered = checkpoint_bundle.mark_interrupted_requests_unknown()
-        if recovered is not checkpoint_bundle and checkpoint is not None:
+        return self._recover_request_receipts(checkpoint_bundle, normalized, checkpoint)
+
+    def _recover_request_receipts(self, bundle, sources, checkpoint):
+        """Close in-flight requests using physical receipts before considering a paid retry."""
+        by_ref = {source.source_question_ref: source for source in sources}
+        items = {item.source_question_ref: item for item in bundle.items}
+        failures = {item.source_question_ref: item for item in bundle.failures}
+        terminal = []
+        for request in {r.request_id: r for r in bundle.requests}.values():
+            if request.status not in {"running", "outcome_unknown"}:
+                continue
+            record = self.response_archive.load(bundle.operation_id, request.request_id) if self.response_archive else None
+            state = self.response_archive.state(record) if record else "outcome_unknown"
+            if state == "outcome_unknown":
+                if request.status == "running":
+                    terminal.append(replace(request, status="outcome_unknown"))
+                continue
+            group = tuple(by_ref[ref] for ref in request.source_question_refs)
+            metadata = request.raw_payload or {}
+            projection = metadata.get("projection", "both")
+            if state == "not_sent":
+                category, detail = "not_sent", "已确认上次请求尚未发送。"
+            elif self.response_archive.incomplete(record):
+                category, detail = "incomplete_response", "服务商标记上次返回不完整。"
+            else:
+                try:
+                    questions = tuple(s.question for s in group)
+                    raw, errors, notes = receive_archived_analysis(record, tuple(q.question_id for q in questions), questions)
+                except (ValueError, TypeError) as exc:
+                    category, detail = "parse", _safe_validation_error(exc)
+                else:
+                    dispatch = AnalysisBatchDispatch(first_received=not metadata.get("first_batch", False))
+                    accepted, rejected, completed = self._accept_batch(group,
+                        GatewayBatchResponse({}, record.get("model_name") or "unknown"), raw, errors, notes,
+                        dispatch, request, bundle.operation_id, bundle.curriculum_volume_id, projection, items)
+                    for ref in request.source_question_refs:
+                        failures.pop(ref, None)
+                    items.update((item.source_question_ref, item) for item in accepted)
+                    failures.update((item.source_question_ref, item) for item in rejected)
+                    terminal.append(completed)
+                    continue
+            for source in group:
+                prior = failures.get(source.source_question_ref)
+                if state == "not_sent" and prior and (prior.reception_stage or prior.rejected_result):
+                    continue
+                failures[source.source_question_ref] = DeferredAnalysisFailure(source.source_question_ref,
+                    source.question.question_id, request.request_id, request.batch_hash, category, detail)
+            terminal.append(replace(request, status="cancelled" if state == "not_sent" else "failed"))
+        if not terminal:
+            return bundle
+        recovered = replace(bundle, items=tuple(items[ref] for ref in by_ref if ref in items),
+            failures=tuple(failures.values()), requests=(*bundle.requests, *terminal))
+        if checkpoint:
             checkpoint(recovered)
         return recovered
 
@@ -1905,13 +1973,11 @@ class DeferredCombinedQuestionAnalysisModule:
             analysis_question_id=question.question_id,
             source_content_hash=source_hash,
             curriculum_volume_id=curriculum_volume_id,
-            taxonomy_contract_hash=_hash_payload(
-                dict(question.taxonomy_contract)
-            ),
+            taxonomy_contract_hash=question.taxonomy_snapshot.content_hash,
             knowledge_candidates=candidate_snapshot,
             tag_analysis=normalized_tag,
             solution_evidence_payload=normalized_evidence,
-            solution_evidence=evidence,
+            parsed_evidence=evidence,
             taxonomy_audit=taxonomy_audit,
             reference_assessment=reference_assessment,
             reference_assessment_reason=reference_assessment_reason,
@@ -1920,6 +1986,37 @@ class DeferredCombinedQuestionAnalysisModule:
             model_name=model_name,
             operation_id=operation_id,
         )
+
+    def _accept_batch(self, sources, response, items, errors, notes, dispatch, request,
+                      operation_id, volume_id, projection, preserved_items=None):
+        accepted, failures = [], []
+        ids = tuple(s.question.question_id for s in sources)
+        held = dispatch.receive(ids, items, errors)
+        for source in sources:
+            qid = source.question.question_id
+            identity = (source.source_question_ref, qid, request.request_id, request.batch_hash)
+            rejection = errors.get(qid)
+            if rejection:
+                failures.append(DeferredAnalysisFailure(*identity, rejection.category, rejection.detail,
+                    None if self.response_archive else rejection.previous_result, "wire", rejection.allowed_changes))
+                continue
+            try:
+                accepted.append(self._accept_result(source, items[qid], model_name=response.model_name,
+                    operation_id=operation_id, curriculum_volume_id=volume_id, projection=projection,
+                    preserved_item=(preserved_items or {}).get(source.source_question_ref),
+                    reception_note=notes.get(qid, "")))
+            except ValueError as exc:
+                category = exc.category if isinstance(exc, _DeferredAnalysisValidationError) else "combined_item_contract"
+                failures.append(DeferredAnalysisFailure(*identity, category, _safe_validation_error(exc),
+                    None if self.response_archive else items[qid], "business"))
+        dispatch.saved(item.analysis_question_id for item in accepted)
+        dispatch.finish()
+        metadata = {"held_first_batch": True} if held else {}
+        if errors and not self.response_archive and response.output_schema:
+            metadata["output_schema"] = response.output_schema
+        terminal = replace(request, status="partial" if failures else "succeeded",
+                           model_name=response.model_name, raw_payload=metadata)
+        return accepted, failures, terminal
 
     def _run(
         self,
@@ -1934,6 +2031,7 @@ class DeferredCombinedQuestionAnalysisModule:
         base_requests: tuple[AnalysisRequestCheckpoint, ...],
         checkpoint: Callable[[DeferredCombinedAnalysisBundle], None] | None,
         projection: AnalysisProjection = "both",
+        first_received: bool = False,
         preserved_items_by_ref: Mapping[
             str, DeferredCombinedAnalysisItem
         ] | None = None,
@@ -1972,23 +2070,17 @@ class DeferredCombinedQuestionAnalysisModule:
         ) -> None:
             previous_failure = prior_failure(item.source_question_ref)
             remove_failure(item.source_question_ref)
-            if (
-                preserve_previous_context
-                and item.rejected_result is None
-                and previous_failure is not None
-                and previous_failure.rejected_result is not None
-            ):
-                item = replace(
-                    item,
-                    validation_error=(
-                        item.validation_error
-                        or previous_failure.validation_error
-                    ),
-                    rejected_result=previous_failure.rejected_result,
-                )
+            if (preserve_previous_context and previous_failure is not None
+                    and (previous_failure.reception_stage or previous_failure.rejected_result)):
+                # The new request did not receive a replacement. The earlier
+                # request still owns the field paths and the attributable return.
+                item = previous_failure
             failures.append(item)
 
+        last_checkpoint: DeferredCombinedAnalysisBundle | None = None
+
         def snapshot() -> DeferredCombinedAnalysisBundle:
+            nonlocal last_checkpoint
             bundle = DeferredCombinedAnalysisBundle(
                 operation_id=operation_id,
                 curriculum_volume_id=curriculum_volume_id,
@@ -2007,6 +2099,7 @@ class DeferredCombinedQuestionAnalysisModule:
             )
             if checkpoint is not None:
                 checkpoint(bundle)
+            last_checkpoint = bundle
             return bundle
 
         by_question_id = {
@@ -2062,33 +2155,16 @@ class DeferredCombinedQuestionAnalysisModule:
             Future[GatewayBatchResponse],
             _DeferredAnalysisRequest,
         ] = {}
-        next_request_index = 0
-        stop_scheduling = False
-        stop_category = "cancelled"
-        consecutive_channel_failures = 0
+        dispatch = AnalysisBatchDispatch(should_stop=self.should_stop, first_received=first_received)
 
-        def may_dispatch() -> bool:
-            nonlocal stop_scheduling
-            if not stop_scheduling and self.should_stop is not None and self.should_stop():
-                stop_scheduling = True
-            return not stop_scheduling
-
-        def stop_before_send() -> bool:
-            return stop_scheduling or (self.should_stop is not None and self.should_stop())
-
-        def record_channel_stop(category: str) -> None:
-            nonlocal stop_scheduling, stop_category
-            if not stop_scheduling and stops_batch_scheduling(category):
-                stop_scheduling = True
-                stop_category = category
-
-        def record_unscheduled_cancellations(category: str = "cancelled") -> None:
+        def record_unscheduled_cancellations(category: str = "cancelled") -> bool:
+            previous_count = len(failures)
             recorded_refs = {
                 item.source_question_ref for item in result
             } | {
                 item.source_question_ref for item in failures
             }
-            for planned in planned_requests[next_request_index:]:
+            for planned in planned_requests[dispatch.next_index:]:
                 for question_id, source_ref in zip(
                     planned.batch.question_ids,
                     planned.source_refs,
@@ -2102,15 +2178,17 @@ class DeferredCombinedQuestionAnalysisModule:
                             analysis_question_id=question_id,
                             request_id=planned.request_id,
                             batch_hash=planned.batch.batch_hash,
-                            category=category,
+                            category=category if category in {"first_batch_rejected", "channel_paused"} else "not_sent",
                         )
                     )
                     recorded_refs.add(source_ref)
+            return len(failures) != previous_count
 
-        def submit_next() -> None:
-            nonlocal next_request_index
-            planned = planned_requests[next_request_index]
-            next_request_index += 1
+        def submit_next(index: int) -> None:
+            planned = planned_requests[index]
+            for ref in planned.source_refs:
+                if (old := prior_failure(ref)) and old.category == "first_batch_rejected":
+                    remove_failure(ref)
             requests.append(
                 AnalysisRequestCheckpoint(
                     request_id=planned.request_id,
@@ -2118,6 +2196,7 @@ class DeferredCombinedQuestionAnalysisModule:
                     batch_hash=planned.batch.batch_hash,
                     source_question_refs=planned.source_refs,
                     status="running",
+                    raw_payload={"first_batch": index == 0 and not first_received, "projection": projection},
                 )
             )
             # Persist the running request before a worker can send it. A crash
@@ -2129,21 +2208,12 @@ class DeferredCombinedQuestionAnalysisModule:
                 projection=projection,
                 operation_id=operation_id,
                 request_id=planned.request_id,
-                **({"should_stop": stop_before_send} if self.should_stop is not None else {}),
+                **({"should_stop": lambda: not dispatch.may_send()} if self.should_stop is not None else {}),
             )
             future_map[future] = planned
 
         def fill_available_slots() -> None:
-            current_window = min(
-                worker_count,
-                gateway_parallel_limit(self.gateway),
-            )
-            while (
-                next_request_index < len(planned_requests)
-                and len(future_map) < current_window
-                and may_dispatch()
-            ):
-                submit_next()
+            dispatch.fill(len(planned_requests), len(future_map), min(worker_count, gateway_parallel_limit(self.gateway)), submit_next)
 
         try:
             fill_available_slots()
@@ -2159,35 +2229,25 @@ class DeferredCombinedQuestionAnalysisModule:
                 try:
                     response = future.result()
                     response_received = True
-                    consecutive_channel_failures = 0
                     raw_items, item_errors, reception_notes = receive_analysis_results(
                         response.payload, batch.question_ids,
                         output_schema=response.output_schema, questions=batch.questions,
                     )
                 except Exception as exc:
-                    parse_response = exc.response if isinstance(exc, GatewayResponseParseError) else None
-                    response_received = response_received or isinstance(
-                        exc,
-                        GatewayResponseParseError,
-                    )
+                    parse_response = getattr(exc, "response", None)
+                    response_received = response_received or parse_response is not None
                     category = _analysis_error_category(exc)
-                    if response_received:
-                        consecutive_channel_failures = 0
-                    elif category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
-                        consecutive_channel_failures += 1
-                        if consecutive_channel_failures >= 3 and not stop_scheduling:
-                            stop_scheduling = True
-                            stop_category = 'channel_paused'
-                    if category in {"cancelled", "timeout", "connection"} and not isinstance(exc, LLMRequestDeferred):
-                        requests.append(
-                            AnalysisRequestCheckpoint(
-                                request_id=request_id,
-                                request_fingerprint=request_fingerprint,
-                                batch_hash=batch.batch_hash,
-                                source_question_refs=source_refs,
-                                status="outcome_unknown",
-                            )
-                        )
+                    dispatch.failure(category, received=response_received)
+                    deferred = isinstance(exc, LLMRequestDeferred)
+                    if category == "response_archive" and self.response_archive:
+                        try:
+                            receipt = self.response_archive.load(operation_id, request_id)
+                            deferred = bool(receipt and self.response_archive.state(receipt) == "not_sent")
+                        except AnalysisRecoveryError:
+                            pass
+                    if not deferred and category in {"outcome_unknown", "cancelled", "timeout", "connection", "response_archive"}:
+                        running = next(r for r in reversed(requests) if r.request_id == request_id)
+                        requests.append(replace(running, status="outcome_unknown"))
                         snapshot()
                     else:
                         for question_id in batch.question_ids:
@@ -2200,7 +2260,7 @@ class DeferredCombinedQuestionAnalysisModule:
                                     analysis_question_id=question_id,
                                     request_id=request_id,
                                     batch_hash=batch.batch_hash,
-                                    category=stop_category if isinstance(exc, LLMRequestDeferred) else category,
+                                    category="not_sent" if deferred else category,
                                 ),
                                 preserve_previous_context=(
                                     not response_received
@@ -2214,7 +2274,7 @@ class DeferredCombinedQuestionAnalysisModule:
                                 source_question_refs=source_refs,
                                 status=(
                                     "cancelled"
-                                    if category == "cancelled"
+                                    if deferred or category == "cancelled"
                                     else "failed"
                                 ),
                                 model_name=parse_response.model_name if parse_response is not None else "",
@@ -2226,79 +2286,26 @@ class DeferredCombinedQuestionAnalysisModule:
                             )
                         )
                         snapshot()
-                    record_channel_stop(category)
                 else:
-                    parsed_count = 0
-                    validated_raw_results: list[dict[str, Any]] = []
-                    for question in batch.questions:
-                        source = by_question_id[question.question_id]
-                        validation_category = "combined_item_contract"
-                        raw: object = None
-                        try:
-                            if question.question_id in item_errors:
-                                raise ValueError(item_errors[question.question_id].detail)
-                            raw = raw_items[question.question_id]
-                            accepted = self._accept_result(
-                                source, raw, model_name=response.model_name,
-                                operation_id=operation_id, curriculum_volume_id=curriculum_volume_id,
-                                projection=projection,
-                                preserved_item=(preserved_items_by_ref or {}).get(source.source_question_ref),
-                                reception_note=reception_notes.get(question.question_id, ""),
-                            )
-
-                        except Exception as exc:
-                            if isinstance(exc, _DeferredAnalysisValidationError):
-                                validation_category = exc.category
-                            replace_failure(
-                                DeferredAnalysisFailure(
-                                    source_question_ref=source.source_question_ref,
-                                    analysis_question_id=question.question_id,
-                                    request_id=request_id,
-                                    batch_hash=batch.batch_hash,
-                                    category=validation_category,
-                                    validation_error=_safe_validation_error(exc),
-                                    rejected_result=(
-                                        dict(raw)
-                                        if isinstance(raw, Mapping)
-                                        else None
-                                    ),
-                                )
-                            )
-                            continue
-                        remove_failure(source.source_question_ref)
-                        result.append(accepted)
-                        validated_raw_results.append({
-                            "question_id": question.question_id,
-                            "tag_analysis": dict(accepted.tag_analysis),
-                            "solution_evidence": dict(accepted.solution_evidence_payload),
-                            "reference_assessment": accepted.reference_assessment,
-                            "reference_assessment_reason": accepted.reference_assessment_reason,
-                        })
-                        parsed_count += 1
-                    raw_payload: dict[str, Any] = {"results": validated_raw_results}
-                    if response.output_schema is not None and parsed_count < len(batch.questions):
-                        raw_payload["rejected_result_validated"] = True
-                    requests.append(
-                        AnalysisRequestCheckpoint(
-                            request_id=request_id,
-                            request_fingerprint=request_fingerprint,
-                            batch_hash=batch.batch_hash,
-                            source_question_refs=source_refs,
-                            status=(
-                                "succeeded"
-                                if parsed_count == len(batch.questions)
-                                else "partial"
-                            ),
-                            model_name=response.model_name,
-                            raw_payload=raw_payload,
-                        )
+                    accepted, rejected, terminal = self._accept_batch(
+                        tuple(by_question_id[qid] for qid in batch.question_ids), response,
+                        raw_items, item_errors, reception_notes, dispatch,
+                        AnalysisRequestCheckpoint(request_id, request_fingerprint, batch.batch_hash, source_refs, "running"),
+                        operation_id, curriculum_volume_id, projection, preserved_items_by_ref,
                     )
+                    for item in accepted:
+                        remove_failure(item.source_question_ref)
+                    result.extend(accepted)
+                    for failure in rejected:
+                        replace_failure(failure)
+                    requests.append(terminal)
+                    if dispatch.stop_category:
+                        record_unscheduled_cancellations(dispatch.stop_category)
                     snapshot()
 
                 fill_available_slots()
-            may_dispatch()
-            if stop_scheduling:
-                record_unscheduled_cancellations(stop_category)
+            if not dispatch.may_send() and record_unscheduled_cancellations(dispatch.stop_category):
+                snapshot()
         except BaseException as exc:
             if _analysis_error_category(exc) == "cancelled":
                 record_unscheduled_cancellations()
@@ -2314,7 +2321,7 @@ class DeferredCombinedQuestionAnalysisModule:
             raise
         else:
             executor.shutdown(wait=True)
-        return snapshot()
+        return last_checkpoint if last_checkpoint is not None else snapshot()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3083,6 +3090,8 @@ def _normalize_sources(
 def _analysis_error_category(exc: BaseException) -> str:
     if isinstance(exc, LLMRequestDeferred):
         return "cancelled"
+    if isinstance(exc, AnalysisRecoveryError):
+        return exc.category
     transport = classify_transport_error(exc)
     if transport is not None:
         return transport.value
@@ -3310,6 +3319,7 @@ def _local_quality_repair_failure(
 def _source_with_repair_context(
     source: ConfigQuestionAnalysisSource,
     failure: DeferredAnalysisFailure | None,
+    *, original: Mapping[str, Any] | None = None, allowed_changes: Sequence[str] = (),
 ) -> ConfigQuestionAnalysisSource:
     if failure is None:
         return source
@@ -3317,11 +3327,13 @@ def _source_with_repair_context(
         failure.validation_error
         or f"上一轮未通过 {failure.category} 校验"
     )
-    previous_result = (
-        dict(failure.rejected_result)
-        if isinstance(failure.rejected_result, Mapping)
-        else {}
-    )
+    previous_result = dict(original or failure.rejected_result or {})
+    if not previous_result:
+        return source
+    if "_repair_ticket" not in previous_result:
+        return replace(source, question=question_with_repair_context(
+            source.question, validation_error=validation_error, previous_result=previous_result,
+            scopes=("tag", "training_criteria"), allowed_changes=allowed_changes))
     ticket = previous_result.pop("_repair_ticket", None)
     repair_context: dict[str, Any] = {
         "mode": "repair_previous_rejected_result",

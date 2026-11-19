@@ -1689,8 +1689,8 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         tmp_path: Path, monkeypatch):
     """Failed A batch -> retry -> B gap blocks -> free resume -> paid resume."""
     from backend.jobs import knowledge_link_job
-    from backend.llm.diagnostics import JsonlDiagnosticJournal
     from backend.llm.errors import LLMRequestDeferred
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
 
     state = {'a': 0, 'regenerate': False}
     gap_ids = {1, 9}
@@ -1717,12 +1717,18 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                     point = item['solution_evidence']['parts'][0]['evidence_points'][0]
                     point["equivalent_rules"] = ["TEST-接受小写 b"]
                     item["solution_evidence"]["auxiliary_rules"] = ["TEST-原分析返回保留"]
-            if state['a'] == 1:
+            if state['a'] in {1, 2}:
                 state['failed_request'] = (kwargs['request_id'], kwargs['operation_id'])
                 for item in items:
                     del item['solution_evidence']['parts'][0]['evidence_points'][0]['answer_kind']
-                    item['question_type_labels']['proposed_type_name'] = ''
                 state['readable_return'] = json.dumps({'results': items}, ensure_ascii=False)
+                if state['a'] == 1:
+                    state['originals'] = {item['question_id']: item for item in items}
+                    return state['readable_return']
+                for question in prompt['questions']:
+                    repair = question['repair_context']
+                    assert repair['previous_result'] == state['originals'][question['question_id']]
+                    assert repair['allowed_changes'] == ['solution_evidence.parts[0].evidence_points[0].answer_kind']
                 return '{"results": [{"question_id": "Q1", '  # unrepairable
             return json.dumps({'results': items}, ensure_ascii=False)
         body = _exam_flow__b_reply(kind, kwargs, prompt)
@@ -1757,7 +1763,10 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     first = manager.get(job.id).result
     assert first.get('outcome') == 'partial'
     failed_ids = list(first.get('failed_question_ids') or [])
-    assert failed_ids
+    assert failed_ids == ['Q1', 'Q2', 'Q3', 'Q4']
+    unsent = ['Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10']
+    assert first['not_sent_question_ids'] == unsent
+    assert len(calls) == 1
     assert all(call['kind'] == 'A' for call in calls)
 
     # The bank holds the analysed questions; duplicates are same-session.
@@ -1770,19 +1779,27 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     # Paid retry of the failed batch inherits the source authorization.
     # Even if the saved JSON is readable now, the v5 request cannot adopt a
     # return without answer_kind through the older compatibility path.
-    read_saved_response = JsonlDiagnosticJournal.saved_response
+    first_retry = client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": job.id, "retry_question_ids": failed_ids, "continue_unsent": True})
+    assert first_retry.status_code == 202
+    job = manager.get(first_retry.json()["id"])
+    manager.wait(job.id, timeout=120)
+    assert len(calls) == 2
+    assert manager.get(job.id).result['not_sent_question_ids'] == unsent
+    read_saved_response = AnalysisResponseArchive.load
 
-    def saved_response(journal, request_id, operation_id):
-        if (request_id, operation_id) == state['failed_request']:
+    def saved_response(archive, operation_id, request_id):
+        record = read_saved_response(archive, operation_id, request_id)
+        if record and (request_id, operation_id) == state['failed_request']:
             state['read_original'] = True
-            return state['readable_return']
-        return read_saved_response(journal, request_id, operation_id)
+            return {**record, 'raw_response': state['readable_return']}
+        return record
 
-    monkeypatch.setattr(JsonlDiagnosticJournal, "saved_response", saved_response)
+    monkeypatch.setattr(AnalysisResponseArchive, "load", saved_response)
     calls_before_retry = len(calls)
     retried = client.post(
         f"/api/sessions/{session_id}/config/generate/retry",
-        json={"source_job_id": job.id, "retry_question_ids": failed_ids})
+        json={"source_job_id": job.id, "retry_question_ids": failed_ids, "continue_unsent": True})
     assert retried.status_code == 202, retried.text
     retry_job = manager.get(retried.json()["id"])
     assert retry_job.payload.get('link_authorization')
@@ -1792,7 +1809,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         f"Q{question['question_id']}" for call in calls[calls_before_retry:] if call['kind'] == 'A'
         for question in call['prompt']['questions']
     }
-    assert retried_questions == set(failed_ids)
+    assert retried_questions == set(failed_ids + unsent)
     blocked = manager.get(retry_job.id).result
     assert blocked.get('exam_intake_complete') is False
     plan = blocked.get('intake_link_plan')

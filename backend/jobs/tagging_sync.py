@@ -39,7 +39,7 @@ from question_bank.training_criteria import (
     TrainingCriterionModule,
     combined_analysis_retry_budget,
 )
-from question_bank.training_criteria.analysis import compatible_source_content_hashes
+from question_bank.training_criteria.analysis import compatible_source_content_hashes, prepare_saved_analysis_retry
 from question_bank.training_criteria.repository import AnalysisResponseArchive
 
 from .cancellation_gateway import CancellationAwareGateway
@@ -872,12 +872,13 @@ def _run_unified_tagging_analysis(
         }
     context.report(0.1, "tagging_sync", "combined-v3")
     protocol_adapter = ai_service._protocol_adapter()
+    archive = AnalysisResponseArchive(data_root)
     gateway = CancellationAwareGateway(
         OpenAICombinedAnalysisGateway(
             protocol_adapter=protocol_adapter,
             model_name=ai_service.model,
             max_auto_retries=(0 if context.payload.get('repair_missing_only') else combined_analysis_retry_budget(ai_service)),
-            response_archive=AnalysisResponseArchive(data_root),
+            response_archive=archive,
             type_only_question_ids=type_only_ids,
             deferred_links=True,
             repair_budget=1,
@@ -901,8 +902,9 @@ def _run_unified_tagging_analysis(
         ),
     )
     criterion_module = TrainingCriterionModule(db_path)
+    repository = CombinedAnalysisRepository(db_path)
     module = CombinedQuestionAnalysisModule(
-        repository=CombinedAnalysisRepository(db_path),
+        repository=repository,
         gateway=gateway,
         tag_writer=tag_writer,
         evidence_writer=evidence_writer,
@@ -947,6 +949,20 @@ def _run_unified_tagging_analysis(
             )
         )
 
+    source_job_id = context.payload.get("retry_of_job_id")
+    blockers = set()
+    saved_returns = {}
+    if source_job_id:
+        source_job = context.store.get_job(source_job_id)
+        if source_job and source_job.job_type == "tagging_sync":
+            records = [row for operation in repository.operation_ids(f"tagging-sync:{source_job_id}")
+                       for row in archive.records(operation)]
+            work_items, saved_returns = prepare_saved_analysis_retry(work_items, records)
+            blockers = set(source_job.result.get("first_batch_pending_ids", ()))
+            if not blockers and source_job.result.get("stop_category") == "first_batch_rejected":
+                blockers = set(source_job.result.get("failed_question_ids", ())) - set(source_job.result.get("not_sent_question_ids", ()))
+            blockers -= {qid for qid in complete_ids if analysis_gaps.get(qid, {}).get("criteria_ready")
+                         and qid not in pending_ids}
     analysis_total = sum(item.projection is not None for item in work_items)
 
     def analysis_progress(update: Mapping[str, Any]) -> None:
@@ -983,6 +999,8 @@ def _run_unified_tagging_analysis(
             operation_id=operation_id,
             work_items=work_items,
             progress_callback=analysis_progress,
+            first_batch_retry_ids=blockers,
+            saved_returns=saved_returns,
         )
     stop_category = str(workflow.get('stop_category') or '')
     not_sent = set(workflow.get('not_sent_question_ids', ()))
@@ -1261,6 +1279,7 @@ def _run_unified_tagging_analysis(
         'channel_paused_count': len(not_sent) if stop_category == 'channel_paused' else 0,
         'not_sent_question_ids': sorted(not_sent),
         'stop_category': stop_category,
+        'first_batch_pending_ids': workflow.get('first_batch_pending_ids', []),
         "notes": notes,
         "retryable": bool(
             failures or evidence_failed or criterion_failed
