@@ -186,12 +186,28 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
             finish = module.repository.record_request_finished
             def fail_after_return(**kwargs):
                 import sys
+                from question_bank.atomic_files import write_json_atomic
+                from question_bank.training_criteria.analysis import AnalysisRecoveryError
                 assert kwargs['status'] == 'succeeded', repr(sys.exception())
-                # Simulate a restart with a receipt from the previous request format.
-                record = archive.load(operation_id + ':tag', kwargs['request_id'])
+                request_id = kwargs['request_id']
+                path = archive._path(operation_id + ':tag', request_id)
+                single_file = json.loads(path.read_bytes())
+                assert single_file['request_id'] == request_id
+                assert archive.state(single_file) == 'outcome_unknown'  # Guard seen after a downgrade.
+                record = archive.load(operation_id + ':tag', request_id)
+                assert archive.state(record) == 'received'
+                path.unlink()  # The input alone cannot prove that this paid request was never sent.
+                assert archive.state(archive.load(operation_id + ':tag', request_id)) == 'outcome_unknown'
+                with pytest.raises(AnalysisRecoveryError, match="不会自动重发"):
+                    archive.prepare_request(operation_id=operation_id + ':tag', request_id=request_id,
+                        projection=record['projection'], model_name=record['requested_model_name'],
+                        request=record['request'], taxonomy_contracts=record['taxonomy_contracts'],
+                        question_sources=record['question_sources'])
+                # Reopen an actual legacy standalone receipt, including its older output format.
                 record['request']['text']['format'] = {'name': 'question_bank_tag_projection_v4'}
                 record['raw_response'] = json.dumps(payload)
-                archive._write(record)
+                write_json_atomic(path, record)
+                path.with_suffix('.input').unlink()
                 raise sqlite3.OperationalError('database is locked')
             module.repository.record_request_finished = fail_after_return
             with pytest.raises(sqlite3.OperationalError, match='locked'):

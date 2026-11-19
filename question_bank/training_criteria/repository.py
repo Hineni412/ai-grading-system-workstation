@@ -4,15 +4,17 @@ import hashlib
 import json
 from question_bank.stored_json import encode_stored_json, load_stored_json, stored_json_text
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from backend.llm.usage import is_truncation_finish_reason, response_diagnostics
 from question_bank.database.schema import connect
-from question_bank.atomic_files import write_json_atomic
+from question_bank.atomic_files import write_bytes_atomic
 from question_bank.training_criteria.analysis import (
     AnalysisConflictError,
     AnalysisProjection,
@@ -26,6 +28,15 @@ from question_bank.training_criteria.analysis import (
 
 class AnalysisResponseArchive:
     """Durable paid inputs/returns; reading a receipt never sends a request."""
+
+    _locks: WeakValueDictionary = WeakValueDictionary()
+    _locks_guard = threading.Lock()
+
+    @classmethod
+    def _request_lock(cls, path: Path):
+        # Multiple jobs may resolve to the same paid request in the local API process.
+        with cls._locks_guard:
+            return cls._locks.setdefault(path, threading.Lock())
 
     @staticmethod
     def state(record: Mapping[str, Any]) -> Literal["not_sent", "received", "outcome_unknown"]:
@@ -93,34 +104,58 @@ class AnalysisResponseArchive:
             return {"request_id": request_id}
         if (reference.get("reused") is True or record.get("job_id") == job_id):
             return record
+        if record.get("job_id") is None and self.state(record) == "outcome_unknown":
+            return {"request_id": request_id, "state": "outcome_unknown"}
         # This task prepared the input but never sent it. A later task may
         # have since sent the same deterministic request under its own ID.
         return {"request_id": request_id, "state": "not_sent", "attempt": 0}
 
     def load(self, operation_id: str, request_id: str) -> dict[str, Any] | None:
-        path = self._path(operation_id, request_id)
-        if not path.is_file():
-            return None
+        return self._read_receipt(self._path(operation_id, request_id), operation_id, request_id)
+
+    def _read_part(self, path: Path, operation_id: str, request_id: str | None) -> dict[str, Any]:
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-            if record["operation_id"] != operation_id or record["request_id"] != request_id:
+            record = json.loads(path.read_bytes())
+            saved_id = record["request_id"]
+            matches_request = (saved_id == request_id if request_id is not None
+                               else self._path(operation_id, saved_id).stem == path.stem)
+            if record["operation_id"] != operation_id or not matches_request:
                 raise ValueError("paid response identity differs")
             return record
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except FileNotFoundError as exc:
+            raise AnalysisRecoveryError("付费请求的回执文件缺失，本次不会重新请求模型。", category="response_archive") from exc
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise AnalysisRecoveryError("已保存的分析回执无法读取；本次不会重新请求模型。") from exc
+
+    def _read_receipt(self, path: Path, operation_id: str, request_id: str | None) -> dict[str, Any] | None:
+        input_path = path.with_suffix(".input")
+        if not path.is_file():
+            if not input_path.is_file():
+                return None
+            # A lone input cannot distinguish interrupted preparation from a lost status.
+            return {**self._read_part(input_path, operation_id, request_id), "state": "outcome_unknown"}
+        return self._join_input(path, self._read_part(path, operation_id, request_id))
+
+    def _join_input(self, path: Path, status: dict[str, Any]) -> dict[str, Any]:
+        if "receipt_state" not in status:
+            return status  # Original, self-contained receipt.
+        original = self._read_part(path.with_suffix(".input"), status["operation_id"], status["request_id"])
+        if (status.get("state") != "outcome_unknown" or original.get("question_sources") != status.get("question_sources")
+                or original.get("projection") != status.get("projection")
+                or not isinstance(original.get("request"), dict) or not isinstance(original.get("taxonomy_contracts"), dict)):
+            raise AnalysisRecoveryError("付费回执与原输入不完整或不对应，本次不会重新请求模型。")
+        status["state"] = status.pop("receipt_state")
+        return {**original, **status}
 
     def records(self, operation_id: str) -> list[dict[str, Any]]:
         directory = self._directory(operation_id)
         if not directory.is_dir():
             return []
+        paths = dict.fromkeys(part.with_suffix(".json") for part in directory.iterdir()
+                              if part.suffix in {".json", ".input"})
         records = []
-        for path in directory.glob("*.json"):
-            try:
-                row = json.loads(path.read_text(encoding="utf-8"))
-                request_id = str(row["request_id"])
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise AnalysisRecoveryError("分析回执损坏；请保留原任务，本次不会重新请求模型。") from exc
-            record = self.load(operation_id, request_id)
+        for path in paths:
+            record = self._read_receipt(path, operation_id, None)
             if record is not None:
                 records.append(record)
         return sorted(records, key=lambda row: int(row.get("created_at_ns", 0)))
@@ -143,92 +178,124 @@ class AnalysisResponseArchive:
                         normalize_saved_input: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
                         criterion_revisions: Mapping[str, int] | None = None,
                         ) -> dict[str, Any] | None:
-        existing = self.load(operation_id, request_id)
+        path = self._path(operation_id, request_id)
         sources = dict(question_sources)
-        if existing is not None:
-            if existing.get("question_sources") != sources or existing.get("projection") != projection:
-                raise AnalysisRecoveryError("原请求的题目版本或分析范围不同，不能采用旧返回。")
-            state = self.state(existing)
-            if state == "received":
-                return existing
-            if state != "not_sent":
-                raise AnalysisRecoveryError("原请求已发送但结果未知；本次不会自动重发。")
-            saved_input = existing.get("request") or {}
-            if normalize_saved_input is not None:
-                saved_input = normalize_saved_input(saved_input)
-            if (existing.get("taxonomy_contracts") != dict(taxonomy_contracts)
-                    or existing.get("requested_model_name") != model_name
-                    or ("criterion_revisions" in existing and existing["criterion_revisions"] != criterion_revisions)
-                    or saved_input != dict(request)):
-                raise AnalysisRecoveryError("原请求输入已变化，请重新确认。", category="local_storage")
-            return None
-        record = {
-            "operation_id": operation_id, "request_id": request_id,
-            "created_at_ns": time.time_ns(), "state": "not_sent",
-            "model_name": model_name, "projection": projection,
-            "requested_model_name": model_name,
-            "question_sources": sources,
-            "taxonomy_contracts": dict(taxonomy_contracts),
-            "request": dict(request), "attempt": 0,
-            "type_only_question_ids": list(type_only_question_ids),
-        }
-        if criterion_revisions is not None:
-            record["criterion_revisions"] = dict(criterion_revisions)
-        self._write(record)
+        with self._request_lock(path):
+            existing = self._read_receipt(path, operation_id, request_id)
+            if existing is None:
+                record = {
+                    "operation_id": operation_id, "request_id": request_id, "created_at_ns": time.time_ns(),
+                    "state": "not_sent", "attempt": 0, "model_name": model_name, "requested_model_name": model_name,
+                    "question_sources": sources, "projection": projection,
+                    "request": dict(request), "taxonomy_contracts": dict(taxonomy_contracts),
+                    "type_only_question_ids": list(type_only_question_ids),
+                }
+                if criterion_revisions is not None:
+                    record["criterion_revisions"] = dict(criterion_revisions)
+                self._write_json(path, self._store_input(path, record))
+                return None
+        if existing.get("question_sources") != sources or existing.get("projection") != projection:
+            raise AnalysisRecoveryError("原请求的题目版本或分析范围不同，不能采用旧返回。")
+        state = self.state(existing)
+        if state == "received":
+            return existing
+        if state != "not_sent":
+            raise AnalysisRecoveryError("原请求已发送但结果未知；本次不会自动重发。")
+        saved_input = existing.get("request") or {}
+        if normalize_saved_input is not None:
+            saved_input = normalize_saved_input(saved_input)
+        if (existing.get("taxonomy_contracts") != dict(taxonomy_contracts)
+                or existing.get("requested_model_name") != model_name
+                or ("criterion_revisions" in existing and existing["criterion_revisions"] != criterion_revisions)
+                or saved_input != dict(request)):
+            raise AnalysisRecoveryError("原请求输入已变化，请重新确认。", category="local_storage")
         return None
+
+    def _store_input(self, path: Path, record: dict[str, Any]) -> dict[str, Any]:
+        # Old standalone receipts are split only when their next state actually needs saving.
+        if "request" in record and "taxonomy_contracts" in record:
+            original = {key: record[key] for key in
+                        ("operation_id", "request_id", "question_sources", "projection", "created_at_ns") if key in record}
+            for key in ("request", "taxonomy_contracts", "requested_model_name", "type_only_question_ids", "criterion_revisions"):
+                if key in record:
+                    original[key] = record.pop(key)
+            self._write_json(path.with_suffix(".input"), original)
+            # Single-file readers must find this request and decline to send on every new state.
+            record["receipt_state"] = record.get("state", "outcome_unknown")
+            record["state"] = "outcome_unknown"
+        return record
 
     def record_attempt(self, operation_id: str, request_id: str, attempt: int, *,
                        job_id: int | None = None) -> Callable[[], None]:
-        record = self.load(operation_id, request_id)
-        if record is None:
-            raise AnalysisRecoveryError("请求回执缺失，本次不再发送。")
-        started = {**record, "state": "sending", "attempt": attempt,
-                   "call_id": hashlib.sha256(f'{request_id}\0{attempt}'.encode('utf-8')).hexdigest()[:24]}
-        if job_id is not None:
-            started["job_id"] = job_id
-        self._write(started)
-        return lambda: self._write(record)
+        path = self._path(operation_id, request_id)
+        with self._request_lock(path):
+            record = self._read_part(path, operation_id, request_id)
+            key = "receipt_state" if "receipt_state" in record else "state"
+            previous = record.get("attempt", 0)
+            # A fresh gateway starts at attempt 1. Only the same gateway can advance an allowed transport retry.
+            if not ((record.get(key) == "not_sent" and previous == 0 and attempt == 1)
+                    or (record.get(key) == "sending" and attempt > 1 and previous == attempt - 1)):
+                raise AnalysisRecoveryError("这次请求已经登记过发送，本次不会重复发送。")
+            if key == "receipt_state" and not path.with_suffix(".input").is_file():
+                raise AnalysisRecoveryError("待发送请求的原输入缺失，本次不会请求模型。")
+            record = self._store_input(path, record)
+            key = "receipt_state" if "receipt_state" in record else "state"
+            started = {**record, key: "sending", "attempt": attempt,
+                       "call_id": hashlib.sha256(f'{request_id}\0{attempt}'.encode('utf-8')).hexdigest()[:24]}
+            if job_id is not None:
+                started["job_id"] = job_id
+            self._write_json(path, started)
+
+        def restore() -> None:
+            with self._request_lock(path):
+                current = self._read_part(path, operation_id, request_id)
+                if current.get(key) == "sending" and current.get("call_id") == started["call_id"]:
+                    self._write_json(path, record)
+        return restore
 
     def receive(self, operation_id: str, request_id: str, *, raw_text: str,
                 model_name: str, usage: Mapping[str, Any], latency_ms: int,
                 provider_response: object | None = None) -> dict[str, Any]:
-        record = self.load(operation_id, request_id)
-        if record is None:
-            raise AnalysisRecoveryError("请求回执缺失，已收到的返回尚未可靠保存。", category="response_archive")
-        record.update(state="received", raw_response=raw_text, model_name=model_name,
-                      usage=dict(usage), latency_ms=latency_ms)
+        returned = dict(raw_response=raw_text, model_name=model_name, usage=dict(usage), latency_ms=latency_ms)
         if provider_response is not None:
             reason = str(response_diagnostics(provider_response)["finish_reason"])
             status = (provider_response.get("status") if isinstance(provider_response, Mapping)
                       else getattr(provider_response, "status", None))
             if reason:
-                record["finish_reason"] = reason
+                returned["finish_reason"] = reason
             incomplete_status = status in ("incomplete", "failed", "cancelled")
             if incomplete_status:
-                record["response_status"] = status
+                returned["response_status"] = status
             if is_truncation_finish_reason(reason):
-                record["output_truncated"] = True
-            if incomplete_status or reason == "content_filter" or record.get("output_truncated"):
-                record["output_incomplete"] = True
-        if not record.get("attempt"):
-            record["attempt"] = 1
-        record['call_id'] = hashlib.sha256(f"{request_id}\0{record['attempt']}".encode('utf-8')).hexdigest()[:24]
-        self._write(record)
-        return record
+                returned["output_truncated"] = True
+            if incomplete_status or reason == "content_filter" or returned.get("output_truncated"):
+                returned["output_incomplete"] = True
+        path = self._path(operation_id, request_id)
+        with self._request_lock(path):
+            record = self._store_input(path, self._read_part(path, operation_id, request_id))
+            record.update(returned)
+            record["receipt_state" if "receipt_state" in record else "state"] = "received"
+            if not record.get("attempt"):
+                record["attempt"] = 1
+            if not record.get("call_id"):
+                record["call_id"] = hashlib.sha256(f"{request_id}\0{record['attempt']}".encode("utf-8")).hexdigest()[:24]
+            self._write_json(path, record)
+        return self._join_input(path, record)
 
     def mark_unknown(self, operation_id: str, request_id: str) -> None:
-        record = self.load(operation_id, request_id)
-        if record is not None and record.get("state") == "sending":
-            record["state"] = "outcome_unknown"
-            self._write(record)
-
-    def _write(self, record: Mapping[str, Any]) -> None:
-        self._write_json(self._path(str(record["operation_id"]), str(record["request_id"])), record)
+        path = self._path(operation_id, request_id)
+        with self._request_lock(path):
+            if path.is_file():
+                record = self._read_part(path, operation_id, request_id)
+                key = "receipt_state" if "receipt_state" in record else "state"
+                if record.get(key) == "sending":
+                    record[key] = "outcome_unknown"
+                    self._write_json(path, self._store_input(path, record))
 
     @staticmethod
     def _write_json(path: Path, record: Mapping[str, Any]) -> None:
         try:
-            write_json_atomic(path, record)
+            write_bytes_atomic(path, json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         except OSError as exc:
             raise AnalysisRecoveryError("模型输入或返回存档失败，已停止后续发送；请保留原任务。", category="response_archive") from exc
 
