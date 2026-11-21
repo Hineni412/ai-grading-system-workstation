@@ -315,6 +315,90 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         gateway(request)  # Re-open an already received reply without rereading any media or sending.
         assert gateway.reused_saved_response
     assert len(calls) == 2
+    _check_completion_batch_budget(db, bank)
+
+
+def _check_completion_batch_budget(db, bank):
+    from types import SimpleNamespace
+    from backend.jobs import knowledge_link_job as job
+    from question_bank.services import intake_classification as classification
+
+    # Same 3 + 8 point/field gaps as the midterm. Each question needs both catalogs.
+    gaps = {19: [('4-3', 'skills'), ('4-4', 'skills'), ('5-1', 'knowledge')],
+            20: [(pid, 'knowledge') for pid in ('1-3', '1-6', '2-4', '2-7', '3-14', '3-15', '3-16')]
+                + [('3-19', 'skills')]}
+    work = [{'question_id': qid, 'source_hash': f'TEST-{qid}', 'evidence_version_id': f'e-{qid}',
+             'units': [{'field': field, 'point_id': pid, 'part_id': pid.split('-')[0], 'scope': {}}
+                       for pid, field in items]} for qid, items in gaps.items()]
+    def catalog(field, count, width):
+        rows = []
+        for i in range(count):
+            definition = f'词条{i}-' + '适' * width
+            row = {'id': f'{field}-{i}', 'name': f'名称{i}', 'volume_id': str(i * 6 // count),
+                   'definition': definition, 'include_scope': definition, 'exclude_scope': f'例外{i}'}
+            if i % 9:
+                row['observable_evidence'] = definition if i % 9 != 1 else f'独立证据{i}'
+            rows.append(row)
+        return rows
+
+    catalogs = {'knowledge': catalog('k', 1090, 150), 'skills': catalog('s', 350, 150)}
+    assert len(json.dumps(catalogs, ensure_ascii=False)) > 500_000
+    sent, saved = [], []
+
+    def receive(**options):
+        assert options['allow_retry'] is False
+        payload = options['kwargs']
+        assert payload['max_output_tokens'] == job._LINK_REPLY_TOKENS
+        prompt = payload['input']
+        wire = json.loads(prompt.split('\n')[-1])
+        for field, packed in wire['candidate_catalogs'].items():
+            restored = []
+            for group in packed['groups']:
+                rows = group['entries']
+                if isinstance(rows, dict):
+                    rows = [dict(table.get('defaults', {}), **dict(zip(table['columns'], row, strict=True)))
+                            for table in rows['tables'] for row in table['rows']]
+                for row in rows:
+                    row.update({key: row['definition'] for key in group.get('same_as_definition', [])})
+                restored.extend(rows)
+            assert restored == catalogs[field]
+        sent.append(wire)
+        return SimpleNamespace(output_text='{"questions":[]}', model='TEST-batch', usage=None)
+
+    gateway = job.build_knowledge_link_gateway(SimpleNamespace(mock_mode=False, model='TEST-batch',
+        _protocol_adapter=lambda: SimpleNamespace(responses=receive)), data_root=bank)
+    def run(job_id, allowance):
+        context = SimpleNamespace(job_id=job_id, payload={'question_ids': [19, 20],
+            'authorization': {'confirmed': True, 'classification_request_limit': allowance}},
+            report=lambda *args: None, is_cancel_requested=lambda: False)
+        return job._complete_intake_classification(context=context, question_bank_db_path=db, data_root=bank,
+            link_gateway=gateway, taxonomy_governance=object(), prior_summary={})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(classification, 'build_completion_work', lambda *a, **kw: (work, catalogs))
+        patch.setattr(classification, 'save_marker', lambda conn, qid, marker: saved.append(marker))
+        patch.setattr(classification, 'apply_completion', lambda *a, **kw: [])
+        first = run(801, 1)
+        assert first['stop_category'] == '' and first['requests_sent'] == len(sent) == 1
+        assert {q['question_id']: [(u['point_id'], u['field']) for u in q['units']]
+                for q in sent[0]['questions']} == gaps
+        assert set(sent[0]['candidate_catalogs']) == set(catalogs) and len(saved) == 11
+        recovered = run(802, 0)
+        assert recovered['reused_saved_response'] == 1 and recovered['requests_sent'] == 0 and len(sent) == 1
+
+        # Both fields together exceed the limit, while each complete field fits.
+        catalogs.update(knowledge=catalog('k', 1090, 340), skills=catalog('s', 350, 520))
+        marker_count = len(saved)
+        refused = run(803, 1)
+        assert (refused['stop_category'], refused['planned_requests'], refused['requests_sent'],
+                refused['not_sent']) == ('authorization_limit', 2, 0, [19, 20])
+        assert len(sent) == 1 and len(saved) == marker_count
+        split = run(804, 2)
+        assert split['stop_category'] == '' and split['requests_sent'] == 2
+        assert [list(w['candidate_catalogs']) for w in sent[1:]] == [['knowledge'], ['skills']]
+        assert sorted((q['question_id'], u['point_id'], u['field']) for w in sent[1:]
+                      for q in w['questions'] for u in q['units']) == sorted(
+                          (qid, pid, field) for qid, entries in gaps.items() for pid, field in entries)
 
 
 def _payload() -> dict:

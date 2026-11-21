@@ -13,6 +13,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,7 @@ _MAX_DIRECT_LINKS = 3
 _DEFAULT_BATCH_SIZE = 8
 _MAX_LINK_POINTS = 80
 _LINK_REPLY_TOKENS = 32_768
+_COMPLETION_INPUT_CHARS = 500_000
 # Section keys look like kp_bnu24_math_g8_upper_2_2 (volume_chapter_section).
 # Chapter keys stop one segment earlier; leaf keys carry one more segment.
 import re as _re
@@ -235,6 +237,42 @@ def _shared_link_candidates(request: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _completion_catalog(candidates):
+    """Keep order and every field; factor only values known equal in each group."""
+    def group_key(row):
+        copies = tuple(key for key in ('include_scope', 'observable_evidence')
+                       if 'definition' in row and key in row and row[key] == row['definition'])
+        return row.get('volume_id'), row.get('level'), copies
+
+    groups = []
+    for (_, _, copies), entries in groupby(candidates, key=group_key):
+        table = _prompt_rows([{k: v for k, v in row.items() if k not in copies} for row in entries])
+        group = {'entries': table}
+        if copies:
+            group['same_as_definition'] = copies
+        groups.append(group)
+    return {'groups': groups}
+
+
+def _completion_prompt(request, packed_catalogs=None):
+    from question_bank.services.intake_classification import COMPLETION_RULES
+    fields = request['candidate_catalogs']
+    catalogs = {field: packed_catalogs[field] if packed_catalogs is not None else _completion_catalog(rows)
+                for field, rows in fields.items()}
+    body = {key: value for key, value in request.items() if key != 'completion_items'}
+    body['candidate_catalogs'] = catalogs
+    return (COMPLETION_RULES + '每个字段的 groups 合起来是完整候选。entries 可直接列出候选，或以 tables 表示：'
+            'rows 的值按 columns 对应字段，defaults 适用于该表的每一行。组内 same_as_definition 列出的'
+            '字段逐行取该候选的 definition。\n' + json.dumps(body, ensure_ascii=False, separators=(',', ':')))
+
+
+def _verified_link_images(item, material_images):
+    images = (material_images or {}).get(item['question_id'], ())
+    if item.get('image_refs', []) != [{'role': image.role, 'sha256': image.sha256} for image in images]:
+        raise ValueError(f"第 {item['question_id']} 题的图片与待发内容不一致，尚未发送。")
+    return images
+
+
 def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                                  recover_only: bool = False) -> Callable[[Mapping[str, Any]], Mapping[int, Any]]:
     """Reuse the configured tagging protocol; call only when a job has gaps."""
@@ -268,8 +306,8 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         schema = link_request_schema(str(request.get('mode') or ''), field_no_match=field_no_match)
         rules = _LINK_RULES
         if completion:
-            from question_bank.services.intake_classification import completion_schema, COMPLETION_RULES
-            schema, rules = completion_schema(), COMPLETION_RULES
+            from question_bank.services.intake_classification import completion_schema
+            schema = completion_schema()
         if request.get('mode') == 'missing_links':
             # Frozen text for the receipt key. The actual intake prompt is built below.
             rules = rules.replace('连小节也不能确定时返回空 links。', '') + (
@@ -285,11 +323,14 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                     '明确无匹配后本轮不重复匹配同一字段，后续仅该缺项检查六册完整词表。')
         # Keep the paid identity independent of this serialization change. Old
         # saved/unknown requests must not become fresh chargeable requests.
-        identity_prompt = rules + '\n' + json.dumps(request, ensure_ascii=False)
-        prompt = identity_prompt
         if completion:
-            prompt = rules + '\n' + json.dumps({key: value for key, value in request.items()
-                if key != 'completion_items'}, ensure_ascii=False, separators=(',', ':'))
+            prompt = _completion_prompt(request)
+            operation_id = str(request['request_id'])
+        else:
+            prompt = rules + '\n' + json.dumps(request, ensure_ascii=False)
+            operation_id = 'knowledge_link:' + hashlib.sha256(
+                (str(service.model) + "\n" + prompt + "\n" + json.dumps(schema, sort_keys=True)).encode()
+            ).hexdigest()[:32]
         if request.get('mode') == 'missing_links':
             # Preserve the receipt identity above for paid, unknown and recoverable sends.
             prompt = _LINK_OPERATION_RULES + POINT_KNOWLEDGE_RULES + (
@@ -311,14 +352,6 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         if request.get('mode') in {'missing_links', 'intake_completion'}:
             kwargs['max_output_tokens'] = _LINK_REPLY_TOKENS
         # 已计费的响应可以本地重复接收；同一输入的确定性 id 命中诊断记录。
-        operation_id = 'knowledge_link:' + hashlib.sha256(
-            (
-                str(service.model) + "\n" + identity_prompt + "\n"
-                + json.dumps(schema, sort_keys=True)
-            ).encode("utf-8")
-        ).hexdigest()[:32]
-        if completion:
-            operation_id = str(request['request_id'])
         gateway.operation_id = operation_id
         record = archive.load(operation_id, operation_id)
         legacy = None if record is not None else JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
@@ -340,10 +373,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
             from question_bank.training_criteria.adapters import model_image_parts
             content = [{"type": "input_text", "text": prompt}]
             for item in request.get("questions", ()):
-                refs = item.get("image_refs", [])
-                images = (material_images or {}).get(item["question_id"], ())
-                if refs != [{"role": im.role, "sha256": im.sha256} for im in images]:
-                    raise ValueError(f"第 {item['question_id']} 题的图片与待发内容不一致，尚未发送。")
+                images = _verified_link_images(item, material_images)
                 content.extend(model_image_parts(item["question_id"], images))
             if len(content) > 1:
                 kwargs["input"] = [{"role": "user", "content": content}]
@@ -1746,6 +1776,97 @@ def _run_knowledge_link_job(
     return summary
 
 
+def _completion_request(items, catalogs):
+    fields = sorted({unit['field'] for item in items for unit in item['units']})
+    request = {'mode': 'intake_completion', 'candidate_catalogs': {field: catalogs[field] for field in fields},
+               'questions': [{key: value for key, value in item.items() if key != 'units'} |
+                   {'units': [{key: value for key, value in unit.items() if key not in {'initial', 'scope'}}
+                              for unit in item['units']]} for item in items]}
+    # Original business identity and full local scope proofs survive wire-format changes.
+    request_id = 'intake-completion:' + hashlib.sha256(json.dumps(request, ensure_ascii=False,
+        sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:32]
+    return {**request, 'request_id': request_id,
+            'completion_items': [{**item, 'request_id': request_id} for item in items]}
+
+
+def _completion_input_size(request, packed_catalogs, material_images):
+    from question_bank.services.intake_classification import completion_schema
+    from question_bank.training_criteria.analysis import estimated_image_tokens
+    # Same local estimate as analysis: three text characters per token. Output
+    # has its own fixed reservation (_LINK_REPLY_TOKENS) in the actual request.
+    size = len(_completion_prompt(request, packed_catalogs)) + len(json.dumps(completion_schema(), ensure_ascii=False))
+    for item in request['questions']:
+        images = _verified_link_images(item, material_images)
+        size += 3 * estimated_image_tokens(images)
+        size += sum(len(f"question_id={item['question_id']};image_role={image.role};sha256={image.sha256}")
+                    for image in images)
+    return size
+
+
+def _plan_completion_batches(groups, catalogues, material_images, received):
+    from question_bank.training_criteria.analysis import AnalysisRecoveryError
+    fields_needed = {field for fields in groups for field in fields}
+    packed = {field: _completion_catalog(catalogues[field]) for field in fields_needed}
+    planned = []
+
+    def fit(items):
+        request = _completion_request(items, catalogues)
+        if received(request['request_id']):
+            planned.append((request, True))
+            return
+        if (sum(len(q['units']) for q in items) <= _MAX_LINK_POINTS
+                and _completion_input_size(request, packed, material_images) <= _COMPLETION_INPUT_CHARS):
+            planned.append((request, False))
+            return
+        fields = request['candidate_catalogs']
+        if len(fields) > 1:
+            for field in fields:
+                fit([{**q, 'units': units} for q in items
+                     if (units := [u for u in q['units'] if u['field'] == field])])
+        elif len(items) > 1:
+            mid = len(items) // 2
+            fit(items[:mid])
+            fit(items[mid:])
+        elif len(items[0]['units']) > 1:
+            item = items[0]
+            mid = len(item['units']) // 2
+            for units in (item['units'][:mid], item['units'][mid:]):
+                fit([{**item, 'units': units}])
+        else:
+            raise AnalysisRecoveryError(f"第 {items[0]['question_id']} 题的 {next(iter(fields))} "
+                "单个缺项连同完整候选和题图仍超出输入上限。", category='input_too_large')
+
+    for items in groups.values():
+        # Honor old receipt boundaries, including an unknown send, before
+        # combining previously unsent questions using the actual prompt size.
+        pending = []
+        def flush():
+            for start in range(0, len(pending), _DEFAULT_BATCH_SIZE):
+                fit(pending[start:start + _DEFAULT_BATCH_SIZE])
+            pending.clear()
+
+        legacy = []
+        def adopt_or_queue():
+            request = _completion_request(legacy, catalogues)
+            if received(request['request_id']):
+                flush()
+                planned.append((request, True))
+            else:
+                pending.extend(legacy)
+            legacy.clear()
+
+        for item in items:
+            if legacy and (len(legacy) >= _DEFAULT_BATCH_SIZE
+                    or sum(len(q['units']) for q in legacy) + len(item['units']) > _MAX_LINK_POINTS
+                    or len(json.dumps(legacy + [item], ensure_ascii=False)) > 90_000):
+                adopt_or_queue()
+            legacy.append(item)
+        if legacy:
+            adopt_or_queue()
+        flush()
+    return planned
+
+
 def _complete_intake_classification(*, context, question_bank_db_path, data_root,
         link_gateway=None, taxonomy_governance=None, source_materials=None, prior_summary):
     from question_bank.services.intake_classification import (
@@ -1792,8 +1913,7 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
             sent_requests.add(request_id)
     used_requests = sent_requests
     summary['previous_requests'] = len(used_requests)
-    # The bound is one request per canonical question. Group only identical
-    # field sets and cap both points and serialized input, without cutting a vocabulary.
+    # Group by the fields still missing after adopting complete local reviews.
     groups = {}
     for item in work:
         local, remaining = [], []
@@ -1812,39 +1932,39 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
                 local_item, local, catalogues, job_id=context.job_id, taxonomy_governance=governance))
         if remaining:
             groups.setdefault(tuple(sorted({u['field'] for u in remaining})), []).append({**item, 'units': remaining})
-    batches = []
-    for fields, items in groups.items():
-        batch, points = [], 0
-        for item in items:
-            if batch and (len(batch) >= 8 or points + len(item['units']) > 80
-                    or len(json.dumps(batch + [item], ensure_ascii=False)) > 90000):
-                batches.append((fields, batch))
-                batch, points = [], 0
-            batch.append(item)
-            points += len(item['units'])
-        if batch:
-            batches.append((fields, batch))
-    for index, (fields, batch) in enumerate(batches):
+    from backend.llm.diagnostics import JsonlDiagnosticJournal
+    from functools import lru_cache
+
+    @lru_cache(maxsize=None)
+    def received(request_id):
+        receipt = archive.load(request_id, request_id)
+        if receipt is None:
+            return bool(JsonlDiagnosticJournal().saved_response(request_id, request_id))
+        state = archive.state(receipt)
+        if state not in {'received', 'not_sent'}:
+            raise AnalysisRecoveryError('已有六册补打的发送结果未知，整轮停止。')
+        return state == 'received'
+
+    all_pending = sorted({q['question_id'] for items in groups.values() for q in items})
+    try:
+        batches = _plan_completion_batches(groups, catalogues, material_images, received)
+    except (AnalysisRecoveryError, ValueError) as exc:
+        summary.update(stop_category=getattr(exc, 'category', 'invalid_input'), reason=str(exc), not_sent=all_pending)
+        return summary
+    remaining_limit = max(0, limit - len(used_requests))
+    summary['planned_requests'] = sum(not saved for _, saved in batches)
+    if summary['planned_requests'] > remaining_limit:
+        summary.update(stop_category='authorization_limit', not_sent=all_pending)
+        return summary
+
+    def pending_questions(start):
+        return sorted({q['question_id'] for req, _ in batches[start:] for q in req['questions']})
+
+    for index, (request, _) in enumerate(batches):
+        batch, request_id = request['completion_items'], request['request_id']
         if context.is_cancel_requested():
-            summary.update(stop_category='cancelled',
-                not_sent=sorted({q['question_id'] for _, pending in batches[index:] for q in pending}))
+            summary.update(stop_category='cancelled', not_sent=pending_questions(index))
             break
-        request = {'mode': 'intake_completion', 'candidate_catalogs': {field: catalogues[field] for field in fields},
-            'questions': [{key: value for key, value in item.items() if key != 'units'} |
-                {'units': [{key: value for key, value in unit.items() if key not in {'initial', 'scope'}}
-                           for unit in item['units']]} for item in batch]}
-        request_id = 'intake-completion:' + hashlib.sha256(json.dumps(request, ensure_ascii=False,
-            sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:32]
-        request['request_id'] = request_id
-        if (any(len(item['units']) > 80 for item in batch)
-                or len(json.dumps(request, ensure_ascii=False)) > 500000):
-            summary.update(stop_category='input_too_large',
-                not_sent=sorted({q['question_id'] for _, pending in batches[index:] for q in pending}))
-            break
-        # The receipt is prepared first. A marker left by a stop before the
-        # SDK call can then be distinguished from a marker with an uncertain send.
-        for item in batch:
-            item['request_id'] = request_id
 
         def save_markers():
             with connect(question_bank_db_path, data_root=data_root) as conn:
@@ -1854,29 +1974,31 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
                             if key not in {'point', 'initial', 'part_id'}} | {'state': 'sending',
                             'source_hash': item['source_hash'], 'evidence_version_id': item['evidence_version_id'],
                             'request_id': request_id, 'job_id': context.job_id, 'reason': '六册补打等待可靠返回'})
-        # Persist the exact units, proofs and batch shape for free recovery.
-        # Gateway archives the paid request itself. The unit proofs are also part
-        # of that request, so a receive-before-save crash can be recovered locally.
-        request['completion_items'] = batch
         saved_questions = set()
         sent_before = summary['requests_sent']
         response_ready = False
         try:
             response = _send_link_request(
-                context, link_gateway, request, summary, limit=max(0, limit - len(used_requests)),
+                context, link_gateway, request, summary, limit=remaining_limit,
                 save_markers=save_markers, material_images=material_images,
             ) or {}
             response_ready = True
             if getattr(link_gateway, 'reused_saved_response', False):
                 summary['reused_saved_response'] += 1
+            invalid = False
             for item in batch:
-                summary['results'].extend(apply_completion(question_bank_db_path, data_root,
+                rows = apply_completion(question_bank_db_path, data_root,
                     item, response.get(item['question_id'], response.get(str(item['question_id']))),
-                    catalogues, job_id=context.job_id, taxonomy_governance=governance))
+                    catalogues, job_id=context.job_id, taxonomy_governance=governance)
+                summary['results'].extend(rows)
+                invalid |= any(row['state'] == 'invalid' for row in rows)
                 saved_questions.add(item['question_id'])
+            if invalid:
+                summary.update(stop_category='invalid', not_sent=pending_questions(index + 1))
+                break
         except (LLMRequestDeferred, _LinkAuthorizationExhausted) as exc:
             summary.update(stop_category='cancelled' if isinstance(exc, LLMRequestDeferred) else 'authorization_limit',
-                not_sent=sorted({q['question_id'] for _, pending in batches[index:] for q in pending}))
+                not_sent=pending_questions(index))
             break
         except Exception as exc:
             category = _error_category(exc)
@@ -1904,8 +2026,7 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
                                 'source_hash': item['source_hash'], 'evidence_version_id': item['evidence_version_id'],
                                 'request_id': request_id, 'job_id': context.job_id,
                                 'reason': str(exc)[:200], 'response_saved': receipt_state == 'received'})
-            summary['not_sent'] = sorted({q['question_id'] for _, pending
-                in batches[index if unsent else index + 1:] for q in pending})
+            summary['not_sent'] = pending_questions(index if unsent else index + 1)
             break
         context.report(.95, '六册补打', f"已处理 {index + 1}/{len(batches)} 组；只保存缺失字段。")
     return summary

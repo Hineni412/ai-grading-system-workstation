@@ -4690,6 +4690,10 @@ def _projection(value: object) -> AnalysisProjection:
     return normalized  # type: ignore[return-value]
 
 
+def estimated_image_tokens(images: Sequence[QuestionAnalysisImage]) -> int:
+    return sum(max(900, math.ceil(len(image.content) / 1024) * 32) for image in images)
+
+
 def _token_estimate(
     question: QuestionAnalysisInput,
     projection: AnalysisProjection,
@@ -4708,10 +4712,7 @@ def _token_estimate(
             default=str,
         )
     )
-    image_tokens = sum(
-        max(900, math.ceil(len(image.content) / 1024) * 32)
-        for image in question.images
-    )
+    image_tokens = estimated_image_tokens(question.images)
     input_tokens = math.ceil(text_chars / 3) + image_tokens + 250
     output_tokens = 0
     if projection in {"both", "tag"}:
