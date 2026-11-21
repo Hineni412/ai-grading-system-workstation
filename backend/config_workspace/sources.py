@@ -51,6 +51,7 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_DOCX_MEMBER_BYTES = 256 * 1024 * 1024
 MAX_DOCX_EXPANDED_BYTES = 1024 * 1024 * 1024
 MAX_PDF_PAGES = 500
+PDF_BOUNDARY_REVISION = 2  # Previous boolean receipts checked question dividers but not footers.
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 MAX_TOTAL_IMAGE_BYTES = 64 * 1024 * 1024
@@ -206,9 +207,9 @@ class ConfigSourceRecord:
         if issues:
             raise ConfigSourceParseError("pdf_layout_unconfirmed",
                 "拆题待核对，尚未发送 AI。" + " ".join(dict.fromkeys(issues)))
-        if not all(block.get("pdf_boundaries_checked") for block in self.private_blocks):
+        if not all(block.get("pdf_boundaries_checked") == PDF_BOUNDARY_REVISION for block in self.private_blocks):
             raise ConfigSourceParseError("pdf_layout_unconfirmed",
-                "这份 PDF 来源还没有逐题核对记录。请重新上传原文件，再开始新的分析。")
+                "这份 PDF 来源缺少题间裁线或页脚核对记录。请重新上传原文件，再开始新的分析。")
 
     def bank_source_material(self) -> dict[str, dict[str, Any]]:
         """Keep confirmed PDF question regions and original solutions through bank import."""
@@ -1583,7 +1584,7 @@ class ConfigSourceService:
                 raw_assets = extract_pdf_question_images(file_bytes, blocks, **crop_options) if blocks else {}
             for block in blocks:
                 block["pdf_regions"] = positions.get(block["question_id"], {})
-                block["pdf_boundaries_checked"] = True
+                block["pdf_boundaries_checked"] = PDF_BOUNDARY_REVISION
             if answer_bytes is not None and blocks:
                 answer_assets = _paired_pdf_answers(answer_bytes, blocks, answer_layout_pages)
                 for qid, values in raw_assets.items():
@@ -2042,7 +2043,7 @@ def _paired_pdf_answers(content, blocks, layout_pages):
             issues.append(f"答案第 {pos[0]+1} 页有第 {qid[1:]} 题，试卷没有对应的题区。")
     for block in blocks:
         block.setdefault("pdf_regions", {})["answer"] = positions.get(block["question_id"], {}).get("question", [])
-        block["pdf_boundaries_checked"] = True
+        block["pdf_boundaries_checked"] = PDF_BOUNDARY_REVISION
     add_pdf_layout_issues(blocks, issues)
     return images
 

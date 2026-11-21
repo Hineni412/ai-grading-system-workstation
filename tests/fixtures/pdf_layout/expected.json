@@ -9,14 +9,24 @@
     ["compact.pdf", "row-key.pdf"],
     ["continued.pdf", "vertical-key.pdf"],
     ["columns.pdf", "row-key.pdf"],
-    ["last-option.pdf", "table-key.pdf"]
+    ["last-option.pdf", "table-key.pdf"],
+    ["continued-footer.pdf", "row-footer-key.pdf"],
+    ["columns-footer.pdf", "row-footer-key.pdf"]
   ],
+  "footer_cases": {
+    "continued-footer.pdf": {
+      "exclude": "练习册",
+      "keep": {"Q3": ["（2分）", "接上页"], "Q4": ["请读第2页"]}
+    },
+    "columns-footer.pdf": {"exclude": "共1页", "keep": {"Q4": ["（3分）"]}}
+  },
   "blocked": [
     {"paper": "missing-last-page.pdf", "key": null, "reason": "标有 4 题"},
     {"paper": "missing-last-page.pdf", "key": "row-key.pdf", "reason": "标有 4 题"},
     {"paper": "missing-without-count.pdf", "key": "row-key.pdf", "reason": "答案第 1 页有第 4 题"},
     {"paper": "joined-questions.pdf", "key": "row-key.pdf", "reason": "第 1 题与第 2 题"},
-    {"paper": "compact.pdf", "key": "joined-answers.pdf", "reason": "分隔"}
+    {"paper": "compact.pdf", "key": "joined-answers.pdf", "reason": "分隔"},
+    {"paper": "figure-at-footer.pdf", "key": "row-footer-key.pdf", "reason": "页脚"}
   ],
   "regions": {
     "compact.pdf": {
@@ -31,17 +41,35 @@
       "Q3": [[1, 0, 245, 610, 375], [2, 0, 0, 610, 120]],
       "Q4": [[2, 0, 120, 610, 375]]
     },
+    "continued-footer.pdf": {
+      "Q1": [[1, 0, 46, 610, 133]],
+      "Q2": [[1, 0, 133, 610, 245]],
+      "Q3": [[1, 0, 245, 610, 346], [2, 0, 0, 610, 120]],
+      "Q4": [[2, 0, 120, 610, 346]]
+    },
     "columns.pdf": {
       "Q1": [[1, 0, 43, 342, 121]],
       "Q2": [[1, 0, 121, 342, 195]],
       "Q3": [[1, 0, 195, 342, 400]],
       "Q4": [[1, 342, 43, 640, 400]]
     },
+    "columns-footer.pdf": {
+      "Q1": [[1, 0, 43, 342, 121]],
+      "Q2": [[1, 0, 121, 342, 195]],
+      "Q3": [[1, 0, 195, 342, 355]],
+      "Q4": [[1, 342, 43, 640, 355]]
+    },
     "row-key.pdf": {
       "Q1": [[1, 0, 43, 120, 110]],
       "Q2": [[1, 120, 43, 280, 110]],
       "Q3": [[1, 280, 43, 465, 110]],
       "Q4": [[1, 0, 110, 465, 280], [2, 0, 0, 465, 280]]
+    },
+    "row-footer-key.pdf": {
+      "Q1": [[1, 0, 43, 120, 110]],
+      "Q2": [[1, 120, 43, 280, 110]],
+      "Q3": [[1, 280, 43, 465, 110]],
+      "Q4": [[1, 0, 110, 465, 254], [2, 0, 0, 465, 254]]
     },
     "vertical-key.pdf": {
       "Q1": [[1, 0, 43, 500, 96]],

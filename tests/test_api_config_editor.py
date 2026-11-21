@@ -16,7 +16,7 @@ from backend.repositories.grading_database import open_grading_repositories
 
 
 from backend.api.dependencies import get_config_source_service
-from backend.config_workspace.sources import ConfigSourceService
+from backend.config_workspace.sources import ConfigSourceParseError, ConfigSourceService
 
 
 def _check_pdf_crops(pdf_path, expected, record, prepared, role):
@@ -91,12 +91,14 @@ def _check_pdf_bank_copy(record, bank_root):
     assert result.imported, result.message
     assert (result.question_count, result.answer_match_count) == (expected_count, expected_count)
     with sqlite3.connect(db) as conn:
-        copies = conn.execute("SELECT id, question_number, image_paths FROM questions WHERE paper_id=?",
+        copies = conn.execute("SELECT id, question_number, image_paths, question_text FROM questions WHERE paper_id=?",
                               (result.paper_id,)).fetchall()
-    assert {f"Q{n}" for _, n, _ in copies} == {q.question_id for q in record.questions}
+    stems = {b["question_id"]: b["question_text"] for b in record.private_blocks}
+    assert {f"Q{n}" for _, n, _, _ in copies} == stems.keys()
     assert len(copies) == expected_count
-    for bank_id, number, paths in copies:
+    for bank_id, number, paths, text in copies:
         qid = f"Q{number}"
+        assert text == stems[qid]
         stem, = map(Path, json.loads(paths))
         rich = load_question_rich_content(bank_id, bank_root / "question_bank" / "rich_content")
         solution, = {Path(path) for p in rich["answer_blocks"] for path in p["image_relationships"].values()}
@@ -859,10 +861,20 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         source_record = service.load_for_generation(session_id=session_id, source_id=body["source_id"],
                                                     source_revision=body["source_revision"])
         source_record.require_analysis_layout()
+        if footer := gold["footer_cases"].get(paper_name):
+            stems = {b["question_id"]: "".join(b["question_text"].split()) for b in source_record.private_blocks}
+            assert all(footer["exclude"] not in stem for stem in stems.values()), paper_name
+            for qid, phrases in footer["keep"].items():
+                assert all(phrase in stems[qid] for phrase in phrases), (paper_name, qid, stems[qid])
         prepared_pdf = service.prepare_generation_input(source_record, [], "batched")
         _check_pdf_crops(paper_file, gold["regions"][paper_name], source_record, prepared_pdf, "question")
         _check_pdf_crops(key_file, gold["regions"][key_name], source_record, prepared_pdf, "answer")
         _check_pdf_bank_copy(source_record, tmp_path / f"qb{case_number}")
+
+    old_pdf = replace(source_record, private_blocks=tuple(
+        {**block, "pdf_boundaries_checked": True} for block in source_record.private_blocks))
+    with pytest.raises(ConfigSourceParseError, match="页脚核对记录"):
+        old_pdf.require_analysis_layout()
 
     for case in gold["blocked"]:
         paper = (examples / case["paper"]).read_bytes()

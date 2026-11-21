@@ -2,6 +2,7 @@ import io
 import math
 import os
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from itertools import groupby
 
@@ -130,6 +131,83 @@ def _stack_images(images: list["Image.Image"], bg: tuple = (255, 255, 255)) -> "
 
 _ROW_NUMBER = re.compile(r"(?<!\S)(?:第\s*\d{1,3}\s*[题題]|\d{1,3}\s*[.．、])")
 _SECTION_COUNT = re.compile(r"(?:共|计)\s*([0-9]+|[一二两三四五六七八九十百]+)\s*(?:道|个)?\s*(?:小)?题")
+_FOLIO = re.compile(
+    r"(?P<title>[\w·-]{0,32}?)(?:第(?P<cn>\d{1,3})[页頁](?:[(/,，]?共(?P<cn_total>\d{1,3})[页頁]\)?)?"
+    r"|page(?P<en>\d{1,3})(?:(?:of|/)(?P<en_total>\d{1,3}))?)"
+    r"|(?P<bare>\d{1,3})(?:/\d{1,3})?|[-–—](?P<dash>\d{1,3})[-–—]", re.I)
+
+
+def _page_footers(records, sizes):
+    """Recognize printed folios, including adjacent runs and alternating margins."""
+    candidates = []
+    by_page = defaultdict(list)
+    for index, (pg, box, text) in enumerate(records):
+        if text and box[1] >= sizes[pg][1] * .7:
+            by_page[pg].append((box, index))
+    for pg, entries in by_page.items():
+        rows = []
+        for box, i in sorted(entries, key=lambda item: (item[0][1], item[0][0])):
+            mid = (box[1] + box[3]) / 2
+            if not rows or abs(mid - rows[-1][0]) > (box[3] - box[1]) * .35:
+                rows.append((mid, []))
+            rows[-1][1].append((box, i))
+        for mid, row in rows:
+            fragments = []
+            for box, i in sorted(row):
+                if not fragments or box[0] - fragments[-1][-1][0][2] > (box[3] - box[1]) * 2:
+                    fragments.append([])
+                fragments[-1].append((box, i))
+            for fragment in fragments:
+                indexes = [i for _, i in fragment]
+                value = "".join(records[i][2] for i in indexes)
+                value = "".join(unicodedata.normalize("NFKC", value).split()).casefold()
+                match = _FOLIO.fullmatch(value)
+                if not match:
+                    continue
+                group = next(key for key in ("cn", "en", "bare", "dash") if match[key])
+                number = int(match[group])
+                if number:
+                    template = value[:match.start(group)] + "#" + value[match.end(group):]
+                    total = int(match["cn_total"] or match["en_total"] or 0)
+                    labelled = group in ("cn", "en")
+                    if match["title"] and not total:
+                        continue  # Running prose such as “请读第2页”.
+                    explicit = labelled and (not match["title"] or (number == pg+1 and total == len(sizes)))
+                    centre = (fragment[0][0][0] + fragment[-1][0][2]) / (2 * sizes[pg][0])
+                    candidates.append((pg, mid / sizes[pg][1], centre, template, number-pg, indexes, explicit))
+    footers = {}
+    for pg, y, x, template, offset, indexes, explicit in candidates:
+        # A lone denominator, graph label, or instruction referring to a page
+        # is not a folio. Unlabelled or titled sequences need another page.
+        corroborated = any(p != pg and t == template and o == offset and abs(v-y) <= .035
+                           and min(abs(x-u), abs(1-x-u)) <= .06 for p, v, u, t, o, _, _ in candidates)
+        if (explicit or corroborated) and (pg not in footers or y > footers[pg][0]):
+            footers[pg] = (y, indexes)
+    return {pg: indexes for pg, (_, indexes) in footers.items()}
+
+
+def _body_above_footer(page, mask, footer, lines, figures):
+    """Return a cut only when every other stroke and figure ends above it."""
+    bounds = page.rect
+    if not page.rotation:
+        offset = page.cropbox_position
+        trim = (page.trimbox - (offset.x, offset.y, offset.x, offset.y)) & bounds
+        if not trim.is_empty and all(trim.contains(fitz.Rect(b)) for b in [*footer, *lines, *figures]):
+            bounds = trim  # The PDF's finished page excludes the printer's registration marks.
+    scale = fitz.Matrix(2, 2)
+    area = (bounds * scale).irect
+    body_ink = mask.crop(tuple(area))
+    for box in footer:
+        rect = (fitz.Rect(box) * scale).irect
+        body_ink.paste(0, (rect.x0-area.x0, rect.y0-area.y0, rect.x1-area.x0, rect.y1-area.y0))
+    ink = body_ink.getbbox()
+    last = (area.y0 + ink[3]) / 2 if ink else bounds.y0
+    last = max([last, *(min(b[3], bounds.y1) for b in [*lines, *figures]
+                       if b[0] < bounds.x1 and b[2] > bounds.x0 and b[1] < bounds.y1)])
+    top = min(b[1] for b in footer)
+    if top - last < 1:
+        return None
+    return (bounds.x0, bounds.y0, bounds.x1, (last + top) / 2)
 
 
 def _printed_count(value):
@@ -301,16 +379,17 @@ def _answer_table_regions(records, sizes, splits, answer_start, whole_document_i
         yield pg, regions_clip, numbers
 
 
-def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables):
+def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables, footers):
     """One pixel-checked edge per landmark, shared by both adjoining regions."""
     edges, cells, table_regions, issues = {}, {}, [], []
+    body_bounds = {}
     crop_splits = splits.copy()
     by_page = defaultdict(list)
     for index, label in stops.items():
         by_page[records[index][0]].append((index, label))
     for pg, _, _ in tables:
         by_page.setdefault(pg, [])
-    for pg in splits:
+    for pg in splits.keys() | footers.keys():
         by_page.setdefault(pg, [])
     compact = {i for row in rows for i in row}
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
@@ -330,6 +409,14 @@ def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables):
                 paints = [drawing[key] for key in ("color", "fill") if drawing.get(key)]
                 if rect and not rect.contains(page_interior) and any(min(rgb) < .97 for rgb in paints):
                     figures.append(rect)
+            if pg in footers:
+                page_lines = [box for p, box, text in records if p == pg and text]
+                body = _body_above_footer(page, mask, footers[pg], page_lines, figures)
+                if body is None:
+                    issues.append(f"第 {pg+1} 页的页脚与题面、配图或分值之间无法确认安全裁线，请核对原页。")
+                else:
+                    body_bounds[pg] = body
+                    height = body[3]
             if pg in splits:
                 # Text order suggests a gutter. A picture can extend past the
                 # ends of the printed lines; find the physical gutter independently.
@@ -338,10 +425,7 @@ def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables):
                 left_end = max((b[2] for b in anchors if b[0] < middle), default=middle-width*.08)
                 right_start = min((b[0] for b in anchors if b[0] >= middle), default=middle+width*.08)
                 body_top = min((b[1] for b in anchors), default=0)
-                footers = [b[1] for p, b, text in records if p == pg and b[1] > height * .85
-                           and re.search(r"第\s*\d+\s*页", text)]
-                body_bottom = min(footers, default=height)
-                measured = _clear_divider(mask, (left_end, body_top, right_start, body_bottom),
+                measured = _clear_divider(mask, (left_end, body_top, right_start, height),
                                           middle, figures, horizontal=False, unique=True)
                 if measured is None:
                     issues.append(f"第 {pg+1} 页的分栏之间没有唯一可确认的空白，无法确定两侧内容归属。")
@@ -437,7 +521,7 @@ def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables):
                     issues.append(f"答案第 {pg+1} 页的题号答案表边界不清，请核对表格。")
                 table_regions.append((pg, (left, y0 if y0 is not None else top, right,
                                            y1 if y1 is not None else bottom), numbers))
-    return edges, cells, table_regions, crop_splits, issues
+    return edges, cells, table_regions, crop_splits, body_bounds, issues
 
 
 def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None = None,
@@ -470,6 +554,10 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
                 records.extend((pg, box, text) for box, text in _native_lines(page, answer_page))
             answer_page = answer_page or any(_looks_like_answer_section_heading(value)
                                              for _, _, value in records[first_record:])
+    footer_indices = _page_footers(records, sizes)
+    footers = {pg: [records[i][1] for i in indices] for pg, indices in footer_indices.items()}
+    excluded = {i for indices in footer_indices.values() for i in indices}
+    records = [record for i, record in enumerate(records) if i not in excluded]
     raw = [(index, int(m.group("number"))) for index, (_, _, value) in enumerate(records)
            if (m := _MAIN_QUESTION_MARKER.match(value)) and 1 <= int(m.group("number")) <= 99]
     heading = min(((pg, box[1]) for pg, box, text in records
@@ -562,8 +650,8 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
             header = next(i for i in ordered if position(*records[i][:2]) == answer_start)
             landmarks[header] = "答案标题"
     tables = list(_answer_table_regions(records, sizes, splits, answer_start, whole_document_is_answer))
-    edges, cells, tables, crop_splits, issues = _pdf_cut_boundaries(
-        original_pdf or pdf_bytes, records, rows, landmarks, splits, tables)
+    edges, cells, tables, crop_splits, body_bounds, issues = _pdf_cut_boundaries(
+        original_pdf or pdf_bytes, records, rows, landmarks, splits, tables, footers)
     source_label = "答案" if whole_document_is_answer else "试卷"
     issues = [source_label + issue if issue.startswith("第 ") else issue for issue in issues]
     for row in rows:
@@ -601,7 +689,7 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
             "question_marks": q_marks, "answer_marks": a_marks,
             "answer_start": answer_start, "end": end, "answer_cells": cells,
             "edges": edges, "sections": [pos for pos, _ in sections], "answer_tables": tables,
-            "crop_splits": crop_splits,
+            "crop_splits": crop_splits, "body_bounds": body_bounds,
             "issues": list(dict.fromkeys(issues))}
 
 
@@ -743,7 +831,7 @@ def extract_pdf_question_images(
 
         def crops(start, stop, qid, kind, marker=None):
             if marker in cells:
-                clip = fitz.Rect(cells[marker]) & doc[start[0]].rect
+                clip = fitz.Rect(cells[marker]) & regions["body_bounds"].get(start[0], doc[start[0]].rect)
                 remember(qid, kind, start[0], clip)
                 return _clip_image(start[0], clip)
             images = []
@@ -758,7 +846,9 @@ def extract_pdf_question_images(
                     y1 = edges[stop] if (pg, col) == stop[:2] and stop != end else page.rect.height
                     if y1 <= y0:
                         continue
-                    clip = fitz.Rect(bounds[col], y0, bounds[col+1], y1)
+                    clip = fitz.Rect(bounds[col], y0, bounds[col+1], y1) & regions["body_bounds"].get(pg, page.rect)
+                    if clip.is_empty:
+                        continue
                     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
                     picture = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     from PIL import ImageChops
