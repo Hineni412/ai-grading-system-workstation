@@ -217,7 +217,7 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准、本规则或实际已发布字段候选变化时重算补齐结论。
 # 词表观察变化不等于候选变化。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 11
+REPAIR_ROW_RULES = 12
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -990,6 +990,8 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         attention = '缺细项知识点：AI 未给出'
                     elif unexplained:
                         attention = '第 ' + '、'.join(str(point['number']) for point in unexplained) + ' 步没有关联技能，也没有说明'
+                    elif 'ability' in attribute_gaps and 'ability' not in attribute_reasons:
+                        attention = '能力标签未匹配，缺少完整能力词表的核对结论'
                     else:
                         attention = '缺主题型，也没有说明'
                     item['attention_reason'] = attention

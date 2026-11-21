@@ -26,9 +26,9 @@ from question_bank.models.tag_schema import (
     predicted_pattern_categories,
 )
 from question_bank.services.ai_tagging_service import (
-    AITaggingResult,
+    ABILITY_TAG_INSTRUCTIONS,
     AITaggingService,
-    _with_quality,
+    converge_tag_analysis,
     is_auto_saveable_result,
 )
 from question_bank.services.asset_path_service import (
@@ -102,14 +102,10 @@ class ExistingTagProjectionWriter:
         contract = question.taxonomy_snapshot
         if not contract:
             raise AnalysisRecoveryError("question taxonomy snapshot is unavailable", category='local_storage')
-        checked = _with_quality(
-            AITaggingResult(
-                ok=True,
-                mock_mode=False,
-                analysis=analysis,
-                model_name=model_name,
-            ),
+        checked = converge_tag_analysis(
+            analysis,
             question.tagging_context,
+            model_name=model_name,
             governance=self.tagging_service.taxonomy_governance,
             taxonomy_contract=contract,
             question_ref=str(question.question_id),
@@ -1247,7 +1243,8 @@ def _combined_prompt(
             "tag_analysis 的 method_tags、thought_tags、ability_tags、"
             "math_model_tags、special_type_tags "
             "只能逐字照抄该题 candidate_contract 中对应维度候选条的 id，不得填写名称、"
-            "改写或自造；按候选 definition、include_scope、exclude_scope 与 anchors 核对条件。拿不准时留空，不凑标签；ability_tags 只标主要考查的 1–2 项。"
+            "改写或自造；按候选 definition、include_scope、exclude_scope 与 anchors 核对条件。"
+            f"{ABILITY_TAG_INSTRUCTIONS}其他维度没有依据时也留空。"
             "不再输出整题知识点、前置知识、易错点、章与小节归属、学生层次、教学阶段与 "
             "canonical_knowledge_id：题目知识点与前置知识归属全部由判定点关联派生。"
             "有依据的新标签放在 proposed_tags，每字段最多1个，之后由教师确认。"

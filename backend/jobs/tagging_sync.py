@@ -1383,8 +1383,14 @@ def _load_tagging_candidates(
         intake_marks = markers(conn, question_ids)
         core_classification_pending = {qid for qid, fields in intake_marks.items()
             if (record := fields.get(('ability', ''))) and conn.execute(
-                "SELECT 1 FROM question_analysis_items WHERE question_id=? AND source_content_hash=? "
-                "AND tag_status='succeeded' LIMIT 1", (qid, record.get('source_hash'))).fetchone()}
+                """SELECT 1 FROM question_analysis_items
+                   WHERE question_id=:qid AND source_content_hash=:source AND tag_status='succeeded'
+                   UNION ALL
+                   SELECT 1 FROM question_solution_evidence_versions
+                   WHERE question_id=:qid AND source_content_hash=:source AND source_kind='combined_model'
+                     AND status IN ('proposed','approved')
+                     AND (source_reference LIKE 'deferred-linked:%' OR source_reference LIKE 'deferred:%')
+                   LIMIT 1""", {'qid': qid, 'source': record.get('source_hash')}).fetchone()}
     rows_by_id = {int(row["id"]): row for row in rows}
     tag_types: dict[int, set[str]] = {}
     derived_pending: set[int] = set()

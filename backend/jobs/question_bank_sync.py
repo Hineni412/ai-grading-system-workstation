@@ -1059,6 +1059,7 @@ def _adopt_deferred_analysis_with_links(
         tag_writer = ExistingTagProjectionWriter(
             write_service=bank_write_service,
             tagging_service=ai_service,
+            allow_classification_gaps=True,
             connection=connection,
         )
         writer = DeferredCombinedProjectionWriter(

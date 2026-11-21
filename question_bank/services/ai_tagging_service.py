@@ -145,6 +145,10 @@ def sanitize_tagging_error(message: object, *, limit: int = 500) -> str:
 
 COMPLETE_CONFIDENCE_THRESHOLD = 0.72
 REVIEW_CONFIDENCE_THRESHOLD = 0.45
+ABILITY_TAG_INSTRUCTIONS = (
+    "ability_tags 只选题面或解题过程能证明是本题主要考查的 1–2 项能力。"
+    "没有贴切候选或依据不足时返回空数组，保留能力缺项供核对，不用宽泛能力凑数。"
+)
 
 
 class AITaggingService:
@@ -1081,7 +1085,7 @@ def _system_prompt(
       special_type_tags may contain only exact approved names from their
       matching contract dimension. Never place a newly coined or approximate
       term there. 整题知识点与前置知识不再由本结构输出，全部由判定点关联派生。
-    - ability_tags 只标主要考查的 1–2 项，最多 2 项。
+    - {ABILITY_TAG_INSTRUCTIONS}
     - method_tags answers "what concrete procedure was used"; thought_tags
       answers "what reusable reasoning strategy guided the solution";
       math_model_tags names a stable structure whose defining relations are
@@ -2750,6 +2754,7 @@ def converge_tag_analysis(
     taxonomy_contract: Mapping[str, Any] | None = None,
     question_ref: str | None = None,
     model_name: str | None = None,
+    allow_missing_ability: bool = False,
 ) -> AITaggingResult:
     """Run the established read-only taxonomy convergence for one tag result.
 
@@ -2770,6 +2775,7 @@ def converge_tag_analysis(
         governance=governance,
         taxonomy_contract=taxonomy_contract,
         question_ref=question_ref,
+        allow_missing_ability=allow_missing_ability,
     )
 
 
@@ -2790,8 +2796,11 @@ def _evaluate_analysis_quality(
         if isinstance(item, Mapping)
     }
     missing = []
-    if not analysis.ability_tags and "ability" not in proposal_dimensions and not allow_missing_ability:
-        missing.append("缺少能力标签")
+    if not analysis.ability_tags and "ability" not in proposal_dimensions:
+        if allow_missing_ability:
+            notes.append("能力标签待核对")
+        else:
+            missing.append("缺少能力标签")
     if not analysis.part_features:
         missing.extend(analysis.part_feature_issues or ["缺少逐小问难度特征"])
     elif context.evidence_parts:

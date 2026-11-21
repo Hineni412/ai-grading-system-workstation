@@ -1677,7 +1677,7 @@ def _exam_intake_flow__env(tmp_path: Path, *, a_reply):
 
 
 _EXAM_FLOW__TEXTS = (
-    '下列各组数是勾股数的一组是 A.1,2,3 B.3,4,5 C.4,5,6 D.5,6,7',
+    '下列各数中是无理数的是 A.0.25 B.√13 C.1/2 D.-6',
     '直角三角形两直角边分别为3和4，则斜边长为（ ） A.5 B.6 C.7 D.8',
     '下列各数中是无理数的是 A.0.5 B.√2 C.1/3 D.9',
     '16的算术平方根是（ ） A.2 B.4 C.8 D.16',
@@ -1800,6 +1800,10 @@ def _exam_flow__b_reply(kind, kwargs, prompt):
                         'kp_')
                     terms = [t for t in terms
                              if t.rsplit('_t', 1)[-1].isdigit()]
+                elif field == 'ability':
+                    units.append({'field': field, 'point_id': '', 'term_ids': [], 'role': 'direct',
+                                  'reason': '本题只要求辨认无理数，完整能力词表没有贴切的主要能力。'})
+                    continue
                 else:
                     terms = _exam_flow__terms(
                         {'candidate_catalogs': {field: catalogs.get(field)}},
@@ -1848,8 +1852,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         tmp_path: Path, monkeypatch):
     """Failed A batch -> retry -> B gap blocks -> free resume -> paid resume."""
     from backend.jobs import knowledge_link_job
+    from backend.jobs import config_generation as generation
     from backend.llm.errors import LLMRequestDeferred
     from question_bank.training_criteria.repository import AnalysisResponseArchive
+    from question_bank.database.schema import connect
+    from question_bank.services.intake_classification import markers
 
     state = {'a': 0, 'regenerate': False}
     gap_ids = {1, 9}
@@ -1868,6 +1875,8 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
             items = [_exam_flow__a_item(q['question_id'])
                      for q in prompt['questions']]
             for item in items:
+                if item['question_id'] == 1 and not state['regenerate']:
+                    item['tag_analysis']['ability_tags'] = []
                 item['question_type_labels'] = {
                     'primary_type_id': '',
                     'secondary_type_ids': [],
@@ -1974,6 +1983,18 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     plan = blocked.get('intake_link_plan')
     assert plan and int(plan.get('request_limit') or 0) >= 1
     assert set(blocked['exam_intake_failed_source_refs']) == {'Q1', 'Q9'}
+    assert set(blocked['intake_link_question_ids']) == {1, 9}
+    staged = generation.load_config_generation_input(tmp_path / "uploaded", retry_job.payload["input_id"])
+    saved = generation._load_staged_generation_analysis(tmp_path / "uploaded", staged, session_id)
+    question_one = next(item for item in saved.bundle.items if item.source_question_ref == 'Q1')
+    assert question_one.taxonomy_audit['tag_quality_status'] == 'complete'
+    assert question_one.solution_evidence.parts[0].canonical_answer == 'B'
+    qb_path = tmp_path / "data" / "databases" / "question_bank.db"
+    with connect(qb_path) as connection:
+        ability = markers(connection, [1])[1][('ability', '')]
+        assert ability['state'] == 'missing'
+        assert not connection.execute(
+            "SELECT 1 FROM question_tags WHERE question_id=1 AND tag_type='ability'").fetchone()
 
     # Free local resume: zero model calls, still blocked, plan unchanged.
     calls_before = len(calls)
@@ -1997,7 +2018,6 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
 
     # Paid resume with the exact plan requests only the missing links.
     # It chains off the free resume (one retry per source job).
-    from backend.jobs import config_generation as generation
     from question_bank.services import intake_classification
 
     real_publish = generation._publish_config_generation
@@ -2063,6 +2083,12 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     completed = manager.get(received_job_id)
     assert completed.result.get("exam_intake_complete") is True, (completed.error, completed.result)
     assert len(calls) == calls_before_receiving
+    with connect(qb_path) as connection:
+        ability = markers(connection, [1])[1][('ability', '')]
+        assert ability['state'] == 'no_match' and ability['full_scope']
+        assert '只要求辨认无理数' in ability['reason']
+        assert not connection.execute(
+            "SELECT 1 FROM question_tags WHERE question_id=1 AND tag_type='ability'").fetchone()
     assert completed.status == "failed" and completed.result["outcome"] == "complete"
     assert not completed.result.get("config_saved")
 

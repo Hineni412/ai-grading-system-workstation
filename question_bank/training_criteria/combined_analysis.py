@@ -1442,7 +1442,11 @@ class DeferredCombinedQuestionAnalysisModule:
         recovered, to_send = self._prepare_retry(selected, failure_by_ref, requests_by_id, volume_id,
             clean_operation, saved_response, retry_uncertain=retry_uncertain)
         by_ref = {source.source_question_ref: source for source in normalized}
-        items = tuple(self._refresh_saved_tags(item, by_ref[item.source_question_ref]) for item in previous.items)
+        received_requests = {ref: request.request_id for request in previous.requests if request.status == "succeeded"
+                             for ref in request.source_question_refs}
+        items = tuple(self._refresh_saved_tags(item, by_ref[item.source_question_ref],
+                                               received_requests.get(item.source_question_ref))
+                      for item in previous.items)
         recovered_refs = {item.source_question_ref for item in recovered}
         run_options = dict(operation_id=clean_operation, curriculum_volume_id=volume_id,
             source_fingerprints=previous.source_fingerprints, input_fingerprint=previous.input_fingerprint,
@@ -1525,14 +1529,31 @@ class DeferredCombinedQuestionAnalysisModule:
 
     def _refresh_saved_tags(
         self, item: DeferredCombinedAnalysisItem, source: ConfigQuestionAnalysisSource,
+        request_id: str | None,
     ) -> DeferredCombinedAnalysisItem:
         question = source.question
         snapshot = question.taxonomy_snapshot
-        if item.reused_from_question_id is not None or item.taxonomy_contract_hash == snapshot.content_hash:
+        if item.reused_from_question_id is not None:
+            return item
+        if item.taxonomy_contract_hash == snapshot.content_hash:
+            # Older first-pass audits rejected an empty ability. Recheck the original
+            # reply so an independent evidence or taxonomy issue remains visible.
+            if (request_id and self.response_archive and not item.tag_analysis.get("ability_tags")
+                    and item.taxonomy_audit.get("tag_quality_status") == "invalid"):
+                receipt = self.response_archive.load(item.operation_id, request_id)
+                qid = question.question_id
+                if (receipt and self.response_archive.state(receipt) == "received"
+                        and not self.response_archive.incomplete(receipt) and receipt.get("projection") == "both"
+                        and receipt.get("question_sources", {}).get(str(qid)) == item.source_content_hash):
+                    raw, _, notes = receive_archived_analysis(receipt, (qid,), (question,))
+                    if qid in raw:
+                        return self._accept_result(source, raw[qid], model_name=item.model_name,
+                            operation_id=item.operation_id, curriculum_volume_id=item.curriculum_volume_id,
+                            reception_note=notes.get(qid, ""))
             return item
         checked = converge_tag_analysis(TagAnalysis.from_dict(dict(item.tag_analysis)), question.tagging_context,
             governance=self.taxonomy_governance, taxonomy_contract=snapshot, question_ref=item.source_question_ref,
-            model_name=item.model_name)
+            model_name=item.model_name, allow_missing_ability=True)
         audit = {**item.taxonomy_audit, "taxonomy_revision": snapshot.taxonomy_revision,
                  "tag_quality_status": checked.quality_status, "quality_notes": list(checked.quality_notes)}
         if checked.quality_status != "complete":
@@ -3512,6 +3533,7 @@ def _govern_deferred_analysis_item(
             taxonomy_contract=question.taxonomy_contract,
             question_ref=source_question_ref,
             model_name=model_name,
+            allow_missing_ability=True,
         )
         normalized_tag_analysis = checked_tag.analysis or parsed_tag
         tag_quality_status = str(checked_tag.quality_status or "invalid")
