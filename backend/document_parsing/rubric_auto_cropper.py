@@ -1,6 +1,9 @@
 import io
+import math
 import os
 import re
+from collections import Counter, defaultdict
+from itertools import groupby
 
 import fitz  # PyMuPDF — module-level so helper functions can reference it
 from PIL import Image
@@ -125,10 +128,322 @@ def _stack_images(images: list["Image.Image"], bg: tuple = (255, 255, 255)) -> "
     return canvas
 
 
+_ROW_NUMBER = re.compile(r"(?<!\S)(?:第\s*\d{1,3}\s*[题題]|\d{1,3}\s*[.．、])")
+_SECTION_COUNT = re.compile(r"(?:共|计)\s*([0-9]+|[一二两三四五六七八九十百]+)\s*(?:道|个)?\s*(?:小)?题")
+
+
+def _printed_count(value):
+    if value.isdecimal():
+        return int(value)
+    digits = {c: n for n, c in enumerate("零一二三四五六七八九")}
+    digits["两"] = 2
+    total = digit = 0
+    for char in value:
+        if char in "十百":
+            total += (digit or 1) * (10 if char == "十" else 100)
+            digit = 0
+        else:
+            digit = digits[char]
+    return total + digit
+
+
+def _native_lines(page, answer_page):
+    # Some publishers put several numbered answers in one PDF text run.
+    # Character boxes preserve the actual horizontal starts even with proportional fonts.
+    flags = fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES
+    native = [line for block in page.get_text("rawdict", flags=flags)["blocks"] for line in block.get("lines", ())]
+    from question_bank.importers.batch_importer import _looks_like_answer_section_heading
+    heading_y = min((line["bbox"][1] for line in native if _looks_like_answer_section_heading(
+        "".join(c["c"] for span in line["spans"] for c in span["chars"]).strip())), default=math.inf)
+    for line in native:
+        chars = [char for span in line["spans"] for char in span["chars"]]
+        value = "".join(char["c"] for char in chars)
+        if not answer_page and line["bbox"][1] <= heading_y:
+            yield tuple(line["bbox"]), value.strip()
+            continue
+        marks = list(_ROW_NUMBER.finditer(value)) if _ROW_NUMBER.match(value.lstrip()) else []
+        starts = [0]
+        for previous, current in zip(marks, marks[1:]):
+            prior = int(re.search(r"\d+", previous.group()).group())
+            number = int(re.search(r"\d+", current.group()).group())
+            if number == prior + 1 and value[previous.end():current.start()].strip():
+                starts.append(current.start())
+        if len(starts) == 1:
+            yield tuple(line["bbox"]), value.strip()
+            continue
+        # Match offsets refer to Unicode characters, including multi-codepoint glyphs.
+        glyphs = [char["bbox"] for char in chars for _ in char["c"]]
+        for start, stop in zip(starts, starts[1:] + [len(value)]):
+            indices = [i for i in range(start, stop) if not value[i].isspace()]
+            if indices:
+                box = fitz.Rect(glyphs[indices[0]])
+                for i in indices[1:]:
+                    box |= glyphs[i]
+                yield tuple(box), value[start:stop].strip()
+
+
+def _answer_rows(records, raw, answer_heading, whole_document_is_answer):
+    """Consecutive numbers on one baseline are row entries, not page columns."""
+    by_page = defaultdict(list)
+    for index, number in raw:
+        page, box, _ = records[index]
+        if whole_document_is_answer or (answer_heading and (page, box[1]) > answer_heading):
+            by_page[page].append((box, number, index))
+    rows = []
+    for entries in by_page.values():
+        baselines = []
+        for box, number, index in sorted(entries, key=lambda item: (item[0][1], item[0][0])):
+            if not baselines or abs(box[1] - baselines[-1][0][0][1]) > (box[3] - box[1]) * .45:
+                baselines.append([])
+            baselines[-1].append((box, number, index))
+        for row in baselines:
+            row.sort(key=lambda item: item[0][0])
+            if len(row) > 1 and all(b[1] == a[1] + 1 and b[0][0] >= a[0][2] - 1
+                                   for a, b in zip(row, row[1:])):
+                rows.append([index for _, _, index in row])
+    return rows
+
+
+def _clear_divider(mask, area, target, objects, *, horizontal=True, unique=False):
+    """Find a continuous white band that also clears the bounds of embedded figures."""
+    axis = 1 if horizontal else 0
+    rect = [max(0, math.ceil(area[0] * 2)), max(0, math.ceil(area[1] * 2)),
+            min(mask.width, math.floor(area[2] * 2)), min(mask.height, math.floor(area[3] * 2))]
+    if rect[2] <= rect[0] or rect[3] <= rect[1]:
+        return None
+    occupied = bytearray(mask.crop(rect).getprojection()[axis])
+    for box in objects:
+        other = 1 - axis
+        if box[other + 2] <= area[other] or box[other] >= area[other + 2]:
+            continue
+        first = max(0, math.floor(box[axis] * 2) - rect[axis])
+        last = min(len(occupied), math.ceil(box[axis + 2] * 2) - rect[axis])
+        if last > first:
+            occupied[first:last] = b"\x01" * (last - first)
+    gaps = []
+    for used, run in groupby(enumerate(occupied), key=lambda item: item[1]):
+        if not used:
+            positions = [index for index, _ in run]
+            if len(positions) >= 2:
+                # Integer raster boundary with at least one clear pixel on either side.
+                centre = (rect[axis] + positions[0] + len(positions) // 2) / 2
+                gaps.append((len(positions), -abs(centre - target), centre))
+    if not gaps or (unique and len(gaps) > 1):
+        return None
+    return max(gaps)[2]
+
+
+def _answer_table_regions(records, sizes, splits, answer_start, whole_document_is_answer):
+    """答案区里的“题号/答案”表格：[(page_idx, clip_bbox, [numbers])]。
+
+    两种记录形态：MinerU 布局里整表是一条 markdown 记录；
+    文字层 PDF 里每个单元格是一条行记录，需按行高对齐拼行。
+    没有答案区且整篇不是答案文件时，题号表可能是试卷自带的
+    空白答题表，不能当答案裁图。
+    """
+    if answer_start is None and not whole_document_is_answer:
+        return
+    for pg, box, value in records:
+        col = int(pg in splits and box[0] >= splits[pg])
+        left = splits[pg] if col else 0
+        right = splits[pg] if pg in splits and not col else sizes[pg][0]
+        if answer_start is not None and (pg, col, box[1]) < answer_start:
+            continue
+        text = str(value or "").strip()
+        if "题号" not in text:
+            continue
+        if "|" in text:
+            row_line = next(
+                (line for line in text.splitlines() if "题号" in line),
+                "",
+            )
+            numbers = [
+                int(cell) for cell in re.findall(r"\d{1,3}", row_line)
+            ]
+            if not numbers or "答案" not in text:
+                continue
+            regions_clip = box
+        else:
+            if not re.match(r"^题\s*号", text):
+                continue
+            row_mates = [
+                (b, v) for p, b, v in records
+                if p == pg and b != box and left <= b[0] < right
+                and box[1] <= (b[1] + b[3]) / 2 <= box[3]
+            ]
+            numbers = [
+                int(found)
+                for found in re.findall(
+                    r"\d{1,3}", re.sub(r"^题\s*号", "", text)
+                )
+            ]
+            numbers += [
+                int(v.strip())
+                for _b, v in row_mates
+                if re.fullmatch(r"\d{1,3}", v.strip())
+            ]
+            if not numbers:
+                continue
+            below = [
+                b for p, b, v in records
+                if p == pg and left <= b[0] < right and b[1] > box[3]
+                and re.match(r"^答\s*案", str(v).strip())
+            ]
+            if not below:
+                continue
+            answer_box = min(below, key=lambda b: b[1])
+            bottom = max(
+                b[3] for p, b, v in records
+                if p == pg and left <= b[0] < right
+                and answer_box[1] <= (b[1] + b[3]) / 2 <= answer_box[3]
+            )
+            regions_clip = (left, box[1], right, bottom)
+        yield pg, regions_clip, numbers
+
+
+def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables):
+    """One pixel-checked edge per landmark, shared by both adjoining regions."""
+    edges, cells, table_regions, issues = {}, {}, [], []
+    crop_splits = splits.copy()
+    by_page = defaultdict(list)
+    for index, label in stops.items():
+        by_page[records[index][0]].append((index, label))
+    for pg, _, _ in tables:
+        by_page.setdefault(pg, [])
+    for pg in splits:
+        by_page.setdefault(pg, [])
+    compact = {i for row in rows for i in row}
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for pg, landmarks in by_page.items():
+            page = doc[pg]
+            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), colorspace=fitz.csGRAY, alpha=False)
+            mask = Image.frombytes("L", (pix.width, pix.height), pix.samples).point(
+                lambda gray: 255 if gray < 248 else 0)
+            width, height = page.rect.width, page.rect.height
+            # On a scan the full-page image is the paper itself. Smaller embedded
+            # figures keep their interior whitespace, including gaps between curves.
+            page_interior = fitz.Rect(width * .06, height * .06, width * .94, height * .94)
+            figures = [im["bbox"] for im in page.get_image_info()
+                       if not fitz.Rect(im["bbox"]).contains(page_interior)]
+            for drawing in page.get_drawings():
+                rect = drawing["rect"]
+                paints = [drawing[key] for key in ("color", "fill") if drawing.get(key)]
+                if rect and not rect.contains(page_interior) and any(min(rgb) < .97 for rgb in paints):
+                    figures.append(rect)
+            if pg in splits:
+                # Text order suggests a gutter. A picture can extend past the
+                # ends of the printed lines; find the physical gutter independently.
+                middle = splits[pg]
+                anchors = [records[i][1] for i, label in landmarks if label.startswith("第") and i not in compact]
+                left_end = max((b[2] for b in anchors if b[0] < middle), default=middle-width*.08)
+                right_start = min((b[0] for b in anchors if b[0] >= middle), default=middle+width*.08)
+                body_top = min((b[1] for b in anchors), default=0)
+                footers = [b[1] for p, b, text in records if p == pg and b[1] > height * .85
+                           and re.search(r"第\s*\d+\s*页", text)]
+                body_bottom = min(footers, default=height)
+                measured = _clear_divider(mask, (left_end, body_top, right_start, body_bottom),
+                                          middle, figures, horizontal=False, unique=True)
+                if measured is None:
+                    issues.append(f"第 {pg+1} 页的分栏之间没有唯一可确认的空白，无法确定两侧内容归属。")
+                else:
+                    crop_splits[pg] = measured
+            limits = (0, crop_splits[pg], width) if pg in splits else (0, width)
+            for col, (left, right) in enumerate(zip(limits, limits[1:])):
+                local = [(records[i][1], i, label) for i, label in landmarks
+                         if int(pg in splits and records[i][1][0] >= splits[pg]) == col]
+                local.sort(key=lambda item: (item[0][1], item[0][0]))
+                lines = [box for p, box, text in records if p == pg and text and left <= box[0] < right]
+                previous = ""
+                for box, index, label in local:
+                    if index not in compact:
+                        line_height = max(1, box[3] - box[1])
+                        # The first line can include raised formulas. Text aligned
+                        # with the anchor belongs below the cut; the preceding
+                        # baseline bounds the search from above.
+                        row_mid = (box[1] + box[3]) / 2
+                        aligned = [b for b in lines if b[1] <= row_mid < b[3]]
+                        upper = min(b[1] + (b[3] - b[1]) * .22 for b in [box, *aligned])
+                        # Only text at the marker margin establishes a previous
+                        # baseline. An elevated numerator to its right may already
+                        # belong to the new question.
+                        preceding = [(b[1] + b[3]) / 2 for b in lines
+                                     if b[0] <= box[0] + line_height and b[2] >= box[0]
+                                     and (b[1] + b[3]) / 2 < upper - line_height * .35]
+                        lower = max(0, box[1] - line_height * 1.5, max(preceding, default=0))
+                        edge = _clear_divider(mask, (left, lower, right, upper), box[1], figures)
+                        if edge is None:
+                            if box[1] <= 1 and not previous:
+                                edge = 0
+                            else:
+                                location = f"{previous}与{label}之间" if previous else f"{label}上方"
+                                issues.append(f"第 {pg+1} 页{location}找不到能保全文字、公式和配图的裁线。")
+                                edge = box[1]  # Preview only; the issue blocks analysis.
+                        edges[pg, col, box[1]] = edge
+                    previous = label
+
+            # Compact answer rows are bounded by neighbouring baselines, not by
+            # the number's height. Share the same divider across each pair of rows.
+            for row in (row for row in rows if records[row[0]][0] == pg):
+                boxes = [records[i][1] for i in row]
+                first = boxes[0]
+                column = int(pg in splits and first[0] >= splits[pg])
+                left_limit, right_limit = limits[column:column+2]
+                if any(b[0] >= right_limit for b in boxes):
+                    issues.append(f"答案第 {pg+1} 页的横排题号跨越已识别的分栏，请核对归属。")
+                    right_limit = width
+                fence_mids = [(records[i][1][1] + records[i][1][3]) / 2 for i, _ in landmarks
+                              if left_limit <= records[i][1][0] < right_limit]
+                mid = (first[1] + first[3]) / 2
+                h = max(b[3] - b[1] for b in boxes)
+                before = max((y for y in fence_mids if y < mid - h / 2), default=0)
+                after = min((y for y in fence_mids if y > mid + h / 2), default=height)
+                start = max(before, mid - 2 * h)
+                left = max(left_limit, first[0] - 2)
+                top = _clear_divider(mask, (left, start, right_limit, mid), (start + mid) / 2, figures)
+                bottom = height if after == height else _clear_divider(
+                    mask, (left, mid, right_limit, after), (mid + after) / 2, figures)
+                if top is None or bottom is None:
+                    issues.append(f"答案第 {pg+1} 页的横排答案之间没有可确认的分隔，请核对题区。")
+                top = top if top is not None else first[1]
+                bottom = bottom if bottom is not None else after
+                dividers = [left]
+                for prior, current in zip(boxes, boxes[1:]):
+                    start_x = max(prior[2] - 1, current[0] - 2 * h)
+                    x = _clear_divider(mask, (start_x, top, current[0], bottom),
+                                       current[0], figures, horizontal=False)
+                    if x is None:
+                        issues.append(f"答案第 {pg+1} 页的横排答案左右相连，请核对题区。")
+                    dividers.append(x if x is not None else current[0])
+                dividers.append(right_limit)
+                for i, x0, x1 in zip(row, dividers, dividers[1:]):
+                    box = records[i][1]
+                    edges[pg, int(pg in splits and box[0] >= splits[pg]), box[1]] = top
+                    cells[i] = (x0, top, x1, bottom)
+            for table_page, (left, top, right, bottom), numbers in tables:
+                if table_page != pg:
+                    continue
+                if pg in splits and left == splits[pg]:
+                    left = crop_splits[pg]
+                if pg in splits and right == splits[pg]:
+                    right = crop_splits[pg]
+                mids = [(b[1] + b[3]) / 2 for p, b, text in records
+                        if p == pg and text and left <= b[0] < right]
+                extent = max(1, bottom - top)
+                before = max((y for y in mids if y < top), default=0)
+                after = min((y for y in mids if y > bottom), default=height)
+                y0 = _clear_divider(mask, (left, max(before, top-extent), right, top), top, figures)
+                y1 = _clear_divider(mask, (left, bottom, right, min(after, bottom+extent)), bottom, figures)
+                if y0 is None or y1 is None:
+                    issues.append(f"答案第 {pg+1} 页的题号答案表边界不清，请核对表格。")
+                table_regions.append((pg, (left, y0 if y0 is not None else top, right,
+                                           y1 if y1 is not None else bottom), numbers))
+    return edges, cells, table_regions, crop_splits, issues
+
+
 def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None = None,
-                                whole_document_is_answer: bool = False) -> dict:
+                                whole_document_is_answer: bool = False,
+                                original_pdf: bytes | None = None) -> dict:
     """Locate once; text ownership and pixel crops use these same page positions."""
-    from collections import Counter
     from question_bank.importers.batch_importer import (
         _MAIN_QUESTION_MARKER, _looks_like_answer_section_heading,
         _line_marker_is_decimal_looking,
@@ -136,8 +451,10 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
     from question_bank.parsers.type_detector import question_section_type, validate_section_numbering
 
     records, sizes = [], []
+    answer_page = whole_document_is_answer
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         for pg, page in enumerate(doc):
+            first_record = len(records)
             sizes.append((page.rect.width, page.rect.height))
             supplied = (layout_pages or {}).get(pg, (layout_pages or {}).get(str(pg)))
             if supplied:
@@ -150,17 +467,20 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
                                box[2]*page.rect.width, box[3]*page.rect.height)
                     records.append((pg, box, str(item.get("text") or "").strip()))
             else:
-                for block in page.get_text("dict")["blocks"]:
-                    for line in block.get("lines", []):
-                        records.append((pg, tuple(line["bbox"]),
-                                        "".join(s["text"] for s in line["spans"]).strip()))
+                records.extend((pg, box, text) for box, text in _native_lines(page, answer_page))
+            answer_page = answer_page or any(_looks_like_answer_section_heading(value)
+                                             for _, _, value in records[first_record:])
     raw = [(index, int(m.group("number"))) for index, (_, _, value) in enumerate(records)
            if (m := _MAIN_QUESTION_MARKER.match(value)) and 1 <= int(m.group("number")) <= 99]
+    heading = min(((pg, box[1]) for pg, box, text in records
+                   if _looks_like_answer_section_heading(text)), default=None)
+    rows = _answer_rows(records, raw, heading, whole_document_is_answer)
+    row_indices = {i for row in rows for i in row}
     # A column requires numbered text on both sides and a visible gutter.
     # A standalone denominator with punctuation cannot establish a column.
     splits = {}
     for pg, (width, _height) in enumerate(sizes):
-        boxes = [records[i][1] for i, _ in raw if records[i][0] == pg
+        boxes = [records[i][1] for i, _ in raw if records[i][0] == pg and i not in row_indices
                  and _MAIN_QUESTION_MARKER.sub("", records[i][2]).strip()]
         left = [b for b in boxes if b[0] < width * .35]
         right = [b for b in boxes if b[0] > width * .45]
@@ -182,22 +502,25 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
 
     # Learn the marker margin from repeated anchors. Keep a single-question
     # document usable; a formula fragment indented inside a stem is not a marker.
+    offsets = defaultdict(list)
+    for index, _ in raw:
+        pg, box, _ = records[index]
+        if index not in row_indices:
+            offsets[position(pg, box)[:2]].append(box[0])
     margins = {}
-    for column in (0, 1):
-        offsets = [records[i][1][0] - (splits[records[i][0]] if column else 0)
-                   for i, _ in raw if position(*records[i][:2])[1] == column]
-        if offsets:
-            bins = Counter(round(x / 12) for x in offsets)
-            cluster = max(bins, key=lambda value: (bins[value], -value))
-            margins[column] = min(x for x in offsets if round(x / 12) == cluster)
+    for page_column, values in offsets.items():
+        bins = Counter(round(x / 12) for x in values)
+        cluster = max(bins, key=lambda value: (bins[value], -value))
+        margins[page_column] = min(x for x in values if round(x / 12) == cluster)
     candidates = []
     for index, number in raw:
         pg, box, text = records[index]
         pos = position(pg, box)
-        offset = box[0] - (splits[pg] if pos[1] else 0)
-        if abs(offset - margins[pos[1]]) <= max(12, box[3] - box[1]):
+        if index in row_indices or abs(box[0] - margins[pos[:2]]) <= max(12, box[3] - box[1]):
             candidates.append((pos, f"Q{number}", index))
-    candidates.sort()
+    row_tops = {i: min(records[j][1][1] for j in row) for row in rows for i in row}
+    candidates.sort(key=lambda mark: (*mark[0][:2], row_tops.get(mark[2], mark[0][2]),
+                                      records[mark[2]][1][0]))
     headings = [position(pg, box) for pg, box, value in records
                 if _looks_like_answer_section_heading(value)]
     answer_start = min(headings) if headings and not whole_document_is_answer else None
@@ -219,9 +542,71 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
             continue
         target.append((pos, qid, index))
     end = (len(sizes)-1, int(len(sizes)-1 in splits), sizes[-1][1]) if sizes else (0, 0, 0)
+    sections = [(position(pg, box), i) for i, (pg, box, value) in enumerate(records)
+                if question_section_type(value) is not None]
+    sections.sort()
+    marks = q_marks + a_marks
+    retained = {i for _, _, i in marks}
+    from backend.document_parsing.question_blocks import _ANSWER_BLOCK_LABEL
+    landmarks = {i: "分节标题" for _, i in sections}
+    for pos, qid, i in marks:
+        landmarks[i] = f"第 {qid[1:]} 题"
+    if not whole_document_is_answer:
+        inline = [(position(*records[i][:2]), i) for i in ordered if _ANSWER_BLOCK_LABEL.match(records[i][2])]
+        for n, (pos, _, _) in enumerate(q_marks):
+            stop = q_marks[n+1][0] if n+1 < len(q_marks) else answer_start or end
+            first = next((i for where, i in inline if pos < where < stop), None)
+            if first is not None:
+                landmarks[first] = "题内答案起始行"
+        if answer_start:
+            header = next(i for i in ordered if position(*records[i][:2]) == answer_start)
+            landmarks[header] = "答案标题"
+    tables = list(_answer_table_regions(records, sizes, splits, answer_start, whole_document_is_answer))
+    edges, cells, tables, crop_splits, issues = _pdf_cut_boundaries(
+        original_pdf or pdf_bytes, records, rows, landmarks, splits, tables)
+    source_label = "答案" if whole_document_is_answer else "试卷"
+    issues = [source_label + issue if issue.startswith("第 ") else issue for issue in issues]
+    for row in rows:
+        if any(i not in retained for i in row):
+            issues.append(f"答案第 {records[row[0]][0] + 1} 页有横排题号未能对应，请核对该行。")
+    if not whole_document_is_answer:
+        for section_idx, (start, idx) in enumerate(sections):
+            if answer_start and start >= answer_start:
+                break
+            pg, box, title = records[idx]
+            # A heading and its printed count may be separate PDF text runs.
+            same_line = " ".join(records[i][2] for i in ordered
+                                 if i != idx and records[i][0] == pg and records[i][1][0] >= box[2]
+                                 and box[1] < (records[i][1][1] + records[i][1][3]) / 2 < box[3])
+            count = _SECTION_COUNT.search(title + " " + same_line)
+            if count:
+                stop = sections[section_idx + 1][0] if section_idx + 1 < len(sections) else (answer_start or end)
+                numbers = [qid[1:] for pos, qid, _ in q_marks if start < pos < stop]
+                expected = _printed_count(count[1])
+                if len(numbers) != expected:
+                    label = re.split(r"[（(：:]", title, maxsplit=1)[0].strip()[:30]
+                    issues.append(f"试卷第 {pg + 1} 页「{label}」标有 {expected} 题，"
+                                  f"实际识别 {len(numbers)} 题（题号 {'、'.join(numbers) or '无'}）。")
+    for i, n in raw:
+        if i in retained:
+            continue
+        pg, box, value = records[i]
+        pos = position(pg, box)
+        in_answer = whole_document_is_answer or (answer_start is not None and pos > answer_start)
+        used = {qid for _, qid, _ in (a_marks if in_answer and not whole_document_is_answer else q_marks)}
+        if f"Q{n}" not in used and not _line_marker_is_decimal_looking(value):
+            side = "答案" if in_answer else "试卷"
+            issues.append(f"{side}第 {pg + 1} 页有疑似第 {n} 题的标记，尚未确定归属。")
     return {"records": records, "ordered": ordered, "splits": splits,
             "question_marks": q_marks, "answer_marks": a_marks,
-            "answer_start": answer_start, "end": end}
+            "answer_start": answer_start, "end": end, "answer_cells": cells,
+            "edges": edges, "sections": [pos for pos, _ in sections], "answer_tables": tables,
+            "crop_splits": crop_splits,
+            "issues": list(dict.fromkeys(issues))}
+
+
+def _content_stop(regions, start, next_mark):
+    return next((pos for pos in regions["sections"] if start < pos < next_mark), next_mark)
 
 
 def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") -> list[dict]:
@@ -237,22 +622,40 @@ def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") 
         pg, box, _ = record
         return (pg, int(pg in splits and box[0] >= splits[pg]), box[1])
 
-    def lines_between(start, stop):
-        return [records[i][2] for i in regions["ordered"] if start <= position(records[i]) < stop]
+    def lines_between(start, stop, anchor):
+        edges = regions["edges"]
+        first = (*start[:2], edges.get(start, start[2]))
+        last = (*stop[:2], edges.get(stop, stop[2]))
+        result = [records[anchor][2]]
+        for i in regions["ordered"]:
+            pg, box, text = records[i]
+            midpoint = (pg, position(records[i])[1], (box[1] + box[3]) / 2)
+            if i != anchor and first <= midpoint < last:
+                result.append(text)
+        return result
 
     hints = _question_type_hints_from_section_headings("\n".join(records[i][2] for i in regions["ordered"]))
     answers = {}
     if separate_answer_text:
         answers = {f"Q{number}": [value] for number, value in
                    _local_answer_blocks(_local_answer_section_text(separate_answer_text)).items()}
-    for index, (pos, qid, _record) in enumerate(regions["answer_marks"]):
+    for index, (pos, qid, marker) in enumerate(regions["answer_marks"]):
         stop = regions["answer_marks"][index+1][0] if index+1 < len(regions["answer_marks"]) else regions["end"]
-        answers[qid] = lines_between(pos, stop)
+        cell = regions["answer_cells"].get(marker)
+        if cell:
+            answers[qid] = []
+            for i in regions["ordered"]:
+                page, (x0, y0, x1, y1), text = records[i]
+                if page == pos[0] and cell[0] <= (x0+x1)/2 < cell[2] and cell[1] <= (y0+y1)/2 < cell[3]:
+                    answers[qid].append(text)
+        else:
+            answers[qid] = lines_between(pos, _content_stop(regions, pos, stop), marker)
     blocks = []
     for index, (pos, qid, record_index) in enumerate(regions["question_marks"]):
         stop = (regions["question_marks"][index+1][0] if index+1 < len(regions["question_marks"])
                 else regions["answer_start"] or regions["end"])
-        lines = lines_between(pos, stop)
+        stop = _content_stop(regions, pos, stop)
+        lines = lines_between(pos, stop, record_index)
         if not lines:
             continue
         number = int(qid[1:])
@@ -277,7 +680,15 @@ def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") 
                                              "column": answer_pos[1] + 1, "bbox": list(records[answer_index][1])})
             block["answer_positions"] = answer_positions
             blocks.append(block)
+    add_pdf_layout_issues(blocks, regions["issues"])
     return blocks
+
+
+def add_pdf_layout_issues(blocks, issues):
+    if blocks and issues:
+        first = blocks[0]
+        first["pdf_layout_issues"] = list(dict.fromkeys([*first.get("pdf_layout_issues", ()), *issues]))
+        first["needs_review"] = True
 
 
 def extract_pdf_question_images(
@@ -288,12 +699,16 @@ def extract_pdf_question_images(
     whole_document_is_answer: bool = False,
     answer_table_numbers: set[int] | None = None,
     question_regions: dict | None = None,
+    crop_positions: dict | None = None,
 ) -> dict[str, dict[str, bytes | None]]:
     """Crop in page/column reading order, using embedded or existing OCR boxes.
 
     OCR text locates regions only. Every returned semantic asset comes from the
     original page pixels. Missing/ambiguous markers are omitted for the caller
     to reject instead of silently analysing an incomplete question.
+
+    The legacy padding arguments are accepted for existing callers. The shared
+    layout fixes both sides of each crop at a verified gap on the original page.
 
     ``whole_document_is_answer`` treats the entire document as the answer
     region (a separately supplied answer file): every numbered marker anchors
@@ -313,22 +728,34 @@ def extract_pdf_question_images(
         records, splits = regions["records"], regions["splits"]
         answer_start, end = regions["answer_start"], regions["end"]
         question_end = answer_start or end
-        q_marks = [(pos, qid) for pos, qid, _ in regions["question_marks"] if qid in ids.values()]
-        a_marks = [(pos, qid) for pos, qid, _ in regions["answer_marks"] if qid in ids.values()]
+        q_marks = regions["question_marks"]
+        a_marks = regions["answer_marks"]
+        cells = regions["answer_cells"]
+        edges = regions["edges"]
+        positions = crop_positions if crop_positions is not None else {}
+
+        def remember(qid, kind, pg, rect):
+            positions.setdefault(qid, {}).setdefault(kind, []).append(
+                {"page": pg + 1, "bbox": list(rect)})
 
         def position(pg, box):
             return (pg, int(pg in splits and box[0] >= splits[pg]), box[1])
 
-        def crops(start, stop):
+        def crops(start, stop, qid, kind, marker=None):
+            if marker in cells:
+                clip = fitz.Rect(cells[marker]) & doc[start[0]].rect
+                remember(qid, kind, start[0], clip)
+                return _clip_image(start[0], clip)
             images = []
             for pg in range(start[0], stop[0]+1):
                 page = doc[pg]
-                bounds = (0, splits[pg], page.rect.width) if pg in splits else (0, page.rect.width)
+                bounds = ((0, regions["crop_splits"][pg], page.rect.width)
+                          if pg in splits else (0, page.rect.width))
                 for col in range(len(bounds)-1):
                     if (pg, col) < start[:2] or (pg, col) > stop[:2]:
                         continue
-                    y0 = max(0, start[2] - top_padding_pt) if (pg, col) == start[:2] else 0
-                    y1 = max(0, stop[2] - top_padding_pt) if (pg, col) == stop[:2] and stop != end else page.rect.height
+                    y0 = edges[start] if (pg, col) == start[:2] else 0
+                    y1 = edges[stop] if (pg, col) == stop[:2] and stop != end else page.rect.height
                     if y1 <= y0:
                         continue
                     clip = fitz.Rect(bounds[col], y0, bounds[col+1], y1)
@@ -337,24 +764,16 @@ def extract_pdf_question_images(
                     from PIL import ImageChops
                     if ImageChops.difference(picture, Image.new("RGB", picture.size, "white")).getbbox():
                         images.append(picture)
+                        remember(qid, kind, pg, clip)
             if not images:
                 return None
             output = io.BytesIO()
             _stack_images(images).save(output, format="JPEG", quality=jpeg_quality)
             return output.getvalue()
 
-        def collect(marks, stop):
-            from collections import Counter
-            counts = Counter(qid for _, qid in marks)
-            return {qid: crops(pos, marks[i+1][0] if i+1 < len(marks) else stop)
-                    for i, (pos, qid) in enumerate(marks) if counts[qid] == 1}
-
         def _clip_image(pg, rect):
             page = doc[pg]
-            clip = fitz.Rect(
-                rect[0] - 4, rect[1] - top_padding_pt,
-                rect[2] + 4, rect[3] + 6,
-            ) & page.rect
+            clip = fitz.Rect(rect) & page.rect
             if clip.is_empty or clip.height <= 1:
                 return None
             pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
@@ -366,101 +785,36 @@ def extract_pdf_question_images(
             picture.save(output, format="JPEG", quality=jpeg_quality)
             return output.getvalue()
 
-        def _answer_table_regions():
-            """答案区里的“题号/答案”表格：[(page_idx, clip_bbox, [numbers])]。
 
-            两种记录形态：MinerU 布局里整表是一条 markdown 记录；
-            文字层 PDF 里每个单元格是一条行记录，需按行高对齐拼行。
-            没有答案区且整篇不是答案文件时，题号表可能是试卷自带的
-            空白答题表，不能当答案裁图。
-            """
-            if answer_start is None and not whole_document_is_answer:
-                return
-            for pg, box, value in records:
-                if answer_start is not None and position(pg, box) < answer_start:
-                    continue
-                text = str(value or "").strip()
-                if "题号" not in text:
-                    continue
-                if "|" in text:
-                    row_line = next(
-                        (line for line in text.splitlines() if "题号" in line),
-                        "",
-                    )
-                    numbers = [
-                        int(cell) for cell in re.findall(r"\d{1,3}", row_line)
-                    ]
-                    if not numbers or "答案" not in text:
-                        continue
-                    regions_clip = box
-                else:
-                    if not re.match(r"^题\s*号", text):
-                        continue
-                    row_mates = [
-                        (b, v) for p, b, v in records
-                        if p == pg and b != box
-                        and box[1] <= (b[1] + b[3]) / 2 <= box[3]
-                    ]
-                    numbers = [
-                        int(found)
-                        for found in re.findall(
-                            r"\d{1,3}", re.sub(r"^题\s*号", "", text)
-                        )
-                    ]
-                    numbers += [
-                        int(v.strip())
-                        for _b, v in row_mates
-                        if re.fullmatch(r"\d{1,3}", v.strip())
-                    ]
-                    if not numbers:
-                        continue
-                    below = [
-                        b for p, b, v in records
-                        if p == pg and b[1] > box[3]
-                        and re.match(r"^答\s*案", str(v).strip())
-                    ]
-                    if not below:
-                        continue
-                    answer_box = min(below, key=lambda b: b[1])
-                    bottom = max(
-                        b[3] for p, b, v in records
-                        if p == pg
-                        and answer_box[1] <= (b[1] + b[3]) / 2 <= answer_box[3]
-                    )
-                    page = doc[pg]
-                    bounds = (
-                        (0, splits[pg], page.rect.width)
-                        if pg in splits
-                        else (0, page.rect.width)
-                    )
-                    x0, x1 = bounds[0], bounds[-1]
-                    for col in range(len(bounds) - 1):
-                        if bounds[col] <= box[0] < bounds[col + 1]:
-                            x0, x1 = bounds[col], bounds[col + 1]
-                            break
-                    regions_clip = (x0, box[1], x1, bottom)
-                yield pg, regions_clip, numbers
-
-        answers = collect(a_marks, end) if include_answer else {}
+        answers = {qid: crops(pos, _content_stop(regions, pos, a_marks[i+1][0] if i+1 < len(a_marks) else end),
+                              qid, "answer", marker)
+                   for i, (pos, qid, marker) in enumerate(a_marks)
+                   if qid[1:] in ids} if include_answer else {}
         questions = {}
         from backend.document_parsing.question_blocks import _ANSWER_BLOCK_LABEL
-        for index, (start, qid) in enumerate(q_marks):
+        for index, (start, qid, marker) in enumerate(q_marks):
+            if qid[1:] not in ids:
+                continue
             stop = q_marks[index+1][0] if index+1 < len(q_marks) else question_end
+            stop = _content_stop(regions, start, stop)
             inline = [position(pg, box) for pg, box, value in records
                       if start < position(pg, box) < stop and _ANSWER_BLOCK_LABEL.match(value)]
             boundary = min(inline) if inline and not whole_document_is_answer else stop
-            questions[qid] = crops(start, boundary)
+            questions[qid] = crops(start, boundary, qid, "question", marker)
             if include_answer and boundary < stop:
-                content = crops(boundary, stop)
+                numbered_parts = positions.setdefault(qid, {}).pop("answer", [])
+                content = crops(boundary, stop, qid, "answer")
+                positions[qid].setdefault("answer", []).extend(numbered_parts)
                 if content and answers.get(qid):
                     output = io.BytesIO()
                     _stack_images([Image.open(io.BytesIO(content)), Image.open(io.BytesIO(answers[qid]))]).save(
                         output, format="JPEG", quality=jpeg_quality,
                     )
                     content = output.getvalue()
-                answers[qid] = content
+                if content:
+                    answers[qid] = content
         # 题号/答案表格里没有题号行首标记，整表裁图按行内题号补齐。
-        for pg, clip, numbers in _answer_table_regions():
+        for pg, clip, numbers in regions["answer_tables"]:
             if answer_table_numbers is not None:
                 answer_table_numbers.update(numbers)
             image = _clip_image(pg, clip)
@@ -471,5 +825,6 @@ def extract_pdf_question_images(
                 qid = ids.get(str(number))
                 if qid and target.get(qid) is None:
                     target[qid] = image
+                    remember(qid, "question" if whole_document_is_answer else "answer", pg, clip)
         return {qid: {"question": content, "answer": answers.get(qid)}
                 for qid, content in questions.items() if content}

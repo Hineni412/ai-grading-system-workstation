@@ -30,6 +30,7 @@ from question_bank.parsers.type_detector import (
     detect_essay_subtype,
     detect_question_type,
     question_section_type,
+    question_type_from_rubric,
     split_legacy_question_type,
     validate_section_numbering,
 )
@@ -639,6 +640,8 @@ def parse_paper_text(
         _NumberedBlock(
             number=str(block["question_id"]).removeprefix("Q"),
             text=str(block.get("question_text") or "") + (
+                f"\n[[IMAGE:{block['question_image']}]]" if block.get("question_image") else ""
+            ) + (
                 "\n【答案】" + str(block.get("answer_text") or "")
                 + "\n【解析】" + str(block.get("analysis") or "")
                 if block.get("answer_text") or block.get("analysis") else ""
@@ -664,7 +667,7 @@ def parse_paper_text(
 
         clean_content = re.sub(r"<[^>]+>", "", stem_text)
         clean_content = _IMAGE_MARKER.sub("", clean_content)
-        if not is_test_file and len(clean_content.strip()) < 6:
+        if not is_test_file and len(clean_content.strip()) < 6 and not (located_blocks and question_image_paths):
             LOGGER.info(
                 "Skipping question block %s because it contains less than 6 characters: %r",
                 block.number,
@@ -905,9 +908,14 @@ def _import_scanned_paper(
     source_value = stored_source_file or str(path)
     fingerprint = _file_fingerprint(path)
     answers = _materialize_source_answers(source_answers or {}, asset_root)
-    if answers:
+    companion_identity = {
+        number: {key: value for key, value in entry.items() if key != "pdf_question"}
+        for number, entry in answers.items()
+        if "answer_blocks" in entry and ("pdf_question" not in entry or (source_answers or {})[number].get("source_file"))
+    }
+    if companion_identity:
         # The same paper with a different supplied solution is a distinct input.
-        identity = json.dumps(answers, ensure_ascii=False, sort_keys=True)
+        identity = json.dumps(companion_identity, ensure_ascii=False, sort_keys=True)
         identity = identity.replace(json.dumps(str(asset_root), ensure_ascii=False)[1:-1], "question_bank/extracted_images")
         fingerprint = hashlib.sha256(f"{fingerprint}\n{identity}".encode("utf-8")).hexdigest()
     with connect(db_path) as conn:
@@ -926,22 +934,42 @@ def _import_scanned_paper(
                 message="paper already imported",
             )
 
-    extracted = _extract_paper(
-        path,
-        asset_root=asset_root,
-        document_pipeline=document_pipeline,
-        full_parser=full_parser,
-        operation_id=f"import-{fingerprint}" if fingerprint else None,
-    )
-    if asset_overrides:
-        extracted = apply_asset_overrides(extracted, asset_overrides)
-    located_blocks = None
-    if path.suffix.lower() == ".pdf" and not extracted.ocr_applied:
-        from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions, parse_pdf_question_blocks
+    located_blocks = [entry["pdf_question"] for entry in answers.values() if "pdf_question" in entry]
+    if located_blocks:
+        # The exam source already owns these exact pixels, including OCR/coloured layers.
+        pages = [rect["page"] for block in located_blocks for rect in block["pdf_regions"]]
+        extracted = ExtractedDocument(str(path), f"{min(pages)}-{max(pages)}", "")
+    else:
+        extracted = _extract_paper(
+            path, asset_root=asset_root, document_pipeline=document_pipeline, full_parser=full_parser,
+            operation_id=f"import-{fingerprint}" if fingerprint else None,
+        )
+        if asset_overrides:
+            extracted = apply_asset_overrides(extracted, asset_overrides)
+    if path.suffix.lower() == ".pdf" and not located_blocks and not extracted.ocr_applied:
+        from backend.document_parsing.rubric_auto_cropper import (
+            extract_pdf_question_images, locate_pdf_question_regions, parse_pdf_question_blocks,
+        )
         layout = extracted.pdf_layout or {}
-        regions = locate_pdf_question_regions(layout.get("question_pdf") or path.read_bytes(),
-                                             layout_pages=layout.get("pages"))
+        paper_pdf = layout.get("question_pdf") or path.read_bytes()
+        regions = locate_pdf_question_regions(paper_pdf, layout_pages=layout.get("pages"))
+        if regions["issues"]:
+            raise ValueError("拆题待核对。" + " ".join(regions["issues"]))
         located_blocks = parse_pdf_question_blocks(regions)
+        assets = extract_pdf_question_images(paper_pdf, located_blocks, question_regions=regions)
+        for block in located_blocks:
+            qid = block["question_id"]
+            images = assets.get(qid) or {}
+            if not images.get("question"):
+                raise ValueError(f"第 {qid[1:]} 题缺少题面图，请核对来源。")
+            block["question_image"] = _store_source_image(images["question"], asset_root, "question", ".jpg")
+            if images.get("answer") and qid[1:] not in answers:
+                answer_path = _store_source_image(images["answer"], asset_root, "answer", ".jpg")
+                marker = f"[[IMAGE:{answer_path}]]"
+                answers[qid[1:]] = {"answer_text": block.get("answer_text") or marker,
+                                    "answer_blocks": _freeze_source_answer_blocks([{"text": marker}])}
+    located_types = {block["question_id"][1:]: bank_type for block in located_blocks
+                     if (bank_type := question_type_from_rubric(block.get("question_type")))}
     parsed = parse_paper_text(
         extracted.text,
         source_file=source_value,
@@ -951,11 +979,11 @@ def _import_scanned_paper(
         needs_image_review=extracted.needs_image_review,
         image_paths=extracted.image_paths,
         # 提取层推断的题型（彩色答案层）先填，调用方显式覆盖优先。
-        type_overrides={**extracted.type_overrides, **dict(type_overrides or {})},
+        type_overrides={**located_types, **extracted.type_overrides, **dict(type_overrides or {})},
         # OCR/MinerU 路径保留 [[IMAGE:]] 标记在题文内，保住图片的原位置。
         keep_image_markers=extracted.ocr_applied,
         ocr_noise=extracted.ocr_applied,
-        located_blocks=located_blocks,
+        located_blocks=located_blocks if path.suffix.lower() == ".pdf" and not extracted.ocr_applied else None,
     )
     if extracted.ocr_applied:
         # 教辅扫描件常把答案/解析印在题干里，入库前再切一次。
@@ -978,11 +1006,18 @@ def _import_scanned_paper(
     rich_content = map_rich_content_by_number(
         getattr(extracted, "rich_paragraphs", []), source_file=source_value,
     )
-    missing = set(answers) - {item.question_number for item in parsed.questions}
+    requested_range = _parse_numeric_range(question_range)
+    missing = {n for n in answers if _is_in_range(n, requested_range)} - {
+        item.question_number for item in parsed.questions}
     if missing:
         raise ValueError(f"配套答案题号未匹配到入库题目：{', '.join(sorted(missing))}")
+    for block in located_blocks:
+        if block.get("question_image"):
+            marker = f"[[IMAGE:{block['question_image']}]]"
+            rich_content["question"][block["question_id"][1:]] = [{"text": marker}]
     for number, answer in answers.items():
-        rich_content["answer"][number] = answer["answer_blocks"]
+        if "answer_blocks" in answer:
+            rich_content["answer"][number] = answer["answer_blocks"]
     warned_numbers = {
         number for section in rich_content.values() for number, paragraphs in section.items()
         if any(paragraph.get("parse_warnings") for paragraph in paragraphs)
@@ -991,7 +1026,7 @@ def _import_scanned_paper(
     answer_match_count = 0
     for item in parsed.questions:
         companion = answers.get(item.question_number)
-        answer_text = (companion["answer_text"] or None) if companion is not None else item.answer_text
+        answer_text = companion.get("answer_text", item.answer_text) if companion else item.answer_text
         answer_present = _has_import_answer_material(
             answer_text, rich_content["answer"].get(item.question_number, []), item.question_number,
         )
@@ -1491,16 +1526,32 @@ def _has_import_answer_material(
     return False
 
 
+def _store_source_image(content: bytes, asset_root: Path | None, role: str, suffix: str) -> str:
+    from question_bank.atomic_files import write_bytes_atomic
+
+    if asset_root is None:
+        raise ValueError("试卷图片缺少题库存储目录")
+    digest = hashlib.sha256(content).hexdigest()
+    target = asset_root / f"{role}_{digest}{suffix.lower()}"
+    if not target.is_file():
+        write_bytes_atomic(target, content)
+    return str(target)
+
+
 def _materialize_source_answers(
     answers: Mapping[str, dict[str, Any]], asset_root: Path | None,
 ) -> dict[str, dict[str, Any]]:
-    """Copy source-owned solution media before the upload can be retired."""
-    from question_bank.atomic_files import write_bytes_atomic
-
+    """Copy source-owned question crops and solution media before the upload can be retired."""
     result = deepcopy(dict(answers))
     replacements = {}
     originals = {}
     for answer in result.values():
+        if "pdf_question" in answer:
+            question = answer["pdf_question"]
+            path = Path(question["question_image"])
+            question["question_image"] = _store_source_image(path.read_bytes(), asset_root, "question", path.suffix)
+        if "answer_blocks" not in answer:
+            continue
         source_file = answer.pop("source_file", "")
         if source_file and source_file not in originals:
             if asset_root is None:
@@ -1515,14 +1566,7 @@ def _materialize_source_answers(
                 if source in replacements:
                     continue
                 path = Path(source)
-                content = path.read_bytes()
-                digest = hashlib.sha256(content).hexdigest()
-                if asset_root is None:
-                    raise ValueError("配套答案图片缺少题库存储目录")
-                target = asset_root / f"answer_{digest}{path.suffix.lower()}"
-                if not target.is_file():
-                    write_bytes_atomic(target, content)
-                replacements[source] = str(target)
+                replacements[source] = _store_source_image(path.read_bytes(), asset_root, "answer", path.suffix)
             for key in ("text", "html"):
                 if key in block:
                     for old, new in replacements.items():

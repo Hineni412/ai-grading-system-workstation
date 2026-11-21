@@ -132,15 +132,18 @@ class ConfigSourceParseError(ConfigSourceInvalidError):
             "missing_crops",
             "answer_unmatched",
             "answer_numbering_mismatch",
+            "pdf_layout_unconfirmed",
         ],
+        message: str | None = None,
     ) -> None:
         self.reason = reason
-        ConfigSourceError.__init__(self, {
+        ConfigSourceError.__init__(self, message or {
             "repeated_numbering": "试卷各分节重复使用大题编号，无法可靠对应答案。请将整卷大题改为连续编号后重新上传。",
             "no_questions": "未识别到可用题目。请检查原卷清晰度及本地 PDF 识别是否可用，再重新上传。",
             "missing_crops": "部分题目缺少完整题干裁图，无法用于分析。请核对原卷题号和版面。",
             "answer_unmatched": "答案文件里没有找到和试卷题号对应的答案，请确认上传的是这份试卷的答案。",
             "answer_numbering_mismatch": "答案文件的题号和试卷对不上（答案里有试卷没有的题号），请确认上传的是这份试卷的答案。",
+            "pdf_layout_unconfirmed": "请核对 PDF 拆题后再开始分析。",
         }[reason])
 
 
@@ -194,10 +197,22 @@ class ConfigSourceRecord:
     answer_safe_filename: str | None = None
     private_answer_files: dict[str, str] = field(default_factory=dict)
     private_answer_source_path: Path | None = None
+    private_question_files: dict[str, str] = field(default_factory=dict)
 
-    def bank_answer_material(self) -> dict[str, dict[str, Any]]:
-        """Hand original solutions to bank import, never the scoring answer key."""
-        if not self.answer_safe_filename:
+    def require_analysis_layout(self) -> None:
+        if self.suffix != ".pdf" and not (self.answer_safe_filename or "").lower().endswith(".pdf"):
+            return
+        issues = [issue for block in self.private_blocks for issue in block.get("pdf_layout_issues", ())]
+        if issues:
+            raise ConfigSourceParseError("pdf_layout_unconfirmed",
+                "拆题待核对，尚未发送 AI。" + " ".join(dict.fromkeys(issues)))
+        if not all(block.get("pdf_boundaries_checked") for block in self.private_blocks):
+            raise ConfigSourceParseError("pdf_layout_unconfirmed",
+                "这份 PDF 来源还没有逐题核对记录。请重新上传原文件，再开始新的分析。")
+
+    def bank_source_material(self) -> dict[str, dict[str, Any]]:
+        """Keep confirmed PDF question regions and original solutions through bank import."""
+        if self.suffix != ".pdf" and not self.answer_safe_filename:
             return {}
         from backend.document_parsing.question_blocks import rich_blocks_plain_text
         from question_bank.services.rich_content_service import strip_leading_question_number
@@ -207,7 +222,15 @@ class ConfigSourceRecord:
             paragraphs = [copy.deepcopy({key: value for key, value in paragraph.items()
                                          if key in {"text", "xml", "image_relationships", "parse_warnings"}})
                           for paragraph in block.get("answer_blocks") or []]
-            if self.answer_safe_filename.lower().endswith(".pdf"):
+            number = qid.lstrip("Qq")
+            if self.suffix == ".pdf" and "pdf_regions" in block and qid in self.private_question_files:
+                result[number] = {"pdf_question": {
+                    "question_id": qid, "question_text": block.get("question_text", ""),
+                    "question_type": block.get("question_type"),
+                    "question_image": self.private_question_files[qid],
+                    "pdf_regions": block["pdf_regions"].get("question", []),
+                }}
+            if (self.answer_safe_filename or self.safe_filename).lower().endswith(".pdf"):
                 paragraphs = ([{"text": f"[[IMAGE:{self.private_answer_files[qid]}]]"}]
                               if qid in self.private_answer_files else [])
             elif not paragraphs:
@@ -218,13 +241,13 @@ class ConfigSourceRecord:
             if not paragraphs and qid in self.private_answer_files:
                 paragraphs = [{"text": f"[[IMAGE:{self.private_answer_files[qid]}]]"}]
             if paragraphs:
-                paragraphs = strip_leading_question_number(paragraphs, qid.lstrip("Qq"))
-                result[qid.lstrip("Qq")] = {
+                paragraphs = strip_leading_question_number(paragraphs, number)
+                result.setdefault(number, {}).update({
                     "answer_text": rich_blocks_plain_text(paragraphs) or "\n".join(
                         str(paragraph.get("text") or "") for paragraph in paragraphs),
                     "answer_blocks": paragraphs,
                     "source_file": str(self.private_answer_source_path or ""),
-                }
+                })
         return result
 
     def public_snapshot(self) -> dict[str, Any]:
@@ -665,7 +688,6 @@ class ConfigSourceService:
         with track_storage_files(source_dir):
             blocks, _text, assets, _pages = result
             if suffix == ".pdf":
-                from backend.document_parsing.rubric_auto_cropper import extract_pdf_question_images
                 from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
                 from question_bank.importers.batch_importer import _extract_paper
                 from contextlib import ExitStack as _StorageExitStack
@@ -680,8 +702,7 @@ class ConfigSourceService:
                         extracted = _extract_paper(path, asset_root=root / "images",
                             document_pipeline=QuestionDocumentPipeline(root / "ocr"),
                             operation_id="config-source-answer", colored_layers=False)
-                        raw = extract_pdf_question_images(content, blocks, include_answer=False,
-                            whole_document_is_answer=True, layout_pages=(extracted.pdf_layout or {}).get("pages"))
+                        raw = _paired_pdf_answers(content, blocks, (extracted.pdf_layout or {}).get("pages"))
                 for block in blocks:
                     qid = str(block["question_id"])
                     image = raw.get(qid, {}).get("question")
@@ -692,8 +713,6 @@ class ConfigSourceService:
                         assets.setdefault(qid, {"question": None})["answer"] = output.name
                     else:
                         block["needs_review"] = True
-                if not any(raw.get(str(block['question_id']), {}).get('question') for block in blocks):
-                    raise ConfigSourceParseError('answer_unmatched')
                 return
             from backend.document_parsing.docx import separate_docx_answer_blocks
             _validate_docx_archive(content, max_member_bytes=self.max_docx_member_bytes,
@@ -1542,54 +1561,33 @@ class ConfigSourceService:
                         answer_layout = answer_extracted.pdf_layout or {}
                         answer_layout_pages = answer_layout.get("pages")
             question_pdf = layout.get("question_pdf", file_bytes)
-            regions = locate_pdf_question_regions(question_pdf, layout_pages=layout.get("pages"))
+            regions = locate_pdf_question_regions(question_pdf, layout_pages=layout.get("pages"),
+                                                  original_pdf=file_bytes)
             blocks = flag_question_number_gaps(parse_pdf_question_blocks(
                 regions, separate_answer_text=document_text if layout.get("answer_pdf") else "",
             ))
             for block in blocks:
                 if isinstance(block, dict):
                     block["semantic_source"] = "images"
-            crop_options = {"question_regions": regions}
+            positions = {}
+            crop_options = {"question_regions": regions, "crop_positions": positions}
             if layout.get("answer_pdf"):
                 raw_assets = extract_pdf_question_images(question_pdf, blocks, include_answer=False, **crop_options)
-                answer_assets = extract_pdf_question_images(layout["answer_pdf"], blocks, include_answer=False, **crop_options)
+                answer_assets = extract_pdf_question_images(layout["answer_pdf"], blocks, include_answer=False,
+                                                           question_regions=regions)
                 for qid, values in raw_assets.items():
                     values["answer"] = answer_assets.get(qid, {}).get("question")
+                    if values["answer"]:
+                        positions[qid]["answer"] = positions[qid]["question"]
             else:
                 raw_assets = extract_pdf_question_images(file_bytes, blocks, **crop_options) if blocks else {}
+            for block in blocks:
+                block["pdf_regions"] = positions.get(block["question_id"], {})
+                block["pdf_boundaries_checked"] = True
             if answer_bytes is not None and blocks:
-                # 答案文件整本都按答案区裁图，题号行表格也按同一题号配对。
-                answer_table_numbers: set[int] = set()
-                answer_crop_options = (
-                    {"layout_pages": answer_layout_pages}
-                    if answer_layout_pages
-                    else {}
-                )
-                answer_assets = extract_pdf_question_images(
-                    answer_bytes,
-                    blocks,
-                    include_answer=False,
-                    whole_document_is_answer=True,
-                    answer_table_numbers=answer_table_numbers,
-                    **answer_crop_options,
-                )
-                paper_numbers = {
-                    str(block.get("question_id") or "").lstrip("Qq")
-                    for block in blocks
-                }
-                if any(
-                    str(number) not in paper_numbers
-                    for number in answer_table_numbers
-                ):
-                    raise ConfigSourceParseError("answer_numbering_mismatch")
-                matched = 0
+                answer_assets = _paired_pdf_answers(answer_bytes, blocks, answer_layout_pages)
                 for qid, values in raw_assets.items():
-                    paired = answer_assets.get(qid, {}).get("question")
-                    if paired:
-                        values["answer"] = paired
-                        matched += 1
-                if matched == 0:
-                    raise ConfigSourceParseError("answer_unmatched")
+                    values["answer"] = answer_assets.get(qid, {}).get("question")
             if any(not raw_assets.get(str(block.get("question_id")), {}).get("question") for block in blocks):
                 raise ConfigSourceParseError("missing_crops")
             raw_pages = extract_pdf_images(file_bytes)
@@ -1923,6 +1921,8 @@ class ConfigSourceService:
             private_question_images=private_images,
             private_whole_page_images=tuple(whole_pages),
             answer_safe_filename=metadata.answer_safe_filename,
+            private_question_files={qid: str(metadata.manifest_path.parent / entry["question"])
+                                    for qid, entry in metadata.asset_files.items() if entry.get("question")},
             private_answer_files={qid: str(metadata.manifest_path.parent / entry["answer"])
                                   for qid, entry in metadata.asset_files.items() if entry.get("answer")},
             private_answer_source_path=next((metadata.manifest_path.parent / name
@@ -2022,6 +2022,30 @@ class ConfigSourceService:
 
     def _active_path(self, session_id: int) -> Path:
         return self._session_dir(session_id) / "active.json"
+
+def _paired_pdf_answers(content, blocks, layout_pages):
+    from backend.document_parsing.rubric_auto_cropper import (
+        add_pdf_layout_issues, extract_pdf_question_images, locate_pdf_question_regions,
+    )
+    regions = locate_pdf_question_regions(content, layout_pages=layout_pages, whole_document_is_answer=True)
+    table_numbers, positions = set(), {}
+    images = extract_pdf_question_images(content, blocks, question_regions=regions, include_answer=False,
+        whole_document_is_answer=True, answer_table_numbers=table_numbers, crop_positions=positions)
+    paper_ids = {block["question_id"] for block in blocks}
+    if any(f"Q{n}" not in paper_ids for n in table_numbers):
+        raise ConfigSourceParseError("answer_numbering_mismatch")
+    if not images:
+        raise ConfigSourceParseError("answer_unmatched")
+    issues = list(regions["issues"])
+    for pos, qid, _ in regions["question_marks"]:
+        if qid not in paper_ids:
+            issues.append(f"答案第 {pos[0]+1} 页有第 {qid[1:]} 题，试卷没有对应的题区。")
+    for block in blocks:
+        block.setdefault("pdf_regions", {})["answer"] = positions.get(block["question_id"], {}).get("question", [])
+        block["pdf_boundaries_checked"] = True
+    add_pdf_layout_issues(blocks, issues)
+    return images
+
 
 def _positive_session_id(value: int) -> int:
     try:
@@ -2650,7 +2674,8 @@ def _public_questions_with_rich_content(
                 )
             ),
         )
-        payload["parse_warnings"] = [str(value)[:200] for value in (block or {}).get("parse_warnings", [])][:20]
+        warnings = [*(block or {}).get("pdf_layout_issues", ()), *(block or {}).get("parse_warnings", ())]
+        payload["parse_warnings"] = [str(value)[:200] for value in warnings][:20]
         payload["rich_content"] = _config_rich_content(
             block,
             session_id=session_id,

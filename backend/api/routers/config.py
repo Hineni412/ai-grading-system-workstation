@@ -996,6 +996,7 @@ def _config_type_plan(*, request, session_id, source_service, db_path, data_root
     if prepared is None:
         record = source_service.load_for_generation(session_id=session_id,
             source_id=request.source_id, source_revision=request.source_revision)
+        record.require_analysis_layout()
         prepared = source_service.prepare_generation_input(record,
             [QuestionDecision(**item.model_dump(exclude_defaults=True)) for item in request.decisions],
             request.generation_mode,
@@ -1060,6 +1061,7 @@ def generate_session_config_from_source(
             source_id=request.source_id,
             source_revision=request.source_revision,
         )
+        record.require_analysis_layout()
         decisions = [
             QuestionDecision(**decision.model_dump(exclude_defaults=True))
             for decision in request.decisions
@@ -1199,6 +1201,7 @@ def retry_session_config_generation(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     manager: JobManager = Depends(get_job_manager),
     templates_dir: Path = Depends(get_config_mapping_output_dir),
+    source_service: ConfigSourceService = Depends(get_config_source_service),
 ) -> JobResponse:
     _require_active_session(db, session_id)
     replay = _replay_config_request(manager, session_id, request)
@@ -1357,6 +1360,13 @@ def retry_session_config_generation(
     source_id = str(source.payload.get("source_id") or "").strip()
     source_revision = str(source.payload.get("source_revision") or "").strip()
     if source_id and source_revision:
+        if not payload["local_only"]:
+            try:
+                record = source_service.load_for_generation(
+                    session_id=session_id, source_id=source_id, source_revision=source_revision)
+                record.require_analysis_layout()
+            except ConfigSourceError as exc:
+                raise _source_api_error(exc) from None
         payload["source_id"] = source_id
         payload["source_revision"] = source_revision
     if request.retry_question_ids is not None:

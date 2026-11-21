@@ -759,6 +759,8 @@ def _run_config_generation_job_impl(
             source_id=source_id,
             source_revision=source_revision,
         )
+        if not local_only:
+            source_record.require_analysis_layout()
         raw_decisions = inputs.get("decisions")
         if not isinstance(raw_decisions, list):
             raise ValueError("config source decisions are invalid")

@@ -758,6 +758,96 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         not item["has_answer_asset"] for item in grid_only.json()["questions"]
     )
 
+    # The printed count is independent of the inferred question list. Moving
+    # the margin on a new page and laying answers side by side keep all four.
+    first_page = _pdf_bytes([
+        ((100, 55), "一、填空题（本大题共4小题）"),
+        ((100, 90), "1. Find a."), ((100, 130), "2. Find b."), ((100, 170), "3. Find c."),
+    ])
+    with fitz.open(stream=first_page, filetype="pdf") as spread:
+        # A stacked fraction in the last option extends below the usual line of type.
+        spread[0].insert_text((245, 102), "1", fontsize=10)
+        spread[0].draw_line((238, 105), (260, 105))
+        spread[0].insert_text((240, 116), "37", fontsize=11)
+        with fitz.open(stream=_pdf_bytes([((52, 65), "4. Find d.")]), filetype="pdf") as more:
+            spread.insert_pdf(more)
+        complete_paper = spread.tobytes()
+        spread[0].draw_line((305, 83), (305, 132), width=2)
+        joined_paper = spread.tobytes()
+    horizontal_key = _pdf_bytes([
+        ((70, 80), "1. A"), ((180, 80), "2. B"), ((290, 80), "3. C"),
+        ((70, 125), "4. D"),
+    ])
+    headers = {"x-upload-filename": "test-paper.pdf", "x-answer-filename": "test-key.pdf",
+               "x-answer-size": str(len(horizontal_key))}
+    checked = client.post(f"{session_url}/config/sources", content=complete_paper + horizontal_key,
+                          headers=headers)
+    assert checked.status_code == 201, checked.text
+    rows = checked.json()["questions"]
+    assert [(row["question_id"], row["has_answer_asset"]) for row in rows] == [
+        ("Q1", True), ("Q2", True), ("Q3", True), ("Q4", True)]
+    checked_dir = source_dir.parent / checked.json()["source_id"]
+    spans = json.loads((checked_dir / "manifest.json").read_text(encoding="utf-8"))["private_blocks"]
+    cells = [b["pdf_regions"]["answer"][0]["bbox"] for b in spans[:3]]
+    assert all(not b.get("pdf_layout_issues") for b in spans)
+    assert cells[0][2] <= cells[1][0] and cells[1][2] <= cells[2][0]
+    assert spans[-1]["pdf_regions"]["question"][0]["page"] == 2
+    cut = spans[0]["pdf_regions"]["question"][0]["bbox"][3]
+    assert cut == spans[1]["pdf_regions"]["question"][0]["bbox"][1]
+    assert 116 < cut < 125  # All of the printed denominator stays in Q1.
+
+    # Import the confirmed synthetic material and read the bank's independent
+    # copies back. A later reparse or a missing diagram changes these bytes.
+    import sqlite3
+    from question_bank.importers.batch_importer import ScannedPaper, import_scanned_papers
+    from question_bank.services.rich_content_service import load_question_rich_content
+
+    source_record = service.load_for_generation(session_id=session_id, source_id=checked.json()["source_id"],
+                                                source_revision=checked.json()["source_revision"])
+    bank_root = tmp_path / "test-pdf-bank"
+    bank_db = bank_root / "databases" / "questions.db"
+    bank_result = import_scanned_papers(
+        [ScannedPaper(str(source_record.private_source_path), "pdf")], bank_db,
+        data_root=bank_root, source_answers=source_record.bank_source_material(),
+    ).files[0]
+    assert bank_result.imported and (bank_result.question_count, bank_result.answer_match_count) == (4, 4)
+    with sqlite3.connect(bank_db) as conn:
+        copies = conn.execute("SELECT id, question_number, image_paths FROM questions WHERE paper_id=?",
+                              (bank_result.paper_id,)).fetchall()
+    assert len(copies) == 4
+    for bank_id, number, paths in copies:
+        qid = f"Q{number}"
+        stem, = map(Path, json.loads(paths))
+        rich = load_question_rich_content(bank_id, bank_root / "question_bank" / "rich_content")
+        solution, = {Path(path) for p in rich["answer_blocks"] for path in p["image_relationships"].values()}
+        assert stem.is_relative_to(bank_root) and stem.read_bytes() == Path(source_record.private_question_files[qid]).read_bytes()
+        assert solution.is_relative_to(bank_root) and solution.read_bytes() == Path(source_record.private_answer_files[qid]).read_bytes()
+
+    with fitz.open(stream=horizontal_key, filetype="pdf") as joined_answers:
+        joined_answers[0].draw_line((200, 73), (200, 125), width=2)
+        joined_key = joined_answers.tobytes()
+    uncounted = _pdf_bytes([((70, 75), "1. Find a."), ((70, 115), "2. Find b."), ((70, 155), "3. Find c.")])
+    for paper, key, expected in (
+        (first_page, b"", "标有 4 题"), (first_page, horizontal_key, "标有 4 题"),
+        (uncounted, horizontal_key, "答案第 1 页有第 4 题"),
+        (joined_paper, horizontal_key, "第 1 题与第 2 题"), (complete_paper, joined_key, "分隔"),
+    ):
+        broken = client.post(f"{session_url}/config/sources", content=paper + key,
+                             headers={**headers, "x-answer-size": str(len(key))} if key else
+                             {"x-upload-filename": "test-gap.pdf"})
+        assert broken.status_code == 201
+        source = broken.json()
+        assert any(expected in warning for q in source["questions"] for warning in q["parse_warnings"])
+        request = {"source_id": source["source_id"], "source_revision": source["source_revision"],
+                   "generation_mode": "batched", "sync_to_question_bank": True,
+                   "curriculum_volume_id": "bnu24-math-g8-upper"}
+        with monkeypatch.context() as billing:
+            billing.setattr("backend.api.routers.config._submit_config_generation",
+                            lambda *a, **kw: pytest.fail("incomplete PDF reached the paid job queue"))
+            result = client.post(f"{session_url}/config/generate-from-source", json=request)
+        assert result.status_code == 422 and result.json()["error"]["details"]["reason"] == "pdf_layout_unconfirmed"
+        assert "第 1 页" in result.json()["error"]["message"]
+
     # Separate Word answers use the same ingestion source and survive reload.
     from io import BytesIO
     from docx import Document
@@ -2148,7 +2238,7 @@ def test_stale_job_cannot_overwrite_a_newer_sync_owner(editor_env, monkeypatch):
     confirm_exam_links = SourceQuestionLinkService.confirm_imported_questions_for_session
     monkeypatch.setattr(sync, "_load_deferred_artifact", lambda *_args, **_kw: artifact)
     monkeypatch.setattr(sync.ConfigSourceService, "load_for_generation", lambda *_args, **_kw:
-                        SimpleNamespace(bank_answer_material=lambda: {}))
+                        SimpleNamespace(bank_source_material=lambda: {}))
     monkeypatch.setattr(sync, "_bank_questions", lambda *_args, **_kw: [])
     monkeypatch.setattr(SourceQuestionLinkService, "confirm_imported_questions_for_session",
                         lambda *_args, **_kw: {"confirmed": 1, "unresolved_question_ids": ["Q2"]})

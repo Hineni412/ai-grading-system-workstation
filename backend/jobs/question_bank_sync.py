@@ -221,7 +221,7 @@ def run_session_question_bank_sync_job(
                     session_id=session_id, source_id=deferred_artifact.source_id,
                     source_revision=deferred_artifact.source_revision,
                 )
-                source_answers = record.bank_answer_material()
+                source_answers = record.bank_source_material()
             upload = write_service.stage_upload(
                 filename=source_filename,
                 content=source_bytes,
@@ -1486,7 +1486,7 @@ def run_deferred_question_bank_intake(
             question_bank_db_path=Path(question_bank_db_path),
             data_root=Path(data_root),
             write_service=write_service,
-            source_answers=source_record.bank_answer_material() if source_record is not None else {},
+            source_answers=source_record.bank_source_material() if source_record is not None else {},
         )
         if import_result.get("outcome") == "complete" and _imported_paper_id(import_result):
             receipt["import"] = {key: import_result[key] for key in (
