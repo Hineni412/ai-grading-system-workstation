@@ -146,27 +146,64 @@ def answers_conflict(left: object, right: object, *, data_root: Path) -> bool:
     return not first or not second or first != second
 
 
-def source_answers_conflict(bank_answer: str, question: QuestionAnalysisInput, *, data_root: Path) -> bool:
-    """Compare the stored answer to the answer material used for this analysis."""
-    if question.answer_semantic_source != "images":
-        return answers_conflict(bank_answer, question.tagging_context.answer_text, data_root=data_root)
-
+def _same_answer_pixels(stored, proposed, *, data_root: Path, cell=()) -> bool:
     from PIL import Image
     from question_bank.services.asset_path_service import resolve_question_bank_asset_path
 
-    paths = _IMAGE_MARKER.findall(bank_answer)
-    images = [image for image in question.images if image.role == "answer"]
-    if not images or len(paths) != len(images) or _IMAGE_MARKER.sub("", bank_answer).strip():
-        return True
-    for stored, incoming in zip(paths, images, strict=True):
-        try:
-            path = resolve_question_bank_asset_path(stored, data_root=data_root)
-            with Image.open(path) as saved, Image.open(BytesIO(incoming.content)) as proposed:
-                if saved.size != proposed.size or saved.convert("RGBA").tobytes() != proposed.convert("RGBA").tobytes():
-                    return True
-        except (OSError, ValueError):
+    try:
+        path = resolve_question_bank_asset_path(stored, data_root=data_root)
+        with Image.open(path) as original, Image.open(proposed) as incoming:
+            if original.size != incoming.size:
+                return False
+            first, second = original.convert("RGBA"), incoming.convert("RGBA")
+            if first.tobytes() == second.tobytes():
+                return True
+            if len(cell) != 4:
+                return False
+            width, height = first.size
+            left, top, right, bottom = (round(n*size) for n, size in zip(cell, (width, height, width, height)))
+            if not (0 <= left < right <= width and 0 < top < bottom <= height):
+                return False
+            # The header establishes the column numbering on both images. A change to
+            # another answer cell need not invalidate the receipt for this column.
+            return all(first.crop(box).tobytes() == second.crop(box).tobytes()
+                       for box in ((0, 0, width, top), (left, top, right, bottom)))
+    except (OSError, ValueError):
+        return False
+
+
+def source_answers_conflict(bank_answer: str, question: QuestionAnalysisInput, *, data_root: Path,
+                            bank_question_number: str = "") -> bool:
+    """Compare the stored answer to the answer material used for this analysis."""
+    incoming_text = str(question.tagging_context.answer_text or "")
+    legacy = question.answer_semantic_source == "images"
+    if not legacy and not (_IMAGE_MARKER.search(bank_answer) or _IMAGE_MARKER.search(incoming_text)):
+        return answers_conflict(bank_answer, incoming_text, data_root=data_root)
+
+    paths = list(dict.fromkeys(_IMAGE_MARKER.findall(bank_answer)))
+    if not legacy and question.original_pdf_answer_crop and _IMAGE_MARKER.fullmatch(bank_answer.strip()):
+        current_number = str(question.tagging_context.question_number).strip().upper().removeprefix("Q")
+        saved_number = str(bank_question_number).strip().upper().removeprefix("Q")
+        if not current_number.isdecimal() or not saved_number.isdecimal() or int(current_number) != int(saved_number):
             return True
-    return False
+        return not _same_answer_pixels(paths[0], question.original_pdf_answer_crop, data_root=data_root,
+                                       cell=question.pdf_answer_cell)
+    images = [image for image in question.images if image.role == "answer"]
+    if not images or len(paths) != len(images):
+        return True
+    if legacy:
+        if _IMAGE_MARKER.sub("", bank_answer).strip():
+            return True
+    else:
+        if not _IMAGE_MARKER.search(incoming_text):
+            return True
+        def placed(text):
+            order = {}
+            return _IMAGE_MARKER.sub(lambda m: f"〔图{order.setdefault(m[1],len(order)+1)}〕", text)
+        if answers_conflict(placed(bank_answer), placed(incoming_text), data_root=data_root):
+            return True
+    return any(not _same_answer_pixels(stored, BytesIO(incoming.content), data_root=data_root)
+               for stored, incoming in zip(paths, images, strict=True))
 
 
 def _exam_original_text(question: Mapping[str, Any]) -> str:
@@ -749,7 +786,8 @@ def reusable_analysis(
     if not canonical or not source_content_hash_matches(
             canonical[0], str(latest.get("source_content_hash") or ""), kind="solution_evidence"):
         return None
-    if source_answers_conflict(canonical[0].tagging_context.answer_text, target_question, data_root=Path(data_root)):
+    if source_answers_conflict(canonical[0].tagging_context.answer_text, target_question,
+            data_root=Path(data_root), bank_question_number=canonical[0].tagging_context.question_number):
         return None
     # 相同题面的排版变体允许重新锚定，但旧证据仍须对应规范题当前内容。
     if not teacher_confirmed_same:

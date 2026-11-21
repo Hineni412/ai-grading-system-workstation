@@ -228,6 +228,9 @@ class QuestionAnalysisInput:
     repair_context: Mapping[str, Any] = field(default_factory=dict)
     semantic_source: str = "text"
     answer_semantic_source: Literal["text", "images"] = "text"
+    # Local duplicate evidence only. Neither participates in paid input identity or transport.
+    original_pdf_answer_crop: str = field(default="", compare=False, repr=False)
+    pdf_answer_cell: tuple[float, ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.semantic_source not in {"text", "images"}:

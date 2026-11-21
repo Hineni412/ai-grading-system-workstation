@@ -173,12 +173,27 @@ def _bbox(block: object) -> tuple[float, float, float, float] | None:
 
 def _copy_layout(result: object, target: dict) -> None:
     pages: dict[int, list[dict]] = {}
+    material: dict[int, list[dict]] = {}
     for record in _collect_records(result):
+        if record.bbox:
+            material.setdefault(record.page_idx, []).append({
+                "kind": record.kind, "bbox": record.bbox, "text": record.text,
+            })
         if record.bbox and record.text:
             pages.setdefault(record.page_idx, []).append({
                 "text": record.text, "bbox": record.bbox,
             })
     target["pages"] = pages
+    target["material_pages"] = material
+
+
+def read_material_layout(path: Path) -> dict:
+    """Retain the local Word export reader's formulas and figure coordinates."""
+    result = _run_mineru(path)
+    layout = {}
+    if result is not None:
+        _copy_layout(result, layout)
+    return layout.get("material_pages", {})
 
 
 def _collect_records(result: object) -> list[_Record]:
@@ -1194,6 +1209,10 @@ def parse_pdf_full_with_answers(
     answers_result = _run_mineru(answers_pdf)
     if answers_result is None or not questions:
         return markdown, answers, types
+    if layout_out is not None:
+        answer_layout = {}
+        _copy_layout(answers_result, answer_layout)
+        layout_out["answer_material_pages"] = answer_layout["material_pages"]
 
     answer_records = [
         record

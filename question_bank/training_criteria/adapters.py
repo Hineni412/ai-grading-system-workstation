@@ -714,11 +714,11 @@ class QuestionAnalysisInputLoader:
             ) or {} if include_assets else {}
             question_blocks = _safe_blocks(rich.get("question_blocks"))
             answer_blocks = _safe_blocks(rich.get("answer_blocks"))
+            visible_question_paths = [*_marker_paths(row["question_text"]), *_rich_paths(question_blocks)]
             question_paths = _dedupe_paths(
                 [
+                    *visible_question_paths,
                     *_stored_paths(row["image_paths"]),
-                    *_marker_paths(row["question_text"]),
-                    *_rich_paths(question_blocks),
                 ]
             ) if include_assets else []
             answer_paths = _dedupe_paths(
@@ -740,6 +740,10 @@ class QuestionAnalysisInputLoader:
                 image_hashes_by_path=image_hashes_by_path,
                 metadata_only=not include_image_content,
             )
+            if include_assets and include_image_content:
+                for role, paths in (("题面", visible_question_paths), ("答案", answer_paths)):
+                    if any(path not in image_hashes_by_path for path in paths):
+                        raise ValueError(f"第 {question_id} 题的{role}缺少实际图片，尚未发送。")
             images = tuple([*question_images, *answer_images])
             if image_metadata_out is not None:
                 image_metadata_out[question_id] = (images if not include_image_content else
@@ -944,6 +948,11 @@ def question_analysis_input_from_config_source(
         "answer",
         "canonical_answer",
     )
+    if not image_semantics and source.get("question_blocks") and source.get("question_html"):
+        question_text = str(source["question_html"])
+    if not image_answer and not source.get("answer_confirmed") and source.get("answer_blocks"):
+        solution = [str(source[key]).strip() for key in ("answer_html", "analysis_html") if source.get(key)]
+        answer_text = "\n".join(dict.fromkeys(solution)) or answer_text
     question_blocks = _safe_blocks(
         source.get("rich_question_blocks")
         or source.get("question_blocks")
@@ -961,6 +970,8 @@ def question_analysis_input_from_config_source(
         question_id=int(question_id),
         semantic_source="images" if image_semantics else "text",
         answer_semantic_source="images" if image_answer else "text",
+        original_pdf_answer_crop=str(source.get("_original_pdf_answer_crop") or ""),
+        pdf_answer_cell=tuple(source.get("pdf_answer_cell") or ()),
         question_type_confirmed=(
             source.get("question_type_confirmed") is True
         ),
@@ -1211,6 +1222,33 @@ def _prompt_candidate_contract(
     return compact
 
 
+def model_question_material(question):
+    """Project stored paragraphs to transport text, retaining inline positions without local paths."""
+    from backend.document_parsing.question_blocks import rich_text_for_model
+    result = {}
+    for role, label in (("question", "题图"), ("answer", "答案图")):
+        text = str(getattr(question.tagging_context, role+"_text") or "")
+        order = {}
+        def reference(match):
+            path = match.group("path").strip()
+            return f"〔{label}{order.setdefault(path, len(order)+1)}〕"
+        result[role+"_text"] = rich_text_for_model(_IMAGE_MARKER.sub(reference, text))
+        if len(order) > sum(im.role == role for im in question.images):
+            raise ValueError(f"第 {question.question_id} 题的{label}缺少实际图片，尚未发送。")
+    if question.images:
+        result["image_refs"] = [{"role": im.role, "sha256": im.sha256} for im in question.images]
+    return result
+
+
+def model_image_parts(question_id, images):
+    parts = []
+    for image in images:
+        parts.extend([{"type": "input_text", "text":
+            f"question_id={question_id};image_role={image.role};sha256={image.sha256}"},
+            {"type": "input_image", "image_url": image.data_url()}])
+    return parts
+
+
 def _combined_prompt(
     batch: PlannedAnalysisBatch,
     projection: AnalysisProjection,
@@ -1424,6 +1462,8 @@ def _combined_prompt(
     contract_refs: dict[str, str] = {}
     for item in batch.questions:
         context = item.tagging_context.to_dict()
+        material = model_question_material(item)
+        context.update({key: value for key, value in material.items() if key != "image_refs"})
         context.pop("existing_tags", None)
         context.pop("existing_tags_by_dimension", None)
         question_payload = {
@@ -1451,7 +1491,7 @@ def _combined_prompt(
             ),
             "explicit_part_labels": list(item.explicit_part_labels),
             "source_tasks": [
-                {"label": task.label, "text": task.text,
+                {"label": task.label, "text": _IMAGE_MARKER.sub("[图片]", task.text),
                  "response_mode": task.response_mode, "answer_count": task.answer_count}
                 for task in item.source_tasks
             ],
@@ -1535,22 +1575,7 @@ def _combined_prompt(
         }
     ]
     for item in batch.questions:
-        for image in item.images:
-            content.extend(
-                [
-                    {
-                        "type": "input_text",
-                        "text": (
-                            f"question_id={item.question_id};"
-                            f"image_role={image.role};sha256={image.sha256}"
-                        ),
-                    },
-                    {
-                        "type": "input_image",
-                        "image_url": image.data_url(),
-                    },
-                ]
-            )
+        content.extend(model_image_parts(item.question_id, item.images))
     return [
         {
             "role": "system",

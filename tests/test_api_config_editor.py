@@ -58,8 +58,7 @@ def _check_pdf_crops(pdf_path, expected, record, prepared, role):
             page_order = [page for page, _ in groupby(part["page"] for part in actual)]
             expected_order = [page for page, _ in groupby(row[0] for row in gold)]
             assert page_order == expected_order, f"{label} 应按 {expected_order} 页拼接，实际为 {page_order}"
-            # Read the exact encoded image prepared for analysis. Align its strips to the
-            # source first, then compare both light and dark strokes with JPEG tolerance.
+            # The original review crop remains pixel accurate after material extraction.
             strips = []
             for part in actual:
                 box = (fitz.Rect(part["bbox"]) * scale).irect
@@ -69,8 +68,8 @@ def _check_pdf_crops(pdf_path, expected, record, prepared, role):
             for strip in strips:
                 original.paste(strip, (0, y))
                 y += strip.height
-            encoded = prepared.question_images[qid][role]
-            with Image.open(BytesIO(base64.b64decode(encoded))) as sent:
+            owned = record.private_question_files if role == "question" else record.private_answer_files
+            with Image.open(owned[qid]) as sent:
                 assert sent.size == original.size, label
                 difference = ImageChops.difference(original, sent.convert("L"))
                 defect = difference.point(lambda delta: 255 if delta > 55 else 0).getbbox()
@@ -81,6 +80,8 @@ def _check_pdf_bank_copy(record, bank_root):
     import sqlite3
     from question_bank.importers.batch_importer import ScannedPaper, import_scanned_papers
     from question_bank.services.rich_content_service import load_question_rich_content
+    from backend.jobs.config_generation import config_analysis_source_questions
+    from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader, model_question_material
 
     db = bank_root / "databases" / "questions.db"
     result = import_scanned_papers(
@@ -93,12 +94,19 @@ def _check_pdf_bank_copy(record, bank_root):
     with sqlite3.connect(db) as conn:
         copies = conn.execute("SELECT id, question_number, image_paths, question_text FROM questions WHERE paper_id=?",
                               (result.paper_id,)).fetchall()
-    stems = {b["question_id"]: b["question_text"] for b in record.private_blocks}
+    stems = {b["question_id"]: b for b in record.private_blocks}
     assert {f"Q{n}" for _, n, _, _ in copies} == stems.keys()
     assert len(copies) == expected_count
     for bank_id, number, paths, text in copies:
         qid = f"Q{number}"
-        assert text == stems[qid]
+        if "question" in stems[qid].get("pdf_material_roles", ()):
+            source, _ = config_analysis_source_questions([stems[qid]], record.private_question_images,
+                curriculum_volume_id="bnu24-math-g8-upper", volume={})
+            bank, = QuestionAnalysisInputLoader(db_path=db, data_root=bank_root).load([bank_id])
+            assert model_question_material(bank) == model_question_material(source[0].question), qid
+            assert all(Path(p).is_relative_to(bank_root) for p in json.loads(paths))
+            continue
+        assert text == stems[qid]["question_text"]
         stem, = map(Path, json.loads(paths))
         rich = load_question_rich_content(bank_id, bank_root / "question_bank" / "rich_content")
         solution, = {Path(path) for p in rich["answer_blocks"] for path in p["image_relationships"].values()}
@@ -107,13 +115,14 @@ def _check_pdf_bank_copy(record, bank_root):
     return db, {f"Q{number}": bank_id for bank_id, number, _, _ in copies}
 
 
-def _check_pdf_answer_reuse(db, bank_id, prepared):
+def _check_pdf_answer_reuse(db, bank_ids, prepared, *, text_inputs=()):
     import base64
     from io import BytesIO
     from PIL import Image, ImageDraw
     from backend.config_workspace.sources import QuestionDecision
     from backend.jobs.config_generation import config_analysis_source_questions, _reused_analysis_items
     from question_bank.current_knowledge import CurrentFineTermResolver
+    from question_bank.services.duplicate_analysis_copy_service import source_answers_conflict
     from question_bank.solution_evidence import QuestionSolutionEvidence
     from question_bank.solution_evidence.repository import SolutionEvidenceRepository
     from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
@@ -123,7 +132,9 @@ def _check_pdf_answer_reuse(db, bank_id, prepared):
 
     root = db.parent.parent
     install_current_knowledge(db, taxonomy_revision=12)
-    bank_question, = QuestionAnalysisInputLoader(db_path=db, data_root=root).load([bank_id])
+    bank_id = bank_ids["Q1"]
+    bank_question, second_question = QuestionAnalysisInputLoader(db_path=db, data_root=root).load(
+        [bank_id, bank_ids["Q2"]])
     evidence = QuestionSolutionEvidence.from_model_dict({
         "schema_version": "question-solution-evidence-v2", "question_id": bank_id,
         "parts": [{"part_id": "part-1", "label": "", "response_mode": "exact_objective",
@@ -166,6 +177,144 @@ def _check_pdf_answer_reuse(db, bank_id, prepared):
     blocked = reuse_with(answer)
     assert isinstance(blocked, DeferredAnalysisFailure) and blocked.category == "duplicate_analysis_missing"
     assert isinstance(reuse_with(None), DeferredAnalysisFailure)
+    for modern, ref, can_reuse, second_cell_changed in text_inputs:
+        second = next(b for b in modern.confirmed_blocks if b["question_id"] == "Q2")
+        candidates, _ = config_analysis_source_questions([second], modern.question_images,
+            curriculum_volume_id="bnu24-math-g8-upper", volume={})
+        assert source_answers_conflict(second_question.tagging_context.answer_text, candidates[0].question,
+            data_root=root, bank_question_number=second_question.tagging_context.question_number) == second_cell_changed
+        row = next(b for b in modern.confirmed_blocks if b["question_id"] == ref)
+        src, _ = config_analysis_source_questions([row], modern.question_images,
+            curriculum_volume_id="bnu24-math-g8-upper", volume={})
+        incoming = src[0].question
+        assert incoming.answer_semantic_source == "text"
+        from question_bank.training_criteria.adapters import model_question_material
+        assert "_original_pdf_answer_crop" not in json.dumps(model_question_material(incoming))
+        match = _reused_analysis_items(db, data_root=root, sources=src, decisions=[replace(decision, question_id=ref)],
+            operation_id="TEST-pdf-original-answer")[ref]
+        if can_reuse:
+            assert match.reused_from_question_id == bank_id and match.solution_evidence.parts[0].canonical_answer == "37"
+        else:
+            assert isinstance(match, DeferredAnalysisFailure), ref
+
+
+def _check_same_word_pdf_material(client, service, session_id, root):
+    import base64
+    import re
+    import sqlite3
+    from io import BytesIO
+    import fitz
+    from docx import Document
+    from PIL import Image, ImageChops, ImageDraw, ImageStat
+    from backend.jobs.config_generation import config_analysis_source_questions
+    from question_bank.document_pipeline.word_renderer import SharedWordQuestionRenderer
+    from question_bank.importers.batch_importer import ScannedPaper, import_scanned_papers
+    from question_bank.training_criteria.analysis import PlannedAnalysisBatch
+    from question_bank.training_criteria.adapters import _combined_prompt, QuestionAnalysisInputLoader
+
+    drawing = Image.new("RGB", (92, 64), "white")
+    ImageDraw.Draw(drawing).polygon([(5, 4), (5, 58), (84, 58)], outline="black", width=3)
+    picture = BytesIO()
+    drawing.save(picture, "PNG")
+    stem = "1. （4分）看图求值。"
+    first = "（1）已知关系式"
+    second = "（2）求当 x=3 时的函数值。"
+    doc = Document()
+    doc.add_paragraph("一、解答题（每小题5分）")
+    doc.add_paragraph(stem)
+    paragraph = doc.add_paragraph(first)
+    assert not SharedWordQuestionRenderer().add_to_paragraph(paragraph, "$y=x+2$", question_id="1")
+    assert "<m:oMath" in paragraph._p.xml
+    doc.add_picture(BytesIO(picture.getvalue()))
+    doc.add_paragraph(second)
+    doc.add_picture(BytesIO(picture.getvalue()))
+    blob = BytesIO()
+    doc.save(blob)
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        for y, value in [(44, "一、解答题（每小题4分）"), (70, "1. 看图求值。"),
+                         (105, first+"y=x+2"), (210, second)]:
+            page.insert_text((75, y), value, fontname="china-s")
+        for y in [120, 225]:
+            page.insert_image(fitz.Rect(75,y,167,y+64), stream=picture.getvalue())
+        paper_pdf = pdf.tobytes()
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((75, 70), "1. （1）y=x+2 （2）5", fontname="china-s")
+        key = pdf.tobytes()
+
+    def actual_input(q):
+        schema = {"properties":{"results":{"items":{"properties":{}}}}}
+        parts = _combined_prompt(PlannedAnalysisBatch((q,), 0, 0), "combined", schema)[-1]["content"]
+        assert "[[IMAGE:" not in parts[0]["text"] and str(root) not in parts[0]["text"]
+        data = json.loads(parts[0]["text"])["questions"][0]["question"]
+        def flatten(value):
+            return re.sub(r"[\s{}\\$]", "", value)
+        body = flatten(data["question_text"])
+        assert body.count("4分") == 1 and "5分" not in body
+        assert all(s in body for s in ("（1）", "y=x+2", "（2）", "x=3"))
+        assert body.count("〔题图1〕") == 2
+        assert body.index("〔题图1〕") < body.index("（2）") < body.rindex("〔题图1〕")
+        assert "y=x+2" in flatten(data["answer_text"]) and "5" in data["answer_text"]
+        attached, = [p["image_url"] for p in parts if p["type"] == "input_image"]
+        im = Image.open(BytesIO(base64.b64decode(attached.split(",",1)[1]))).convert("L")
+        def shape(im):
+            mask = im.point(lambda value: 255 if value < 150 else 0)
+            return mask.crop(mask.getbbox()).resize((64,48))
+        diff = ImageChops.difference(shape(im), shape(drawing.convert("L")))
+        assert ImageStat.Stat(diff).mean[0] < 22
+        return body, flatten(data["answer_text"])
+
+    results = []
+    for kind, paper in (("docx", blob.getvalue()), ("pdf", paper_pdf)):
+        response = client.post(f"/api/sessions/{session_id}/config/sources", content=paper+key,
+            headers={"x-upload-filename": "TEST-equal."+kind, "x-answer-filename": "key.pdf",
+                     "x-answer-size": str(len(key))})
+        assert response.status_code == 201, response.text
+        row = response.json()
+        uploaded = service.load_for_generation(session_id=session_id, source_id=row["source_id"],
+                                               source_revision=row["source_revision"])
+        uploaded.require_analysis_layout()
+        prepared = service.prepare_generation_input(uploaded, [], "batched")
+        sources, _ = config_analysis_source_questions(prepared.confirmed_blocks, prepared.question_images,
+                      curriculum_volume_id="bnu24-math-g8-upper", volume={})
+        result = actual_input(sources[0].question)
+        bank = root / ("test-material-"+kind)
+        db = bank / "databases/questions.db"
+        imported = import_scanned_papers([ScannedPaper(str(uploaded.private_source_path),kind)], db,
+            data_root=bank, source_answers=uploaded.bank_source_material()).files[0]
+        assert imported.imported, imported.message
+        with sqlite3.connect(db) as conn:
+            qid, = conn.execute("SELECT id FROM questions WHERE paper_id=?", (imported.paper_id,)).fetchone()
+        saved, = QuestionAnalysisInputLoader(db_path=db,data_root=bank).load([qid])
+        assert actual_input(saved) == result
+        results.append(result)
+    assert results[0] == results[1]
+    # Exercise both real request builders through a recording local transport.
+    from types import SimpleNamespace
+    from backend.jobs.knowledge_link_job import build_knowledge_link_gateway
+    from question_bank.training_criteria.adapters import model_question_material
+    calls = []
+    def receive(**options):
+        calls.append(options["kwargs"]["input"])
+        return SimpleNamespace(output_text='{"questions":[]}', model="TEST-local", usage=None)
+    fake = SimpleNamespace(mock_mode=False, model="TEST-local",
+        _protocol_adapter=lambda: SimpleNamespace(responses=receive))
+    gateway = build_knowledge_link_gateway(fake, data_root=bank)
+    item = {"question_id": qid, "evidence_version_id": "fixture", "candidates": [], **model_question_material(saved)}
+    for mode in ("missing_links", "intake_completion"):
+        request = {"mode": mode, "questions": [item], "candidate_catalogs": {}, "request_id": "fixture-"+mode}
+        with pytest.raises(ValueError, match="尚未发送"):
+            gateway(request)
+        assert len(calls) == int(mode == "intake_completion")
+        gateway(request, material_images={qid: saved.images})
+        sent = calls[-1][0]["content"]
+        assert [p["image_url"] for p in sent if p["type"] == "input_image"] == [im.data_url() for im in saved.images]
+        assert item["question_text"] in sent[0]["text"] or json.dumps(item["question_text"],ensure_ascii=False)[1:-1] in sent[0]["text"]
+        assert "[[IMAGE:" not in sent[0]["text"]
+        gateway(request)  # Re-open an already received reply without rereading any media or sending.
+        assert gateway.reused_saved_response
+    assert len(calls) == 2
 
 
 def _payload() -> dict:
@@ -908,6 +1057,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     )
 
     examples = Path(__file__).parent / "fixtures" / "pdf_layout"
+    _check_same_word_pdf_material(client, service, session_id, tmp_path)
     gold = json.loads((examples / "expected.json").read_text(encoding="utf-8"))
     for case_number, (paper_name, key_name) in enumerate(gold["pairs"], 1):
         paper_file, key_file = examples / paper_name, examples / key_name
@@ -932,8 +1082,57 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         _check_pdf_crops(paper_file, gold["regions"][paper_name], source_record, prepared_pdf, "question")
         _check_pdf_crops(key_file, gold["regions"][key_name], source_record, prepared_pdf, "answer")
         bank_db, bank_ids = _check_pdf_bank_copy(source_record, tmp_path / f"qb{case_number}")
-        if paper_name == "compact.pdf":
-            _check_pdf_answer_reuse(bank_db, bank_ids["Q1"], prepared_pdf)
+        if key_name == "piecewise-key.pdf":
+            from xml.etree import ElementTree as ET
+            from question_bank.services.rich_content_service import load_question_rich_content
+            answer = source_record.private_blocks[1]["answer_text"]
+            assert r"\begin{cases}-3x+2 & (x≥0) \\ 3x-2 & (x<0)\end{cases}" in answer
+            rich = load_question_rich_content(bank_ids["Q2"], bank_db.parent.parent / "question_bank/rich_content")
+            math = {"m": "http://schemas.openxmlformats.org/officeDocument/2006/math"}
+            rows = [row for block in rich["answer_blocks"] for row in ET.fromstring(block["xml"]).findall(".//m:d/m:e/m:m/m:mr", math)]
+            assert [["".join(t.text or "" for t in cell.findall(".//m:t", math))
+                     for cell in row.findall("m:e", math)] for row in rows] == [
+                ["-3x+2", "(x≥0)"], ["3x-2", "(x<0)"]]
+        if key_name == "table-key.pdf":
+            # Previously imported image-only questions still compare the original answer pixels.
+            import base64
+            legacy = replace(source_record, private_blocks=tuple({
+                **b, "pdf_material_roles": [], "semantic_source": "images", "answer_semantic_source": "images",
+                "question_text": f"第 {b['question_id'][1:]} 道图片试题", "answer_text": "",
+                "question_blocks": [], "answer_blocks": [],
+            } for b in source_record.private_blocks), private_question_images={
+                qid: {"question": base64.b64encode(Path(path).read_bytes()).decode(),
+                      "answer": base64.b64encode(Path(source_record.private_answer_files[qid]).read_bytes()).decode()}
+                for qid, path in source_record.private_question_files.items()})
+            legacy_db, legacy_ids = _check_pdf_bank_copy(legacy, tmp_path / "legacy-bank")
+            def changed_table(ref, printed, corrected):
+                with fitz.open(key_file) as document:
+                    page = document[0]
+                    span, = [s for block in page.get_text("dict")["blocks"] for line in block.get("lines", ())
+                             for s in line["spans"] if s["text"] == printed]
+                    page.add_redact_annot(fitz.Rect(span["bbox"]), fill=(1, 1, 1))
+                    page.apply_redactions()
+                    page.insert_text(span["origin"], corrected, fontsize=span["size"], fontname="china-s")
+                    revised = document.tobytes()
+                # Each example represents a separate import whose source is still active.
+                exam = db.sessions.create_grading_session(f"TEST-table-{ref}", "", "")
+                resp = client.post(f"/api/sessions/{exam}/config/sources", content=paper_file.read_bytes()+revised,
+                    headers={"x-upload-filename": paper_name, "x-answer-filename": key_name, "x-answer-size": str(len(revised))})
+                assert resp.status_code == 201, resp.text
+                new = resp.json()
+                rec = service.load_for_generation(session_id=exam, source_id=new["source_id"], source_revision=new["source_revision"])
+                rec.require_analysis_layout()
+                values = {b["question_id"]: b["answer_text"] for b in rec.private_blocks}
+                assert values[ref] == corrected, values
+                return service.prepare_generation_input(rec, [], "batched")
+            from backend.config_workspace.sources import QuestionDecision
+            edited = service.prepare_generation_input(source_record,
+                [QuestionDecision(question_id="Q1", excluded=False,answer_confirmed=True,answer_override="38")], "batched")
+            cases = [(prepared_pdf, "Q1", True, False), (prepared_pdf, "Q2", False, False),
+                     (edited, "Q1", False, False), (changed_table("Q2", "12/7", "13/7"), "Q1", True, True),
+                     (changed_table("Q1", "37", "38"), "Q1", False, False)]
+            _check_pdf_answer_reuse(legacy_db, legacy_ids, service.prepare_generation_input(legacy, [], "batched"),
+                                    text_inputs=cases)
 
     old_pdf = replace(source_record, private_blocks=tuple(
         {**block, "pdf_boundaries_checked": True} for block in source_record.private_blocks))

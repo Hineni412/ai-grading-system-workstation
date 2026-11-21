@@ -213,8 +213,6 @@ class ConfigSourceRecord:
 
     def bank_source_material(self) -> dict[str, dict[str, Any]]:
         """Keep confirmed PDF question regions and original solutions through bank import."""
-        if self.suffix != ".pdf" and not self.answer_safe_filename:
-            return {}
         from backend.document_parsing.question_blocks import rich_blocks_plain_text
         from question_bank.services.rich_content_service import strip_leading_question_number
         result = {}
@@ -224,14 +222,26 @@ class ConfigSourceRecord:
                                          if key in {"text", "xml", "image_relationships", "parse_warnings"}})
                           for paragraph in block.get("answer_blocks") or []]
             number = qid.lstrip("Qq")
-            if self.suffix == ".pdf" and "pdf_regions" in block and qid in self.private_question_files:
+            if self.suffix == ".docx" and block.get("question_blocks"):
+                result[number] = {"source_question": {
+                    "question_id": qid, "question_text": block.get("question_html") or block["question_text"],
+                    "question_type": block.get("question_type"),
+                    "question_blocks": copy.deepcopy(block["question_blocks"]),
+                }}
+            elif self.suffix == ".pdf" and "pdf_regions" in block and qid in self.private_question_files:
                 result[number] = {"pdf_question": {
                     "question_id": qid, "question_text": block.get("question_text", ""),
                     "question_type": block.get("question_type"),
-                    "question_image": self.private_question_files[qid],
                     "pdf_regions": block["pdf_regions"].get("question", []),
                 }}
-            if (self.answer_safe_filename or self.safe_filename).lower().endswith(".pdf"):
+                question = result[number]["pdf_question"]
+                if "question" in block.get("pdf_material_roles", ()):
+                    question["question_blocks"] = copy.deepcopy(block["question_blocks"])
+                else:
+                    question["question_image"] = self.private_question_files[qid]
+            legacy_answer_crop = ("answer" not in block.get("pdf_material_roles", ())
+                    and (self.answer_safe_filename or self.safe_filename).lower().endswith(".pdf"))
+            if legacy_answer_crop:
                 paragraphs = ([{"text": f"[[IMAGE:{self.private_answer_files[qid]}]]"}]
                               if qid in self.private_answer_files else [])
             elif not paragraphs:
@@ -243,9 +253,12 @@ class ConfigSourceRecord:
                 paragraphs = [{"text": f"[[IMAGE:{self.private_answer_files[qid]}]]"}]
             if paragraphs:
                 paragraphs = strip_leading_question_number(paragraphs, number)
+                source_text = "\n".join(dict.fromkeys(str(block.get(field) or "").strip()
+                    for field in ("answer_html", "analysis_html") if str(block.get(field) or "").strip()))
+                paragraph_text = "\n".join(str(p.get("text") or "") for p in paragraphs)
                 result.setdefault(number, {}).update({
-                    "answer_text": rich_blocks_plain_text(paragraphs) or "\n".join(
-                        str(paragraph.get("text") or "") for paragraph in paragraphs),
+                    "answer_text": paragraph_text if legacy_answer_crop else
+                        source_text or rich_blocks_plain_text(paragraphs) or paragraph_text,
                     "answer_blocks": paragraphs,
                     "source_file": str(self.private_answer_source_path or ""),
                 })
@@ -702,8 +715,10 @@ class ConfigSourceService:
                         path.write_bytes(content)
                         extracted = _extract_paper(path, asset_root=root / "images",
                             document_pipeline=QuestionDocumentPipeline(root / "ocr"),
-                            operation_id="config-source-answer", colored_layers=False)
-                        raw = _paired_pdf_answers(content, blocks, (extracted.pdf_layout or {}).get("pages"))
+                            operation_id="config-source-answer", colored_layers=False, read_material=True)
+                        raw, table_numbers = _paired_pdf_answers(content, blocks, (extracted.pdf_layout or {}).get("pages"))
+                self._read_pdf_material(content, blocks, "answer", source_dir, registry, table_numbers,
+                                        (extracted.pdf_layout or {}).get("material_pages"))
                 for block in blocks:
                     qid = str(block["question_id"])
                     image = raw.get(qid, {}).get("question")
@@ -1246,6 +1261,12 @@ class ConfigSourceService:
                 if decision.answer_override is not None:
                     block["answer_text"] = decision.answer_override
                 block["answer_confirmed"] = True
+            if ("answer" in block.get("pdf_material_roles", ())
+                    and question_id in record.private_answer_files
+                    and block.get("answer_text") == private_block.get("answer_text")
+                    and question_images[question_id].get("answer")
+                        == record.private_question_images.get(question_id, {}).get("answer")):
+                block["_original_pdf_answer_crop"] = record.private_answer_files[question_id]
             confirmed.append(block)
             included_ids.add(question_id)
         return PreparedGenerationInput(
@@ -1542,10 +1563,11 @@ class ConfigSourceService:
                     extracted = _extract_paper(
                         source_path, asset_root=Path(workdir) / "images",
                         document_pipeline=QuestionDocumentPipeline(Path(workdir) / "ocr"),
-                        operation_id="config-source",
+                        operation_id="config-source", read_material=True,
                     )
                     document_text = extracted.text
                     layout = extracted.pdf_layout
+                    answer_layout = {}
                     answer_layout_pages = None
                     if answer_bytes is not None:
                         answer_path = Path(workdir) / "answer.pdf"
@@ -1557,7 +1579,7 @@ class ConfigSourceService:
                                 Path(workdir) / "answer-ocr"
                             ),
                             operation_id="config-source-answer",
-                            colored_layers=False,
+                            colored_layers=False, read_material=True,
                         )
                         answer_layout = answer_extracted.pdf_layout or {}
                         answer_layout_pages = answer_layout.get("pages")
@@ -1567,11 +1589,9 @@ class ConfigSourceService:
             blocks = flag_question_number_gaps(parse_pdf_question_blocks(
                 regions, separate_answer_text=document_text if layout.get("answer_pdf") else "",
             ))
-            for block in blocks:
-                if isinstance(block, dict):
-                    block["semantic_source"] = "images"
             positions = {}
-            crop_options = {"question_regions": regions, "crop_positions": positions}
+            table_numbers = set()
+            crop_options = {"question_regions": regions, "crop_positions": positions, "answer_table_numbers": table_numbers}
             if layout.get("answer_pdf"):
                 raw_assets = extract_pdf_question_images(question_pdf, blocks, include_answer=False, **crop_options)
                 answer_assets = extract_pdf_question_images(layout["answer_pdf"], blocks, include_answer=False,
@@ -1586,11 +1606,17 @@ class ConfigSourceService:
                 block["pdf_regions"] = positions.get(block["question_id"], {})
                 block["pdf_boundaries_checked"] = PDF_BOUNDARY_REVISION
             if answer_bytes is not None and blocks:
-                answer_assets = _paired_pdf_answers(answer_bytes, blocks, answer_layout_pages)
+                answer_assets, table_numbers = _paired_pdf_answers(answer_bytes, blocks, answer_layout_pages)
                 for qid, values in raw_assets.items():
                     values["answer"] = answer_assets.get(qid, {}).get("question")
             if any(not raw_assets.get(str(block.get("question_id")), {}).get("question") for block in blocks):
                 raise ConfigSourceParseError("missing_crops")
+            self._read_pdf_material(question_pdf, blocks, "question", source_dir, registry,
+                                    recognized=layout.get("material_pages"))
+            self._read_pdf_material(answer_bytes or layout.get("answer_pdf") or file_bytes,
+                                    blocks, "answer", source_dir, registry, table_numbers,
+                                    answer_layout.get("material_pages") if answer_bytes is not None else
+                                    layout.get("answer_material_pages" if layout.get("answer_pdf") else "material_pages"))
             raw_pages = extract_pdf_images(file_bytes)
             asset_files: dict[str, dict[str, str | None]] = {}
             known_ids = {str(block.get("question_id") or "") for block in blocks}
@@ -1627,6 +1653,16 @@ class ConfigSourceService:
                 )
                 whole_page_files.append(output.name)
             return blocks, document_text, asset_files, whole_page_files
+
+    def _read_pdf_material(self, content, blocks, role, source_dir, registry, table_numbers=(), recognized=None):
+        from backend.document_parsing.pdf_material import read_pdf_material
+
+        def save(qid, kind, index, data):
+            path = source_dir / f"material-{qid}-{kind}-{index}.png"
+            _write_bytes_atomic(path, data, registry=registry, filesystem=self._files)
+            return path
+
+        read_pdf_material(content, blocks, role, save, table_numbers=table_numbers, recognized=recognized)
 
     def _metadata_from_manifest(
         self,
@@ -1894,12 +1930,9 @@ class ConfigSourceService:
                 whole_pages.append(content)
         private_blocks = copy.deepcopy(list(metadata.private_blocks))
         for block in private_blocks:
-            if metadata.suffix == ".pdf":
-                block["semantic_source"] = "images"
-            else:
-                block.setdefault("semantic_source", "text")
+            block.setdefault("semantic_source", "images" if metadata.suffix == ".pdf" else "text")
             if metadata.answer_safe_filename:
-                block["answer_semantic_source"] = (
+                block.setdefault("answer_semantic_source",
                     "images" if metadata.answer_safe_filename.lower().endswith(".pdf") else "text"
                 )
             for kind in ("question", "answer"):
@@ -2049,7 +2082,7 @@ def _paired_pdf_answers(content, blocks, layout_pages):
         block.setdefault("pdf_regions", {})["answer"] = positions.get(block["question_id"], {}).get("question", [])
         block["pdf_boundaries_checked"] = PDF_BOUNDARY_REVISION
     add_pdf_layout_issues(blocks, issues)
-    return images
+    return images, table_numbers
 
 
 def _positive_session_id(value: int) -> int:
@@ -2514,9 +2547,9 @@ def _block_image_paths(block: dict[str, Any], kind: str) -> list[str]:
         fields = ("question_html",)
     else:
         fields = ("answer_html", "analysis_html")
-        for paragraph in block.get("answer_blocks") or []:
-            values.extend(str(path) for path in (paragraph.get("image_relationships") or {}).values())
-            values.extend(match.group("path").strip() for match in _IMAGE_PATH_MARKER.finditer(str(paragraph.get("text") or "")))
+    for paragraph in block.get(kind+"_blocks") or []:
+        values.extend(match.group("path").strip() for match in _IMAGE_PATH_MARKER.finditer(str(paragraph.get("text") or "")))
+        values.extend(str(path) for path in (paragraph.get("image_relationships") or {}).values())
     for field in fields:
         text = str(block.get(field) or "")
         values.extend(match.group("path").strip() for match in _IMAGE_PATH_MARKER.finditer(text))
@@ -2547,7 +2580,7 @@ def _question_asset_filenames(
         )
     entry = asset_files.get(question_id)
     legacy_filename = entry.get(asset_kind) if isinstance(entry, dict) else None
-    if isinstance(legacy_filename, str) and legacy_filename:
+    if isinstance(legacy_filename, str) and legacy_filename and asset_kind not in (block or {}).get("pdf_material_roles", ()):
         filenames.append(legacy_filename)
     return list(dict.fromkeys(filenames))
 
@@ -2560,7 +2593,7 @@ def _replace_block_paths(
         block["image_paths"] = [
             replacements[str(path)] for path in raw_paths if str(path) in replacements
         ]
-    fields = ("question_html",) if kind == "question" else ("answer_html", "analysis_html")
+    fields = ("question_html", "question_text") if kind == "question" else ("answer_html", "answer_text", "analysis_html")
     for field in fields:
         if field not in block:
             continue
@@ -2574,8 +2607,8 @@ def _replace_block_paths(
             text,
         )
         block[field] = text
-    if kind == "answer":
-        for paragraph in block.get("answer_blocks") or []:
+    if block.get(kind+"_blocks"):
+        for paragraph in block.get(kind+"_blocks") or []:
             for key in ("text", "html"):
                 if key in paragraph:
                     for old, new in replacements.items():
@@ -2628,10 +2661,7 @@ def _public_questions_with_rich_content(
             payload["question_type"] = str(
                 block.get("question_type") or question.question_type
             )
-        image_semantic_source = source_suffix == ".pdf" or (
-            isinstance(block, dict)
-            and str(block.get("semantic_source") or "").strip() == "images"
-        )
+        image_semantic_source = (block or {}).get("semantic_source", "images" if source_suffix == ".pdf" else "text") == "images"
         if image_semantic_source:
             answer_text = str((block or {}).get('answer_html') or (block or {}).get('answer_text')
                               or (block or {}).get('analysis_html') or (block or {}).get('analysis')
@@ -2786,7 +2816,7 @@ def _config_asset_urls(
         if isinstance(block, dict)
         else 0
     )
-    asset_count = marker_count or int(has_legacy_asset)
+    asset_count = marker_count or int(has_legacy_asset and asset_kind not in (block or {}).get("pdf_material_roles", ()))
     base = (
         f"/api/sessions/{session_id}/config/sources/{source_id}"
         f"/questions/{question_id}/assets/{asset_kind}"

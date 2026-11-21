@@ -309,7 +309,7 @@ def source_duplicate_preview(
             }
             if kind == "answer_conflict" and bank_answer is not None:
                 entry["bank_answer_text"] = _plain_text(bank_answer, limit=300)
-                if source.question.answer_semantic_source == "images" and _IMAGE_MARKER.search(bank_answer):
+                if _IMAGE_MARKER.search(bank_answer):
                     return entry
                 letters = _final_choice_letters(bank_answer)
                 # The override teachers apply when they pick the bank answer:
@@ -339,8 +339,10 @@ def source_duplicate_preview(
                 bank_id = int(exact_id)
                 same_session = bank_id in linked_ids
                 bank_answer = str(meta.get(bank_id, {}).get("answer_text") or "")
-                if (not same_session or source.question.answer_semantic_source == "images") and source_answers_conflict(
-                    bank_answer, source.question, data_root=data_root
+                if (not same_session or source.question.answer_semantic_source == "images"
+                        or _IMAGE_MARKER.search(bank_answer)) and source_answers_conflict(
+                    bank_answer, source.question, data_root=data_root,
+                    bank_question_number=meta.get(bank_id, {}).get("question_number", ""),
                 ):
                     items.append(
                         item(

@@ -11,7 +11,8 @@
     ["columns.pdf", "row-key.pdf"],
     ["last-option.pdf", "table-key.pdf"],
     ["continued-footer.pdf", "row-footer-key.pdf"],
-    ["columns-footer.pdf", "row-footer-key.pdf"]
+    ["columns-footer.pdf", "row-footer-key.pdf"],
+    ["piecewise.pdf", "piecewise-key.pdf"]
   ],
   "footer_cases": {
     "continued-footer.pdf": {
@@ -26,7 +27,8 @@
     {"paper": "missing-without-count.pdf", "key": "row-key.pdf", "reason": "答案第 1 页有第 4 题"},
     {"paper": "joined-questions.pdf", "key": "row-key.pdf", "reason": "第 1 题与第 2 题"},
     {"paper": "compact.pdf", "key": "joined-answers.pdf", "reason": "分隔"},
-    {"paper": "figure-at-footer.pdf", "key": "row-footer-key.pdf", "reason": "页脚"}
+    {"paper": "figure-at-footer.pdf", "key": "row-footer-key.pdf", "reason": "页脚"},
+    {"paper": "piecewise.pdf", "key": "piecewise-incomplete-key.pdf", "reason": "第 2 题答案第 1 页有多行公式的括号与条件分开"}
   ],
   "regions": {
     "compact.pdf": {
@@ -58,6 +60,18 @@
       "Q2": [[1, 0, 121, 342, 195]],
       "Q3": [[1, 0, 195, 342, 355]],
       "Q4": [[1, 342, 43, 640, 355]]
+    },
+    "piecewise.pdf": {
+      "Q1": [[1, 0, 50, 460, 90]],
+      "Q2": [[1, 0, 90, 460, 166]],
+      "Q3": [[1, 0, 166, 460, 220]],
+      "Q4": [[1, 0, 220, 460, 350]]
+    },
+    "piecewise-key.pdf": {
+      "Q1": [[1, 0, 54, 400, 90]],
+      "Q2": [[1, 0, 90, 400, 198]],
+      "Q3": [[1, 0, 198, 400, 242]],
+      "Q4": [[1, 0, 242, 400, 450]]
     },
     "row-key.pdf": {
       "Q1": [[1, 0, 43, 120, 110]],

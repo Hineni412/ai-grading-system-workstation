@@ -722,7 +722,9 @@ def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") 
                 result.append(text)
         return result
 
-    hints = _question_type_hints_from_section_headings("\n".join(records[i][2] for i in regions["ordered"]))
+    section_scores = {}
+    hints = _question_type_hints_from_section_headings(
+        "\n".join(records[i][2] for i in regions["ordered"]), section_scores=section_scores)
     answers = {}
     if separate_answer_text:
         answers = {f"Q{number}": [value] for number, value in
@@ -752,6 +754,8 @@ def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") 
             lines += ["【答案】", *answers[qid]]
         block = _parse_inline_segment(number, lines, {}, section_type=hints.get(str(number), ""))
         if block:
+            if str(number) in section_scores:
+                block["section_item_points"] = section_scores[str(number)]
             block["source_position"] = {"page": pos[0] + 1, "column": pos[1] + 1,
                                         "bbox": list(records[record_index][1]),
                                         "source": "pdf_layout"}

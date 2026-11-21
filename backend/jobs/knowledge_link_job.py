@@ -254,6 +254,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         save_markers: Callable[[], None] | None = None,
         job_id: int | None = None,
         question_sources: Mapping[str, str] | None = None,
+        material_images=None,
     ) -> Mapping[int, Any]:
         gateway.receive_errors = {}
         gateway.reused_saved_response = False
@@ -335,8 +336,19 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
             taxonomy_contracts=(request['candidate_catalogs'] if completion else
                 {str(q['question_id']): q.get('candidates', []) for q in request.get('questions', ())}),
             normalize_saved_input=_completion_request_input if completion else None)
-        if record is None and not legacy and check_limit is not None:
-            check_limit()
+        if record is None and not legacy:
+            from question_bank.training_criteria.adapters import model_image_parts
+            content = [{"type": "input_text", "text": prompt}]
+            for item in request.get("questions", ()):
+                refs = item.get("image_refs", [])
+                images = (material_images or {}).get(item["question_id"], ())
+                if refs != [{"role": im.role, "sha256": im.sha256} for im in images]:
+                    raise ValueError(f"第 {item['question_id']} 题的图片与待发内容不一致，尚未发送。")
+                content.extend(model_image_parts(item["question_id"], images))
+            if len(content) > 1:
+                kwargs["input"] = [{"role": "user", "content": content}]
+            if check_limit is not None:
+                check_limit()
         if job_id is not None and (completion or request.get('mode') == 'missing_links'):
             sources = question_sources or {str(q['question_id']): str(q.get('source_hash') or '')
                                            for q in request.get('questions', ())}
@@ -410,7 +422,7 @@ class _LinkAuthorizationExhausted(RuntimeError):
 
 
 def _send_link_request(context, link_gateway, request, summary, *, limit=None, repair=False,
-                       save_markers=None, question_sources=None):
+                       save_markers=None, question_sources=None, material_images=None):
     def check_limit() -> None:
         if limit is not None and summary['requests_sent'] >= limit:
             raise _LinkAuthorizationExhausted()
@@ -430,7 +442,7 @@ def _send_link_request(context, link_gateway, request, summary, *, limit=None, r
     if getattr(link_gateway, 'tracks_physical_sends', False):
         return link_gateway(request, should_stop=context.is_cancel_requested, check_limit=check_limit,
             record_send=record_send, save_markers=save_markers, job_id=context.job_id,
-            question_sources=question_sources)
+            question_sources=question_sources, **({"material_images": material_images} if material_images else {}))
     if context.is_cancel_requested():
         raise LLMRequestDeferred()
     check_limit()
@@ -517,6 +529,7 @@ def _run_knowledge_link_job(
     link_gateway: Callable[[Mapping[str, Any]], Mapping[int, Any]] | None = None,
     taxonomy_governance: TaxonomyGovernance | None = None,
     saved_returns: Sequence[tuple[Mapping[str, Any], Mapping[str, str]]] | None = None,
+    source_materials=None,
 ) -> dict[str, object]:
     if link_gateway is None and saved_returns is None:
         raise RuntimeError("knowledge link gateway is not configured")
@@ -572,6 +585,7 @@ def _run_knowledge_link_job(
             load_failures=load_failures,
         )
     }
+    prompt_inputs = {**inputs, **source_materials} if source_materials else inputs
     with connect(db_path, data_root=data_root) as connection:
         profiles = load_profiles(db_path, ids, connection=connection,
             data_root=data_root, question_inputs=inputs, verify_source=True)
@@ -1150,6 +1164,7 @@ def _run_knowledge_link_job(
             if not batch:
                 _end_round_one()
                 continue
+        from question_bank.training_criteria.adapters import model_question_material
         request = {
             "graph_release_id": release_id,
             "mode": mode,
@@ -1157,22 +1172,7 @@ def _run_knowledge_link_job(
                 {
                     "question_id": item["question_id"],
                     "evidence_version_id": item["evidence_version_id"],
-                    "question_text": str(
-                        getattr(
-                            inputs[item["question_id"]].tagging_context,
-                            "question_text",
-                            "",
-                        )
-                        or ""
-                    )[:4000],
-                    "answer_text": str(
-                        getattr(
-                            inputs[item["question_id"]].tagging_context,
-                            "answer_text",
-                            "",
-                        )
-                        or ""
-                    )[:4000],
+                    **model_question_material(prompt_inputs[item["question_id"]]),
                     "question_type": str(
                         getattr(
                             inputs[item["question_id"]].tagging_context,
@@ -1230,6 +1230,8 @@ def _run_knowledge_link_job(
                 response = _send_link_request(
                     context, link_gateway, request, summary, repair=round_number == 2,
                     limit=request_limit if mode == 'missing_links' else None,
+                    material_images={i['question_id']: prompt_inputs[i['question_id']].images for i in batch
+                                     if prompt_inputs[i['question_id']].images},
                     question_sources=({str(item['question_id']): inputs[item['question_id']].source_content_hash
                                        for item in batch} if mode == 'missing_links' else None),
                 ) or {}
@@ -1745,7 +1747,7 @@ def _run_knowledge_link_job(
 
 
 def _complete_intake_classification(*, context, question_bank_db_path, data_root,
-        link_gateway=None, taxonomy_governance=None, prior_summary):
+        link_gateway=None, taxonomy_governance=None, source_materials=None, prior_summary):
     from question_bank.services.intake_classification import (
         build_completion_work, apply_completion, save_marker, markers)
     authorization = context.payload.get('authorization') or {}
@@ -1761,7 +1763,9 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
         summary.update(not_sent=ids, stop_category='cancelled')
         return summary
     governance = taxonomy_governance or TaxonomyGovernance(knowledge_graph_db_path=question_bank_db_path)
-    work, catalogues = build_completion_work(question_bank_db_path, data_root, ids, governance)
+    material_images = {}
+    work, catalogues = build_completion_work(question_bank_db_path, data_root, ids, governance,
+        material_images=material_images, source_materials=source_materials)
     limit = max(0, int(authorization.get('classification_request_limit') or 0))
     with connect(question_bank_db_path, data_root=data_root) as conn:
         previous = markers(conn, ids)
@@ -1860,7 +1864,7 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
         try:
             response = _send_link_request(
                 context, link_gateway, request, summary, limit=max(0, limit - len(used_requests)),
-                save_markers=save_markers,
+                save_markers=save_markers, material_images=material_images,
             ) or {}
             response_ready = True
             if getattr(link_gateway, 'reused_saved_response', False):

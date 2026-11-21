@@ -10,6 +10,7 @@ from typing import Any
 from backend.document_parsing.question_blocks import (
     _extract_choice_answer_sequence,
     _question_type_hints_from_section_headings,
+    apply_printed_section_score,
     flag_question_number_gaps,
     flatten_answer_blocks,
     image_paths_from_rich_text,
@@ -109,6 +110,10 @@ def parse_docx_question_blocks(
         if document_text_out is not None:
             document_text_out.append(text)
     blocks = parse_plain_question_blocks(text)
+    section_scores: dict[str, str] = {}
+    _question_type_hints_from_section_headings(text, section_scores=section_scores)
+    for block in blocks:
+        apply_printed_section_score(block, section_scores.get(block["question_id"][1:], ""))
     if rich_failed:
         for block in blocks:
             block.setdefault("parse_warnings", []).append("Word 图文结构未能完整读取，当前为文字提取结果；请核对配图、公式与题目边界。")
@@ -186,8 +191,9 @@ def _extract_rich_question_blocks(
         rich_blocks_plain_text(flatten_answer_blocks(answer_map)),
         question_numbers=question_numbers,
     )
+    section_scores: dict[str, str] = {}
     section_hints = _question_type_hints_from_section_headings(
-        rich_blocks_plain_text(extracted.rich_paragraphs)
+        rich_blocks_plain_text(extracted.rich_paragraphs), section_scores=section_scores,
     )
     blocks: list[dict[str, Any]] = []
     for number_key in sorted(question_map, key=numeric_key):
@@ -203,6 +209,11 @@ def _extract_rich_question_blocks(
         )
         if block:
             source_answers = answer_map.get(number_key, []) if isinstance(answer_map, dict) else []
+            if preserve_preview_xml:
+                from question_bank.services.rich_content_service import strip_leading_question_number
+                block["question_blocks"] = strip_leading_question_number(question_map[number_key], str(number))
+                block["answer_blocks"] = strip_leading_question_number(source_answers, str(number))
+            apply_printed_section_score(block, section_scores.get(str(number), ""))
             warnings: list[str] = [str(warning) for p in [*(question_map.get(number_key) or []), *source_answers] for warning in p.get("parse_warnings", [])]
             question_parts = subq_mark_labels(block.get("question_text", ""))
             answer_parts = set(re.findall(r"【小题\s*(\d+)】", rich_blocks_plain_text(source_answers)))

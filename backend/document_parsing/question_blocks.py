@@ -346,20 +346,51 @@ def _split_local_question_answer_text(doc_text: str) -> tuple[str, str]:
     return text, ""
 
 
-def _question_type_hints_from_section_headings(doc_text: str) -> dict[str, str]:
+_EACH_QUESTION_SCORE = re.compile(r"每\s*(?:小|道)?\s*题\s*(?:为|计)?\s*(\d+(?:\.\d+)?)\s*分")
+
+
+def _question_type_hints_from_section_headings(
+    doc_text: str, *, section_scores: dict[str, str] | None = None,
+) -> dict[str, str]:
     question_text, _ = _split_local_question_answer_text(doc_text)
     current_type = ""
+    current_score = ""
+    in_heading = False
     hints: dict[str, str] = {}
     for line in question_text.splitlines():
         value = str(line or "").strip()
         heading_type = question_section_type(value)
-        if heading_type is None:
-            number = _extract_question_marker_number(value)
-            if number is not None and current_type:
-                hints.setdefault(str(number), current_type)
+        if heading_type is not None:
+            current_type = heading_type
+            current_score = ""
+            in_heading = True
+        number = None if heading_type is not None else _extract_question_marker_number(value)
+        if number is None and in_heading:
+            score = _EACH_QUESTION_SCORE.search(value)
+            if score:
+                current_score = score[1]
+        if heading_type is not None:
             continue
-        current_type = heading_type
+        if number is not None:
+            in_heading = False
+            if current_type:
+                hints.setdefault(str(number), current_type)
+            if section_scores is not None and current_score:
+                section_scores.setdefault(str(number), current_score)
     return hints
+
+
+def apply_printed_section_score(block: dict[str, Any], points: str) -> None:
+    """Keep a printed per-item score with the material when its section heading is removed."""
+    stem = str(block.get("question_text") or "").strip()
+    if not points or not stem or re.match(r"^(?:\d+\s*[.．、]\s*)?[（(]\s*(?:本题\s*)?\d+(?:\.\d+)?\s*分\s*[)）]", stem):
+        return
+    label = f"（{points}分）"
+    for key in ("question_text", "text", "question_html"):
+        if block.get(key):
+            block[key] = label + "\n" + block[key]
+    if block.get("question_blocks"):
+        block["question_blocks"] = [{"text": label}, *block["question_blocks"]]
 
 
 def _local_answer_section_text(doc_text: str) -> str:

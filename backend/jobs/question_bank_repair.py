@@ -1069,7 +1069,7 @@ def missing_link_question_ids(items, *, failed_ids: set[int] | None = None) -> l
 def run_missing_link_requests(*, context: JobContext, question_bank_db_path: Path,
         data_root: Path, link_runner: Callable, link_gateway_factory: Callable,
         taxonomy_governance: Any, items, link_ids: list[int],
-        authorization: dict[str, Any]) -> dict[str, Any]:
+        authorization: dict[str, Any], source_materials=None) -> dict[str, Any]:
     """Send the B missing-links batches for the selected question ids."""
     link_bound = link_request_bound(item for item in items if item['id'] in link_ids)
     child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
@@ -1077,7 +1077,8 @@ def run_missing_link_requests(*, context: JobContext, question_bank_db_path: Pat
             'request_limit': min(link_bound, int(authorization.get('request_limit', link_bound)))}})
     return link_runner(context=child, question_bank_db_path=question_bank_db_path,
             data_root=data_root, link_gateway=link_gateway_factory(),
-            taxonomy_governance=taxonomy_governance)
+            taxonomy_governance=taxonomy_governance,
+            **({"source_materials": source_materials} if source_materials else {}))
 
 
 def _repair_request_ids(items):

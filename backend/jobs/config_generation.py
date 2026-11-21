@@ -978,6 +978,7 @@ def _run_config_generation_job_impl(
                 ),
             )
 
+    sources: tuple[ConfigQuestionAnalysisSource, ...] = ()
     if not resuming_targeted and not (
         not targeted_mode and previous_artifact is not None
         and previous_artifact.bundle.status == "succeeded"
@@ -1320,6 +1321,10 @@ def _run_config_generation_job_impl(
             else:
                 payload = structure
         else:
+            if not sources and not local_only and any(b.get("_original_pdf_answer_crop") for b in confirmed_blocks):
+                sources, _ = config_analysis_source_questions(
+                    confirmed_blocks, question_images or {}, curriculum_volume_id=curriculum_volume_id, volume=volume,
+                )
             intake_classified = _run_exam_paper_intake(
                 context=context,
                 session_id=session_id,
@@ -1336,6 +1341,7 @@ def _run_config_generation_job_impl(
                 asset_decisions=asset_decisions,
                 type_overrides=_intake_type_overrides(confirmed_blocks),
                 confirmed_duplicates=_intake_confirmed_duplicates(decisions),
+                source_questions=sources,
             )
             if not targeted_mode:
                 persist_intake_result(db, session_id, intake_classified)
@@ -1905,6 +1911,7 @@ def _run_exam_paper_intake(
     asset_decisions: Sequence[AmbiguousAssetDecision] = (),
     type_overrides: Mapping[str, str] | None = None,
     confirmed_duplicates: Mapping[str, int] | None = None,
+    source_questions: Sequence[ConfigQuestionAnalysisSource] = (),
     link_runner: Callable[..., dict[str, object]] | None = None,
     link_gateway_factory: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
@@ -2052,6 +2059,13 @@ def _run_exam_paper_intake(
         context.report(0.82, "question_bank_links", "正在补关联与缺项分类")
         link_attempted = True
         try:
+            # Old bank records can keep the whole PDF crop. For this import the
+            # model reads the material attached to the successfully adopted question.
+            pdf_material = {s.source_question_ref: s.question for s in source_questions
+                            if s.question.original_pdf_answer_crop}
+            source_materials = {item["question_id"]: pdf_material[item["source_question_ref"]]
+                                for item in adoption_results if item["question_id"] in link_ids
+                                and item.get("source_question_ref") in pdf_material}
             link_outcome = run_missing_link_requests(
                 context=context,
                 question_bank_db_path=Path(question_bank_db_path),
@@ -2061,6 +2075,7 @@ def _run_exam_paper_intake(
                 taxonomy_governance=taxonomy_governance,
                 items=link_items,
                 link_ids=link_ids,
+                source_materials=source_materials,
                 authorization={
                     "request_limit": int(authorization.get("request_limit") or 0),
                     "confirmed": True,

@@ -162,7 +162,7 @@ def initial_no_match(connection, question, field, reason, candidates, *, point_i
             taxonomy_revision=contract.get('taxonomy_revision'))})
 
 
-def build_completion_work(db_path, data_root, ids, governance):
+def build_completion_work(db_path, data_root, ids, governance, *, material_images=None, source_materials=None):
     from backend.jobs.question_bank_repair import load_inputs_by_volume
     from question_bank.solution_evidence.part_assessments import load_profiles
     from question_bank.solution_evidence.knowledge_links import load_point_links, reviewed_skill_points
@@ -235,10 +235,13 @@ def build_completion_work(db_path, data_root, ids, governance):
                                     for link in existing_links)):
                     add('skills', pid, part['part_id'], point)
         if units:
+            from question_bank.training_criteria.adapters import model_question_material
+            material = (source_materials or {}).get(qid, question)
+            if material_images is not None and material.images:
+                material_images[qid] = material.images
             work.append({'question_id': qid, 'source_hash': question.source_content_hash,
                 'evidence_version_id': version, 'graph_release_id': release.release_id,
-                'question_text': question.tagging_context.question_text,
-                'answer_text': question.tagging_context.answer_text,
+                **model_question_material(material),
                 'question_type': question.tagging_context.question_type,
                 'units': units})
     return work, catalogues

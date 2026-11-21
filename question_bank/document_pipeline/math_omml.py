@@ -123,6 +123,7 @@ _ESCAPED_CHARS = {"%": "%", "&": "&", "#": "#", "_": "_", "$": "$",
 _SPACING_COMMANDS = {"quad": " ", "qquad": "  ", "enspace": " ",
                      "thinspace": " ", "hspace": " "}
 _IGNORED_COMMANDS = {"displaystyle", "limits", "nolimits", "textstyle",
+                     *(size + side for size in ("big", "Big", "bigg", "Bigg") for side in ("", "l", "m", "r")),
                      "scriptstyle", "mathstrut", "strut", "protect"}
 # 吃掉一个 {...} 参数但不产出的命令（占位/间距尺寸）。
 _GROUP_CONSUMING_EMPTY_COMMANDS = {"hspace", "vphantom", "hphantom", "phantom"}
@@ -353,14 +354,29 @@ def parse_restricted_latex(source: str) -> _MathNode:
         clean = clean[1:-1].strip()
     # MinerU 偶发在公式内部混入多余的 $ 定界符（嵌套/空 $$ 段），剥掉再解析。
     clean = clean.replace("$", "").strip()
+    if len(clean) > 20_000:
+        raise RestrictedMathError("expression is too long")
+    if r"\begin{cases}" in clean:
+        parts = re.fullmatch(r"(.*?)\\begin\{cases\}(.*?)\\end\{cases\}(.*)", clean, re.S)
+        if not parts:
+            raise RestrictedMathError("piecewise expression is incomplete")
+        before, body, after = parts.groups()
+        rows = []
+        for row in body.strip().removesuffix(r"\\").split(r"\\"):
+            cells = [parse_restricted_latex(cell) for cell in re.split(r"(?<!\\)&", row)]
+            rows.append(_MathNode("case_row", children=tuple(cells)))
+        children = [_MathNode("cases", children=tuple(rows))]
+        if before.strip():
+            children.insert(0, parse_restricted_latex(before))
+        if after.strip():
+            children.append(parse_restricted_latex(after))
+        return _MathNode("row", children=tuple(children))
     if "\\begin" in clean:
         # MinerU 常用 array/cases 包裹简单内容（如 \begin{array}{rl}{BD=}&{6}），
         # 拆壳后交给普通解析，单元格分隔符 & 和换行 \\ 一律成空格。
         clean = _MATRIX_ENV_BEGIN.sub(" ", clean)
         clean = _MATRIX_ENV_END.sub(" ", clean)
         clean = clean.replace("\\\\", " ").replace("&", " ").strip()
-    if len(clean) > 20_000:
-        raise RestrictedMathError("expression is too long")
     if any(marker in clean for marker in ("\\begin", "\\end", "\\input", "\\include", "\\write", "\\def")):
         raise RestrictedMathError("executable or document-level LaTeX is forbidden")
     return _Parser(clean).parse()
@@ -418,6 +434,10 @@ def build_math_expression(
 
 
 def _mathml(node: _MathNode) -> str:
+    if node.kind == "cases":
+        rows = "".join("<mtr>" + "".join(f"<mtd>{_mathml(cell)}</mtd>" for cell in row.children)
+                       + "</mtr>" for row in node.children)
+        return '<mrow><mo stretchy="true">{</mo><mtable>' + rows + "</mtable></mrow>"
     if node.kind == "row":
         return f"<mrow>{''.join(_mathml(child) for child in node.children)}</mrow>"
     if node.kind == "number":
@@ -455,6 +475,11 @@ def _mathml(node: _MathNode) -> str:
 
 
 def _omml(node: _MathNode) -> str:
+    if node.kind == "cases":
+        rows = "".join("<m:mr>" + "".join(f"<m:e>{_omml(cell)}</m:e>" for cell in row.children)
+                       + "</m:mr>" for row in node.children)
+        return ('<m:d><m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr>'
+                '<m:e><m:m>' + rows + '</m:m></m:e></m:d>')
     if node.kind == "row":
         return "".join(_omml(child) for child in node.children)
     if node.kind in {"number", "identifier", "operator"}:
