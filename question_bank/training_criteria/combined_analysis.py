@@ -169,6 +169,35 @@ class ConfirmedQuestionAdoptionLink:
         object.__setattr__(self, "confirmed_by", actor)
 
 
+def locate_reference_process_notes(
+    raw_notes: Sequence[Mapping[str, Any]], evidence: Mapping[str, Any]
+) -> tuple[dict[str, str], ...]:
+    """Bind to the model's original targets before objective-answer normalization."""
+    notes: list[dict[str, str]] = []
+    for raw in raw_notes:
+        label = raw["part_label"].strip()
+        target = raw["step_target"].strip()
+        parts = [part for part in evidence["parts"] if part["label"] == label]
+        if len(parts) != 1:
+            candidates = parts or evidence["parts"]
+            parts = candidates if len(candidates) == 1 else [
+                part for part in candidates if target and any(point["target"] == target for point in part["evidence_points"])
+            ]
+        part = parts[0] if len(parts) == 1 else None
+        points = [p for p in part["evidence_points"] if target and p["target"] == target] if part else []
+        message = raw["message"].strip()
+        if not message:
+            raise ValueError("参考答案过程提醒缺少疑点说明")
+        note = {
+            "part_id": part["part_id"] if part else "",
+            "evidence_point_id": points[0]["evidence_point_id"] if len(points) == 1 else "",
+            "message": message,
+        }
+        if note not in notes:
+            notes.append(note)
+    return tuple(notes)
+
+
 @dataclass(frozen=True, slots=True)
 class DeferredCombinedAnalysisItem:
     source_question_ref: str
@@ -191,6 +220,7 @@ class DeferredCombinedAnalysisItem:
     # stored analysis. Adoption must not write it back onto the canonical.
     reused_from_question_id: int | None = None
     question_type_labels: Mapping[str, Any] | None = None
+    reference_process_notes: tuple[Mapping[str, str], ...] = ()
     _checkpoint_resolver: FineTermResolver | None = field(default=None, repr=False, compare=False)
     _checkpoint_data: Mapping[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -488,6 +518,9 @@ class DeferredCombinedAnalysisItem:
         if self.question_type_labels is not None:
             payload["schema_version"] = "deferred-combined-analysis-item-v8"
             payload["question_type_labels"] = dict(self.question_type_labels)
+        if self.reference_process_notes:
+            payload["schema_version"] = "deferred-combined-analysis-item-v9"
+            payload["reference_process_notes"] = [dict(note) for note in self.reference_process_notes]
         return {**payload, "content_hash": _hash_payload(payload)}
 
     def to_checkpoint_dict(self) -> Mapping[str, Any]:
@@ -562,17 +595,20 @@ class DeferredCombinedAnalysisItem:
                 raise ValueError(
                     "deferred analysis item fields do not match the contract"
                 )
-        elif version in {"deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8"}:
+        elif version in {"deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8", "deferred-combined-analysis-item-v9"}:
             v7_base = {
                 *common_keys,
                 "taxonomy_audit",
                 "reference_assessment",
                 "reference_assessment_reason",
-                *( {"reused_from_question_id"} if version.endswith("-v7") else {"question_type_labels"} ),
+                {"deferred-combined-analysis-item-v7": "reused_from_question_id",
+                 "deferred-combined-analysis-item-v8": "question_type_labels",
+                 "deferred-combined-analysis-item-v9": "reference_process_notes"}[version],
             }
             submitted_keys = {str(key) for key in payload}
             if not v7_base.issubset(submitted_keys) or not submitted_keys.issubset(
                 v7_base | {"part_assessments", "question_type_suggestion", "reused_from_question_id"}
+                | ({"question_type_labels"} if version.endswith("-v9") else set())
             ):
                 raise ValueError(
                     "deferred analysis item fields do not match the contract"
@@ -605,7 +641,7 @@ class DeferredCombinedAnalysisItem:
         )
         taxonomy_audit = (
             _normalize_taxonomy_audit(payload.get("taxonomy_audit"))
-            if version in {"deferred-combined-analysis-item-v3", "deferred-combined-analysis-item-v4", "deferred-combined-analysis-item-v5", "deferred-combined-analysis-item-v6", "deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8"}
+            if "taxonomy_audit" in payload
             else _legacy_taxonomy_audit(normalized_tag)
         )
         item = cls(
@@ -626,23 +662,16 @@ class DeferredCombinedAnalysisItem:
             solution_evidence_payload=dict(raw_evidence),
             parsed_evidence=evidence,
             taxonomy_audit=taxonomy_audit,
-            reference_assessment=(
-                str(payload.get("reference_assessment") or "insufficient")
-                if version in {"deferred-combined-analysis-item-v4", "deferred-combined-analysis-item-v5", "deferred-combined-analysis-item-v6", "deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8"}
-                else "insufficient"
-            ),
-            reference_assessment_reason=(
-                str(payload.get("reference_assessment_reason") or "")
-                if version in {"deferred-combined-analysis-item-v4", "deferred-combined-analysis-item-v5", "deferred-combined-analysis-item-v6", "deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8"}
-                else ""
-            ),
+            reference_assessment=str(payload.get("reference_assessment") or "insufficient") if not version.endswith("-v2") else "insufficient",
+            reference_assessment_reason=str(payload.get("reference_assessment_reason") or "") if not version.endswith("-v2") else "",
+            reference_process_notes=tuple(dict(note) for note in payload.get("reference_process_notes", ())),
             model_name=str(payload.get("model_name") or ""),
             question_type_suggestion=(
                 dict(payload["question_type_suggestion"])
                 if isinstance(payload.get("question_type_suggestion"), Mapping)
                 else None
             ),
-            question_type_labels=(dict(payload["question_type_labels"]) if version.endswith("-v8") else None),
+            question_type_labels=(dict(payload["question_type_labels"]) if "question_type_labels" in payload else None),
             reused_from_question_id=(
                 int(payload["reused_from_question_id"])
                 if "reused_from_question_id" in payload
@@ -1062,6 +1091,10 @@ class DeferredCombinedAnalysisBundle:
             for item in self.items
         ]
         meta["reference_assessments"] = assessments
+        notes = {item.source_question_ref: [dict(note, reviewed=False) for note in item.reference_process_notes]
+                 for item in self.items if item.reference_process_notes}
+        if notes:
+            payload["rubric"]["reference_process_notes"] = notes
         for item in assessments:
             if item["assessment"] == "conflict":
                 meta.setdefault("warnings", []).append(
@@ -1935,6 +1968,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 raise ValueError(
                     "combined response solution_evidence is invalid"
                 )
+            process_notes = locate_reference_process_notes(raw.get("reference_process_notes", ()), raw_evidence)
             validation_category = "question_type_labels"
             raw = normalize_question_type_result(question, {**dict(raw), "tag_analysis": raw_tag})
             raw_tag = raw["tag_analysis"]
@@ -2002,6 +2036,7 @@ class DeferredCombinedQuestionAnalysisModule:
             taxonomy_audit=taxonomy_audit,
             reference_assessment=reference_assessment,
             reference_assessment_reason=reference_assessment_reason,
+            reference_process_notes=process_notes,
             question_type_suggestion=suggestion_audit,
             question_type_labels=(raw["question_type_labels"] if question.taxonomy_contract.get("question_type_mode") is True else None),
             model_name=model_name,

@@ -156,8 +156,14 @@ describe('ConfigSaveResult', () => {
       message: 'timeout', details: {}, requestId: 'safe', retryable: false })
     const unknown = editor()
     unknown.total_score = null
+    unknown.rows[0]!.reference_notes = [
+      { id: '1', scope: 'step', message: '原解缺少全等依据' },
+      { id: '2', scope: 'part', message: '根号中的线段名称需核对' },
+    ]
+    unknown.rows[0]!.reviewed_reference_notes = []
     Object.assign(unknown.rows[0]!, { score: null, question_max_score: null, part_max_score: null, question_type: 'choice' })
-    const authoritative = { ...unknown, revision: 'b'.repeat(64), rows: unknown.rows.map(row => ({ ...row, standard_answer: '本地答案' })) }
+    const authoritative = { ...unknown, revision: 'b'.repeat(64), rows: unknown.rows.map(row => ({
+      ...row, standard_answer: '本地答案', reviewed_reference_notes: ['1'] })) }
     const loader = vi.fn<() => Promise<ConfigEditorResponse>>()
       .mockRejectedValueOnce(timeout)
       .mockResolvedValueOnce(unknown)
@@ -165,6 +171,14 @@ describe('ConfigSaveResult', () => {
     const saver = vi.fn(async () => { throw timeout })
     const mounted = await mountView({ saver, loader,
       initialEditor: unknown, originalScores: true })
+    const noteBoxes = mounted.host.querySelectorAll<HTMLInputElement>('.rubric-reference-note input[type="checkbox"]')
+    expect(noteBoxes).toHaveLength(2)
+    expect(mounted.host.querySelector('.rubric-unit-card--reference-pending')).not.toBeNull()
+    noteBoxes[0]!.click()
+    await nextTick()
+    expect(mounted.workspace.effectiveEditorRows[0]?.reviewed_reference_notes).toEqual(['1'])
+    expect(mounted.host.querySelector('.rubric-unit-card--reference-pending')).toBeNull()
+    expect(mounted.host.querySelector('.rubric-reference-note--pending')?.textContent).toContain('根号')
     mounted.host.querySelector<HTMLButtonElement>('.rubric-unit-card__preview')!.click()
     await nextTick()
     mounted.host.querySelector<HTMLButtonElement>('button[aria-label="编辑评分点与达成规则"]')!.click()

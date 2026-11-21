@@ -365,6 +365,7 @@ class ConfigEditorEditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     row_id: str = Field(min_length=1, max_length=64)
+    reviewed_reference_notes: list[str] | None = None
     score: float | None = Field(default=None, allow_inf_nan=False)
     core_goal: str | None = Field(default=None, max_length=20_000)
     equivalent_rules: list[str] | None = Field(default=None, max_length=200)
@@ -519,6 +520,12 @@ class EditorEvidenceResponse(BaseModel):
     operation_id: str | None = None
 
 
+class ReferenceNoteResponse(BaseModel):
+    id: str
+    scope: Literal["step", "part", "question"]
+    message: str
+
+
 class ConfigEditorRowResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -546,6 +553,8 @@ class ConfigEditorRowResponse(BaseModel):
     equivalent_rules: list[str] = Field(default_factory=list)
     answer_kind: Literal["fixed", "conditions"] = "fixed"
     evidence: EditorEvidenceResponse | None = None
+    reference_notes: list[ReferenceNoteResponse] = Field(default_factory=list)
+    reviewed_reference_notes: list[str] = Field(default_factory=list)
 
 
 class ConfigEditorIssueResponse(BaseModel):

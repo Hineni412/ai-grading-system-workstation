@@ -552,6 +552,7 @@ def _editor_edits(values: list[Any]) -> tuple[ConfigEditorEdit, ...]:
                         "deduction_rules",
                         "part_deduction_rules",
                         "equivalent_rules",
+                        "reviewed_reference_notes",
                     }
                     and value is not None
                     else value

@@ -4,7 +4,7 @@ import copy
 import hashlib
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from backend.config_generation.normalization import validate_generated_config
@@ -49,6 +49,8 @@ class ConfigEditorRow:
     answer_kind: Literal["fixed", "conditions"] = "fixed"
     question_max_score: float | None = None
     part_max_score: float | None = None
+    reference_notes: tuple[dict[str, str], ...] = ()
+    reviewed_reference_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +68,7 @@ class ConfigEditorEdit:
     deduction_rules: tuple[str, ...] | None = None
     part_deduction_rules: tuple[str, ...] | None = None
     final_answer_rule: str | None = None
+    reviewed_reference_notes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +168,7 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
 
     for question in rubric_questions:
         question_id = str(question["question_id"])
+        start = len(rows)
         question_type = str(question.get("question_type") or "")
         answer_question = answer_map.get(question_id, {})
         parts = _dict_list(question.get("parts"))
@@ -201,6 +205,7 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                     final_answer_rule=final_rule if question_type in _SOLUTION_TYPES else "",
                 )
             )
+            _attach_reference_notes(rows, start, question, payload["rubric"])
             continue
 
         for part_index, part in enumerate(parts):
@@ -278,7 +283,33 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                         final_answer_rule=(part_final_rule if question_type in _SOLUTION_TYPES else "") if is_first else "",
                     )
                 )
+        _attach_reference_notes(rows, start, question, payload["rubric"])
     return rows
+
+
+def _attach_reference_notes(rows: list[ConfigEditorRow], start: int, question: dict, rubric: dict) -> None:
+    notes = rubric.get("reference_process_notes", {}).get(question["question_id"], ())
+    if not notes:
+        return
+    parts = _dict_list(question.get("parts"))
+    by_evidence = {part.get("evidence_part_id") or part["part_id"]: part for part in parts}
+    indices = {(rows[i].part_id, rows[i].step_id): i for i in range(start, len(rows))}
+    for number, note in enumerate(notes, 1):
+        part = by_evidence.get(note["part_id"])
+        index, scope = start, "question"
+        if part:
+            part_id = str(part["part_id"])
+            index = next(i for (pid, _), i in indices.items() if pid == part_id)
+            scope = "part"
+            matching = [step for step in _dict_list(part.get("steps"))
+                        if note["evidence_point_id"] in (step.get("evidence_point_ids") or [])]
+            if len(matching) == 1:
+                index, scope = indices[(part_id, str(matching[0]["step_id"]))], "step"
+        note_id = str(number)
+        row = rows[index]
+        rows[index] = replace(row,
+            reference_notes=(*row.reference_notes, {"id": note_id, "scope": scope, "message": note["message"]}),
+            reviewed_reference_notes=(*row.reviewed_reference_notes, note_id) if note["reviewed"] else row.reviewed_reference_notes)
 
 
 def apply_config_editor_changes(
@@ -304,6 +335,7 @@ def apply_config_editor_changes(
     rows = project_config_editor(candidate)
     row_map = {row.row_id: row for row in rows}
     seen: set[str] = set()
+    review_only = bool(edits) and not commands
     policy_question_ids = {
         str(question.get("question_id"))
         for question in _questions(candidate, "rubric")
@@ -320,6 +352,18 @@ def apply_config_editor_changes(
             raise ConfigEditorValidationError(
                 (_issue("unknown_row_id", "edits.row_id", "The editor row no longer exists.", row_id=edit.row_id),)
             )
+        if edit.reviewed_reference_notes is not None:
+            selected = set(edit.reviewed_reference_notes)
+            if selected.difference(note["id"] for note in row.reference_notes):
+                raise ConfigEditorValidationError((_issue("unknown_reference_note", "reviewed_reference_notes",
+                    "这条参考答案提醒不在当前评分行。", row_id=row.row_id),))
+            notes = candidate["rubric"].get("reference_process_notes", {}).get(row.question_id, [])
+            for note in row.reference_notes:
+                notes[int(note["id"]) - 1]["reviewed"] = note["id"] in selected
+            if edit == ConfigEditorEdit(row_id=edit.row_id, reviewed_reference_notes=edit.reviewed_reference_notes,
+                                        answer_only_max_score_provided=edit.answer_only_max_score_provided) and not _answer_only_edit_provided(edit):
+                continue
+        review_only = False
         if row.question_type in _SOLUTION_TYPES and (
             _answer_only_edit_provided(edit)
             or any(
@@ -333,6 +377,8 @@ def apply_config_editor_changes(
             policy_question_ids.add(row.question_id)
         _apply_edit(candidate, row, edit)
 
+    if review_only:
+        return candidate
     _aggregate_scores(candidate)
     for question_id in policy_question_ids:
         question = _question_by_id(candidate, "rubric", question_id)

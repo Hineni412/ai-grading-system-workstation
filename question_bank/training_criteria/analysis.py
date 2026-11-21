@@ -3803,6 +3803,10 @@ def combined_response_format(
             "enum": ["consistent", "conflict", "insufficient"],
         }
         item_properties["reference_assessment_reason"] = {"type": "string"}
+        item_properties["reference_process_notes"] = {
+            "type": "array",
+            "items": _output_object({key: {"type": "string"} for key in ("part_label", "step_target", "message")}),
+        }
         item_properties["solution_evidence"] = _solution_evidence_schema(
             knowledge_ids=tuple(
                 term for term in ids.get("knowledge", ()) if not is_type_key(term)
@@ -4356,7 +4360,7 @@ def _normalize_legacy_analysis_result(raw: Mapping[str, Any], question_id: int) 
         # Some compatible providers place reference assessment inside evidence.
         # Move metadata without changing any answer or mathematical condition.
         evidence = dict(evidence)
-        for field_name in ("reference_assessment", "reference_assessment_reason"):
+        for field_name in ("reference_assessment", "reference_assessment_reason", "reference_process_notes"):
             if field_name in evidence:
                 value = evidence.pop(field_name)
                 if field_name in item and item[field_name] != value:
@@ -4437,6 +4441,10 @@ def _try_merge_duplicate_results(
     ]
     if evidence_copies:
         merged["solution_evidence"] = _merge_solution_evidences(evidence_copies)
+    if any("reference_process_notes" in item for item in group):
+        merged["reference_process_notes"] = _ordered_unique_values(
+            note for item in group for note in item.get("reference_process_notes", [])
+        )
     assessments = [
         str(item.get("reference_assessment") or "").strip()
         for item in group
