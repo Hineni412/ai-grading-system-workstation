@@ -1898,6 +1898,10 @@ class ConfigSourceService:
                 block["semantic_source"] = "images"
             else:
                 block.setdefault("semantic_source", "text")
+            if metadata.answer_safe_filename:
+                block["answer_semantic_source"] = (
+                    "images" if metadata.answer_safe_filename.lower().endswith(".pdf") else "text"
+                )
             for kind in ("question", "answer"):
                 replacements = {
                     raw_path: str(source_dir / Path(raw_path).name)

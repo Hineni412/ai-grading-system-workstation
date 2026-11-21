@@ -908,6 +908,9 @@ def question_analysis_input_from_config_source(
 ) -> QuestionAnalysisInput:
     """Adapt an in-memory config question/answer block without writing it first."""
     image_semantics = source.get("semantic_source") == "images"
+    has_answer_image = any(image.role == "answer" for image in images)
+    default_answer_source = "images" if image_semantics else "text"
+    image_answer = source.get("answer_semantic_source", default_answer_source) == "images"
     if image_semantics:
         if not any(image.role == "question" for image in images):
             raise ValueError("PDF 题目缺少题干裁图，不能用识别文字代替完整题面分析")
@@ -918,7 +921,7 @@ def question_analysis_input_from_config_source(
         source = {
             **source,
             "question_text": "题目内容以随附的题干图像为准，请从图像读取完整题目、选项、公式与小问。",
-            "answer_text": "参考答案以随附答案图像为准。" if any(image.role == "answer" for image in images) else "",
+            "answer_text": "参考答案以随附答案图像为准。" if has_answer_image else "",
             "text": "", "content": "", "stem": "",
             "reference_answer": "", "answer": "", "canonical_answer": "",
             "rich_question_blocks": (), "question_blocks": (),
@@ -957,6 +960,7 @@ def question_analysis_input_from_config_source(
     return QuestionAnalysisInput(
         question_id=int(question_id),
         semantic_source="images" if image_semantics else "text",
+        answer_semantic_source="images" if image_answer else "text",
         question_type_confirmed=(
             source.get("question_type_confirmed") is True
         ),

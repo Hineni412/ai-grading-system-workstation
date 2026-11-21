@@ -13,6 +13,7 @@ from question_bank.stored_json import load_stored_json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from question_bank.solution_evidence.repository import (
 )
 from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
 from question_bank.training_criteria.analysis import (
+    QuestionAnalysisInput,
     solution_evidence_source_content_hash,
 )
 from question_bank.training_criteria.versioning import TrainingCriterionModule
@@ -82,6 +84,7 @@ def exam_original_key(question: Mapping[str, Any], *, data_root: Path,
 
 
 _OPTION_CHARACTERS = frozenset("ABCDEFGH")
+_IMAGE_MARKER = re.compile(r"\[\[IMAGE:([^\]|]*?)(?:\|[^\]]*)?\]\]", re.I | re.S)
 _OPTION_SEQUENCE = r"[A-Ha-h](?:\s*[,，、]?\s*[A-Ha-h])*"
 # Whole-answer form: optional 答案/【答案】/答 prefix, then only option letters.
 _BARE_OPTION_ANSWER = re.compile(
@@ -143,6 +146,29 @@ def answers_conflict(left: object, right: object, *, data_root: Path) -> bool:
     return not first or not second or first != second
 
 
+def source_answers_conflict(bank_answer: str, question: QuestionAnalysisInput, *, data_root: Path) -> bool:
+    """Compare the stored answer to the answer material used for this analysis."""
+    if question.answer_semantic_source != "images":
+        return answers_conflict(bank_answer, question.tagging_context.answer_text, data_root=data_root)
+
+    from PIL import Image
+    from question_bank.services.asset_path_service import resolve_question_bank_asset_path
+
+    paths = _IMAGE_MARKER.findall(bank_answer)
+    images = [image for image in question.images if image.role == "answer"]
+    if not images or len(paths) != len(images) or _IMAGE_MARKER.sub("", bank_answer).strip():
+        return True
+    for stored, incoming in zip(paths, images, strict=True):
+        try:
+            path = resolve_question_bank_asset_path(stored, data_root=data_root)
+            with Image.open(path) as saved, Image.open(BytesIO(incoming.content)) as proposed:
+                if saved.size != proposed.size or saved.convert("RGBA").tobytes() != proposed.convert("RGBA").tobytes():
+                    return True
+        except (OSError, ValueError):
+            return True
+    return False
+
+
 def _exam_original_text(question: Mapping[str, Any]) -> str:
     text = str(question.get("question_text") or "").strip()
     number = str(question.get("question_number") or "").strip()
@@ -177,9 +203,8 @@ def _question_content_key(question: Mapping[str, Any], *, data_root: Path,
         if rich_content is None and value.get("id"):
             rich_content = load_question_rich_content(int(value["id"]), data_root / "question_bank" / "rich_content")
         rich = rich_content or {}
-        marker = re.compile(r"\[\[IMAGE:([^\]|]*?)(?:\|[^\]]*)?\]\]", re.I | re.S)
-        stem_paths = marker.findall(str(value.get("question_text") or ""))
-        answer_paths = set(marker.findall(str(value.get("answer_text") or "")))
+        stem_paths = _IMAGE_MARKER.findall(str(value.get("question_text") or ""))
+        answer_paths = set(_IMAGE_MARKER.findall(str(value.get("answer_text") or "")))
         paths = value.get("image_paths", value.get("_image_paths")) or []
         if isinstance(paths, str):
             paths = json.loads(paths)
@@ -724,8 +749,7 @@ def reusable_analysis(
     if not canonical or not source_content_hash_matches(
             canonical[0], str(latest.get("source_content_hash") or ""), kind="solution_evidence"):
         return None
-    if answers_conflict(canonical[0].tagging_context.answer_text,
-                        target_question.tagging_context.answer_text, data_root=Path(data_root)):
+    if source_answers_conflict(canonical[0].tagging_context.answer_text, target_question, data_root=Path(data_root)):
         return None
     # 相同题面的排版变体允许重新锚定，但旧证据仍须对应规范题当前内容。
     if not teacher_confirmed_same:

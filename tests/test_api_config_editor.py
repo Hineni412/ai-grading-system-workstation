@@ -104,6 +104,68 @@ def _check_pdf_bank_copy(record, bank_root):
         solution, = {Path(path) for p in rich["answer_blocks"] for path in p["image_relationships"].values()}
         assert stem.is_relative_to(bank_root) and stem.read_bytes() == Path(record.private_question_files[qid]).read_bytes()
         assert solution.is_relative_to(bank_root) and solution.read_bytes() == Path(record.private_answer_files[qid]).read_bytes()
+    return db, {f"Q{number}": bank_id for bank_id, number, _, _ in copies}
+
+
+def _check_pdf_answer_reuse(db, bank_id, prepared):
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    from backend.config_workspace.sources import QuestionDecision
+    from backend.jobs.config_generation import config_analysis_source_questions, _reused_analysis_items
+    from question_bank.current_knowledge import CurrentFineTermResolver
+    from question_bank.solution_evidence import QuestionSolutionEvidence
+    from question_bank.solution_evidence.repository import SolutionEvidenceRepository
+    from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
+    from question_bank.training_criteria.analysis import solution_evidence_source_content_hash
+    from question_bank.training_criteria.combined_analysis import DeferredAnalysisFailure
+    from tests.current_knowledge_support import install_current_knowledge
+
+    root = db.parent.parent
+    install_current_knowledge(db, taxonomy_revision=12)
+    bank_question, = QuestionAnalysisInputLoader(db_path=db, data_root=root).load([bank_id])
+    evidence = QuestionSolutionEvidence.from_model_dict({
+        "schema_version": "question-solution-evidence-v2", "question_id": bank_id,
+        "parts": [{"part_id": "part-1", "label": "", "response_mode": "exact_objective",
+                   "canonical_answer": "37", "accepted_forms": [], "full_answer": "分母为37",
+                   "proof_obligations": [], "visual_requirements": [], "deduction_policy": ["分母写错则未达成"],
+                   "allow_alternative_methods": False, "evidence_points": [{
+                       "evidence_point_id": "point-1", "step_index": 1, "target": "写出分母",
+                       "justification": "题面给出17/37", "answer_anchor": "37", "observable_evidence": "37",
+                       "depends_on": [], "fine_term_links": [], "equivalent_rules": [], "counterexamples": [],
+                   }]}], "auxiliary_rules": [], "rationale": "原卷答案为37", "confidence": 1,
+    }, question_id=bank_id, source_content_hash=solution_evidence_source_content_hash(bank_question),
+       resolver=CurrentFineTermResolver.from_active_database(db))
+    SolutionEvidenceRepository(db).save(evidence, source_kind="combined_model",
+                                        source_reference="TEST-pdf-answer", created_by="TEST")
+    block = next(block for block in prepared.confirmed_blocks if block["question_id"] == "Q1")
+    original = prepared.question_images["Q1"]
+    decision = QuestionDecision(question_id="Q1", excluded=False, bank_match="same", bank_question_id=bank_id)
+
+    def reuse_with(answer_image):
+        encoded = None
+        if answer_image is not None:
+            body = BytesIO()
+            answer_image.save(body, format="PNG")
+            encoded = base64.b64encode(body.getvalue()).decode("ascii")
+        images = {"Q1": {**original, "answer": encoded}}
+        sources, _ = config_analysis_source_questions([block], images, curriculum_volume_id="bnu24-math-g8-upper",
+                                                     volume={})
+        return _reused_analysis_items(db, data_root=root, sources=sources, decisions=[decision],
+                                      operation_id="TEST-pdf-answer")["Q1"]
+
+    with Image.open(BytesIO(base64.b64decode(original["answer"]))) as image:
+        answer = image.convert("RGB")
+    # JPEG in the bank, lossless PNG at the source: different bytes, identical pixels.
+    reused = reuse_with(answer)
+    assert reused.reused_from_question_id == bank_id
+    assert reused.solution_evidence.parts[0].canonical_answer == "37"
+    # Change the answer itself without changing the question, prompt or teacher decision.
+    answer.paste("white", (0, 0, answer.width, answer.height))
+    ImageDraw.Draw(answer).text((1, 1), "38", fill="black")
+    blocked = reuse_with(answer)
+    assert isinstance(blocked, DeferredAnalysisFailure) and blocked.category == "duplicate_analysis_missing"
+    assert isinstance(reuse_with(None), DeferredAnalysisFailure)
 
 
 def _payload() -> dict:
@@ -869,7 +931,9 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         prepared_pdf = service.prepare_generation_input(source_record, [], "batched")
         _check_pdf_crops(paper_file, gold["regions"][paper_name], source_record, prepared_pdf, "question")
         _check_pdf_crops(key_file, gold["regions"][key_name], source_record, prepared_pdf, "answer")
-        _check_pdf_bank_copy(source_record, tmp_path / f"qb{case_number}")
+        bank_db, bank_ids = _check_pdf_bank_copy(source_record, tmp_path / f"qb{case_number}")
+        if paper_name == "compact.pdf":
+            _check_pdf_answer_reuse(bank_db, bank_ids["Q1"], prepared_pdf)
 
     old_pdf = replace(source_record, private_blocks=tuple(
         {**block, "pdf_boundaries_checked": True} for block in source_record.private_blocks))

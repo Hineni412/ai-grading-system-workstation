@@ -227,6 +227,7 @@ class QuestionAnalysisInput:
     reference_solution: Mapping[str, Any] = field(default_factory=dict)
     repair_context: Mapping[str, Any] = field(default_factory=dict)
     semantic_source: str = "text"
+    answer_semantic_source: Literal["text", "images"] = "text"
 
     def __post_init__(self) -> None:
         if self.semantic_source not in {"text", "images"}:

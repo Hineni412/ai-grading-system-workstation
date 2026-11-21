@@ -210,7 +210,7 @@ def source_duplicate_preview(
     from question_bank.services.duplicate_analysis_copy_service import (
         _final_choice_letters,
         analysis_source_exact_key,
-        answers_conflict,
+        source_answers_conflict,
     )
     from question_bank.services.question_identity import (
         reusable_same_question_analysis,
@@ -309,6 +309,8 @@ def source_duplicate_preview(
             }
             if kind == "answer_conflict" and bank_answer is not None:
                 entry["bank_answer_text"] = _plain_text(bank_answer, limit=300)
+                if source.question.answer_semantic_source == "images" and _IMAGE_MARKER.search(bank_answer):
+                    return entry
                 letters = _final_choice_letters(bank_answer)
                 # The override teachers apply when they pick the bank answer:
                 # bare option letters when the bank marks a final choice,
@@ -335,18 +337,10 @@ def source_duplicate_preview(
                 continue
             if exact_id is not None:
                 bank_id = int(exact_id)
-                if bank_id in linked_ids:
-                    items.append(item(source, "same_session", bank_id))
-                    continue
+                same_session = bank_id in linked_ids
                 bank_answer = str(meta.get(bank_id, {}).get("answer_text") or "")
-                source_answer = str(
-                    getattr(
-                        source.question.tagging_context, "answer_text", ""
-                    )
-                    or ""
-                )
-                if bank_answer and answers_conflict(
-                    bank_answer, source_answer, data_root=data_root
+                if (not same_session or source.question.answer_semantic_source == "images") and source_answers_conflict(
+                    bank_answer, source.question, data_root=data_root
                 ):
                     items.append(
                         item(
@@ -356,6 +350,9 @@ def source_duplicate_preview(
                             bank_answer=bank_answer,
                         )
                     )
+                    continue
+                if same_session:
+                    items.append(item(source, "same_session", bank_id))
                     continue
                 if (
                     reusable_same_question_analysis(
