@@ -19,6 +19,91 @@ from backend.api.dependencies import get_config_source_service
 from backend.config_workspace.sources import ConfigSourceService
 
 
+def _check_pdf_crops(pdf_path, expected, record, prepared, role):
+    """Compare the delivered pictures to ink owned by each question on the source pages."""
+    import base64
+    from io import BytesIO
+    from itertools import groupby
+
+    import fitz
+    from PIL import Image, ImageChops, ImageDraw
+
+    scale = fitz.Matrix(2, 2)
+    with fitz.open(pdf_path) as doc:
+        pages = []
+        for page in doc:
+            pix = page.get_pixmap(matrix=scale, colorspace=fitz.csGRAY, alpha=False)
+            pages.append(Image.frombytes("L", (pix.width, pix.height), pix.samples))
+        blocks = {b["question_id"]: b for b in record.private_blocks}
+        assert blocks.keys() == expected.keys(), pdf_path.name
+        for qid, gold in expected.items():
+            label = f"{pdf_path.name} {qid} {role}"
+            actual = blocks[qid]["pdf_regions"][role]
+            for pg, page_image in enumerate(pages, 1):
+                def covered(boxes):
+                    mask = Image.new("L", page_image.size)
+                    draw = ImageDraw.Draw(mask)
+                    for bbox in boxes:
+                        x0, y0, x1, y1 = (fitz.Rect(bbox) * scale).irect
+                        draw.rectangle((x0, y0, x1-1, y1-1), fill=255)
+                    return mask
+
+                wanted = covered(bbox for number, *bbox in gold if number == pg)
+                found = covered(part["bbox"] for part in actual if part["page"] == pg)
+                ink = page_image.point(lambda gray: 255 if gray < 235 else 0)
+                for name, a, b in (("遗漏", wanted, found), ("混入", found, wanted)):
+                    wrong = ImageChops.multiply(ink, ImageChops.subtract(a, b)).getbbox()
+                    assert wrong is None, f"{label} 第{pg}页{name}原卷内容，像素区域 {wrong}"
+
+            page_order = [page for page, _ in groupby(part["page"] for part in actual)]
+            expected_order = [page for page, _ in groupby(row[0] for row in gold)]
+            assert page_order == expected_order, f"{label} 应按 {expected_order} 页拼接，实际为 {page_order}"
+            # Read the exact encoded image prepared for analysis. Align its strips to the
+            # source first, then compare both light and dark strokes with JPEG tolerance.
+            strips = []
+            for part in actual:
+                box = (fitz.Rect(part["bbox"]) * scale).irect
+                strips.append(pages[part["page"] - 1].crop(tuple(box)))
+            original = Image.new("L", (max(s.width for s in strips), sum(s.height for s in strips)), 255)
+            y = 0
+            for strip in strips:
+                original.paste(strip, (0, y))
+                y += strip.height
+            encoded = prepared.question_images[qid][role]
+            with Image.open(BytesIO(base64.b64decode(encoded))) as sent:
+                assert sent.size == original.size, label
+                difference = ImageChops.difference(original, sent.convert("L"))
+                defect = difference.point(lambda delta: 255 if delta > 55 else 0).getbbox()
+                assert defect is None, f"{label} 待分析图片与原页内容不同，像素区域 {defect}"
+
+
+def _check_pdf_bank_copy(record, bank_root):
+    import sqlite3
+    from question_bank.importers.batch_importer import ScannedPaper, import_scanned_papers
+    from question_bank.services.rich_content_service import load_question_rich_content
+
+    db = bank_root / "databases" / "questions.db"
+    result = import_scanned_papers(
+        [ScannedPaper(str(record.private_source_path), "pdf")], db,
+        data_root=bank_root, source_answers=record.bank_source_material(),
+    ).files[0]
+    expected_count = len(record.questions)
+    assert result.imported, result.message
+    assert (result.question_count, result.answer_match_count) == (expected_count, expected_count)
+    with sqlite3.connect(db) as conn:
+        copies = conn.execute("SELECT id, question_number, image_paths FROM questions WHERE paper_id=?",
+                              (result.paper_id,)).fetchall()
+    assert {f"Q{n}" for _, n, _ in copies} == {q.question_id for q in record.questions}
+    assert len(copies) == expected_count
+    for bank_id, number, paths in copies:
+        qid = f"Q{number}"
+        stem, = map(Path, json.loads(paths))
+        rich = load_question_rich_content(bank_id, bank_root / "question_bank" / "rich_content")
+        solution, = {Path(path) for p in rich["answer_blocks"] for path in p["image_relationships"].values()}
+        assert stem.is_relative_to(bank_root) and stem.read_bytes() == Path(record.private_question_files[qid]).read_bytes()
+        assert solution.is_relative_to(bank_root) and solution.read_bytes() == Path(record.private_answer_files[qid]).read_bytes()
+
+
 def _payload() -> dict:
     rubric_questions = []
     answer_questions = []
@@ -758,86 +843,38 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         not item["has_answer_asset"] for item in grid_only.json()["questions"]
     )
 
-    # The printed count is independent of the inferred question list. Moving
-    # the margin on a new page and laying answers side by side keep all four.
-    first_page = _pdf_bytes([
-        ((100, 55), "一、填空题（本大题共4小题）"),
-        ((100, 90), "1. Find a."), ((100, 130), "2. Find b."), ((100, 170), "3. Find c."),
-    ])
-    with fitz.open(stream=first_page, filetype="pdf") as spread:
-        # A stacked fraction in the last option extends below the usual line of type.
-        spread[0].insert_text((245, 102), "1", fontsize=10)
-        spread[0].draw_line((238, 105), (260, 105))
-        spread[0].insert_text((240, 116), "37", fontsize=11)
-        with fitz.open(stream=_pdf_bytes([((52, 65), "4. Find d.")]), filetype="pdf") as more:
-            spread.insert_pdf(more)
-        complete_paper = spread.tobytes()
-        spread[0].draw_line((305, 83), (305, 132), width=2)
-        joined_paper = spread.tobytes()
-    horizontal_key = _pdf_bytes([
-        ((70, 80), "1. A"), ((180, 80), "2. B"), ((290, 80), "3. C"),
-        ((70, 125), "4. D"),
-    ])
-    headers = {"x-upload-filename": "test-paper.pdf", "x-answer-filename": "test-key.pdf",
-               "x-answer-size": str(len(horizontal_key))}
-    checked = client.post(f"{session_url}/config/sources", content=complete_paper + horizontal_key,
-                          headers=headers)
-    assert checked.status_code == 201, checked.text
-    rows = checked.json()["questions"]
-    assert [(row["question_id"], row["has_answer_asset"]) for row in rows] == [
-        ("Q1", True), ("Q2", True), ("Q3", True), ("Q4", True)]
-    checked_dir = source_dir.parent / checked.json()["source_id"]
-    spans = json.loads((checked_dir / "manifest.json").read_text(encoding="utf-8"))["private_blocks"]
-    cells = [b["pdf_regions"]["answer"][0]["bbox"] for b in spans[:3]]
-    assert all(not b.get("pdf_layout_issues") for b in spans)
-    assert cells[0][2] <= cells[1][0] and cells[1][2] <= cells[2][0]
-    assert spans[-1]["pdf_regions"]["question"][0]["page"] == 2
-    cut = spans[0]["pdf_regions"]["question"][0]["bbox"][3]
-    assert cut == spans[1]["pdf_regions"]["question"][0]["bbox"][1]
-    assert 116 < cut < 125  # All of the printed denominator stays in Q1.
+    examples = Path(__file__).parent / "fixtures" / "pdf_layout"
+    gold = json.loads((examples / "expected.json").read_text(encoding="utf-8"))
+    for case_number, (paper_name, key_name) in enumerate(gold["pairs"], 1):
+        paper_file, key_file = examples / paper_name, examples / key_name
+        key_bytes = key_file.read_bytes()
+        checked = client.post(f"{session_url}/config/sources", content=paper_file.read_bytes() + key_bytes,
+                              headers={"x-upload-filename": paper_name, "x-answer-filename": key_name,
+                                       "x-answer-size": str(len(key_bytes))})
+        assert checked.status_code == 201, (paper_name, checked.text)
+        body = checked.json()
+        assert [(q["question_id"], q["has_question_asset"], q["has_answer_asset"]) for q in body["questions"]] == [
+            (qid, True, True) for qid in gold["contents"]
+        ], paper_name
+        source_record = service.load_for_generation(session_id=session_id, source_id=body["source_id"],
+                                                    source_revision=body["source_revision"])
+        source_record.require_analysis_layout()
+        prepared_pdf = service.prepare_generation_input(source_record, [], "batched")
+        _check_pdf_crops(paper_file, gold["regions"][paper_name], source_record, prepared_pdf, "question")
+        _check_pdf_crops(key_file, gold["regions"][key_name], source_record, prepared_pdf, "answer")
+        _check_pdf_bank_copy(source_record, tmp_path / f"qb{case_number}")
 
-    # Import the confirmed synthetic material and read the bank's independent
-    # copies back. A later reparse or a missing diagram changes these bytes.
-    import sqlite3
-    from question_bank.importers.batch_importer import ScannedPaper, import_scanned_papers
-    from question_bank.services.rich_content_service import load_question_rich_content
-
-    source_record = service.load_for_generation(session_id=session_id, source_id=checked.json()["source_id"],
-                                                source_revision=checked.json()["source_revision"])
-    bank_root = tmp_path / "test-pdf-bank"
-    bank_db = bank_root / "databases" / "questions.db"
-    bank_result = import_scanned_papers(
-        [ScannedPaper(str(source_record.private_source_path), "pdf")], bank_db,
-        data_root=bank_root, source_answers=source_record.bank_source_material(),
-    ).files[0]
-    assert bank_result.imported and (bank_result.question_count, bank_result.answer_match_count) == (4, 4)
-    with sqlite3.connect(bank_db) as conn:
-        copies = conn.execute("SELECT id, question_number, image_paths FROM questions WHERE paper_id=?",
-                              (bank_result.paper_id,)).fetchall()
-    assert len(copies) == 4
-    for bank_id, number, paths in copies:
-        qid = f"Q{number}"
-        stem, = map(Path, json.loads(paths))
-        rich = load_question_rich_content(bank_id, bank_root / "question_bank" / "rich_content")
-        solution, = {Path(path) for p in rich["answer_blocks"] for path in p["image_relationships"].values()}
-        assert stem.is_relative_to(bank_root) and stem.read_bytes() == Path(source_record.private_question_files[qid]).read_bytes()
-        assert solution.is_relative_to(bank_root) and solution.read_bytes() == Path(source_record.private_answer_files[qid]).read_bytes()
-
-    with fitz.open(stream=horizontal_key, filetype="pdf") as joined_answers:
-        joined_answers[0].draw_line((200, 73), (200, 125), width=2)
-        joined_key = joined_answers.tobytes()
-    uncounted = _pdf_bytes([((70, 75), "1. Find a."), ((70, 115), "2. Find b."), ((70, 155), "3. Find c.")])
-    for paper, key, expected in (
-        (first_page, b"", "标有 4 题"), (first_page, horizontal_key, "标有 4 题"),
-        (uncounted, horizontal_key, "答案第 1 页有第 4 题"),
-        (joined_paper, horizontal_key, "第 1 题与第 2 题"), (complete_paper, joined_key, "分隔"),
-    ):
-        broken = client.post(f"{session_url}/config/sources", content=paper + key,
-                             headers={**headers, "x-answer-size": str(len(key))} if key else
-                             {"x-upload-filename": "test-gap.pdf"})
-        assert broken.status_code == 201
+    for case in gold["blocked"]:
+        paper = (examples / case["paper"]).read_bytes()
+        headers = {"x-upload-filename": case["paper"]}
+        if case["key"]:
+            key = (examples / case["key"]).read_bytes()
+            headers.update({"x-answer-filename": case["key"], "x-answer-size": str(len(key))})
+            paper += key
+        broken = client.post(f"{session_url}/config/sources", content=paper, headers=headers)
+        assert broken.status_code == 201, case
         source = broken.json()
-        assert any(expected in warning for q in source["questions"] for warning in q["parse_warnings"])
+        assert any(case["reason"] in warning for q in source["questions"] for warning in q["parse_warnings"]), case
         request = {"source_id": source["source_id"], "source_revision": source["source_revision"],
                    "generation_mode": "batched", "sync_to_question_bank": True,
                    "curriculum_volume_id": "bnu24-math-g8-upper"}
@@ -845,8 +882,8 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
             billing.setattr("backend.api.routers.config._submit_config_generation",
                             lambda *a, **kw: pytest.fail("incomplete PDF reached the paid job queue"))
             result = client.post(f"{session_url}/config/generate-from-source", json=request)
-        assert result.status_code == 422 and result.json()["error"]["details"]["reason"] == "pdf_layout_unconfirmed"
-        assert "第 1 页" in result.json()["error"]["message"]
+        assert result.status_code == 422 and result.json()["error"]["details"]["reason"] == "pdf_layout_unconfirmed", case
+        assert "第 1 页" in result.json()["error"]["message"], case
 
     # Separate Word answers use the same ingestion source and survive reload.
     from io import BytesIO

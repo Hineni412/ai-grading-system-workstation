@@ -39,6 +39,26 @@
 - 源码字符串、固定颜色像素、简单转发、阶段完成和内部实现不作为回归条件。
 - 精简时实际删除废弃文件和断言；不用跳过、改名、排除收集或搬到测试副本降低数量。
 
+### PDF 拆题样卷
+
+[合成样卷的逐题预期](../../tests/fixtures/pdf_layout/expected.json)列出了四道数学题在原页上的归属。坐标以原页左上角为起点，单位为 PDF 点，每个区域依次写页码、左、上、右、下。区域的边缘可以落在空白中，分数线、分子、分母、几何图、选项和评分文字应完整归入对应题目。
+
+| 可以打开的例子 | 核对内容 |
+|---|---|
+| [紧排试卷](../../tests/fixtures/pdf_layout/compact.pdf)、[横排答案](../../tests/fixtures/pdf_layout/row-key.pdf) | 第 1 题的分母 37 靠近第 2 题。第 2 题的答案 12/7 在横排中间。第 4 题的评分文字续到答案第 2 页。 |
+| [跨页试卷](../../tests/fixtures/pdf_layout/continued.pdf)、[竖排答案](../../tests/fixtures/pdf_layout/vertical-key.pdf) | 同样四道题换页宽、留白和题号位置。第 3 题题干在前页，带边长标注的图在后页；第 4 题的 3 分靠近右页边。 |
+| [双栏试卷](../../tests/fixtures/pdf_layout/columns.pdf) | 左栏第 3 题的图伸出题干文字右端；右栏从第 4 题开始。两题应各自收全。 |
+| [末选项带分数的试卷](../../tests/fixtures/pdf_layout/last-option.pdf)、[共享答案表](../../tests/fixtures/pdf_layout/table-key.pdf) | D 选项中的 17/37 应完整保留。答案第 1、2 题共用一张表，两份裁图都应包含题号、37、12/7 和整个表框。 |
+| [缺末页](../../tests/fixtures/pdf_layout/missing-last-page.pdf)、[卷面未印总数且漏题](../../tests/fixtures/pdf_layout/missing-without-count.pdf)、[两题之间有连线](../../tests/fixtures/pdf_layout/joined-questions.pdf)、[两行答案之间有连线](../../tests/fixtures/pdf_layout/joined-answers.pdf) | 分别检查印刷题数、试卷题号与答案题号以及原页分隔。有疑点时，分析请求返回原因和页码，进入付费队列的次数为零。 |
+
+遇到新错例时，先按原页圈出每题应有的内容，保留最小的合成样卷和人工标注。把它加入上面的预期，用当前程序重现遗漏或混入，再改变页边距、行距、分页或分栏中的一个条件，检查同一内容的归属。修复后重新运行配置来源测试。测试逐题比对原页笔画，解码待发送的图片，最后从隔离题库重新打开题面和答案。新试卷没有人工标注时，仍需用拆题预览对照原页检查题面、配图、答案和分值。
+
+单独运行这组检查：
+
+~~~powershell
+& .\runtime\python\python.exe -m pytest -q tests/test_api_config_editor.py::test_put_saves_once_preserves_source_and_rejects_stale_revision
+~~~
+
 ## 自动测试入口
 
 在项目根目录使用 PowerShell 7 运行：
