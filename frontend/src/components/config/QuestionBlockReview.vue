@@ -7,6 +7,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
   QUESTION_TYPES,
+  previewConfigMaterials,
+  type ConfigMaterialPreview,
   type ConfigQuestionPreview,
   type ConfigAmbiguousAssetDecision,
   type ConfigSource,
@@ -33,6 +35,7 @@ import {
 
 const props = withDefaults(defineProps<{
   source: ConfigSource
+  expectedQuestionCount?: number
   decisions?: QuestionDecision[]
   assetDecisions?: ConfigAmbiguousAssetDecision[]
   questionStates?: ConfigQuestionGenerationState[]
@@ -558,6 +561,44 @@ function assetCountFor(question: ConfigQuestionPreview): number {
   return placedAssets(question.question_id, 'question').length
     + placedAssets(question.question_id, 'answer').length
 }
+
+const materialRoles = ['question', 'answer'] as const
+const materials = ref<Record<string, ConfigMaterialPreview> | null>(null)
+const materialError = ref('')
+const materialBusy = ref(false)
+let materialRevision = 0
+watch(() => [props.source.source_revision, props.expectedQuestionCount, props.decisions, props.assetDecisions], () => {
+  materialRevision += 1
+  materials.value = null
+  materialError.value = ''
+  materialBusy.value = false
+}, { deep: true })
+async function toggleMaterialPreview(): Promise<void> {
+  if (materials.value) {
+    materials.value = null
+    return
+  }
+  const revision = ++materialRevision
+  materialBusy.value = true
+  materialError.value = ''
+  try {
+    const result = await previewConfigMaterials(props.source.session_id, {
+      source_id: props.source.source_id, source_revision: props.source.source_revision,
+      decisions: [...props.decisions],
+      asset_decisions: [...props.assetDecisions], expected_question_count: props.expectedQuestionCount,
+    })
+    if (revision === materialRevision) materials.value = result
+  } catch (error) {
+    if (revision === materialRevision) materialError.value = error instanceof Error ? error.message : '无法读取待发材料'
+  } finally {
+    if (revision === materialRevision) materialBusy.value = false
+  }
+}
+function originalPdf(question: ConfigQuestionPreview, role: 'question' | 'answer'): boolean {
+  return role === 'question' ? props.source.suffix === '.pdf' && question.has_question_asset
+    : (props.source.answer_filename ?? props.source.safe_filename).toLowerCase().endsWith('.pdf') && question.has_answer_asset
+}
+const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [asset.asset_id, asset.asset_url])))
 </script>
 
 <template>
@@ -567,6 +608,8 @@ function assetCountFor(question: ConfigQuestionPreview): number {
       <span v-if="source.questions.length" class="question-review__count">
         {{ source.questions.length }} 题
       </span>
+      <AppButton v-if="source.questions.length" variant="secondary" :disabled="materialBusy" :aria-expanded="!!materials"
+        @click="toggleMaterialPreview">{{ materialBusy ? '正在预演…' : materials ? '收起材料对照' : '预演并对照待发材料' }}</AppButton>
       <div class="question-review__filters" role="group" aria-label="按问题筛选">
         <button
           type="button"
@@ -626,6 +669,7 @@ function assetCountFor(question: ConfigQuestionPreview): number {
       </li>
     </ul>
 
+    <p v-if="materialError" class="question-review__type-check" role="alert">{{ materialError }}</p>
     <p v-if="source.questions.length === 0" class="question-review__empty" role="status">
       当前来源没有可核对的题目，请更换文件后重试。
     </p>
@@ -785,7 +829,25 @@ function assetCountFor(question: ConfigQuestionPreview): number {
               </TSelect>
             </label>
 
-            <div class="question-review__pair">
+            <template v-if="materials?.[question.question_id] && question.question_id === selectedQuestionId">
+              <div v-for="role in materialRoles" :key="role" class="question-review__pair question-review__material">
+                <section class="question-review__paper-panel">
+                  <header><strong>{{ role === 'question' ? '原题面' : '原参考答案' }}</strong></header>
+                  <img v-if="originalPdf(question, role)" :src="assetUrl(question.question_id, role)" :alt="role === 'question' ? '原卷题区' : '原答案题区'">
+                  <QuestionContentRenderer v-else :blocks="role === 'question' ? richContent(question).question_blocks : richContent(question).answer_blocks"
+                    :fallback="role === 'question' ? question.question_preview : question.answer_preview" typeset-text />
+                </section>
+                <section class="question-review__paper-panel">
+                  <header><strong>{{ role === 'question' ? '待发题面' : '待发参考答案' }}</strong></header>
+                  <p>{{ role === 'question' ? materials[question.question_id]!.question_text : materials[question.question_id]!.answer_text }}</p>
+                  <figure v-for="(id, n) in (role === 'question' ? materials[question.question_id]!.question_assets : materials[question.question_id]!.answer_assets)" :key="id">
+                    <figcaption>{{ role === 'question' ? '题图' : '答案图' }}{{ n + 1 }}</figcaption>
+                    <img :src="originalAssets.get(id)" :alt="`${role === 'question' ? '题图' : '答案图'}${n + 1}`">
+                  </figure>
+                </section>
+              </div>
+            </template>
+            <div v-else class="question-review__pair">
               <section
                 class="question-review__paper-panel"
                 :data-question-panel="question.question_id"
@@ -910,6 +972,9 @@ function assetCountFor(question: ConfigQuestionPreview): number {
 </template>
 
 <style scoped>
+.question-review__material img { max-width: 100%; height: auto; }
+.question-review__material p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-review__material figure { margin: var(--space-2) 0; }
 .question-review__bar {
   display: flex;
   align-items: center;

@@ -1415,6 +1415,9 @@ def _extract_paper(
             if markdown is None:
                 markdown = parser(path, layout_out=layout) if full_parser is None else parser(path)
             if markdown:
+                if read_material and full_parser is None and not layout.get("question_pdf"):
+                    from backend.document_parsing.pdf_material import add_scan_lines
+                    add_scan_lines(path, layout)
                 # MinerU 标题（## 参考答案）会挡住答案区切分，先还原成普通行。
                 normalized = _MARKDOWN_HEADING.sub("", markdown)
                 # 多行块公式折成单行，$$...$$ 统一成行内 $...$ 供渲染层处理。
@@ -1463,6 +1466,9 @@ def _extract_paper(
                     for block in page.blocks if block.text
                 ] for page in extracted.document_snapshot.pages
             }
+        if read_material and full_parser is None:
+            from backend.document_parsing.pdf_material import add_scan_lines
+            add_scan_lines(path, layout)
         return replace(extracted, pdf_layout=layout)
     extracted = import_docx(path, asset_root=asset_root)
     paragraphs = split_inline_main_question_paragraphs(extracted.rich_paragraphs)

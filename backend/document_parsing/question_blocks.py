@@ -49,6 +49,79 @@ _ANSWER_BLOCK_LABEL = re.compile(
 )
 
 
+def source_subpart_starts(lines):
+    """Return source line positions of numbered tasks, excluding formula and figure references."""
+    starts = []
+    for index, line in enumerate(lines):
+        text = re.sub(r"^\s*(?:\d+[.．、]\s*)?(?:[（(]\s*\d+\s*分\s*[)）]\s*)?(?:【(?:答案|解析|解答)】\s*)?", "", line)
+        marker = re.match(r"[（(]\s*(\d{1,2})\s*[)）]", text)
+        if marker and marker[1] in subq_mark_labels(text):
+            starts.append((index, marker[1]))
+    return starts
+
+
+def flag_subpart_boundary(block, role, left, right, *, page=None):
+    side = "题面" if role == "question" else "参考答案"
+    location = f"（第 {page} 页）" if page else ""
+    message = (f"第 {block['question_id'][1:]} 题{side}{location}无法确定第（{left}）问和第（{right}）问"
+               "之间公式或配图的归属。请核对原件，尚未发送 AI。")
+    issues = block.setdefault("material_issues", [])
+    if message not in issues:
+        issues.append(message)
+
+
+def flag_material_order(block, role, preceding_lines, *, page=None, needs_new_source=False,
+                        reason="无法确定公式图、数值或分值的先后顺序"):
+    """Report the printed owner, including a subpart that started on an earlier page."""
+    part = None
+    for line in preceding_lines:
+        text = _INLINE_IMAGE_MARKER.sub("", line).strip()
+        starts = source_subpart_starts([text])
+        named = re.match(r"(?:【答案】\s*)?【小题\s*(\d+)\s*】", text)
+        if starts:
+            part = starts[0][1]
+        elif named:
+            part = named[1]
+    owner = f"第（{part}）问" if part else ""
+    side = "参考答案" if role == "answer" else "题面"
+    location = f"（第 {page} 页）" if page else ""
+    action = "请重新上传原文件核对顺序" if needs_new_source else "请核对原件"
+    message = f"第 {block['question_id'][1:]} 题{owner}{side}{location}{reason}。{action}，尚未发送 AI。"
+    issues = block.setdefault("material_issues", [])
+    if message not in issues:
+        issues.append(message)
+
+
+def check_saved_material_order(block):
+    """Older sources retain Word anchors, but detached PDF runs have lost their coordinates."""
+    for role in ("question", "answer"):
+        paragraphs = [p for p in block.get(role+"_blocks") or [] if isinstance(p, dict)]
+        if role not in block.get("pdf_material_roles", ()):
+            from backend.document_parsing.docx import _check_word_material
+            _check_word_material(block, role, paragraphs, saved=True)
+            continue
+        lines = [p.get("text", "").strip() for p in paragraphs]
+        for i, line in enumerate(lines):
+            if _INLINE_IMAGE_MARKER.search(line):
+                bare = _INLINE_IMAGE_MARKER.sub("§", line)
+                if re.search(r"§\s*\$\\(?:frac|sqrt)\{", bare):
+                    flag_material_order(block, role, lines[:i+1], needs_new_source=True,
+                                        reason="无法确定公式图是否已包含旁边的数式")
+                if (bare.startswith("§") and re.search(r"[=＝]", bare)
+                        and i >= 2 and all(re.search(r"[=＝]", t) for t in lines[i-2:i])):
+                    flag_material_order(block, role, lines[:i+1], needs_new_source=True,
+                                        reason="无法确定多行公式的大括号包含哪些条件")
+            if not _INLINE_IMAGE_MARKER.fullmatch(line):
+                continue
+            # A result or score by itself beside a stand-alone graphic needs
+            # the printed positions to distinguish an equation from two lines.
+            adjacent = lines[max(0,i-1):i] + lines[i+1:i+2]
+            if any(re.fullmatch(r"[=＝≈\s]*(?:\$[^$]+\$|[+−-]?\d[\d./／]*)?[。，…⋯.．·\s]*(?:\d+(?:\.\d+)?\s*分)?", t)
+                   for t in adjacent if t):
+                flag_material_order(block, role, lines[:i+1], needs_new_source=True)
+                break
+
+
 def parse_plain_question_blocks(doc_text: str) -> list[dict[str, Any]]:
     question_text, _ = _split_local_question_answer_text(doc_text)
     validate_section_numbering(question_text)
@@ -347,6 +420,33 @@ def _split_local_question_answer_text(doc_text: str) -> tuple[str, str]:
 
 
 _EACH_QUESTION_SCORE = re.compile(r"每\s*(?:小|道)?\s*题\s*(?:为|计)?\s*(\d+(?:\.\d+)?)\s*分")
+_ITEM_SCORE = re.compile(r"^(?:\d+\s*[.．、]\s*)?[（(]\s*(?:本题\s*)?\d+(?:\.\d+)?\s*分\s*[)）]")
+
+
+def printed_paper_question_count(document_text: str) -> int | None:
+    """Read independent printed totals. Never derive an expected count from detected question numbers."""
+    from backend.document_parsing.rubric_auto_cropper import _SECTION_COUNT, _printed_count
+    text, _ = _split_local_question_answer_text(document_text)
+    titles = []
+    started_questions = False
+    for line in text.splitlines():
+        line = line.strip().strip("#").strip()
+        if not started_questions:
+            total = re.search(r"(?:全卷|全试卷|本卷|本试卷|本张试卷)\s*(?:一共|共有|共计|共|计)\s*"
+                              r"([\d一二两三四五六七八九十百]+)\s*(?:道|个)?\s*(?:小)?题", line)
+            if total:
+                return _printed_count(total[1])
+        if question_section_type(line) is not None:
+            titles.append(line)
+            started_questions = False
+        elif _MAIN_QUESTION_MARKER.match(line):
+            if not titles:
+                return None
+            started_questions = True
+        elif titles and not started_questions:
+            titles[-1] += " " + line
+    counts = [_SECTION_COUNT.search(title) for title in titles]
+    return sum(_printed_count(m[1]) for m in counts) if counts and all(counts) else None
 
 
 def _question_type_hints_from_section_headings(
@@ -383,7 +483,7 @@ def _question_type_hints_from_section_headings(
 def apply_printed_section_score(block: dict[str, Any], points: str) -> None:
     """Keep a printed per-item score with the material when its section heading is removed."""
     stem = str(block.get("question_text") or "").strip()
-    if not points or not stem or re.match(r"^(?:\d+\s*[.．、]\s*)?[（(]\s*(?:本题\s*)?\d+(?:\.\d+)?\s*分\s*[)）]", stem):
+    if not points or not stem or _ITEM_SCORE.match(stem):
         return
     label = f"（{points}分）"
     for key in ("question_text", "text", "question_html"):

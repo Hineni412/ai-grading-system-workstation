@@ -186,19 +186,83 @@ def _page_footers(records, sizes):
     return {pg: indexes for pg, (_, indexes) in footers.items()}
 
 
+def _printed_trim(mask):
+    """Infer finished paper only from four aligned crop marks and otherwise blank margins."""
+    import cv2
+    import numpy as np
+    pixels = np.asarray(mask, dtype=np.uint8)
+    height, width = pixels.shape
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(pixels)
+    corners = {}
+    for label in range(1, count):
+        x, y, w, h, area = map(int, stats[label])
+        if not (10 <= w <= width*.1 and 10 <= h <= height*.1 and .55 <= w/h <= 1.8
+                and area < w*h*.22):
+            continue
+        right, bottom = x+w/2 > width/2, y+h/2 > height/2
+        if (width-x if right else x+w) > width*.15 or (height-y if bottom else y+h) > height*.15:
+            continue
+        component = labels[y:y+h, x:x+w] == label
+        if component.sum(axis=0).max() < h*.55 or component.sum(axis=1).max() < w*.55:
+            continue
+        if (right,bottom) in corners:
+            return None
+        corners[right,bottom] = (x,y,w,h,label)
+    if len(corners) != 4:
+        return None
+    tl, tr, bl, br = (corners[key] for key in ((False,False),(True,False),(False,True),(True,True)))
+    if any(abs(a-b) > 3 for a,b in ((tl[0],bl[0]),(tr[0],br[0]),(tl[1],tr[1]),(bl[1],br[1]))):
+        return None
+    left, top = min(tl[0]+tl[2],bl[0]+bl[2]), min(tl[1]+tl[3],tr[1]+tr[3])
+    right, bottom = max(tr[0],br[0]), max(bl[1],br[1])
+    outside = pixels.copy()
+    outside[top:bottom,left:right] = 0
+    for x,y,w,h,label in corners.values():
+        outside[y:y+h,x:x+w][labels[y:y+h,x:x+w] == label] = 0
+    if outside.any():
+        return None
+    return fitz.Rect(left/2,top/2,right/2,bottom/2)
+
+
 def _body_above_footer(page, mask, footer, lines, figures):
     """Return a cut only when every other stroke and figure ends above it."""
     bounds = page.rect
     if not page.rotation:
         offset = page.cropbox_position
         trim = (page.trimbox - (offset.x, offset.y, offset.x, offset.y)) & bounds
-        if not trim.is_empty and all(trim.contains(fitz.Rect(b)) for b in [*footer, *lines, *figures]):
-            bounds = trim  # The PDF's finished page excludes the printer's registration marks.
+        if trim != bounds and not trim.is_empty and all(trim.contains(fitz.Rect(b)) for b in [*footer, *lines, *figures]):
+            bounds = trim
+        else:
+            trim = _printed_trim(mask)
+            if trim and all(trim.contains(fitz.Rect(b)) for b in [*footer, *lines]):
+                # The outside ink has already been accounted for as the four crop marks.
+                # Some publishers encode each mark as a separate, small vector drawing.
+                inside = [b for b in figures if trim.intersects(fitz.Rect(b))]
+                if all(trim.contains(fitz.Rect(b)) for b in inside):
+                    bounds, figures = trim, inside
     scale = fitz.Matrix(2, 2)
     area = (bounds * scale).irect
     body_ink = mask.crop(tuple(area))
+    raster = bool(page.get_images()) and not page.get_text().strip()
     for box in footer:
         rect = (fitz.Rect(box) * scale).irect
+        # OCR boxes can end one pixel inside a printed glyph. Only erase connected
+        # glyphs rooted inside the folio, never an adjacent score or a long figure.
+        if raster:
+            import cv2
+            import numpy as np
+            pad = max(2, math.ceil(rect.height*.28))
+            window = (rect + (-pad,-pad,pad,pad)) & area
+            ink = np.array(mask.crop(tuple(window)))
+            count, labels, stats, _ = cv2.connectedComponentsWithStats(ink)
+            for label in range(1,count):
+                x,y,w,h,_ = map(int, stats[label])
+                glyph = fitz.IRect(window.x0+x,window.y0+y,window.x0+x+w,window.y0+y+h)
+                if (rect.contains((glyph.tl+glyph.br)/2) and h <= rect.height+pad
+                        and (glyph & rect).get_area() >= .65*glyph.get_area()
+                        and 0 < x and x+w < ink.shape[1] and 0 < y and y+h < ink.shape[0]):
+                    local = Image.fromarray((labels[y:y+h,x:x+w] == label).astype("uint8")*255)
+                    body_ink.paste(0, (glyph.x0-area.x0,glyph.y0-area.y0), local)
         body_ink.paste(0, (rect.x0-area.x0, rect.y0-area.y0, rect.x1-area.x0, rect.y1-area.y0))
     ink = body_ink.getbbox()
     last = (area.y0 + ink[3]) / 2 if ink else bounds.y0
@@ -700,7 +764,7 @@ def _content_stop(regions, start, next_mark):
 def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") -> list[dict]:
     """Project question text from accepted anchors without re-detecting numbers."""
     from backend.document_parsing.question_blocks import (
-        _ANSWER_BLOCK_LABEL, _parse_inline_segment, _question_type_hints_from_section_headings,
+        _ANSWER_BLOCK_LABEL, _ITEM_SCORE, _parse_inline_segment, _question_type_hints_from_section_headings,
         _local_answer_blocks, _local_answer_section_text,
     )
     from question_bank.importers.batch_importer import _MAIN_QUESTION_MARKER
@@ -754,7 +818,7 @@ def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") 
             lines += ["【答案】", *answers[qid]]
         block = _parse_inline_segment(number, lines, {}, section_type=hints.get(str(number), ""))
         if block:
-            if str(number) in section_scores:
+            if str(number) in section_scores and not _ITEM_SCORE.match(lines[0].strip()):
                 block["section_item_points"] = section_scores[str(number)]
             block["source_position"] = {"page": pos[0] + 1, "column": pos[1] + 1,
                                         "bbox": list(records[record_index][1]),

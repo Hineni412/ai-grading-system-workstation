@@ -963,9 +963,6 @@ def question_analysis_input_from_config_source(
     )
     reference_solution = source.get("reference_solution")
     normalized_images = tuple(images)
-    volume_id = str(curriculum_volume_id or "").strip()
-    if not volume_id:
-        raise ValueError("curriculum_volume_id must be selected before analysis")
     return QuestionAnalysisInput(
         question_id=int(question_id),
         semantic_source="images" if image_semantics else "text",
@@ -995,10 +992,10 @@ def question_analysis_input_from_config_source(
                 source,
                 "textbook_version",
             ),
-            curriculum_volume_id=volume_id,
+            curriculum_volume_id=str(curriculum_volume_id or "").strip(),
             exam_type=_first_source_text(source, "exam_type"),
             district=_first_source_text(source, "district"),
-            has_images=bool(normalized_images or source.get("has_images")),
+            has_images=any(image.role == "question" for image in normalized_images) or bool(source.get("has_images")),
         ),
         # Config-source manifests may contain controlled local asset names.
         # Images are attached as bodies below, so only path-free text is sent

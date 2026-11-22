@@ -11,12 +11,15 @@ from backend.document_parsing.question_blocks import (
     _extract_choice_answer_sequence,
     _question_type_hints_from_section_headings,
     apply_printed_section_score,
+    flag_material_order,
+    flag_subpart_boundary,
     flag_question_number_gaps,
     flatten_answer_blocks,
     image_paths_from_rich_text,
     parse_plain_question_blocks,
     parse_rich_question_blocks,
     rich_blocks_plain_text,
+    source_subpart_starts,
     split_inline_main_question_paragraphs,
 )
 from question_bank.parsers.type_detector import (
@@ -28,6 +31,62 @@ from question_bank.parsers.type_detector import (
 
 class ControlledDocxWriteError(RuntimeError):
     """A caller-owned asset write failed and must not be hidden by fallback."""
+
+
+def _check_word_material(block, role, paragraphs, *, saved=False):
+    """An inline equation follows its run. A drawing fixed to a page can cross its anchor paragraph."""
+    from lxml import etree
+    from question_bank.importers.docx_importer import _word_condition_group
+    texts = [str(p.get("text") or "") for p in paragraphs]
+    starts = source_subpart_starts(texts)
+    for i, p in enumerate(paragraphs):
+        raw = p.get("xml") or ""
+        xml = None
+        if "begChr" in raw and ("eqArr" in raw or ":mr" in raw):
+            xml = etree.fromstring(raw.encode())
+            for delimiter in xml.xpath("//*[local-name()='d' and not(ancestor::*[local-name()='Fallback'])]"):
+                group = _word_condition_group(delimiter)
+                if group == "" or (saved and group and group not in texts[i]):
+                    flag_material_order(block, role, texts[:i+1], needs_new_source=saved,
+                                        reason="无法确定多行公式的大括号包含哪些条件")
+        if not p.get("floating_image_paths"):
+            continue
+        if xml is None and raw:
+            xml = etree.fromstring(raw.encode())
+        anchors = xml.xpath("//*[local-name()='anchor']") if xml is not None else []
+        at_line = bool(anchors) and all(
+            a.xpath("./*[local-name()='positionV'][@relativeFrom='line' or @relativeFrom='paragraph']/*[local-name()='posOffset' and normalize-space()='0']")
+            for a in anchors)
+        at_character = at_line and all(
+            a.xpath("./*[local-name()='positionH'][@relativeFrom='character']/*[local-name()='posOffset' and normalize-space()='0']")
+            and a.xpath("./*[local-name()='wrapSquare' or local-name()='wrapTight']")
+            for a in anchors)
+        own_line = at_line and all(a.xpath("./*[local-name()='wrapTopAndBottom']") for a in anchors)
+        labels = subq_mark_labels(texts[i])
+        line = re.sub(r"\[\[IMAGE:.*?\]\]", "", texts[i]).strip()
+        context = [line] if line else [re.sub(r"\[\[IMAGE:.*?\]\]", "", t).strip()
+                                       for t in texts[max(0,i-1):i+2]]
+        scored_formula = any(re.search(r"[=＝≈$]|\d+(?:[.．]\d+)?\s*分[）)]?\s*$", t)
+                             or re.fullmatch(r"[+\-−]?\d[\d./／]*", t) for t in context)
+        if len(labels) <= 1 and scored_formula:
+            if not (at_character or (own_line and not line)):
+                if xml is not None and xml.xpath("//*[local-name()='f' and not(ancestor::*[local-name()='Fallback'])]"):
+                    flag_material_order(block, role, texts[:i+1], reason="无法确定公式图是否已包含旁边的数式")
+                else:
+                    flag_material_order(block, role, texts[:i+1])
+            continue
+        if (own_line or at_character) and len(labels) <= 1:
+            continue
+        if len(labels) > 1:
+            pair = labels[:2]
+        else:
+            previous = [label for index, label in starts if index <= i]
+            following = [label for index, label in starts if index > i]
+            pair = (previous[-1:], following[:1]) if following else (previous[-2:-1], previous[-1:])
+            if not all(pair):
+                continue
+            pair = (pair[0][0], pair[1][0])
+        flag_subpart_boundary(block, role, *pair)
 
 
 def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_created_file):
@@ -48,6 +107,7 @@ def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_c
             section_type=str(block.get("question_type") or ""))
         if answer:
             answer["answer_blocks"] = answers.get(str(number)) or answers.get(number) or []
+            _check_word_material(answer, "answer", answer["answer_blocks"])
             question_parts = subq_mark_labels(block.get("question_text", ""))
             answer_text = rich_blocks_plain_text(answer["answer_blocks"])
             answer_parts = subq_mark_labels(answer_text) or tuple(re.findall(r"【小题\s*(\d+)】", answer_text))
@@ -114,6 +174,16 @@ def parse_docx_question_blocks(
     _question_type_hints_from_section_headings(text, section_scores=section_scores)
     for block in blocks:
         apply_printed_section_score(block, section_scores.get(block["question_id"][1:], ""))
+    if blocks and file_bytes.startswith(b"PK\x03\x04"):
+        # A plain paragraph reader cannot prove that Word's equations and pictures survived.
+        import zipfile
+        from lxml import etree
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as document:
+            body = etree.fromstring(document.read("word/document.xml"))
+        if any(etree.QName(node).localname in {"oMath", "drawing", "pict", "object"}
+               for node in body.iter() if isinstance(node.tag, str)):
+            blocks[0]["material_issues"] = ["Word 原件含公式或配图，当前只读到普通文字，无法确认这些内容的归属。"]
+            blocks[0]["needs_review"] = True
     if rich_failed:
         for block in blocks:
             block.setdefault("parse_warnings", []).append("Word 图文结构未能完整读取，当前为文字提取结果；请核对配图、公式与题目边界。")
@@ -209,6 +279,8 @@ def _extract_rich_question_blocks(
         )
         if block:
             source_answers = answer_map.get(number_key, []) if isinstance(answer_map, dict) else []
+            _check_word_material(block, "question", question_map[number_key])
+            _check_word_material(block, "answer", source_answers)
             if preserve_preview_xml:
                 from question_bank.services.rich_content_service import strip_leading_question_number
                 block["question_blocks"] = strip_leading_question_number(question_map[number_key], str(number))

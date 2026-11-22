@@ -414,6 +414,9 @@ def _math_text(element) -> str:
         upper = _math_named_child_text(element, "lim")
         return f"{base}<sup>{upper}</sup>" if upper else base
     if local_name == "d":
+        group = _word_condition_group(element)
+        if group:
+            return "$" + group + "$"
         expressions = [
             _math_text(child)
             for child in element.iterchildren()
@@ -424,6 +427,33 @@ def _math_text(element) -> str:
         separator = _math_delimiter_character(element, "sepChr", "，")
         return f"{begin}{separator.join(expressions)}{end}"
     return "".join(_math_text(child) for child in element.iterchildren())
+
+
+def _word_condition_group(delimiter):
+    """None for ordinary delimiters, an empty string for an unreadable condition row."""
+    if (_math_delimiter_character(delimiter, "begChr", "(") != "{"
+            or _math_delimiter_character(delimiter, "endChr", ")") not in {"", "."}):
+        return None
+    contents = [c for c in delimiter if _local_name(c) == "e"]
+    grids = [c for e in contents for c in e if _local_name(c) in {"eqArr", "m"}]
+    if not grids:
+        return None
+    if len(grids) != 1 or len(contents) != 1 or any(
+            c is not grids[0] and not _local_name(c).endswith("Pr") for c in contents[0]):
+        return ""
+    from question_bank.services.inline_math import omml_parts
+    grid = grids[0]
+    rows = []
+    for row in grid:
+        name = _local_name(row)
+        if name not in {"e", "mr"}:
+            continue
+        cells = [row] if name == "e" else [c for c in row if _local_name(c) == "e"]
+        values = [omml_parts(cell) for cell in cells]
+        if not values or any(value is None for value in values):
+            return ""
+        rows.append(" & ".join(value[0] for value in values))
+    return r"\begin{cases}" + r" \\ ".join(rows) + r"\end{cases}" if rows else ""
 
 
 def _math_named_child_text(element, name: str) -> str:

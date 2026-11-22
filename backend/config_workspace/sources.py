@@ -51,7 +51,7 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_DOCX_MEMBER_BYTES = 256 * 1024 * 1024
 MAX_DOCX_EXPANDED_BYTES = 1024 * 1024 * 1024
 MAX_PDF_PAGES = 500
-PDF_BOUNDARY_REVISION = 2  # Previous boolean receipts checked question dividers but not footers.
+PDF_BOUNDARY_REVISION = 4  # Includes verified boundaries between numbered parts.
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 MAX_TOTAL_IMAGE_BYTES = 64 * 1024 * 1024
@@ -134,6 +134,8 @@ class ConfigSourceParseError(ConfigSourceInvalidError):
             "answer_unmatched",
             "answer_numbering_mismatch",
             "pdf_layout_unconfirmed",
+            "material_unconfirmed",
+            "question_count_unconfirmed",
         ],
         message: str | None = None,
     ) -> None:
@@ -145,6 +147,8 @@ class ConfigSourceParseError(ConfigSourceInvalidError):
             "answer_unmatched": "答案文件里没有找到和试卷题号对应的答案，请确认上传的是这份试卷的答案。",
             "answer_numbering_mismatch": "答案文件的题号和试卷对不上（答案里有试卷没有的题号），请确认上传的是这份试卷的答案。",
             "pdf_layout_unconfirmed": "请核对 PDF 拆题后再开始分析。",
+            "material_unconfirmed": "待发题目资料不完整，请核对原件。",
+            "question_count_unconfirmed": "请对照原卷确认全卷题数。",
         }[reason])
 
 
@@ -201,6 +205,9 @@ class ConfigSourceRecord:
     private_question_files: dict[str, str] = field(default_factory=dict)
 
     def require_analysis_layout(self) -> None:
+        issues = [issue for block in self.private_blocks for issue in block.get("material_issues", ())]
+        if issues:
+            raise ConfigSourceParseError("material_unconfirmed", " ".join(dict.fromkeys(issues)))
         if self.suffix != ".pdf" and not (self.answer_safe_filename or "").lower().endswith(".pdf"):
             return
         issues = [issue for block in self.private_blocks for issue in block.get("pdf_layout_issues", ())]
@@ -209,7 +216,24 @@ class ConfigSourceRecord:
                 "拆题待核对，尚未发送 AI。" + " ".join(dict.fromkeys(issues)))
         if not all(block.get("pdf_boundaries_checked") == PDF_BOUNDARY_REVISION for block in self.private_blocks):
             raise ConfigSourceParseError("pdf_layout_unconfirmed",
-                "这份 PDF 来源缺少题间裁线或页脚核对记录。请重新上传原文件，再开始新的分析。")
+                "这份 PDF 来源缺少新版题面、题间裁线或页脚核对记录。请重新上传原文件，再开始新的分析。")
+
+    def require_question_count(self, teacher_count: int | None) -> None:
+        printed = self.private_blocks[0].get("printed_question_count") if self.private_blocks else None
+        actual = len(self.questions)
+        if printed is None and teacher_count is None:
+            raise ConfigSourceParseError("question_count_unconfirmed",
+                f"已拆出 {actual} 题。卷面缺少可独立核对的总题数，请按原卷或答题卡填写全卷题数。")
+        present = {q.question_id for q in self.questions}
+        for expected in (printed, teacher_count):
+            if expected is None:
+                continue
+            missing = [str(n) for n in range(1, expected+1) if f"Q{n}" not in present]
+            if not missing and actual == expected:
+                continue
+            detail = "，缺第 " + "、".join(missing) + " 题" if missing else ""
+            raise ConfigSourceParseError("question_count_unconfirmed",
+                f"全卷应有 {expected} 题，实际拆出 {actual} 题{detail}。请核对来源，尚未发送 AI。")
 
     def bank_source_material(self) -> dict[str, dict[str, Any]]:
         """Keep confirmed PDF question regions and original solutions through bank import."""
@@ -275,6 +299,7 @@ class ConfigSourceRecord:
             "sha256_prefix": self.sha256[:12],
             "parse_state": "ready",
             "answer_filename": self.answer_safe_filename,
+            "printed_question_count": self.private_blocks[0].get("printed_question_count") if self.private_blocks else None,
             "questions": _public_questions_with_rich_content(
                 self.questions,
                 self.private_blocks,
@@ -334,6 +359,7 @@ class _ConfigSourceMetadata:
             "sha256_prefix": self.sha256[:12],
             "parse_state": "ready",
             "answer_filename": self.answer_safe_filename,
+            "printed_question_count": self.private_blocks[0].get("printed_question_count") if self.private_blocks else None,
             "questions": _public_questions_with_rich_content(
                 self.questions,
                 self.private_blocks,
@@ -421,6 +447,7 @@ class PreparedGenerationInput:
     document_text: str
     question_images: dict[str, dict[str, str | list[str] | None]]
     whole_page_images: tuple[bytes, ...]
+    image_asset_ids: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
 def decode_upload_filename(value: str | None) -> str:
@@ -694,6 +721,11 @@ class ConfigSourceService:
                 raise ConfigSourceParseError("repeated_numbering") from None
             if not result[0]:
                 raise ConfigSourceParseError("no_questions")
+            for block in result[0]:
+                block["material_order_checked"] = 2
+            from backend.document_parsing.question_blocks import printed_paper_question_count
+            if expected := printed_paper_question_count(result[1]):
+                result[0][0]["printed_question_count"] = expected
             return result
 
     def _attach_separate_answers(self, result, content, suffix, source_dir, registry) -> None:
@@ -755,6 +787,8 @@ class ConfigSourceService:
                     if answer.get("parse_warnings"):
                         block.setdefault("parse_warnings", []).extend(answer["parse_warnings"])
                         block["needs_review"] = True
+                    if answer.get("material_issues"):
+                        block.setdefault("material_issues", []).extend(answer["material_issues"])
                     qid = str(block["question_id"])
                     if answer_assets.get(qid, {}).get("answer"):
                         assets.setdefault(qid, {"question": None})["answer"] = answer_assets[qid]["answer"]
@@ -1163,7 +1197,10 @@ class ConfigSourceService:
             for question_id in known
         }
 
-        def append_image(question_id: str, asset_kind: str, encoded: str) -> None:
+        image_asset_ids: dict[str, dict[str, list[str]]] = {}
+
+        def append_image(question_id: str, asset_kind: str, encoded: str, asset_id: str) -> None:
+            image_asset_ids.setdefault(question_id, {}).setdefault(asset_kind, []).append(asset_id)
             target = question_images.setdefault(
                 question_id, {"question": None, "answer": None}
             )
@@ -1195,7 +1232,7 @@ class ConfigSourceService:
                 if decision is not None
                 else str(automatic["asset_kind"])
             )
-            append_image(target_question_id, target_kind, str(automatic["encoded"]))
+            append_image(target_question_id, target_kind, str(automatic["encoded"]), asset_id)
 
         current_metadata: _ConfigSourceMetadata | None = None
         if any(
@@ -1229,7 +1266,7 @@ class ConfigSourceService:
             _image_type(content)
             encoded = base64.b64encode(content).decode("ascii")
             assert decision.asset_kind is not None
-            append_image(str(decision.question_id), decision.asset_kind, encoded)
+            append_image(str(decision.question_id), decision.asset_kind, encoded, candidate_id)
 
         confirmed: list[dict[str, Any]] = []
         included_ids: set[str] = set()
@@ -1279,6 +1316,7 @@ class ConfigSourceService:
                 and any(images.get(kind) is not None for kind in ("question", "answer"))
             },
             whole_page_images=record.private_whole_page_images,
+            image_asset_ids=image_asset_ids,
         )
 
     def resolve_asset_decision_overrides(
@@ -1796,6 +1834,11 @@ class ConfigSourceService:
         }
         if not set(normalized_assets).issubset(block_question_ids):
             raise ConfigSourceInvalidError()
+        # Enrich a legacy preview in memory. Its files, revision and saved teacher decisions stay intact.
+        from backend.document_parsing.question_blocks import check_saved_material_order
+        for block in private_blocks:
+            if block.get("material_order_checked") != 2:
+                check_saved_material_order(block)
         normalized_questions = _question_previews(private_blocks, normalized_assets)
         if normalized_questions != questions and not _matches_legacy_question_previews(
             questions,
@@ -2709,7 +2752,8 @@ def _public_questions_with_rich_content(
                 )
             ),
         )
-        warnings = [*(block or {}).get("pdf_layout_issues", ()), *(block or {}).get("parse_warnings", ())]
+        warnings = [*(block or {}).get("pdf_layout_issues", ()), *(block or {}).get("material_issues", ()),
+                    *(block or {}).get("parse_warnings", ())]
         payload["parse_warnings"] = [str(value)[:200] for value in warnings][:20]
         payload["rich_content"] = _config_rich_content(
             block,

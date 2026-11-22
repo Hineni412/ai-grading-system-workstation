@@ -1,12 +1,32 @@
 """Read ordered question paragraphs inside the cropper's confirmed PDF regions."""
 from __future__ import annotations
 
+import io
 import re
 from hashlib import sha256
 import unicodedata
 from statistics import median
 
 import fitz
+
+
+def add_scan_lines(path, layout):
+    """Keep the physical text lines. A paragraph OCR box can span several numbered answers."""
+    from question_bank.document_pipeline.adapters import MineruOcrAdapter
+    reader = MineruOcrAdapter()
+    with fitz.open(path) as document:
+        for index, page in enumerate(document):
+            if page.get_text().strip() or not page.get_image_info():
+                continue
+            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+            lines = []
+            for line in reader.recognize(pix.tobytes("png"), page_number=index+1):
+                xs, ys = zip(*line.polygon)
+                lines.append({"kind": "scan_line", "bbox": (min(xs), min(ys), max(xs), max(ys)),
+                              "text": line.text, "confidence": line.confidence})
+            if lines:
+                layout.setdefault("pages", {})[index] = lines
+                layout.setdefault("material_pages", {}).setdefault(index, []).extend(lines)
 
 
 def _center(box):
@@ -24,7 +44,66 @@ def _union(boxes):
     return box
 
 
-def _table_cells(page, region):
+def _scan_paragraphs(page, region, records, store_image):
+    """Preserve the original ink between corroborated prose lines, including unlabeled math and blanks."""
+    from PIL import Image
+    scale = 2
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=region, alpha=False)
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    mask = image.convert("L").point(lambda v: 255 if v < 230 else 0)
+    prose = []
+    def normalized(text):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+
+    readings = [(_record_box(page, r), normalized(r["text"])) for r in records
+                if r["kind"] in {"text", "title"}]
+    for record in records:
+        if record["kind"] != "scan_line" or record["confidence"] < .97:
+            continue
+        text = record["text"].strip()
+        # Symbols, Latin letters, quantities and formulas have no independent text layer.
+        if not re.fullmatch(r"(?:\d+[.．、]\s*)?(?:[（(]\d+分[)）]\s*)?[\u4e00-\u9fff，。、：；！？「」“”【】（）\s]{2,}", text):
+            continue
+        box = _record_box(page, record)
+        if not region.contains(box) or not any(box.intersects(other) and normalized(text) in words
+                                               for other, words in readings):
+            continue
+        left, top, right, bottom = (_padded(box, 2, 1.5) * fitz.Matrix(scale,scale)).irect
+        top, bottom = max(0,top-pix.y), min(image.height,bottom-pix.y)
+        # A diagram, underline or formula beside the line belongs to the same strip.
+        ink = mask.crop((0,top,image.width,bottom)).getbbox()
+        if ink and ink[0] >= left-pix.x and ink[2] <= right-pix.x:
+            if not (top and mask.crop((0,top-1,image.width,top)).getbbox()
+                    or bottom < image.height and mask.crop((0,bottom,image.width,bottom+1)).getbbox()):
+                prose.append((top,bottom,text))
+    result = []
+    def append_pixels(top, bottom):
+        if top >= bottom:
+            return
+        ink = mask.crop((0,top,image.width,bottom)).getbbox()
+        if ink:
+            left,y0,right,y1 = ink
+            clip = (max(0,left-2),max(top,top+y0-2),min(image.width,right+2),min(bottom,top+y1+2))
+            data = io.BytesIO()
+            image.crop(clip).save(data, format="PNG")
+            result.append({"text": f"[[IMAGE:{store_image(data.getvalue())}]]"})
+    end = 0
+    for top,bottom,text in sorted(prose):
+        if top < end:
+            continue
+        append_pixels(end, top)
+        result.append({"text": text})
+        end = bottom
+    append_pixels(end, image.height)
+    return result
+
+
+def _record_box(page, record):
+    x0,y0,x1,y1 = record["bbox"]
+    return fitz.Rect(x0*page.rect.width,y0*page.rect.height,x1*page.rect.width,y1*page.rect.height)
+
+
+def _table_cells(page, region, recognized):
     """Locate each numbered answer in the printed grid or an aligned borderless table."""
     for table in page.find_tables(clip=region).tables:
         for header, answers in zip(table.rows, table.rows[1:]):
@@ -36,24 +115,77 @@ def _table_cells(page, region):
             for heading, answer in zip(header.cells[1:], answers.cells[1:]):
                 number = label(heading)
                 if number.isdecimal() and answer:
-                    cells[int(number)] = _padded(fitz.Rect(answer), -.75, -.75)
+                    cells[int(number)] = (_padded(fitz.Rect(answer), -.75, -.75), None)
             if cells:
                 return cells
     words = page.get_text("words", clip=region)
+    scanned = not words
+    if scanned:
+        words = [(*box, r["text"].strip()) for r in recognized if r["kind"] == "scan_line"
+                 and r["confidence"] >= .88 and region.contains(box := _record_box(page,r))]
     headers = [fitz.Rect(*w[:4]) for w in words if w[4].strip() == "题号"]
     answers = [fitz.Rect(*w[:4]) for w in words if w[4].strip() == "答案"]
-    if not headers or not answers:
+    if len(headers) != 1 or len(answers) != 1 or answers[0].y0 <= headers[0].y0:
         return {}
     header = headers[0]
     columns = sorted(((_center(fitz.Rect(*w[:4])).x, w[4].strip()) for w in words
                       if w[4].strip().isdigit() and header.y0 <= (w[1]+w[3])/2 <= header.y1))
     cells = {}
+    if len({int(n) for _,n in columns}) != len(columns):
+        return {}
+    table_values = {}
+    letter_sizes = []
+    if scanned:
+        from PIL import Image
+
+        def ink_size(box):
+            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=box, colorspace=fitz.csGRAY)
+            ink = Image.frombytes("L", (pix.width, pix.height), pix.samples).point(lambda v: 255 if v < 180 else 0).getbbox()
+            return (ink[2]-ink[0], ink[3]-ink[1]) if ink else (0, 0)
+
+        for word in words:
+            if (re.fullmatch("[A-Ha-h]", word[4]) and answers[0].y0 <= (word[1]+word[3])/2 <= answers[0].y1):
+                width, height = ink_size(fitz.Rect(*word[:4]))
+                if width and height:
+                    letter_sizes.append((width, height))
+        for record in recognized:
+            if record["kind"] != "table" or _center(_record_box(page, record)) not in region:
+                continue
+            rows = [[v.strip() for v in line.strip("|").split("|")] for line in record["text"].splitlines()]
+            for k,row in enumerate(rows):
+                if row[:1] == ["题号"]:
+                    for values in rows[k+1:]:
+                        if values[:1] == ["答案"] and len(row) == len(values):
+                            table_values.update({int(n): v for n,v in zip(row[1:],values[1:]) if n.isdecimal()})
+                            break
     for i, (x, value) in enumerate(columns):
         previous = columns[i-1][0] if i else _center(header).x
         following = columns[i+1][0] if i+1 < len(columns) else x + x - previous
         # Exclude the table rules on column edges. Keep the full height of the answer row.
-        cells[int(value)] = fitz.Rect((previous+x)/2+1, (header.y1+answers[0].y0)/2+.5,
-                                      (x+following)/2-1, region.y1) & region
+        cell = fitz.Rect((previous+x)/2+1, (header.y1+answers[0].y0)/2+.5,
+                         (x+following)/2-1, region.y1) & region
+        answer_text = None
+        if scanned:
+            hits = [(fitz.Rect(*w[:4]),w[4]) for w in words if cell.contains(fitz.Rect(*w[:4]))
+                    and answers[0].y0 <= (w[1]+w[3])/2 <= answers[0].y1]
+            if len(hits) != 1 or not hits[0][1] or abs(_center(hits[0][0]).x-x) > cell.width*.32:
+                continue
+            glyph,reading = hits[0]
+            if int(value) in table_values and table_values[int(value)] != reading:
+                continue
+            # A missing or covered cell must not inherit a neighbouring answer.
+            width, height = ink_size(glyph)
+            if not width or not height:
+                continue
+            if re.fullmatch("[A-Ha-h]", reading) and len(letter_sizes) >= 3:
+                # Both OCR readings can still guess the same letter from half a glyph.
+                if width < .66 * median(w for w, _ in letter_sizes) or height < .66 * median(h for _, h in letter_sizes):
+                    continue
+            if re.fullmatch("[A-Ha-h]",reading) and table_values.get(int(value)) == reading:
+                answer_text = reading.upper()
+            else:
+                cell = _padded(glyph, 1.5, 1.5) & cell
+        cells[int(value)] = cell, answer_text
     return cells
 
 
@@ -112,6 +244,45 @@ def _line_text(items):
     return "".join(result).strip()
 
 
+def _text_rows(items):
+    rows = []
+    for item in sorted(items, key=lambda v: (v[2], v[0].x0)):
+        if not rows or item[2] - rows[-1][0][2] > max(2, item[3]*.25):
+            rows.append([])
+        rows[-1].append(item)
+    return rows
+
+
+def _formula_neighbor_rows(box, rows, size):
+    """An adjacent value, operator or score can locate a formula independently of its subscripts."""
+    matches = []
+    for row in rows:
+        axis = row[0][2] - size*.3
+        if not box.y0-size*.1 <= axis <= box.y1+size*.1:
+            continue
+        visible = [item for item in row if item[1].strip()]
+        left = [item for item in visible if item[0].x1 <= box.x0+1]
+        right = [item for item in visible if item[0].x0 >= box.x1-1]
+        for side, before in ((left, True), (right, False)):
+            if not side:
+                continue
+            text = _line_text(side)
+            gap = (box.x0-max(i[0].x1 for i in side) if before else min(i[0].x0 for i in side)-box.x1)
+            # Teachers may tab the points to the opposite margin. Other operands
+            # must actually adjoin the graphic, rather than belong to another column.
+            score_only = re.fullmatch(r"[.．…⋯·\s]*(?:[（(]\s*)?\d+(?:[.．]\d+)?\s*分[）)]?", text)
+            if not score_only and gap > 2.5*size:
+                continue
+            edge = (re.search(r"[=＝+＋−×÷<>≤≥≈]\s*$", text) if before
+                    else re.match(r"[=＝+＋−×÷<>≤≥≈]", text))
+            values = re.sub(r"[.．…⋯·\s]*\d+(?:[.．]\d+)?\s*分\s*$", "", text).strip(" 。.，,")
+            numeric = re.fullmatch(r"(?:\$[^$]+\$|[+\-−]?\d[\d./／]*)", values)
+            if edge or numeric or score_only:
+                matches.append(row)
+                break
+    return matches
+
+
 def _simple_formula(box, kind, chars):
     """Decode only an unambiguous single-line radicand or stacked pair of atoms."""
     if kind not in {"root", "bar"}:
@@ -137,6 +308,21 @@ def _simple_formula(box, kind, chars):
     rect = _union([box, *(c[0] for c in selected)])
     return selected, (rect, text, box.y1 if kind == "root" else _center(box).y+3,
                       max(c[3] for c in selected), False)
+
+
+def _only_fraction_rule(page, clip, rule):
+    """A residual ink strip can consist solely of the rule already transcribed in a fraction."""
+    if not clip.intersects(rule) or clip.height > max(4, 3*rule.height):
+        return False
+    from PIL import Image
+    pix = page.get_pixmap(matrix=fitz.Matrix(3, 3), clip=_padded(clip, .7, .7), colorspace=fitz.csGRAY, alpha=False)
+    mask = Image.frombytes("L", (pix.width, pix.height), pix.samples).point(lambda v: 255 if v < 245 else 0)
+    ink = mask.getbbox()
+    if not ink:
+        return False
+    x0, y0, x1, y1 = ink
+    painted = fitz.Rect(x0+pix.x, y0+pix.y, x1+pix.x, y1+pix.y) / 3
+    return _padded(rule, .5, .5).contains(painted)
 
 
 def _literal_chars(text):
@@ -242,9 +428,133 @@ def _read_piecewise(box, chars, graphics, region, size):
     return clip, None if extra_ink else formula, eq[2]
 
 
+def _left_brace(page, box, size):
+    """A printed left brace has a left-facing cusp and two ends curling to the right."""
+    if not (box.height >= 1.7*size and 1 < box.width <= size and box.width < .38*box.height):
+        return False
+    from PIL import Image
+    pix = page.get_pixmap(matrix=fitz.Matrix(4, 4), clip=box, colorspace=fitz.csGRAY, alpha=False)
+    mask = Image.frombytes("L", (pix.width, pix.height), pix.samples).point(lambda v: 255 if v < 180 else 0)
+    if not (ink := mask.getbbox()):
+        return False
+    mask = mask.crop(ink)
+    def left(top, bottom):
+        band = mask.crop((0, int(top*mask.height), mask.width, max(1, round(bottom*mask.height))))
+        bounds = band.getbbox()
+        return bounds[0] if bounds else None
+    ends = [left(0, .08), left(.92, 1)]
+    stems = [left(.16, .35), left(.65, .84)]
+    tip = left(.43, .57)
+    return (None not in [tip, *ends, *stems] and min(stems) > tip
+            and min(ends) > max(stems) and min(ends)-tip >= mask.width*.24)
+
+
+def _brace_conditions(box, chars, size, region):
+    """Bound the complete relation rows by the printed tips, independently of PDF stream order."""
+    right = [c for c in chars if c[1].strip() and c[0].x0 >= box.x1-size*.3
+             and box.y0-size*.65 <= _center(c[0]).y <= box.y1+size*.65]
+    members = []
+    for row in _text_rows(right):
+        row.sort(key=lambda c: c[0].x0)
+        if row[0][0].x0-box.x1 > size*1.4:
+            continue
+        run = []
+        for cell in row:
+            if run and (cell[0].x0-run[-1][0].x1 > size*1.6 or re.search(r"[\u4e00-\u9fff…⋯]", cell[1])):
+                break
+            run.append(cell)
+        center = median(_center(c[0]).y for c in run)
+        distance = min(center-box.y0, box.y1-center)
+        if distance < -size*.23:
+            continue
+        if distance < size*.23 or not re.search(r"[=＝<>≤≥≠≈≡∥⊥]", _line_text(run)):
+            return None
+        members.extend(run)
+    if len(_text_rows(members)) < 2:
+        return None
+    clip = _padded(_union([box, *(c[0] for c in members)]), .5, .5) & region
+    return clip, None, median(c[2] for c in members)
+
+
+def _subpart_regions(page, region, chars, records):
+    """Find gutters on the printed page before neighbouring glyphs can grow into one image."""
+    from PIL import Image
+    from backend.document_parsing.question_blocks import source_subpart_starts
+
+    native = [item for item in chars if item[1].strip() and _center(item[0]) in region]
+    lines = []
+    if native:
+        rows = []
+        for item in sorted(native, key=lambda c: (c[2], c[0].x0)):
+            if not rows or item[2] - rows[-1][0][2] > .22 * item[3]:
+                rows.append([])
+            rows[-1].append(item)
+        for row in rows:
+            first = min(row, key=lambda c: c[0].x0)
+            lines.append((first[0], _line_text(row)))
+    else:
+        lines = sorted(((_record_box(page, rec), rec["text"]) for rec in records
+                        if rec["kind"] == "scan_line" and region.contains(_center(_record_box(page, rec)))),
+                       key=lambda item: (_center(item[0]).y, item[0].x0))
+    starts = source_subpart_starts(text for _, text in lines)
+    if len(starts) < 2:
+        return [(region, None)], []
+
+    scale = 2
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=region, colorspace=fitz.csGRAY, alpha=False)
+    img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    ink = img.point(lambda v: 255 if v < 230 else 0).getprojection()[1]
+    cuts = [(region.y0, None)]
+    conflicts = []
+    for pos, (index, label) in enumerate(starts):
+        box = lines[index][0]
+        center = _center(box).y
+        # An exponent or numerator is not a separate line of prose. Choose a gutter
+        # between the headings' text lines, then preserve every pixel on either side.
+        preceding = next((b for b, t in reversed(lines[:index])
+                          if _center(b).y < center - .5 * box.height
+                          and re.search(r"[\u4e00-\u9fff]", t)), None)
+        if preceding is None:
+            if not pos:
+                cuts[0] = (region.y0, label)
+                continue
+            preceding = lines[starts[pos-1][0]][0]
+        lower = max(cuts[-1][0], _center(preceding).y + .2 * preceding.height, center - 2 * box.height)
+        upper = center - .2 * box.height
+        target = (lower + upper) / 2
+        gaps = [y for y in range(max(1, int(lower * scale) - pix.y + 1),
+                                  min(len(ink)-1, int(upper * scale) - pix.y))
+                if not ink[y] and not ink[y-1]]
+        if gaps:
+            y = min(gaps, key=lambda y: abs((pix.y+y)/scale-target))
+            cuts.append(((pix.y+y)/scale, label))
+        elif pos:
+            conflicts.append((starts[pos-1][1], label))
+    ends = [y for y, _ in cuts[1:]] + [region.y1]
+    return [(fitz.Rect(region.x0, top, region.x1, bottom), label)
+            for (top, label), bottom in zip(cuts, ends)], conflicts
+
+
 def _paragraphs(page, region, page_items, store_image, recognized, table_cell=False):
+    bands, conflicts = ([(region, None)], []) if table_cell else _subpart_regions(page, region, page_items[0], recognized)
+    result = []
+    split_expression = False
+    for band, label in bands:
+        items, split = _paragraphs_in_region(page, band, page_items, store_image, recognized, table_cell)
+        if label and items and not any(c[1].strip() and _center(c[0]) in band for c in page_items[0]):
+            # Raster formulas carry their original ink. Give their attachment a text owner, too.
+            if not re.match(rf"^[（(]\s*{label}\s*[)）]", items[0]["text"]):
+                items[0]["text"] = f"（{label}）" + items[0]["text"]
+        result.extend(items)
+        split_expression |= split
+    return result, split_expression, conflicts
+
+
+def _paragraphs_in_region(page, region, page_items, store_image, recognized, table_cell):
     from question_bank.document_pipeline.math_omml import RestrictedMathError, parse_restricted_latex
     chars = [c for c in page_items[0] if _center(c[0]) in region]
+    if not any(c[1].strip() for c in chars):
+        return _scan_paragraphs(page, region, recognized, store_image), False
     graphics = [(r & region, kind) for r, kind in page_items[1] if r.intersects(region)
                 and not (table_cell and ((kind == "frame" and r.contains(region))
                     or (r.width > region.width and r.height < 2)
@@ -253,13 +563,25 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
     pictures = []
     recovered_cases = []
     unconfirmed_cases = []
+    split_expression = False
+    issue_areas = []
+    formula_components = []
     glyph_size = median([c[3] for c in chars if c[1].strip()] or [11])
-    for rect, _ in list(graphics):
-        if not _split_multiline_expression(rect, chars, glyph_size):
+    literal_braces = [c[0] for c in chars if c[1] == "{" and c[0].height >= 1.7*glyph_size]
+    for rect in [*(r for r, _ in graphics), *literal_braces]:
+        piecewise = _split_multiline_expression(rect, chars, glyph_size)
+        if piecewise:
+            recovered = _read_piecewise(rect, chars, graphics, region, glyph_size)
+        elif rect in literal_braces or _left_brace(page, rect, glyph_size):
+            recovered = _brace_conditions(rect, chars, glyph_size, region)
+        else:
             continue
-        recovered = _read_piecewise(rect, chars, graphics, region, glyph_size)
         if recovered is None:
             unconfirmed_cases.append(rect)
+            if piecewise:
+                split_expression = True
+            else:
+                issue_areas.append((rect, "无法确定多行公式的大括号包含哪些条件"))
             continue
         clip, formula, baseline = recovered
         if formula is None:
@@ -269,7 +591,6 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
         words.append((clip, formula, baseline, glyph_size, False))
         chars = [c for c in chars if _center(c[0]) not in clip]
         graphics = [(r, k) for r, k in graphics if not clip.contains(r)]
-    scan = not any(c[1].strip() for c in chars)
     blanks = []
     for rect, kind in graphics:
         space_width = sum(max(0, min(c[0].x1,rect.x1)-max(c[0].x0,rect.x0)) for c in chars
@@ -290,12 +611,12 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
             pictures.append(box & region)
             continue
         text = record["text"].strip()
-        if not text or (not scan and "$" not in text):
+        if not text or "$" not in text:
             continue
         grown = _padded(box, 2, 2) & region
         native = [c for c in chars if _center(c[0]) in grown]
-        if not scan and (any(c[1] == "\ufffd" for c in native)
-                         or _literal_chars(text) != _literal_chars("".join(c[1] for c in native))):
+        if (any(c[1] == "\ufffd" for c in native)
+                or _literal_chars(text) != _literal_chars("".join(c[1] for c in native))):
             pictures.extend(_math_clips(page, grown, native, blanks, graphics))
             continue
         if any(grown.intersects(r) for r in blanks):
@@ -310,24 +631,19 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
             for formula in re.findall(r"\$([^$]+)\$", text):
                 parse_restricted_latex(formula)
         except RestrictedMathError:
-            if scan:
-                pictures.append(grown)
-            else:
-                pictures.extend(_math_clips(page, grown, native, blanks, graphics))
+            pictures.extend(_math_clips(page, grown, native, blanks, graphics))
             continue
         # Do not swallow a neighbouring diagram or a score outside the recognized block.
         chars = [c for c in chars if c not in native]
         graphics = [(r,k) for r,k in graphics if not grown.contains(r)]
         words.append((box, text, box.y0+min(10, box.height), 11, False))
-    if scan and words:
-        # A scanned page is a single raster. Its identified diagrams are retained separately.
-        graphics = [(r,k) for r,k in graphics if not (k == "picture" and r.contains(region))]
     for rect, kind in graphics:
         formula = _simple_formula(rect, kind, chars)
         if formula and not any(other != rect and other.intersects(rect) for other, _ in graphics):
             used, item = formula
             chars = [c for c in chars if c not in used]
             words.append(item)
+            formula_components.append((item, kind, [rect, *(c[0] for c in used)]))
         else:
             # A bar with stacked type must keep both sides if the expression is complex.
             if kind == "bar" and rect.width < 110:
@@ -366,8 +682,35 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
             merged = [b for b in merged if b not in adjacent]
             rect = _union([rect, *adjacent])
         merged.append(rect)
-    illustrations = []
-    split_expression = bool(unconfirmed_cases) or any(_split_multiline_expression(rect, chars, normal_size) for rect in merged)
+    # The font box can be taller than the printed numerator. Track each original
+    # bar and its own glyphs; a second, equal fraction elsewhere has different pieces.
+    for item, kind, pieces in formula_components:
+        if kind == "bar":
+            merged = [clip for clip in merged if not _only_fraction_rule(page, clip, pieces[0])]
+        owners = [(i, sum(_center(piece) in _padded(clip, .7, .7) for piece in pieces))
+                  for i, clip in enumerate(merged) if clip.intersects(item[0])]
+        owners = [(i, count) for i, count in owners if count]
+        if len(owners) == 1:
+            i, count = owners[0]
+            clip = merged[i]
+            complete = clip | item[0]
+            if count == len(pieces):
+                merged[i] = complete
+                continue
+            # An options row can cut between numerator and denominator. The
+            # printed bar and an operand identify that occurrence. Extend the
+            # one crop only if the added strip contains no neighbouring content.
+            if (kind == "bar" and count > 1 and _center(pieces[0]) in clip
+                    and region.contains(complete)
+                    and not any(c is not item and c[1].strip() and _center(c[0]) in complete
+                                and _center(c[0]) not in clip for c in (*chars, *words))
+                    and not any(j != i and complete.intersects(other) for j, other in enumerate(merged))):
+                merged[i] = complete
+                continue
+        if owners:
+            issue_areas.append((item[0], "无法确定公式图是否已包含旁边的数式"))
+    picture_items = []
+    split_expression |= any(_split_multiline_expression(rect, chars, normal_size) for rect in merged)
     for rect in merged:
         near = _padded(rect, 1, 1)
         used = [c for c in chars if _center(c[0]) in near]
@@ -389,11 +732,24 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
                 baseline = median(c[2] for c in beside)
         # Simple formulas can lie inside a larger residual expression or diagram.
         words = [item for item in words if not box.contains(item[0])]
-        item = (box, marker, baseline, min(12, box.height), False)
-        if box.height > normal_size*2.4 and box.width > normal_size*2.4:
-            illustrations.append(item)
+        picture_items.append((box, marker, baseline, min(12, box.height), False))
+    # Use complete values (including already reconstructed fractions) as well
+    # as ordinary text. A subscript/denominator baseline is not a reading line.
+    text_rows = _text_rows([*chars, *words])
+    uncertain = set()
+    illustrations = []
+    for item in picture_items:
+        box, marker, baseline, size, raised = item
+        matches = _formula_neighbor_rows(box, text_rows, normal_size)
+        if len(matches) == 1:
+            words.append((box, marker, matches[0][0][2], size, raised))
         else:
-            words.append(item)
+            if matches:
+                uncertain.add(id(matches[0][0]))
+            if box.height > normal_size*2.4 and box.width > normal_size*2.4:
+                illustrations.append(item)
+            else:
+                words.append(item)
     # Diagrams on the same printed row may have different heights and label baselines.
     # Read that row from left to right, preserving each figure's caption below it.
     figure_rows = []
@@ -409,12 +765,19 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
     for row in figure_rows:
         baseline = median(item[2] for item in row)
         words.extend((box, marker, baseline, size, raised) for box, marker, _, size, raised in row)
-    rows = []
-    for item in sorted([*chars, *words], key=lambda v: (v[2], v[0].x0)):
-        if not rows or item[2] - rows[-1][0][2] > max(2, item[3]*.25):
-            rows.append([])
-        rows[-1].append(item)
-    return [{"text": text} for row in rows if (text := _line_text(row))], split_expression
+    paragraphs = []
+    for row in _text_rows([*chars, *words]):
+        if text := _line_text(row):
+            paragraph = {"text": text}
+            if any(id(item) in uncertain for item in row):
+                paragraph["uncertain_formula_order"] = True
+            paragraphs.append(paragraph)
+    for area, reason in issue_areas:
+        if paragraphs:
+            rows = [r for r in _text_rows([*chars, *words]) if _line_text(r)]
+            closest = min(range(len(rows)), key=lambda i: abs(rows[i][0][2]-_center(area).y))
+            paragraphs[closest].setdefault("formula_issues", []).append(reason)
+    return paragraphs, split_expression
 
 
 def read_pdf_material(pdf, blocks, role, save_image, *, table_numbers=(), recognized=None):
@@ -438,26 +801,42 @@ def read_pdf_material(pdf, blocks, role, save_image, *, table_numbers=(), recogn
                 index = item["page"]-1
                 page = document[index]
                 region = fitz.Rect(item["bbox"])
+                records = (recognized or {}).get(index, ())
+                answer_text = None
                 if number in table_numbers:
                     table_key = (index, tuple(region))
                     if table_key not in tables:
-                        tables[table_key] = _table_cells(page, region)
-                    cell = tables[table_key].get(number)
-                    if cell is None:
-                        block.setdefault("pdf_layout_issues", []).append(f"第 {number} 题答案表无法定位到单元格。")
+                        tables[table_key] = _table_cells(page, region, records)
+                    located = tables[table_key].get(number)
+                    if located is None:
+                        block.setdefault("pdf_layout_issues", []).append(f"第 {number} 题答案表无法定位到单元格或格内字迹不完整（第 {index+1} 页）。")
                         continue
+                    cell, answer_text = located
                     if role == "answer" and len(block["pdf_regions"][role]) == 1:
                         # Relative to the original review crop, including its printed number row.
                         block["pdf_answer_cell"] = [(cell.x0-region.x0)/region.width,
                             (cell.y0-region.y0)/region.height, (cell.x1-region.x0)/region.width,
                             (cell.y1-region.y0)/region.height]
                     region = cell
+                if answer_text is not None:
+                    parts.append({"text": answer_text})
+                    continue
                 if index not in pages:
                     pages[index] = _page_items(page)
-                paragraphs, split_expression = _paragraphs(
-                    page, region, pages[index], store, (recognized or {}).get(index, ()),
+                paragraphs, split_expression, conflicts = _paragraphs(
+                    page, region, pages[index], store, records,
                     table_cell=number in table_numbers)
-                parts.extend(paragraphs)
+                for paragraph in paragraphs:
+                    parts.append(paragraph)
+                    from backend.document_parsing.question_blocks import flag_material_order
+                    for issue in paragraph.pop("formula_issues", ()):
+                        flag_material_order(block, role, (p["text"] for p in parts), page=index+1, reason=issue)
+                    if paragraph.pop("uncertain_formula_order", False):
+                        flag_material_order(block, role, (p["text"] for p in parts), page=index+1)
+                if conflicts:
+                    from backend.document_parsing.question_blocks import flag_subpart_boundary
+                    for left, right in conflicts:
+                        flag_subpart_boundary(block, role, left, right, page=index+1)
                 if split_expression:
                     side = "题面" if role == "question" else "答案"
                     block.setdefault("pdf_layout_issues", []).append(

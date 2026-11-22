@@ -272,6 +272,20 @@ def _check_same_word_pdf_material(client, service, session_id, root):
                      "x-answer-size": str(len(key))})
         assert response.status_code == 201, response.text
         row = response.json()
+        req = {"source_id": row["source_id"], "source_revision": row["source_revision"],
+               "sync_to_question_bank": True, "curriculum_volume_id": "bnu24-math-g8-upper"}
+        assert row["printed_question_count"] is None
+        for url in ("generation-preview", "generate-from-source"):
+            for count, reason in (({}, "按原卷"), ({"expected_question_count": 2}, "缺第 2 题")):
+                blocked = client.post(f"/api/sessions/{session_id}/config/{url}", json={**req, **count})
+                assert blocked.status_code == 422 and blocked.json()["error"]["details"]["reason"] == "question_count_unconfirmed", blocked.text
+                assert reason in blocked.json()["error"]["message"]
+        preview = client.post(f"/api/sessions/{session_id}/config/generation-preview", json={**req, "expected_question_count": 1})
+        assert preview.status_code == 200 and preview.json()["analysis_request_estimate"] == 1, preview.text
+        preview = client.post(f"/api/sessions/{session_id}/config/generation-preview?include_material=true",
+                              json={**req, "expected_question_count": 1})
+        assert preview.status_code == 200, preview.text
+        screen = preview.json()["materials"]["Q1"]
         uploaded = service.load_for_generation(session_id=session_id, source_id=row["source_id"],
                                                source_revision=row["source_revision"])
         uploaded.require_analysis_layout()
@@ -279,6 +293,13 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         sources, _ = config_analysis_source_questions(prepared.confirmed_blocks, prepared.question_images,
                       curriculum_volume_id="bnu24-math-g8-upper", volume={})
         result = actual_input(sources[0].question)
+        from question_bank.training_criteria.adapters import model_question_material
+        actual = model_question_material(sources[0].question)
+        assert (screen["question_text"], screen["answer_text"]) == (actual["question_text"], actual["answer_text"])
+        asset_urls = {a["asset_id"]: a["asset_url"] for a in row["assets"]}
+        for role in ("question", "answer"):
+            shown = [client.get(asset_urls[asset_id]).content for asset_id in screen[role+"_assets"]]
+            assert shown == [image.content for image in sources[0].question.images if image.role == role]
         bank = root / ("test-material-"+kind)
         db = bank / "databases/questions.db"
         imported = import_scanned_papers([ScannedPaper(str(uploaded.private_source_path),kind)], db,
@@ -289,6 +310,18 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         saved, = QuestionAnalysisInputLoader(db_path=db,data_root=bank).load([qid])
         assert actual_input(saved) == result
         results.append(result)
+        if kind == "docx":
+            with pytest.MonkeyPatch.context() as damaged:
+                damaged.setattr("backend.document_parsing.docx._extract_rich_question_blocks", lambda *a,**kw: None)
+                damaged.setattr("backend.api.routers.config._submit_config_generation",
+                                lambda *a,**kw: pytest.fail("Word equations were lost before the paid queue"))
+                converted = client.post(f"/api/sessions/{session_id}/config/sources",content=paper+key,
+                    headers={"x-upload-filename":"fallback.docx","x-answer-filename":"key.pdf","x-answer-size":str(len(key))})
+                assert converted.status_code == 201,converted.text
+                broken = {**req, "expected_question_count":1, **{k:converted.json()[k] for k in ("source_id","source_revision")}}
+                for op in ("generation-preview","generate-from-source"):
+                    response = client.post(f"/api/sessions/{session_id}/config/{op}",json=broken)
+                    assert response.status_code==422 and "Word 原件含公式" in response.json()["error"]["message"],response.text
     assert results[0] == results[1]
     # Exercise both real request builders through a recording local transport.
     from types import SimpleNamespace
@@ -316,6 +349,459 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         assert gateway.reused_saved_response
     assert len(calls) == 2
     _check_completion_batch_budget(db, bank)
+
+
+def _check_subpart_material(client, session_id, monkeypatch):
+    from io import BytesIO
+    import re
+    from types import SimpleNamespace
+    import fitz
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+    from PIL import Image, ImageDraw
+
+    # Two different formula images, with unique colours to detect a swapped or shared attachment.
+    def picture(text, colour):
+        image = Image.new("RGB", (82, 18), "white")
+        ImageDraw.Draw(image).text((2, 1), text, fill=colour)
+        stream = BytesIO()
+        image.save(stream, "PNG")
+        return stream.getvalue()
+
+    images = [picture("x + 12", "red"), picture("T = 7/9", "blue")]
+    docs = {}
+    def sample(kind, joined):
+        labels = ("（2）猜想", "（3）计算")
+        if kind == "docx":
+            doc = Document()
+            doc.add_paragraph("1. （8分）完成下列各问。")
+            for i, label in enumerate(labels):
+                p = doc.add_paragraph(label)
+                shape = p.add_run().add_picture(BytesIO(images[i]), width=Pt(41))
+                if joined and i == 0:
+                    shape._inline.tag = qn("wp:anchor")
+                    position = OxmlElement("wp:positionV")
+                    position.set("relativeFrom", "page")
+                    shape._inline.insert(0, position)
+            blob = BytesIO()
+            doc.save(blob)
+            return blob.getvalue()
+        with fitz.open() as pdf:
+            page = pdf.new_page(width=320, height=190)
+            lines = [(40, "1. （8分）完成下列各问。"), (83, labels[0]), (109, labels[1])]
+            for y, line in lines:
+                page.insert_text((28, y), line, fontname="china-s", fontsize=12)
+            graphic = Image.new("RGB", (82, 70), "white")
+            for i, blob in enumerate(images):
+                graphic.paste(Image.open(BytesIO(blob)), (0, i*52))
+            if joined:
+                ImageDraw.Draw(graphic).line((25, 5, 25, 66), fill="black", width=3)
+            blob = BytesIO()
+            graphic.save(blob, "PNG")
+            page.insert_image(fitz.Rect(105, 75, 146, 110), stream=blob.getvalue())
+            content = pdf.tobytes()
+            docs[content] = SimpleNamespace(text="\n".join(t for _,t in lines), pdf_layout={"pages": {}})
+            return content
+
+    url = f"/api/sessions/{session_id}/config"
+    with monkeypatch.context() as local:
+        local.setattr("question_bank.importers.batch_importer._extract_paper", lambda path, **kw: docs[path.read_bytes()])
+        local.setattr("backend.api.routers.config._submit_config_generation", lambda *a, **kw: pytest.fail("ambiguous subparts reached the paid queue"))
+        for kind in ("docx", "pdf"):
+            for joined in (False, True):
+                response = client.post(url+"/sources", content=sample(kind, joined),
+                                       headers={"x-upload-filename": "parts."+kind})
+                assert response.status_code == 201, response.text
+                row = response.json()
+                req = {k:row[k] for k in ("source_id", "source_revision")}
+                req["expected_question_count"] = 1
+                intake = {**req, "sync_to_question_bank": True}
+                # The earlier desktop button also supplied the intake flag on a read-only request.
+                preview = client.post(url+"/generation-preview?include_material=true", json=intake if joined else req)
+                if joined:
+                    with_term = {**intake, "curriculum_volume_id": "bnu24-math-g8-upper"}
+                    for blocked in (preview, client.post(url+"/generate-from-source", json=with_term)):
+                        assert blocked.status_code == 422, (kind, blocked.text)
+                        message = blocked.json()["error"]["message"]
+                        assert all(s in message for s in ("第 1 题", "第（2）问", "第（3）问")), message
+                    continue
+                assert preview.status_code == 200, preview.text
+                for operation in ("generation-preview", "generate-from-source"):
+                    missing_term = client.post(url + "/" + operation, json=intake)
+                    assert missing_term.status_code == 422 and "所属教学学期" in missing_term.json()["error"]["message"]
+                material = preview.json()["materials"]["Q1"]
+                body = material["question_text"]
+                refs = re.findall(r"〔题图(\d+)〕", body)
+                assert refs == ["1", "2"] and body.index("猜想") < body.index("〔题图1〕") < body.index("计算") < body.index("〔题图2〕"), body
+                urls = {a["asset_id"]: a["asset_url"] for a in row["assets"]}
+                for i, asset in enumerate(material["question_assets"]):
+                    data = client.get(urls[asset]).content
+                    pixels = list(Image.open(BytesIO(data)).convert("RGB").getdata())
+                    assert any(r-b > 80 for r, g, b in pixels) == (i == 0)
+                    assert any(b-r > 80 for r, g, b in pixels) == (i == 1)
+
+    _check_scored_formula_order(client, session_id, monkeypatch)
+
+
+def _check_scored_formula_order(client, session_id, monkeypatch):
+    from io import BytesIO
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    import re
+    import fitz
+    from docx import Document
+    from docx.shared import Pt
+    from PIL import Image, ImageDraw
+    from question_bank.document_pipeline.word_renderer import add_floating_picture
+
+    def word_bytes(document):
+        output = BytesIO()
+        document.save(output)
+        return output.getvalue()
+
+    paper = Document()
+    paper.add_paragraph("1. （8分）完成下列各问。")
+    for line in ("（1）求边长。", "（2）求周长。", "（3）求面积比。"):
+        paper.add_paragraph(line)
+    stem = word_bytes(paper)
+    picture = Image.new("RGB", (78, 38), "white")
+    drawing = ImageDraw.Draw(picture)
+    drawing.text((3, 0), "A(x)", fill="black")
+    drawing.line((0, 19, 70, 19), fill="black", width=2)
+    drawing.text((3, 21), "B(x)", fill="black")
+    buf = BytesIO()
+    picture.save(buf, format="PNG")
+    graphic = buf.getvalue()
+    headings = ("1. 解答如下。", "（1）边长为二。", "（2）周长为八。", "（3）计算面积比。")
+    pdfs = {}
+
+    def answer(kind, unclear):
+        if kind == "docx":
+            doc = Document()
+            for line in headings:
+                doc.add_paragraph(line)
+            p = doc.add_paragraph()
+            if unclear:
+                with TemporaryDirectory() as directory:
+                    path = Path(directory)/"ratio.png"
+                    path.write_bytes(graphic)
+                    assert add_floating_picture(p, path, width_inches=39/72)
+                position, = p._p.xpath(".//wp:anchor/wp:positionV")
+                position.set("relativeFrom", "page")
+                position[0].text = "2286000"
+            else:
+                p.add_run().add_picture(BytesIO(graphic), width=Pt(39))
+            p.add_run(" = 7/12\t…… 5分")
+            p = doc.add_paragraph("9/13 = ")
+            p.add_run().add_picture(BytesIO(graphic), width=Pt(39))
+            p.add_run("\t…… 8分")
+            return word_bytes(doc)
+        with fitz.open() as pdf:
+            page = pdf.new_page(width=350, height=280)
+            for i, line in enumerate(headings):
+                page.insert_text((30, 32+i*24), line, fontsize=11, fontname="china-s")
+            # Continued subpart on a new page. Draw the score and values before the
+            # images in the PDF stream. One printed row even has the result on the left.
+            page = pdf.new_page(width=350, height=260)
+            for y, score in ((63, 5), (113, 8)):
+                page.insert_text((228, y), f"…… {score}分", fontsize=11, fontname="china-s")
+            page.insert_text((103, 63), "=", fontsize=11)
+            page.insert_text((120, 57), "7", fontsize=9)
+            page.draw_line((116, 59.8), (131, 59.8), width=.7)
+            page.insert_text((118, 70), "12", fontsize=9)
+            if unclear:
+                page.insert_text((103, 113), "= 9/13", fontsize=11)
+                page.insert_image(fitz.Rect(59, 49, 99, 117), stream=graphic, keep_proportion=False)
+            else:
+                page.insert_text((60, 113), "9/13 =", fontsize=11)
+                page.insert_image(fitz.Rect(59, 43, 99, 78), stream=graphic, keep_proportion=False)
+                page.insert_image(fitz.Rect(95, 96, 135, 124), stream=graphic, keep_proportion=False)
+            blob = pdf.tobytes()
+        pdfs[blob] = SimpleNamespace(text="\n".join(headings), pdf_layout={"pages": {}})
+        return blob
+
+    url = f"/api/sessions/{session_id}/config"
+    with monkeypatch.context() as local:
+        local.setattr("question_bank.importers.batch_importer._extract_paper", lambda path, **kw: pdfs[path.read_bytes()])
+        local.setattr("backend.api.routers.config._submit_config_generation",
+                      lambda *a, **kw: pytest.fail("unresolved formula order reached the paid queue"))
+        for kind in ("pdf", "docx"):
+            for unclear in (False, True):
+                key = answer(kind, unclear)
+                uploaded = client.post(url+"/sources", content=stem+key, headers={"x-upload-filename":"order.docx",
+                    "x-answer-filename":"key."+kind, "x-answer-size":str(len(key))})
+                assert uploaded.status_code == 201, uploaded.text
+                request = {k: uploaded.json()[k] for k in ("source_id", "source_revision")}
+                request["expected_question_count"] = 1
+                preview = client.post(url+"/generation-preview?include_material=true", json=request)
+                if unclear:
+                    intake = {**request, "curriculum_volume_id":"bnu24-math-g8-upper", "sync_to_question_bank":True}
+                    for response in (preview, client.post(url+"/generate-from-source", json=intake)):
+                        assert response.status_code == 422, response.text
+                        message = response.json()["error"]["message"]
+                        assert all(term in message for term in ("第 1 题", "第（3）问", "参考答案", "顺序")), message
+                    continue
+                assert preview.status_code == 200, preview.text
+                body = preview.json()["materials"]["Q1"]["answer_text"]
+                lines = [re.sub(r"\s+", "", line) for line in body.splitlines()]
+                result = r"\$\\frac\{7\}\{12\}\$" if kind == "pdf" else "7/12"
+                assert any(re.search(r"〔答案图\d+〕="+result+r".*5分", line) for line in lines), body
+                assert any(re.search(r"9/13=〔答案图\d+〕.*8分", line) for line in lines), body
+
+    # A source saved by the previous reader has no geometry to repair these detached runs.
+    from backend.document_parsing.question_blocks import check_saved_material_order
+    stored = {"question_id":"Q7", "pdf_material_roles":["answer"], "answer_blocks":[
+        {"text":"（3）计算面积比。"}, {"text":r"= $\frac{7}{12}$ …… 5分"}, {"text":"[[IMAGE:formula.png]]"}]}
+    check_saved_material_order(stored)
+    issue, = stored["material_issues"]
+    assert all(s in issue for s in ("第 7 题第（3）问", "顺序", "重新上传"))
+    _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch)
+
+
+def _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import re
+    import cv2
+    import fitz
+    import numpy as np
+    from docx import Document
+    from docx.oxml import parse_xml
+    from docx.shared import Pt
+    from lxml import etree
+
+    records = {}
+    lines = ("a=b", "c=d", "e=f")
+    ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    def pdf_key(dx, fault):
+        with fitz.open() as doc:
+            page = doc.new_page(width=330,height=300)
+            for y, line in [(29,"1. 解答如下。"),(53,"（1）求边长。"),(126,"（2）说明理由。"),
+                            (246,"（3）结论成立。")]:
+                page.insert_text((26+dx,y),line,fontsize=11,fontname="china-s")
+            for x in (92+dx,148+dx):
+                # Independently printed fractions with the very same value.
+                page.insert_text((x,76),"1",fontsize=9)
+                page.draw_line((x-1,79),(x+7,79),width=.65)
+                page.insert_text((x,88),"2",fontsize=9)
+            page.insert_text((58+dx,83),"s =",fontsize=11)
+            page.insert_text((118+dx,83),"+",fontsize=11)
+            x = 61+dx
+            top = 150
+            bottom = 192 if fault=="group" else 198
+            mid = (top+bottom)/2
+            shape = page.new_shape()
+            for points in [[(x+6,top),(x+2,top),(x+4,mid-6),(x+3,mid-4)],
+                           [(x+3,mid-4),(x+3,mid-1),(x+1,mid),(x,mid)],
+                           [(x,mid),(x+1,mid),(x+3,mid+1),(x+3,mid+4)],
+                           [(x+3,mid+4),(x+4,mid+6),(x+2,bottom),(x+6,bottom)]]:
+                shape.draw_bezier(*points)
+            shape.finish(width=.8,closePath=False)
+            shape.commit()
+            for i in reversed(range(3)):
+                page.insert_text((x+8,159+18*i),lines[i],fontsize=10)
+            # The reprint's options crop ends at the bar. A detached crop of
+            # just the numerator has no bar to establish which expression owns it.
+            bottom = 74 if fault == "overlap" else (80 if dx else 89)
+            record = {"bbox":[((90 if fault=="overlap" else 57)+dx)/330,67.5/300,(101+dx)/330,bottom/300],
+                      "kind":"image","text":""}
+            data = doc.tobytes()
+        records[data] = SimpleNamespace(text="1. 解答如下。",pdf_layout={"pages":{},"material_pages":{0:[record]}})
+        return data
+
+    def word_key(dx, fault):
+        document = Document()
+        document.add_paragraph("1. 解答如下。")
+        document.add_paragraph("（1）求边长。")
+        p = document.add_paragraph("s = ")
+        with fitz.open() as graphic:
+            page = graphic.new_page(width=22,height=27)
+            page.insert_text((8,10),"1",fontsize=10)
+            page.draw_line((6,13),(16,13))
+            page.insert_text((8,24),"2",fontsize=10)
+            img = page.get_pixmap(matrix=fitz.Matrix(2,2)).tobytes("png")
+        fraction = f'<m:oMath xmlns:m="{ns}"><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>'
+        if fault == "overlap":
+            from tempfile import TemporaryDirectory
+            from question_bank.document_pipeline.word_renderer import add_floating_picture
+            with TemporaryDirectory() as directory:
+                path = Path(directory)/"fraction.png"
+                path.write_bytes(img)
+                assert add_floating_picture(p,path,width_inches=.25)
+        else:
+            p.add_run().add_picture(BytesIO(img),width=Pt(14+dx/3))
+        alternate = parse_xml('<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"/><mc:Fallback/></mc:AlternateContent>')
+        run = p._p.xpath(".//w:drawing")[0].getparent()
+        run.addprevious(alternate)
+        alternate[0].append(run)
+        alternate[1].append(parse_xml(fraction))
+        p.add_run(" + ")
+        p._p.append(parse_xml(fraction))  # independent Word object of the same value
+        document.add_paragraph("（2）说明理由。")
+        p = document.add_paragraph()
+        grid = "eqArr" if dx else "m"
+        rows = []
+        for i, value in enumerate(lines):
+            cell = "<m:e/>" if fault=="group" and i==1 else f"<m:e><m:r><m:t>{value}</m:t></m:r></m:e>"
+            rows.append(cell if dx else "<m:mr>"+cell+"</m:mr>")
+        p._p.append(etree.fromstring((f'<m:oMath xmlns:m="{ns}"><m:d><m:dPr><m:begChr m:val="{{"/><m:endChr m:val=""/></m:dPr><m:e><m:{grid}>'
+                                      + "".join(rows)+f"</m:{grid}></m:e></m:d></m:oMath>").encode()))
+        document.add_paragraph("（3）结论成立。")
+        output = BytesIO()
+        document.save(output)
+        return output.getvalue()
+
+    def grayscale(data):
+        return cv2.imdecode(np.frombuffer(data,np.uint8),cv2.IMREAD_GRAYSCALE)
+
+    with monkeypatch.context() as local:
+        local.setattr("question_bank.importers.batch_importer._extract_paper",lambda path,**kw: records[path.read_bytes()])
+        local.setattr("backend.api.routers.config._submit_config_generation",lambda *a,**kw: pytest.fail("unclear formula reached paid queue"))
+        for kind, make in (("pdf",pdf_key),("docx",word_key)):
+            for dx, fault in [(0,""), (22,""), (22,"overlap"), (22,"group")]:
+                key = make(dx,fault)
+                record = client.post(url+"/sources",content=stem+key,headers={"x-upload-filename":"proof.docx",
+                    "x-answer-filename":"proof-key."+kind,"x-answer-size":str(len(key))})
+                assert record.status_code == 201,record.text
+                row = record.json()
+                req = {**{k:row[k] for k in ("source_id","source_revision")},"expected_question_count":1}
+                preview = client.post(url+"/generation-preview?include_material=true",json=req)
+                if fault:
+                    formal = client.post(url+"/generate-from-source",json={**req,"curriculum_volume_id":"bnu24-math-g8-upper","sync_to_question_bank":True})
+                    owner, cause = ("第（1）问","已包含") if fault=="overlap" else ("第（2）问","大括号")
+                    for result in (preview,formal):
+                        assert result.status_code == 422,result.text
+                        assert all(t in result.json()["error"]["message"] for t in ("第 1 题",owner,"参考答案",cause)),result.text
+                    continue
+                assert preview.status_code == 200,preview.text
+                material = preview.json()["materials"]["Q1"]
+                text = material["answer_text"]
+                halves, proof = text.split("（2）",1)
+                assert halves.count("〔答案图")==1 and "+" in halves,halves
+                if kind=="docx":
+                    assert halves.count("(1)/(2)")==1,halves
+                    assert re.search(r"\\begin\{cases\}a=b\s*\\\\\s*c=d\s*\\\\\s*e=f\\end\{cases\}",proof),proof
+                else:
+                    assert halves.count(r"\frac{1}{2}")==1,halves
+                    group, = re.findall(r"〔答案图(\d+)〕",proof)
+                    urls = {a["asset_id"]:a["asset_url"] for a in row["assets"]}
+                    def image(n):
+                        return grayscale(client.get(urls[material["answer_assets"][n-1]]).content)
+                    with fitz.open(stream=key,filetype="pdf") as original:
+                        for n, box in [(1,(90,69,100,89)), *((int(group),(69,y-9,87,y+1)) for y in (159,177,195)),
+                                       (int(group),(60,149,68,199))]:
+                            crop = fitz.Rect(box) + (dx,0,dx,0)
+                            patch = grayscale(original[0].get_pixmap(matrix=fitz.Matrix(2,2),clip=crop).tobytes("png"))
+                            x,y,w,h = cv2.boundingRect((patch < 245).astype(np.uint8))
+                            patch = patch[y:y+h,x:x+w]
+                            assert cv2.matchTemplate(image(n),patch,cv2.TM_CCOEFF_NORMED).max()>.97,(n,box)
+
+
+def _check_scanned_material(client, service, session_id, root, monkeypatch):
+    """Hold the two OCR readings fixed. Vary real printed pixels, alignment and missing material."""
+    import base64
+    from dataclasses import replace
+    from io import BytesIO
+    from types import SimpleNamespace
+    import cv2
+    import fitz
+    import numpy as np
+    from PIL import Image
+    from backend.jobs.config_generation import config_analysis_source_questions
+    from question_bank.training_criteria.analysis import PlannedAnalysisBatch
+    from question_bank.training_criteria.adapters import _combined_prompt
+
+    papers = {}
+    def scanned(is_key=False, cover=False, offset=0):
+        with fitz.open() as printed, fitz.open() as raster:
+            page = printed.new_page(width=360, height=230)
+            lines = []
+            def line(x, y, actual, recognized=None, font="china-s"):
+                page.insert_text((x+offset, y), actual, fontname=font, fontsize=12)
+                width = fitz.get_text_length(actual, fontname=font, fontsize=12)
+                lines.append({"kind": "scan_line", "text": recognized or actual, "confidence": .99,
+                              "bbox": [(x+offset-1)/360, (y-13)/230, (x+offset+width+1)/360, (y+3)/230]})
+            if is_key:
+                line(30, 50, "题号")
+                line(30, 80, "答案")
+                for number, x, letter in [(1, 100, "B"), (2, 163, "C"), (3, 251, "D")]:
+                    line(x, 50, str(number), font="helv")
+                    line(x, 80, letter, font="helv")
+                if cover:  # The OCR still claims 'C', but half the second letter has been erased.
+                    page.draw_rect(fitz.Rect(167+offset, 65, 180+offset, 83), color=None, fill=(1,1,1))
+                table = {"kind":"table", "text":"|题号|1|2|3|\n|---|---|---|---|\n|答案|B|C|D|",
+                         "bbox":[.05, .14, .85, .38]}
+                material = [table, *lines]
+            else:
+                line(30, 31, "一、填空题（共3小题，每小题3分）")
+                line(30, 71, "1. （4分）", "1. （4分）若代数式√x-5的取值范围是C")
+                line(110, 71, "x-5", font="helv")
+                page.draw_polyline([(101+offset,65),(103+offset,63),(107+offset,72),
+                                    (111+offset,56),(132+offset,56)],width=1)
+                page.draw_line((150+offset,72),(190+offset,72))
+                line(30, 130, "2. 对于自定义运算a※b", "2. 对于自定义运算a≤b")
+                line(30, 185, "3. 填写结果。")
+                material = [{**entry,"kind":"text"} for entry in lines] + lines
+            pix = page.get_pixmap(matrix=fitz.Matrix(2,2), alpha=False)
+            raster.new_page(width=360,height=230).insert_image(page.rect, stream=pix.tobytes("png"))
+            data = raster.tobytes()
+            papers[data] = SimpleNamespace(text="\n".join(l["text"] for l in lines),
+                pdf_layout={"pages": {0: lines}, "material_pages": {0: material}})
+            return data
+
+    url = f"/api/sessions/{session_id}/config"
+    def upload(paper,key):
+        response = client.post(url+"/sources", content=paper+key,
+            headers={"x-upload-filename":"scan.pdf", "x-answer-filename":"key.pdf", "x-answer-size":str(len(key))})
+        assert response.status_code == 201, response.text
+        row = response.json()
+        return {"source_id":row["source_id"],"source_revision":row["source_revision"],
+                "curriculum_volume_id":"bnu24-math-g8-upper","sync_to_question_bank":True}
+
+    with monkeypatch.context() as fixtures:
+        fixtures.setattr("question_bank.importers.batch_importer._extract_paper", lambda path, **kw: papers[path.read_bytes()])
+        fixtures.setattr("backend.api.routers.config._submit_config_generation", lambda *a,**kw: pytest.fail("invalid material reached the paid queue"))
+        for offset in (0, 22):
+            paper, key = scanned(offset=offset), scanned(True,offset=offset)
+            req = upload(paper,key)
+            response = client.post(url+"/generation-preview", json=req)
+            assert response.status_code == 200, response.text
+            rec = service.load_for_generation(session_id=session_id,source_id=req["source_id"],source_revision=req["source_revision"])
+            prep = service.prepare_generation_input(rec, [], "batched")
+            sources,_ = config_analysis_source_questions(prep.confirmed_blocks,prep.question_images, curriculum_volume_id=req["curriculum_volume_id"],volume={})
+            schema = {"properties":{"results":{"items":{"properties":{}}}}}
+            with fitz.open(stream=paper,filetype="pdf") as doc:
+                for i,source in enumerate(sources):
+                    parts = _combined_prompt(PlannedAnalysisBatch((source.question,),0,0), "combined",schema)[-1]["content"]
+                    item = json.loads(parts[0]["text"])["questions"][0]["question"]
+                    assert item["answer_text"] == "BCD"[i]
+                    if i == 0:
+                        assert "（3分）" not in item["question_text"]  # 题号旁的 4 分仍在原图。
+                    if i==2:
+                        continue
+                    assert "取值范围是C" not in item["question_text"] and "≤" not in item["question_text"]
+                    assert "〔题图1〕" in item["question_text"]
+                    area = fitz.Rect((100+offset,55,191+offset,73) if i==0 else (30+offset,118,164+offset,132))
+                    gray = doc[0].get_pixmap(matrix=fitz.Matrix(2,2),clip=area,colorspace=fitz.csGRAY)
+                    template = np.frombuffer(gray.samples,np.uint8).reshape(gray.height,gray.width)
+                    ys,xs = np.where(template<175)
+                    template = template[min(ys):max(ys)+1,min(xs):max(xs)+1]
+                    images = [np.array(Image.open(BytesIO(base64.b64decode(p["image_url"].split(",")[1]))).convert("L"))
+                              for p in parts if p["type"]=="input_image"]
+                    assert any(img.shape[0]>=template.shape[0] and img.shape[1]>=template.shape[1] and
+                               cv2.matchTemplate(img,template,cv2.TM_CCOEFF_NORMED).max() > .997 for img in images)
+        with monkeypatch.context() as damaged:
+            damaged.setattr(type(service),"prepare_generation_input",lambda *a,**kw: replace(prep,
+                question_images={**prep.question_images,"Q2":{"question": None, "answer": prep.question_images["Q1"].get("question")}}))
+            for op in ("generation-preview","generate-from-source"):
+                blocked=client.post(url+"/"+op,json=req)
+                assert blocked.status_code==422 and "Q2" in blocked.json()["error"]["message"],blocked.text
+        req = upload(paper,scanned(True,cover=True,offset=22))
+        for op in ("generation-preview","generate-from-source"):
+            blocked = client.post(url+"/"+op,json=req)
+            assert blocked.status_code==422 and "第 2 题答案表" in blocked.json()["error"]["message"],blocked.text
 
 
 def _check_completion_batch_budget(db, bank):
@@ -1142,6 +1628,41 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
 
     examples = Path(__file__).parent / "fixtures" / "pdf_layout"
     _check_same_word_pdf_material(client, service, session_id, tmp_path)
+    _check_subpart_material(client, session_id, monkeypatch)
+    _check_scanned_material(client, service, session_id, tmp_path, monkeypatch)
+    # Reprint at a different scale with physical crop marks; changing only TrimBox
+    # must not turn a clean footer into a cut through a continuation or a score.
+    from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions
+    with fitz.open(examples / "continued-footer.pdf") as original, fitz.open() as reprint:
+        for index, source_page in enumerate(original):
+            page = reprint.new_page(width=640, height=410)
+            dest = fitz.Rect(26, 24, 26+source_page.rect.width*.94, 24+source_page.rect.height*.94)
+            page.show_pdf_page(dest, original,index)
+            for x,dx in [(8,1),(632,-1)]:
+                for y,dy in [(8,1),(402,-1)]:
+                    page.draw_polyline([(x+11*dx,y),(x,y),(x,y+11*dy)],width=.6)
+        absent = reprint.tobytes()
+        for page in reprint:
+            page.set_trimbox(fitz.Rect(20,20,620,390))
+        supplied = reprint.tobytes()
+    for changed in (absent,supplied):
+        located = locate_pdf_question_regions(changed)
+        assert not located["issues"] and [q for _,q,_ in located["question_marks"]] == ["Q1","Q2","Q3","Q4"]
+        texts = [record[2] for record in located["records"]]
+        assert any("接上页" in text for text in texts) and any("3分" in text for text in texts)
+        assert not any("练习册" in text for text in texts)
+    three = _pdf_bytes([((60,45),"1. 计算 1+1。"),((60,95),"2. 计算 2+2。"),((60,145),"3. 计算 3+3。")])
+    key3 = _pdf_bytes([((60,45),"1. 2"),((60,95),"2. 4"),((60,145),"3. 6")])
+    partial = client.post(f"{session_url}/config/sources",content=three+key3,
+        headers={"x-upload-filename":"three.pdf","x-answer-filename":"three-key.pdf","x-answer-size":str(len(key3))})
+    assert partial.status_code == 201,partial.text
+    req = {k: partial.json()[k] for k in ("source_id","source_revision")}
+    req.update(expected_question_count=4,sync_to_question_bank=True,curriculum_volume_id="bnu24-math-g8-upper")
+    with monkeypatch.context() as billing:
+        billing.setattr("backend.api.routers.config._submit_config_generation",lambda *a,**kw: pytest.fail("missing last question queued"))
+        for op in ("generation-preview","generate-from-source"):
+            resp=client.post(f"{session_url}/config/{op}",json=req)
+            assert resp.status_code==422 and "缺第 4 题" in resp.json()["error"]["message"],resp.text
     gold = json.loads((examples / "expected.json").read_text(encoding="utf-8"))
     for case_number, (paper_name, key_name) in enumerate(gold["pairs"], 1):
         paper_file, key_file = examples / paper_name, examples / key_name
@@ -1157,6 +1678,10 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         source_record = service.load_for_generation(session_id=session_id, source_id=body["source_id"],
                                                     source_revision=body["source_revision"])
         source_record.require_analysis_layout()
+        if paper_name == "compact.pdf":
+            # A residual OCR crop contains just the rule of this printed fraction.
+            fraction = source_record.private_blocks[3]["question_text"]
+            assert fraction.count(r"\frac{6}{15}") == 1 and "[[IMAGE:" not in fraction, fraction
         if footer := gold["footer_cases"].get(paper_name):
             stems = {b["question_id"]: "".join(b["question_text"].split()) for b in source_record.private_blocks}
             assert all(footer["exclude"] not in stem for stem in stems.values()), paper_name
@@ -2094,7 +2619,7 @@ def _exam_intake_flow__source(tmp_path: Path, session_id: int, *, questions: int
     from docx import Document
     paper = Document()
     answer = Document()
-    paper.add_paragraph('八年级数学上学期试卷')
+    paper.add_paragraph(f'八年级数学上学期试卷（全卷共{questions}题）')
     answer.add_paragraph('参考答案')
     for index, text in enumerate(_EXAM_FLOW__TEXTS[:questions], start=1):
         paper.add_paragraph(f'{index}. {text}')

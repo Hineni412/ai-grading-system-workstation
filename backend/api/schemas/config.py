@@ -133,6 +133,7 @@ class ConfigSourceResponse(BaseModel):
     sha256_prefix: str = Field(pattern=r"^[0-9a-f]{12}$")
     parse_state: Literal["ready"]
     answer_filename: str | None = Field(default=None, max_length=255)
+    printed_question_count: int | None = Field(default=None, gt=0)
     questions: list[ConfigQuestionPreviewResponse] = Field(max_length=500)
     ambiguous_assets: list[ConfigAmbiguousAssetResponse] = Field(
         default_factory=list,
@@ -248,6 +249,7 @@ class ConfigSourceGenerationRequest(BaseModel):
 
     source_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     source_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_question_count: int | None = Field(default=None, strict=True, ge=1, le=500)
     generation_mode: Literal["batched", "per_question", "whole_document"] = "batched"
 
     @field_validator("generation_mode")
@@ -328,10 +330,6 @@ class ConfigSourceGenerationRequest(BaseModel):
         ):
             raise ValueError(
                 "targeted regeneration must be batched and sync to question bank"
-            )
-        if self.sync_to_question_bank and self.curriculum_volume_id is None:
-            raise ValueError(
-                "curriculum_volume_id is required before question analysis"
             )
         return self
 

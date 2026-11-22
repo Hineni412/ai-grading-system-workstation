@@ -84,6 +84,7 @@ export interface ConfigSource {
   parse_state: 'ready'
   /** Set when the source was uploaded as separate paper + answer PDFs. */
   answer_filename?: string | null
+  printed_question_count?: number | null
   questions: ConfigQuestionPreview[]
   ambiguous_assets?: ConfigAmbiguousAsset[]
   assets?: ConfigSourceAsset[]
@@ -136,6 +137,7 @@ export interface ConfigSourceDuplicates {
 }
 
 export interface ConfigGenerationRequest {
+  expected_question_count?: number
   chapter_type_authorization?: ChapterTypeAuthorization & { analysis_request_estimate: number; source_id: string; source_revision: string }
   link_authorization?: KnowledgeLinkAuthorization
   source_id: string
@@ -376,7 +378,8 @@ function decodeConfigSource(value: unknown): ConfigSource {
     'sha256_prefix', 'parse_state', 'questions',
   ]
   if (!isRecord(value)
-    || Object.keys(value).some((key) => ![...baseKeys, 'ambiguous_assets', 'assets', 'answer_filename'].includes(key))
+    || Object.keys(value).some((key) => ![...baseKeys, 'ambiguous_assets', 'assets', 'answer_filename', 'printed_question_count'].includes(key))
+    || (value.printed_question_count != null && !isPositiveInteger(value.printed_question_count))
     || baseKeys.some((key) => !(key in value))
     || !isPositiveInteger(value.session_id) || typeof value.source_id !== 'string'
     || !/^[0-9a-f]{32}$/.test(value.source_id) || typeof value.source_revision !== 'string'
@@ -665,6 +668,32 @@ export async function fetchConfigGenerationPreview(sessionId: number, request: C
       if (!isRecord(value) || !Number.isSafeInteger(value.analysis_request_estimate) || Number(value.analysis_request_estimate) < 0
         || typeof value.source_id !== 'string' || typeof value.source_revision !== 'string') throw new Error('分析费用预估格式不正确')
       return { ...plan, analysis_request_estimate: Number(value.analysis_request_estimate), source_id: value.source_id, source_revision: value.source_revision }
+    },
+  })
+}
+
+export interface ConfigMaterialPreview {
+  question_text: string
+  answer_text: string
+  question_assets: string[]
+  answer_assets: string[]
+}
+
+export function previewConfigMaterials(
+  sessionId: number,
+  request: Pick<ConfigGenerationRequest, 'source_id' | 'source_revision' | 'decisions' | 'asset_decisions' | 'expected_question_count'>,
+): Promise<Record<string, ConfigMaterialPreview>> {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/config/generation-preview?include_material=true`, {
+    method: 'POST', readOnly: true, body: request, decode(value) {
+      if (!isRecord(value) || !isRecord(value.materials)) throw new Error('无法读取待发材料')
+      const materials: Record<string, ConfigMaterialPreview> = {}
+      for (const [id, row] of Object.entries(value.materials)) {
+        if (!isRecord(row) || typeof row.question_text !== 'string' || typeof row.answer_text !== 'string'
+          || !isStringArray(row.question_assets) || !isStringArray(row.answer_assets)) throw new Error('无法读取待发题目')
+        materials[id] = { question_text: row.question_text, answer_text: row.answer_text,
+          question_assets: row.question_assets, answer_assets: row.answer_assets }
+      }
+      return materials
     },
   })
 }

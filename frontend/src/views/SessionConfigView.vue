@@ -15,7 +15,7 @@ import AppButton from '../components/design-system/AppButton.vue'
 import StatusBadge from '../components/design-system/StatusBadge.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
-import { isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../api/errors'
+import { ApiError, isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../api/errors'
 import {
   abandonConfigGenerationRequest,
   createClientRequestToken,
@@ -574,7 +574,11 @@ async function regenerateEditorQuestions(
       message: `预计 ${preview.analysis_request_estimate} 次分析请求。${chapterTypeCostNote(preview)}分析后补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次；仍缺分类时六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '重新分析' })) return
     if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
     if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
-  } catch { regenerationError.value = '费用预估暂时无法读取，请重试；尚未提交分析。'; return }
+  } catch (error) {
+    regenerationError.value = error instanceof ApiError && error.code === 'config_source_invalid'
+      ? error.message : '费用预估暂时无法读取，尚未提交分析。'
+    return
+  }
   finally { regenerationSubmitting.value = false }
   if (configStore.captureGenerationContext() !== generationContext || !configStore.isEditorContextCurrent(editorContext)) return
   if (!configStore.markJobSubmissionPending(requestToken, 'generate', 'batched', undefined, editorContext)) return
@@ -822,10 +826,17 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
               />
             </div>
             <template v-if="sessionStore.currentSession">
+              <label v-if="configStore.source && configStore.source.printed_question_count == null">
+                原卷总题数
+                <input type="number" min="1" max="500" step="1" :value="configStore.expectedQuestionCount"
+                  aria-label="原卷总题数" placeholder="按原卷或答题卡填写"
+                  @input="configStore.setExpectedQuestionCount(($event.target as HTMLInputElement).valueAsNumber)" />
+              </label>
               <QuestionBlockReview
                 v-if="configStore.source"
                 :source="configStore.source"
                 :decisions="configStore.decisions"
+                :expected-question-count="configStore.expectedQuestionCount"
                 :asset-decisions="configStore.assetDecisions"
                 :question-states="configStore.questionStates"
                 :duplicates="configStore.sourceDuplicates"

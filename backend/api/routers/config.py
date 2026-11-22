@@ -992,16 +992,48 @@ def abandon_config_generation_request(
     return {"status": "abandoned"}
 
 
+def _prepare_analysis_request(request, record, source_service, *, material_previews=None):
+    from backend.jobs.config_generation import config_analysis_source_questions
+    from question_bank.training_criteria.adapters import model_question_material
+    if material_previews is None and not request.curriculum_volume_id:
+        raise ApiError(422, "config_curriculum_volume_required", "请先选择所属教学学期，再预估费用或开始分析并入库。")
+    record.require_analysis_layout()
+    record.require_question_count(request.expected_question_count)
+    prepared = source_service.prepare_generation_input(
+        record, [QuestionDecision(**item.model_dump(exclude_defaults=True)) for item in request.decisions],
+        request.generation_mode,
+        [AmbiguousAssetDecision(**item.model_dump(exclude_defaults=True)) for item in request.asset_decisions],
+    )
+    try:
+        sources, _ = config_analysis_source_questions(prepared.confirmed_blocks, prepared.question_images,
+            curriculum_volume_id=str(request.curriculum_volume_id or ""), volume={})
+    except ValueError as exc:
+        raise ConfigSourceParseError("material_unconfirmed", str(exc)) from exc
+    for source in sources:
+        qid, q = source.source_question_ref, source.question
+        try:
+            material = model_question_material(q)
+        except ValueError as exc:
+            raise ConfigSourceParseError("material_unconfirmed", f"{qid} 资料待核对。{exc}") from exc
+        roles = {image.role for image in q.images}
+        if not q.has_required_images or ("question" not in roles
+                and any(word in material["question_text"] for word in ("如图", "见下图", "下图所示"))):
+            raise ConfigSourceParseError("material_unconfirmed", f"{qid} 的题面引用了配图，待发材料缺题图。")
+        if record.answer_safe_filename and not material["answer_text"].strip() and "answer" not in roles:
+            raise ConfigSourceParseError("material_unconfirmed", f"{qid} 未配到所传答案中的内容。")
+        if material_previews is not None:
+            ids = prepared.image_asset_ids.get(qid, {})
+            material_previews[qid] = {"question_text": material["question_text"], "answer_text": material["answer_text"],
+                                      "question_assets": ids.get("question", []), "answer_assets": ids.get("answer", [])}
+    return prepared
+
+
 def _config_type_plan(*, request, session_id, source_service, db_path, data_root, prepared=None):
     from question_bank.services.chapter_type_service import preview_chapter_type_plan
     if prepared is None:
         record = source_service.load_for_generation(session_id=session_id,
             source_id=request.source_id, source_revision=request.source_revision)
-        record.require_analysis_layout()
-        prepared = source_service.prepare_generation_input(record,
-            [QuestionDecision(**item.model_dump(exclude_defaults=True)) for item in request.decisions],
-            request.generation_mode,
-            [AmbiguousAssetDecision(**item.model_dump(exclude_defaults=True)) for item in request.asset_decisions])
+        prepared = _prepare_analysis_request(request, record, source_service)
     count = len(prepared.confirmed_blocks)
     plan = preview_chapter_type_plan(db_path=db_path, data_root=data_root,
         volume_id=str(request.curriculum_volume_id or ''), pending_question_count=count)
@@ -1016,9 +1048,16 @@ def preview_session_config_generation(session_id: int, request: ConfigSourceGene
     db: GradingRepositoryAccess = Depends(get_grading_db),
     source_service: ConfigSourceService = Depends(get_config_source_service),
     question_bank_db_path: Path = Depends(get_question_bank_db_path),
-    data_root: Path = Depends(get_data_root)) -> dict[str, Any]:
+    data_root: Path = Depends(get_data_root),
+    include_material: bool = False) -> dict[str, Any]:
     _require_active_session(db, session_id)
     try:
+        if include_material:
+            record = source_service.load_for_generation(session_id=session_id,
+                source_id=request.source_id, source_revision=request.source_revision)
+            previews = {}
+            _prepare_analysis_request(request, record, source_service, material_previews=previews)
+            return {"materials": previews}
         return _config_type_plan(request=request, session_id=session_id,
             source_service=source_service, db_path=question_bank_db_path, data_root=data_root)
     except ConfigSourceError as exc:
@@ -1062,21 +1101,7 @@ def generate_session_config_from_source(
             source_id=request.source_id,
             source_revision=request.source_revision,
         )
-        record.require_analysis_layout()
-        decisions = [
-            QuestionDecision(**decision.model_dump(exclude_defaults=True))
-            for decision in request.decisions
-        ]
-        asset_decisions = [
-            AmbiguousAssetDecision(**decision.model_dump(exclude_defaults=True))
-            for decision in request.asset_decisions
-        ]
-        prepared = source_service.prepare_generation_input(
-            record,
-            decisions,
-            request.generation_mode,
-            asset_decisions,
-        )
+        prepared = _prepare_analysis_request(request, record, source_service)
     except ConfigSourceError as exc:
         raise _source_api_error(exc) from None
     except (TypeError, ValueError):
@@ -1142,6 +1167,7 @@ def generate_session_config_from_source(
         generation_mode=request.generation_mode,
         source_id=record.source_id,
         source_revision=record.source_revision,
+        expected_question_count=request.expected_question_count,
         decisions=[
             decision.model_dump(exclude_defaults=True)
             for decision in request.decisions
@@ -1365,9 +1391,15 @@ def retry_session_config_generation(
             try:
                 record = source_service.load_for_generation(
                     session_id=session_id, source_id=source_id, source_revision=source_revision)
-                record.require_analysis_layout()
+                stored = load_config_generation_input(source_service.upload_config_dir, str(payload["input_id"]))
+                original = ConfigSourceGenerationRequest(source_id=source_id, source_revision=source_revision,
+                    expected_question_count=stored.get("expected_question_count"), decisions=stored.get("decisions", []),
+                    asset_decisions=stored.get("asset_decisions", []), curriculum_volume_id=stored.get("curriculum_volume_id"))
+                _prepare_analysis_request(original, record, source_service)
             except ConfigSourceError as exc:
                 raise _source_api_error(exc) from None
+            except (OSError, ValueError):
+                raise ApiError(422, "config_generation_preview_invalid", "无法读取上次确认的材料，请回到拆题预览核对。") from None
         payload["source_id"] = source_id
         payload["source_revision"] = source_revision
     if request.retry_question_ids is not None:

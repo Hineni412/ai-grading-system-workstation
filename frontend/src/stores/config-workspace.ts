@@ -31,6 +31,7 @@ export const CONFIG_WORKSPACE_STORAGE_KEY = 'ai-grading:config-workspace:v1'
 export type ConfigPhase = 'draft' | 'source' | 'generation' | 'editor'
 
 export interface PersistedConfigWorkspace {
+  expectedQuestionCount?: number
   sessionId: number
   phase: ConfigPhase
   sourceId: string | null
@@ -241,7 +242,7 @@ function parsePersisted(raw: string | null): PersistedConfigWorkspace | null {
     const allowedKeys = new Set([
       ...requiredKeys, 'generationSummary', 'pendingGenerationMode',
       'pendingJobRequestToken', 'pendingJobRequestKind',
-      'assetDecisions', 'pendingEvidenceOperationId',
+      'assetDecisions', 'pendingEvidenceOperationId', 'expectedQuestionCount',
     ])
     if (!requiredKeys.every((key) => key in item)
       || Object.keys(item).some((key) => !allowedKeys.has(key))) return null
@@ -266,6 +267,8 @@ function parsePersisted(raw: string | null): PersistedConfigWorkspace | null {
       || ('generationSummary' in item && !validGenerationSummary(item.generationSummary))) return null
     if (('pendingJobRequestToken' in item) !== ('pendingJobRequestKind' in item)) return null
     if ((item.sourceId === null) !== (item.sourceRevision === null)) return null
+    if ('expectedQuestionCount' in item && (!positiveInteger(item.expectedQuestionCount)
+      || Number(item.expectedQuestionCount) > 500 || !item.sourceId)) return null
     if ('pendingGenerationMode' in item && item.pendingGenerationMode !== 'batched') {
       item.pendingGenerationMode = 'batched'
     }
@@ -332,6 +335,16 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   const decisions = ref<QuestionDecision[]>([])
   const assetDecisions = ref<ConfigAmbiguousAssetDecision[]>([])
   const source = ref<ConfigSource | null>(null)
+  const teacherCount = ref<{ sourceId: string; revision: string; count: number } | null>(null)
+  const expectedQuestionCount = computed(() => teacherCount.value?.sourceId === sourceId.value
+    && teacherCount.value?.revision === sourceRevision.value ? teacherCount.value?.count : undefined)
+
+  function setExpectedQuestionCount(count: number): void {
+    teacherCount.value = sourceId.value && sourceRevision.value && positiveInteger(count) && count <= 500
+      ? { sourceId: sourceId.value, revision: sourceRevision.value, count } : null
+    generationContext += 1
+    persistSafeIndex()
+  }
   const questionStates = ref<ConfigQuestionGenerationState[]>([])
   const editor = ref<ConfigEditorResponse | null>(null)
   const editorEdits = ref<ConfigEditorEdit[]>([])
@@ -430,6 +443,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       jobId: jobId.value,
       decisions: decisions.value.map(safePersistedDecision),
     }
+    if (expectedQuestionCount.value !== undefined) snapshot.expectedQuestionCount = expectedQuestionCount.value
     if (assetDecisions.value.length > 0) {
       snapshot.assetDecisions = assetDecisions.value.map((item) => ({ ...item }))
     }
@@ -859,6 +873,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       request.asset_decisions = assetDecisions.value.map((item) => ({ ...item }))
     }
     if (syncToQuestionBank) {
+      if (expectedQuestionCount.value !== undefined) request.expected_question_count = expectedQuestionCount.value
       const normalizedVolumeId = String(curriculumVolumeId ?? '').trim()
       if (!normalizedVolumeId) {
         throw new Error('Curriculum volume is required for question analysis')
@@ -1055,9 +1070,12 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       assetDecisions: (candidate.assetDecisions ?? []).map((item) => ({ ...item })),
     }
     let candidateChanged = false
+    teacherCount.value = candidate.sourceId && candidate.sourceRevision && candidate.expectedQuestionCount && !sourceWasReplaced
+      ? { sourceId: candidate.sourceId, revision: candidate.sourceRevision, count: candidate.expectedQuestionCount } : null
     if (sourceWasReplaced) {
       sanitized.sourceId = null
       sanitized.sourceRevision = null
+      delete sanitized.expectedQuestionCount
       sanitized.jobId = null
       sanitized.decisions = []
       sanitized.assetDecisions = []
@@ -1140,6 +1158,10 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     if (phase.value !== 'editor') void loadSourceDuplicates()
     if (candidateChanged) {
       sanitized.phase = phase.value
+      if (sanitized.sourceId !== candidate.sourceId || sanitized.sourceRevision !== candidate.sourceRevision) {
+        delete sanitized.expectedQuestionCount
+        teacherCount.value = null
+      }
       if (pendingEvidenceOperationId.value === null) delete sanitized.pendingEvidenceOperationId
       localStorage.setItem(CONFIG_WORKSPACE_STORAGE_KEY, JSON.stringify(sanitized))
     }
@@ -1450,7 +1472,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
 
   return {
     sessionId, phase, sourceId, sourceRevision, jobId, decisions, assetDecisions,
-    source, questionStates, editor, editorEdits, editorCommands, serverIssues, generationSummary,
+    source, expectedQuestionCount, setExpectedQuestionCount, questionStates, editor, editorEdits, editorCommands, serverIssues, generationSummary,
     pendingGenerationMode, pendingJobRequestToken, pendingJobRequestKind,
     sourceLoading, sourceError,
     sourceDuplicates, duplicatesUnavailable, loadSourceDuplicates,
