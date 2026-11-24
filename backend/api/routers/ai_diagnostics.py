@@ -101,4 +101,7 @@ def get_ai_diagnostic(
             "ai_diagnostic_not_found",
             "没有找到这次 AI 调用记录。",
         )
-    return AiDiagnosticDetail(**payload)
+    # The journal also carries provider metadata for local recovery.
+    return AiDiagnosticDetail.model_validate({
+        key: payload[key] for key in AiDiagnosticDetail.model_fields if key in payload
+    })
