@@ -71,7 +71,7 @@
 .workbench-exams-table tr.is-current td { background: var(--color-accent-subtle); }
 .workbench-exams-table tr.is-current td:first-child { box-shadow: inset 3px 0 0 var(--color-accent); }
 .workbench-exams-name button { border: 0; padding: 0; background: transparent; font: inherit; font-weight: var(--font-weight-semibold); color: var(--color-text-primary); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.workbench-exams-name button:hover { color: var(--color-accent); text-decoration: underline; }
+.workbench-exams-name button:hover { color: var(--color-accent); }
 .workbench-table-progress { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
 .is-num .workbench-table-progress { justify-content: flex-end; }
 .workbench-table-progress .workbench-bar { max-width: 60px; min-width: 24px; flex: 1; }

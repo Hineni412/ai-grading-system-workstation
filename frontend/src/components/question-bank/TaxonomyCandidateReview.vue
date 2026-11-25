@@ -869,21 +869,21 @@ onBeforeUnmount(() => {
                 <div v-if="proposal.question_refs.length">
                   <dt>关联题目</dt>
                   <dd class="taxonomy-candidate__questions">
-                    <TCheckbox v-for="questionId in proposal.question_refs" :key="questionId" :checked="draftFor(proposal).selectedQuestionIds.includes(questionId)" :disabled="store.busyProposalId === proposal.id" :aria-label="`把题目 #${questionId} 纳入本次标签更新`" @change="checked => toggleQuestion(
-                          proposal,
-                          questionId,
-                          checked,
-                        )">
-
-                      <button
-                        type="button"
-                        class="taxonomy-question-link"
+                    <span v-for="questionId in proposal.question_refs" :key="questionId" class="taxonomy-candidate__question">
+                      <TCheckbox
+                        :checked="draftFor(proposal).selectedQuestionIds.includes(questionId)"
+                        :disabled="store.busyProposalId === proposal.id"
+                        :aria-label="`把题目 #${questionId} 纳入本次标签更新`"
+                        @change="checked => toggleQuestion(proposal, questionId, checked)"
+                      >#{{ questionId }}</TCheckbox>
+                      <AppButton
+                        variant="preview"
+                        size="small"
                         :aria-label="`预览题目 #${questionId}`"
+                        aria-haspopup="dialog"
                         @click="openQuestionPreview(questionId, $event)"
-                      >
-                        #{{ questionId }}
-                      </button>
-                    </TCheckbox>
+                      >预览</AppButton>
+                    </span>
                   </dd>
                 </div>
               </dl>

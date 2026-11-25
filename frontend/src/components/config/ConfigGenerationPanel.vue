@@ -1313,7 +1313,7 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .import-generation .config-generation__intake-counts dt { font-size: var(--font-size-dense); }
 .import-generation .config-generation__intake-counts dd { flex: none; font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); }
 .import-generation .config-generation__intake-counts .is-incomplete { color: var(--color-warning); }
-.import-generation .config-generation__intake-reason .app-button { min-height: var(--control-height-small); padding-inline: 0; color: var(--color-accent); text-decoration: underline; text-underline-offset: 3px; }
+.import-generation .config-generation__intake-reason .app-button { min-height: var(--control-height-small); padding-inline: 0; color: var(--color-accent); }
 .import-generation .config-generation__intake-details p { overflow-wrap: anywhere; }
 .import-generation .config-generation__resume { align-items: flex-start; flex-direction: column; gap: var(--space-2); }
 @keyframes generation-spin { to { transform: rotate(360deg); } }

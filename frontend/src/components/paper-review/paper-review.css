@@ -28,7 +28,8 @@
 .paper-review .pr-axis { cursor:pointer; pointer-events:bounding-box; }
 .paper-review .pr-axis-name { fill:var(--color-text-secondary); font-size:15px; }
 .paper-review .pr-axis-status { fill:currentColor; font-size:14px; font-weight:var(--font-weight-semibold); }
-.paper-review .pr-axis:hover .pr-axis-name, .paper-review .pr-axis.on .pr-axis-name { fill:var(--pr-accent); text-decoration:underline; }
+.paper-review .pr-axis:hover .pr-axis-name, .paper-review .pr-axis.on .pr-axis-name { fill:var(--pr-accent); }
+.paper-review .pr-axis.on .pr-axis-name { font-weight:var(--font-weight-semibold); }
 .paper-review .pr-axis:focus-visible { outline:2px solid var(--pr-accent); outline-offset:4px; }
 .paper-review .pr-issues { min-width:0; }
 .paper-review .pr-hero-meta { display:grid; gap:var(--space-1); margin:var(--space-2) 0 var(--space-4); }

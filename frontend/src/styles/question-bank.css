@@ -1813,42 +1813,16 @@
   overflow-wrap: anywhere;
 }
 
-.taxonomy-candidate__evidence dd span {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-tag);
-  display: inline-block;
-  margin: 0 4px 3px 0;
-  padding: 1px 5px;
-}
-
 .taxonomy-candidate__questions {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: var(--space-2) var(--space-4);
 }
 
-.taxonomy-candidate__questions label {
-  align-items: center;
+.taxonomy-candidate__question {
   display: inline-flex;
-  gap: 4px;
-  padding: 2px 0;
-}
-
-.taxonomy-candidate__questions input {
-  accent-color: var(--color-accent);
-  margin: 0;
-}
-
-.taxonomy-question-link {
-  background: transparent;
-  border: 0;
-  color: var(--color-accent);
-  cursor: pointer;
-  font: inherit;
-  padding: 1px 2px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .taxonomy-candidate__ai-suggestion {

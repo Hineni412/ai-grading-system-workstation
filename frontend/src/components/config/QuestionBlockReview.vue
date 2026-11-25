@@ -791,8 +791,8 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
                 :title="`《${duplicateFor(question.question_id)!.matched_paper_title}》${duplicateFor(question.question_id)!.matched_question_number ? `第${duplicateFor(question.question_id)!.matched_question_number}题` : ''}`"
               >《{{ duplicateFor(question.question_id)!.matched_paper_title }}》<template v-if="duplicateFor(question.question_id)!.matched_question_number">第{{ duplicateFor(question.question_id)!.matched_question_number }}题</template></span>
               <AppButton
-                variant="ghost"
-                class="question-review__dup-compare"
+                variant="secondary"
+                size="small"
                 @click="openDuplicateCompare(question.question_id)"
               >对照</AppButton>
             </div>
@@ -1200,19 +1200,6 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
   color: var(--color-text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.question-review__dup-compare {
-  border: none;
-  background: none;
-  color: var(--color-accent);
-  font-size: var(--font-size-caption);
-  cursor: pointer;
-}
-.question-review__dup-compare:hover { text-decoration: underline; }
-.question-review__dup-compare:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 .question-review__stream {

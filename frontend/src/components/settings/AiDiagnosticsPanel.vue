@@ -269,11 +269,6 @@ async function selectDiagnostic(callId: string): Promise<void> {
   }
 }
 
-function showFailures(): void {
-  outcome.value = 'failure'
-  void loadDiagnostics()
-}
-
 onMounted(() => { void loadDiagnostics() })
 onBeforeUnmount(() => {
   listController?.abort()
@@ -317,7 +312,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </header>
-    <p v-if="loadState === 'ready' || loadState === 'empty'" class="ai-diagnostics__summary">列出 {{ returned }} 次 · 成功 {{ counts.success }} · <button v-if="counts.failure" type="button" class="ai-diagnostics__summary-failures" @click="showFailures">失败 {{ counts.failure }}</button><template v-else>失败 0</template> · 等待中 {{ counts.pending }}<template v-if="matching > returned"> · 共匹配 {{ matching }} 次，只列最近 100 次</template></p>
+    <p v-if="loadState === 'ready' || loadState === 'empty'" class="ai-diagnostics__summary">
+      列出 {{ returned }} 次 · 成功 {{ counts.success }} ·
+      <span :class="{ 'ai-diagnostics__summary-failures': counts.failure > 0 }">失败 {{ counts.failure }}</span>
+      · 等待中 {{ counts.pending }}<template v-if="matching > returned"> · 共匹配 {{ matching }} 次，只列最近 100 次</template>
+    </p>
     <div class="ai-diagnostic">
       <div class="ai-diagnostic__sidebar">
         <StatePanel v-if="loadState === 'loading'" kind="loading" compact title="正在读取本机调用记录…" />

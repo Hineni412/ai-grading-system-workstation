@@ -124,7 +124,7 @@ watch(() => report.value?.id, closeEvidence)
           <div v-if="changes.length" class="trend-change-grid"><article v-for="(item, index) in changes" :key="index" class="trend-change" :class="{ 'is-active': activeInsight === item }">
             <h4>{{ item.title }}</h4><span v-if="item.kind === 'uncertain'" class="trend-kind is-uncertain">仍需核对</span>
             <p v-if="firstSentence(item.summary).length <= 70">{{ firstSentence(item.summary) }}</p>
-            <AppButton variant="preview" size="small" type="button" class="trend-text-button" aria-haspopup="dialog" :aria-label="`${item.title}：查看三年依据`" @click="activeInsight = item">三年依据 </AppButton>
+            <AppButton variant="preview" size="small" type="button" aria-haspopup="dialog" :aria-label="`${item.title}：查看三年依据`" @click="activeInsight = item">三年依据</AppButton>
           </article></div>
           <p v-else class="trend-note">本次资料未形成有充分依据的变化结论，可展开查看持续要求。</p>
         </section>

@@ -44,7 +44,7 @@
 .ai-diagnostics__scope-pop code { font-family: var(--font-family-mono); font-size: 0.92em; }
 .ai-diagnostics__privacy { font-size: var(--font-size-caption); color: var(--color-text-muted); line-height: 1.7; overflow-wrap: anywhere; }
 .ai-diagnostics__summary { margin: 0; padding: 0 15px 10px; font-size: var(--font-size-caption); color: var(--color-text-muted); }
-.ai-diagnostics__summary-failures { min-height: 0; border: 0; padding: 0; background: none; font: inherit; color: var(--color-danger); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.ai-diagnostics__summary-failures { color: var(--color-danger); }
 .ai-diagnostic { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--color-border-subtle); }
 .ai-diagnostic__sidebar { width: 380px; flex: none; overflow: auto; border-right: 1px solid var(--color-border-subtle); }
 .ai-diagnostic__day-label { position: sticky; top: 0; z-index: 1; margin: 0; padding: 8px 12px 5px; font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); color: var(--color-text-muted); background: var(--color-bg-surface); }

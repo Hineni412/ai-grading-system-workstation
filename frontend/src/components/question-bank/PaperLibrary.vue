@@ -1698,7 +1698,6 @@ async function confirmPermanentDelete(): Promise<void> {
 
 .paper-card__title:hover {
   color: var(--color-accent);
-  text-decoration: underline;
 }
 
 .paper-card__meta {
