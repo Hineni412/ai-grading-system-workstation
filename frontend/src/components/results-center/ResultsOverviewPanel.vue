@@ -984,12 +984,12 @@ onMounted(() => {
               复核 · {{ reviewPending }} 题待处理<template v-if="reviewBreakdown">（{{ reviewBreakdown }}）</template>
             </span>
             <AppButton
-              variant="ghost"
+              variant="secondary"
               @click="emit('open-review', 'teacher_pending')"
             >去复核</AppButton>
             <AppButton
               v-if="walkthroughAvailable"
-              variant="ghost"
+              variant="secondary"
               :disabled="!walkthroughReady"
               :title="walkthroughReady ? undefined : '正在准备数据…'"
               @click="openWalkthrough"
@@ -1007,7 +1007,7 @@ onMounted(() => {
               @click="openWalkthrough"
             >看卷 10 分钟</AppButton>
             <AppButton
-              variant="ghost"
+              variant="secondary"
               @click="emit('open-review', 'all')"
             >抽查复核</AppButton>
           </template>
@@ -1051,7 +1051,7 @@ onMounted(() => {
             >已核对</span>
             <AppButton
               v-else
-              variant="ghost"
+              variant="secondary"
               size="small"
               class="overview__notes-action"
               @click="openReviewNote(note)"
@@ -1088,7 +1088,7 @@ onMounted(() => {
               <th scope="row">
                 <button
                   type="button"
-                  class="overview__link overview__class-link"
+                  class="overview__class-link"
                   :aria-pressed="isActiveRow(row)"
                   @click="scope = row.key"
                 >{{ row.label }}</button>
@@ -1291,12 +1291,11 @@ onMounted(() => {
             <section v-for="list in scatterLists" :key="list.key" class="overview__scatter-list-group">
               <h3 class="overview__scatter-list-head">
                 {{ list.title }}
-                <button
+                <AppButton
                   v-if="selectedScatterCell !== null"
-                  type="button"
-                  class="overview__link"
+                  size="small"
                   @click="scatterCellKey = null"
-                >显示全部跨线学生</button>
+                >显示全部跨线学生</AppButton>
               </h3>
               <ol v-if="list.rows.length" class="overview__scatter-list">
                 <li

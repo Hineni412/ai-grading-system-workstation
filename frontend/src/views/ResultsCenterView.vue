@@ -313,6 +313,26 @@ const readerStudents = ref<ResultsCenterStudent[]>([])
 const highlightedStudentId = ref<number | null>(null)
 const personalStatesByStudent = computed(() => new Map(personalStates.value.map(state => [state.student_id, state])))
 function reportState(student: ResultsCenterStudent) { return personalStatesByStudent.value.get(student.student_id) }
+const drawerReport = computed(() => selectedStudent.value ? reportState(selectedStudent.value) : undefined)
+const drawerReportAction = computed(() => {
+  switch (drawerReport.value?.status) {
+    case 'current':
+    case 'old_prompt': return '查看个人报告'
+    case 'stale': return '查看已保存的个人报告'
+    case 'missing': return '查看报告（数据版）'
+    default: return ''
+  }
+})
+const drawerReportNote = computed(() => {
+  const report = drawerReport.value
+  if (!report) return personalStateError.value || '正在读取报告状态…'
+  switch (report.status) {
+    case 'stale': return '相关内容已修改，已保存报告仍可查看和导出。'
+    case 'missing': return report.read_error ? '' : '本场个人报告未生成'
+    case 'unavailable': return report.reason ? `个人报告：${report.reason}` : '本场个人报告不可用'
+    default: return ''
+  }
+})
 function reportLabel(student: ResultsCenterStudent) {
   const state = reportState(student)
   return `查看${student.student_name}的个人报告（${state ? personalReportStatusText(state) : '状态读取中'}）`
@@ -1131,7 +1151,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                     class="results-matrix__identity"
                     :aria-sort="matrixAriaSort('student')"
                   >
-                    <button type="button" class="results-matrix__sort app-text-action" @click="setMatrixSort('student')">
+                    <button type="button" class="results-matrix__sort" @click="setMatrixSort('student')">
                       学生 <span aria-hidden="true">{{ matrixSortArrow('student') }}</span>
                     </button>
                   </th>
@@ -1140,7 +1160,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                     class="results-matrix__total"
                     :aria-sort="matrixAriaSort('total')"
                   >
-                    <button type="button" class="results-matrix__sort app-text-action" @click="setMatrixSort('total')">
+                    <button type="button" class="results-matrix__sort" @click="setMatrixSort('total')">
                       当前总分 <span aria-hidden="true">{{ matrixSortArrow('total') }}</span>
                     </button>
                   </th>
@@ -1152,7 +1172,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                   >
                     <button
                       type="button"
-                      class="results-matrix__sort app-text-action"
+                      class="results-matrix__sort"
                       :title="question.combined_group ? '这几题合起来给一个总分' : question.combined_member ? '本题并入合并给分组' : undefined"
                       @click="setMatrixSort('question', question.question_id)"
                     >
@@ -1268,25 +1288,25 @@ function closeStudentDrawer(restoreFocus = true): void {
               <em v-if="studentRankText(selectedStudent)">{{ studentRankText(selectedStudent) }}</em>
               <em v-if="studentIssueText(selectedStudent)">{{ studentIssueText(selectedStudent) }}</em>
             </div>
-            <div v-if="!isImportSession" class="personal-report-drawer">
-            <b>个人报告</b>
-            <p v-if="reportState(selectedStudent)?.read_error">{{ reportState(selectedStudent)?.read_error }}</p>
-            <template v-if="reportState(selectedStudent)?.status === 'current'"><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
-            <template v-else-if="reportState(selectedStudent)?.status === 'old_prompt'"><p>已保存，可直接查看。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
-            <template v-else-if="reportState(selectedStudent)?.status === 'stale'"><p>相关内容已修改，已保存报告仍可查看和导出。</p><AppButton variant="secondary" size="small" @click="openPersonalReport(selectedStudent)">查看已保存的个人报告 ›</AppButton></template>
-            <template v-else-if="reportState(selectedStudent)?.status === 'missing'"><p v-if="!reportState(selectedStudent)?.read_error">本场报告未生成</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看报告（数据版） ›</AppButton></template>
-            <p v-else>{{ reportState(selectedStudent)?.reason ?? '正在读取报告状态…' }}</p>
+            <div v-if="!isImportSession" class="results-drawer__actions">
+              <AppButton v-if="drawerReportAction" size="small" @click="openPersonalReport(selectedStudent)">
+                {{ drawerReportAction }}
+              </AppButton>
+              <AppButton v-if="selectedStudent.items.some(item => item.result_id !== null)"
+                size="small" @click="paperAssignmentTools?.openUnlink(selectedStudent)">解除错误关联</AppButton>
             </div>
+            <p v-if="!isImportSession && (drawerReport?.read_error || drawerReportNote)" class="results-drawer__report-note">
+              {{ drawerReport?.read_error }} {{ drawerReportNote }}
+            </p>
           </SheetHeader>
           <FeedbackBanner v-if="paperRefresh === 'failed'" tone="warning"
             :title="paperSaved ? '此份评分已保存。页面暂时无法刷新。' : '答卷评分暂时无法读取。'"
             action-label="重新读取" @action="retryStudentPaperRead" />
           <FeedbackBanner v-else-if="paperSaved" tone="success"
             :description="paperRefresh === 'loading' ? '此份评分已保存，正在刷新。' : '此份评分已保存。'" />
-          <AppButton v-if="!isImportSession && selectedStudent.items.some(item => item.result_id !== null)"
-            variant="ghost" size="small" @click="paperAssignmentTools?.openUnlink(selectedStudent)">解除错误关联</AppButton>
           <StudentPaperPanel
             v-if="results"
+            class="results-drawer__paper"
             ref="studentPaperPanel"
             :session-id="results.session_id"
             :results="results"
@@ -1319,5 +1339,5 @@ function closeStudentDrawer(restoreFocus = true): void {
 .personal-report-status{display:inline-flex!important;width:26px!important;min-width:26px;height:26px;align-items:center;justify-content:center;vertical-align:top;margin-left:6px;border-radius:5px!important;font-size:var(--font-size-body)!important;padding:0!important}
 .results-matrix tbody .results-matrix__identity > button:not(.personal-report-status){display:inline-grid;width:calc(100% - 32px);vertical-align:top}
 .personal-report-status--current,.personal-report-status--old_prompt{color:var(--color-success)!important;background:var(--color-success-subtle)!important}.personal-report-status--stale{color:var(--color-warning)!important;background:var(--color-warning-subtle)!important}.personal-report-status--missing{color:var(--color-text-muted)!important;background:var(--color-bg-subtle)!important}
-.personal-report-unavailable{font-size:var(--font-size-caption);color:var(--color-text-muted);margin-left:4px}.personal-report-help{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:5px 20px 12px}.personal-report-highlight{outline:2px solid var(--color-accent);outline-offset:-2px}.personal-report-drawer{display:flex;align-items:center;gap:6px;flex:none;min-width:0;margin-inline-start:auto;padding:0}.personal-report-drawer b{font-size:var(--font-size-dense);white-space:nowrap}.personal-report-drawer p{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.personal-report-unavailable{font-size:var(--font-size-caption);color:var(--color-text-muted);margin-left:4px}.personal-report-help{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:5px 20px 12px}.personal-report-highlight{outline:2px solid var(--color-accent);outline-offset:-2px}
 </style>

@@ -928,7 +928,7 @@ watch(markByItem, () => {
             </div>
           </template>
           <AppButton
-            variant="ghost"
+            variant="secondary"
             size="small"
             @click="emit('review', item)"
           >去复核页细看</AppButton>
@@ -955,7 +955,6 @@ watch(markByItem, () => {
   min-height: 0;
   gap: var(--space-4);
   overflow: hidden;
-  border-top: var(--border-width) solid var(--border);
 }
 
 .paper-viewer {
