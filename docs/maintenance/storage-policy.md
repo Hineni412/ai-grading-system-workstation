@@ -184,6 +184,7 @@
 - `tools/maintain_question_bank.py` 统一题库定期维护：`errors --sessions 3 4 5` 在副本上预演既有考试错因回挂，只接纳与当前证据匹配的成果，重复执行不重复记录；`standard --release <发布文件>` 预演标准变化和受影响题目；`compress-rich-content` 把题目富文本 `question_*.json` 压缩为 `question_*.json.gz`，默认只读预览文件数与压缩前后字节数。
 - `compress-rich-content` 添加 `--apply` 才执行：逐题压缩后重新读取并核对内容一致再删除原 `.json`，不一致或出错时保留原文件并报告；文档发布记录引用的 `.json` 保留原样；该操作不写数据库、不调用模型，正式执行同样须先关闭应用并取得本次操作授权。
 - `tools/maintain_question_bank.py source-scores` 在真实题库原位置只读预览题干开头分值的显示差异，复用显示与导出规则；只输出题目计数、分值标记差异、格式结构核对、按原文保留作答空间的数量及已有分析记录数量，不保存题干正文、不调用模型、不复制数据库。该操作不支持 `--apply`，不修改历史题目、答案、富内容或分析版本。
+- 解答任务保存在题库主库，随题库快照备份。用 `tools/maintain_question_bank.py essay-tasks --input <交接文件> --batch <批次名>` 只读预演。获本次授权后加 `--apply`，先备份题库，再按规范题逐题提交。中断可用同一批次继续。以 `--rollback` 替换 `--input <交接文件>` 可预演撤回，再经授权执行，保留之后的教师修订。
 - 标准修订的 `--links <关联文件>` 是数组，每项含 `question_id`、`evidence_version_id` 和完整 `points`；各点含 `part_id`、`evidence_point_id`、`links`，每个链接含 `term_id`、`stable_key`、`role` 和可选 `weight`；必须覆盖全部受影响题及其当前判定点，未变化题不能夹带进来；生成或人工整理这些关联仍沿用既有版本工具。
 - 上述错因和标准维护默认只读取真实数据库，在临时副本上预演，不调用模型；正式执行需先关闭应用并取得本次批量操作授权，添加 `--apply` 后先在 `user_data/backups/question_bank_before_maintenance_<时间>.zip` 创建题库快照，再执行、检查数据库完整性和引用；考试库、原答卷、分数及场次分析文件不改写。
 - 标准先准备候选关联再启用；维护发布明确以预演中的当前活动标准选取可复用关联，不因未启用或退役标准的关联时间更新而更换来源。执行中断时保留快照及已完成记录，错因回挂可幂等续跑，标准失败需先核对活动版本和候选记录再重试；恢复覆盖快照按 `AGENTS.md` 另行授权；既有一次性脚本不自动归档或删除。

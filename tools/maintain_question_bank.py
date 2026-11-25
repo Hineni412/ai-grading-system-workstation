@@ -2,6 +2,7 @@
 
 errors --sessions 3 4 5：把仍匹配当前答卷的既有整理成果回挂题库。
 standard --release PATH [--links PATH]：沿用未变化关联；变化部分须提供已整理的关联。
+essay-tasks --input PATH --batch NAME：预演采用逐问解答任务，同批 --rollback 可撤回。
 source-scores：只读预览题干分值的显示差异，不支持 --apply。
 compress-rich-content：把 question_*.json 富文本压缩为 question_*.json.gz。
 默认只预演；--apply 仅供已获得本次真实数据操作授权后使用，执行前须关闭应用。
@@ -476,15 +477,24 @@ def standard_storage_report(bank: Path, data_root: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content", "standard-storage"))
+    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content", "standard-storage", "essay-tasks"))
     parser.add_argument("--data-root", type=Path, default=ROOT / "user_data")
     parser.add_argument("--sessions", type=int, nargs="+", default=[])
     parser.add_argument("--release", type=Path)
     parser.add_argument("--links", type=Path)
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--batch")
+    parser.add_argument("--rollback", action="store_true")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     root = args.data_root.resolve()
     bank, grading = root / "databases/question_bank.db", root / "databases/grading_system.db"
+    if args.operation == "essay-tasks":
+        if not args.batch or bool(args.input) == args.rollback:
+            parser.error("essay-tasks 需要 --batch，并选择 --input 或 --rollback")
+        from tools.essay_task_maintenance import run
+        print(json.dumps(run(bank, root, args.input, args.batch, apply=args.apply, rollback=args.rollback), ensure_ascii=False, indent=2))
+        return 0
     if args.operation == "standard-storage":
         if args.apply:
             parser.error("standard-storage 只提供引用预览；退役不表示无引用")

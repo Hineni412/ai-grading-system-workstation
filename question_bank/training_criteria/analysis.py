@@ -943,6 +943,8 @@ class CombinedQuestionAnalysisModule:
             original[qid]["tag_error_category"], original[qid]["criteria_error_category"],
         )}
         for record in reversed(records):
+            if record.get("state") == "applied":
+                continue
             sources = record.get("question_sources", {})
             members = {int(qid) for qid in sources}
             requested_parts = _saved_request_projections(record)
@@ -1021,6 +1023,8 @@ class CombinedQuestionAnalysisModule:
                     "原请求尚未发送；本地恢复没有调用模型。" if qid in unsent
                     else "未找到持久保存的原始返回；本次未请求模型。"
                 )
+        if not operation_id.startswith("criterion-backfill:"):
+            self.repository.release_saved_batches(response_archive, operation_id)
         return {**self._summary_with_annotations(operation_id), "model_calls": 0,
                 "recovered_question_ids": sorted(recovered),
                 "remaining": [{"question_id": qid, "reason": reason} for qid, reason in sorted(remaining.items())]}
@@ -1728,6 +1732,9 @@ class CombinedQuestionAnalysisModule:
                             frozenset(failed_here),
                             (),
                         )
+                archive = getattr(self.gateway, "response_archive", None)
+                if archive is not None and not operation_id.startswith("criterion-backfill:"):
+                    self.repository.release_saved_batches(archive, operation_id)
                 if (
                     failed_feedback
                     and attempt.feedback_left > 0
@@ -2195,6 +2202,12 @@ class CombinedQuestionAnalysisModule:
             )
         if type_audit is not None:
             payload["question_type_suggestion"] = type_audit
+        if raw.get("essay_tasks") and hasattr(self.tag_writer, "write_essay_tasks"):
+            accepted_hash = ((prepared or existing).source_content_hash if isinstance(evidence_payload, Mapping)
+                             else solution_evidence_source_content_hash(question))
+            note = self.tag_writer.write_essay_tasks(question, raw["essay_tasks"], accepted_hash)
+            if note:
+                self._record_projection_note(operation_id, question.question_id, "essay_tasks_note", note)
         self.repository.save_projection(
             operation_id=operation_id,
             question_id=question.question_id,
@@ -3814,6 +3827,9 @@ def combined_response_format(
     if "tag" in selected and not type_only:
         item_properties["tag_analysis"] = _tag_schema(ids, defs=defs)
     if "training_criteria" in selected:
+        from question_bank.essay_tasks import output_schema
+        if not type_only:
+            item_properties["essay_tasks"] = output_schema()
         item_properties["reference_assessment"] = {
             "type": "string",
             "enum": ["consistent", "conflict", "insufficient"],
@@ -4075,11 +4091,14 @@ def validate_combined_output(
         raise _InvalidAnalysisValues({path: f"{location} 超出允许的值"})
     if kind == "object":
         properties = schema["properties"]
-        missing = [key for key in schema["required"] if key not in value]
+        missing = [key for key in schema["required"] if key not in value and key != "essay_tasks"]
         extra = [key for key in value if key not in properties]
         if missing or extra:
             raise _AnalysisFieldsMismatch(path, missing, extra)
         for key, content in value.items():
+            # This supplement is accepted part by part after the paid mathematics result.
+            if key == "essay_tasks":
+                continue
             validate_combined_output(content, properties[key], definitions=definitions, path=f"{path}.{key}" if path else key)
     elif kind == "array":
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):

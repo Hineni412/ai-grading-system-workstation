@@ -785,6 +785,8 @@ def refresh_question_scope_summary_many(
     db_path = Path(db_path) if db_path is not None else Path(next(
         row[2] for row in connection.execute('PRAGMA database_list') if row[1] == 'main'))
     profiles = load_profiles(db_path, qids, connection=connection, data_root=data_root)
+    from question_bank.services.essay_tasks import synchronize_profiles
+    synchronize_profiles(connection, profiles, qids)
     version_of = {qid: str(p["evidence_version_id"]) for qid, p in profiles.items()
                   if p.get("available")}
     grouped_all = load_point_links(db_path, list(version_of.values()), None,

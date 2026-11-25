@@ -5,6 +5,8 @@
     "CREATE TABLE authoring_work_versions (\n    work_id         TEXT NOT NULL REFERENCES authoring_works(work_id),\n    version_no      INTEGER NOT NULL CHECK (version_no > 0),\n    content_json    TEXT NOT NULL CHECK (json_valid(content_json)),\n    operation_token TEXT UNIQUE,\n    created_at      TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    PRIMARY KEY (work_id, version_no)\n)",
     "CREATE TABLE authoring_works (\n    work_id              TEXT PRIMARY KEY,\n    kind                 TEXT NOT NULL\n        CHECK (kind IN ('decompose', 'adapt')),\n    source_question_id   INTEGER REFERENCES questions(id),\n    source_snapshot_json TEXT NOT NULL CHECK (json_valid(source_snapshot_json)),\n    task_card_json       TEXT NOT NULL DEFAULT '{}'\n        CHECK (json_valid(task_card_json)),\n    title                TEXT NOT NULL DEFAULT '',\n    current_version      INTEGER NOT NULL DEFAULT 0\n        CHECK (current_version >= 0),\n    is_deleted           INTEGER NOT NULL DEFAULT 0\n        CHECK (is_deleted IN (0, 1)),\n    create_token         TEXT UNIQUE,\n    created_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    updated_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n)",
     "CREATE TABLE data_versions (\n    domain  TEXT PRIMARY KEY,\n    version INTEGER NOT NULL DEFAULT 0\n)",
+    "CREATE TABLE essay_task_hits (\n    record_id INTEGER NOT NULL REFERENCES essay_task_records(id) ON DELETE CASCADE,\n    term TEXT NOT NULL,\n    whole INTEGER NOT NULL,\n    labels TEXT NOT NULL,\n    PRIMARY KEY(record_id,term)\n)",
+    "CREATE TABLE essay_task_records (\n    id INTEGER PRIMARY KEY,\n    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,\n    source_hash TEXT NOT NULL,\n    layout TEXT NOT NULL,\n    parts TEXT NOT NULL,\n    summary TEXT NOT NULL,\n    active INTEGER NOT NULL DEFAULT 1,\n    UNIQUE(question_id, source_hash, layout)\n)",
     "CREATE TABLE evidence_link_release_sources (\n    evidence_version_id TEXT NOT NULL REFERENCES question_solution_evidence_versions(evidence_version_id),\n    question_id INTEGER NOT NULL REFERENCES questions(id),\n    graph_release_id TEXT NOT NULL REFERENCES knowledge_graph_releases(release_id),\n    source_release_id TEXT NOT NULL REFERENCES knowledge_graph_releases(release_id),\n    allowed_keys_json TEXT CHECK (allowed_keys_json IS NULL OR json_valid(allowed_keys_json)),\n    effective_only INTEGER NOT NULL CHECK (effective_only IN (0, 1)),\n    source_reference TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY (evidence_version_id, graph_release_id),\n    CHECK (graph_release_id <> source_release_id)\n)",
     "CREATE TABLE evidence_point_knowledge_links (\n    evidence_version_id TEXT NOT NULL\n        REFERENCES question_solution_evidence_versions(evidence_version_id),\n    question_id         INTEGER NOT NULL\n        REFERENCES questions(id),\n    part_id             TEXT NOT NULL,\n    evidence_point_id   TEXT NOT NULL,\n    graph_release_id    TEXT NOT NULL\n        REFERENCES knowledge_graph_releases(release_id),\n    role                TEXT NOT NULL\n        CHECK (role IN ('direct', 'supporting_prerequisite')),\n    term_id             TEXT NOT NULL,\n    stable_key          TEXT,\n    resolution_status   TEXT NOT NULL\n        CHECK (resolution_status IN ('resolved', 'unresolved')),\n    weight              REAL NOT NULL DEFAULT 1.0,\n    source_kind         TEXT NOT NULL\n        CHECK (source_kind IN ('link_job', 'migrated_from_embedded', 'teacher')),\n    source_reference    TEXT NOT NULL DEFAULT '',\n    created_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    PRIMARY KEY (\n        evidence_version_id, evidence_point_id,\n        graph_release_id, role, term_id\n    )\n)",
     "CREATE TABLE fine_term_core_mapping_events (\n    event_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    mapping_id TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('suggested', 'confirmed', 'rejected', 'retired', 'restored')),\n    from_status TEXT\n        CHECK (\n            from_status IS NULL\n            OR from_status IN ('suggested', 'confirmed', 'rejected', 'retired')\n        ),\n    to_status TEXT NOT NULL\n        CHECK (to_status IN ('suggested', 'confirmed', 'rejected', 'retired')),\n    actor_kind TEXT NOT NULL\n        CHECK (actor_kind IN ('system', 'model', 'teacher', 'import')),\n    actor_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    expected_revision INTEGER NOT NULL CHECK (expected_revision >= 0),\n    resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(actor_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    UNIQUE(mapping_id, resulting_revision),\n    FOREIGN KEY(mapping_id) REFERENCES fine_term_core_mappings(mapping_id)\n        ON DELETE RESTRICT\n)",
@@ -106,6 +108,7 @@
     "CREATE VIEW effective_evidence_point_knowledge_links AS\nSELECT rowid AS link_order, evidence_version_id, question_id, part_id, evidence_point_id,\n       graph_release_id, role, term_id, stable_key, resolution_status, weight,\n       source_kind, source_reference, created_at\nFROM evidence_point_knowledge_links\nUNION ALL\nSELECT l.rowid, l.evidence_version_id, l.question_id, l.part_id, l.evidence_point_id,\n       s.graph_release_id, l.role, l.term_id, l.stable_key, l.resolution_status, l.weight,\n       l.source_kind, COALESCE(s.source_reference, l.source_reference), s.created_at\nFROM evidence_link_release_sources s\nJOIN evidence_point_knowledge_links l\n  ON l.evidence_version_id=s.evidence_version_id AND l.graph_release_id=s.source_release_id\nWHERE NOT EXISTS (\n    SELECT 1 FROM evidence_point_knowledge_links own\n    WHERE own.evidence_version_id=s.evidence_version_id AND own.graph_release_id=s.graph_release_id\n)\nAND (s.allowed_keys_json IS NULL OR l.stable_key IN (SELECT value FROM json_each(s.allowed_keys_json)))\nAND (s.effective_only=0 OR l.source_kind='link_job' OR NOT EXISTS (\n    SELECT 1 FROM evidence_point_knowledge_links preferred\n    WHERE preferred.evidence_version_id=l.evidence_version_id AND preferred.graph_release_id=l.graph_release_id\n      AND preferred.evidence_point_id=l.evidence_point_id AND preferred.source_kind='link_job'\n))",
     "CREATE VIEW knowledge_active_relations AS\nSELECT\n    relation.relation_id,\n    relation.source_key,\n    source_identity.display_name AS source_name,\n    relation.target_key,\n    target_identity.display_name AS target_name,\n    relation.relation_type,\n    relation.rationale,\n    relation.revision,\n    relation.updated_at\nFROM knowledge_relations relation\nJOIN knowledge_tag_identities source_identity\n  ON source_identity.stable_key = relation.source_key\nJOIN knowledge_tag_identities target_identity\n  ON target_identity.stable_key = relation.target_key\nJOIN knowledge_graph_releases current_release\n  ON current_release.release_id = relation.graph_release_id\n AND current_release.status = 'active'\nWHERE relation.status = 'confirmed'\n  AND source_identity.status = 'active'\n  AND target_identity.status = 'active'",
     "CREATE VIEW paper_review_training_change AS\nSELECT mastery_volume_id AS volume, mastery_session_ids_json AS sessions, occurred_at\nFROM training_evidence_records WHERE 0",
+    "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('essay_tasks', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('materials', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('materials_global', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('paper_review_parents', 0)",
@@ -440,11 +443,19 @@
     "CREATE TRIGGER dvg_question_document_publication_outbox_del AFTER DELETE ON question_document_publication_outbox FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER dvg_question_document_publication_outbox_ins AFTER INSERT ON question_document_publication_outbox FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
     "CREATE TRIGGER dvg_question_document_publication_outbox_upd AFTER UPDATE ON question_document_publication_outbox FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials_global';\nEND",
+    "CREATE TRIGGER essay_task_content_changed AFTER UPDATE OF question_text,answer_text,question_type,image_paths ON questions\nWHEN OLD.question_text IS NOT NEW.question_text OR OLD.answer_text IS NOT NEW.answer_text\n  OR OLD.question_type IS NOT NEW.question_type OR OLD.image_paths IS NOT NEW.image_paths BEGIN\n    UPDATE essay_task_records SET active=0 WHERE question_id=NEW.id AND active=1;\nEND",
+    "CREATE TRIGGER essay_task_content_revision_delete AFTER DELETE ON question_content_revisions BEGIN\n    UPDATE essay_task_records SET active=0 WHERE question_id=OLD.question_id AND active=1;\nEND",
+    "CREATE TRIGGER essay_task_content_revision_insert AFTER INSERT ON question_content_revisions BEGIN\n    UPDATE essay_task_records SET active=0 WHERE question_id=NEW.question_id AND active=1;\nEND",
+    "CREATE TRIGGER essay_task_content_revision_update AFTER UPDATE OF content_revision,state ON question_content_revisions\nWHEN OLD.content_revision IS NOT NEW.content_revision OR OLD.state IS NOT NEW.state BEGIN\n    UPDATE essay_task_records SET active=0 WHERE question_id=NEW.question_id AND active=1;\nEND",
+    "CREATE TRIGGER essay_task_insert AFTER INSERT ON essay_task_records BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='essay_tasks';\n    INSERT INTO question_versions(question_id,version) VALUES(NEW.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER essay_task_update AFTER UPDATE ON essay_task_records BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='essay_tasks';\n    INSERT INTO question_versions(question_id,version) VALUES(NEW.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
     "CREATE INDEX idx_authoring_assets_work\n    ON authoring_assets(work_id)",
     "CREATE INDEX idx_authoring_reviews_work\n    ON authoring_reviews(work_id, version_no)",
     "CREATE INDEX idx_authoring_works_kind_updated\n    ON authoring_works(kind, is_deleted, updated_at DESC)",
     "CREATE INDEX idx_epkl_question\n    ON evidence_point_knowledge_links (question_id, graph_release_id)",
     "CREATE INDEX idx_epkl_stable_key\n    ON evidence_point_knowledge_links (stable_key, graph_release_id)",
+    "CREATE UNIQUE INDEX idx_essay_task_current ON essay_task_records(question_id) WHERE active=1",
+    "CREATE INDEX idx_essay_task_lookup ON essay_task_hits(term,whole,record_id)",
     "CREATE INDEX idx_fine_term_core_mapping_events\nON fine_term_core_mapping_events(mapping_id, resulting_revision)",
     "CREATE INDEX idx_fine_term_core_resolution\nON fine_term_core_mappings(fine_term_id, status, stable_key)",
     "CREATE INDEX idx_fine_term_core_review\nON fine_term_core_mappings(status, source_kind, updated_at, mapping_id)",
@@ -896,6 +907,10 @@
     [
       "065_paper_review_sources",
       "405c5d3541b11dbdf75103795f3302c9"
+    ],
+    [
+      "066_essay_tasks",
+      "d54ef59616ef41d4c9aac5df0851091d"
     ]
   ],
   "schema": {
@@ -924,6 +939,16 @@
         "index",
         "idx_epkl_stable_key",
         "create index idx_epkl_stable_key on evidence_point_knowledge_links (stable_key, graph_release_id)"
+      ],
+      [
+        "index",
+        "idx_essay_task_current",
+        "create unique index idx_essay_task_current on essay_task_records(question_id) where active=1"
+      ],
+      [
+        "index",
+        "idx_essay_task_lookup",
+        "create index idx_essay_task_lookup on essay_task_hits(term,whole,record_id)"
       ],
       [
         "index",
@@ -3027,6 +3052,36 @@
       ],
       [
         "trigger",
+        "essay_task_content_changed",
+        "create trigger essay_task_content_changed after update of question_text,answer_text,question_type,image_paths on questions when old.question_text is not new.question_text or old.answer_text is not new.answer_text or old.question_type is not new.question_type or old.image_paths is not new.image_paths begin update essay_task_records set active=0 where question_id=new.id and active=1; end"
+      ],
+      [
+        "trigger",
+        "essay_task_content_revision_delete",
+        "create trigger essay_task_content_revision_delete after delete on question_content_revisions begin update essay_task_records set active=0 where question_id=old.question_id and active=1; end"
+      ],
+      [
+        "trigger",
+        "essay_task_content_revision_insert",
+        "create trigger essay_task_content_revision_insert after insert on question_content_revisions begin update essay_task_records set active=0 where question_id=new.question_id and active=1; end"
+      ],
+      [
+        "trigger",
+        "essay_task_content_revision_update",
+        "create trigger essay_task_content_revision_update after update of content_revision,state on question_content_revisions when old.content_revision is not new.content_revision or old.state is not new.state begin update essay_task_records set active=0 where question_id=new.question_id and active=1; end"
+      ],
+      [
+        "trigger",
+        "essay_task_insert",
+        "create trigger essay_task_insert after insert on essay_task_records begin update data_versions set version=version+1 where domain='essay_tasks'; insert into question_versions(question_id,version) values(new.question_id,1) on conflict(question_id) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
+        "essay_task_update",
+        "create trigger essay_task_update after update on essay_task_records begin update data_versions set version=version+1 where domain='essay_tasks'; insert into question_versions(question_id,version) values(new.question_id,1) on conflict(question_id) do update set version=version+1; end"
+      ],
+      [
+        "trigger",
         "paper_review_parent_delete",
         "create trigger paper_review_parent_delete after delete on knowledge_graph_release_relations when old.relation_type='parent' begin update data_versions set version=version+1 where domain='paper_review_parents'; end"
       ],
@@ -3846,6 +3901,136 @@
           [
             [
               "domain"
+            ],
+            0
+          ]
+        ]
+      },
+      "essay_task_hits": {
+        "checks": [],
+        "columns": {
+          "labels": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "record_id": [
+            "integer",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "term": [
+            "text",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "whole": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "essay_task_records",
+            "record_id",
+            "id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "record_id",
+              "term"
+            ],
+            0
+          ]
+        ]
+      },
+      "essay_task_records": {
+        "checks": [],
+        "columns": {
+          "active": [
+            "integer",
+            1,
+            "1",
+            0,
+            0
+          ],
+          "id": [
+            "integer",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "layout": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "parts": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "question_id": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "source_hash": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "summary": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "questions",
+            "question_id",
+            "id",
+            "NO ACTION",
+            "CASCADE"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "question_id"
+            ],
+            1
+          ],
+          [
+            [
+              "question_id",
+              "source_hash",
+              "layout"
             ],
             0
           ]

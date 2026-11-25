@@ -21,6 +21,13 @@ withDefaults(defineProps<{
   questionLabels: undefined,
 })
 
+function cardLabel(question: QuestionBankListItem, label?: string) {
+  const summary = question.essay_summary
+  const matches = Object.entries(summary?.matches ?? {}).map(([term, parts]) =>
+    `${term.split('|').join(' · ')}（${parts.join('、')}）`)
+  return [label, summary?.title, ...matches].filter(Boolean).join('　')
+}
+
 const store = useQuestionBankStore()
 function onEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented) return
@@ -111,7 +118,7 @@ function collapseOnBlank(event: MouseEvent) {
     <StatePanel v-else-if="store.listState === 'error'" kind="error" :title="store.listError" retry-label="重新加载" @retry="store.loadQuestions(store.appliedFilters)" />
     <StatePanel v-else-if="store.listState === 'empty'" kind="empty" title="当前条件下没有试题，可以清除筛选后再查看。" />
     <div v-else class="qb-question-list">
-      <QuestionCard v-for="question in store.questions" :key="question.id" :question="question" :paper-mode="paperMode" :badge-label="questionLabels?.[question.id]" @similar="openSimilar" />
+      <QuestionCard v-for="question in store.questions" :key="question.id" :question="question" :paper-mode="paperMode" :badge-label="cardLabel(question, questionLabels?.[question.id])" @similar="openSimilar" />
     </div>
 
     <footer v-if="store.totalPages > 1" class="qb-pagination">

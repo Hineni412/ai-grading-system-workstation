@@ -8,6 +8,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   knowledgeLeafLabel,
   type QuestionBankListItem,
+  type EssayPart,
   type QuestionSolutionEvidenceResponse,
   QUESTION_BANK_TAG_TYPES,
   questionBankApi,
@@ -28,6 +29,7 @@ import StatusBadge from '../design-system/StatusBadge.vue'
 import AppButton from '../design-system/AppButton.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionInsights from './QuestionInsights.vue'
+import EssayTaskEditor from './EssayTaskEditor.vue'
 import TrainingCriterionReview from './TrainingCriterionReview.vue'
 
 const props = defineProps<{
@@ -103,6 +105,8 @@ const tagRows = computed(() => {
 })
 const pointsSection = ref<HTMLElement | null>(null)
 const tagsEditing = ref(false)
+const essayDraft = ref<EssayPart[]>([])
+const essayOriginal = ref<string[]>([])
 const tagMessage = ref('')
 const showLinks = ref(false)
 const tagHeading = ref<HTMLElement | null>(null)
@@ -114,6 +118,8 @@ async function openPointsEditor() {
 function openPropertyEditor() {
   if (tagsEditing.value || !store.detail) return
   store.replaceTagDraft(store.detail.tags)
+  essayDraft.value = JSON.parse(JSON.stringify(store.detail.essay_parts ?? []))
+  essayOriginal.value = essayDraft.value.map(part => JSON.stringify(part))
   tagMessage.value = ''
   tagsEditing.value = true
   void loadTypeOptions()
@@ -481,18 +487,33 @@ async function save() {
     const old = detail.tags[i]
     return !old || tag.tag_type !== old.tag_type || tag.tag_value !== old.tag_value || tag.confidence !== old.confidence
   })
+  const essayChanges = essayDraft.value.filter((part, i) => JSON.stringify(part) !== essayOriginal.value[i])
+  if (essayChanges.some(part => part.tasks.some(task => !task.kind || !task.basis.trim()))) {
+    typeError.value = '请为每项任务选择分类并填写题面依据。'
+    return
+  }
   if (changeType && !primaryType.value) return
   typeSaving.value = true
-  let tagsSaved = false
+  let savedAny = false
+  let revision = detail.revision
   try {
     if (changeTags) {
       store.replaceTagDraft(tags)
       if (!await store.saveTags() || store.detail?.id !== detail.id) return
-      tagsSaved = true
+      revision = store.detail.revision
+      savedAny = true
     }
     if (changeType) {
-      await questionBankApi.replaceQuestionTypes(detail.id, detail.revision, primaryType.value, selected)
+      revision = (await questionBankApi.replaceQuestionTypes(detail.id, revision, primaryType.value, selected)).revision
+      savedAny = true
       if (store.selectedQuestionId !== detail.id) return
+    }
+    if (essayChanges.length) {
+      await questionBankApi.saveEssayTasks(detail.id, revision, essayChanges)
+      savedAny = true
+      if (store.selectedQuestionId !== detail.id) return
+    }
+    if (changeType || essayChanges.length) {
       tagsEditing.value = false
       await store.selectQuestion(detail.id)
       if (store.detail?.id !== detail.id) return
@@ -504,10 +525,10 @@ async function save() {
     tagsEditing.value = false
     typeError.value = ''
     tagMessage.value = '标签已经保存。'
-    if (changeTags || changeType) emit('saved')
+    if (savedAny) emit('saved')
   } catch {
     if (store.selectedQuestionId === detail.id) typeError.value =
-      (tagsSaved ? '其他标签已保存。' : '') + '题型保存或最新资料读取未完成，请重新打开核对。'
+      (savedAny ? '已有部分修改保存。' : '') + '标签保存或最新资料读取未完成，请重新打开核对。'
   } finally { typeSaving.value = false }
 }
 watch(() => store.selectedQuestionId, () => {
@@ -597,6 +618,15 @@ watch(() => store.selectedQuestionId, () => {
                 <div class="qb-tagpanel__row"><span class="qb-tagpanel__label">难度</span>
                   <div class="qb-tagpanel__values"><span class="qb-dim-tag is-diff">难度 {{ store.detail.difficulty || '待定' }}</span><meter min="1" max="10" :value="Number(store.detail.difficulty) || 1" /><small v-for="part in (evidence?.part_assessments?.length ?? 0) > 1 ? evidence?.part_assessments : []" :key="part.part_id" class="qb-help"> · {{ part.part_id }}：{{ part.difficulty ?? '待定' }}</small></div>
                 </div>
+                <details v-if="store.detail.essay_parts?.length" class="qb-essay-facts"><summary>逐问解答任务</summary>
+                  <div v-for="part in store.detail.essay_parts" :key="part.part_id" class="qb-tagpanel__row">
+                    <strong class="qb-tagpanel__label">{{ part.label }}</strong><div>
+                      <p v-for="(task, index) in part.tasks" :key="index">{{ [task.kind, task.object, task.tool, task.grid && '格点', task.application && (task.purpose || '实际应用')].filter(Boolean).join(' · ') }}<br><small class="qb-help">{{ task.basis }}</small></p>
+                      <small v-if="part.pending_reason" class="qb-warning">{{ part.pending_reason }}</small>
+                      <small v-if="part.source" class="qb-help">{{ ({ manual: '教师修订', ai: 'AI 判断', local: '本地整理' } as Record<string, string>)[part.source] }}</small>
+                    </div>
+                  </div>
+                </details>
                 <div v-for="row in tagRows.slice(1)" :key="row.key" class="qb-tagpanel__row"><span class="qb-tagpanel__label">{{ row.label }}</span>
                   <div v-if="row.values.length" class="qb-tagpanel__values"><span v-for="value in row.values" :key="value" class="qb-dim-tag" :class="row.cls" :title="value">{{ value }}</span></div>
                   <span v-else class="qb-warning">{{ row.warning }}</span>
@@ -604,6 +634,7 @@ watch(() => store.selectedQuestionId, () => {
                 <div v-if="!selectedSectionId" class="qb-tagpanel__row"><span class="qb-tagpanel__label">教材小节</span><span class="qb-warning">小节待标定</span></div>
               </div>
               <fieldset v-if="tagsEditing" class="qb-property-editor" :disabled="typeSaving" aria-label="编辑题目标签">
+                <EssayTaskEditor v-if="store.detail.question_type === '解答题'" v-model="essayDraft" />
                 <div v-if="typeGroups.length" class="qb-type-editor">
                   <label>主题型<TSelect v-select-input :value="primaryType" @change="changePrimaryType($event as string)" class="app-select" aria-label="主题型"><TOption value="" label="请选择题型" /><TOptionGroup v-for="group in typeGroups" :key="group.id" :label="group.label"><TOption v-for="type in group.options" :key="type.value" :value="type.value" :label="(type.label)" /></TOptionGroup></TSelect></label>
                   <fieldset><legend>次题型，最多 2 个</legend><p v-if="!secondaryTypeOptions.length" class="qb-help">与主题型同章的次题型。</p><TCheckbox v-for="type in secondaryTypeOptions" :key="type.value" :checked="secondaryTypes.includes(type.value)" @change="checked => secondaryTypes = checked ? [...secondaryTypes, type.value] : secondaryTypes.filter(value => value !== type.value)" :value="type.value" :disabled="secondaryTypes.length >= 2 && !secondaryTypes.includes(type.value)">{{ type.label }}</TCheckbox></fieldset>

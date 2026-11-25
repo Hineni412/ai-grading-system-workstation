@@ -90,6 +90,38 @@ def test_replace_tags_conflicts_instead_of_overwriting_newer_state(
     assert caught.value.current_revision != revision
     assert _load_tags(service.db_path, question_id)[0]["tag_value"] == "一次函数"
 
+    # A reviewed essay part must survive a resumed batch and its later withdrawal.
+    import json
+    from question_bank.services.essay_tasks import save_tasks, task_details
+    from tools.essay_task_maintenance import _rollback
+    with connect(service.db_path) as conn:
+        conn.execute("UPDATE questions SET question_type='解答题' WHERE id=?", (question_id,))
+        layout = [{"part_id": f"part-{i}", "label": f"（{i}）", "evidence_points": []} for i in (1, 2)]
+        conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,"
+                     "content_hash,evidence_json,status,source_kind,source_reference,created_by) VALUES(?,?,?,'question-solution-evidence-v2',"
+                     "?,?,'approved','combined_model','TEST-essay','test')",
+                     ("e" * 64, question_id, "a" * 64, "b" * 64, json.dumps({"parts": layout})))
+        def classification(part, kind, tool=""):
+            return {"part_id": part["part_id"], "label": part["label"], "pending_reason": "", "tasks": [
+                dict(kind=kind, object="", tool=tool, grid=False, application=False, basis="TEST-题面要求")]}
+        rows = [classification(layout[0], "几何作图", "尺规"), classification(layout[1], "几何证明")]
+        save_tasks(conn, service.db_path, question_id, rows, source="ai", batch="TEST-batch")
+    revision = service.get_revision(question_id)
+    client = _write_client(service)
+    route = f"/api/question-bank/questions/{question_id}/essay-tasks"
+    update = dict(expected_revision=revision, parts=[classification(layout[0], "几何作图", "仅用直尺")])
+    assert client.put(route, json=update).status_code == 200
+    assert client.put(route, json=update).status_code == 409
+    with connect(service.db_path) as conn:
+        save_tasks(conn, service.db_path, question_id, rows, source="ai", batch="TEST-batch")
+        assert _rollback(conn, "TEST-batch", True)["撤回小问数"] == 1
+    with connect(service.db_path) as conn:
+        first, second = task_details(conn, service.db_path, question_id)
+        assert first["source"] == "manual" and first["tasks"][0]["tool"] == "仅用直尺"
+        assert second["pending_reason"] and not second["tasks"]
+        assert not conn.execute("SELECT 1 FROM essay_task_hits WHERE whole=1 OR term='几何证明'").fetchone()
+        assert conn.execute("SELECT labels FROM essay_task_hits WHERE term='几何作图|仅用直尺'").fetchone()[0] == '["（1）"]'
+
 
 def _write_client(service: QuestionBankWriteService) -> TestClient:
     from backend.api.app import create_app
@@ -887,6 +919,7 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
 
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
+    ("essay_task_records", "questions", "question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),
     ("evidence_link_release_sources", "questions", "question_id"),
     ("grading_question_links", "questions", "bank_question_id"),

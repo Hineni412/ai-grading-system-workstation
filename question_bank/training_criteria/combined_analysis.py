@@ -222,6 +222,7 @@ class DeferredCombinedAnalysisItem:
     reused_from_question_id: int | None = None
     question_type_labels: Mapping[str, Any] | None = None
     reference_process_notes: tuple[Mapping[str, str], ...] = ()
+    essay_tasks: tuple[Mapping[str, Any], ...] = ()
     _checkpoint_resolver: FineTermResolver | None = field(default=None, repr=False, compare=False)
     _checkpoint_data: Mapping[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -539,6 +540,9 @@ class DeferredCombinedAnalysisItem:
         if self.reference_process_notes:
             payload["schema_version"] = "deferred-combined-analysis-item-v9"
             payload["reference_process_notes"] = [dict(note) for note in self.reference_process_notes]
+        if self.essay_tasks:
+            payload["schema_version"] = "deferred-combined-analysis-item-v10"
+            payload["essay_tasks"] = list(self.essay_tasks)
         return {**payload, "content_hash": _hash_payload(payload)}
 
     def to_checkpoint_dict(self) -> Mapping[str, Any]:
@@ -613,6 +617,12 @@ class DeferredCombinedAnalysisItem:
                 raise ValueError(
                     "deferred analysis item fields do not match the contract"
                 )
+        elif version == "deferred-combined-analysis-item-v10":
+            required = common_keys | {"taxonomy_audit", "reference_assessment", "reference_assessment_reason", "essay_tasks"}
+            optional = {"part_assessments", "question_type_suggestion", "reused_from_question_id",
+                        "question_type_labels", "reference_process_notes"}
+            if not required <= set(payload) <= required | optional:
+                raise ValueError("deferred analysis item fields do not match the contract")
         elif version in {"deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8", "deferred-combined-analysis-item-v9"}:
             v7_base = {
                 *common_keys,
@@ -683,6 +693,7 @@ class DeferredCombinedAnalysisItem:
             reference_assessment=str(payload.get("reference_assessment") or "insufficient") if not version.endswith("-v2") else "insufficient",
             reference_assessment_reason=str(payload.get("reference_assessment_reason") or "") if not version.endswith("-v2") else "",
             reference_process_notes=tuple(dict(note) for note in payload.get("reference_process_notes", ())),
+            essay_tasks=tuple(payload.get("essay_tasks", ())),
             model_name=str(payload.get("model_name") or ""),
             question_type_suggestion=(
                 dict(payload["question_type_suggestion"])
@@ -2066,6 +2077,8 @@ class DeferredCombinedQuestionAnalysisModule:
             reference_assessment_reason=reference_assessment_reason,
             reference_process_notes=process_notes,
             question_type_suggestion=suggestion_audit,
+            essay_tasks=tuple(r for r in raw.get("essay_tasks", []) if isinstance(r, Mapping))
+                        if isinstance(raw.get("essay_tasks"), list) else (),
             question_type_labels=(raw["question_type_labels"] if question.taxonomy_contract.get("question_type_mode") is True else None),
             model_name=model_name,
             operation_id=operation_id,
@@ -2456,6 +2469,12 @@ class DeferredCombinedProjectionWriter:
         finally:
             self.connection.execute('RELEASE deferred_projection')
 
+    def _save_essay_tasks(self, item, question, source_hash):
+        if not item.essay_tasks:
+            return ""
+        with self._write_phase():
+            return self.tag_writer.write_essay_tasks(question, list(item.essay_tasks), source_hash)
+
     def _publish_criterion(
         self,
         evidence: QuestionSolutionEvidence,
@@ -2554,6 +2573,7 @@ class DeferredCombinedProjectionWriter:
         evidence_status = "failed"
         tag_error = ""
         evidence_error = ""
+        essay_note = ""
         evidence_version_id = ""
         criterion_audit: dict[str, Any] = {"status": "not_requested"}
         taxonomy_proposal_ids: tuple[str, ...] = ()
@@ -2623,6 +2643,7 @@ class DeferredCombinedProjectionWriter:
                     question, item.question_type_labels, model_name=item.model_name,
                     operation_id=item.operation_id,
                 )
+            essay_note = self._save_essay_tasks(item, question, binding.evidence.source_content_hash)
             criterion_audit = self._publish_criterion(
                 binding.evidence,
                 question=question,
@@ -2643,6 +2664,7 @@ class DeferredCombinedProjectionWriter:
                 criterion_audit.get("version_id") or ""
             ),
             "source_evidence_version_id": evidence_version_id,
+            **({"essay_tasks_note": essay_note} if essay_note else {}),
             "taxonomy_proposal_ids": list(taxonomy_proposal_ids),
             "taxonomy_review_required": taxonomy_review_required,
             "taxonomy_retry_required": taxonomy_retry_required,
@@ -2688,6 +2710,7 @@ class DeferredCombinedProjectionWriter:
         evidence_status = "failed"
         tag_error = ""
         evidence_error = ""
+        essay_note = ""
         evidence_version_id = ""
         criterion_audit: dict[str, Any] = {"status": "not_requested"}
         taxonomy_proposal_ids: tuple[str, ...] = ()
@@ -2773,6 +2796,7 @@ class DeferredCombinedProjectionWriter:
                         question, item.question_type_labels, model_name=item.model_name,
                         operation_id=item.operation_id,
                     )
+            essay_note = self._save_essay_tasks(item, question, binding.evidence.source_content_hash)
             criterion_audit = self._publish_criterion(
                 binding.evidence,
                 question=question,
@@ -2797,6 +2821,7 @@ class DeferredCombinedProjectionWriter:
                 criterion_audit.get("version_id") or ""
             ),
             "source_evidence_version_id": evidence_version_id,
+            **({"essay_tasks_note": essay_note} if essay_note else {}),
             "taxonomy_proposal_ids": list(taxonomy_proposal_ids),
             "taxonomy_review_required": taxonomy_review_required,
             "taxonomy_retry_required": taxonomy_retry_required,

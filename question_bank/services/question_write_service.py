@@ -1360,6 +1360,19 @@ class QuestionBankWriteService:
             tags=saved_tags,
         )
 
+    def replace_essay_tasks(self, question_id: int, revision: str, parts: list[dict]) -> QuestionWriteResult:
+        from question_bank.services.essay_tasks import save_tasks
+        with connect(self.db_path, data_root=self.data_root, update_read_models=False) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = question_revision(conn, question_id)
+            if current is None:
+                raise QuestionWriteNotFound("Question not found")
+            if current != revision:
+                raise QuestionWriteConflict(current)
+            save_tasks(conn, self.db_path, question_id, parts, source="manual", data_root=self.data_root)
+            return QuestionWriteResult(question_id, question_revision(conn, question_id), False,
+                tuple(tag for tag in _load_current_tags(conn, question_id) if tag.tag_type in ALLOWED_TAG_TYPES))
+
     def replace_question_types(
         self, question_id: int, *, expected_revision: str,
         primary_type_key: str, secondary_type_keys: Iterable[str] = (),

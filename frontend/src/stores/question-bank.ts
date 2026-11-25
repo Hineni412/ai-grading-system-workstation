@@ -105,6 +105,7 @@ function copyFilters(filters: QuestionBankFilters): QuestionBankFilters {
   return {
     ...filters,
     questionTypes: [...(filters.questionTypes ?? [])],
+    essayTerms: [...(filters.essayTerms ?? [])],
     questionIds: [...(filters.questionIds ?? [])],
     skillKeys: [...(filters.skillKeys ?? [])],
     typeKeys: [...(filters.typeKeys ?? [])],

@@ -14,6 +14,11 @@ test('teacher tags survive saving and reopening through the real API', async ({ 
   await page.getByRole('button', { name: '编辑标签', exact: true }).click()
   const value = 'TEST-保存后的能力标签'
   await page.getByLabel('能力标签值').last().fill(value)
+  const essay = page.getByRole('group', { name: '逐问解答任务' })
+  await essay.getByRole('button', { name: '添加任务' }).click()
+  await essay.locator('.app-select').first().click()
+  await page.locator('.t-select-option:visible').filter({ hasText: /^代数证明$/ }).click()
+  await essay.getByPlaceholder('概括学生必须交出的结果').fill('TEST-证明函数结论')
   await page.getByRole('button', { name: '保存标签', exact: true }).click()
   await expect(page.getByText('标签已经保存。', { exact: true })).toBeVisible()
   const stored = await page.request.get('/api/question-bank/questions/1')
@@ -26,6 +31,16 @@ test('teacher tags survive saving and reopening through the real API', async ({ 
   await expect(page.locator('.qb-annotation')).toBeVisible()
   await page.getByRole('button', { name: '编辑标签', exact: true }).click()
   await expect(page.getByLabel('能力标签值').last()).toHaveValue(value)
+  await expect(page.getByPlaceholder('概括学生必须交出的结果')).toHaveValue('TEST-证明函数结论')
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await page.getByRole('button', { name: '解答', exact: true }).click()
+  const taskFilter = page.locator('.qb-filter-row').filter({ has: page.getByText('解答任务', { exact: true }) })
+  await taskFilter.locator('.app-select').last().click()
+  await page.locator('.t-select-option:visible').filter({ hasText: /^代数证明（1 题）$/ }).click()
+  await expect(page.locator('.qb-badge-label')).toContainText('代数证明（本题）')
+  await page.locator('#qb-question-1 .qb-inline-card__select').click()
+  await page.locator('.qb-selection-bar').getByRole('button', { name: '加入试卷篮', exact: true }).click()
+  await expect(page.getByLabel('试卷篮摘要').locator('[aria-live]')).toHaveText('1')
 })
 
 test('real API keeps both pages of paper questions and restores the selected question', async ({ page }) => {

@@ -43,7 +43,7 @@ const sourceSearch = ref('')
 const facets = ref<QuestionBankFacets | null>(null)
 const typeNames = ref(new Map<string, string>())
 const facetsError = ref('')
-const filters = reactive<{ keyword: string; questionTypes: string[]; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean; entranceOnly: boolean }>({ keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10,
+const filters = reactive<{ keyword: string; questionTypes: string[]; essayTerms: string[]; essayMode: "any" | "all"; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean; entranceOnly: boolean }>({ keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10,
   paper: '', collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false, entranceOnly: false })
 const volumeLabel = computed(() => {
   const volume = scope.selectedVolume
@@ -103,7 +103,7 @@ function chooseChapters(values: string[]) {
 }
 function clearConditions() {
   notice.value = ''
-  Object.assign(filters, { keyword: '', questionTypes: [], difficultyMin: 1, difficultyMax: 10, paper: '', progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false, entranceOnly: false })
+  Object.assign(filters, { keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10, paper: '', progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false, entranceOnly: false })
   writeSelection(parseTagSelection({}))
 }
 function requestFilters(): QuestionBankFilters {
@@ -112,7 +112,8 @@ function requestFilters(): QuestionBankFilters {
     curriculumVolumeIds: scope.selectedVolumeId ? [scope.selectedVolumeId] : [], curriculumSections: [...picked.sections], skillKeys: [...picked.legacySkills],
     typeKeys: [...picked.typeKeys], knowledgePoints: [...picked.knowledgePoints], abilities: [...picked.abilities], thoughts: [...picked.thoughts],
     methods: [...picked.methods], models: [...picked.models], specialTypes: [...picked.specialTypes], errorPatternCategories: [...picked.errorPatternCategories],
-    keyword: filters.keyword, questionTypes: [...filters.questionTypes], difficultyMin: filters.difficultyMin, difficultyMax: filters.difficultyMax,
+    essayTerms: filters.questionTypes.includes('解答题') ? filters.essayTerms : [],
+    essayMode: filters.essayMode, keyword: filters.keyword, questionTypes: [...filters.questionTypes], difficultyMin: filters.difficultyMin, difficultyMax: filters.difficultyMax,
     paperIds: filters.paper ? [Number(filters.paper)] : [], collapseDuplicates: filters.collapse, teachingProgressChapter: filters.progress,
     tagStatus: filters.tagStatus, criteriaNeedsReview: filters.criteriaReview, sort: filters.questionSort,
     examSameType: filters.sameType, examTypes: filters.entranceOnly ? ['中考'] : [] }
@@ -189,6 +190,15 @@ function toggleChoice() {
   if (filters.questionTypes.some(type => /选择/.test(type))) filters.questionTypes = filters.questionTypes.filter(type => !/选择/.test(type))
   else filters.questionTypes.push('选择题', '多选题')
 }
+const trialEssayFilter = computed(() => filters.essayTerms.length > 0 &&
+  (filters.essayMode !== 'all' || filters.essayTerms.some(term => !['直接运算', '化简求值'].includes(term))))
+function chooseEssayTerm(term: string) {
+  if (!term) return
+  filters.essayTerms = filters.essayMode === 'all' ? [term] : [...new Set([...filters.essayTerms, term])]
+}
+watch(() => filters.questionTypes.includes('解答题'), included => {
+  if (!included) filters.essayTerms = []
+})
 function toggleAnswerType(value: string) {
   filters.questionTypes = filters.questionTypes.includes(value) ? filters.questionTypes.filter(type => type !== value) : [...filters.questionTypes, value]
 }
@@ -260,6 +270,17 @@ onBeforeUnmount(() => {
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.questionTypes.some(type => /选择/.test(type)) }" :aria-pressed="filters.questionTypes.some(type => /选择/.test(type))" @click="toggleChoice">选择</button>
             <button v-for="type in ['填空题', '解答题']" :key="type" type="button" class="qb-filter-chip" :class="{ 'is-active': filters.questionTypes.includes(type) }" :aria-pressed="filters.questionTypes.includes(type)" @click="toggleAnswerType(type)">{{ type.slice(0, 2) }}</button>
           </div></div>
+          <div v-if="filters.questionTypes.includes('解答题')" class="qb-filter-row"><small>解答任务</small>
+            <TSelect v-select-input class="app-select" aria-label="解答任务匹配范围" :value="filters.essayMode" @change="value => { filters.essayMode = value === 'all' ? 'all' : 'any'; filters.essayTerms = [] }">
+              <TOption value="any" label="其中含有" /><TOption value="all" label="整题都是" />
+            </TSelect>
+            <TSelect v-select-input class="app-select" aria-label="选择解答任务" :value="''" @change="value => chooseEssayTerm(String(value))">
+              <TOption value="" :label="facets?.essay_terms?.length ? '选择任务或限定条件' : '当前范围暂无已分类题目'" />
+              <TOption v-for="term in facets?.essay_terms ?? []" :key="term.value" :value="term.value" :label="`${term.value.split('|').join(' · ')}（${term.count} 题）`" />
+            </TSelect>
+            <button v-for="term in filters.essayTerms" :key="term" type="button" class="qb-filter-chip is-active" :aria-label="`移除${term}`" @click="filters.essayTerms = filters.essayTerms.filter(value => value !== term)">{{ term.split('|').join(' · ') }} ×</button>
+            <small v-if="trialEssayFilter" class="qb-help">试用筛法，可展开题卡核对各问依据。</small>
+          </div>
           <div class="qb-filter-row"><small>难度</small><DifficultyRangeFilter v-model:min="filters.difficultyMin" v-model:max="filters.difficultyMax" compact /></div>
           <div v-if="referenceActive" class="qb-filter-row"><small>参照</small>
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.sameType }" :aria-pressed="filters.sameType" @click="filters.sameType = !filters.sameType">深圳同型</button>

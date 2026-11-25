@@ -168,7 +168,26 @@ export function questionTypeWithSubtype(
   return subtype ? `${base} · ${subtype}` : base
 }
 
+export interface EssayTask {
+  kind: string
+  tool: string
+  object: string
+  grid: boolean
+  application: boolean
+  purpose?: string
+  basis: string
+}
+export interface EssayPart {
+  part_id: string
+  label: string
+  tasks: EssayTask[]
+  pending_reason: string
+  source: string
+}
+export interface EssayCatalog { groups: Record<string, string[]>; tools: string[]; objects: string[] }
+
 export interface QuestionBankListItem {
+  essay_summary?: { title: string; matches: Record<string, string[]> }
   exam_reference?: ExamAssessment
   id: number
   duplicate_of_question_id?: number | null
@@ -487,6 +506,7 @@ export interface QuestionBankFacet {
 }
 
 export interface QuestionBankFacets {
+  essay_terms?: QuestionBankFacet[]
   primary_sections: QuestionBankFacet[]
   task_types?: QuestionBankFacet[]
   exam_scopes: QuestionBankFacet[]
@@ -558,6 +578,7 @@ export interface QuestionJobFailure {
 }
 
 export interface QuestionBankDetail extends QuestionBankListItem {
+  essay_parts?: EssayPart[]
   page_range: string | null
   assets: QuestionBankAssetLink[]
   rich_content: QuestionBankRichContent
@@ -704,6 +725,8 @@ export interface QuestionBankFilters {
   difficultyMin?: number
   difficultyMax?: number
   questionTypes?: string[]
+  essayTerms?: string[]
+  essayMode?: "any" | "all"
   questionIds?: number[]
   paperIds?: number[]
   years?: string[]
@@ -760,8 +783,15 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 }
 
 function hasExactQuestionKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const summary = value.essay_summary
+  if (summary !== undefined && (!isRecord(summary) || typeof summary.title !== 'string'
+    || !isRecord(summary.matches) || !Object.values(summary.matches).every(isStringArray))) return false
+  if (value.essay_parts !== undefined && (!Array.isArray(value.essay_parts) || !value.essay_parts.every(part =>
+    isRecord(part) && ['part_id', 'label', 'pending_reason', 'source'].every(key => typeof part[key] === 'string') &&
+    Array.isArray(part.tasks) && part.tasks.every(task => isRecord(task) &&
+      ['kind', 'tool', 'object', 'basis'].every(key => typeof task[key] === 'string') && typeof task.grid === 'boolean' && typeof task.application === 'boolean')))) return false
   const base = Object.fromEntries(Object.entries(value).filter(([key]) =>
-    !['duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'diagnostic_skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference'].includes(key)))
+    !['essay_summary', 'essay_parts', 'duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'diagnostic_skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference'].includes(key)))
   return hasExactKeys(base, keys)
 }
 
@@ -1458,10 +1488,12 @@ export function decodeQuestionBankFacets(value: unknown): QuestionBankFacets {
   ] as const
   if (!isRecord(value)) throw new Error('Invalid question bank facets')
   const expectedKeys: string[] = [...keys]
+  if (value.essay_terms !== undefined) expectedKeys.push('essay_terms')
   if (value.task_types !== undefined) expectedKeys.push('task_types')
   if (value.primary_sections !== undefined) expectedKeys.push('primary_sections')
   if (
     !hasExactKeys(value, expectedKeys) ||
+    (value.essay_terms !== undefined && (!Array.isArray(value.essay_terms) || !value.essay_terms.every(isFacet))) ||
     (value.task_types !== undefined && (!Array.isArray(value.task_types) || !value.task_types.every(isFacet))) ||
     (value.primary_sections !== undefined && (!Array.isArray(value.primary_sections) || !value.primary_sections.every(isPrimarySectionFacet))) ||
     !keys.every((key) => Array.isArray(value[key]) && value[key].every(isFacet))
@@ -1915,6 +1947,8 @@ function questionListPath(filters: QuestionBankFilters): string {
     parameters.set('difficulty_max', String(filters.difficultyMax))
   }
   appendTexts(parameters, 'question_types', filters.questionTypes)
+  appendTexts(parameters, 'essay_terms', filters.essayTerms)
+  if (filters.essayMode) parameters.set('essay_mode', filters.essayMode)
   appendIds(parameters, 'question_ids', filters.questionIds)
   appendIds(parameters, 'paper_ids', filters.paperIds)
   appendTexts(parameters, 'years', filters.years)
@@ -2806,6 +2840,17 @@ export const questionBankApi = {
     return apiClient.request('/api/question-bank/tagging-jobs/preview', { method: 'POST', readOnly: true,
       body: { question_ids: ids, curriculum_volume_id: curriculumVolumeId, ...(scopeIds ? { chapter_type_scope_question_ids: scopeIds } : {}) },
       decode: decodeChapterTypePlan, signal })
+  },
+  essayCatalog() {
+    return apiClient.request('/api/question-bank/essay-task-catalog', { decode: value => {
+      if (!isRecord(value) || !isRecord(value.groups) || !Object.values(value.groups).every(isStringArray)
+        || !isStringArray(value.tools) || !isStringArray(value.objects)) throw new Error('解答任务分类无法读取')
+      return value as unknown as EssayCatalog
+    } })
+  },
+  saveEssayTasks(id: number, revision: string, parts: EssayPart[]) {
+    return apiClient.request(`/api/question-bank/questions/${id}/essay-tasks`, { method: 'PUT',
+      body: { expected_revision: revision, parts }, decode: decodeQuestionWriteResult })
   },
   replaceQuestionTypes(questionId: number, revision: string, primaryTypeKey: string, secondaryTypeKeys: string[]) {
     return apiClient.request(`/api/question-bank/questions/${questionId}/question-types`, { method: 'PUT',

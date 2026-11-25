@@ -566,6 +566,8 @@ class QuestionReadFilters:
     difficulty_min: float | None = None
     difficulty_max: float | None = None
     question_types: tuple[str, ...] = ()
+    essay_terms: tuple[str, ...] = ()
+    essay_mode: str = "any"
     question_ids: tuple[int, ...] = ()
     paper_ids: tuple[int, ...] = ()
     years: tuple[str, ...] = ()
@@ -1015,7 +1017,7 @@ def _source_generation_token(db_path: Path) -> tuple[object, ...] | None:
     materials = versions.get("materials") if versions is not None else None
     if materials is not None:
         # 触发器按类别记数：训练草稿与作业簿记不再使题库读缓存失效。
-        return (str(source), "dv", int(materials))
+        return (str(source), "dv", int(materials), int(versions.get("essay_tasks", 0)))
     token: list[object] = [str(source)]
     for candidate in (source, Path(f"{source}-wal")):
         try:
@@ -1870,10 +1872,12 @@ class QuestionBankReadService:
                     p.exam_type,
                     p.grade,
                     p.semester,
-                    p.textbook_version
+                    p.textbook_version,
+                    essay.summary AS _essay_title
                 FROM questions q
                 """,
                 "LEFT JOIN papers p ON p.id = q.paper_id",
+                "LEFT JOIN essay_task_records essay ON essay.question_id=q.id AND essay.active=1",
                 "WHERE q.id IN ({page_ids})",
             ]
         )
@@ -1901,6 +1905,11 @@ class QuestionBankReadService:
                 list_sql.format(page_ids=",".join("?" for _ in page_ids)), page_ids,
             ).fetchall() if page_ids else []
             by_id = {int(row["id"]): dict(row) for row in full_rows}
+            essay_summaries = {qid: {"title": title, "matches": {}} for qid, row in by_id.items()
+                              if (title := row.pop("_essay_title"))}
+            if filters.essay_terms and essay_summaries:
+                from question_bank.services.essay_tasks import add_matching_labels
+                add_matching_labels(conn, essay_summaries, filters.essay_terms)
             rows = [dict(by_id[int(row["id"])], question_number=row["question_number"]) for row in page_rows]
             tags_by_question = self._display_page_tags(conn, [int(row['id']) for row in rows])
             revisions = question_revisions(conn, [int(row["id"]) for row in rows])
@@ -1930,6 +1939,8 @@ class QuestionBankReadService:
                 conn, self.db_path, self.data_root, [int(item["id"]) for item in items])
         for item in items:
             item["criteria_needs_review"] = int(item["id"]) in review_ids
+            if item["id"] in essay_summaries:
+                item["essay_summary"] = essay_summaries[item["id"]]
             item["exam_reference"] = assessments.get(int(item["id"]))
         if filters.include_skills:
             from question_bank.services.question_skill_index import short_node_name
@@ -2183,6 +2194,8 @@ class QuestionBankReadService:
             "grades": facet_source(grades=()),
         }
 
+        if "解答题" in filters.question_types or filters.essay_terms:
+            sources["essay_terms"] = facet_source(**({"essay_terms": ()} if filters.essay_mode == "all" else {}))
         tag_specs = {
             "exam_scopes": ("exam_scope", None),
             "curriculum_sections": ("curriculum_section", None),
@@ -2279,6 +2292,13 @@ class QuestionBankReadService:
                             for item in result[name]:
                                 node = current_knowledge.node(item["value"])
                                 item["label"] = node.display_name if node else item["value"]
+                    elif name == "essay_terms":
+                        whole = "AND h.whole=1" if filters.essay_mode == "all" else ""
+                        result[name] = [dict(row) for row in conn.execute(
+                            f"WITH f AS ({sql}) SELECT h.term AS value,COUNT(DISTINCT f.id) AS count "
+                            "FROM f JOIN essay_task_records r ON r.question_id=f.id AND r.active=1 "
+                            f"JOIN essay_task_hits h ON h.record_id=r.id {whole} GROUP BY h.term ORDER BY h.term",
+                            params)]
                     elif name == "primary_sections":
                         result[name] = [
                             {"value": str(row["value"]), "count": int(row["count"])}
@@ -2897,6 +2917,8 @@ class QuestionBankReadService:
                 [],
             )
             previews = _load_question_previews(conn, int(question_id))
+            from question_bank.services.essay_tasks import task_details
+            essay_parts = task_details(conn, self.db_path, question_id, self.data_root) if row["question_type"] == "解答题" else None
             revision = question_revision(conn, int(question_id))
             review_ids = self._criteria_needs_review_ids(conn, [int(question_id)])
             from question_bank.services.error_pattern_service import (
@@ -2924,6 +2946,7 @@ class QuestionBankReadService:
         item["criteria_needs_review"] = int(question_id) in review_ids
         snapshot = self._skill_snapshot(question_ids=(int(question_id),))
         item["labels"] = _question_labels(snapshot, int(question_id))
+        item["essay_parts"] = essay_parts
         item["selectable_skills"] = selectable_skills
         item["error_patterns"] = [
             {
@@ -3679,6 +3702,9 @@ def _question_filter_parts(
     )
     if requested_knowledge and not expanded_knowledge:
         where.append("1 = 0")
+    if filters.essay_terms:
+        from question_bank.services.essay_tasks import add_filter
+        add_filter(where, params, filters.essay_terms, filters.essay_mode)
     error_pattern_categories = list(
         dict.fromkeys(
             item

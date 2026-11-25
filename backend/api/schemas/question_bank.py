@@ -331,6 +331,7 @@ class QuestionExamFrequency(_QuestionBankModel):
 
 
 class QuestionListItem(_QuestionBankModel):
+    essay_summary: dict[str, Any] | None = None
     id: int
     exam_reference: dict[str, Any] | None = None
     duplicate_of_question_id: int | None = None
@@ -373,7 +374,7 @@ class QuestionListItem(_QuestionBankModel):
     @model_serializer(mode="wrap")
     def serialize_optional_skills(self, handler):
         result = handler(self)
-        for key in ("labels", "skills", "diagnostic_skills", "skill_hits", "evidence_point_count", "duplicate_members", "exam_frequency", "exam_reference"):
+        for key in ("labels", "skills", "diagnostic_skills", "skill_hits", "evidence_point_count", "duplicate_members", "exam_frequency", "exam_reference", "essay_summary", "essay_parts"):
             if result.get(key) is None:
                 result.pop(key, None)
         return result
@@ -424,6 +425,7 @@ class QuestionSkillOption(_QuestionBankModel):
 
 
 class QuestionDetailResponse(QuestionListItem):
+    essay_parts: list[dict[str, Any]] | None = None
     page_range: str | None = None
     assets: list[QuestionAssetLink]
     previews: list[QuestionPreviewMetadata]
@@ -470,6 +472,7 @@ class QuestionTypeFacetItem(QuestionFacetItem):
 
 
 class QuestionFacetsResponse(_QuestionBankModel):
+    essay_terms: list[QuestionFacetItem] = Field(default_factory=list)
     task_types: list[QuestionTypeFacetItem] = Field(default_factory=list)
     exam_scopes: list[QuestionFacetItem]
     curriculum_sections: list[QuestionFacetItem]
@@ -525,6 +528,11 @@ class QuestionTagWriteRequest(_QuestionBankModel):
 class QuestionTagWriteItem(QuestionTagResponse):
     tag_value: str = Field(min_length=1, max_length=160)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class EssayTasksWriteRequest(_QuestionBankModel):
+    expected_revision: str
+    parts: list[dict[str, Any]] = Field(min_length=1)
 
 
 class QuestionTypeWriteRequest(_QuestionBankModel):

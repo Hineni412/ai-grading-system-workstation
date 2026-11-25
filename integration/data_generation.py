@@ -53,6 +53,8 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "data_versions",
         # question_versions 由 qv_/qvg_ 触发器维护，自身不再受 dv_ 跟踪。
         "question_versions",
+        "essay_task_records",  # Carries its own version, independently of grading materials.
+        "essay_task_hits",  # Derived in the same transaction as essay_task_records.
         "paper_review_training_revisions",  # Written by the source training evidence triggers.
         # Task ledgers are read directly. Saved tags, evidence and criteria
         # carry their own question versions independently of task progress.

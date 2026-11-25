@@ -61,6 +61,7 @@ from backend.api.schemas.question_bank import (
     QuestionPoolTypePublishRequest,
     QuestionTagWriteRequest,
     QuestionTypeWriteRequest,
+    EssayTasksWriteRequest,
     QuestionTaskContext,
     QuestionWriteResponse,
     SimilarQuestionItem,
@@ -1486,6 +1487,25 @@ def replace_question_tags(
             "question_tags_invalid",
             "Question tags are invalid",
         ) from exc
+    except (QuestionWriteNotFound, QuestionWriteConflict) as exc:
+        _raise_question_write_api_error(exc, question_id)
+    return _question_write_response(result)
+
+
+@router.get("/essay-task-catalog")
+def essay_task_catalog():
+    from question_bank.essay_tasks import catalog
+    return catalog()
+
+
+@router.put("/questions/{question_id}/essay-tasks", response_model=QuestionWriteResponse,
+            responses=QUESTION_WRITE_ERROR_RESPONSES)
+def replace_essay_tasks(question_id: int, body: EssayTasksWriteRequest,
+        service: QuestionBankWriteService = Depends(get_question_bank_write_service)) -> QuestionWriteResponse:
+    try:
+        result = service.replace_essay_tasks(question_id, body.expected_revision, body.parts)
+    except ValueError as exc:
+        raise ApiError(422, "essay_tasks_invalid", str(exc)) from exc
     except (QuestionWriteNotFound, QuestionWriteConflict) as exc:
         _raise_question_write_api_error(exc, question_id)
     return _question_write_response(result)
@@ -3038,6 +3058,8 @@ def list_question_facets(
     difficulty_min: Annotated[float | None, Query(ge=1, le=10)] = None,
     difficulty_max: Annotated[float | None, Query(ge=1, le=10)] = None,
     question_types: Annotated[list[str] | None, Query()] = None,
+    essay_terms: Annotated[list[str] | None, Query()] = None,
+    essay_mode: Literal["any", "all"] = "any",
     paper_ids: Annotated[list[int] | None, Query()] = None,
     years: Annotated[list[str] | None, Query()] = None,
     exam_types: Annotated[list[str] | None, Query()] = None,
@@ -3080,6 +3102,7 @@ def list_question_facets(
                 difficulty_min=difficulty_min,
                 difficulty_max=difficulty_max,
                 question_types=tuple(question_types or ()),
+                essay_terms=tuple(essay_terms or ()), essay_mode=essay_mode,
                 paper_ids=tuple(paper_ids or ()),
                 years=tuple(years or ()),
                 exam_types=tuple(exam_types or ()),
@@ -3132,6 +3155,8 @@ def list_questions(
     difficulty_min: Annotated[float | None, Query(ge=1, le=10)] = None,
     difficulty_max: Annotated[float | None, Query(ge=1, le=10)] = None,
     question_types: Annotated[list[str] | None, Query()] = None,
+    essay_terms: Annotated[list[str] | None, Query()] = None,
+    essay_mode: Literal["any", "all"] = "any",
     question_ids: Annotated[list[int] | None, Query()] = None,
     paper_ids: Annotated[list[int] | None, Query()] = None,
     years: Annotated[list[str] | None, Query()] = None,
@@ -3202,6 +3227,7 @@ def list_questions(
                 difficulty_min=difficulty_min,
                 difficulty_max=difficulty_max,
                 question_types=tuple(question_types or ()),
+                essay_terms=tuple(essay_terms or ()), essay_mode=essay_mode,
                 paper_ids=tuple(paper_ids or ()),
                 years=tuple(years or ()),
                 exam_types=tuple(exam_types or ()),

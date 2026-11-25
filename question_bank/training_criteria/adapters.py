@@ -257,6 +257,31 @@ class ExistingTagProjectionWriter:
             "operation_id": operation_id,
         }
 
+    def write_essay_tasks(self, question, rows, source_hash):
+        if not isinstance(rows, list) or not rows:
+            return ""
+        from question_bank.services.essay_tasks import save_tasks
+        from question_bank.database.schema import connect
+        service = self.write_service
+        batch = service._active_tag_analysis_batch
+        connection = self.connection if self.connection is not None else (batch.connection if batch else None)
+        try:
+            with connect(service.db_path, external_connection=connection, data_root=service.data_root) as conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                conn.execute("SAVEPOINT essay_classification")
+                try:
+                    save_tasks(conn, service.db_path, question.question_id, rows, source="ai",
+                               data_root=service.data_root, expected_hash=source_hash)
+                except Exception:
+                    conn.execute("ROLLBACK TO essay_classification")
+                    raise
+                finally:
+                    conn.execute("RELEASE essay_classification")
+        except Exception as exc:
+            return f"解答任务待核对：{exc}"
+        return ""
+
     def write_question_type_labels(
         self,
         question: QuestionAnalysisInput,
@@ -1348,6 +1373,14 @@ def _combined_prompt(
             "question_type_confirmed=true 的题型是教师确认事实，question_type_suggestion "
             "必须与之一致。解答题能明确子类时 essay_subtype 填画图、计算或证明，"
             "其余情况该字段填 null。"
+        )
+    if "essay_tasks" in output_fields:
+        instructions += (
+            "essay_tasks 仅对解答题逐问返回，其他题型返回空数组。label 与 solution_evidence 中原题小问位置一致。"
+            "tasks 只录题面要求交付的结果，同一问作图并证明可列两项，先化简再求值只列化简求值。"
+            "读作图痕迹求长归几何求量，解答自添辅助线不列作图。几何作图按题面填工具，格点单列；"
+            "对象仅填直接对象。应用要解决现实问题，装饰背景不算。purpose 填简短实际目的，同一题各问服务同一目的时写同一短语，非应用填空串。basis 简述题面依据。"
+            "缺图、任务不明或无适合细类填写 pending_reason，保留该问已明确的任务；已判完整时填空串。"
         )
     evidence_instructions = (
         "多问大题的小问只能拆在该结果内部的 solution_evidence.parts 里。"
