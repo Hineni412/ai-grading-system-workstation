@@ -1159,7 +1159,9 @@ def _adopt_deferred_analysis_with_links(
         on_progress(len(linked_items), len(linked_items))
     # A successful write is not proof that all required analysis fields exist.
     # Reuse the bank's write-side completion rules after its projections commit.
+    from backend.score_import.context import is_import_session_data_root
     evaluated = evaluate_intake_completion(
+        allow_supplemental=is_import_session_data_root(data_root, session_id),
         question_bank_db_path=question_bank_db_path,
         data_root=data_root,
         adoption_results=adoption_results,
@@ -1307,6 +1309,7 @@ def evaluate_intake_completion(
     requested_count: int,
     unresolved_link_count: int = 0,
     taxonomy_retry_ids: Sequence[int] = (),
+    allow_supplemental: bool = False,
 ) -> dict[str, Any]:
     """Mark per-item intake completion and derive the intake outcome.
 
@@ -1329,8 +1332,12 @@ def evaluate_intake_completion(
         qid = int(item['question_id'])
         state = completion['completion_by_question'].get(qid, {})
         item['intake_complete'] = state.get('workflow') in {'complete', 'awaiting_classification'}
+        gap = gaps.get(qid, {})
+        item.pop('supplemental_fields', None)
+        if allow_supplemental and gap.get('supplemental_fields') and qid in saved_ids:
+            item['supplemental_fields'] = gap['supplemental_fields']
+            item['intake_complete'] = True
         if qid in saved_ids and not item['intake_complete']:
-            gap = gaps.get(qid, {})
             item['missing_required_fields'] = [field for field in gap.get('missing', [])
                 if not (gap.get('no_match') or {}).get(field)]
             item['completeness_error'] = gap.get('attention_reason') or gap.get('blocked_reason') or '必出资料未完整保存'
@@ -1401,7 +1408,7 @@ def run_deferred_question_bank_intake(
     taxonomy_governance: Any,
     asset_overrides: list[dict[str, Any]] | None = None,
     type_overrides: Mapping[str, str] | None = None,
-    confirmed_duplicates: Mapping[str, int] | None = None,
+    confirmed_duplicates: Mapping[str, int | None] | None = None,
     source_record: ConfigSourceRecord | None = None,
     intake_receipt: dict[str, Any] | None = None,
     question_import_runner: QuestionImportRunner = run_question_import_job,
@@ -1430,18 +1437,19 @@ def run_deferred_question_bank_intake(
         if str(number).strip() and str(question_type).strip()
     }
     clean_confirmed_duplicates = {
-        str(number).strip(): int(bank_id)
+        str(number).strip(): int(bank_id) if bank_id is not None else None
         for number, bank_id in dict(confirmed_duplicates or {}).items()
-        if str(number).strip() and str(bank_id).strip().lstrip("-").isdigit()
-        and int(bank_id) > 0
+        if str(number).strip() and (bank_id is None or (str(bank_id).strip().isdigit() and int(bank_id) > 0))
     }
     # Analysis already bound reused results to a canonical bank question.
     # Carry that identity through import, whose parsed text can differ from
     # the analysis source after Word/PDF normalization.
     for item in artifact.bundle.items:
-        if item.reused_from_question_id is None:
-            continue
         number = _normalize_question_number(item.source_question_ref)
+        if item.reused_from_question_id is None:
+            if item.resolved_question_type:
+                clean_type_overrides[number] = item.resolved_question_type
+            continue
         bank_id = int(item.reused_from_question_id)
         if number in clean_confirmed_duplicates and clean_confirmed_duplicates[number] != bank_id:
             raise ValueError("已保存的复用题目与同题确认不一致，请先核对题目。")
@@ -1494,7 +1502,6 @@ def run_deferred_question_bank_intake(
                 "outcome", "imported_paper_ids", "successful_question_ids", "exact_duplicate_count", "analysis_reused_count",
             ) if key in import_result}
     context.raise_if_cancelled()
-    context.report(0.95, "question_bank_analysis_adoption", "题目记录已导入，正在准备保存判定资料。")
     question_ids = _question_ids(
         import_result.get("successful_question_ids"),
         allow_empty=True,
@@ -1519,6 +1526,11 @@ def run_deferred_question_bank_intake(
             raw_matches.items() if isinstance(raw_matches, dict) else []
         )
     }
+    if matches:
+        context.report(0.95, "question_bank_analysis_adoption", "正在准备保存标签与判定资料。")
+    elif not candidates:
+        context.report(0.95, "question_bank_intake", "本次试卷题目未能写入题库。")
+
     def report_adoption(completed: int, total: int) -> None:
         context.report(
             0.95 + 0.02 * completed / max(1, total),
@@ -1535,7 +1547,7 @@ def run_deferred_question_bank_intake(
         ai_service_factory=ai_service_factory,
         taxonomy_governance=taxonomy_governance,
         cancel_check=context.raise_if_cancelled,
-        on_progress=report_adoption,
+        on_progress=report_adoption if matches else None,
         saved_adoptions=receipt.get("adopted"),
     )
     items_by_ref = {item.source_question_ref: item for item in artifact.bundle.items}
@@ -1719,7 +1731,7 @@ def _rubric_type_overrides(loaded: LoadedEditorConfig) -> dict[str, str]:
         if not isinstance(item, dict):
             continue
         number = _normalize_question_number(_source_question_id(item))
-        question_type = question_type_from_rubric(item.get("question_type"))
+        question_type = question_type_from_rubric(item.get("question_type"), include_subtype=True)
         if number and question_type:
             overrides[number] = question_type
     return overrides

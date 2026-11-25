@@ -92,11 +92,11 @@ onBeforeUnmount(() => stopPreviewDragging())
     <template #header-extra><strong>{{ preview?.label }}</strong></template>
     <div v-if="preview" class="evidence-preview__viewer">
       <div class="evidence-preview__tools" role="toolbar" aria-label="作答证据图片查看工具">
-        <AppButton variant="ghost" size="small" @click="previewViewer.fitWidth">适应宽度</AppButton>
-        <AppButton variant="ghost" size="small" @click="previewViewer.setActualSize">原比例</AppButton>
-        <AppButton variant="ghost" size="small" @click="previewViewer.zoomBy(-0.25)">缩小</AppButton>
+        <AppButton variant="secondary" size="small" @click="previewViewer.fitWidth">适应宽度</AppButton>
+        <AppButton variant="secondary" size="small" @click="previewViewer.setActualSize">原比例</AppButton>
+        <AppButton variant="secondary" size="small" @click="previewViewer.zoomBy(-0.25)">缩小</AppButton>
         <output aria-label="当前缩放比例">{{ Math.round(previewViewer.scale.value * 100) }}%</output>
-        <AppButton variant="ghost" size="small" @click="previewViewer.zoomBy(0.25)">放大</AppButton>
+        <AppButton variant="secondary" size="small" @click="previewViewer.zoomBy(0.25)">放大</AppButton>
         <span>拖动或用方向键查看</span>
       </div>
       <div ref="previewCanvas" class="evidence-preview__canvas" :class="{ 'is-dragging': previewDragging }"

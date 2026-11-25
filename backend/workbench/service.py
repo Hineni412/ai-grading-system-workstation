@@ -69,7 +69,9 @@ class WorkbenchService:
         personal_reports = None
         recent_jobs: list[dict[str, Any]] = []
         if session_id is not None:
-            session = self.db.sessions.get_grading_session(int(session_id))
+            session = next((row for row in sessions if row["id"] == session_id), None)
+            if session is None:
+                session = self.db.sessions.get_grading_session(int(session_id))
             if session is not None:
                 current = next((row for row in recent_sessions
                                 if row["session"]["id"] == session_id), None)
@@ -151,6 +153,7 @@ def _session_summary(
         "id": int(row["id"]),
         "name": str(row["session_name"]),
         "status": str(row["status"]),
+        "has_results": bool(row["has_results"]) if "has_results" in row else None,
         "grading_state": grading_state if kind == "scan" else None,
         "curriculum_volume_id": row.get("curriculum_volume_id"),
         "is_deleted": bool(int(row.get("is_deleted") or 0)),

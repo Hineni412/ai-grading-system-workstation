@@ -322,10 +322,10 @@ onBeforeUnmount(() => {
         <summary>找回分类整理任务</summary>
         <ul>
           <li v-for="entry in pendingFields" :key="entry.field">
-            <button type="button" class="qb-link" @click="organizeField(entry.field, entry.label)">{{ entry.label }} · {{ entry.question_count }} 题</button>
+            <button type="button" class="qb-link app-text-action" @click="organizeField(entry.field, entry.label)">{{ entry.label }} · {{ entry.question_count }} 题</button>
           </li>
           <li v-for="task in recoverableTasks" :key="task.id">
-            <button type="button" class="qb-link" @click="openTrackedClassification(task)">已找到任务 {{ task.id }} · {{ task.label }} · {{ task.questionCount }} 题</button>
+            <button type="button" class="qb-link app-text-action" @click="openTrackedClassification(task)">已找到任务 {{ task.id }} · {{ task.label }} · {{ task.questionCount }} 题</button>
           </li>
         </ul>
       </details>
@@ -334,7 +334,7 @@ onBeforeUnmount(() => {
     <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
     <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" retry-label="重试" @retry="loadPreview" />
     <template v-if="repairPreview">
-      <p v-if="previewFailed || reserveFailed || pageFailed" class="qb-workflow-read-error" role="alert">{{ reserveFailed ? '分类储备和批次列表暂时无法更新。' : '题目清单暂时无法更新。' }}当前保留上次列表。<AppButton variant="ghost" size="small" @click="loadPreview">重试</AppButton></p>
+      <p v-if="previewFailed || reserveFailed || pageFailed" class="qb-workflow-read-error" role="alert">{{ reserveFailed ? '分类储备和批次列表暂时无法更新。' : '题目清单暂时无法更新。' }}当前保留上次列表。<AppButton variant="secondary" size="small" @click="loadPreview">重试</AppButton></p>
       <div class="qb-todo-status">
       <nav class="qb-workflow-modes" aria-label="题目处理状态">
         <button :class="{ 'is-active': mode === 'complete' }" :aria-pressed="mode === 'complete'" @click="setMode('complete')"><ClipboardCheck :size="19" /><span>完成</span><b>{{ results.complete }} 题</b></button>
@@ -365,7 +365,7 @@ onBeforeUnmount(() => {
             <span>历史关键步骤建议</span>
             <ul>
               <li v-for="entry in legacyReviews" :key="entry.volume_id">
-                <button type="button" class="qb-link" @click="legacyVolume = entry.volume_id">查看{{ volumeLabel(entry.volume_id) }}的建议</button>
+                <button type="button" class="qb-link app-text-action" @click="legacyVolume = entry.volume_id">查看{{ volumeLabel(entry.volume_id) }}的建议</button>
                 <span v-if="entry.proposal_count" class="qb-focus-muted"> · {{ entry.proposal_count }} 组待审核</span>
               </li>
             </ul>
@@ -385,9 +385,9 @@ onBeforeUnmount(() => {
                   </button>
                 </nav>
                 <div v-if="reviewOperationsTotal > reviewPageSize" class="qb-workflow-list-footer">
-                  <AppButton variant="ghost" size="small" :disabled="overviewLoading || !!operationAction || reviewOperationsOffset === 0" @click="loadOverview(reviewOperationsOffset - reviewPageSize)">上一页</AppButton>
+                  <AppButton variant="secondary" size="small" :disabled="overviewLoading || !!operationAction || reviewOperationsOffset === 0" @click="loadOverview(reviewOperationsOffset - reviewPageSize)">上一页</AppButton>
                   <span>{{ reviewOperationsOffset + 1 }}–{{ reviewOperationsOffset + reviewOperations.length }} / {{ reviewOperationsTotal }} 批</span>
-                  <AppButton variant="ghost" size="small" :disabled="overviewLoading || !!operationAction || reviewOperationsOffset + reviewPageSize >= reviewOperationsTotal" @click="loadOverview(reviewOperationsOffset + reviewPageSize)">下一页</AppButton>
+                  <AppButton variant="secondary" size="small" :disabled="overviewLoading || !!operationAction || reviewOperationsOffset + reviewPageSize >= reviewOperationsTotal" @click="loadOverview(reviewOperationsOffset + reviewPageSize)">下一页</AppButton>
                 </div>
               </div>
               <section v-if="selectedOperation" class="qb-focus-detail" aria-label="所选批次的应用结果">
@@ -410,7 +410,7 @@ onBeforeUnmount(() => {
                 <AppButton v-if="canUndo" variant="secondary" :disabled="operationLoading || !!operationReadError || !!operationAction || !!operationFeedback?.error"
                   :loading="operationAction?.id === selectedOperation.operation_id && operationAction.action === 'undo'"
                   @click="actOnOperation('undo')">{{ activeOperationStatus === 'undoing' ? '继续撤销' : '撤销本批' }}</AppButton>
-                <AppButton v-if="operationReadError || operationFeedback?.error === 'refresh'" variant="ghost"
+                <AppButton v-if="operationReadError || operationFeedback?.error === 'refresh'" variant="secondary"
                   :disabled="operationLoading || !!operationAction"
                   @click="loadOperation(selectedOperation, true)">刷新该批次结果</AppButton>
               </section>
@@ -421,22 +421,22 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>
           <StatePanel v-if="pageLoading && !rows.length" kind="loading" title="正在读取待核对题目…" /><StatePanel v-else-if="pageFailed && !rows.length" kind="error" title="题目清单暂时无法读取" retry-label="重试" @retry="loadPage()" /><StatePanel v-else-if="!rows.length" kind="empty" title="当前没有需要核对的题目" :description="reviewCount ? '还有分类建议等待确认，可切换到“确认分类建议”。' : '资料待核对或判定点退回的题目会出现在这里。'" />
-          <div v-else class="qb-todo-columns"><div class="qb-todo-rows" aria-label="待核对题目"><button v-for="row in displayRows" :key="row.id" class="qb-todo-row" :class="{ 'is-selected': selectedRow?.id === row.id }" :aria-pressed="selectedRow?.id === row.id" @click="choose(row)"><span class="qb-todo-row__head"><strong>第 {{ row.question_number }} 题</strong><small>{{ todoKindLabels[row.kind] }}</small></span><span class="qb-todo-row__paper">{{ row.paper_title }}</span><span class="qb-todo-row__problem">{{ row.problem }}</span></button><div class="qb-workflow-list-footer"><span>显示 {{ displayRows.length }} / {{ rowTotal }} 题</span><AppButton v-if="displayRows.length < rowTotal" variant="ghost" size="small" :loading="pageLoading" @click="loadPage(true)">查看更多</AppButton></div></div><div class="qb-todo-pane"><template v-if="selectedRow"><div class="qb-todo-pane__tools"><span>{{ selectedRow.paper_title }}</span><button class="qb-link" @click="emit('openQuestion', { questionId: selectedRow.id, paperId: null })">在试卷中查看</button></div><p v-if="bank.detailState === 'loading'" role="status">正在打开题目详情…</p><p v-else-if="bank.detailState === 'error'" role="alert">{{ bank.detailError }}<AppButton variant="ghost" size="small" @click="bank.selectQuestion(selectedRow.id)">重试</AppButton></p><QuestionAnnotationPanel v-else-if="bank.detail" :key="selectedRow.id" :question="bank.detail" :task="panelTask" @saved="afterSaved" /></template></div></div>
+          <div v-else class="qb-todo-columns"><div class="qb-todo-rows" aria-label="待核对题目"><button v-for="row in displayRows" :key="row.id" class="qb-todo-row" :class="{ 'is-selected': selectedRow?.id === row.id }" :aria-pressed="selectedRow?.id === row.id" @click="choose(row)"><span class="qb-todo-row__head"><strong>第 {{ row.question_number }} 题</strong><small>{{ todoKindLabels[row.kind] }}</small></span><span class="qb-todo-row__paper">{{ row.paper_title }}</span><span class="qb-todo-row__problem">{{ row.problem }}</span></button><div class="qb-workflow-list-footer"><span>显示 {{ displayRows.length }} / {{ rowTotal }} 题</span><AppButton v-if="displayRows.length < rowTotal" variant="ghost" size="small" :loading="pageLoading" @click="loadPage(true)">查看更多</AppButton></div></div><div class="qb-todo-pane"><template v-if="selectedRow"><div class="qb-todo-pane__tools"><span>{{ selectedRow.paper_title }}</span><button class="qb-link app-text-action" @click="emit('openQuestion', { questionId: selectedRow.id, paperId: null })">在试卷中查看</button></div><p v-if="bank.detailState === 'loading'" role="status">正在打开题目详情…</p><p v-else-if="bank.detailState === 'error'" role="alert">{{ bank.detailError }}<AppButton variant="secondary" size="small" @click="bank.selectQuestion(selectedRow.id)">重试</AppButton></p><QuestionAnnotationPanel v-else-if="bank.detail" :key="selectedRow.id" :question="bank.detail" :task="panelTask" @saved="afterSaved" /></template></div></div>
         </template>
       </template>
       <template v-else-if="mode === 'ai'">
         <StatePanel v-if="!aiCount" kind="empty" title="当前没有可交给 AI 补齐的题目" />
-        <div v-else class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="缺少的资料"><button v-for="step in aiSteps" :key="step.key" :class="{ 'is-active': currentStep?.key === step.key }" @click="activeStep = step.key"><span>{{ step.meta.title }}</span><small>{{ step.count }} 题</small></button></nav><section v-if="currentStep" class="qb-focus-detail"><h3>{{ currentStep.meta.title }}</h3><p>{{ currentStep.meta.do }}。</p><p class="qb-focus-muted">如果未能补齐，{{ currentStep.meta.miss }}。</p><p v-if="pageLoading" role="status">正在读取本项题目…</p><p v-else-if="pageFailed" role="alert">题目清单暂时无法读取。<AppButton variant="ghost" size="small" @click="loadPage()">重试</AppButton></p><div class="qb-question-chips"><span v-for="item in currentStep.items.slice(0, 8)" :key="item.id">{{ item.paper_title }} · 第 {{ item.question_number }} 题<br><small>{{ item.attention_reason }}</small></span></div><AppButton variant="primary" @click="emit('repair', 'all')">查看 AI 整理清单 · {{ aiCount }} 题</AppButton></section></div>
+        <div v-else class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="缺少的资料"><button v-for="step in aiSteps" :key="step.key" :class="{ 'is-active': currentStep?.key === step.key }" @click="activeStep = step.key"><span>{{ step.meta.title }}</span><small>{{ step.count }} 题</small></button></nav><section v-if="currentStep" class="qb-focus-detail"><h3>{{ currentStep.meta.title }}</h3><p>{{ currentStep.meta.do }}。</p><p class="qb-focus-muted">如果未能补齐，{{ currentStep.meta.miss }}。</p><p v-if="pageLoading" role="status">正在读取本项题目…</p><p v-else-if="pageFailed" role="alert">题目清单暂时无法读取。<AppButton variant="secondary" size="small" @click="loadPage()">重试</AppButton></p><div class="qb-question-chips"><span v-for="item in currentStep.items.slice(0, 8)" :key="item.id">{{ item.paper_title }} · 第 {{ item.question_number }} 题<br><small>{{ item.attention_reason }}</small></span></div><AppButton variant="primary" @click="emit('repair', 'all')">查看 AI 整理清单 · {{ aiCount }} 题</AppButton></section></div>
       </template>
       <template v-else-if="mode === 'reserve'">
         <p v-if="reserveFields.length" class="qb-reserve-intro">已分析，待匹配分类；无需重复打标。</p>
-        <button v-if="hasClassificationReview" class="qb-link" @click="setMode('manual'); manualMode = 'classifications'">{{ reviewCount ? '查看 ' + reviewCount + ' 组分类建议' : '查看分类审核记录' }}</button>
+        <button v-if="hasClassificationReview" class="qb-link app-text-action" @click="setMode('manual'); manualMode = 'classifications'">{{ reviewCount ? '查看 ' + reviewCount + ' 组分类建议' : '查看分类审核记录' }}</button>
         <StatePanel v-if="overview && !reserveFields.length" kind="empty" title="当前没有分类储备" description="AI 没有找到合适词条的题目会先积累在这里。" />
         <div v-if="reserveFields.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="分类字段"><button v-for="field in reserveFields" :key="field.key" :class="{ 'is-active': field.key === reserveField?.key }" @click="activeField = field.key"><span>{{ field.label }}</span><small>{{ field.question_count }} 题</small></button></nav><section v-if="reserveField" class="qb-focus-detail"><h3>{{ reserveField.label }}储备</h3><p class="qb-focus-muted">{{ reserveField.question_count }} 道不同题目 · {{ reserveField.item_count }} 项记录</p><p v-if="!reserveField.question_count">当前没有待归并的{{ reserveField.label }}。</p><template v-else><AppButton variant="primary" :disabled="reserveFailed || (reserveField.ready_question_count ?? reserveField.question_count) === 0" @click="organizeField(reserveField.key, reserveField.label)">{{ (reserveField.ready_question_count ?? reserveField.question_count) === 0 ? '已分析，等待新证据' : '查看范围并整理' }}</AppButton><p v-if="reserveField.question_count > 60" class="qb-focus-muted">每批最多整理 60 道未审题，其余留待下一批。</p><ul class="qb-evidence-list"><li v-for="item in reserveField.items.slice(0, 12)" :key="item.key"><div><b>{{ item.proposed_name || ('第 '+item.question_number+' 题') }}</b><small>{{ item.paper_title || ('涉及 '+item.question_ids.length+' 道题目') }}</small></div><span>{{ item.reason }}</span></li></ul></template></section></div>
       </template>
       <template v-else>
         <p>题目和分析资料已保存。本册技能与前置技能都按正常关联保留。</p>
-        <RouterLink class="qb-link" to="/question-bank?tab=paper">查看已入库试卷</RouterLink>
+        <RouterLink class="qb-link app-text-action" to="/question-bank?tab=paper">查看已入库试卷</RouterLink>
       </template>
       <p v-if="standardNotices.length" class="qb-workflow-local-notice" role="status">{{ standardNotices[0] }}。相关 AI 操作暂不可用。</p>
     </template>

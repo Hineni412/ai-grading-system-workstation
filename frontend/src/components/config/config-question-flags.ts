@@ -28,7 +28,7 @@ export function configSourceDuplicateTag(
   decision?: QuestionDecision,
 ): ConfigQuestionFlag | null {
   if (decision) {
-    const decided = decidedDuplicateTag(item, decision)
+    const decided = decidedDuplicateTag(decision)
     if (decided) return decided
   }
   switch (item.kind) {
@@ -54,10 +54,7 @@ export function configSourceDuplicateTag(
   }
 }
 
-function decidedDuplicateTag(
-  item: ConfigSourceDuplicateItem,
-  decision: QuestionDecision,
-): ConfigQuestionFlag | null {
+function decidedDuplicateTag(decision: QuestionDecision): ConfigQuestionFlag | null {
   switch (decision.bank_match) {
     case 'same':
       return {
@@ -66,17 +63,11 @@ function decidedDuplicateTag(
         tone: 'neutral',
       }
     case 'different':
-      return item.kind === 'answer_conflict'
-        ? {
-            label: '以本卷答案为准',
-            title: '已确认本卷答案正确，本题按新题分析入库。',
-            tone: 'neutral',
-          }
-        : {
-            label: '按新题处理',
-            title: '已确认不是同一题，本题按新题分析入库。',
-            tone: 'neutral',
-          }
+      return {
+        label: '按新题处理',
+        title: '已确认不同题，保留本卷答案并单独分析入库。',
+        tone: 'neutral',
+      }
     case 'reanalyze':
       return {
         label: '将重新分析',
@@ -152,14 +143,6 @@ export function configQuestionFlags(
   generation?: ConfigQuestionGenerationState,
 ): ConfigQuestionFlag[] {
   const flags: ConfigQuestionFlag[] = []
-  if (question.question_type_review_required) {
-    flags.push({
-      label: '题型待确认',
-      title:
-        question.question_type_review_reason
-        || '题面形式与解析内容存在冲突，请确认题型。',
-    })
-  }
   for (const warning of question.parse_warnings ?? []) {
     flags.push({ label: warningLabel(warning), title: warning })
   }

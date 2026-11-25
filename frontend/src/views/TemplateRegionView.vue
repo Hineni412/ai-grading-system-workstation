@@ -209,7 +209,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
     <div v-else-if="store.loadState === 'loading'" class="template-regions-view__state" role="status">正在读取样卷工作区…</div>
     <div v-else-if="store.loadState === 'error'" class="template-regions-view__state" role="alert">
       <p>{{ store.errorMessage }}</p>
-      <AppButton type="button" variant="ghost" size="small" @click="store.load(routeSessionId)">重新读取</AppButton>
+      <AppButton type="button" variant="secondary" size="small" @click="store.load(routeSessionId)">重新读取</AppButton>
     </div>
     <section v-else-if="store.workspace && !isImportSession" class="template-regions-view__workspace">
       <div class="template-regions-view__ruler" :data-state="store.templateReady && store.readOnly ? 'confirmed' : 'draft'">
@@ -223,6 +223,9 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         </div>
       </div>
       <div class="template-regions-view__messages">
+        <FeedbackBanner v-if="store.saveState === 'error'" class="w-fit max-w-full justify-self-end" tone="error"
+          :title="store.errorMessage || '草稿尚未保存'" description="请保留当前页面，重试保存草稿。"
+          action-label="重试保存草稿" @action="store.flushDraft" />
         <FeedbackBanner v-if="showAutoFeedback" :tone="autoFeedbackTone" class="template-regions-view__auto">
           <div class="template-regions-view__auto-line">
             <template v-if="autoProcessing">
@@ -234,7 +237,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
             </template>
             <template v-else>
               <strong>{{ store.autoProposalMessage || '题框待补齐' }}</strong>
-              <AppButton type="button" variant="ghost" size="small" :disabled="!store.canAutoPropose"
+              <AppButton type="button" variant="secondary" size="small" :disabled="!store.canAutoPropose"
                 @click="regenerate">重新自动框题</AppButton>
             </template>
           </div>
@@ -243,7 +246,6 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         <FeedbackBanner v-if="store.errorMessage && !['error', 'conflict'].includes(store.saveState)" role="alert" tone="error" :description="store.errorMessage" />
         <FeedbackBanner v-if="store.draftSyncPending" role="alert" tone="warning"
           :description="store.workspace.draft.reason ?? '样卷正反面已交换，请继续同步草稿。'" />
-        <FeedbackBanner v-if="store.saveState === 'error'" role="alert" tone="error" :title="store.errorMessage" description="请保留当前页面，点击重试保存。保存成功后此提示会消失。" action-label="重试保存草稿" @action="store.flushDraft" />
         <FeedbackBanner v-if="store.saveState === 'conflict'" role="alert" tone="error" :title="store.errorMessage" description="自动保存已暂停，当前画框仍保留在本页；读取服务器草稿前会再次确认。" action-label="读取服务器草稿" @action="reloadServerDraft" />
         <FeedbackBanner v-if="store.draftChoiceRequired && !store.assignmentBusy" role="status" tone="info"
           title="发现上次未完成的草稿" :description="store.workspace.draft.needs_template_check
@@ -253,7 +255,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
             <AppButton type="button" variant="secondary" @click="store.restartFromFormal">从已确认题框重新开始</AppButton>
           </div>
         </FeedbackBanner>
-        <FeedbackBanner v-if="store.workspace.draft.status === 'incompatible' || store.workspace.draft.status === 'corrupt'"
+        <FeedbackBanner action-variant="danger" v-if="store.workspace.draft.status === 'incompatible' || store.workspace.draft.status === 'corrupt'"
           role="alert" tone="error" :description="store.workspace.draft.reason ?? '草稿暂时无法读取，原文件已保留。'"
           action-label="丢弃旧草稿" @action="store.discardDraft" />
       </div>
@@ -271,7 +273,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       >
         <template #actions>
           <AppButton v-if="store.editorReady && !store.readOnly && !showAutoFeedback"
-            type="button" variant="ghost" size="small" :disabled="!store.canAutoPropose"
+            type="button" variant="secondary" size="small" :disabled="!store.canAutoPropose"
             @click="regenerate">重新自动框题</AppButton>
         </template>
       </TemplateUploadPanel>

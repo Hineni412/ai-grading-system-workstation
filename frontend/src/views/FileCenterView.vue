@@ -483,7 +483,7 @@ defineExpose({ dialogOpen })
       <p v-if="actionError" class="file-center__error" role="alert">{{ actionError }}</p>
       <div v-if="fileCenter.state === 'stale-error'" class="file-center__warning" role="alert">
         <span>当前显示上次成功读取的记录，最新状态暂时无法取得。</span>
-        <AppButton variant="ghost" @click="refresh">重新加载</AppButton>
+        <AppButton variant="secondary" @click="refresh">重新加载</AppButton>
       </div>
       <StatePanel
         v-else-if="fileCenter.state === 'error'"

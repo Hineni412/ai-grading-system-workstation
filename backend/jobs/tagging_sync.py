@@ -1377,11 +1377,10 @@ def _load_tagging_candidates(
             """,
             question_ids,
         ).fetchall()
-        # A valid mathematical analysis may still need the separately authorized
-        # ability classification. Its saved source identity prevents a second A.
+        # A reviewed empty ability (including legacy markers) belongs to its saved analysis.
         from question_bank.services.intake_classification import markers
         intake_marks = markers(conn, question_ids)
-        core_classification_pending = {qid for qid, fields in intake_marks.items()
+        reviewed_abilities = {qid for qid, fields in intake_marks.items()
             if (record := fields.get(('ability', ''))) and conn.execute(
                 """SELECT 1 FROM question_analysis_items
                    WHERE question_id=:qid AND source_content_hash=:source AND tag_status='succeeded'
@@ -1417,7 +1416,7 @@ def _load_tagging_candidates(
         except (TypeError, ValueError):
             difficulty_ready = False
         seen = tag_types.get(qid, set())
-        if (not require_difficulty or difficulty_ready) and ('ability' in seen or qid in core_classification_pending) and analysis_ownership_satisfied(
+        if (not require_difficulty or difficulty_ready) and ('ability' in seen or qid in reviewed_abilities) and analysis_ownership_satisfied(
                 seen, derived_pending=qid in derived_pending):
             ready.add(qid)
     context_ids = [qid for qid in question_ids if qid in rows_by_id and not rows_by_id[qid]['is_deleted']

@@ -11,6 +11,7 @@ import re
 import xml.etree.ElementTree as ET
 from functools import partial
 from itertools import pairwise
+from pathlib import Path
 
 from PIL import Image
 

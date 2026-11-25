@@ -293,17 +293,17 @@ watch(() => route.query.student, (id) => {
         <thead><tr>
           <th></th><th>学生</th><th>班</th><th>档次</th>
           <th class="is-sortable" :aria-sort="sortOrder('avg')">
-            <AppButton variant="ghost" size="small" aria-label="按位置排序" @click="toggleSort('avg')">位置<span v-if="sortKey === 'avg'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+            <AppButton variant="ghost" size="small" aria-label="按位置排序" @click="toggleSort('avg')">位置<span v-if="sortKey === 'avg'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
           </th>
           <th>各场走势</th>
           <th class="is-sortable" :aria-sort="sortOrder('trend')">
-            <AppButton variant="ghost" size="small" aria-label="按最近走势排序" @click="toggleSort('trend')">最近<span v-if="sortKey === 'trend'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+            <AppButton variant="ghost" size="small" aria-label="按最近走势排序" @click="toggleSort('trend')">最近<span v-if="sortKey === 'trend'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
           </th>
           <th class="is-sortable" :aria-sort="sortOrder('weak')">
-            <AppButton variant="ghost" size="small" :aria-label="`按${weakTargetLabel}数量排序`" @click="toggleSort('weak')">{{ weakTargetLabel }}<span v-if="sortKey === 'weak'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+            <AppButton variant="ghost" size="small" :aria-label="`按${weakTargetLabel}数量排序`" @click="toggleSort('weak')">{{ weakTargetLabel }}<span v-if="sortKey === 'weak'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
           </th>
           <th class="is-sortable" :aria-sort="sortOrder('stuck')">
-            <AppButton variant="ghost" size="small" title="本学期同一关键步骤或知识点在至少 2 道小问独立失分的个数，点数字看卡点链路" aria-label="按反复卡点数量排序" @click="toggleSort('stuck')">反复卡点<span v-if="sortKey === 'stuck'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span></AppButton>
+            <AppButton variant="ghost" size="small" title="本学期同一关键步骤或知识点在至少 2 道小问独立失分的个数，点数字看卡点链路" aria-label="按反复卡点数量排序" @click="toggleSort('stuck')">反复卡点<span v-if="sortKey === 'stuck'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
           </th>
         </tr></thead>
         <tbody>
@@ -315,7 +315,7 @@ watch(() => route.query.student, (id) => {
                 @click="toggle(expanded, item.student.student_id)">
                 <td @click.stop><TCheckbox :checked="checked.has(item.student.student_id)" :aria-label="`选择 ${item.student.student_name}`" @change="toggle(checked, item.student.student_id)" /></td>
                 <td class="standing-name">
-                  <AppButton variant="ghost" size="small" class="standing-student-toggle"
+                  <AppButton variant="disclosure" size="small" class="standing-student-toggle"
                     :aria-label="`${expanded.has(item.student.student_id) ? '收起' : '展开'}${item.student.student_name}的学情详情`"
                     :aria-expanded="expanded.has(item.student.student_id)"
                     @click.stop="toggle(expanded, item.student.student_id)">
@@ -346,7 +346,7 @@ watch(() => route.query.student, (id) => {
                     <b class="weaknum" :class="{ zero: !targetsOf(item.student).weak.length }">{{ targetsOf(item.student).weak.length }}</b>
                     <span v-if="targetsOf(item.student).weak.length" class="weaknames">{{ weakPreview(item.student) }}</span>
                   </span></td>
-                <td><button type="button" class="standing-stuck" :aria-label="`查看 ${item.student.student_name} 的卡点链路`" @click.stop="openStuckChain(item.student)">
+                <td><button type="button" class="standing-stuck app-text-action" :aria-label="`查看 ${item.student.student_name} 的卡点链路`" @click.stop="openStuckChain(item.student)">
                     <template v-if="stuckCountOf(item.student) === null">—</template>
                     <b v-else class="weaknum" :class="{ zero: !stuckCountOf(item.student) }">{{ stuckCountOf(item.student) }}</b>
                   </button></td>
@@ -363,12 +363,12 @@ watch(() => route.query.student, (id) => {
                           :title="`掌握度 ${Math.round(w.mastery * 100)}% · 点击查看题型详情`"
                           :style="{ background: `rgba(179,64,42,${(Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7))).toFixed(2)})`, color: Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7)) > 0.5 ? '#fff' : 'var(--color-danger)' }"
                           @click.stop="openType(w.node.knowledge_key)">{{ shortNodeName(w.node) }}</button>
-                        <button v-if="group.total > WEAK_GROUP_PREVIEW" type="button" class="link-btn2"
+                        <button :aria-expanded="group.open" v-if="group.total > WEAK_GROUP_PREVIEW" type="button" class="link-btn2 app-disclosure app-disclosure--caret"
                           @click.stop="toggle(weakExpanded, group.key)">{{ group.open ? '收起' : `还有 ${group.total - WEAK_GROUP_PREVIEW} 项` }}</button>
                       </div>
                     </template>
                     <p v-else class="fnote">暂无明显薄弱项</p>
-                    <button type="button" class="link-btn2" @click.stop="openStuckChain(item.student)">看卡点链路</button>
+                    <button type="button" class="link-btn2 app-text-action" @click.stop="openStuckChain(item.student)">看卡点链路</button>
                   </div>
                 </div>
               </td></tr>

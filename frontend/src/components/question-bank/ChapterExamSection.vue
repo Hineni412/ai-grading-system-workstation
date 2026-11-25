@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import AppButton from '../design-system/AppButton.vue'
+import { computed, reactive, ref, shallowRef, watch, watchPostEffect } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 
 import type {
   ChapterExamCellColumn,
@@ -17,6 +19,7 @@ import QuestionCard from './QuestionCard.vue'
 
 const props = defineProps<{
   section: ChapterExamSection
+  isCurrent: boolean
   stages: ChapterExamStageStats[]
   mastery: ReadonlyMap<string, TrainingOverviewNode>
   masteryState: 'idle' | 'loading' | 'ready' | 'error'
@@ -161,80 +164,11 @@ function positionAria(skill: ChapterExamSkillRow, stage: ChapterExamStage, bucke
   return `${skillName(skill)} · ${stageLabel(stage)} · ${bucketPlace(bucket)} · ${count} 题`
 }
 
-/* E 漂移：各阶段平均题号（Σ题号×题数÷题数，20+ 按 20 计），气泡道下方一条细灰道。 */
-interface PosDrift {
-  mid: number
-  fin: number
-  delta: number
-  back: boolean
-  flat: boolean
-  hit: { left: string; width: string }
-}
-
-function posAverage(skill: ChapterExamSkillRow, stage: ChapterExamStage): number | null {
-  const buckets = skill.positions[stage] ?? {}
-  let sum = 0
-  let count = 0
-  for (const bucket of POS_BUCKETS) {
-    const ids = buckets[bucket]
-    if (!ids?.length) continue
-    sum += (bucket === '20+' ? 20 : Number(bucket)) * ids.length
-    count += ids.length
-  }
-  return count ? sum / count : null
-}
-
-/* 题号 k 落在第 k 列中心，线性插值，与气泡列对齐。 */
-function posX(value: number): number {
-  const clamped = Math.min(20, Math.max(1, value))
-  return ((clamped - 0.5) / POS_BUCKETS.length) * 100
-}
-
-const drifts = computed(() => {
-  const map = new Map<string, PosDrift>()
-  for (const skill of props.section.skills) {
-    const mid = posAverage(skill, 'midterm')
-    const fin = posAverage(skill, 'final')
-    if (mid === null || fin === null) continue
-    const delta = fin - mid
-    const flat = Math.abs(delta) < 0.5
-    const lo = posX(Math.min(mid, fin))
-    const span = Math.abs(posX(fin) - posX(mid))
-    const hit = flat
-      ? { left: `calc(${posX((mid + fin) / 2)}% - 10px)`, width: '20px' }
-      : { left: `calc(${lo}% - 10px)`, width: `calc(${span}% + 20px)` }
-    map.set(skill.key ?? 'unlinked', { mid, fin, delta, back: delta < 0, flat, hit })
-  }
-  return map
-})
-
-function driftOf(skill: ChapterExamSkillRow): PosDrift | undefined {
-  return drifts.value.get(skill.key ?? 'unlinked')
-}
-
-function driftTickX(drift: PosDrift): number {
-  return posX(drift.flat ? (drift.mid + drift.fin) / 2 : drift.mid)
-}
-
-function driftLine(drift: PosDrift): { left: string; width: string } {
-  const lo = posX(Math.min(drift.mid, drift.fin))
-  const span = Math.abs(posX(drift.fin) - posX(drift.mid))
-  return { left: `calc(${lo}% + 6px)`, width: `calc(${span}% - 12px)` }
-}
-
-function posDriftText(skill: ChapterExamSkillRow): string {
-  const drift = driftOf(skill)
-  if (!drift) return ''
-  const from = drift.mid.toFixed(1)
-  const to = drift.fin.toFixed(1)
-  if (Math.abs(drift.delta) < 0.5) return `平均题号 ${from} → ${to}（基本持平）`
-  return `平均题号 ${from} → ${to}（${drift.delta > 0 ? '后移' : '前移'} ${Math.abs(drift.delta).toFixed(1)} 题）`
-}
-
 /* F 典型题：一型一卡，卡内按难度档切换；与放大浏览共用卡片次序。 */
 const typicalCards = computed<ChapterExamTypicalCard[]>(() => typicalCardsOf(props.section))
 
 const pickIndex = reactive<Record<string, number>>({})
+const shownCardKeys = reactive(new Set<string>())
 
 function currentPick(card: ChapterExamTypicalCard): ChapterExamTypicalPick {
   const index = Math.min(pickIndex[card.key] ?? 0, card.row.typical.length - 1)
@@ -242,6 +176,7 @@ function currentPick(card: ChapterExamTypicalCard): ChapterExamTypicalPick {
 }
 
 function currentItem(card: ChapterExamTypicalCard): QuestionBankListItem | undefined {
+  if (!shownCardKeys.has(card.key)) return undefined
   return props.items.get(currentPick(card).question_id)
 }
 
@@ -256,13 +191,55 @@ function openFull(card: ChapterExamTypicalCard): void {
 
 const track = ref<HTMLElement | null>(null)
 const activeCard = ref(0)
-const displayedId = computed(() => {
-  const card = typicalCards.value[activeCard.value]
-  return card ? currentPick(card).question_id : null
+const visibleCards = shallowRef<ChapterExamTypicalCard[]>([])
+
+function readVisibleCards(): void {
+  const el = track.value
+  if (!el) {
+    visibleCards.value = []
+    return
+  }
+  const { left, right } = el.getBoundingClientRect()
+  const cards: ChapterExamTypicalCard[] = []
+  for (const [index, card] of typicalCards.value.entries()) {
+    const bounds = el.children.item(index)?.getBoundingClientRect()
+    if (bounds && bounds.right > left && bounds.left < right) {
+      cards.push(card)
+      shownCardKeys.add(card.key)
+      emit('readCard', currentPick(card).question_id)
+    }
+  }
+  visibleCards.value = cards
+}
+
+watch([track, typicalCards, () => props.cardRevision], readVisibleCards, { flush: 'post' })
+useResizeObserver(track, readVisibleCards)
+
+watchPostEffect(onCleanup => {
+  if (!props.isCurrent || !visibleCards.value.length) return
+  const visibleSettled = visibleCards.value.every(card => {
+    const id = currentPick(card).question_id
+    const state = props.itemStates.get(id)
+    return props.items.has(id) || state === 'missing' || state === 'error'
+  })
+  if (!visibleSettled) return
+
+  const remainingIds = typicalCards.value.map(card => currentPick(card).question_id)
+    .filter(id => !props.items.has(id) && !props.itemStates.has(id))
+  if (!remainingIds.length) return
+
+  // 先让可见题卡完成一帧绘制，再发送后台批次。
+  let backgroundFrame: number | undefined
+  const firstFrame = requestAnimationFrame(() => {
+    backgroundFrame = requestAnimationFrame(() => {
+      for (const id of remainingIds) emit('readCard', id)
+    })
+  })
+  onCleanup(() => {
+    cancelAnimationFrame(firstFrame)
+    if (backgroundFrame !== undefined) cancelAnimationFrame(backgroundFrame)
+  })
 })
-watch([displayedId, () => props.cardRevision], ([id]) => {
-  if (id != null) emit('readCard', id)
-}, { immediate: true })
 
 function scrollToCard(index: number): void {
   const el = track.value?.children.item(Math.max(0, Math.min(index, typicalCards.value.length - 1)))
@@ -283,6 +260,7 @@ function onTrackScroll(): void {
     typicalCards.value.length - 1,
     Math.round(el.scrollLeft / width),
   ))
+  readVisibleCards()
 }
 
 const TIER_DIGITS: Record<string, ChapterExamCellColumn> = { '1': 'basic', '2': 'mid', '3': 'hard' }
@@ -363,7 +341,7 @@ function onTrackKeydown(event: KeyboardEvent): void {
     </div>
 
     <div class="cep-subchart">
-      <h4 class="cep-subchart-title">落在第几题 <small>期中在上 · 期末在下 · 题号＝试卷位置 · 气泡面积∝题数 · 灰色箭头＝平均题号由期中移到期末</small></h4>
+      <h4 class="cep-subchart-title">落在第几题 <small>期中在上 · 期末在下 · 题号＝试卷位置 · 气泡面积∝题数</small></h4>
       <div class="cep-pos">
         <div class="cep-pos-bandrow" aria-hidden="true">
           <span class="cep-pos-bandcell" />
@@ -377,10 +355,7 @@ function onTrackKeydown(event: KeyboardEvent): void {
           </span>
         </div>
         <div v-for="skill in section.skills" :key="skill.key ?? 'unlinked'" class="cep-pos-row">
-          <div class="cep-pos-label">
-            {{ skillName(skill) }}
-            <small v-if="posDriftText(skill)" class="cep-pos-avg">{{ posDriftText(skill) }}</small>
-          </div>
+          <div class="cep-pos-label">{{ skillName(skill) }}</div>
           <div class="cep-pos-track">
             <span
               v-for="band in POS_BANDS"
@@ -405,27 +380,6 @@ function onTrackKeydown(event: KeyboardEvent): void {
                 :title="positionAria(skill, stage, bucket)"
                 :aria-label="positionAria(skill, stage, bucket)"
                 @click="openPosition(skill, stage, bucket)"
-              />
-            </template>
-            <template v-if="driftOf(skill)">
-              <span class="cep-pos-drift-lane" aria-hidden="true">
-                <span class="cep-pos-drift-tick" :style="{ left: `${driftTickX(driftOf(skill)!)}%` }" />
-                <template v-if="!driftOf(skill)!.flat">
-                  <span class="cep-pos-drift-line" :style="driftLine(driftOf(skill)!)" />
-                  <span
-                    class="cep-pos-drift-head"
-                    :class="{ 'is-back': driftOf(skill)!.back }"
-                    :style="{ left: `${posX(driftOf(skill)!.fin)}%` }"
-                  />
-                </template>
-              </span>
-              <span
-                class="cep-pos-drift-hit"
-                role="img"
-                tabindex="0"
-                :title="posDriftText(skill)"
-                :aria-label="posDriftText(skill)"
-                :style="driftOf(skill)!.hit"
               />
             </template>
           </div>
@@ -481,13 +435,12 @@ function onTrackKeydown(event: KeyboardEvent): void {
               @similar="emit('similar', $event)"
             />
             <p v-else-if="itemStates.get(currentPick(card).question_id) === 'error'" class="cep-note">
-              典型题暂时无法读取。<button type="button" class="cep-inline-link" @click="emit('readCard', currentPick(card).question_id)">重试</button>
+              典型题暂时无法读取。<AppButton variant="secondary" size="small" type="button" class="cep-inline-link" @click="emit('readCard', currentPick(card).question_id)">重试</AppButton>
             </p>
             <p v-else-if="itemStates.get(currentPick(card).question_id) === 'missing'" class="cep-note">题面未收录。</p>
             <p v-else class="cep-note">正在读取典型题…</p>
-            <span class="cep-qcard-fade" aria-hidden="true" />
           </div>
-          <button type="button" class="cep-inline-link cep-qcard-more" @click="openFull(card)">放大浏览 ›</button>
+          <AppButton variant="secondary" size="small" type="button" class="cep-inline-link cep-qcard-more" @click="openFull(card)">放大浏览 ›</AppButton>
         </article>
       </div>
       <div class="cep-car-dots">

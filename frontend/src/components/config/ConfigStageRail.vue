@@ -48,10 +48,10 @@ const steps = computed<StepProgressStep[]>(() => {
         : props.generationSubmitted ? '任务已提交' : '待提交',
     },
     {
-      id: 'editor', label: props.importSession ? '原卷分值核对' : '本场赋分',
+      id: 'editor', label: props.importSession ? '核对保存状态' : '本场赋分',
       status: props.editorReady ? 'done' : 'todo',
       available: props.editorReady || props.pendingEditorSave === true,
-      hint: props.editorReady ? '可检查分值' : '待入库成功',
+      hint: props.importSession ? '保存状态待确认' : props.editorReady ? '可检查分值' : '待入库成功',
     },
   ]
   if (props.importSession) {

@@ -337,11 +337,9 @@
 .aps-q__num { position: absolute; left: 6px; top: 10px; font-weight: var(--font-weight-semibold); font-size: var(--font-size-dense); }
 .aps-q__handle { position: absolute; left: 18px; top: 11px; opacity: 0; color: var(--color-text-muted); font-size: 10px; cursor: grab; }
 .aps-q:hover .aps-q__handle { opacity: 1; }
-.aps-tools { position: absolute; right: 6px; top: 7px; display: none; gap: 3px; }
-.aps-q:hover .aps-tools { display: inline-flex; }
-.aps-tools button { min-height: 22px; padding: 0 7px; border: 1px solid var(--color-border-default); border-radius: 6px; background: var(--card); font-size: var(--font-size-caption); color: var(--color-text-secondary); cursor: pointer; }
-.aps-tools button:hover:not(:disabled) { border-color: var(--color-accent); color: var(--color-accent); }
-.aps-tools button:disabled { opacity: 0.4; cursor: default; }
+.aps-tools { width: fit-content; max-width: 100%; margin: var(--space-1) 0 0 auto; }
+.aps-tools summary { width: fit-content; margin-inline-start: auto; padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); background: var(--color-accent-subtle); color: var(--color-accent-active); font-size: var(--font-size-caption); cursor: pointer; }
+.aps-tools__actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); margin-top: var(--space-1); }
 .aps-q.is-drag-source { opacity: 0.4; }
 .aps-q.is-drop-before { box-shadow: inset 0 3px 0 var(--color-accent); }
 .aps-q.is-drop-after { box-shadow: inset 0 -3px 0 var(--color-accent); }
@@ -355,6 +353,9 @@
 .aps-answer__short > strong { flex: none; }
 .aps-answer__short .question-content { display: inline; }
 .aps-empty { border: 1px dashed var(--color-border-strong); border-radius: 8px; color: var(--color-text-muted); font-size: var(--font-size-caption); margin: 0; padding: 10px; text-align: center; }
+.aps-missing-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
+.aps-missing-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
+.aps-missing-list li > span { color: var(--color-warning); font-size: var(--font-size-caption); }
 .aps-section.is-drop-end { background: color-mix(in srgb, var(--color-accent) 6%, transparent); box-shadow: inset 0 0 0 1px var(--color-accent); border-radius: 8px; }
 .assembly-sheet--drawer { min-height: 0; box-shadow: none; border-radius: 10px; padding: 12px 14px 16px; }
 .assembly-sheet--drawer .aps-q { padding-left: 30px; }

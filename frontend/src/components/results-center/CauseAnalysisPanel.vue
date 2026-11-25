@@ -179,7 +179,7 @@ async function saveThemeEdit(): Promise<void> {
           </div>
           <div>
             <button v-for="q in card.theme.questions.slice(0, 4)" :key="q.question_id" type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
-            <AppButton v-if="card.theme.questions.length > 4" variant="ghost" size="small" @click="expandedCategories.add(card.theme.category); openTheme = card.theme.key">另 {{ card.theme.questions.length - 4 }} 题</AppButton>
+            <AppButton :aria-expanded="openTheme === card.theme.key" v-if="card.theme.questions.length > 4" variant="disclosure" size="small" @click="expandedCategories.add(card.theme.category); openTheme = card.theme.key">另 {{ card.theme.questions.length - 4 }} 题</AppButton>
             <span class="badge repeat">反复 {{ card.theme.repeat_count }} 人</span>
           </div>
           <p>代表表现：{{ card.theme.manifestations[0]?.reason ?? card.theme.theme }}</p>
@@ -194,7 +194,7 @@ async function saveThemeEdit(): Promise<void> {
             </div>
             <div v-for="t in expandedCategories.has(cat.category) ? cat.themes : cat.themes.slice(0, 3)" :key="t.key" class="cause-theme" :class="{ 'is-open': openTheme === t.key }">
               <div class="cause-theme__row">
-                <button type="button" class="cause-theme__top" :aria-expanded="openTheme === t.key" :aria-controls="`cause-theme-${t.key}`" @click="openTheme = openTheme === t.key ? null : t.key">
+                <button type="button" class="cause-theme__top app-disclosure app-disclosure--row" :aria-expanded="openTheme === t.key" :aria-controls="`cause-theme-${t.key}`" @click="openTheme = openTheme === t.key ? null : t.key">
                   <component :is="openTheme === t.key ? ChevronDown : ChevronRight" :size="15" aria-hidden="true" />
                   <span class="name">{{ t.theme }}</span>
                   <span class="cause-theme__count">{{ t.student_count }} 人</span>
@@ -204,7 +204,7 @@ async function saveThemeEdit(): Promise<void> {
                 </button>
                 <div class="cause-theme__questions" aria-label="涉及题目">
                   <button v-for="q in t.questions.slice(0, 3)" :key="q.question_id" type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
-                  <AppButton v-if="t.questions.length > 3" variant="ghost" size="small" :aria-expanded="openTheme === t.key" @click="openTheme = openTheme === t.key ? null : t.key">+{{ t.questions.length - 3 }} 题</AppButton>
+                  <AppButton v-if="t.questions.length > 3" variant="disclosure" size="small" :aria-expanded="openTheme === t.key" @click="openTheme = openTheme === t.key ? null : t.key">+{{ t.questions.length - 3 }} 题</AppButton>
                 </div>
               </div>
               <div v-if="openTheme === t.key" :id="`cause-theme-${t.key}`" class="cause-theme__detail">
@@ -229,21 +229,21 @@ async function saveThemeEdit(): Promise<void> {
                     <span v-if="s.earlier.length" class="badge cross">以前也错</span>
                   </button>
                 </div>
-                <AppButton v-if="t.students.length > 8" variant="ghost" size="small" :aria-expanded="expandedStudents.has(t.key)" @click="toggleIn(expandedStudents, t.key)">{{ expandedStudents.has(t.key) ? '收起学生' : `查看其余 ${t.students.length - 8} 人` }}</AppButton>
+                <AppButton v-if="t.students.length > 8" variant="disclosure" size="small" :aria-expanded="expandedStudents.has(t.key)" @click="toggleIn(expandedStudents, t.key)">{{ expandedStudents.has(t.key) ? '收起学生' : `查看其余 ${t.students.length - 8} 人` }}</AppButton>
               </div>
             </div>
-            <AppButton v-if="cat.themes.length > 3" class="cause-cat__more" variant="ghost" size="small" :aria-expanded="expandedCategories.has(cat.category)" @click="toggleIn(expandedCategories, cat.category)">{{ expandedCategories.has(cat.category) ? '收起主题' : `展开其余 ${cat.themes.length - 3} 个主题` }}</AppButton>
+            <AppButton v-if="cat.themes.length > 3" class="cause-cat__more" variant="disclosure" size="small" :aria-expanded="expandedCategories.has(cat.category)" @click="toggleIn(expandedCategories, cat.category)">{{ expandedCategories.has(cat.category) ? '收起主题' : `展开其余 ${cat.themes.length - 3} 个主题` }}</AppButton>
           </div>
         </section>
         <aside class="panel cause-overview__rail">
           <h3>反复犯错的学生 <span>{{ rail.length }} 人</span></h3>
           <p class="cause-overview__note">跨场反复的在前 · 点姓名查看记录</p>
           <button v-for="r in showAllRepeatStudents ? rail : rail.slice(0, 6)" :key="r.student_id" type="button" class="stu" @click="showDetail({ kind: 'student', studentId: r.student_id }, $event)">
-            <b>{{ r.student_name }}</b><small> · {{ classLabel(r.class_name) }} · {{ r.repeated.length }} 个主题反复{{ r.cross_count ? `（${r.cross_count} 个跨场）` : '' }}</small>
+            <b class="app-action-label">{{ r.student_name }}</b><small> · {{ classLabel(r.class_name) }} · {{ r.repeated.length }} 个主题反复{{ r.cross_count ? `（${r.cross_count} 个跨场）` : '' }}</small>
             <span class="th"><span v-for="t in r.repeated.slice(0, 2)" :key="t.key">{{ t.theme }}{{ t.earlier.length ? ' · 以前也错' : '' }}</span><span v-if="r.repeated.length > 2">另 {{ r.repeated.length - 2 }} 个主题</span></span>
           </button>
           <p v-if="!rail.length" class="cause-overview__note">当前范围没有反复犯错的学生。</p>
-          <AppButton v-if="rail.length > 6" variant="ghost" size="small" :aria-expanded="showAllRepeatStudents" @click="showAllRepeatStudents = !showAllRepeatStudents">{{ showAllRepeatStudents ? '收起名单' : `查看其余 ${rail.length - 6} 人` }}</AppButton>
+          <AppButton v-if="rail.length > 6" variant="disclosure" size="small" :aria-expanded="showAllRepeatStudents" @click="showAllRepeatStudents = !showAllRepeatStudents">{{ showAllRepeatStudents ? '收起名单' : `查看其余 ${rail.length - 6} 人` }}</AppButton>
         </aside>
       </div>
     </template>

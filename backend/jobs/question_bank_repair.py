@@ -217,7 +217,7 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准、本规则或实际已发布字段候选变化时重算补齐结论。
 # 词表观察变化不等于候选变化。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 12
+REPAIR_ROW_RULES = 13
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -709,12 +709,9 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             type_reviews.setdefault(int(review[0]), []).append(str(review[1]))
         heads = {int(row['question_id']): dict(row) for row in conn.execute(
             f'SELECT * FROM training_criterion_heads WHERE question_id IN ({marks})', ids)}
-        from question_bank.services.intake_classification import markers, ATTRIBUTES
+        from question_bank.services.intake_classification import SIX_VOLUME_FIELDS, markers
         from question_bank.services.intake_classification import reconcile_marker_sends
         intake_marks = reconcile_marker_sends(markers(conn, ids), service.data_root)
-        attribute_present = {(int(row[0]), str(row[1])) for row in conn.execute(
-            f"SELECT question_id,tag_type FROM question_tags WHERE question_id IN ({marks}) "
-            "AND tag_type IN ('ability','method','thought','model','special_type')", ids)}
         from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node
         fine_points = {(int(qid), version, pid) for qid, version, pid, key in conn.execute(
             f"SELECT question_id,evidence_version_id,evidence_point_id,stable_key FROM effective_evidence_point_knowledge_links "
@@ -759,13 +756,9 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             for (field, pid), marker in intake_marks.get(qid, {}).items())
         if pending_point_knowledge or not snapshot.get('knowledge_coverage_by_question', snapshot.get('knowledge_by_question', {})).get(qid):
             missing.append('knowledge_points')
-        attribute_gaps = [field for field, pid in intake_marks.get(qid, {})
-                          if field in ATTRIBUTES and not pid and (qid, field) not in attribute_present]
-        if attribute_gaps:
-            missing.append('attributes')
         has_point_reserve = any(m.get('state') == 'no_match' and m.get('full_scope')
             and m.get('scope', {}).get('graph_release_id') == snapshot.get('release')
-            for m in intake_marks.get(qid, {}).values())
+            for (field, _), m in intake_marks.get(qid, {}).items() if field in SIX_VOLUME_FIELDS)
         basic_ready = not set(missing) & {'tags', 'evidence', 'criteria'} and qid not in missing_answers
         completion[qid] = {
             'workflow': ('needs_attention' if not basic_ready or state.get('criteria_needs_review')
@@ -892,7 +885,9 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 gap_points = skill_gaps.get(qid, [])
                 skill_point_reasons: dict[str, str] = {}
                 from question_bank.services.intake_classification import valid_marker
-                current_marks = {key: marker for key, marker in intake_marks.get(qid, {}).items()
+                large_field_marks = {key: marker for key, marker in intake_marks.get(qid, {}).items()
+                    if key[0] in SIX_VOLUME_FIELDS}
+                current_marks = {key: marker for key, marker in large_field_marks.items()
                     if valid_marker(marker, source_hash=inputs[qid].source_content_hash if qid in inputs else '',
                         evidence_version_id=str(profile.get('evidence_version_id') or '') if key[1] else None,
                         release_id=snapshot.get('release'),
@@ -904,7 +899,6 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                     if marker.get('state') == 'no_match' and marker.get('full_scope') and marker.get('reason')}
                 full_unmatched = {(field, pid): reason for (field, pid), reason in full_unmatched.items()
                     if (field == 'types' and 'types' in missing)
-                    or (field in ATTRIBUTES and (qid, field) not in attribute_present)
                     or (field == 'skills' and any(p['point_id'] == pid for p in gap_points))
                     or (field == 'knowledge' and (qid, profile.get('evidence_version_id'), pid) not in fine_points)}
                 if not missing and not full_unmatched:
@@ -929,20 +923,39 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                                    if (qid, profile.get('evidence_version_id'), point['evidence_point_id']) not in fine_points}
                 if 'knowledge_points' in missing and required_points and required_points <= set(knowledge_reasons):
                     no_match['knowledge_points'] = '已核对六册，无合适细项知识点'
-                attribute_reasons = {field: reason for (field, pid), reason in full_unmatched.items()
-                                     if field in ATTRIBUTES and (qid, field) not in attribute_present}
-                attribute_gaps = {field for field, pid in intake_marks.get(qid, {})
-                    if field in ATTRIBUTES and not pid and (qid, field) not in attribute_present}
-                if 'attributes' in missing and attribute_gaps and attribute_gaps <= set(attribute_reasons):
-                    no_match['attributes'] = '；'.join(attribute_reasons.values())
+                # First-round reasons cover only the candidates shown then. Keep the
+                # six-volume work pending, while distinguishing it from missing answers.
+                from question_bank.services.intake_classification import valid_no_match_reason
+                initial_reasons = {
+                    key: marker.get('initial_reason') or marker.get('reason')
+                    for key, marker in large_field_marks.items()
+                    if qid in inputs and valid_marker(marker, source_hash=inputs[qid].source_content_hash,
+                        evidence_version_id=profile.get('evidence_version_id') if key[1] else None,
+                        release_id=snapshot.get('release'))
+                    and (marker.get('state') == 'initial_no_match' or marker.get('initial_reason'))
+                    and valid_no_match_reason(marker.get('initial_reason') or marker.get('reason'))
+                }
+                pending_catalogs = {}
+                if ('types' in missing and 'types' not in no_match
+                        and (('types', '') in initial_reasons or type_review is not None)):
+                    pending_catalogs['types'] = '主题型'
+                if ('knowledge_points' in missing and required_points and 'knowledge_points' not in no_match
+                        and all(pid in knowledge_reasons or ('knowledge', pid) in initial_reasons
+                                for pid in required_points)):
+                    pending_catalogs['knowledge_points'] = '细项知识点'
+                if ('skills' in missing and unexplained
+                        and all(('skills', point['point_id']) in initial_reasons for point in unexplained)):
+                    pending_catalogs['skills'] = '关键步骤'
                 legacy_unclassified = bool(
                     'types' in missing and 'types' not in no_match
                     and any(_status_marker(value, 'type_unclassified') is not None
                             for value in type_reviews.get(qid, ())))
+                supplemental_receipt_pending = False
                 if not blocked:
                     unavailable = [marker for marker in current_marks.values()
                         if marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}]
                     if unavailable:
+                        supplemental_receipt_pending = True
                         blocked = '六册补打尚未可靠完成：' + '；'.join(str(m.get('reason') or m['state']) for m in unavailable)
                         blocked_kind = 'review'
                     if type_pending and missing == ['types']:
@@ -959,7 +972,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         'skill_gap_points': skill_gaps.get(qid, []),
                         'skill_point_reasons': skill_point_reasons,
                         'knowledge_point_reasons': knowledge_reasons,
-                        'attribute_no_match': attribute_reasons,
+                        'attribute_no_match': {},
                         'classification_states': [{'field': field, 'point_id': pid, 'state': marker.get('state'),
                             'reason': marker.get('reason', '')} for (field, pid), marker in current_marks.items()],
                         'legacy_unclassified': legacy_unclassified and type_scope == 'volume',
@@ -979,6 +992,11 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         and (missing or full_unmatched)
                         and set(missing) <= {part for part, reason in no_match.items() if reason.strip()}):
                     completion[qid]['workflow'] = 'awaiting_classification'
+                unresolved = set(missing) - no_match.keys()
+                if (pending_catalogs and unresolved == pending_catalogs.keys()
+                        and completion[qid]['basic'] == 'complete' and not states[qid].get('criteria_needs_review')
+                        and (not blocked or blocked_kind == 'type_pending' or supplemental_receipt_pending)):
+                    item['supplemental_fields'] = list(pending_catalogs.values())
                 item['completion'] = completion[qid]
                 if completion[qid]['workflow'] == 'needs_attention':
                     if blocked_kind in {'source', 'review', 'standard'}:
@@ -990,8 +1008,6 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         attention = '缺细项知识点：AI 未给出'
                     elif unexplained:
                         attention = '第 ' + '、'.join(str(point['number']) for point in unexplained) + ' 步没有关联技能，也没有说明'
-                    elif 'ability' in attribute_gaps and 'ability' not in attribute_reasons:
-                        attention = '能力标签未匹配，缺少完整能力词表的核对结论'
                     else:
                         attention = '缺主题型，也没有说明'
                     item['attention_reason'] = attention
@@ -1040,19 +1056,19 @@ def _preview(kind: str, items: list[dict[str, Any]], scanned_count: int, *,
             'junior_type_candidate_count': junior_type_candidate_count}
 
 
-def link_request_bound(items) -> int:
+def link_request_bound(items, *, uncertain_ids=()) -> int:
     """B 请求按册别候选集分批发送，授权按各册别批数之和给出。"""
-    groups: dict[str, int] = {}
+    groups = {}
     for item in items:
-        key = str(item.get('curriculum_volume_id') or '')
+        key = (str(item.get('curriculum_volume_id') or ''), item['id'] in uncertain_ids)
         groups[key] = groups.get(key, 0) + 1
     return 2 * sum((count + 7) // 8 for count in groups.values())
 
 
-def intake_link_plan(count: int, *, completion: bool = True) -> dict[str, int]:
-    plan = {'question_count': count, 'request_limit': 2 * ((count + 7) // 8)}
+def intake_link_plan(count: int, *, completion: bool = True, pending_count: int = 0) -> dict[str, int]:
+    plan = {'question_count': count + pending_count, 'request_limit': 2 * ((count + 7) // 8 + (pending_count + 7) // 8)}
     if completion:
-        plan.update(completion_version=1, classification_request_limit=count)
+        plan.update(completion_version=1, classification_request_limit=count + pending_count)
     return plan
 
 
@@ -1071,7 +1087,8 @@ def run_missing_link_requests(*, context: JobContext, question_bank_db_path: Pat
         taxonomy_governance: Any, items, link_ids: list[int],
         authorization: dict[str, Any], source_materials=None) -> dict[str, Any]:
     """Send the B missing-links batches for the selected question ids."""
-    link_bound = link_request_bound(item for item in items if item['id'] in link_ids)
+    link_bound = link_request_bound((item for item in items if item['id'] in link_ids),
+        uncertain_ids=set(authorization.get('uncertain_question_ids') or ()))
     child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
         'authorization': {**authorization,
             'request_limit': min(link_bound, int(authorization.get('request_limit', link_bound)))}})

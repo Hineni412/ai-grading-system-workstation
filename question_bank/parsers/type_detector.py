@@ -90,6 +90,7 @@ class SourceQuestionTask:
 
 _SOURCE_HEADING_RE = re.compile(r"(?:^|\n)[ \t\u3000]*【([^】\r\n]{1,12})】")
 _SOURCE_BLANK_RE = re.compile(r"_{2,}|＿{2,}|﹏{2,}|[（(][ \t\u3000]+[）)]|<u>\s*</u>")
+_SOURCE_TASK_TRANSITION_RE = re.compile(rf"{_MATERIAL_TASK_RE.pattern}[\s。．.;；]*\Z")
 _SOURCE_CONTEXT_TITLES = {"问题情境", "背景材料", "情境引入", "阅读材料", "阅读理解"}
 _SOURCE_CIRCLES = "①②③④⑤⑥⑦⑧⑨⑩"
 
@@ -160,6 +161,8 @@ def source_question_tasks(text: object) -> tuple[SourceQuestionTask, ...]:
         if title in _SOURCE_CONTEXT_TITLES:
             continue
         request_text = re.sub(r"(?:不需要|无需|不必|不用)证明", "", body)
+        if index + 1 < len(headings):
+            request_text = _SOURCE_TASK_TRANSITION_RE.sub("", request_text)
         if not _source_numbered_spans(body) and not _SOURCE_BLANK_RE.search(body) and not re.search(
             r"求|计算|证明|说明|写出|填写|画出|作出|作图|判断|回答|补全|完成|选择|找出", request_text
         ):
@@ -419,10 +422,7 @@ def detect_grading_question_type(question_text: str, *, section_type: str | None
     return "comprehensive"
 
 
-# Grading-rubric (LLM) question types mapped onto the question-bank enum.
-# The rubric enum has no drawing/multi-choice granularity, so calculation,
-# proof and comprehensive all fall back to the generic 解答题；解答题子类
-# 由导入链路的 detect_essay_subtype 依据题干另行打标。
+# The bank stores the broad response form separately from essay subtype tags.
 _RUBRIC_QUESTION_TYPE_MAP = {
     "choice": "选择题",
     "single_choice": "选择题",
@@ -434,6 +434,8 @@ _RUBRIC_QUESTION_TYPE_MAP = {
 }
 
 
-def question_type_from_rubric(value: object) -> str | None:
+def question_type_from_rubric(value: object, *, include_subtype: bool = False) -> str | None:
     """Map a grading-rubric question type to the question-bank type enum."""
-    return _RUBRIC_QUESTION_TYPE_MAP.get(str(value or "").strip().casefold())
+    kind = str(value or "").strip().casefold()
+    subtype = {"proof": "证明", "calculation": "计算"}.get(kind) if include_subtype else None
+    return f"解答题（{subtype}）" if subtype else _RUBRIC_QUESTION_TYPE_MAP.get(kind)

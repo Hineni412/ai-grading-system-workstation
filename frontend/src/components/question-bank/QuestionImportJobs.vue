@@ -526,7 +526,7 @@ function downloadFailures(job: JobResponse): void {
             >
               请求取消
             </AppButton>
-            <AppButton type="button" variant="ghost" size="small" @click="jobStore.refresh(job.id)">刷新</AppButton>
+            <AppButton type="button" variant="secondary" size="small" @click="jobStore.refresh(job.id)">刷新</AppButton>
             <AppButton v-if="job.job_type === 'tagging_sync' && TERMINAL_JOB_STATUSES.has(job.status)"
               type="button" variant="secondary" size="small" :disabled="busy" @click="recover(job)">
               本地恢复已有结果 · 不调用模型
@@ -535,7 +535,7 @@ function downloadFailures(job: JobResponse): void {
               v-if="questionJobFailures(job.result).length"
               type="button"
              
-              variant="ghost" size="small" @click="downloadFailures(job)"
+              variant="secondary" size="small" @click="downloadFailures(job)"
             >
               下载失败清单
             </AppButton>
@@ -552,7 +552,7 @@ function downloadFailures(job: JobResponse): void {
               type="button"
              
               :disabled="busy"
-              variant="ghost" size="small" @click="retry(job)"
+              variant="secondary" size="small" @click="retry(job)"
             >
                {{ job.job_type === 'tagging_sync' ? '重新分析失败项 · 可能收费' : '重试允许的失败项' }}
             </AppButton>

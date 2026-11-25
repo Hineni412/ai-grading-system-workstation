@@ -32,6 +32,8 @@
 .paper-review .pr-axis:focus-visible { outline:2px solid var(--pr-accent); outline-offset:4px; }
 .paper-review .pr-issues { min-width:0; }
 .paper-review .pr-hero-meta { display:grid; gap:var(--space-1); margin:var(--space-2) 0 var(--space-4); }
+.paper-review .pr-sample-meta { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--space-1) var(--space-2); }
+.paper-review .pr-sample-note { color:var(--color-warning); font-size:var(--font-size-caption); }
 .paper-review .pr-issue-list { display:grid; gap:var(--space-3); }
 .paper-review .pr-issue-row { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:var(--space-2); }
 .paper-review .pr-issue-row .pr-chip { white-space:nowrap; }

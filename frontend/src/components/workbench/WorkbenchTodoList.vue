@@ -4,13 +4,13 @@ import AppButton from '../design-system/AppButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import { taskName, taskDetail } from '../shell/task-center-format'
 import type { JobResponse } from '../../api/jobs'
-import type { TodoRow } from './workbench-home'
+import type { TodoReadIssue, TodoRow } from './workbench-home'
 
 const props = defineProps<{
   need: TodoRow[]; waiting?: TodoRow[]; overflow?: number
-  examName?: string; jobs: JobResponse[]; loading: boolean; failures: string[]
+  examName?: string; jobs: JobResponse[]; loading: boolean; failures: TodoReadIssue[]
 }>()
-const emit = defineEmits<{ open: [path: string]; retry: [source: string] }>()
+const emit = defineEmits<{ open: [path: string]; retry: [source: TodoReadIssue['source']] }>()
 
 const examRows = computed(() => props.need.filter(row => row.group !== 'training'))
 const trainingRows = computed(() => props.need.filter(row => row.group === 'training'))
@@ -71,8 +71,9 @@ const needCount = computed(() => props.need.length + (props.overflow ?? 0))
     </template>
     <div v-if="loading" class="workbench-skeleton" role="status" aria-label="正在读取待处理事项" aria-busy="true"><span v-for="n in 3" :key="n" /></div>
     <p v-else-if="!failures.length && !jobs.length && !need.length && !(waiting?.length)" class="workbench-all-clear"><span class="workbench-ok-dot" aria-hidden="true">✓</span>当前没有需要处理的事项</p>
-    <div v-for="source in failures" :key="source" class="workbench-source-error" role="status">
-      <span>{{ source }}暂时无法读取</span><AppButton variant="ghost" @click="emit('retry', source)">重试</AppButton>
+    <div v-for="issue in failures" :key="issue.source" class="workbench-source-error">
+      <span :id="`workbench-todo-${issue.source}-error`" role="status">{{ issue.message }}</span>
+      <AppButton variant="secondary" size="small" :aria-describedby="`workbench-todo-${issue.source}-error`" @click="emit('retry', issue.source)">重试</AppButton>
     </div>
   </section>
 </template>

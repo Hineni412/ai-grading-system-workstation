@@ -4,12 +4,11 @@ import { useRouter } from 'vue-router'
 import { FileInput, Plus } from '@lucide/vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import AppButton from '../components/design-system/AppButton.vue'
-import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import WorkbenchTodoList from '../components/workbench/WorkbenchTodoList.vue'
 import WorkbenchCurrentExam from '../components/workbench/WorkbenchCurrentExam.vue'
 import WorkbenchSemesterInsight from '../components/workbench/WorkbenchSemesterInsight.vue'
 import WorkbenchRecentExams from '../components/workbench/WorkbenchRecentExams.vue'
-import { activeJobs, buildTodoRows, buildExamSteps, setupPath } from '../components/workbench/workbench-home'
+import { activeJobs, buildTodoRows, buildExamSteps, overviewReadIssue, setupPath, type TodoReadIssue } from '../components/workbench/workbench-home'
 import { fetchRegionReadiness, type RegionReadiness } from '../api/template-regions'
 import { getSessionQuestionBankAnalysisStatus, type SessionQuestionBankAnalysisStatus } from '../api/session-question-bank-sync'
 import { trainingApi, type TrainingPaperListResponse } from '../api/training'
@@ -38,7 +37,6 @@ let readinessController: AbortController | null = null
 let analysisController: AbortController | null = null
 let trainingController: AbortController | null = null
 let disposed = false
-let generation = 0
 
 const todayLabel = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date())
 const hour = new Date().getHours()
@@ -60,11 +58,15 @@ const reportsStale = computed(() => workbenchStore.overview?.personal_reports?.s
 const reportsCurrent = computed(() => workbenchStore.overview?.personal_reports?.current ?? 0)
 const steps = computed(() => buildExamSteps(inputs.value))
 const currentStep = computed(() => steps.value.find(step => step.status !== 'done')?.id ?? 'results')
-const failures = computed(() => [workbenchStore.overviewState === 'error' && '考试概况',
-  readinessState.value === 'error' && '考试配置状态', analysisState.value === 'error' && '题库资料状态',
-  trainingState.value === 'error' && '训练卷状态',
-  workbenchStore.overview?.current_session && workbenchStore.overview.personal_reports === null && '个人报告状态']
-  .filter((source): source is string => !!source))
+const failures = computed(() => {
+  const issues: TodoReadIssue[] = []
+  const overviewIssue = overviewReadIssue(workbenchStore.overviewState, '考试待办')
+  if (overviewIssue) issues.push({ source: 'overview', message: overviewIssue })
+  if (readinessState.value === 'error') issues.push({ source: 'readiness', message: '考试配置状态暂时无法读取' })
+  if (analysisState.value === 'error') issues.push({ source: 'analysis', message: '题库资料状态暂时无法读取' })
+  if (trainingState.value === 'error') issues.push({ source: 'training', message: '训练卷状态暂时无法读取' })
+  return issues
+})
 const todoLoading = computed(() => (workbenchStore.overviewState === 'loading' && !workbenchStore.overview)
   || trainingState.value === 'loading')
 
@@ -113,38 +115,40 @@ async function loadAnalysis(id: number) {
     analysis.value = null; analysisState.value = 'error'
   }
 }
-async function loadExam() {
+function loadOverview() {
+  return workbenchStore.loadOverview(sessionStore.selectedSessionId, curriculumScope.selectedVolumeId)
+}
+
+function loadExam() {
   const id = sessionStore.selectedSessionId
-  const currentGeneration = ++generation
-  const overviewRequest = workbenchStore.loadOverview(id, curriculumScope.selectedVolumeId)
-  const readinessRequest = id !== null ? loadReadiness(id) : Promise.resolve()
-  if (id !== null) void loadAnalysis(id)
-  await overviewRequest
-  if (disposed || generation !== currentGeneration) return
-  await readinessRequest
+  void loadOverview()
+  if (id !== null) {
+    void loadReadiness(id)
+    void loadAnalysis(id)
+  }
 }
 watch(() => sessionStore.selectedSessionId, id => {
   readinessController?.abort(); analysisController?.abort()
   readiness.value = null; analysis.value = null
   readinessState.value = 'idle'; analysisState.value = 'idle'
   workbenchStore.resetForSession(id)
-  void loadExam()
+  loadExam()
 }, { immediate: true })
-watch(() => curriculumScope.selectedVolumeId, () => { void loadExam() })
+watch(() => curriculumScope.selectedVolumeId, loadExam)
 // 下一次 DOM 渲染后读取学情，首页其他内容不等待这项汇总。
 watch(() => curriculumScope.selectedVolumeId, async volumeId => {
   await nextTick()
   if (!disposed && curriculumScope.selectedVolumeId === volumeId) void mastery.peek(volumeId, false, 'summary')
 }, { immediate: true, flush: 'post' })
-onBeforeUnmount(() => { disposed = true; generation += 1; readinessController?.abort(); analysisController?.abort(); trainingController?.abort(); mastery.stopReading() })
+onBeforeUnmount(() => { disposed = true; readinessController?.abort(); analysisController?.abort(); trainingController?.abort(); mastery.stopReading() })
 
 function openPath(path: string) { void router.push(path) }
-function retry(source: string) {
+function retry(source: TodoReadIssue['source']) {
   const id = sessionStore.selectedSessionId
-  if (source === '训练卷状态') void loadTraining()
-  else if (source === '题库资料状态' && id !== null) void loadAnalysis(id)
-  else if (source === '考试配置状态' && id !== null) void loadReadiness(id)
-  else void loadExam()
+  if (source === 'training') void loadTraining()
+  else if (source === 'overview') void loadOverview()
+  else if (id !== null && source === 'analysis') void loadAnalysis(id)
+  else if (id !== null && source === 'readiness') void loadReadiness(id)
 }
 function selectStep(step: string) {
   const id = sessionStore.selectedSessionId
@@ -170,17 +174,19 @@ async function selectExam(id: number, results: boolean) {
       </template>
     </PageHeader>
     <div class="workbench-content">
-      <FeedbackBanner v-if="workbenchStore.overviewState === 'stale-error'" tone="warning" title="考试数据可能不是最新" :description="`上次更新 ${workbenchStore.overviewUpdatedAt?.replace('T', ' ').replace('Z', '') ?? '时间暂不可用'}`" action-label="重新加载" @action="loadExam" />
-      <FeedbackBanner v-else-if="workbenchStore.overviewState === 'error'" tone="warning" title="考试概况暂时无法读取，其他入口仍可使用。" action-label="重新加载" @action="loadExam" />
       <div class="workbench-grid fx-stagger">
         <WorkbenchTodoList :need="need" :waiting="waiting" :overflow="overflow"
           :exam-name="workbenchStore.overview?.current_session?.name ?? ''"
           :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
         <aside class="workbench-sidebar fx-stagger">
-          <WorkbenchCurrentExam :overview="workbenchStore.overview" :state="workbenchStore.overviewState" :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions" :reports="reports" :reports-stale="reportsStale" :reports-current="reportsCurrent" @open="openPath" @create="startNewSession()" @select="selectStep" @retry="loadExam" />
+          <WorkbenchCurrentExam :overview="workbenchStore.overview" :state="workbenchStore.overviewState"
+            :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions"
+            :reports="reports" :reports-stale="reportsStale" :reports-current="reportsCurrent" :readiness-failed="readinessState === 'error'"
+            @open="openPath" @create="startNewSession()" @select="selectStep" @retry="loadOverview" @retry-readiness="retry('readiness')" />
           <WorkbenchSemesterInsight :overview="mastery.overview" :state="mastery.loadState" :volume-id="curriculumScope.selectedVolumeId" :term-label="currentTermLabel" :scope="mastery.scopeSelection" :publication-pending="mastery.publicationPending" @open="openPath" @retry="mastery.load(curriculumScope.selectedVolumeId, true, false, 'summary')" />
         </aside>
-        <WorkbenchRecentExams :items="workbenchStore.overview?.recent_sessions ?? []" :session-id="sessionStore.selectedSessionId" :loading="workbenchStore.overviewState === 'loading'" :error="workbenchStore.overviewState === 'error'" @select="selectExam" @create="startNewSession()" />
+        <WorkbenchRecentExams :items="workbenchStore.overview?.recent_sessions ?? []" :session-id="sessionStore.selectedSessionId"
+          :state="workbenchStore.overviewState" @select="selectExam" @create="startNewSession()" @retry="loadOverview" />
       </div>
     </div>
   </section>

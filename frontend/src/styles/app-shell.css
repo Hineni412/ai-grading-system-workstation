@@ -344,10 +344,10 @@
 .exam-switcher__label-row {
   display: flex;
   min-width: 0;
-  overflow: hidden;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-1) var(--space-2);
 }
 
 .exam-switcher__label {
@@ -357,12 +357,11 @@
   white-space: nowrap;
 }
 
-/* 状态文字：标签行右侧，按色调着色（文字本身即语义，不靠颜色单独表达） */
 .exam-switcher__status {
   flex: none;
+  max-inline-size: 100%;
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
-  white-space: nowrap;
 }
 
 .exam-switcher__status[data-tone='done'] { color: var(--sidebar-status-done); }

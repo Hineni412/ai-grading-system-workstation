@@ -373,7 +373,7 @@ def collect_generated_config_quality_issues(
         qid = str(question.get("question_id") or "未知题号")
         qtype = str(question.get("question_type") or "").strip()
         parts = [item for item in question.get("parts") or [] if isinstance(item, dict)]
-        if qtype == "fill_blank":
+        if qtype == "fill_blank" and not question.get("source_evidence_version_id"):
             step_count = sum(
                 len(part.get("steps") or [])
                 for part in parts

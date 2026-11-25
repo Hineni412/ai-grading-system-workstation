@@ -195,9 +195,7 @@ class ReviewMediaService:
                 KeyError,
                 OSError,
                 UnidentifiedImageError,
-                ControlledFileExpired,
-                ControlledFileForbidden,
-                ControlledFileTypeError,
+                ControlledFileError,
                 ReviewMediaNotFound,
             ):
                 return None

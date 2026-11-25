@@ -82,9 +82,6 @@ class ConfigQuestionPreviewResponse(BaseModel):
     answer_preview: str = Field(max_length=500)
     answer_present: bool
     needs_review: bool
-    question_type_review_required: bool = False
-    question_type_review_reason: str = Field(default="", max_length=200)
-    question_type_basis: str = Field(default="", max_length=200)
     parse_warnings: list[str] = Field(default_factory=list, max_length=20)
     local_answer_trusted: bool
     has_question_asset: bool
@@ -132,6 +129,7 @@ class ConfigSourceResponse(BaseModel):
     size_bytes: int = Field(gt=0, le=200 * 1024 * 1024)
     sha256_prefix: str = Field(pattern=r"^[0-9a-f]{12}$")
     parse_state: Literal["ready"]
+    read_method: Literal["local", "whole_paper"] = "local"
     answer_filename: str | None = Field(default=None, max_length=255)
     printed_question_count: int | None = Field(default=None, gt=0)
     questions: list[ConfigQuestionPreviewResponse] = Field(max_length=500)
@@ -193,12 +191,51 @@ class ConfigGenerationQuestionStatesResponse(BaseModel):
     questions: list[ConfigQuestionGenerationStateResponse] = Field(max_length=500)
 
 
+class ConfigAnalysisFailureReferenceResponse(BaseModel):
+    label: str
+    problem: str
+
+
+class ConfigAnalysisFailureIssueResponse(BaseModel):
+    field: str
+    message: str
+    path: str
+    part: int | None
+    point: int | None
+    expected: str
+    actual: str
+    actual_is_context: bool
+    references: list[ConfigAnalysisFailureReferenceResponse]
+
+
+class ConfigAnalysisFailurePointResponse(BaseModel):
+    number: int
+    target: str
+    requirement: str
+    answer_anchor: str
+    anchor_truncated: bool
+
+
+class ConfigAnalysisFailurePartResponse(BaseModel):
+    number: int
+    label: str
+    points: list[ConfigAnalysisFailurePointResponse]
+
+
+class ConfigAnalysisFailureResponse(BaseModel):
+    question_id: str
+    message: str
+    issues: list[ConfigAnalysisFailureIssueResponse]
+    parts: list[ConfigAnalysisFailurePartResponse]
+
+
 class ConfigSourceQuestionDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")
     question_type: Literal[
         "choice",
+        "multi_choice",
         "fill_blank",
         "calculation",
         "proof",

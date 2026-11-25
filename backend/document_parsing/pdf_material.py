@@ -10,6 +10,32 @@ from statistics import median
 import fitz
 
 
+PDF_CAPTION = re.compile(r"备用图(?:\s*\d+)?|第\s*\d+\s*题图(?:\s*\d+)?|图\s*\d+(?:[-－]\d+)?")
+
+
+def pdf_caption_boxes(page):
+    """Locate standalone figure captions, including multiple labels on one line."""
+    flags = fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES
+    for block in page.get_text("rawdict", flags=flags)["blocks"]:
+        for line in block.get("lines", []):
+            chars = [char for span in line["spans"] for char in span["chars"]]
+            text = "".join(char["c"] for char in chars)
+            if PDF_CAPTION.sub("", text).strip():
+                continue
+            for match in PDF_CAPTION.finditer(text):
+                boxes = [fitz.Rect(char["bbox"]) * page.rotation_matrix
+                         for char in chars[match.start():match.end()] if char["c"].strip()]
+                yield re.sub(r"\s+", "", match[0]), _union(boxes)
+
+
+def without_external_caption(clip, caption_boxes):
+    """Keep an outside caption as text when only its top enters the figure crop."""
+    bottom = min((box.y0 for box in caption_boxes
+                  if clip.x0 <= _center(box).x <= clip.x1
+                  and clip.y0 + clip.height * .84 < box.y0 < clip.y1), default=clip.y1)
+    return fitz.Rect(clip.x0, clip.y0, clip.x1, bottom)
+
+
 def add_scan_lines(path, layout):
     """Keep the physical text lines. A paragraph OCR box can span several numbered answers."""
     from question_bank.document_pipeline.adapters import MineruOcrAdapter
@@ -444,8 +470,11 @@ def _left_brace(page, box, size):
         return bounds[0] if bounds else None
     ends = [left(0, .08), left(.92, 1)]
     stems = [left(.16, .35), left(.65, .84)]
-    tip = left(.43, .57)
-    return (None not in [tip, *ends, *stems] and min(stems) > tip
+    shoulders = [left(.36, .44), left(.56, .64)]
+    tip = left(.46, .54)
+    # Parentheses curve continuously through the center, without an inset cusp.
+    return (None not in [tip, *ends, *stems, *shoulders] and min(stems) > tip
+            and min(shoulders) - tip >= max(1, mask.width * .12)
             and min(ends) > max(stems) and min(ends)-tip >= mask.width*.24)
 
 
@@ -698,9 +727,12 @@ def _paragraphs_in_region(page, region, page_items, store_image, recognized, tab
                 merged[i] = complete
                 continue
             # An options row can cut between numerator and denominator. The
-            # printed bar and an operand identify that occurrence. Extend the
-            # one crop only if the added strip contains no neighbouring content.
-            if (kind == "bar" and count > 1 and _center(pieces[0]) in clip
+            # printed bar and an operand identify that occurrence. A radical
+            # or other graphic contained in one operand also belongs to it.
+            bar = pieces[0]
+            operand_graphic = (count == 1 and _padded(item[0], 1, normal_size * .2).contains(clip)
+                               and (clip.y1 <= bar.y0 or clip.y0 >= bar.y1))
+            if (kind == "bar" and ((count > 1 and _center(bar) in clip) or operand_graphic)
                     and region.contains(complete)
                     and not any(c is not item and c[1].strip() and _center(c[0]) in complete
                                 and _center(c[0]) not in clip for c in (*chars, *words))
@@ -710,14 +742,22 @@ def _paragraphs_in_region(page, region, page_items, store_image, recognized, tab
         if owners:
             issue_areas.append((item[0], "无法确定公式图是否已包含旁边的数式"))
     picture_items = []
+    captions = None
     split_expression |= any(_split_multiline_expression(rect, chars, normal_size) for rect in merged)
     for rect in merged:
         near = _padded(rect, 1, 1)
         used = [c for c in chars if _center(c[0]) in near]
-        chars = [c for c in chars if c not in used]
         box = _padded(_union([rect, *(c[0] for c in used)]), .7, .7) & region
         if box.is_empty:
             continue
+        if min(box.width, box.height) > normal_size * 2.4:
+            if captions is None:
+                captions = [bounds for _, bounds in pdf_caption_boxes(page)]
+            trimmed = without_external_caption(box, captions)
+            if trimmed != box:
+                box = trimmed
+                used = [c for c in used if _center(c[0]) in box]
+        chars = [c for c in chars if c not in used]
         pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=box, alpha=False)
         extrema = pix.color_topusage()
         if extrema[0] == 1 and min(extrema[1]) > 245:

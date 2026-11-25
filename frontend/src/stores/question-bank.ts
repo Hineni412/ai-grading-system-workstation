@@ -277,6 +277,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   const lastDeleted = ref<{
     question: QuestionBankDetail
     revision: string
+    restoreError?: string
   } | null>(null)
 
   // 待处理卡片和补齐弹窗共用缺失清单，题库写入后重新读取。
@@ -687,6 +688,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   ): Promise<boolean> {
     if (!lastDeleted.value || writeState.value === 'saving') return false
     const pending = lastDeleted.value
+    pending.restoreError = ''
     writeState.value = 'saving'
     writeMessage.value = ''
     try {
@@ -709,6 +711,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
         ? 'conflict'
         : 'error'
       writeMessage.value = '恢复没有完成，请重新载入题库后核对。'
+      pending.restoreError = writeMessage.value
       return false
     }
   }

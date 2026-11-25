@@ -300,7 +300,7 @@ async function deleteRecord(recordId: string): Promise<void> {
             <div>
               <strong>分节</strong>
             </div>
-            <AppButton type="button" variant="ghost" size="small" @click="addSection">添加分节</AppButton>
+            <AppButton type="button" variant="secondary" size="small" @click="addSection">添加分节</AppButton>
           </header>
           <div v-if="editableSections.length" class="assembly-section-list">
             <div v-for="section in editableSections" :key="section.id">
@@ -345,7 +345,7 @@ async function deleteRecord(recordId: string): Promise<void> {
             </template>
             <template v-else>
               <SheetTrigger as-child>
-                <AppButton variant="ghost" size="small">
+                <AppButton variant="secondary" size="small">
                   <template #leading><History :size="15" aria-hidden="true" /></template>
                   导出记录<span v-if="assembly.records.length" class="assembly-history-count">{{ assembly.records.length }}</span>
                 </AppButton>
@@ -409,7 +409,7 @@ async function deleteRecord(recordId: string): Promise<void> {
     <section class="assembly-record-section">
       <header>
         <span>共 {{ assembly.records.length }} 条记录</span>
-        <AppButton variant="ghost" size="small" :loading="assembly.recordsState === 'loading'" @click="assembly.loadRecords">
+        <AppButton variant="secondary" size="small" :loading="assembly.recordsState === 'loading'" @click="assembly.loadRecords">
           <template #leading><RotateCw :size="15" aria-hidden="true" /></template>刷新
         </AppButton>
       </header>

@@ -361,6 +361,16 @@ def _check_subpart_material(client, session_id, monkeypatch):
     from docx.oxml.ns import qn
     from docx.shared import Pt
     from PIL import Image, ImageDraw
+    from question_bank.parsers.type_detector import source_question_tasks
+
+    stem = (
+        "【概念解读】定义已给出，请回答下列问题：\n"
+        "【应用】（1）写出一个例子。\n"
+        "【拓展】（2）说明理由。"
+    )
+    assert [task.label for task in source_question_tasks(stem)] == ["应用（1）", "拓展（2）"]
+    with_question = stem.replace("定义已给出，", "计算这个值，然后")
+    assert [task.label for task in source_question_tasks(with_question)] == ["概念解读", "应用（1）", "拓展（2）"]
 
     # Two different formula images, with unique colours to detect a swapped or shared attachment.
     def picture(text, colour):
@@ -853,15 +863,16 @@ def _check_completion_batch_budget(db, bank):
 
     gateway = job.build_knowledge_link_gateway(SimpleNamespace(mock_mode=False, model='TEST-batch',
         _protocol_adapter=lambda: SimpleNamespace(responses=receive)), data_root=bank)
-    def run(job_id, allowance):
+    def run(job_id, allowance, *, held=()):
         context = SimpleNamespace(job_id=job_id, payload={'question_ids': [19, 20],
             'authorization': {'confirmed': True, 'classification_request_limit': allowance}},
             report=lambda *args: None, is_cancel_requested=lambda: False)
         return job._complete_intake_classification(context=context, question_bank_db_path=db, data_root=bank,
-            link_gateway=gateway, taxonomy_governance=object(), prior_summary={})
+            link_gateway=gateway, taxonomy_governance=object(), prior_summary={'uncertain_question_ids': held})
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(classification, 'build_completion_work', lambda *a, **kw: (work, catalogs))
+        patch.setattr(classification, 'build_completion_work', lambda db, root, ids, *args, **kw:
+            ([item for item in work if item['question_id'] in ids], catalogs))
         patch.setattr(classification, 'save_marker', lambda conn, qid, marker: saved.append(marker))
         patch.setattr(classification, 'apply_completion', lambda *a, **kw: [])
         first = run(801, 1)
@@ -871,6 +882,10 @@ def _check_completion_batch_budget(db, bank):
         assert set(sent[0]['candidate_catalogs']) == set(catalogs) and len(saved) == 11
         recovered = run(802, 0)
         assert recovered['reused_saved_response'] == 1 and recovered['requests_sent'] == 0 and len(sent) == 1
+
+        # A disconnected B batch cannot be silently retried by the six-volume stage.
+        assert run(805, 1, held=[20])['requests_sent'] == 1
+        assert [q['question_id'] for q in sent.pop()['questions']] == [19]
 
         # Both fields together exceed the limit, while each complete field fits.
         catalogs.update(knowledge=catalog('k', 1090, 340), skills=catalog('s', 350, 520))
@@ -1489,19 +1504,18 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     ])
 
     # 单文件内的答案也有独立题号，上传与重进时使用同一匹配结果。
-    paper_only = client.post(
-        f"/api/sessions/{session_id}/config/sources",
-        content=_pdf_bytes([
-            ((72, 72), "1. What is 1+1? A.1 B.2"),
-            ((72, 100), "2. What is 2+2? A.3 B.4"),
-            ((72, 190), "参考答案"), ((72, 220), "1. B"),
-        ]),
-        headers={"x-upload-filename": "paper.pdf"},
-    )
+    combined_pdf = _pdf_bytes([
+        ((72, 72), "1. What is 1+1? A.1 B.2"),
+        ((72, 100), "2. What is 2+2? A.3 B.4"),
+        ((72, 190), "参考答案"), ((72, 220), "1. B"),
+    ])
+    sources_url = f"/api/sessions/{session_id}/config/sources"
+    paper_only = client.post(sources_url, content=combined_pdf, headers={"x-upload-filename": "paper.pdf"})
     assert paper_only.status_code == 201
     assert paper_only.json()["answer_filename"] is None
     assert [(row["question_id"], row["answer_present"])
             for row in paper_only.json()["questions"]] == [("Q1", True), ("Q2", False)]
+    assert [row["question_type"] for row in paper_only.json()["questions"]] == ["pending", "pending"]
     single_dir = (
         tmp_path / "uploaded" / "config_sources" / f"session-{session_id}"
         / paper_only.json()["source_id"]
@@ -1513,6 +1527,113 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     assert reopened_source["source_revision"] == paper_only.json()["source_revision"]
     assert [(row["question_id"], row["answer_present"])
             for row in reopened_source["questions"]] == [("Q1", True), ("Q2", False)]
+
+    # 本机采用中断时，同一次整卷识读沿用已保存的返回，不会再次计费。
+    from types import SimpleNamespace
+
+    read_headers = {"x-upload-filename": "paper.pdf", "x-source-read-token": "f" * 32}
+    read_calls = []
+    read_schema = {}
+
+    def whole_paper_reply(**request):
+        request["_record_attempt"](1)
+        read_calls.append(request["request_id"])
+        read_schema.update(request["kwargs"]["text"]["format"]["schema"]["$defs"])
+        items = [
+            {"number": 1, "question_lines": ["What is 1+1? A.1 B.2"],
+             "answer_lines": ["B", r"$1+1=2\ (\text{B})$"], "answer_pages": [1]},
+            {"number": 2, "question_lines": ["What is 2+2? A.3 B.4"], "answer_lines": [], "answer_pages": []},
+        ]
+        return {"output_text": json.dumps({"paper_title": "TEST", "declared_total": None, "general_notes": [],
+            "questions": [dict(item, kind="其他", max_score=None, question_pages=[1], figures=[],
+                               review_notes=["TEST 模型的额外数学点评"])
+                          for item in items]}), "status": "completed"}
+
+    def interrupt_adoption(*args):
+        raise OSError("TEST local source activation interrupted")
+
+    with monkeypatch.context() as patch_read:
+        patch_read.setattr("backend.jobs.default_handlers._active_llm_settings", lambda: SimpleNamespace(
+            api_key="TEST-key", config_api_key="TEST-key", config_model="TEST-model",
+            config_base_url="https://api.openai.com/v1", policy_profile={},
+        ))
+        patch_read.setattr("backend.config_workspace.whole_paper_read.LLMProtocolAdapter",
+                           lambda *_args: SimpleNamespace(responses=whole_paper_reply))
+        with monkeypatch.context() as patch_save:
+            patch_save.setattr(ConfigSourceService, "_activate_source_locked", interrupt_adoption)
+            interrupted = client.post(sources_url, content=combined_pdf, headers=read_headers)
+        assert interrupted.status_code == 422
+        assert client.get(sources_url + "/active").json()["source_id"] == reopened_source["source_id"]
+        recovered = client.post(sources_url, content=combined_pdf, headers=read_headers)
+        assert recovered.status_code == 201
+        assert recovered.json()["read_method"] == "whole_paper"
+        assert [(row["question_id"], row["answer_present"]) for row in recovered.json()["questions"]] == [
+            ("Q1", True), ("Q2", False),
+        ]
+        assert [row["question_type"] for row in recovered.json()["questions"]] == ["pending", "pending"]
+        assert all(not row["parse_warnings"] for row in recovered.json()["questions"])
+        assert "review_notes" not in read_schema["_Question"]["properties"]
+        assert "image_description" not in read_schema["_Figure"]["properties"]
+        reopened = client.get(sources_url + "/active")
+        assert reopened.status_code == 200 and reopened.json() == recovered.json()
+        assert client.post(sources_url, content=combined_pdf, headers=read_headers).json()["source_id"] == recovered.json()["source_id"]
+        assert read_calls == [read_headers["x-source-read-token"]]
+        from docx.oxml import parse_xml
+        from question_bank.importers.batch_importer import _freeze_source_answer_blocks
+
+        read_source = service.load_active_record(session_id=session_id)
+        answer_blocks = read_source.bank_source_material()["1"]["answer_blocks"]
+        stored = _freeze_source_answer_blocks(answer_blocks)
+        math_text = "".join(text for block in stored
+                            for text in parse_xml(block["xml"]).xpath(".//m:oMath//m:t/text()"))
+        assert math_text == "1+1=2 (B)"
+
+        from io import BytesIO
+        from docx import Document
+        from PIL import Image
+
+        def word_with_figure(text, color):
+            figure = BytesIO()
+            Image.new("RGB", (24, 16), color).save(figure, "PNG")
+            doc = Document()
+            paragraph = doc.add_paragraph(text)
+            paragraph.add_run().add_picture(BytesIO(figure.getvalue()))
+            output = BytesIO()
+            doc.save(output)
+            return output.getvalue(), figure.getvalue()
+
+        word, stem_figure = word_with_figure("1. 如图，选择正确图形。 A.", "red")
+        key, answer_figure = word_with_figure("1. 【答案】A", "blue")
+
+        def word_read(_paper, _answer, *, record_attempt, **_options):
+            record_attempt(1)
+            return {"status": "completed", "finish_reason": "stop", "raw": json.dumps({
+                "paper_title": "TEST", "declared_total": None, "general_notes": [],
+                "questions": [{"number": 1, "kind": "其他", "max_score": None,
+                    "question_pages": [1], "answer_pages": [1],
+                    "question_lines": ["如图，选择正确图形。 A.[[FIG:q1-I01]]"],
+                    "answer_lines": ["【答案】A[[FIG:a1-I01]]"],
+                    "figures": [{"ref": ref, "document": role, "page": 1, "box1000": [0, 0, 1000, 1000]}
+                        for ref, role in (("q1-I01", "paper"), ("a1-I01", "answer"))]}],
+            })}
+
+        patch_read.setattr("backend.config_workspace.whole_paper_read.request_read", word_read)
+        read_word = client.post(sources_url, content=word + key, headers={
+            "x-upload-filename": "paper.docx", "x-answer-filename": "key.docx",
+            "x-answer-size": str(len(key)), "x-source-read-token": "e" * 32,
+        })
+        assert read_word.status_code == 201, read_word.text
+        assert read_word.json()["questions"][0]["question_type"] == "pending"
+        request = {k: read_word.json()[k] for k in ("source_id", "source_revision")}
+        word_materials = client.post(f"{session_url}/config/generation-preview?include_material=true",
+                                     json={**request, "expected_question_count": 1})
+        assert word_materials.status_code == 200, word_materials.text
+        material = word_materials.json()["materials"]["Q1"]
+        assert "A.〔题图1〕" in material["question_text"]
+        assert "A〔答案图1〕" in material["answer_text"]
+        urls = {asset["asset_id"]: asset["asset_url"] for asset in read_word.json()["assets"]}
+        assert client.get(urls[material["question_assets"][0]]).content == stem_figure
+        assert client.get(urls[material["answer_assets"][0]]).content == answer_figure
 
     uploaded = client.post(
         f"/api/sessions/{session_id}/config/sources",
@@ -2463,10 +2584,15 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
         "exam_intake_complete": False,
         "intake_link_question_ids": [101, 102],
         "intake_link_plan": intake_link_plan(2),
+        "intake_uncertain_link_question_ids": [3, 4],
+        "intake_uncertain_link_plan": intake_link_plan(2),
     })
     assert client.post(f"/api/sessions/{session_id}/config/generate/retry",
         json={"source_job_id": gapped.id, "local_only": True,
               "link_authorization": {**intake_link_plan(1), "confirmed": True}}).status_code == 409
+    assert client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": gapped.id, "local_only": True, "link_authorization": {
+            **confirmed_plan, "uncertain_question_ids": [1, 4]}}).status_code == 409
     paid = client.post(f"/api/sessions/{session_id}/config/generate/retry",
         json={"source_job_id": gapped.id, "local_only": True,
               "link_authorization": dict(confirmed_plan),
@@ -2474,6 +2600,22 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
     assert paid.status_code == 202
     paid_job = manager.get(paid.json()["id"])
     assert paid_job.payload["link_authorization"] == confirmed_plan
+    # A second old task can resume both groups together. A source task accepts one continuation.
+    previous = manager.get(gapped.id)
+    gapped = manager.store.create_job("config_generation", dict(source.payload))
+    manager.store.finish(gapped.id, "succeeded", result=previous.result)
+    combined = {**intake_link_plan(2, pending_count=2), "confirmed": True,
+                "include_pending_links": True, "uncertain_question_ids": [3, 4]}
+    for budget in [confirmed_plan["request_limit"], combined["request_limit"] + 1]:
+        stale = client.post(f"/api/sessions/{session_id}/config/generate/retry",
+            json={"source_job_id": gapped.id, "local_only": True,
+                  "link_authorization": {**combined, "request_limit": budget}})
+        assert stale.status_code == 409
+    resumed = client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": gapped.id, "local_only": True, "link_authorization": combined})
+    assert resumed.status_code == 202, resumed.text
+    assert manager.get(resumed.json()["id"]).payload["link_authorization"] == combined
+
 
 
 
@@ -2620,6 +2762,7 @@ def _exam_intake_flow__source(tmp_path: Path, session_id: int, *, questions: int
     paper = Document()
     answer = Document()
     paper.add_paragraph(f'八年级数学上学期试卷（全卷共{questions}题）')
+    paper.add_paragraph('一、选择题')
     answer.add_paragraph('参考答案')
     for index, text in enumerate(_EXAM_FLOW__TEXTS[:questions], start=1):
         paper.add_paragraph(f'{index}. {text}')
@@ -2724,9 +2867,7 @@ def _exam_flow__b_reply(kind, kwargs, prompt):
                     terms = [t for t in terms
                              if t.rsplit('_t', 1)[-1].isdigit()]
                 elif field == 'ability':
-                    units.append({'field': field, 'point_id': '', 'term_ids': [], 'role': 'direct',
-                                  'reason': '本题只要求辨认无理数，完整能力词表没有贴切的主要能力。'})
-                    continue
+                    raise AssertionError('能力分类不得进入六册付费请求')
                 else:
                     terms = _exam_flow__terms(
                         {'candidate_catalogs': {field: catalogs.get(field)}},
@@ -2795,6 +2936,26 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     def a_reply(kind, kwargs, prompt):
         if kind == 'A':
             state['a'] += 1
+            questions = prompt['questions']
+            if all(q['question_id'] in {7, 8} and q.get('repair_context') for q in questions):
+                from copy import deepcopy
+                corrected = []
+                for question in questions:
+                    if question['question_id'] == 7:
+                        assert question['dependency_choices'] == {'part-1-step-1': []}
+                        assert question['repair_context']['previous_result'] == state['seventh_original']
+                        corrected.append({'question_id': 7, 'dependencies': {'part-1-step-1': []}})
+                    else:
+                        repair = question['repair_context']
+                        assert repair['allowed_changes'] == ['solution_evidence.parts[0].evidence_points[0].answer_kind']
+                        result = deepcopy(repair['previous_result'])
+                        result['solution_evidence']['parts'][0]['evidence_points'][0]['answer_kind'] = 'fixed'
+                        result['solution_evidence']['auxiliary_rules'] = ['TEST-额外改动']
+                        corrected.append(result)
+                return json.dumps({'results': corrected})
+            for question in questions:
+                assert question['exam_source'] is True
+                assert not {'source_tasks', 'expected_part_count', 'explicit_part_labels', 'response_shape'} & question.keys()
             items = [_exam_flow__a_item(q['question_id'])
                      for q in prompt['questions']]
             for item in items:
@@ -2808,6 +2969,13 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                     'primary_type_id': '',
                     'secondary_type_ids': [],
                     'reason': 'TEST-已核对全部候选题型无合适项'}
+                if item['question_id'] == 7:
+                    item['solution_evidence']['parts'][0]['evidence_points'][0]['depends_on'] = ['part-1-step-2']
+                    item['solution_evidence']['auxiliary_rules'] = ['TEST-只修步骤引用']
+                    state['seventh_original'] = item
+                if item['question_id'] == 8:
+                    item['solution_evidence']['parts'][0]['evidence_points'][0]['answer_kind'] = 'TEST-invalid'
+                    item['solution_evidence']['auxiliary_rules'] = ['TEST-保留原件']
                 if state['regenerate']:
                     point = item['solution_evidence']['parts'][0]['evidence_points'][0]
                     point["equivalent_rules"] = ["TEST-接受小写 b"]
@@ -2827,6 +2995,16 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                 return '{"results": [{"question_id": "Q1", '  # unrepairable
             return json.dumps({'results': items}, ensure_ascii=False)
         body = _exam_flow__b_reply(kind, kwargs, prompt)
+        if kind == 'B':
+            from httpx import RemoteProtocolError
+            batch = json.loads(prompt.split('\n')[-1])
+            ids = [q['question_id'] for q in batch['questions']]
+            if 'lost_ids' not in state:
+                state['lost_ids'] = ids
+                raise RemoteProtocolError('TEST-lost-link-response')
+            if batch.get('confirmed_retry_job_id'):
+                assert batch.get('round') == 2 and ids == state['lost_ids']
+                state['lost_resends'] = state.get('lost_resends', 0) + 1
         # The same questions stay missing across the B retries. The later
         # classification reply may fill them once the paid resume starts.
         if kind == 'B' and not state['regenerate']:
@@ -2849,7 +3027,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         f"/api/sessions/{session_id}/config/generation-preview", json=request)
     assert preview.status_code == 200, preview.text
     request["link_authorization"] = {
-        **preview.json()["link_plan"], "confirmed": True}
+        **preview.json()["link_plan"], "confirmed": True, "retry_uncertain_once": True}
     submitted = client.post(
         f"/api/sessions/{session_id}/config/generate-from-source", json=request)
     assert submitted.status_code == 202, submitted.text
@@ -2905,14 +3083,28 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         for question in call['prompt']['questions']
     }
     assert retried_questions == set(failed_ids + unsent)
+    assert set(manager.get(retry_job.id).result['failed_question_ids']) == {'Q7', 'Q8'}
+    before_dependency_repair = len(calls)
+    corrected = client.post(f"/api/sessions/{session_id}/config/generate/retry",
+        json={"source_job_id": retry_job.id, "retry_question_ids": ["Q7", "Q8"]})
+    assert corrected.status_code == 202, corrected.text
+    retry_job = manager.get(corrected.json()["id"])
+    manager.wait(retry_job.id, timeout=120)
+    assert [[q['question_id'] for q in call['prompt']['questions']] for call in calls[before_dependency_repair:]
+            if call['kind'] == 'A'] == [[7, 8]]
     blocked = manager.get(retry_job.id).result
     assert blocked.get('exam_intake_complete') is False
     plan = blocked.get('intake_link_plan')
     assert plan and int(plan.get('request_limit') or 0) >= 1
     assert set(blocked['exam_intake_failed_source_refs']) == {'Q1', 'Q9'}
     assert set(blocked['intake_link_question_ids']) == {1, 9}
+    assert state['lost_resends'] == 1 and not blocked.get('intake_uncertain_link_question_ids')
     staged = generation.load_config_generation_input(tmp_path / "uploaded", retry_job.payload["input_id"])
     saved = generation._load_staged_generation_analysis(tmp_path / "uploaded", staged, session_id)
+    seventh = saved.bundle.get('Q7').solution_evidence
+    assert not seventh.parts[0].evidence_points[0].depends_on
+    assert list(seventh.auxiliary_rules) == ['TEST-只修步骤引用']
+    assert list(saved.bundle.get('Q8').solution_evidence.auxiliary_rules) == ['TEST-保留原件']
     question_one = next(item for item in saved.bundle.items if item.source_question_ref == 'Q1')
     assert question_one.taxonomy_audit['tag_quality_status'] == 'complete'
     assert question_one.solution_evidence.parts[0].canonical_answer == 'B'
@@ -2924,8 +3116,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         dict(note, reviewed=False) for note in with_notes.reference_process_notes]
     qb_path = tmp_path / "data" / "databases" / "question_bank.db"
     with connect(qb_path) as connection:
-        ability = markers(connection, [1])[1][('ability', '')]
-        assert ability['state'] == 'missing'
+        assert markers(connection, [1])[1][('ability', '')]['state'] == 'reviewed_empty'
         assert not connection.execute(
             "SELECT 1 FROM question_tags WHERE question_id=1 AND tag_type='ability'").fetchone()
 
@@ -3017,9 +3208,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert completed.result.get("exam_intake_complete") is True, (completed.error, completed.result)
     assert len(calls) == calls_before_receiving
     with connect(qb_path) as connection:
-        ability = markers(connection, [1])[1][('ability', '')]
-        assert ability['state'] == 'no_match' and ability['full_scope']
-        assert '只要求辨认无理数' in ability['reason']
+        assert markers(connection, [1])[1][('ability', '')]['state'] == 'reviewed_empty'
         assert not connection.execute(
             "SELECT 1 FROM question_tags WHERE question_id=1 AND tag_type='ability'").fetchone()
     assert completed.status == "failed" and completed.result["outcome"] == "complete"

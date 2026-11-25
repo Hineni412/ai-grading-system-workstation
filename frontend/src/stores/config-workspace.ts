@@ -8,6 +8,8 @@ import {
   fetchConfigEditor,
   fetchConfigSource,
   fetchLatestConfigGenerationJob,
+  fetchConfigGenerationPreview,
+  QUESTION_TYPES,
   type ConfigGenerationRequest,
   type ConfigSourceDuplicateItem,
   type GenerationMode,
@@ -26,6 +28,27 @@ import {
 } from '../api/config-workspace'
 import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
 import { useJobStore } from './jobs'
+import { chapterTypeCostNote } from '../api/question-bank'
+import { useConfirm } from '../composables/useConfirm'
+
+export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string): Promise<boolean> {
+  const preview = await fetchConfigGenerationPreview(sessionId, request)
+  const plan = preview.link_plan
+  let retryLostBatch = true
+  const { confirm } = useConfirm()
+  const stages = plan ? `补关联最多 ${plan.request_limit} 次。只有还缺分类的题才会自动查六册词表，最多 ${plan.classification_request_limit} 次，无需再次确认。` : ''
+  if (!await confirm({
+    title: `确认${label}？`, confirmLabel: label,
+    message: `本次${plan ? `共 ${plan.question_count} 道题，` : ''}首次分析最多 ${preview.analysis_request_estimate} 次请求。${chapterTypeCostNote(preview)}${stages}按实际请求计费。`,
+    option: plan?.request_limit ? {
+      label: '补关联时若因断线或超时未收到回答，允许该批在上述上限内自动重发一次。原请求也可能计费。',
+      checked: true, onChange: (checked) => { retryLostBatch = checked },
+    } : undefined,
+  })) return false
+  if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
+  if (plan) request.link_authorization = { ...plan, confirmed: true, ...(retryLostBatch && plan.request_limit ? { retry_uncertain_once: true } : {}) }
+  return true
+}
 
 export const CONFIG_WORKSPACE_STORAGE_KEY = 'ai-grading:config-workspace:v1'
 export type ConfigPhase = 'draft' | 'source' | 'generation' | 'editor'
@@ -179,8 +202,7 @@ function validDecision(value: unknown): value is QuestionDecision {
   ])
   if (Object.keys(item).some((key) => !allowedKeys.has(key))) return false
   if (item.question_type !== undefined
-    && !['choice', 'fill_blank', 'calculation', 'proof', 'comprehensive']
-      .includes(String(item.question_type))) return false
+    && !(QUESTION_TYPES as readonly string[]).includes(String(item.question_type))) return false
   if (item.answer_confirmed !== undefined && typeof item.answer_confirmed !== 'boolean') return false
   if (item.answer_override !== undefined && item.answer_override !== null
     && typeof item.answer_override !== 'string') return false

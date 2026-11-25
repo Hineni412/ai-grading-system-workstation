@@ -98,7 +98,7 @@ function returnToRoster(event: Event) {
               <span class="student-overview__mastery">{{ formatPercent(point.mastery) }}</span>
             </li>
           </ul>
-          <button v-if="items.length > previewCount" type="button" class="student-overview__toggle"
+          <button v-if="items.length > previewCount" type="button" class="student-overview__toggle app-disclosure"
             :aria-expanded="expanded[tier]" :aria-controls="`${listId}-${tier}`" @click="expanded[tier] = !expanded[tier]">
             {{ expanded[tier] ? '收起' : `展开其余 ${items.length - previewCount} 项` }}
             <ChevronDown :size="14" aria-hidden="true" />

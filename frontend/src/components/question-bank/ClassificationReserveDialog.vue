@@ -248,7 +248,7 @@ onBeforeUnmount(() => {
         <dl v-if="current.definition" class="qb-classification-definition"><dt>定义</dt><dd>{{ current.definition }}</dd><dt>纳入</dt><dd>{{ current.include_scope }}</dd><dt>排除</dt><dd>{{ current.exclude_scope }}</dd></dl>
         <TCheckbox v-if="current.action !== 'keep'" class="qb-classification-check" :checked="selected.includes(current.id)" @change="toggle(current.id)">确认这一组{{ current.action === 'new' ? '，发布新词条并关联题目' : current.action === 'not_applicable' ? '，无需独立关键步骤，退出待归类' : '，使用已有分类关联题目' }}</TCheckbox>
         <h4>归并依据 · {{ current.question_count }} 道不同题目</h4>
-        <ul class="qb-evidence-list"><li v-for="entry in current.evidence" :key="entry.id"><button type="button" class="qb-link" @click="emit('openQuestion', entry.question_id)">{{ questionMeta?.[String(entry.question_id)] ? (questionMeta[String(entry.question_id)]!.paper+' · 第 '+questionMeta[String(entry.question_id)]!.number+' 题') : ('查看题目 '+entry.question_id) }}</button><span>{{ entry.target || '按题面与判定资料归并' }}</span></li></ul>
+        <ul class="qb-evidence-list"><li v-for="entry in current.evidence" :key="entry.id"><button type="button" class="qb-link app-text-action" @click="emit('openQuestion', entry.question_id)">{{ questionMeta?.[String(entry.question_id)] ? (questionMeta[String(entry.question_id)]!.paper+' · 第 '+questionMeta[String(entry.question_id)]!.number+' 题') : ('查看题目 '+entry.question_id) }}</button><span>{{ entry.target || '按题面与判定资料归并' }}</span></li></ul>
       </section>
     </div>
     <template v-else-if="pendingPreparation">

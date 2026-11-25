@@ -84,16 +84,16 @@ function highlightParts(text: string): Array<{ value: string; hit: boolean }> {
             @click="roster.selectStudent(student.id)"
           >
             <span class="student-ledger__code"><template v-for="(part, i) in highlightParts(student.student_code)" :key="i"><mark v-if="part.hit">{{ part.value }}</mark><template v-else>{{ part.value }}</template></template></span>
-            <strong class="student-ledger__name"><template v-for="(part, i) in highlightParts(student.name)" :key="i"><mark v-if="part.hit">{{ part.value }}</mark><template v-else>{{ part.value }}</template></template></strong>
+            <strong class="student-ledger__name app-action-label"><template v-for="(part, i) in highlightParts(student.name)" :key="i"><mark v-if="part.hit">{{ part.value }}</mark><template v-else>{{ part.value }}</template></template></strong>
             <svg class="student-ledger__edit-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" /><path d="m15 5 4 4" /></svg>
           </button>
         </div>
       </section>
     </div>
     <div v-if="roster.workspace && roster.workspace.total_pages > 1" class="student-pagination">
-      <AppButton variant="ghost" :disabled="roster.workspace.page <= 1" @click="roster.load({ page: roster.workspace.page - 1 })">上一页</AppButton>
+      <AppButton variant="secondary" :disabled="roster.workspace.page <= 1" @click="roster.load({ page: roster.workspace.page - 1 })">上一页</AppButton>
       <span>第 {{ roster.workspace.page }} / {{ roster.workspace.total_pages }} 页</span>
-      <AppButton variant="ghost" :disabled="roster.workspace.page >= roster.workspace.total_pages" @click="roster.load({ page: roster.workspace.page + 1 })">下一页</AppButton>
+      <AppButton variant="secondary" :disabled="roster.workspace.page >= roster.workspace.total_pages" @click="roster.load({ page: roster.workspace.page + 1 })">下一页</AppButton>
     </div>
   </section>
 </template>

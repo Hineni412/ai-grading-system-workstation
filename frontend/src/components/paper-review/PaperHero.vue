@@ -60,7 +60,10 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
       <div class="pr-issues">
         <h2>{{ issueRows.length ? `需关注 ${issueRows.length} 项` : '未发现需关注的问题' }}</h2>
         <p class="pr-hero-meta">
-          <span class="pr-hint">{{ review.students }} 名完整评分学生 · {{ review.items.length }} 个评分项</span>
+          <span class="pr-sample-meta">
+            <span class="pr-hint">参考人数 {{ review.students }} 名（完整评分） · {{ review.items.length }} 个评分项</span>
+            <span v-if="review.small_sample" class="pr-sample-note">人数较少，区分度等指标仅供参考</span>
+          </span>
           <span class="pr-hint" title="整题总分的内部一致性（Cronbach α，按整题计算），不计入需关注">{{ alphaLine }}</span>
           <span v-if="cls" class="pr-hint">需关注判定按全场计算</span>
           <span v-if="naCount" class="pr-hint">{{ naCount }} 项数据不足，未判定</span>

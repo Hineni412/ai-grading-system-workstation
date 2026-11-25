@@ -919,7 +919,7 @@ watch(markByItem, () => {
                 :disabled="submitting"
                 @click="resetDraft"
               >撤销修改</AppButton>
-              <AppButton
+              <AppButton class="is-danger"
                 v-if="submitFailed === 'conflict'"
                 variant="ghost"
                 size="small"

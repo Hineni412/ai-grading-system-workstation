@@ -264,7 +264,7 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
           <i class="review-question-chip__progress"><i :style="{ width: `${(question.teacher_confirmed_count ?? 0) / (question.total_count || 1) * 100}%` }" /></i>
         </button>
       </nav>
-      <button type="button" class="review-question-next" :disabled="!questions.some(q => pendingCount(q) > 0)" @click="nextPendingQuestion">下一道待处理 ›</button>
+      <AppButton variant="secondary" size="small" type="button" class="review-question-next" :disabled="!questions.some(q => pendingCount(q) > 0)" @click="nextPendingQuestion">下一道待处理 ›</AppButton>
     </div>
 
     <div class="review-batch-toolbar" aria-label="批量复核筛选">

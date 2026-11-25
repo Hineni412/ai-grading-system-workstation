@@ -176,7 +176,7 @@ onBeforeUnmount(() => controller?.abort())
       <DialogContent class="sc-review qb-import-dialog" :aria-describedby="undefined" @close-auto-focus="restoreFocus">
         <header class="sc-review__header">
           <DialogTitle as="h2">审核关键步骤候选</DialogTitle>
-          <button class="qb-link" aria-label="关闭审核面板" @click="emit('close')">关闭</button>
+          <button class="qb-link app-text-action" aria-label="关闭审核面板" @click="emit('close')">关闭</button>
         </header>
         <nav class="sc-review__tabs" aria-label="候选分组">
           <button type="button" :class="{ 'is-active': tab === 'pending' }" @click="tab = 'pending'">待审核 ({{ pending.length }})</button>
@@ -185,7 +185,7 @@ onBeforeUnmount(() => controller?.abort())
         </nav>
         <p v-if="loading" role="status">正在读取关键步骤候选…</p>
         <p v-if="globalNotice" role="status" class="sc-review__note">{{ globalNotice }}</p>
-        <p v-if="error" role="alert" class="qb-feedback is-error">{{ error }} <button class="qb-link" @click="load">重试</button></p>
+        <p v-if="error" role="alert" class="qb-feedback is-error">{{ error }} <AppButton variant="secondary" size="small" class="qb-link" @click="load">重试</AppButton></p>
         <div v-if="data" class="sc-review__body">
           <template v-if="tab === 'pending'">
             <p v-if="!pending.length" class="sc-review__empty">当前没有待审核的关键步骤候选。</p>

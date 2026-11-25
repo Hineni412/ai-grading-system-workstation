@@ -38,6 +38,10 @@ function setPreviewMode(mode: 'student' | 'teacher'): void {
 
 // 题号与轨道按卷面显示顺序编号（与导出的卷面阅读顺序一致）。
 const displayQuestions = computed(() => sheetSections.value.flatMap((section) => section.questions))
+const missingQuestions = computed(() => {
+  const missing = new Set(assembly.missingQuestionIds)
+  return assembly.draft.order_ids.flatMap((id, index) => missing.has(id) ? [{ id, position: index + 1 }] : [])
+})
 const visibleAnswers = ref(SHEET_CHUNK_SIZE)
 const displayIndexById = computed(() => {
   const map = new Map<number, number>()
@@ -307,22 +311,6 @@ onBeforeUnmount(() => observer?.disconnect())
           >
             <span class="aps-q__num">{{ displayIndexById.get(question.id) }}.</span>
             <span class="aps-q__handle" aria-hidden="true">⋮⋮</span>
-            <div class="aps-tools">
-              <AppIconButton size="small"
-                type="button"
-                :label="`上移第 ${displayIndexById.get(question.id)} 题`"
-                :disabled="!canMoveDisplay(question, -1)"
-                @click="moveDisplay(question, -1)"
-              ><ArrowUp :size="16" aria-hidden="true" /></AppIconButton>
-              <AppIconButton size="small"
-                type="button"
-                :label="`下移第 ${displayIndexById.get(question.id)} 题`"
-                :disabled="!canMoveDisplay(question, 1)"
-                @click="moveDisplay(question, 1)"
-              ><ArrowDown :size="16" aria-hidden="true" /></AppIconButton>
-              <button v-if="swap" type="button" @click="emit('replace', question.id)">换一题</button>
-              <button type="button" @click="assembly.removeQuestion(question.id)">移出</button>
-            </div>
             <div class="aps-q__stem">
               <QuestionContentRenderer
                 :blocks="stripStemBlocks(question.rich_content?.question_blocks)"
@@ -334,6 +322,25 @@ onBeforeUnmount(() => observer?.disconnect())
                 dense
               />
             </div>
+            <details class="aps-tools">
+              <summary :aria-label="`第 ${displayIndexById.get(question.id)} 题的更多操作`">更多操作</summary>
+              <div class="aps-tools__actions">
+                <AppIconButton size="small"
+                  type="button"
+                  :label="`上移第 ${displayIndexById.get(question.id)} 题`"
+                  :disabled="!canMoveDisplay(question, -1)"
+                  @click="moveDisplay(question, -1)"
+                ><ArrowUp :size="16" aria-hidden="true" /></AppIconButton>
+                <AppIconButton size="small"
+                  type="button"
+                  :label="`下移第 ${displayIndexById.get(question.id)} 题`"
+                  :disabled="!canMoveDisplay(question, 1)"
+                  @click="moveDisplay(question, 1)"
+                ><ArrowDown :size="16" aria-hidden="true" /></AppIconButton>
+                <AppButton v-if="swap" type="button" size="small" variant="ghost" @click="emit('replace', question.id)">换一题</AppButton>
+                <AppButton type="button" size="small" variant="ghost" class="is-danger" @click="assembly.removeQuestion(question.id)">移出</AppButton>
+              </div>
+            </details>
             <p v-if="metaOn" class="aps-meta">{{ metaLine(question) }}</p>
             <p
               v-for="violation in violationsFor(question.id)"
@@ -353,7 +360,7 @@ onBeforeUnmount(() => observer?.disconnect())
               <QuestionAnswerPreview :title="`试卷第 ${displayIndexById.get(question.id)} 题`" :question="question" />
             </div>
           </div>
-          <p v-if="!section.questions.length" class="aps-empty">拖到这里</p>
+          <p v-if="!section.questions.length && (section.id !== 'all' || !missingQuestions.length)" class="aps-empty">拖到这里</p>
           <button
             v-if="section.questions.length > visibleCount(section.id)"
             type="button"
@@ -361,7 +368,15 @@ onBeforeUnmount(() => observer?.disconnect())
             @click="expandSection(section.id)"
           >加载更多题目（还有 {{ section.questions.length - visibleCount(section.id) }} 题）</button>
         </section>
-        <StatePanel v-if="!assembly.orderedQuestions.length" kind="empty" title="试卷篮为空" description="去题库选题。" />
+        <ul v-if="missingQuestions.length" class="aps-missing-list print:hidden" aria-label="草稿中不可用的题目">
+          <li v-for="question in missingQuestions" :key="question.id">
+            <strong>草稿第 {{ question.position }} 题</strong>
+            <span>题目已不可用</span>
+            <AppButton class="is-danger" v-if="variant === 'page'" variant="ghost" size="small"
+              :aria-label="`移出草稿第 ${question.position} 题`" @click="assembly.removeQuestion(question.id)">移出</AppButton>
+          </li>
+        </ul>
+        <StatePanel v-if="!assembly.selectedQuestionCount" kind="empty" title="试卷篮为空" description="去题库选题。" />
       </article>
     </div>
   </div>

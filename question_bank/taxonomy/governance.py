@@ -2069,15 +2069,6 @@ class TaxonomyGovernance:
             )
         )
         has_query = any(query for query, _weight, _pairs in weighted_queries)
-        limits = {
-            "curriculum": 8,
-            "ability": 10,
-            "method": 32,
-            "thought": 20,
-            "model": 48,
-            "special_type": 16,
-        }
-
         query_weights = [(query_scores(query), weight)
                          for query, weight, _pairs in weighted_queries if query]
 
@@ -2186,8 +2177,7 @@ class TaxonomyGovernance:
                 selected = [
                     term
                     for _score, term in (
-                        eligible if dimension == "knowledge"
-                        else eligible[: limits[dimension]]
+                        eligible[:8] if dimension == "curriculum" else eligible
                     )
                 ]
             truncated[dimension] = len(eligible) > len(selected)

@@ -1,4 +1,5 @@
-# Test-only dependencies. Keep runtime packaging free of test tooling.
+# Development checks only. Keep runtime packaging free of these tools.
 execnet==2.1.2
 pytest==9.1.1
 pytest-xdist==3.8.0
+ruff==0.16.5

@@ -68,6 +68,13 @@ const canClearBatch = computed(() => selectedRows.value.length > 0 && selectedRo
 const backupRunning = computed(() => ops.preflightLoading || ops.submitting || Boolean(ops.activeJob && !TERMINAL_JOB_STATUSES.has(ops.activeJob.status)))
 const backupSucceeded = computed(() => ops.activeJob?.job_type === 'ops_backup' && ops.activeJob.status === 'succeeded')
 const backupDownloadAvailable = computed(() => backupSucceeded.value && typeof ops.activeJob?.result.download_url === 'string')
+const unknownResultInDialog = computed(() => dialog.value === 'restore-pick' || dialog.value === 'clear')
+const unknownResultNotice = {
+  tone: 'error',
+  title: '提交结果未知',
+  description: '请刷新状态，不要重复操作。',
+  actionLabel: '刷新状态',
+} as const
 const outcome = computed(() => {
   const messages = { prepared: '恢复已准备好，重启应用后生效。', restart_required: '恢复已准备好，重启应用后生效。', applying: '正在应用恢复，现在不能撤销，请等待结果。', applied: '恢复已生效。', rolled_back: '恢复未生效，系统已回退并保留原有数据。', failed: '恢复失败，未确认生效，请先刷新状态。', cancelled: '待执行恢复已撤销。' }
   return ops.operationState ? messages[ops.operationState.status] : ''
@@ -193,6 +200,10 @@ async function backup(full = false) {
   if (ops.preflight?.operation === 'backup') await ops.submitConfirmed(opsApi)
   await finalizeTerminalJob()
 }
+async function refreshBackupStatus() {
+  await jobs.initialize()
+  await ops.initialize(opsApi)
+}
 function openRestorePicker() {
   phrase.value = ''; dialogError.value = ''
   dialog.value = 'restore-pick'
@@ -286,7 +297,7 @@ onBeforeUnmount(() => controller.abort())
   <section class="settings-data" aria-label="数据部分">
     <div v-if="outcome || error || notice" class="settings-data-feedback">
       <div v-if="outcome" class="settings-outcome" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
-      <FeedbackBanner v-if="error" role="alert" tone="error" :description="error"><AppButton variant="ghost" size="small" :disabled="loading" @click="refreshStorage">刷新</AppButton></FeedbackBanner>
+      <FeedbackBanner v-if="error" role="alert" tone="error" :description="error"><AppButton variant="secondary" size="small" :disabled="loading" @click="refreshStorage">刷新</AppButton></FeedbackBanner>
       <FeedbackBanner v-if="notice" role="status" tone="success" :description="notice" />
     </div>
     <section class="settings-panel settings-maintenance" aria-labelledby="settings-maintenance-title">
@@ -307,13 +318,14 @@ onBeforeUnmount(() => controller.abort())
           <div class="settings-backup-actions">
             <AppButton variant="primary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
             <AppButton v-if="backupDownloadAvailable" variant="secondary" @click="downloadResult">下载</AppButton>
-            <AppButton variant="ghost" class="settings-danger-ghost" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton>
+            <AppButton variant="ghost" class="settings-danger-ghost is-danger" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton>
           </div>
+          <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog" class="w-fit max-w-full"
+            v-bind="unknownResultNotice" @action="refreshBackupStatus" />
           <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
           <div class="settings-backup-policy"><span class="settings-note">手动与自动备份默认共留最新 1 份</span><AppHelpTooltip label="备份保留规则"><p>手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p></AppHelpTooltip></div>
           <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
-          <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
-          <FeedbackBanner v-if="ops.resultUnknown" tone="error" description="提交结果未知，请刷新状态，不要重复操作。"><AppButton variant="ghost" size="small" @click="jobs.initialize().then(() => ops.initialize(opsApi))">刷新状态</AppButton></FeedbackBanner>
+          <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
         </section>
       </div>
     </section>
@@ -375,15 +387,17 @@ onBeforeUnmount(() => controller.abort())
           <div class="settings-restore-list"><table class="app-table settings-backups-table settings-backups-manage"><thead><tr><th>时间</th><th>原因</th><th class="is-num">大小</th><th>操作</th></tr></thead><tbody>
             <tr v-for="item in ops.backups" :key="item.filename"><td>{{ time(item.created_at) }}</td><td>{{ reasons[item.reason] ?? '未记录' }}</td><td class="is-num">{{ formatBytes(item.size_bytes) }}</td><td><div class="settings-row-actions"><AppButton v-if="item.kind === 'zip'" variant="secondary" size="small" :disabled="busy || ops.hasBlockingOperation || ops.submitting" @click="beginRestore(item)">恢复…</AppButton><Button variant="outline" size="icon-sm" type="button" title="删除这份备份" :aria-label="`删除 ${time(item.created_at)} 的备份`" :disabled="busy || ops.hasBlockingOperation || ops.submitting" @click="beginDeleteBackup(item)"><Trash2 :size="15" :stroke-width="1.8" aria-hidden="true" /></Button></div></td></tr>
           </tbody></table></div><p class="settings-note" style="margin-top:8px">重新做一份完整备份：生成一份不依赖旧备份的新备份，完成后旧备份会自动清理；需要几分钟，期间临时多占一份备份空间。</p><div class="settings-inline"><AppButton variant="secondary" :disabled="ops.hasBlockingOperation || ops.resultUnknown || busy" @click="backup(true)">重新做一份完整备份</AppButton></div>
-          <FeedbackBanner v-if="ops.backupsError" role="alert" tone="error" :description="ops.backupsError.message"><AppButton variant="ghost" size="small" @click="ops.refreshBackups(opsApi)">刷新</AppButton></FeedbackBanner><StatePanel v-else-if="!ops.backups.length" kind="empty" compact title="当前没有备份" />
-          <FeedbackBanner v-if="ops.actionError" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
+          <FeedbackBanner v-if="ops.backupsError" role="alert" tone="error" :description="ops.backupsError.message"><AppButton variant="secondary" size="small" @click="ops.refreshBackups(opsApi)">刷新</AppButton></FeedbackBanner><StatePanel v-else-if="!ops.backups.length" kind="empty" compact title="当前没有备份" />
+          <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
         </template>
         <template v-if="dialog === 'restore'"><p>用这份备份覆盖当前同名数据。重启应用后才生效，重启前可以撤销。</p><p class="settings-note">{{ ops.preflight?.summary.file_count ?? '—' }} 个文件 · {{ formatBytes(ops.preflight?.summary.total_expanded_bytes ?? ops.preflight?.summary.total_size_bytes ?? 0) }}</p></template>
         <template v-if="dialog === 'backup-delete' && backupToDelete"><p>删除 {{ time(backupToDelete.created_at) }} 的{{ backupReasonText(backupToDelete.reason) }}备份（{{ formatBytes(backupToDelete.size_bytes) }}）。删除后不能再用它恢复，其他备份和当前数据不受影响。</p></template>
+        <FeedbackBanner v-if="ops.resultUnknown && unknownResultInDialog" class="w-fit max-w-full"
+          v-bind="unknownResultNotice" @action="refreshBackupStatus" />
         <label v-if="dialog === 'clear' || dialog === 'restore'" class="settings-confirm-line"><span>输入「{{ dialog === 'clear' ? '确认清除' : '确认恢复' }}」继续</span><input v-model="phrase" class="app-input" data-testid="confirmation-phrase" autocomplete="off" :aria-label="dialog === 'clear' ? '输入确认清除' : '输入确认恢复'" :disabled="busy || ops.submitting" @keydown.enter.prevent="canSubmitDialog && submitDialog()"></label>
         <p v-if="busy" class="settings-inline" role="status"><progress class="settings-progress" />{{ progress || '正在清理…' }}</p>
-        <FeedbackBanner v-if="dialogError" role="alert" tone="error" :description="dialogError"><AppButton variant="ghost" size="small" :disabled="busy" @click="refreshCleanup">刷新</AppButton></FeedbackBanner>
-        <FeedbackBanner v-if="ops.actionError && dialog === 'clear'" role="alert" tone="error" :description="ops.actionError.message" />
+        <FeedbackBanner v-if="dialogError" role="alert" tone="error" :description="dialogError"><AppButton variant="secondary" size="small" :disabled="busy" @click="refreshCleanup">刷新</AppButton></FeedbackBanner>
+        <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown && dialog === 'clear'" role="alert" tone="error" :description="ops.actionError.message" />
         <template #footer><AppButton v-if="dialog === 'free'" variant="secondary" :disabled="busy" @click="closeDialog()">关闭</AppButton><template v-else><AppButton v-if="dialogReturn && (dialog === 'release' || dialog === 'clear')" variant="secondary" :disabled="busy" @click="backToFree">返回</AppButton><AppButton variant="secondary" :disabled="busy || ops.submitting" @click="cancelDialog">{{ dialog === 'restore-pick' ? '关闭' : '取消' }}</AppButton><AppButton v-if="dialog === 'restore'" variant="ghost" :disabled="busy || ops.submitting" @click="backToRestorePick">返回列表</AppButton><AppButton v-if="dialog === 'release' || dialog === 'clear' || dialog === 'legacy' || dialog === 'restore' || dialog === 'backup-delete'" :variant="dialog === 'clear' || dialog === 'restore' || dialog === 'backup-delete' ? 'danger' : 'primary'" data-testid="confirm-operation" :disabled="!canSubmitDialog" @click="submitDialog">{{ dialog === 'release' ? '删除扫描 PDF' : dialog === 'clear' ? '删除答卷图片' : dialog === 'legacy' ? '清理' : dialog === 'backup-delete' ? '删除' : '恢复' }}</AppButton></template></template>
     </AppDialog>
     <StorageCleanupDialog v-if="cleanupCategory" :key="cleanupCategory.key" :category="cleanupCategory.key" :label="cleanupCategory.label" @close="cleanupCategory = null" @done="cleanupDone" />

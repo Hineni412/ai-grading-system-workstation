@@ -761,7 +761,9 @@ def _content_stop(regions, start, next_mark):
     return next((pos for pos in regions["sections"] if start < pos < next_mark), next_mark)
 
 
-def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") -> list[dict]:
+def parse_pdf_question_blocks(
+    regions: dict, *, separate_answer_text: str = "", source_only: bool = False,
+) -> list[dict]:
     """Project question text from accepted anchors without re-detecting numbers."""
     from backend.document_parsing.question_blocks import (
         _ANSWER_BLOCK_LABEL, _ITEM_SCORE, _parse_inline_segment, _question_type_hints_from_section_headings,
@@ -816,7 +818,8 @@ def parse_pdf_question_blocks(regions: dict, *, separate_answer_text: str = "") 
         lines[0] = f"{number}. " + _MAIN_QUESTION_MARKER.sub("", lines[0], count=1)
         if answers.get(qid):
             lines += ["【答案】", *answers[qid]]
-        block = _parse_inline_segment(number, lines, {}, section_type=hints.get(str(number), ""))
+        block = _parse_inline_segment(number, lines, {}, section_type=hints.get(str(number), ""),
+                                      source_only=source_only)
         if block:
             if str(number) in section_scores and not _ITEM_SCORE.match(lines[0].strip()):
                 block["section_item_points"] = section_scores[str(number)]

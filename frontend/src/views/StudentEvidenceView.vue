@@ -295,11 +295,11 @@ onBeforeUnmount(() => {
           <div class="student-evidence__question-bar">
             <button
               type="button"
-              class="student-evidence__question-heading"
+              class="student-evidence__question-heading app-disclosure app-disclosure--row"
               :aria-expanded="expandedQuestions.includes(`${session.sessionId}:${question.questionId}`)"
               @click="toggleQuestion(`${session.sessionId}:${question.questionId}`)"
             >
-              <strong>{{ question.questionId }}</strong>
+              <strong class="app-disclosure-label">{{ question.questionId }}</strong>
               <span>{{ question.rows.length }} 人答错</span>
             </button>
             <button

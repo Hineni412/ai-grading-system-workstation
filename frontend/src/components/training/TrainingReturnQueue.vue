@@ -13,7 +13,7 @@ const emit = defineEmits<{ select: [id: string]; filter: [value: string]; next: 
   <nav class="return-queue" aria-label="回收答卷学生列表">
     <header><strong>学生 <span>{{ count }} 人</span></strong><TSelect v-select-input class="app-select" aria-label="学生队列筛选" :value="filter" @change="emit('filter', $event as string)"><TOption value="all" label="全部" /><TOption value="pending" label="需要处理" /><TOption value="done" label="已完成" /></TSelect></header>
     <div class="return-queue__rows"><template v-for="(row, i) in rows" :key="row.id"><p v-if="row.page && i === 0" class="return-queue__group">异常页</p><button type="button" :aria-pressed="selectedId === row.id" :data-row-id="row.id" @click="emit('select', row.id)"><span class="queue-row-heading"><strong>{{ row.page ? `上传文件第 ${row.page.upload_page_number} 页` : row.submission?.student_name || row.submission?.student_code || row.submission?.student_id }}</strong><StatusBadge :tone="row.tone" :label="row.label" /></span><small v-if="row.page">{{ issueLabel(row.page.issue_code) }}</small><small v-else>{{ row.submission?.class_id }} · {{ row.submission?.student_code }}<template v-if="row.record?.assessment"> · 达成 {{ resultTotals(row.record.assessment).met }}/{{ resultTotals(row.record.assessment).total }} 点</template></small><span v-if="row.stage === 'running'" class="queue-running" aria-hidden="true"><i /></span></button></template><p v-if="!rows.length" class="queue-empty">当前筛选没有答卷。</p></div>
-    <AppButton v-if="hasNext" variant="ghost" class="return-queue__next" @click="emit('next')">下一份待处理 ›</AppButton>
+    <AppButton v-if="hasNext" variant="secondary" class="return-queue__next" @click="emit('next')">下一份待处理 ›</AppButton>
   </nav>
 </template>
 <style scoped>

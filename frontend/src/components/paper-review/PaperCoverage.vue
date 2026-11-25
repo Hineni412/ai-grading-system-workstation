@@ -59,7 +59,7 @@ async function openReference(t: CoverageType) {
         <header><h3>{{ s.section }} · 选题效率 {{ pct(s.ratio,0) }}</h3><span class="pr-hint">本卷选了 {{ s.types.filter(t=>t.credit>0).length }} 个题型</span></header>
         <div class="pr-coverage-tiles">
           <div v-for="t in s.types.filter(t=>t.shown)" :key="t.key" class="pr-type-tile" :class="tileClass(t)">
-            <button class="pr-type-title" :disabled="t.credit>0" @click="openReference(t)">{{ t.name.replace(/^题型·/,'') }}</button>
+            <button class="pr-type-title app-text-action" :disabled="t.credit>0" @click="openReference(t)">{{ t.name.replace(/^题型·/,'') }}</button>
             <span class="pr-type-meta">{{ t.group_count }}套 · {{ tier(t.difficulty) }} · {{ priorText(t.prior) }}<b v-if="t.credit===.5">次要</b><b v-if="statusBadges[t.status]">{{ statusBadges[t.status] }}</b></span>
             <div v-if="t.credit>0" class="pr-type-ids" :title="ids(t).join('、')"><button v-for="id in parents(t)" :key="id" @click="$emit('go',id)">{{ id }}</button></div>
           </div>

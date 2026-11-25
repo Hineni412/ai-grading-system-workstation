@@ -171,7 +171,7 @@ function displayName(name: string): string {
         <StatePanel v-else-if="sameState === 'error'" kind="error" title="读取失败"><AppButton size="small" @click="loadSame">重试</AppButton></StatePanel>
         <ul v-else class="entrance-detail__list">
           <li v-for="item in (sameTab === 'ordinary' ? sameOrdinary : sameEntrance)" :key="item.question_id">
-            <button type="button" @click="showSame(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small v-if="item.difficulty != null">（难度 {{ item.difficulty }}）</small></button>
+            <button class="app-text-action" type="button" @click="showSame(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small v-if="item.difficulty != null">（难度 {{ item.difficulty }}）</small></button>
             <span class="entrance-detail__rel" :class="relationClass(item)">{{ relationText(item) }}</span>
           </li>
           <li v-if="!(sameTab === 'ordinary' ? sameOrdinary : sameEntrance).length" class="entrance-detail__meta">暂无同型题。</li>
@@ -185,7 +185,7 @@ function displayName(name: string): string {
         <StatePanel v-else-if="corrState === 'error'" kind="error" title="读取失败" />
         <ul v-else-if="corrTier" class="entrance-detail__list">
           <li v-for="item in corrItems" :key="item.question_id">
-            <button type="button" @click="showCorrespondent(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small>（{{ item.region }} · {{ item.year }}）</small></button>
+            <button class="app-text-action" type="button" @click="showCorrespondent(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small>（{{ item.region }} · {{ item.year }}）</small></button>
             <small class="entrance-detail__meta">{{ item.reason }}</small>
           </li>
           <li v-if="!corrItems.length" class="entrance-detail__meta">这一档没有匹配的外地题。</li>

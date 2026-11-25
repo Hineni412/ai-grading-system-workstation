@@ -4490,6 +4490,7 @@ def _public_rich_content(
                 str(block.get("xml") or block.get("_xml") or ""),
                 rel_urls,
                 expected_text=block["text"],
+                allow_text_without_formulas=key == "answer_blocks",
             ) or ""
             projected_blocks.append(
                 {

@@ -19,6 +19,7 @@ import QuestionTagBar from './QuestionTagBar.vue'
 import DifficultyRangeFilter from './DifficultyRangeFilter.vue'
 import QuestionSortControl from './QuestionSortControl.vue'
 import QuestionLedger from './QuestionLedger.vue'
+import QuestionRestoreNotice from './QuestionRestoreNotice.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -284,6 +285,7 @@ onBeforeUnmount(() => {
             <TCheckbox :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="checked => selectPage(checked)">选择本页</TCheckbox>
           </div></details>
           <span class="qb-result-total">{{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.entranceOnly || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本学期全部题目' }} · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small></span>
+          <QuestionRestoreNotice />
         </div>
       </section>
       <StatePanel v-if="bank.listState === 'empty'" compact kind="empty" title="没有同时满足全部条件的题"><template #actions><AppButton variant="secondary" @click="clearConditions">清空条件</AppButton></template></StatePanel>

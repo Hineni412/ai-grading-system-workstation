@@ -790,6 +790,7 @@ def _run_knowledge_link_job(
         "vocabulary_gap_points": [],
         "no_match_question_ids": [],
         "receive_failures": [],
+        "uncertain_question_ids": [],
         "reused_saved_response": 0,
         "repair_requests": 0,
         "skill_reason_points": 0,
@@ -802,7 +803,7 @@ def _run_knowledge_link_job(
                   for qid, code in load_failures.items()],
     }
     if not work_items:
-        context.report(1.0, "knowledge_link",
+        context.report(.9 if (payload.get('authorization') or {}).get('completion_version') == 1 else 1.0, "knowledge_link",
             f"读取失败 {len(load_failures)} 题" if load_failures else "nothing pending")
         return summary
 
@@ -1067,6 +1068,9 @@ def _run_knowledge_link_job(
     linked_questions: set[int] = set()
     consecutive_channel_failures = 0
     retry_pool: list[dict[str, Any]] = []
+    authorization = payload.get('authorization') or {}
+    confirmed_retries = set(authorization.get('uncertain_question_ids') or ())
+    lost_batch_ids: set[int] = set()
     if saved_returns is not None:
         key_of = None
         round_one = []
@@ -1078,7 +1082,9 @@ def _run_knowledge_link_job(
             ).hexdigest()
             for item in work_items
         }
-        key_of = lambda item: candidate_keys[item['question_id']]
+        def key_of(item):
+            qid = item['question_id']
+            return candidate_keys[qid], qid in confirmed_retries
         round_one = _link_batches(work_items, key_of, batch_size)
     else:
         key_of = None
@@ -1146,7 +1152,6 @@ def _run_knowledge_link_job(
         batches = [(batch, 0) for _, batch in recovery_batches]
 
     request_limit = 2 * len(batches)
-    authorization = payload.get('authorization') or {}
     if mode == 'missing_links' and 'request_limit' in authorization:
         request_limit = min(request_limit, max(0, int(authorization['request_limit'])))
 
@@ -1225,6 +1230,9 @@ def _run_knowledge_link_job(
             request = record['request']
         elif mode == 'missing_links' and authorization.get('completion_version') == 1:
             request['field_no_match_version'] = 1
+            if batch[0]['question_id'] in confirmed_retries or (round_number == 2 and batch[0]['question_id'] in lost_batch_ids):
+                # Only a specifically confirmed resend gets a new paid identity.
+                request['confirmed_retry_job_id'] = context.job_id
         if mode == 'missing_links' and round_number == 2:
             request['round'] = 2
             for question in request['questions']:
@@ -1252,6 +1260,7 @@ def _run_knowledge_link_job(
                 request['questions'] = [q for q in request['questions'] if q['question_id'] not in skipped_ids]
                 if not batch:
                     continue
+        sent_before = summary['requests_sent']
         try:
             if saved_returns is not None:
                 response, receive_errors = _receive_link_response(parse_json_object_locally(record['raw_response']).payload)
@@ -1282,9 +1291,12 @@ def _run_knowledge_link_job(
                 summary['receive_failures'].extend({'question_id': item['question_id'],
                     'category': category, 'reason': '原关联返回无法采用，请保留原任务核对'} for item in batch)
                 continue
-            if getattr(link_gateway, 'response_received', False) or isinstance(exc, GatewayResponseParseError):
+            received_reply = getattr(link_gateway, 'response_received', False) or isinstance(exc, GatewayResponseParseError)
+            unknown_send = request.get('field_no_match_version') == 1 and not received_reply and (
+                category == 'outcome_unknown' or (summary['requests_sent'] > sent_before and not stops_batch_scheduling(category)))
+            if received_reply:
                 consecutive_channel_failures = 0
-            elif category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
+            elif unknown_send or category in {'timeout', 'connection', 'rate_limit', 'server_transient'}:
                 consecutive_channel_failures += 1
             summary["questions_failed"] = int(summary["questions_failed"]) + len(batch)
             for item in batch:
@@ -1300,11 +1312,19 @@ def _run_knowledge_link_job(
                 "knowledge_link",
                 f"gateway failed: {type(exc).__name__}: {str(exc)[:200]}",
             )
-            if request.get('field_no_match_version') == 1 and not getattr(link_gateway, 'response_received', False):
-                summary['stop_category'] = category if stops_batch_scheduling(category) else 'outcome_unknown'
-                _mark_not_sent(batch_index + 1, summary['stop_category'],
-                    '原关联请求未取得可靠返回，后续补打未发送；请保留原任务核对')
-                break
+            if unknown_send:
+                summary['uncertain_question_ids'].extend(item['question_id'] for item in batch)
+                if consecutive_channel_failures < 3:
+                    from httpx import NetworkError, RemoteProtocolError, TimeoutException
+                    transport_lost = category in {'connection', 'timeout'} or isinstance(
+                        exc, (NetworkError, RemoteProtocolError, TimeoutException))
+                    if (round_number == 1 and authorization.get('retry_uncertain_once') is True
+                            and transport_lost and summary['requests_sent'] > sent_before
+                            and summary['requests_sent'] < request_limit):
+                        lost_batch_ids.update(item['question_id'] for item in batch)
+                        batches.append((batch, 2))
+                    _end_round_one()
+                    continue
             if (isinstance(exc, AnalysisRecoveryError)
                     or (mode == 'missing_links' and stops_batch_scheduling(category))
                     or consecutive_channel_failures >= 3):
@@ -1326,6 +1346,16 @@ def _run_knowledge_link_job(
         consecutive_channel_failures = 0
         if saved_returns is None:
             receive_errors = getattr(link_gateway, "receive_errors", None) or {}
+        if request.get('confirmed_retry_job_id') == context.job_id:
+            summary.setdefault('received_resend_question_ids', []).extend(item['question_id'] for item in batch)
+        if round_number == 2 and lost_batch_ids:
+            returned = lost_batch_ids.intersection(item['question_id'] for item in batch)
+            if returned:
+                summary['audit'].extend({'question_id': qid, 'action': 'received_after_authorized_resend'}
+                                        for qid in sorted(returned))
+                summary['uncertain_question_ids'] = [qid for qid in summary['uncertain_question_ids'] if qid not in returned]
+                summary['receive_failures'] = [row for row in summary['receive_failures'] if row['question_id'] not in returned]
+                summary['questions_failed'] -= len(returned)
         if getattr(link_gateway, "reused_saved_response", False):
             summary["reused_saved_response"] = int(
                 summary["reused_saved_response"]
@@ -1760,6 +1790,7 @@ def _run_knowledge_link_job(
     if mode == 'missing_links':
         summary['questions_linked'] = len(linked_questions)
         summary['recovered_question_ids'] = sorted(recovered_questions)
+        summary['uncertain_question_ids'] = sorted(set(summary['uncertain_question_ids']))
         summary['not_sent'] = sorted(set(summary['not_sent']))
         with connect(db_path, data_root=data_root) as connection:
             for row in connection.execute("SELECT tag_value FROM question_tags WHERE tag_type='tag_status' AND question_id IN (SELECT value FROM json_each(?))",
@@ -1771,7 +1802,7 @@ def _run_knowledge_link_job(
                 if (isinstance(marker, dict) and marker.get('part') == 'skills' and marker.get('graph_release_id') == release_id
                         and marker.get('evidence_version_id') in {v['evidence_version_id'] for v in versions}):
                     summary['skill_reason_points'] += len(marker.get('point_reasons') or {})
-    context.report(1.0, "knowledge_link",
+    context.report(.9 if authorization.get('completion_version') == 1 else 1.0, "knowledge_link",
         f"关联 {summary['questions_linked']} 题，失败 {summary['questions_failed']} 题")
     return summary
 
@@ -1877,7 +1908,13 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
     if authorization.get('confirmed') is not True:
         summary.update(not_sent=ids, stop_category='authorization_required')
         return summary
-    if prior_summary.get('stop_category'):
+    held = set(prior_summary.get('uncertain_question_ids') or ())
+    if prior_summary.get('stop_category') == 'authorization_limit':
+        held.update(prior_summary.get('not_sent') or ())
+    ids = [qid for qid in ids if qid not in held]
+    if not ids:
+        return summary
+    if prior_summary.get('stop_category') and prior_summary['stop_category'] != 'authorization_limit':
         summary.update(not_sent=ids, stop_category=prior_summary['stop_category'])
         return summary
     if context.is_cancel_requested():
@@ -1891,7 +1928,9 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
     with connect(question_bank_db_path, data_root=data_root) as conn:
         previous = markers(conn, ids)
     from question_bank.training_criteria.repository import AnalysisResponseArchive
-    from question_bank.training_criteria.analysis import AnalysisRecoveryError, _error_category
+    from question_bank.training_criteria.analysis import (
+        AnalysisRecoveryError, _error_category, stops_batch_scheduling,
+    )
     archive = AnalysisResponseArchive(data_root)
     previous_request_ids = {m['request_id'] for rows in previous.values() for m in rows.values()
         if m.get('job_id') == context.job_id and m.get('request_id')}
@@ -1935,6 +1974,8 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
     from backend.llm.diagnostics import JsonlDiagnosticJournal
     from functools import lru_cache
 
+    uncertain_requests = set()
+
     @lru_cache(maxsize=None)
     def received(request_id):
         receipt = archive.load(request_id, request_id)
@@ -1942,7 +1983,8 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
             return bool(JsonlDiagnosticJournal().saved_response(request_id, request_id))
         state = archive.state(receipt)
         if state not in {'received', 'not_sent'}:
-            raise AnalysisRecoveryError('已有六册补打的发送结果未知，整轮停止。')
+            uncertain_requests.add(request_id)
+            return True  # Keep its original batch intact and skip the send below.
         return state == 'received'
 
     all_pending = sorted({q['question_id'] for items in groups.values() for q in items})
@@ -1960,8 +2002,17 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
     def pending_questions(start):
         return sorted({q['question_id'] for req, _ in batches[start:] for q in req['questions']})
 
+    if batches:
+        context.report(.95, 'classification_completion', f'正在为 {len(all_pending)} 道题查六册词表')
+    held_units = set()
+    uncertain_count = 0
     for index, (request, _) in enumerate(batches):
         batch, request_id = request['completion_items'], request['request_id']
+        keys = {(item['question_id'], unit['field'], unit['point_id']) for item in batch for unit in item['units']}
+        if request_id in uncertain_requests or held_units.intersection(keys):
+            held_units.update(keys)
+            summary.setdefault('uncertain_question_ids', []).extend(item['question_id'] for item in batch)
+            continue
         if context.is_cancel_requested():
             summary.update(stop_category='cancelled', not_sent=pending_questions(index))
             break
@@ -1983,6 +2034,7 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
                 save_markers=save_markers, material_images=material_images,
             ) or {}
             response_ready = True
+            uncertain_count = 0
             if getattr(link_gateway, 'reused_saved_response', False):
                 summary['reused_saved_response'] += 1
             invalid = False
@@ -1994,8 +2046,7 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
                 invalid |= any(row['state'] == 'invalid' for row in rows)
                 saved_questions.add(item['question_id'])
             if invalid:
-                summary.update(stop_category='invalid', not_sent=pending_questions(index + 1))
-                break
+                summary['invalid_question_ids'] = sorted({row['question_id'] for row in summary['results'] if row['state'] == 'invalid'})
         except (LLMRequestDeferred, _LinkAuthorizationExhausted) as exc:
             summary.update(stop_category='cancelled' if isinstance(exc, LLMRequestDeferred) else 'authorization_limit',
                 not_sent=pending_questions(index))
@@ -2026,9 +2077,17 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
                                 'source_hash': item['source_hash'], 'evidence_version_id': item['evidence_version_id'],
                                 'request_id': request_id, 'job_id': context.job_id,
                                 'reason': str(exc)[:200], 'response_saved': receipt_state == 'received'})
+            if state == 'unknown' and not unsent and (category == 'outcome_unknown' or not stops_batch_scheduling(category)):
+                held_units.update(keys)
+                summary.setdefault('uncertain_question_ids', []).extend(item['question_id'] for item in batch)
+                uncertain_count += 1
+                if uncertain_count < 3:
+                    summary['stop_category'] = ''
+                    continue
+                summary['stop_category'] = 'channel_paused'
             summary['not_sent'] = pending_questions(index if unsent else index + 1)
             break
-        context.report(.95, '六册补打', f"已处理 {index + 1}/{len(batches)} 组；只保存缺失字段。")
+        context.report(.95, 'classification_completion', f"已处理 {index + 1}/{len(batches)} 组；只保存缺失字段。")
     return summary
 
 

@@ -5,7 +5,7 @@ import { Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesi
 import TSelect from '../components/design-system/AppSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Upload, FileSpreadsheet, Trash2, ChevronRight, Pencil, CircleCheck, CircleAlert, Plus } from '@lucide/vue'
+import { Upload, FileSpreadsheet, Trash2, Pencil, CircleCheck, CircleAlert, Plus } from '@lucide/vue'
 import ConfigStageRail from '../components/config/ConfigStageRail.vue'
 import { useSessionStore } from '../stores/session'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
@@ -615,19 +615,23 @@ watch(sessionId, () => {
 
     <template v-else>
       <div class="import-panel">
-        <FeedbackBanner v-if="confirmResult" tone="success" class="import-panel__banner"
-          :description="`已导入 ${confirmResult.imported_students} 名学生、${confirmResult.teacher_final_items} 个评分项${confirmResult.absent_students ? `，另有 ${confirmResult.absent_students} 人无有效成绩` : ''}。`" />
-        <div v-if="confirmResult" class="import-links">
-          <a href="/results">去成绩中心查看 →</a>
-          <a href="/knowledge-overview">去学情总览 →</a>
-        </div>
+        <section v-if="confirmResult" class="import-sec" aria-labelledby="import-result-title">
+          <header class="import-sec__head import-result-heading">
+            <h2 id="import-result-title">导入结果</h2>
+            <p role="status">已导入 {{ confirmResult.imported_students }} 名学生、{{ confirmResult.teacher_final_items }} 个评分项<template v-if="confirmResult.absent_students">，另有 {{ confirmResult.absent_students }} 人无有效成绩</template>。</p>
+          </header>
+          <div class="import-links">
+            <a href="/results">去成绩中心查看 →</a>
+            <a href="/knowledge-overview">去学情总览 →</a>
+          </div>
+        </section>
         <section class="import-sec import-upload-section" aria-labelledby="import-upload-title">
           <header class="import-sec__head">
             <span class="import-sec__n">1</span>
             <h2 id="import-upload-title">成绩表</h2>
             <div class="import-sec__side">
               <StatusBadge v-if="sheetBadge" :tone="sheetBadge.tone" :label="sheetBadge.label" />
-              <AppButton v-if="uploads.length" variant="ghost" size="small" :disabled="uploadBusy" @click="fileInput?.click()"><Plus :size="15" aria-hidden="true" />添加成绩表</AppButton>
+              <AppButton v-if="uploads.length" variant="secondary" size="small" :disabled="uploadBusy" @click="fileInput?.click()"><Plus :size="15" aria-hidden="true" />添加成绩表</AppButton>
             </div>
           </header>
           <p class="import-sec__desc">上传题目得分或学生选项表，先预览列对应和学生成绩。<template v-if="state?.receipt">上次导入 {{ state.receipt.counts.students }} 名学生 · {{ state.receipt.imported_at.replace('T', ' ') }}。</template></p>
@@ -659,7 +663,7 @@ watch(sessionId, () => {
               <header class="import-file-heading">
                 <TCheckbox :aria-label="`本次导入使用 ${upload.filename}`" :checked="includedUploadIds.has(upload.upload_id)" :disabled="confirming || !!removingId" @change="checked => setIncluded(upload.upload_id, checked)"><FileSpreadsheet aria-hidden="true" /><strong>{{ upload.filename }}</strong></TCheckbox>
                 <span class="import-note">{{ upload.sheets.length }} 张工作表</span>
-                <AppButton variant="ghost" size="small" :disabled="confirming || !!removingId || state?.receipt?.upload_ids.includes(upload.upload_id)" :title="state?.receipt?.upload_ids.includes(upload.upload_id) ? '已导入成绩的来源文件，保留备查' : '移除上传的文件，电脑上的原文件保留'" @click="removeUpload(upload)"><Trash2 :size="15" aria-hidden="true" />{{ removingId === upload.upload_id ? '正在移除…' : '移除' }}</AppButton>
+                <AppButton class="is-danger" variant="ghost" size="small" :disabled="confirming || !!removingId || state?.receipt?.upload_ids.includes(upload.upload_id)" :title="state?.receipt?.upload_ids.includes(upload.upload_id) ? '已导入成绩的来源文件，保留备查' : '移除上传的文件，电脑上的原文件保留'" @click="removeUpload(upload)"><Trash2 :size="15" aria-hidden="true" />{{ removingId === upload.upload_id ? '正在移除…' : '移除' }}</AppButton>
               </header>
               <div v-for="original in upload.sheets" :key="original.name" class="import-sheet" :class="{ 'import-sheet--ignored': !includedUploadIds.has(upload.upload_id) || sheetMappings[upload.upload_id]?.[original.name]?.ignore }">
                 <div v-for="sheet in [displayedSheet(upload.upload_id, original)]" :key="sheet.name" class="import-sheet-row">
@@ -682,10 +686,10 @@ watch(sessionId, () => {
             <div class="import-issue-triggers">
               <AppButton
                 v-for="group in issueGroups" :id="`issue-trigger-${group.key}`" :key="group.key"
-                variant="ghost" size="small" class="import-issue-trigger" :class="`import-issue-trigger--${group.level}`"
+                variant="disclosure" size="small" class="import-issue-trigger" :class="`import-issue-trigger--${group.level}`"
                 :aria-expanded="activeIssueKey === group.key" :aria-controls="`issue-details-${group.key}`"
                 @click="activeIssueKey = activeIssueKey === group.key ? '' : group.key"
-              ><ChevronRight :size="14" aria-hidden="true" /><span>{{ group.title }}</span><span class="import-issue-count">{{ group.issues.length }} 项</span></AppButton>
+              ><span>{{ group.title }}</span><span class="import-issue-count">{{ group.issues.length }} 项</span></AppButton>
             </div>
             <div v-if="activeIssueGroup" :id="`issue-details-${activeIssueGroup.key}`" class="import-issue-details" role="region" :aria-labelledby="`issue-trigger-${activeIssueGroup.key}`">
               <div class="import-issue-messages"><p v-for="(issue, index) in activeIssueGroup.issues" :key="index">{{ issueWhere(issue) }}{{ issue.message }}</p></div>
@@ -880,7 +884,9 @@ watch(sessionId, () => {
 .import-max__input { --app-control-height: var(--control-height-small); width: 4.25rem; max-width: 100%; min-height: var(--control-height-small); text-align: end; }
 .import-observed--over { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
 .import-tag { background: var(--color-warning-subtle); color: var(--color-warning); border-radius: 4px; padding: 1px 6px; font-size: var(--font-size-caption); }
-.import-links { display: flex; gap: var(--space-4); }
+.import-result-heading { flex-wrap: wrap; }
+.import-result-heading > p { margin: 0; color: var(--color-success); }
+.import-links { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .import-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .import-files-note { margin: 0 0 var(--space-3); }
 .import-file-group { border-block-start: 1px solid var(--color-border-default); }
@@ -902,9 +908,6 @@ watch(sessionId, () => {
 .import-issues { margin-block: var(--space-3) var(--space-2); }
 .import-issue-triggers { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
 .import-issue-trigger :deep(.app-button__label) { gap: var(--space-2); }
-.import-issue-trigger svg { flex: none; }
-.import-issue-trigger[aria-expanded="true"] { background: var(--color-bg-subtle); }
-.import-issue-trigger[aria-expanded="true"] svg { transform: rotate(90deg); }
 .import-issue-count { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-regular); }
 .import-issue-trigger--block { color: var(--color-danger); background: var(--color-danger-subtle); }
 .import-issue-trigger--warn { color: var(--color-warning); }
@@ -964,7 +967,6 @@ watch(sessionId, () => {
 }
 @media (max-width: 720px) {
   .import-sec { padding: var(--space-4); }
-  .import-links { flex-wrap: wrap; }
   .import-student-row { grid-template-columns: minmax(0, 1fr); }
   .import-student-match { max-width: none; }
   .import-absent-group { grid-template-columns: 1fr; gap: var(--space-1); }

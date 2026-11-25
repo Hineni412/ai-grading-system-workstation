@@ -90,7 +90,7 @@ function dragend(e: DragEvent) {
       <span class="rl-batch rl-batch-mute">不讲 {{ tierStat('不讲').total }} 题 · 默认不选</span>
     </div>
     <div v-for="block in deck.views[deck.view]" :key="block.id" class="rl-block">
-      <button type="button" class="rl-block-head" @click="props.onSelect('block', String(block.id))">
+      <button type="button" class="rl-block-head app-text-action" @click="props.onSelect('block', String(block.id))">
         {{ block.title }}<span class="rl-block-rate">{{ pct(block.rate) }}</span>
       </button>
       <div class="rl-main" @dragover="dragover" @drop="drop($event, block)">
@@ -101,7 +101,7 @@ function dragend(e: DragEvent) {
             <span class="rl-grip">⋮⋮</span>
             <TCheckbox :checked="card.arranged" title="安排进讲评" :aria-label="`安排第 ${card.label} 题进讲评`"
               @change="checked => props.onArrange(card.id, checked)" />
-            <button type="button" class="rl-card-label" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
+            <button type="button" class="rl-card-label app-text-action" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
             <button type="button" class="rl-tier" :class="'rl-tier-' + card.tier"
               :title="card.tier_estimated ? '参考分档（无得分率），点击切换' : '点击切换讲法'"
               @click="props.onCycleTier(card.id)">{{ card.tier }}</button>
@@ -124,9 +124,9 @@ function dragend(e: DragEvent) {
         </div>
       </div>
       <template v-if="skipCards(block).length">
-        <button type="button" class="rl-fold"
+        <button :aria-expanded="Boolean(ui.folds[block.id])" type="button" class="rl-fold app-disclosure app-disclosure--caret"
           @click="ui.folds[block.id] = !ui.folds[block.id]">
-          不讲 · {{ skipCards(block).length }} 题（小问得分率 ≥60%）{{ ui.folds[block.id] ? '▾' : '▸' }}
+          不讲 · {{ skipCards(block).length }} 题（小问得分率 ≥60%）
         </button>
         <div v-if="ui.folds[block.id]" class="rl-fold-list">
           <div v-for="card in skipCards(block)" :key="card.id" class="rl-card rl-card-fold"
@@ -134,7 +134,7 @@ function dragend(e: DragEvent) {
             <div class="rl-card-head">
               <TCheckbox :checked="card.arranged" title="安排进讲评" :aria-label="`安排第 ${card.label} 题进讲评`"
                 @change="checked => props.onArrange(card.id, checked)" />
-              <button type="button" class="rl-card-label" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
+              <button type="button" class="rl-card-label app-text-action" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
               <button type="button" class="rl-tier" :class="'rl-tier-' + card.tier"
                 title="点击切换讲法" @click="props.onCycleTier(card.id)">{{ card.tier }}</button>
               <span class="rl-card-rate">{{ pct(card.rate) }}</span>

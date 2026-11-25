@@ -403,7 +403,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
             <button
               v-if="curriculumScope.selectedVolumeId && otherSessionCount > 0"
               type="button"
-              class="exam-switcher-popover__toggle"
+              class="exam-switcher-popover__toggle app-disclosure app-disclosure--caret"
               :aria-expanded="showOtherSessions"
               @click="showOtherSessions = !showOtherSessions"
             >

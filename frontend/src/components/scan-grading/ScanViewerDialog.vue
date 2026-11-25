@@ -63,13 +63,13 @@ onBeforeUnmount(() => {
         </div><AppIconButton label="关闭原卷大图" @click="closeViewer" icon="close" />
       </header>
       <div class="scan-viewer__toolbar" aria-label="原卷查看工具">
-        <AppButton type="button" :disabled="activeViewerIndex <= 0" variant="ghost" size="small" @click="moveViewer(-1)">上一份</AppButton>
+        <AppButton type="button" :disabled="activeViewerIndex <= 0" variant="secondary" size="small" @click="moveViewer(-1)">上一份</AppButton>
         <button type="button" :aria-pressed="viewerSide === 'front'" @click="setViewerSide('front')">正面</button>
         <button type="button" :disabled="!activeViewerTarget.backUrl" :aria-pressed="viewerSide === 'back'" @click="setViewerSide('back')">反面</button>
-        <AppButton type="button" variant="ghost" size="small" @click="changeViewerZoom(-0.25)">缩小</AppButton>
+        <AppButton type="button" variant="secondary" size="small" @click="changeViewerZoom(-0.25)">缩小</AppButton>
         <span>{{ Math.round(viewerZoom * 100) }}%</span>
-        <AppButton type="button" variant="ghost" size="small" @click="changeViewerZoom(0.25)">放大</AppButton>
-        <AppButton type="button" :disabled="activeViewerIndex >= viewerTargets.length - 1" variant="ghost" size="small" @click="moveViewer(1)">下一份</AppButton>
+        <AppButton type="button" variant="secondary" size="small" @click="changeViewerZoom(0.25)">放大</AppButton>
+        <AppButton type="button" :disabled="activeViewerIndex >= viewerTargets.length - 1" variant="secondary" size="small" @click="moveViewer(1)">下一份</AppButton>
       </div>
       <div class="scan-viewer__body">
         <div

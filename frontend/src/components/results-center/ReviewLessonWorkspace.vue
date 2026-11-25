@@ -90,8 +90,8 @@ const focusRect = computed(() => {
         <button type="button" :disabled="vm.actionBusy" :aria-pressed="vm.deck.view === 'chapter'" @click="vm.deck.view = 'chapter'; vm.structureVersion++">按章</button>
         <button type="button" :disabled="vm.actionBusy" :aria-pressed="vm.deck.view === 'paper'" @click="vm.deck.view = 'paper'; vm.structureVersion++">卷面顺序</button>
       </div>
-      <AppButton v-if="vm.deck" size="small" :variant="showMaterials ? 'primary' : 'ghost'" @click="showMaterials = !showMaterials">素材栏</AppButton>
-      <AppButton v-if="vm.deck" size="small" :variant="vm.editText ? 'primary' : 'ghost'" @click="vm.editText = !vm.editText">编辑文字</AppButton>
+      <AppButton :aria-expanded="showMaterials" v-if="vm.deck" size="small" variant="disclosure" @click="showMaterials = !showMaterials">素材栏</AppButton>
+      <AppButton :aria-pressed="vm.editText" v-if="vm.deck" size="small" :variant="vm.editText ? 'primary' : 'secondary'" @click="vm.editText = !vm.editText">编辑文字</AppButton>
       <span class="review-lesson__spacer" />
       <span class="review-lesson__save" :class="{ 'has-error': vm.saveError }" role="status">{{ vm.saveStatus }}</span>
       <AppButton v-if="vm.saveError" size="small" :disabled="vm.actionBusy" @click="vm.flush">重试保存</AppButton>
@@ -146,7 +146,7 @@ const focusRect = computed(() => {
         <AppButton v-if="!vm.terminal(vm.exportState.status)" size="small" @click="vm.cancelExport">取消导出</AppButton>
         <template v-if="vm.exportState.status === 'succeeded'">
           <AppButton size="small" :loading="downloading" data-testid="lesson-download" @click="download">下载 HTML</AppButton>
-          <a class="app-button app-button--small app-button--ghost" :href="vm.htmlUrl(vm.exportJob!)" target="_blank" rel="noopener">打开课件</a>
+          <a class="app-text-action" :href="vm.htmlUrl(vm.exportJob!)" target="_blank" rel="noopener">打开课件</a>
         </template>
       </div>
       <AppDialog :open="previewFull" title="全屏预览整堂课" layout="fullscreen" @update:open="previewFull = $event">

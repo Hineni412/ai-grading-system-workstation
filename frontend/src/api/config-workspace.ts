@@ -12,7 +12,7 @@ import {
 } from './validation'
 
 export const QUESTION_TYPES = [
-  'choice', 'fill_blank', 'calculation', 'proof', 'comprehensive',
+  'choice', 'multi_choice', 'fill_blank', 'comprehensive', 'calculation', 'proof',
 ] as const
 export type QuestionType = (typeof QUESTION_TYPES)[number]
 export type GenerationMode = 'batched'
@@ -20,7 +20,6 @@ export type GenerationMode = 'batched'
 export interface QuestionDecision {
   question_id: string
   excluded: boolean
-  /** Legacy fields are accepted on old persisted clients but are no longer emitted. */
   question_type?: QuestionType
   answer_confirmed?: boolean
   answer_override?: string | null
@@ -63,9 +62,6 @@ export interface ConfigQuestionPreview {
   answer_preview: string
   answer_present: boolean
   needs_review: boolean
-  question_type_review_required?: boolean
-  question_type_review_reason?: string
-  question_type_basis?: string
   parse_warnings?: string[]
   local_answer_trusted: boolean
   has_question_asset: boolean
@@ -82,6 +78,7 @@ export interface ConfigSource {
   size_bytes: number
   sha256_prefix: string
   parse_state: 'ready'
+  read_method?: 'local' | 'whole_paper'
   /** Set when the source was uploaded as separate paper + answer PDFs. */
   answer_filename?: string | null
   printed_question_count?: number | null
@@ -96,6 +93,33 @@ export interface ConfigQuestionGenerationState {
   reason: string
   retryable: boolean
   category?: string
+}
+
+export interface ConfigAnalysisFailureIssue {
+  field: string
+  message: string
+  path: string
+  part: number | null
+  point: number | null
+  expected: string
+  actual: string
+  actual_is_context: boolean
+  references: { label: string; problem: string }[]
+}
+
+export interface ConfigAnalysisFailurePoint {
+  number: number
+  target: string
+  requirement: string
+  answer_anchor: string
+  anchor_truncated: boolean
+}
+
+export interface ConfigAnalysisFailure {
+  question_id: string
+  message: string
+  issues: ConfigAnalysisFailureIssue[]
+  parts: { number: number; label: string; points: ConfigAnalysisFailurePoint[] }[]
 }
 
 export type ConfigSourceDuplicateKind =
@@ -318,9 +342,6 @@ function isQuestionPreview(value: unknown): value is ConfigQuestionPreview {
   const allowedKeys = new Set([
     ...baseKeys,
     'rich_content',
-    'question_type_review_required',
-    'question_type_review_reason',
-    'question_type_basis',
     'parse_warnings',
   ])
   if (baseKeys.some((key) => !(key in value))
@@ -329,12 +350,6 @@ function isQuestionPreview(value: unknown): value is ConfigQuestionPreview {
     && typeof value.question_preview === 'string' && typeof value.answer_preview === 'string'
     && typeof value.answer_present === 'boolean' && typeof value.needs_review === 'boolean'
     && typeof value.local_answer_trusted === 'boolean'
-    && (value.question_type_review_required === undefined
-      || typeof value.question_type_review_required === 'boolean')
-    && (value.question_type_review_reason === undefined
-      || typeof value.question_type_review_reason === 'string')
-    && (value.question_type_basis === undefined
-      || typeof value.question_type_basis === 'string')
     && (value.parse_warnings === undefined
       || (Array.isArray(value.parse_warnings) && value.parse_warnings.every((warning) => typeof warning === 'string')))
     && typeof value.has_question_asset === 'boolean' && typeof value.has_answer_asset === 'boolean'
@@ -378,7 +393,8 @@ function decodeConfigSource(value: unknown): ConfigSource {
     'sha256_prefix', 'parse_state', 'questions',
   ]
   if (!isRecord(value)
-    || Object.keys(value).some((key) => ![...baseKeys, 'ambiguous_assets', 'assets', 'answer_filename', 'printed_question_count'].includes(key))
+    || Object.keys(value).some((key) => ![...baseKeys, 'ambiguous_assets', 'assets', 'answer_filename', 'printed_question_count', 'read_method'].includes(key))
+    || (value.read_method !== undefined && value.read_method !== 'local' && value.read_method !== 'whole_paper')
     || (value.printed_question_count != null && !isPositiveInteger(value.printed_question_count))
     || baseKeys.some((key) => !(key in value))
     || !isPositiveInteger(value.session_id) || typeof value.source_id !== 'string'
@@ -484,7 +500,7 @@ export function createClientRequestToken(): string {
 }
 
 export async function uploadConfigSource(
-  sessionId: number, file: File, answerFile?: File,
+  sessionId: number, file: File, answerFile?: File, sourceReadToken?: string,
 ): Promise<ConfigSource> {
   const id = requireSessionId(sessionId)
   if (!(file instanceof File) || !file.name.trim()) throw new Error('Invalid source file')
@@ -502,6 +518,7 @@ export async function uploadConfigSource(
     headers['x-answer-filename'] = encodeURIComponent(answerFile.name)
     headers['x-answer-size'] = String(answerFile.size)
   }
+  if (sourceReadToken !== undefined) headers['x-source-read-token'] = sourceReadToken
   return apiClient.request(`/api/sessions/${id}/config/sources`, {
     method: 'POST', rawBody,
     headers,
@@ -633,6 +650,46 @@ export async function fetchConfigGenerationQuestionStates(
       },
     },
   )
+}
+
+function isAnalysisFailureIssue(value: unknown): value is ConfigAnalysisFailureIssue {
+  return isRecord(value)
+    && typeof value.field === 'string' && typeof value.message === 'string' && typeof value.path === 'string'
+    && (value.part === null || isPositiveInteger(value.part))
+    && (value.point === null || isPositiveInteger(value.point))
+    && typeof value.expected === 'string' && typeof value.actual === 'string'
+    && typeof value.actual_is_context === 'boolean'
+    && Array.isArray(value.references) && value.references.every((entry) =>
+      isRecord(entry) && typeof entry.label === 'string' && typeof entry.problem === 'string')
+}
+
+function isAnalysisFailurePoint(value: unknown): value is ConfigAnalysisFailurePoint {
+  return isRecord(value) && isPositiveInteger(value.number)
+    && typeof value.target === 'string' && typeof value.requirement === 'string'
+    && typeof value.answer_anchor === 'string' && typeof value.anchor_truncated === 'boolean'
+}
+
+export async function fetchConfigAnalysisFailure(
+  sessionId: number, jobId: number, questionId: string, signal?: AbortSignal,
+): Promise<ConfigAnalysisFailure> {
+  const id = requireSessionId(sessionId)
+  if (!isPositiveInteger(jobId) || !/^[A-Za-z0-9_-]{1,100}$/.test(questionId)) {
+    throw new Error('Invalid config analysis failure lookup')
+  }
+  const query = new URLSearchParams({ question_id: questionId })
+  return apiClient.request(`/api/sessions/${id}/config/generation-jobs/${jobId}/failure-detail?${query}`, {
+    signal,
+    decode: (value) => {
+      if (!isRecord(value) || value.question_id !== questionId || typeof value.message !== 'string'
+        || !Array.isArray(value.issues) || !value.issues.every(isAnalysisFailureIssue)
+        || !Array.isArray(value.parts) || !value.parts.every((part) => isRecord(part)
+          && isPositiveInteger(part.number) && typeof part.label === 'string'
+          && Array.isArray(part.points) && part.points.every(isAnalysisFailurePoint))) {
+        throw new Error('Invalid config analysis failure response')
+      }
+      return { question_id: questionId, message: value.message, issues: value.issues, parts: value.parts }
+    },
+  })
 }
 
 export async function fetchConfigGenerationJobByToken(

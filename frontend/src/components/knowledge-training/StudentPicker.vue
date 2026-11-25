@@ -212,9 +212,7 @@ function codeText(student: TrainingReadStudent, showClass: boolean) {
 .picker-tail{margin-left:auto;display:flex;align-items:center;gap:var(--space-2);flex:none}
 .student-picker-score{border-radius:var(--radius-control);padding:2px 5px;font-size:var(--font-size-caption);white-space:nowrap}.high{background:var(--color-success-subtle);color:var(--color-success)}.middle{background:var(--color-warning-subtle);color:var(--color-warning)}.low{background:var(--color-danger-subtle);color:var(--color-danger)}.none{background:var(--color-bg-subtle);color:var(--color-text-muted)}
 .picker-weak{font-size:var(--font-size-caption);color:var(--color-danger);white-space:nowrap}
-.picker-info{flex:none;opacity:0}
-.picker-row:hover .picker-info,.picker-row:focus-within .picker-info,.picker-row.is-selected .picker-info{opacity:1}
-@media(hover:none){.picker-info{opacity:1}}
+.picker-info{flex:none}
 input[type=checkbox]{accent-color:var(--color-accent);flex:none}
 @media(max-width:1199px){.picker-roster{max-height:420px;flex:none}}
 </style>

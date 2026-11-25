@@ -164,7 +164,6 @@
 /* 导入成绩页：整块面板内的编号分区 */
 .import-scores .import-panel { padding: var(--space-1) 0 0; border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); }
 .import-scores .import-panel > .feedback-banner { margin: var(--space-4) var(--space-6); }
-.import-scores .import-panel > .import-links { margin: var(--space-2) var(--space-6) var(--space-3); }
 .import-sec { padding: var(--space-5) var(--space-6); }
 .import-sec + .import-sec { border-block-start: var(--border-width) solid var(--color-border-subtle); }
 .import-sec__head { display: flex; align-items: center; gap: var(--space-3); margin-block-end: var(--space-3); }

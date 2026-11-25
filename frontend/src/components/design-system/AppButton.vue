@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useAttrs, type Component } from 'vue'
+import { BookOpen, ChevronDown } from '@lucide/vue'
 
 import { Button } from 'tdesign-vue-next'
 import { Button as LinkButton } from '@/components/ui/button'
@@ -9,7 +10,7 @@ defineOptions({ inheritAttrs: false })
 const emit = defineEmits<{ click: [event: MouseEvent] }>()
 
 const props = withDefaults(defineProps<{
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
+  variant?: 'primary' | 'secondary' | 'ghost' | 'disclosure' | 'preview' | 'danger'
   size?: 'default' | 'small'
   type?: 'button' | 'submit' | 'reset'
   disabled?: boolean
@@ -32,12 +33,17 @@ const props = withDefaults(defineProps<{
 const attrs = useAttrs()
 const polymorphic = computed(() => Boolean(attrs.as || attrs.asChild || attrs['as-child']))
 const buttonComponent = computed<Component>(() => polymorphic.value ? LinkButton : Button)
-const linkVariants = { primary: 'default', secondary: 'outline', ghost: 'ghost', danger: 'destructive' } as const
+const linkVariants = {
+  primary: 'default', secondary: 'outline', ghost: 'ghost',
+  disclosure: 'ghost', preview: 'outline', danger: 'destructive',
+} as const
 
 const variantMap = {
   primary: 'base',
   secondary: 'outline',
   ghost: 'text',
+  disclosure: 'text',
+  preview: 'outline',
   danger: 'base',
 } as const
 const theme = computed(() => props.variant === 'danger' ? 'danger' : props.variant === 'primary' ? 'primary' : 'default')
@@ -108,8 +114,11 @@ function handleClick(event: MouseEvent): void {
     :aria-busy="loading || undefined"
     @click="handleClick"
   >
-    <span v-if="$slots.leading" class="app-button__icon inline-flex items-center" aria-hidden="true">
-      <slot name="leading" />
+    <span v-if="$slots.leading || variant === 'preview' || variant === 'disclosure'" class="app-button__icon inline-flex items-center" aria-hidden="true">
+      <slot name="leading">
+        <ChevronDown v-if="variant === 'disclosure'" class="app-button__chevron" :size="14" />
+        <BookOpen v-else :size="15" />
+      </slot>
     </span>
     <span v-if="polymorphic && loading" class="app-button__spinner size-3.5 animate-spin rounded-full border-2 border-current border-e-transparent" aria-hidden="true" />
     <span class="app-button__label inline-flex items-center"><slot /></span>

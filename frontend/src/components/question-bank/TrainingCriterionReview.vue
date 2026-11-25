@@ -320,7 +320,7 @@ defineExpose({ saveDraft, cancelDraft })
         type="button"
        
         :disabled="loadState === 'loading' || writeState !== 'idle'"
-        variant="ghost" size="small" @click="load"
+        variant="secondary" size="small" @click="load"
       >
         刷新
       </AppButton>

@@ -199,8 +199,8 @@ onBeforeUnmount(() => controller?.abort())
       </template>
       <p v-else class="key-step-card__empty">暂无反复卡点</p>
       <div v-if="singleRows.length" class="key-step-card__singles">
-        <button type="button" class="key-step-card__toggle" @click="singlesOpen = !singlesOpen">
-          只失分 1 次的关键步骤（{{ singleRows.length }}）证据不足 {{ singlesOpen ? '▾' : '▸' }}
+        <button :aria-expanded="singlesOpen" type="button" class="key-step-card__toggle app-disclosure app-disclosure--caret" @click="singlesOpen = !singlesOpen">
+          只失分 1 次的关键步骤（{{ singleRows.length }}）证据不足
         </button>
         <template v-if="singlesOpen">
           <div
@@ -209,7 +209,7 @@ onBeforeUnmount(() => controller?.abort())
             class="key-step-card__row is-single"
             :class="{ 'is-highlighted': highlightKey === entry.key }"
           >
-            <button type="button" class="key-step-card__single-head" @click="toggleSingle(entry.key)">
+            <button :aria-expanded="openSingleKey === entry.key" type="button" class="key-step-card__single-head app-disclosure app-disclosure--row" @click="toggleSingle(entry.key)">
               <span class="key-step-card__name">{{ entry.name }}</span>
               <span class="key-step-card__stat">独立失分 1 次 {{ openSingleKey === entry.key ? '▾' : '▸' }}</span>
             </button>

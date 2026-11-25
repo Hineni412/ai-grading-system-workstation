@@ -114,7 +114,7 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
     </p>
 
     <footer v-if="canDismiss" class="tpd__foot">
-      <AppButton variant="ghost" :loading="busy" @click="emit('dismiss')">{{ summary.stage === 'exported' ? '从列表移除' : '放弃草稿' }}</AppButton>
+      <AppButton class="is-danger" variant="ghost" :loading="busy" @click="emit('dismiss')">{{ summary.stage === 'exported' ? '从列表移除' : '放弃草稿' }}</AppButton>
     </footer>
   </article>
 </template>

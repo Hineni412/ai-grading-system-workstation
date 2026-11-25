@@ -264,7 +264,7 @@ watch(() => publishJob.value?.status, status => {
       <p class="qb-repair-sub">AI 正在整理 {{ runningCount }} 道储备题（单次请求）。</p>
       <progress :value="job?.progress ?? 0" max="1" />
       <p v-if="job?.detail" class="qb-repair-detail">{{ job.detail }}</p>
-      <p v-if="job && jobs.syncErrors[job.id]" role="alert">进度暂时无法更新。<AppButton variant="ghost" size="small" @click="jobs.refresh(job.id)">更新进度</AppButton></p>
+      <p v-if="job && jobs.syncErrors[job.id]" role="alert">进度暂时无法更新。<AppButton variant="secondary" size="small" @click="jobs.refresh(job.id)">更新进度</AppButton></p>
     </template>
 
     <template v-else-if="state === 'review'">

@@ -5,7 +5,7 @@ import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import { computed, nextTick, ref } from 'vue'
 
-import type { QuestionBankRichBlock } from '../../api/question-bank'
+import type { QuestionBankRichBlock, QuestionBankRichInlineSegment } from '../../api/question-bank'
 import QuestionInlineSegment from './QuestionInlineSegment.vue'
 import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 
@@ -304,15 +304,19 @@ const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;
 const fallbackText = (text: string) =>
   escape(text).replace(/&lt;(\/?)(u|sup|sub)&gt;/g, '<$1$2>')
 
-function fallbackHtml(block?: QuestionBankRichBlock): string {
-  if (!block?.segments?.length) return fallbackText(block?.text ?? props.fallback ?? '')
-  return block.segments.map(segment => {
+function segmentsHtml(segments: QuestionBankRichInlineSegment[]): string {
+  return segments.map(segment => {
     let html = escape(segment.text)
     if (segment.underline) html = `<u>${html}</u>`
     if (segment.superscript) html = `<sup>${html}</sup>`
     else if (segment.subscript) html = `<sub>${html}</sub>`
     return (segment.line_break ? '<br>' : '') + html
   }).join('')
+}
+
+function fallbackHtml(block?: QuestionBankRichBlock): string {
+  if (!block?.segments?.length) return fallbackText(block?.text ?? props.fallback ?? '')
+  return segmentsHtml(block.segments)
 }
 </script>
 
@@ -371,11 +375,18 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
                 <tbody>
                   <tr v-for="(row, rowIndex) in (block.rows ?? [])" :key="rowIndex">
                     <td v-for="(cell, cellIndex) in row.cells" :key="cellIndex">
-                      <QuestionInlineSegment
-                        v-for="(segment, segmentIndex) in cell.segments"
-                        :key="segmentIndex"
-                        :segment="segment"
+                      <QuestionHtmlBlock
+                        v-if="typesetText"
+                        :html="segmentsHtml(cell.segments)"
+                        typeset-text
                       />
+                      <template v-else>
+                        <QuestionInlineSegment
+                          v-for="(segment, segmentIndex) in cell.segments"
+                          :key="segmentIndex"
+                          :segment="segment"
+                        />
+                      </template>
                     </td>
                   </tr>
                 </tbody>
@@ -420,7 +431,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
               </button>
               <figcaption v-else>
                 图片暂时无法读取。
-                <AppButton type="button" variant="ghost" size="small" @click="retryImage(url)">重新加载</AppButton>
+                <AppButton type="button" variant="secondary" size="small" @click="retryImage(url)">重新加载</AppButton>
               </figcaption>
             </figure>
           </div>
@@ -454,7 +465,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
         </button>
         <figcaption v-else>
           图片暂时无法读取。
-          <AppButton type="button" variant="ghost" size="small" @click="retryImage(url)">重新加载</AppButton>
+          <AppButton type="button" variant="secondary" size="small" @click="retryImage(url)">重新加载</AppButton>
         </figcaption>
       </figure>
     </div>

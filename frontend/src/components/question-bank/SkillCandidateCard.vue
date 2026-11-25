@@ -121,7 +121,7 @@ function submit() {
       <li v-for="ref in suggestion.gap_refs" :key="ref.gap_key">
         <TCheckbox v-model="draft.checked[ref.gap_key]" :disabled="busy">
           {{ ref.paper_title || '题目' }} 第{{ ref.question_number || '—' }}题 · 判定点：{{ ref.target }}</TCheckbox>
-        <button class="qb-link" type="button" @click="emit('openQuestion', { questionId: ref.question_id, paperId: ref.paper_id ?? null })">看题</button>
+        <button class="qb-link app-text-action" type="button" @click="emit('openQuestion', { questionId: ref.question_id, paperId: ref.paper_id ?? null })">看题</button>
       </li>
     </ul>
     <fieldset class="sc-card__choices" :disabled="busy">

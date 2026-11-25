@@ -109,7 +109,7 @@ const chapterGroups = computed(() => {
       <input v-if="active === 'typeKeys' || active === 'knowledgePoints'" v-model="search[active]" class="app-input" type="search" :aria-label="`搜${current.label}`" :placeholder="`搜${current.label}`">
     </div>
     <small v-if="active === 'errorPatternCategories'" class="qb-tag-hint">按已确认典型错法的错误大类统计</small>
-    <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton variant="ghost" size="small" @click="emit('retry')">重试</AppButton></div>
+    <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton variant="secondary" size="small" @click="emit('retry')">重试</AppButton></div>
     <div v-else class="qb-tag-groups" :class="{ 'is-expanded': open }" :aria-label="`${current.label}标签`">
       <section v-for="chapter in chapterGroups" :key="chapter.label" class="qb-tag-chapter">
         <h3 v-if="chapter.label" class="qb-tag-chapter-title">{{ chapter.label }}</h3>
@@ -122,6 +122,6 @@ const chapterGroups = computed(() => {
       </section>
       <p v-if="!rows.length" class="qb-help">{{ facets ? '这个范围暂无可用标签。' : '正在读取题数…' }}</p>
     </div>
-    <AppButton v-if="!error && !needle && (canExpand || open)" variant="ghost" size="small" class="qb-tag-expand" :aria-expanded="open" @click="expanded[active] = !expanded[active]">{{ open ? '收起' : `展开全部 ${rows.length} 项` }}</AppButton>
+    <AppButton v-if="!error && !needle && (canExpand || open)" variant="disclosure" size="small" class="qb-tag-expand" :aria-expanded="open" @click="expanded[active] = !expanded[active]">{{ open ? '收起' : `展开全部 ${rows.length} 项` }}</AppButton>
   </div>
 </template>

@@ -30,7 +30,11 @@ import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionInsights from './QuestionInsights.vue'
 import TrainingCriterionReview from './TrainingCriterionReview.vue'
 
-const props = defineProps<{ question: QuestionBankListItem; task?: { kind: 'criteria' | 'source' | 'no_link' | 'pool'; title: string; reason: string } }>()
+const props = defineProps<{
+  question: QuestionBankListItem
+  inlineDetails?: boolean
+  task?: { kind: 'criteria' | 'source' | 'no_link' | 'pool'; title: string; reason: string }
+}>()
 const emit = defineEmits<{ saved: [] }>()
 const store = useQuestionBankStore()
 const { confirm } = useConfirm()
@@ -69,14 +73,6 @@ const historicalEvidenceNote = computed(() => {
     case 'superseded': return '这道题只有历史判定点，请核对。'
     default: return ''
   }
-})
-const evidenceAnswer = computed(() => {
-  if (!evidence.value?.available || !evidence.value.evidence) return ''
-  const parts = evidence.value.evidence.parts
-  return parts.map(part => {
-    const answer = (part.response_mode === 'exact_objective' ? part.canonical_answer : part.full_answer).trim()
-    return answer && parts.length > 1 ? `${part.label || part.part_id}\n${answer}` : answer
-  }).filter(Boolean).join('\n\n')
 })
 function mappedPatterns(pointId: string) {
   if (points.value.filter(point => point.evidence_point_id === pointId).length !== 1) return []
@@ -524,7 +520,7 @@ watch(() => store.selectedQuestionId, () => {
 
 </script>
 <template>
-  <div class="qb-annotation" :class="{ 'is-editing': editing || tagsEditing || patternEdit }">
+  <div class="qb-annotation" :class="{ 'qb-annotation--inline': inlineDetails, 'is-editing': editing || tagsEditing || patternEdit }">
     <p v-if="store.detailState === 'loading'" role="status">正在打开题目详情…</p>
     <div v-else-if="store.detailState === 'error'" role="alert">{{ store.detailError }} <AppButton variant="ghost" size="small" @click="store.selectQuestion(store.selectedQuestionId)">重新打开</AppButton></div>
     <template v-else-if="store.detail">
@@ -547,24 +543,24 @@ watch(() => store.selectedQuestionId, () => {
             </template>
           </div>
         </div>
-        <QuestionInsights :question="question" expandable />
+        <template v-if="!inlineDetails">
+          <QuestionInsights :question="question" expandable />
           <div class="qb-expanded-stem">
             <QuestionContentRenderer :blocks="store.detail.rich_content.question_blocks" :fallback="store.detail.question_text" image-alt="题目配图" media-mode="detail" />
             <QuestionAnswerPreview :title="`第 ${store.detail.question_number || store.detail.id} 题`"
-              :question="{ rich_content: store.detail.rich_content, question_text: store.detail.question_text, answer_text: store.detail.answer_text?.trim() || evidenceAnswer }">
-              <template #notice><p v-if="!store.detail.answer_text?.trim() && !store.detail.rich_content.answer_blocks.length && evidenceAnswer" class="qb-help">原卷未附独立答案，以下显示已保存判定资料中的参考答案。</p></template>
-            </QuestionAnswerPreview>
+              :question="store.detail" :evidence="evidence" />
             <div v-if="task" class="qb-expanded-links">
-              <template v-for="preview in store.detail.previews" :key="preview.preview_type"><AppButton v-if="preview.url" :as="'a'" variant="ghost" size="small" :href="preview.url" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<span v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</span></AppButton></template>
+              <template v-for="preview in store.detail.previews" :key="preview.preview_type"><AppButton v-if="preview.url" :as="'a'" variant="preview" size="small" :href="preview.url" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<span v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</span></AppButton></template>
             </div>
           </div>
+        </template>
         <div class="qb-expanded-columns">
           <div class="qb-expanded-main">
             <section ref="pointsSection" class="qb-evidence-summary">
               <header class="qb-section-heading">
                 <h3>判定点 <small v-if="points.length">{{ points.length }} 个</small></h3>
                 <div class="qb-point-actions">
-                  <AppButton v-if="hasLinkDetails && !editing" variant="ghost" size="small" :aria-pressed="showLinks" @click="showLinks = !showLinks">{{ showLinks ? '收起关联明细' : '关联明细' }}</AppButton>
+                  <AppButton :aria-expanded="showLinks" v-if="hasLinkDetails && !editing" variant="disclosure" size="small" @click="showLinks = !showLinks">{{ showLinks ? '收起关联明细' : '展开关联明细' }}</AppButton>
                   <AppButton v-if="!editing && (!task || task.kind === 'pool')" variant="ghost" size="small" @click="openPointsEditor">编辑判定点</AppButton>
                   <AppButton v-if="editing" variant="ghost" size="small" @click="cancelAnnotation">取消编辑</AppButton>
                 </div>
@@ -581,7 +577,7 @@ watch(() => store.selectedQuestionId, () => {
                   <div v-for="group in visiblePointLabels(point.evidence_point_id)" :key="group.title" class="qb-point-links">
                     <span>{{ group.title }}</span><span>{{ group.values.join('、') }}</span>
                   </div>
-                  <div v-for="item in mappedPatterns(point.evidence_point_id)" :key="item.id" class="qb-point-error"><strong>↳ {{ item.pattern }}</strong><p>{{ item.explanation }}</p><AppButton variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton> <AppButton :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton></div>
+                  <div v-for="item in mappedPatterns(point.evidence_point_id)" :key="item.id" class="qb-point-error"><strong>↳ {{ item.pattern }}</strong><p>{{ item.explanation }}</p><AppButton variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton> <AppButton class="is-danger" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton></div>
                 </div>
               </div>
               </template>
@@ -708,7 +704,7 @@ watch(() => store.selectedQuestionId, () => {
                       </div>
                       <div class="qb-patterns__actions">
                         <AppButton type="button" variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton>
-                        <AppButton type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
+                        <AppButton class="is-danger" type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
                       </div>
                     </div>
                   </div>
@@ -725,7 +721,7 @@ watch(() => store.selectedQuestionId, () => {
                   </div>
                   <div class="qb-patterns__actions">
                     <AppButton type="button" variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton>
-                    <AppButton type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
+                    <AppButton class="is-danger" type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
                   </div>
                 </div>
               </div>

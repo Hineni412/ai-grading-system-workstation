@@ -108,6 +108,49 @@ class DeferredAnalysisArtifactStore:
             source_revision=source_revision,
             curriculum_volume_id=curriculum_volume_id,
         )
+        raw_bundle, submitted_hash = self._read_checkpoint(identity, expected_content_hash)
+        bundle = DeferredCombinedAnalysisBundle.from_checkpoint_dict(
+            raw_bundle,
+            resolver=resolver,
+        )
+        if bundle.curriculum_volume_id != identity[4]:
+            raise ValueError("deferred analysis bundle identity changed")
+        return DeferredAnalysisArtifact(
+            artifact_id=identity[0],
+            session_id=identity[1],
+            source_id=identity[2],
+            source_revision=identity[3],
+            curriculum_volume_id=identity[4],
+            bundle=bundle,
+            content_hash=submitted_hash,
+        )
+
+    def read_checkpoint(
+        self,
+        artifact_id: str,
+        *,
+        session_id: int,
+        source_id: str,
+        source_revision: str,
+        curriculum_volume_id: str,
+        expected_content_hash: str | None = None,
+    ) -> Mapping[str, Any]:
+        """Read the checkpoint without reconstructing other questions' results."""
+        identity = _normalized_identity(
+            artifact_id=artifact_id,
+            session_id=session_id,
+            source_id=source_id,
+            source_revision=source_revision,
+            curriculum_volume_id=curriculum_volume_id,
+        )
+        bundle, _ = self._read_checkpoint(identity, expected_content_hash)
+        if bundle.get("curriculum_volume_id") != identity[4]:
+            raise ValueError("deferred analysis bundle identity changed")
+        return bundle
+
+    def _read_checkpoint(
+        self, identity: tuple[str, int, str, str, str], expected_content_hash: str | None,
+    ) -> tuple[Mapping[str, Any], str]:
         raw = self.filesystem.read_text(
             self._path(identity[0]),
             encoding="utf-8",
@@ -149,21 +192,7 @@ class DeferredAnalysisArtifactStore:
         raw_bundle = payload.get("bundle")
         if not isinstance(raw_bundle, Mapping):
             raise ValueError("deferred analysis bundle is invalid")
-        bundle = DeferredCombinedAnalysisBundle.from_checkpoint_dict(
-            raw_bundle,
-            resolver=resolver,
-        )
-        if bundle.curriculum_volume_id != identity[4]:
-            raise ValueError("deferred analysis bundle identity changed")
-        return DeferredAnalysisArtifact(
-            artifact_id=identity[0],
-            session_id=identity[1],
-            source_id=identity[2],
-            source_revision=identity[3],
-            curriculum_volume_id=identity[4],
-            bundle=bundle,
-            content_hash=submitted_hash,
-        )
+        return raw_bundle, submitted_hash
 
     def discard(self, artifact_id: str) -> None:
         clean_id = _artifact_id(artifact_id)

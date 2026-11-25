@@ -315,7 +315,7 @@ onBeforeUnmount(() => {
                     <div v-if="!TERMINAL_JOB_STATUSES.has(job.status)" class="task-center-line task-center-progress">
                       <progress :value="job.progress" max="1" :aria-label="`${taskName(job)}进度`" />
                       <span>{{ Math.round(job.progress * 100) }}%</span>
-                      <AppButton variant="ghost" :disabled="job.cancel_requested || cancelling === job.id" @click="cancel(job.id)">取消任务</AppButton>
+                      <AppButton class="is-danger" variant="ghost" :disabled="job.cancel_requested || cancelling === job.id" @click="cancel(job.id)">取消任务</AppButton>
                     </div>
                     <div v-else class="task-center-actions">
                       <AppButton v-if="taskTarget(job)" variant="secondary" @click="viewJob(job)">去查看</AppButton>

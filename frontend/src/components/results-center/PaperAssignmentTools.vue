@@ -353,7 +353,7 @@ defineExpose({ openUnlink, openPending, setDisposition, busy })
                   <button v-if="paper.front_available" type="button" :aria-pressed="side === 'front'" @click="side = 'front'">正面</button>
                   <button v-if="paper.back_available" type="button" :aria-pressed="side === 'back'" @click="side = 'back'">反面</button>
                 </div>
-                <AppButton as="a" :href="pageUrl" target="_blank" rel="noopener" variant="ghost" size="small">查看完整原卷</AppButton>
+                <AppButton as="a" :href="pageUrl" target="_blank" rel="noopener" variant="preview" size="small">查看完整原卷</AppButton>
               </div>
             </div>
             <img :src="pageUrl" :alt="`答卷 #${paper.paper_id} ${side === 'front' ? '正面' : '反面'}`" />

@@ -23,13 +23,17 @@ const scopeLabel = computed(() => props.scope === 'all' ? '全部学生' : /^\d+
     <header class="workbench-panel-heading"><h2 id="workbench-insight-title">本学期学情</h2></header>
     <p v-if="!volumeId" class="workbench-quiet">选择教学学期后显示学情</p>
     <div v-else-if="(state === 'idle' || state === 'loading') && !overview" class="workbench-skeleton" role="status" aria-label="正在读取本学期学情" aria-busy="true"><span v-for="n in 3" :key="n" /></div>
-    <div v-else-if="state === 'error'" class="workbench-quiet" role="alert"><p>学情暂时无法读取</p><AppButton @click="$emit('retry')">重试</AppButton></div>
+    <div v-else-if="state === 'error'" class="workbench-source-error">
+      <span role="status">学情暂时无法读取</span><AppButton variant="secondary" size="small" aria-label="重试读取本学期学情" @click="$emit('retry')">重试</AppButton>
+    </div>
     <template v-else-if="overview">
       <p class="workbench-meta">{{ termLabel }} · {{ scopeLabel }}</p>
-      <div v-if="state === 'stale-error'" class="workbench-source-error" role="status"><span>学情可能不是最新</span><AppButton variant="ghost" @click="$emit('retry')">重试</AppButton></div>
+      <div v-if="state === 'stale-error'" class="workbench-source-error">
+        <span role="status">学情更新失败，显示上次结果</span><AppButton variant="secondary" size="small" aria-label="重试读取本学期学情" @click="$emit('retry')">重试</AppButton>
+      </div>
       <div v-else-if="publicationPending" class="workbench-source-error">
         <span role="status">当前显示上次学情</span>
-        <AppButton variant="ghost" :disabled="state === 'loading'" @click="$emit('retry')">更新学情</AppButton>
+        <AppButton variant="secondary" :disabled="state === 'loading'" @click="$emit('retry')">更新学情</AppButton>
       </div>
       <dl class="workbench-insight-stats">
         <div><dt>有作答证据</dt><dd>{{ evidenceCount }}<small>/{{ targets.length }} {{ targetLabel }}</small></dd></div>
@@ -45,7 +49,7 @@ const scopeLabel = computed(() => props.scope === 'all' ? '全部学生' : /^\d+
           :aria-label="`查看${shortNodeName(node)}学情`"
           @click="$emit('open', `/knowledge-overview?focus=${encodeURIComponent(node.knowledge_key)}`)">
           <span class="workbench-target-rank" aria-hidden="true">{{ index + 1 }}</span>
-          <span class="workbench-target-name"><strong>{{ shortNodeName(node) }}</strong><small>{{ nodeLocation(node, overview.nodes) }}</small></span>
+          <span class="workbench-target-name"><strong class="app-action-label">{{ shortNodeName(node) }}</strong><small>{{ nodeLocation(node, overview.nodes) }}</small></span>
           <span class="workbench-target-count"><strong>{{ node.distribution.weak + node.distribution.unsteady }}/{{ node.evidence_student_count }}</strong><small>人需关注</small></span>
         </button>
         <p class="workbench-insight-caption workbench-insight-definition">需关注包括明显薄弱与还不稳；人数以该项有证据学生为分母。</p>

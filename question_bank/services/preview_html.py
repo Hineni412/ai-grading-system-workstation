@@ -26,6 +26,7 @@ from xml.etree import ElementTree
 from question_bank.services.inline_math import omml_parts
 
 _TAG_PATTERN = re.compile(r"<[^>]+>")
+_FORMULA_SPAN = re.compile(r'<span class="qm(?: qm--display)?" data-latex="[^"]*">[^<]*</span>')
 _WHITESPACE = re.compile(r"\s+")
 _IMAGE_MARKER = re.compile(r"\[\[IMAGE:.+?\]\]", re.IGNORECASE | re.DOTALL)
 
@@ -37,14 +38,16 @@ def block_preview_html(
     rel_urls: Mapping[str, str],
     *,
     expected_text: str = "",
+    allow_text_without_formulas: bool = False,
 ) -> str | None:
     """Render one stored block XML (paragraph or table) to controlled HTML.
 
     ``rel_urls`` maps Word relationship ids to the block's controlled asset
     URLs.  Returns ``None`` when the XML is missing/unparseable, or when
     ``expected_text`` is given and the rendered plain text diverges from it
-    (the stored text is authoritative; divergence means the XML drifted and
-    the caller must keep the legacy rendering).
+    (the stored text is authoritative). Frozen answer paragraphs can opt in
+    to comparing their text with the formula spans omitted, as Word's plain
+    paragraph text skips native math.
     """
     source = str(xml or "").strip()
     if not source:
@@ -65,7 +68,11 @@ def block_preview_html(
     if budget[0] <= 0 or not rendered:
         return None
     if expected_text:
-        if _normalize(_plain_text(rendered)) != _normalize_expected(expected_text):
+        expected = _normalize_expected(expected_text)
+        if _normalize(_plain_text(rendered)) != expected and not (
+            allow_text_without_formulas and name == "p"
+            and _normalize(_plain_text(_FORMULA_SPAN.sub("", rendered))) == expected
+        ):
             return None
     return rendered
 

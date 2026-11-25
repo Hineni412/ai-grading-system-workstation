@@ -884,7 +884,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         <button
           v-else
           type="button"
-          class="rubric-part__reference"
+          class="rubric-part__reference app-disclosure"
           aria-controls="rubric-detail"
           :aria-expanded="detailSelected(group.key, null)"
           @click="toggleDetail(group.key, null, $event)"
@@ -918,7 +918,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
       >
         <button
           type="button"
-          class="rubric-unit-card__preview"
+          class="rubric-unit-card__preview app-disclosure app-disclosure--row"
           aria-controls="rubric-detail"
           :aria-expanded="detailSelected(group.key, row.row_id)"
           :aria-label="`${identity(row)} ${compactPreview(row.core_goal, '未提供评分点')}`"
@@ -988,7 +988,7 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
     >
       <header class="rubric-detail__header">
         <h3 id="rubric-detail-title" ref="detailHeading" tabindex="-1">{{ detailTitle }}</h3>
-        <AppButton v-if="detail" type="button" size="small" variant="ghost" @click="closeDetail(true)">收起</AppButton>
+        <AppButton :aria-expanded="true" v-if="detail" type="button" size="small" variant="disclosure" @click="closeDetail(true)">收起</AppButton>
       </header>
       <p v-if="!detail" class="rubric-detail__empty">选择参考解答或评分点查看。</p>
       <div v-else :key="detail.row?.row_id ?? detail.group.key" ref="detailBody" class="rubric-detail__body">

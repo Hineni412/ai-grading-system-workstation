@@ -8,13 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from backend.document_parsing.question_blocks import (
-    _extract_choice_answer_sequence,
     _question_type_hints_from_section_headings,
     apply_printed_section_score,
     flag_material_order,
     flag_subpart_boundary,
     flag_question_number_gaps,
-    flatten_answer_blocks,
     image_paths_from_rich_text,
     parse_plain_question_blocks,
     parse_rich_question_blocks,
@@ -98,13 +96,12 @@ def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_c
     mapped = map_rich_content_by_number(split_inline_main_question_paragraphs(extracted.rich_paragraphs), source_file="answer.docx")
     answers = mapped.get("answer") or mapped.get("question") or {}
     numbers = [str(b["question_id"]).lstrip("Qq") for b in paper_blocks]
-    choices = _extract_choice_answer_sequence(rich_blocks_plain_text(extracted.rich_paragraphs), question_numbers=numbers)
     result = []
     for block in paper_blocks:
         number = int(str(block["question_id"]).lstrip("Qq"))
         answer = parse_rich_question_blocks(number, [{"text": f"{number}. 题目", "html": f"{number}. 题目"}],
-            answers.get(str(number)) or answers.get(number), choices,
-            section_type=str(block.get("question_type") or ""))
+            answers.get(str(number)) or answers.get(number), {},
+            section_type=str(block.get("printed_question_type") or ""), source_only=True)
         if answer:
             answer["answer_blocks"] = answers.get(str(number)) or answers.get(number) or []
             _check_word_material(answer, "answer", answer["answer_blocks"])
@@ -169,7 +166,7 @@ def parse_docx_question_blocks(
         text = extract_docx_text(file_bytes)
         if document_text_out is not None:
             document_text_out.append(text)
-    blocks = parse_plain_question_blocks(text)
+    blocks = parse_plain_question_blocks(text, source_only=True)
     section_scores: dict[str, str] = {}
     _question_type_hints_from_section_headings(text, section_scores=section_scores)
     for block in blocks:
@@ -252,15 +249,6 @@ def _extract_rich_question_blocks(
         except (TypeError, ValueError):
             return 999
 
-    question_numbers = [
-        str(numeric_key(number_key))
-        for number_key in sorted(question_map, key=numeric_key)
-        if 1 <= numeric_key(number_key) <= 99
-    ]
-    choice_answers = _extract_choice_answer_sequence(
-        rich_blocks_plain_text(flatten_answer_blocks(answer_map)),
-        question_numbers=question_numbers,
-    )
     section_scores: dict[str, str] = {}
     section_hints = _question_type_hints_from_section_headings(
         rich_blocks_plain_text(extracted.rich_paragraphs), section_scores=section_scores,
@@ -274,8 +262,9 @@ def _extract_rich_question_blocks(
             number,
             question_map.get(number_key) or [],
             answer_map.get(number_key) if isinstance(answer_map, dict) else None,
-            choice_answers,
+            {},
             section_type=section_hints.get(str(number), ""),
+            source_only=True,
         )
         if block:
             source_answers = answer_map.get(number_key, []) if isinstance(answer_map, dict) else []

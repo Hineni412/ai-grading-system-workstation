@@ -486,7 +486,7 @@ onBeforeUnmount(() => {
         <header class="model-accounts-heading"><h3 id="model-accounts-title">服务账号</h3><AppButton variant="secondary" :disabled="isBusy" @click="beginNewProfile">添加服务</AppButton></header>
         <div class="model-accounts">
           <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号">
-            <template #actions><AppButton variant="ghost" @click="beginNewProfile">添加服务</AppButton></template>
+            <template #actions><AppButton variant="secondary" @click="beginNewProfile">添加服务</AppButton></template>
           </StatePanel>
           <div v-for="profile in profilesStore.profiles" :key="profile.name" class="model-account-row">
             <div class="model-account-identity">
@@ -495,7 +495,7 @@ onBeforeUnmount(() => {
               <StatusBadge v-if="profile.name === profilesStore.activeProfileName" tone="neutral" label="默认" />
             </div>
             <span class="model-account-usage">{{ tasksUsingProfile(profile.name) }}</span>
-            <div class="model-account-actions"><AppButton variant="ghost" :disabled="isBusy" @click="chooseProfile(profile)">编辑</AppButton><AppButton variant="ghost" class="settings-danger-ghost" :disabled="isBusy" @click="deleteProfile(profile)">删除</AppButton></div>
+            <div class="model-account-actions"><AppButton variant="ghost" :disabled="isBusy" @click="chooseProfile(profile)">编辑</AppButton><AppButton variant="ghost" class="settings-danger-ghost is-danger" :disabled="isBusy" @click="deleteProfile(profile)">删除</AppButton></div>
             <span v-if="accountStatuses[profile.name] && (accountStatuses[profile.name]!.active + accountStatuses[profile.name]!.queued > 0)" class="model-account-runtime">运行中：{{ accountStatuses[profile.name]!.active }} 个请求，排队 {{ accountStatuses[profile.name]!.queued }} 个</span>
           </div>
         </div>
@@ -521,7 +521,7 @@ onBeforeUnmount(() => {
               <label class="settings-field"><span>等待超时（秒）</span><input v-model.number="draft.requestTimeoutSeconds" class="app-input" name="request-timeout-seconds" type="number" min="30" :max="MODEL_PROFILE_LIMITS.requestTimeoutSeconds" step="1" placeholder="默认" :disabled="isBusy"><small>30–1200</small></label>
 
               <section v-if="!isNew" aria-label="当前运行状态">
-                <div class="settings-inline"><strong>当前运行状态</strong><AppButton variant="ghost" :disabled="executionStatusState === 'loading'" @click="loadExecutionStatus()">刷新</AppButton></div>
+                <div class="settings-inline"><strong>当前运行状态</strong><AppButton variant="secondary" :disabled="executionStatusState === 'loading'" @click="loadExecutionStatus()">刷新</AppButton></div>
                 <p v-if="executionStatus" class="settings-note">正在请求 {{ executionStatus.active }} · 排队 {{ executionStatus.queued }} · 当前同时上限 {{ executionStatus.effective_max_in_flight }} / {{ executionStatus.configured_max_in_flight }} · 峰值 {{ executionStatus.peak_active }} · 已发送 {{ executionStatus.physical_request_count }} 次</p>
                 <p v-if="executionStatus" class="settings-note">{{ executionLimitingMessage }}</p><p v-else-if="executionStatusError" class="settings-note">{{ executionStatusError }}</p>
               </section>

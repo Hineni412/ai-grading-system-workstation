@@ -524,14 +524,6 @@ onMounted(() => {
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
-  opacity: 0;
-  transition: opacity var(--duration-fast) ease;
-}
-
-.session-manager__row:hover .session-manager__actions,
-.session-manager__row:focus-within .session-manager__actions,
-.session-manager__row.is-expanded .session-manager__actions {
-  opacity: 1;
 }
 
 .session-manager__rename-input {

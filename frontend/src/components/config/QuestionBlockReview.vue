@@ -233,34 +233,17 @@ function answerStatus(question: ConfigQuestionPreview): string {
 
 const questionTypeLabels: Record<QuestionType, string> = {
   choice: '选择题',
+  multi_choice: '多选题',
   fill_blank: '填空题',
   calculation: '计算题',
   proof: '证明题',
-  comprehensive: '综合解答题',
+  comprehensive: '解答题',
 }
 
-function knownQuestionTypeLabel(questionType: string): string | null {
-  if (questionType === 'single_choice' || questionType === 'multi_choice') {
-    return questionTypeLabels.choice
-  }
-  if ((QUESTION_TYPES as readonly string[]).includes(questionType)) {
-    return questionTypeLabels[questionType as QuestionType]
-  }
-  return null
-}
-
-function localTypeNote(question: ConfigQuestionPreview): string {
+function questionTypeLabel(question: ConfigQuestionPreview): string {
   const confirmed = decisionFor(question.question_id)?.question_type
-  if (confirmed) {
-    const confirmedLabel = knownQuestionTypeLabel(confirmed)
-    return confirmedLabel ? `您已确认为${confirmedLabel}` : ''
-  }
-  const label = knownQuestionTypeLabel(question.question_type)
-  if (!label) return ''
-  const basis = question.question_type_basis?.trim()
-  return basis
-    ? `本地判为${label}（${basis} · 未经您确认）`
-    : `本地判为${label}（未经您确认）`
+  const type = confirmed ?? question.question_type
+  return questionTypeLabels[type as QuestionType] ?? '待分析'
 }
 
 function decisionFor(questionId: string): QuestionDecision | undefined {
@@ -643,7 +626,7 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
       <div v-if="ignoredAssets.length" class="question-review__ignored-tray">
         <button
           type="button"
-          class="question-review__ignored-toggle"
+          class="question-review__ignored-toggle app-disclosure app-disclosure--caret"
           :aria-expanded="ignoredExpanded"
           @click="ignoredExpanded = !ignoredExpanded"
         >已忽略 {{ ignoredAssets.length }} 张</button>
@@ -716,10 +699,7 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
             >
               <span :class="`question-review__dot is-${stateOf(question.question_id) || 'idle'}`" aria-hidden="true">●</span>
               <strong class="question-review__id">{{ question.question_id }}</strong>
-              <span
-                class="question-review__type-chip"
-                :class="{ 'question-review__type-chip--review': question.question_type_review_required }"
-              >{{ questionTypeLabels[question.question_type as QuestionType] ?? question.question_type }}</span>
+              <span class="question-review__type-chip">{{ questionTypeLabel(question) }}</span>
               <QuestionHtmlBlock class="question-review__stem" :title="stemLine(question)"
                 :html="stemHtmlById.get(question.question_id)" :text="stemLine(question)" inline typeset-text />
               <QuestionHtmlBlock class="question-review__answer-mini" :title="question.answer_preview"
@@ -770,13 +750,20 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
           >
             <header class="question-review__detail-head">
               <strong class="question-review__id">{{ question.question_id }}</strong>
-              <span
-                class="question-review__type-chip"
-                :title="localTypeNote(question)"
-              >{{ questionTypeLabels[question.question_type as QuestionType] ?? question.question_type }}</span>
-              <span v-if="decisionFor(question.question_id)?.question_type" class="question-review__local-type">
-                {{ localTypeNote(question) }}
-              </span>
+              <TSelect
+                v-if="question.question_id === selectedQuestionId"
+                v-select-input
+                class="question-review__type-select"
+                size="small"
+                aria-label="指定题型"
+                :value="decisionFor(question.question_id)?.question_type"
+                :placeholder="questionTypeLabel(question)"
+                @change="confirmQuestionType(question.question_id, $event)"
+              >
+                <TOption value="" label="随逐题分析识别" />
+                <TOption v-for="type in QUESTION_TYPES" :key="type" :value="type" :label="questionTypeLabels[type]" />
+              </TSelect>
+              <span v-else class="question-review__type-chip">{{ questionTypeLabel(question) }}</span>
               <span
                 v-for="flag in cardFlags(question).slice(0, 1)"
                 :key="flag.label"
@@ -810,7 +797,7 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
               >对照</AppButton>
             </div>
             <p v-if="intakeFailed(question.question_id)" class="question-review__type-check" role="alert">
-              <strong>本题入库未完成：</strong>AI 分析已保留，请核对题目边界和配图归属；完整入库后才能赋分。
+              <strong>本题入库未完成。</strong>已保留 AI 分析。请核对题目边界和配图归属，再继续入库。
             </p>
             <p
               v-for="warning in question.parse_warnings ?? []"
@@ -821,25 +808,22 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
               <span><strong>来源需核对：</strong>{{ warning }}</span>
             </p>
 
-            <label v-if="question.question_type_review_required" class="question-review__type-check">
-              <span><strong>题型建议（可选修改）</strong>{{ question.question_type_review_reason || '题面形式与解析内容存在冲突。' }} 不修改时将沿用系统建议，不会阻塞 AI 生成。</span>
-              <TSelect v-select-input class="app-select" :value="decisionFor(question.question_id)?.question_type ?? ''" @change="confirmQuestionType(question.question_id, $event)">
-                <TOption value="" :label="'建议：' + (questionTypeLabels[question.question_type as QuestionType] ?? question.question_type)" :title="'沿用系统建议：' + (questionTypeLabels[question.question_type as QuestionType] ?? question.question_type)" />
-                <TOption v-for="type in QUESTION_TYPES" :key="type" :value="type" :label="(questionTypeLabels[type])" />
-              </TSelect>
-            </label>
-
             <template v-if="materials?.[question.question_id] && question.question_id === selectedQuestionId">
               <div v-for="role in materialRoles" :key="role" class="question-review__pair question-review__material">
                 <section class="question-review__paper-panel">
-                  <header><strong>{{ role === 'question' ? '原题面' : '原参考答案' }}</strong></header>
+                  <header><strong>{{ source.read_method === 'whole_paper'
+                    ? (originalPdf(question, role) ? (role === 'question' ? '原卷页' : '原参考答案页') : '整卷识读稿')
+                    : (role === 'question' ? '原题面' : '原参考答案') }}</strong></header>
                   <img v-if="originalPdf(question, role)" :src="assetUrl(question.question_id, role)" :alt="role === 'question' ? '原卷题区' : '原答案题区'">
                   <QuestionContentRenderer v-else :blocks="role === 'question' ? richContent(question).question_blocks : richContent(question).answer_blocks"
                     :fallback="role === 'question' ? question.question_preview : question.answer_preview" typeset-text />
                 </section>
                 <section class="question-review__paper-panel">
                   <header><strong>{{ role === 'question' ? '待发题面' : '待发参考答案' }}</strong></header>
-                  <p>{{ role === 'question' ? materials[question.question_id]!.question_text : materials[question.question_id]!.answer_text }}</p>
+                  <QuestionHtmlBlock
+                    :text="role === 'question' ? materials[question.question_id]!.question_text : materials[question.question_id]!.answer_text"
+                    typeset-text
+                  />
                   <figure v-for="(id, n) in (role === 'question' ? materials[question.question_id]!.question_assets : materials[question.question_id]!.answer_assets)" :key="id">
                     <figcaption>{{ role === 'question' ? '题图' : '答案图' }}{{ n + 1 }}</figcaption>
                     <img :src="originalAssets.get(id)" :alt="`${role === 'question' ? '题图' : '答案图'}${n + 1}`">
@@ -862,6 +846,7 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
                     empty-label="题目文字未提供预览。"
                     media-mode="review"
                     paper-media-flow
+                    typeset-text
                     dense
                   />
                 </div>
@@ -906,6 +891,7 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
                     :fallback="question.answer_preview"
                     empty-label="答案内容暂未识别。"
                     media-mode="review"
+                    typeset-text
                     dense
                   />
                 </div>
@@ -1142,10 +1128,7 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
   white-space: nowrap;
 }
 
-.question-review__type-chip--review {
-  border-color: var(--color-warning);
-  color: var(--color-warning);
-}
+.question-review__type-select { width: 104px; }
 
 .question-review__stem {
   min-width: 0;
@@ -1295,15 +1278,9 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
 .question-review__row.is-exception .question-review__row-button {
   background: color-mix(in srgb, var(--color-danger-subtle) 45%, var(--color-bg-surface));
 }
-.question-review__local-type {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-}
 .question-review__type-check { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 240px); align-items: center; gap: var(--space-3); margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning); background: var(--color-warning-subtle); }
 .question-review__type-check > span { display: grid; gap: 2px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .question-review__type-check strong { color: var(--color-warning); }
-.question-review__type-check .app-select { width: 100%; }
 .question-review__pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

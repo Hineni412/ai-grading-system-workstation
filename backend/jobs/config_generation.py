@@ -1328,6 +1328,7 @@ def _run_config_generation_job_impl(
                     confirmed_blocks, question_images or {}, curriculum_volume_id=curriculum_volume_id, volume=volume,
                 )
             intake_classified = _run_exam_paper_intake(
+                allow_supplemental=import_mode,
                 context=context,
                 session_id=session_id,
                 analysis_artifact=intake_artifact,
@@ -1457,6 +1458,8 @@ def _run_config_generation_job_impl(
         retryable_mode=True,
         analysis_reused_question_ids=_analysis_reused_question_ids(payload),
     )
+    if analysis_artifact is not None and summary["failed_batches"]:
+        summary["analysis_checkpoint_hash"] = analysis_artifact.content_hash
     summary["questions"] = project_question_states(
         [
             str(block.get("question_id") or "").strip()
@@ -1839,19 +1842,16 @@ def _resolve_intake_asset_overrides(
 
 def _intake_confirmed_duplicates(
     decisions: Sequence[QuestionDecision],
-) -> dict[str, int]:
-    """Map teacher-confirmed same-question decisions onto bank question ids.
-
-    Keyed by normalized question number so the importer's per-question loop
-    can record an occurrence against the confirmed canonical row instead of
-    inserting a second copy.
-    """
-    confirmed: dict[str, int] = {}
+) -> dict[str, int | None]:
+    """Map confirmed same questions to bank IDs and confirmed different questions to None."""
+    confirmed: dict[str, int | None] = {}
     for decision in decisions or ():
-        if decision.bank_match != "same" or not decision.bank_question_id:
-            continue
         number = _normalize_question_number(decision.question_id)
-        if number:
+        if not number:
+            continue
+        if decision.bank_match == "different":
+            confirmed[number] = None
+        elif decision.bank_match == "same" and decision.bank_question_id:
             confirmed[number] = int(decision.bank_question_id)
     return confirmed
 
@@ -1859,18 +1859,13 @@ def _intake_confirmed_duplicates(
 def _intake_type_overrides(
     confirmed_blocks: list[dict[str, Any]],
 ) -> dict[str, str]:
-    """Map teacher-confirmed block types onto bank question numbers.
-
-    The deferred intake has no published rubric yet, so the confirmed blocks
-    (which already carry the teacher's type decisions) play the role that
-    ``_rubric_type_overrides`` gives the published rubric in the sync path.
-    """
+    """Keep explicit teacher decisions, including before older checkpoints had a resolved type."""
     overrides: dict[str, str] = {}
     for block in confirmed_blocks:
-        if not isinstance(block, dict):
+        if not isinstance(block, dict) or block.get("question_type_confirmed") is not True:
             continue
         number = _normalize_question_number(block.get("question_id"))
-        question_type = question_type_from_rubric(block.get("question_type"))
+        question_type = question_type_from_rubric(block.get("question_type"), include_subtype=True)
         if number and question_type:
             overrides[number] = question_type
     return overrides
@@ -1912,8 +1907,9 @@ def _run_exam_paper_intake(
     source_service: ConfigSourceService | None = None,
     asset_decisions: Sequence[AmbiguousAssetDecision] = (),
     type_overrides: Mapping[str, str] | None = None,
-    confirmed_duplicates: Mapping[str, int] | None = None,
+    confirmed_duplicates: Mapping[str, int | None] | None = None,
     source_questions: Sequence[ConfigQuestionAnalysisSource] = (),
+    allow_supplemental: bool = False,
     link_runner: Callable[..., dict[str, object]] | None = None,
     link_gateway_factory: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
@@ -2009,16 +2005,29 @@ def _run_exam_paper_intake(
     source_job_id = context.payload.get("source_job_id")
     # A saved-but-unapplied B/六册 return can be blocked for new requests.
     # Free recovery needs its own pending ids, independent of paid eligibility.
-    recovery_ids = sorted(set(saved_ids).intersection(intake_result.get("failed_question_ids") or ()))
-    if local_only and isinstance(source_job_id, int) and source_job_id > 0 and recovery_ids:
+    def recoverable_ids(items, failed):
+        return set(saved_ids).intersection(failed or ()) | {
+            item['id'] for item in items if item.get('supplemental_fields')}
+
+    recovery_ids = sorted(recoverable_ids(link_items, intake_result.get("failed_question_ids")))
+    held_ids: set[int] = set()
+    confirmed_ids = set((authorization or {}).get('uncertain_question_ids') or ())
+    authorized_scope = set(saved_ids)
+    if isinstance(source_job_id, int) and source_job_id > 0:
         from backend.jobs.knowledge_link_job import recover_knowledge_links
         from question_bank.services.intake_classification import recover_completion
         from question_bank.training_criteria.repository import AnalysisResponseArchive
 
         archive = AnalysisResponseArchive(resolved_data_root)
+        latest_receipts: dict[int, tuple[int, str]] = {}
         source_job = context.store.get_job(source_job_id)
+        if local_only and authorization and source_job is not None:
+            pending_ids = set(source_job.result.get('intake_link_question_ids') or ())
+            authorized_scope = confirmed_ids or pending_ids
+            if authorization.get('include_pending_links') is True:
+                authorized_scope = confirmed_ids | pending_ids
         while (
-            recovery_ids and source_job is not None
+            source_job is not None
             and source_job.job_type == "config_generation"
             and source_job.payload.get("session_id") == session_id
             and source_job.payload.get("input_id") == context.payload.get("input_id")
@@ -2026,7 +2035,17 @@ def _run_exam_paper_intake(
             context.raise_if_cancelled()
             try:
                 receipts = archive.link_requests(source_job.id)
-                if receipts:
+                for request_id, reference in receipts.items():
+                    if request_id.startswith('knowledge_link:') and set(map(int, reference['question_sources'])) & set(saved_ids):
+                        record = archive.load_link_return(source_job.id, reference)
+                        state = archive.state(record)
+                        if state == 'outcome_unknown' or (state == 'received' and
+                                record.get('request', {}).get('confirmed_retry_job_id')):
+                            for qid in map(int, reference['question_sources']):
+                                entry = (int(record.get('created_at_ns') or 0), state)
+                                if qid not in latest_receipts or entry > latest_receipts[qid]:
+                                    latest_receipts[qid] = entry
+                if receipts and recovery_ids and local_only:
                     recover_knowledge_links(
                         context=replace(context, payload={**context.payload, "question_ids": recovery_ids}),
                         source_job_id=source_job.id, question_bank_db_path=Path(question_bank_db_path),
@@ -2038,21 +2057,26 @@ def _run_exam_paper_intake(
                     )
                     evaluated = _refresh_intake_link_completion(
                         question_bank_db_path=Path(question_bank_db_path), data_root=resolved_data_root,
-                        intake_result=intake_result, adoption_results=adoption_results,
+                        intake_result=intake_result, adoption_results=adoption_results, allow_supplemental=allow_supplemental,
                     )
                     link_items = evaluated["completion"]["items"]
                     link_ids = missing_link_question_ids(link_items)
-                    recovery_ids = sorted(set(recovery_ids).intersection(evaluated["failed_question_ids"]))
+                    recovery_ids = sorted(set(recovery_ids) & recoverable_ids(link_items, evaluated["failed_question_ids"]))
             except JobCancellationRequested:
                 raise
             except Exception:
                 LOGGER.exception("Could not receive saved intake links from job_id=%s", source_job.id)
+                # An unreadable original receipt cannot authorize a fresh paid send.
+                authorized_scope.clear()
             parent_id = source_job.payload.get("source_job_id")
             if not isinstance(parent_id, int) or not 0 < parent_id < source_job.id:
                 break
             source_job = context.store.get_job(parent_id)
+        held_ids.update(qid for qid, (_, state) in latest_receipts.items() if state == 'outcome_unknown')
+    held_ids.difference_update(item['id'] for item in link_items if item.get('supplemental_fields'))
+    send_ids = [qid for qid in link_ids if qid in authorized_scope and (qid not in held_ids or qid in confirmed_ids)]
     if (
-        link_ids
+        send_ids
         and link_runner is not None
         and link_gateway_factory is not None
         and isinstance(authorization, dict)
@@ -2076,9 +2100,11 @@ def _run_exam_paper_intake(
                 link_gateway_factory=link_gateway_factory,
                 taxonomy_governance=taxonomy_governance,
                 items=link_items,
-                link_ids=link_ids,
+                link_ids=send_ids,
                 source_materials=source_materials,
                 authorization={
+                    **({"uncertain_question_ids": sorted(confirmed_ids)} if confirmed_ids else {}),
+                    "retry_uncertain_once": authorization.get("retry_uncertain_once") is True,
                     "request_limit": int(authorization.get("request_limit") or 0),
                     "confirmed": True,
                     "completion_version": 1,
@@ -2094,13 +2120,14 @@ def _run_exam_paper_intake(
                 "knowledge-link step failed for session_id=%s", session_id
             )
         else:
+            held_ids.difference_update((link_outcome or {}).get("received_resend_question_ids") or ())
+            held_ids.update((link_outcome or {}).get("uncertain_question_ids") or [])
             evaluated = _refresh_intake_link_completion(
                 question_bank_db_path=Path(question_bank_db_path), data_root=resolved_data_root,
-                intake_result=intake_result, adoption_results=adoption_results,
+                intake_result=intake_result, adoption_results=adoption_results, allow_supplemental=allow_supplemental,
             )
-            link_ids = missing_link_question_ids(
-                evaluated["completion"]["items"]
-            )
+            link_items = evaluated['completion']['items']
+            link_ids = missing_link_question_ids(link_items)
     classified = classify_intake_result(intake_result)
     classified["adoption_results"] = adoption_results
     classified["intake_question_ids"] = _intake_question_ids_from_result(
@@ -2123,11 +2150,37 @@ def _run_exam_paper_intake(
             ]
         )
     )
+    # A later local receipt or a separately confirmed reply can resolve the
+    # first round while leaving a six-volume follow-up for that same question.
+    held_ids.difference_update(item['id'] for item in link_items if item.get('supplemental_fields'))
+    held = sorted(held_ids.intersection(link_ids))
+    if held:
+        classified["intake_uncertain_link_question_ids"] = held
+        classified["intake_uncertain_link_plan"] = intake_link_plan(len(held))
+    link_ids = [qid for qid in link_ids if qid not in held_ids]
+    send_issues = {row['question_id']: row.get('reason', '') for key in ('not_sent_reasons', 'receive_failures')
+                   for row in (link_outcome or {}).get(key, [])}
+    notes = []
+    for row in adoption_results:
+        qid = row['question_id']
+        if qid in held:
+            kind, reason = 'uncertain', '本批知识关联请求已发出，本机没有收到可靠回答。重发可能重复计费。'
+        elif row.get('supplemental_fields'):
+            kind = 'supplemental'
+            reason = '本轮候选无匹配，待查六册词表（' + '、'.join(row['supplemental_fields']) + '）。'
+        elif row.get('completeness_error'):
+            kind, reason = 'required', send_issues.get(qid) or row['completeness_error']
+        else:
+            continue
+        notes.append({'question_id': row['source_question_ref'], 'kind': kind, 'reason': reason})
+    classified["intake_question_notes"] = notes
     if link_ids:
         classified["intake_link_question_ids"] = [
             int(qid) for qid in link_ids
         ]
         classified["intake_link_plan"] = intake_link_plan(len(link_ids))
+        classified["intake_link_source_refs"] = [row['source_question_ref'] for row in adoption_results
+            if row['question_id'] in link_ids]
     if (
         link_attempted
         and not classified.get("complete")
@@ -2150,9 +2203,10 @@ def _run_exam_paper_intake(
 
 def _refresh_intake_link_completion(
     *, question_bank_db_path: Path, data_root: Path,
-    intake_result: dict[str, Any], adoption_results: list[dict[str, Any]],
+    intake_result: dict[str, Any], adoption_results: list[dict[str, Any]], allow_supplemental: bool = False,
 ) -> dict[str, Any]:
     evaluated = evaluate_intake_completion(
+        allow_supplemental=allow_supplemental,
         question_bank_db_path=question_bank_db_path, data_root=data_root,
         adoption_results=adoption_results,
         requested_count=int(intake_result.get("requested_count") or 0),
@@ -2190,11 +2244,15 @@ def _apply_intake_summary(
     summary["exam_intake_failed_source_refs"] = list(
         classified.get("exam_intake_failed_source_refs") or []
     )
+    summary["intake_question_notes"] = list(classified.get("intake_question_notes") or [])
+    summary["intake_uncertain_link_question_ids"] = list(classified.get("intake_uncertain_link_question_ids") or [])
+    summary["intake_uncertain_link_plan"] = classified.get("intake_uncertain_link_plan")
     if isinstance(classified.get("intake_link_plan"), dict):
         summary["intake_link_question_ids"] = list(
             classified.get("intake_link_question_ids") or []
         )
         summary["intake_link_plan"] = dict(classified["intake_link_plan"])
+        summary["intake_link_source_refs"] = list(classified.get("intake_link_source_refs") or [])
     summary["exam_intake_retryable"] = bool(classified.get("retryable"))
     summary["question_bank_imported_count"] = int(
         classified.get("imported_count") or 0
@@ -2345,6 +2403,7 @@ def _reused_analysis_items(
                 model_name=str(reused["model_name"] or "question-bank-reuse"),
                 fine_term_links=tuple(reused["fine_term_links"]),
                 operation_id=operation_id,
+                bank_question_type=reused["question_type"],
                 tag_analysis=reused["tag_analysis"],
                 question_type_labels=reused["question_type_labels"],
             )
@@ -2421,6 +2480,7 @@ def _reused_analysis_items(
                 model_name=str(reused["model_name"] or "question-bank-reuse"),
                 fine_term_links=tuple(reused["fine_term_links"]),
                 operation_id=operation_id,
+                bank_question_type=reused["question_type"],
                 tag_analysis=reused["tag_analysis"],
                 question_type_labels=reused["question_type_labels"],
             )

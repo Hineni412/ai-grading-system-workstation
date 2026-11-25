@@ -38,6 +38,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked Python dependencies
         run: python -m pip install -r requirements.txt -r requirements-test.txt -c constraints.txt
+      - name: Check Python for undefined names
+        run: python -m ruff check --isolated --target-version py312 --select F821 --output-format github .
       - name: Use declared npm version
         run: npm install --global npm@11.8.0
       - name: Install frontend dependencies and test browser

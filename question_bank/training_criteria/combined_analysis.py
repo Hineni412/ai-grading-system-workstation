@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from backend.llm.errors import LLMRequestDeferred, classify_transport_error
 from question_bank.models.tag_schema import TagAnalysis
+from question_bank.parsers.type_detector import question_type_from_rubric, split_legacy_question_type
 from question_bank.question_types import is_type_key
 from question_bank.services.ai_tagging_service import converge_tag_analysis
 from question_bank.solution_evidence.contracts import (
@@ -327,10 +328,27 @@ class DeferredCombinedAnalysisItem:
         )
 
     def grading_config_skeleton(self) -> dict[str, Any]:
-        return grading_config_skeleton_from_solution_evidence(
+        skeleton = grading_config_skeleton_from_solution_evidence(
             self.solution_evidence,
             question_ref=self.source_question_ref,
         )
+        question_type, subtype = split_legacy_question_type(self.resolved_question_type)
+        rubric_type = {
+            "选择题": "choice", "多选题": "choice", "填空题": "fill_blank", "解答题": {
+                "计算": "calculation", "证明": "proof",
+            }.get(subtype, "comprehensive"),
+        }.get(question_type)
+        if rubric_type:
+            skeleton["rubric_question"]["question_type"] = rubric_type
+            skeleton["rubric_question"]["question_type_confirmed"] = (
+                (self.question_type_suggestion or {}).get("question_type_confirmed") is True
+            )
+        return skeleton
+
+    @property
+    def resolved_question_type(self) -> str:
+        audit = self.question_type_suggestion or {}
+        return str(audit.get("resolved_type") or "")
 
     def evidence_payload_for_taxonomy_retry(
         self,
@@ -702,6 +720,7 @@ def reused_analysis_item(
     model_name: str,
     fine_term_links: Sequence[Mapping[str, Any]],
     operation_id: str,
+    bank_question_type: str,
     tag_analysis: Mapping[str, Any] | None = None,
     question_type_labels: Mapping[str, Any] | None = None,
 ) -> DeferredCombinedAnalysisItem:
@@ -717,6 +736,9 @@ def reused_analysis_item(
         raise ValueError("reused evidence question id does not match")
     if evidence.source_content_hash != source_hash:
         raise ValueError("reused evidence source hash does not match")
+    teacher_type = _confirmed_exam_type(source.question)
+    if teacher_type and split_legacy_question_type(teacher_type)[0] != split_legacy_question_type(bank_question_type)[0]:
+        raise ValueError("教师指定的题型与题库原题不一致，不能直接复用原判定资料。")
     candidates = tuple({str(link['fine_term_id']):
         DeferredKnowledgeCandidate(
             fine_term_id=str(link.get("fine_term_id") or ""),
@@ -754,6 +776,10 @@ def reused_analysis_item(
         ),
         reference_assessment="consistent",
         reference_assessment_reason="题库中已有完全相同题目的判定结果",
+        question_type_suggestion={
+            "resolved_type": teacher_type or bank_question_type,
+            "question_type_confirmed": bool(teacher_type),
+        },
         model_name=model_name,
         operation_id=operation_id,
         reused_from_question_id=int(bank_question_id),
@@ -1542,9 +1568,11 @@ class DeferredCombinedQuestionAnalysisModule:
                     if failure.reception_stage == "business" or (not failure.reception_stage and metadata.get("rejected_result_validated")):
                         raw = original
                     elif schema is not None:
-                        valid, _, _ = receive_analysis_results({"results": [original]}, (qid,),
+                        valid, checked_errors, _ = receive_analysis_results({"results": [original]}, (qid,),
                             output_schema=schema, questions=(source.question,))
                         raw = valid.get(qid)
+                        if qid in checked_errors and checked_errors[qid].allowed_changes:
+                            changes = checked_errors[qid].allowed_changes
                 if raw is not None:
                     try:
                         recovered.append(self._accept_result(source, raw, model_name=(request.model_name if request else "") or "unknown",
@@ -2436,6 +2464,7 @@ class DeferredCombinedProjectionWriter:
         model_name: str,
         confirmed_rubric: Mapping[str, Any] | None = None,
         confirmed_answer: Mapping[str, Any] | None = None,
+        use_evidence_points: bool = False,
     ) -> dict[str, Any]:
         if self.criterion_module is None:
             return {"status": "not_requested"}
@@ -2451,6 +2480,7 @@ class DeferredCombinedProjectionWriter:
                     else training_criteria_from_solution_evidence(
                         evidence,
                         question=question,
+                        objective_response_shape="unknown" if use_evidence_points else None,
                     )
                 )
                 source_kind = (
@@ -2749,6 +2779,7 @@ class DeferredCombinedProjectionWriter:
                 model_name=item.model_name,
                 confirmed_rubric=confirmed_rubric,
                 confirmed_answer=confirmed_answer,
+                use_evidence_points=bool(item.resolved_question_type),
             )
         return {
             "source_question_ref": item.source_question_ref,
@@ -3016,6 +3047,7 @@ def compose_generated_config_from_skeletons(
             rubric_parts.append(
                 {
                     "part_id": part_id,
+                    "part_label": str(raw_part.get("part_label") or "").strip(),
                     "evidence_part_id": part_id,
                     "part_score": 0,
                     "response_mode": response_mode,
@@ -3062,7 +3094,7 @@ def compose_generated_config_from_skeletons(
             )
 
         canonical_answer = _whole_question_answer(answer_parts)
-        question_type = _question_type_from_skeleton(
+        question_type = raw_rubric.get("question_type") or _question_type_from_skeleton(
             response_modes,
             rubric_parts,
             canonical_answer,
@@ -3071,7 +3103,7 @@ def compose_generated_config_from_skeletons(
             {
                 "question_id": question_id,
                 "question_type": question_type,
-                "question_type_confirmed": False,
+                "question_type_confirmed": raw_rubric.get("question_type_confirmed") is True,
                 "max_score": 0,
                 "grading_mode": (
                     "direct_answer"
@@ -3415,6 +3447,12 @@ def _source_with_repair_context(
     )
 
 
+def _confirmed_exam_type(question: QuestionAnalysisInput) -> str | None:
+    if not question.question_type_confirmed:
+        return None
+    return question_type_from_rubric(question.tagging_context.question_type, include_subtype=True)
+
+
 def _govern_deferred_analysis_item(
     *,
     raw_tag: object,
@@ -3454,9 +3492,24 @@ def _govern_deferred_analysis_item(
                 "reason": suggestion.reason,
                 "model_name": str(model_name or ""),
             }
+    exam_source = question.exam_source_type is not None
     effective_group = question.question_type_group
     effective_shape = question.objective_response_shape
-    if suggestion is not None and suggestion_audit is not None:
+    resolved_type = None
+    if exam_source:
+        resolved_type = _confirmed_exam_type(question)
+        if suggestion is not None and not resolved_type:
+            effective_group = suggestion.question_type_group
+            resolved_type = (f"解答题（{suggestion.essay_subtype}）" if suggestion.essay_subtype
+                             else suggestion.question_type)
+        if resolved_type:
+            suggestion_audit = {
+                **(suggestion_audit or {}),
+                "resolved_type": resolved_type,
+                "question_type_confirmed": question.question_type_confirmed,
+                "action": "confirmed" if question.question_type_confirmed else "applied",
+            }
+    elif suggestion is not None and suggestion_audit is not None:
         if suggestion.question_type_group == effective_group:
             suggestion_audit["action"] = "unchanged"
         elif question.question_type_confirmed:
@@ -3475,7 +3528,7 @@ def _govern_deferred_analysis_item(
         question_id=question.question_id,
         question_type=effective_group,
         taxonomy_contract=question.taxonomy_contract,
-        question_type_confirmed=question.question_type_confirmed,
+        question_type_confirmed=question.question_type_confirmed and not exam_source,
         objective_response_shape=effective_shape,
         expected_answer=question.tagging_context.answer_text,
         expected_tasks=question.source_tasks,
@@ -3485,6 +3538,18 @@ def _govern_deferred_analysis_item(
             else None
         ),
     )
+    if exam_source and resolved_type:
+        parts = evidence_normalization.payload["parts"]
+        if effective_group == "single_choice" and (
+            len(parts) != 1 or parts[0]["response_mode"] != "exact_objective"
+            or len(parts[0]["evidence_points"]) != 1
+            or parts[0]["evidence_points"][0].get("answer_kind") == "conditions"
+        ):
+            raise ValueError("选择题须用一个判定点核对完整选项答案。")
+        if effective_group == "fill_blank" and any(
+            part["response_mode"] not in {"exact_objective", "short_answer_points"} for part in parts
+        ):
+            raise ValueError("填空题的各项判定须只核对作答结果。")
 
     if taxonomy_governance is None:
         try:

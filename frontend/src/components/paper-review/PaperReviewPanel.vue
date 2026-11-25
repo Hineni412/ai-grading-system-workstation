@@ -53,7 +53,6 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
         <StatePanel v-else-if="error && !review" kind="error" title="试卷评价暂时无法读取" :description="error" retry-label="重新读取" @retry="load(sessionId)" />
         <StatePanel v-else-if="!review || review.status==='no_data'" kind="empty" title="暂无可评价的成绩" description="本页只评价有完整评分的参考学生。批改后再来查看。" />
         <template v-else>
-          <FeedbackBanner v-if="review.small_sample" tone="warning" title="人数较少，区分度等指标仅供参考" />
           <PaperHero :key="review.session_id" :review="review" :cls="cls" @go="go" />
           <div class="pr-watch">
             <section v-for="kind in (['fix','keep'] satisfies PaperMark[])" :key="kind" class="pr-card"><header><h2>{{ kind==='fix' ? '可能要改的题' : '值得保留的题' }}</h2><span class="pr-hint">{{ review.review_lists[kind].length }} 题 · 从出题角度回看</span></header><div class="pr-watch-list" :class="{'is-empty':!review.review_lists[kind].length}">

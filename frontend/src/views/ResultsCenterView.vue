@@ -1115,7 +1115,7 @@ function closeStudentDrawer(restoreFocus = true): void {
             </div>
           </div>
 
-          <p v-if="personalStateError" class="personal-report-help">{{ personalStateError }} <AppButton variant="ghost" size="small" @click="refreshPersonalStates">重试</AppButton></p>
+          <p v-if="personalStateError" class="personal-report-help">{{ personalStateError }} <AppButton variant="secondary" size="small" @click="refreshPersonalStates">重试</AppButton></p>
           <div
             ref="matrixScroller"
             class="results-matrix-wrap app-heat-table-wrap"
@@ -1131,7 +1131,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                     class="results-matrix__identity"
                     :aria-sort="matrixAriaSort('student')"
                   >
-                    <button type="button" class="results-matrix__sort" @click="setMatrixSort('student')">
+                    <button type="button" class="results-matrix__sort app-text-action" @click="setMatrixSort('student')">
                       学生 <span aria-hidden="true">{{ matrixSortArrow('student') }}</span>
                     </button>
                   </th>
@@ -1140,7 +1140,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                     class="results-matrix__total"
                     :aria-sort="matrixAriaSort('total')"
                   >
-                    <button type="button" class="results-matrix__sort" @click="setMatrixSort('total')">
+                    <button type="button" class="results-matrix__sort app-text-action" @click="setMatrixSort('total')">
                       当前总分 <span aria-hidden="true">{{ matrixSortArrow('total') }}</span>
                     </button>
                   </th>
@@ -1152,7 +1152,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                   >
                     <button
                       type="button"
-                      class="results-matrix__sort"
+                      class="results-matrix__sort app-text-action"
                       :title="question.combined_group ? '这几题合起来给一个总分' : question.combined_member ? '本题并入合并给分组' : undefined"
                       @click="setMatrixSort('question', question.question_id)"
                     >
@@ -1177,7 +1177,7 @@ function closeStudentDrawer(restoreFocus = true): void {
                   :aria-rowindex="matrixRange.start + index + 2" :class="{'personal-report-highlight': highlightedStudentId === student.student_id}">
                   <th scope="row" class="results-matrix__identity">
                     <button type="button" @click="openStudentDrawer(student, $event)">
-                      <span class="results-matrix__name"><strong>{{ student.student_name }}</strong><em v-if="studentRankText(student)" class="results-matrix__rank" :title="studentRankTitle(student) ?? undefined">{{ studentRankText(student) }}</em></span>
+                      <span class="results-matrix__name"><strong class="app-action-label">{{ student.student_name }}</strong><em v-if="studentRankText(student)" class="results-matrix__rank" :title="studentRankTitle(student) ?? undefined">{{ studentRankText(student) }}</em></span>
                       <span>{{ student.student_code || '无学号' }}<template v-if="student.class_name"> · {{ student.class_name }}</template></span>
                     </button>
                     <span v-if="isImportSession" class="personal-report-unavailable"
@@ -1273,7 +1273,7 @@ function closeStudentDrawer(restoreFocus = true): void {
             <p v-if="reportState(selectedStudent)?.read_error">{{ reportState(selectedStudent)?.read_error }}</p>
             <template v-if="reportState(selectedStudent)?.status === 'current'"><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
             <template v-else-if="reportState(selectedStudent)?.status === 'old_prompt'"><p>已保存，可直接查看。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看个人报告 ›</AppButton></template>
-            <template v-else-if="reportState(selectedStudent)?.status === 'stale'"><p>相关内容已修改，已保存报告仍可查看和导出。</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看已保存的个人报告 ›</AppButton></template>
+            <template v-else-if="reportState(selectedStudent)?.status === 'stale'"><p>相关内容已修改，已保存报告仍可查看和导出。</p><AppButton variant="secondary" size="small" @click="openPersonalReport(selectedStudent)">查看已保存的个人报告 ›</AppButton></template>
             <template v-else-if="reportState(selectedStudent)?.status === 'missing'"><p v-if="!reportState(selectedStudent)?.read_error">本场报告未生成</p><AppButton variant="ghost" size="small" @click="openPersonalReport(selectedStudent)">查看报告（数据版） ›</AppButton></template>
             <p v-else>{{ reportState(selectedStudent)?.reason ?? '正在读取报告状态…' }}</p>
             </div>

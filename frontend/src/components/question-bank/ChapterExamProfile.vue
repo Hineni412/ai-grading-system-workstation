@@ -529,6 +529,7 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
         </header>
         <ChapterExamSection
           :section="section"
+          :is-current="section.id === currentSection?.id"
           :stages="stages"
           :mastery="masteryNodes"
           :mastery-state="masteryState"
@@ -560,7 +561,7 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
       <SheetHeader class="cep-drawer-head">
         <SheetTitle as="h2">{{ cellHeading }}</SheetTitle>
       </SheetHeader>
-      <QuestionLedger />
+      <QuestionLedger show-restore />
     </SheetContent>
   </Sheet>
 

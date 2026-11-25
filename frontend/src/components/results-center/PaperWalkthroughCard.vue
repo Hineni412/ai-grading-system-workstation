@@ -295,8 +295,8 @@ function goReview(): void {
             {{ group.label }} · 第 {{ memberIdx + 1 }} / {{ group.members.length }} 人<template v-if="card.questionId === null && member"> · 第 {{ member.questionId }} 题</template>
           </span>
           <span class="wtc__name-actions">
-            <AppButton variant="ghost" size="small" :disabled="!canPrev" @click="shiftMember(-1)">上一位</AppButton>
-            <AppButton variant="ghost" size="small" :disabled="!canNext" @click="shiftMember(1)">下一位</AppButton>
+            <AppButton variant="secondary" size="small" :disabled="!canPrev" @click="shiftMember(-1)">上一位</AppButton>
+            <AppButton variant="secondary" size="small" :disabled="!canNext" @click="shiftMember(1)">下一位</AppButton>
           </span>
         </div>
         <div class="wtc__body">

@@ -9,10 +9,12 @@ import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import QuestionCard from './QuestionCard.vue'
+import QuestionRestoreNotice from './QuestionRestoreNotice.vue'
 import QuestionSimilarSheet from './QuestionSimilarSheet.vue'
 
 withDefaults(defineProps<{
   paperMode?: boolean
+  showRestore?: boolean
   questionLabels?: Record<number, string>
 }>(), {
   paperMode: false,
@@ -75,8 +77,9 @@ function collapseOnBlank(event: MouseEvent) {
 <template>
   <section class="qb-ledger" aria-labelledby="qb-ledger-title" @click="collapseOnBlank">
     <header class="qb-section-heading">
-      <div>
+      <div class="flex flex-wrap items-baseline gap-x-3">
         <h2 id="qb-ledger-title">试题内容</h2>
+        <QuestionRestoreNotice v-if="showRestore" />
       </div>
       <div class="qb-ledger__heading-actions">
         <TCheckbox class="qb-select-page" :checked="allOnPage" @change="checked => store.selectCurrentPage(checked)">
@@ -112,11 +115,11 @@ function collapseOnBlank(event: MouseEvent) {
     </div>
 
     <footer v-if="store.totalPages > 1" class="qb-pagination">
-      <AppButton variant="ghost" :disabled="store.page <= 1" @click="changePage(store.page - 1)">
+      <AppButton variant="secondary" :disabled="store.page <= 1" @click="changePage(store.page - 1)">
         上一页
       </AppButton>
       <span>第 {{ store.page }} / {{ store.totalPages }} 页</span>
-      <AppButton variant="ghost" :disabled="store.page >= store.totalPages" @click="changePage(store.page + 1)">
+      <AppButton variant="secondary" :disabled="store.page >= store.totalPages" @click="changePage(store.page + 1)">
         下一页
       </AppButton>
     </footer>

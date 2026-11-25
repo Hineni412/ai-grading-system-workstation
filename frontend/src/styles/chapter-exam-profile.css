@@ -733,13 +733,27 @@
 
 /* C 四象限气泡：x＝n，y＝明显薄弱占比。 */
 .chapter-exam .cep-quad-wrap {
-  position: relative;
+  --cep-quad-axis-inset: 60px;
+}
+
+.chapter-exam .cep-quad-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  margin-block-end: var(--space-6);
+}
+
+.chapter-exam .cep-quad,
+.chapter-exam .cep-quad-ticks,
+.chapter-exam .cep-quad-xlabel {
+  margin-inline: var(--cep-quad-axis-inset) var(--space-6);
 }
 
 .chapter-exam .cep-quad {
   position: relative;
   height: 200px;
-  margin: 6px 14px 6px 46px;
   border-left: 1px solid var(--color-border-subtle);
   border-bottom: 1px solid var(--color-border-subtle);
 }
@@ -761,29 +775,21 @@
 }
 
 .chapter-exam .cep-quad-tag {
-  position: absolute;
-  top: 4px;
-  right: 6px;
   color: var(--color-warning);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-medium);
 }
 
-.chapter-exam .cep-quad-ylabel {
-  position: absolute;
-  top: -2px;
-  left: -46px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  white-space: nowrap;
+.chapter-exam .cep-quad-ylabel,
+.chapter-exam .cep-quad-xlabel {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-medium);
 }
 
 .chapter-exam .cep-quad-xlabel {
-  position: absolute;
-  bottom: -20px;
-  right: 0;
-  color: var(--color-text-muted);
-  font-size: 11px;
+  margin-block-start: var(--space-2);
+  text-align: end;
 }
 
 .chapter-exam button.cep-quad-dot {
@@ -817,22 +823,24 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--cep-midterm) 25%, transparent);
 }
 
+.chapter-exam .cep-quad-yticks span,
+.chapter-exam .cep-quad-ticks {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-dense);
+  font-variant-numeric: tabular-nums;
+}
+
 .chapter-exam .cep-quad-yticks span {
   position: absolute;
-  left: -42px;
+  inset-inline-end: calc(100% + var(--space-3));
   transform: translateY(50%);
-  color: var(--color-text-muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .chapter-exam .cep-quad-ticks {
   display: flex;
   justify-content: space-between;
-  margin: 4px 14px 0 46px;
-  color: var(--color-text-muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
+  margin-block-start: var(--space-5);
 }
 
 .chapter-exam .cep-quad-list {
@@ -929,13 +937,14 @@
 
 .chapter-exam .cep-pos-track {
   position: relative;
-  height: 60px;
+  height: 48px;
+  margin-block: var(--space-1);
 }
 
 .chapter-exam .cep-pos-band {
   position: absolute;
   top: 0;
-  bottom: 12px;
+  bottom: 0;
   border-radius: 4px;
   background: var(--color-bg-subtle);
 }
@@ -951,73 +960,6 @@
   top: 24px;
   height: 1px;
   background: var(--color-border-subtle);
-}
-
-/* 平均题号漂移道：气泡道下方 12px 细灰道，中性墨色，不挡气泡点击。 */
-.chapter-exam .cep-pos-drift-lane {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 12px;
-  pointer-events: none;
-}
-
-.chapter-exam .cep-pos-drift-tick {
-  position: absolute;
-  top: 1px;
-  width: 2px;
-  height: 10px;
-  transform: translateX(-50%);
-  border-radius: 1px;
-  background: var(--color-text-secondary);
-}
-
-.chapter-exam .cep-pos-drift-line {
-  position: absolute;
-  top: 5px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--color-text-secondary);
-  opacity: 0.85;
-}
-
-.chapter-exam .cep-pos-drift-head {
-  position: absolute;
-  top: 2px;
-  width: 0;
-  height: 0;
-  border-top: 4px solid transparent;
-  border-bottom: 4px solid transparent;
-  border-left: 7px solid var(--color-text-secondary);
-  transform: translateX(-100%);
-}
-
-.chapter-exam .cep-pos-drift-head.is-back {
-  border-left: 0;
-  border-right: 7px solid var(--color-text-secondary);
-  transform: none;
-}
-
-.chapter-exam .cep-pos-drift-hit {
-  position: absolute;
-  bottom: 0;
-  height: 14px;
-  background: transparent;
-}
-
-.chapter-exam .cep-pos-drift-hit:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -1px;
-  border-radius: 3px;
-}
-
-.chapter-exam .cep-pos-label small.cep-pos-avg {
-  display: block;
-  margin-top: 2px;
-  font-size: var(--font-size-caption);
-  color: var(--color-text-muted);
-  font-weight: var(--font-weight-normal);
 }
 
 .chapter-exam button.cep-pos-dot {
@@ -1037,7 +979,7 @@
 }
 
 .chapter-exam .cep-pos-dot.is-final {
-  bottom: 15px;
+  bottom: 3px;
   background: color-mix(in srgb, var(--cep-final) 60%, transparent);
   border-color: var(--cep-final);
 }
@@ -1055,7 +997,7 @@
   padding-top: 3px;
 }
 
-/* F 典型题轮播：440px 卡 + scroll-snap，固定高度，长题面淡出。 */
+/* F 典型题轮播固定卡片高度，题面和详情在卡片内滚动。 */
 .chapter-exam .cep-car-ctl {
   display: flex;
   align-items: center;
@@ -1173,10 +1115,9 @@
 }
 
 .chapter-exam .cep-qcard-body {
-  position: relative;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .chapter-exam .cep-qcard-body .qb-question-card {
@@ -1189,16 +1130,6 @@
   max-width: 100%;
   max-height: 240px;
   object-fit: contain;
-}
-
-.chapter-exam .cep-qcard-fade {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 46px;
-  pointer-events: none;
-  background: linear-gradient(transparent, var(--color-bg-surface));
 }
 
 .chapter-exam .cep-qcard-more {

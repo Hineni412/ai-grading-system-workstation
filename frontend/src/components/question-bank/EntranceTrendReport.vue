@@ -3,7 +3,7 @@ import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, onMounted, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight, ArrowUpRight } from '@lucide/vue'
+import { ChevronDown, ArrowUpRight } from '@lucide/vue'
 import type { EntranceProfileReport } from '../../api/question-bank'
 import type { TrendCitation, TrendInsight, TrendStatistics } from '../../api/entrance-trends'
 import AppButton from '../design-system/AppButton.vue'
@@ -124,18 +124,18 @@ watch(() => report.value?.id, closeEvidence)
           <div v-if="changes.length" class="trend-change-grid"><article v-for="(item, index) in changes" :key="index" class="trend-change" :class="{ 'is-active': activeInsight === item }">
             <h4>{{ item.title }}</h4><span v-if="item.kind === 'uncertain'" class="trend-kind is-uncertain">仍需核对</span>
             <p v-if="firstSentence(item.summary).length <= 70">{{ firstSentence(item.summary) }}</p>
-            <button type="button" class="trend-text-button" aria-haspopup="dialog" :aria-label="`${item.title}：查看三年依据`" @click="activeInsight = item">三年依据 <ChevronRight :size="13" aria-hidden="true" /></button>
+            <AppButton variant="preview" size="small" type="button" class="trend-text-button" aria-haspopup="dialog" :aria-label="`${item.title}：查看三年依据`" @click="activeInsight = item">三年依据 </AppButton>
           </article></div>
           <p v-else class="trend-note">本次资料未形成有充分依据的变化结论，可展开查看持续要求。</p>
         </section>
         <details v-if="stable.length" class="trend-stable"><summary><strong>持续要求</strong><span>{{ stable.length }} 项，展开查看</span><ChevronDown :size="14" aria-hidden="true" /></summary>
-          <article v-for="(item, index) in stable" :key="index" class="trend-stable__item"><h4>{{ item.title }}</h4><p>{{ item.summary }}</p><p class="trend-note">适用边界：{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></div></article>
+          <article v-for="(item, index) in stable" :key="index" class="trend-stable__item"><h4>{{ item.title }}</h4><p>{{ item.summary }}</p><p class="trend-note">适用边界：{{ item.boundary }}</p><div class="trend-citations"><button class="app-text-action" v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></div></article>
         </details>
         <section class="trend-teaching" aria-labelledby="trend-teaching-title">
           <header class="trend-section-heading"><h3 id="trend-teaching-title">本学期怎么教</h3><label>教学学期 <TSelect v-select-input class="app-select" v-model="selectedVolume"><TOption v-for="v in volumes" :key="v.id" :value="v.id" :label="(v.label)" /></TSelect></label></header>
           <div class="trend-teaching-grid"><details v-for="(item, index) in teaching" :key="`${selectedVolume}:${index}`" class="trend-teaching__item">
             <summary><small>{{ chapterName(item.chapter_id) }}<template v-if="item.relation !== 'direct'"> · {{ RELATION[item.relation] }}</template></small><strong>{{ item.focus }}</strong><p>{{ firstSentence(item.action) }}</p><span class="trend-reveal">依据与边界 <ChevronDown :size="13" aria-hidden="true" /></span></summary>
-            <div class="trend-teaching__body"><p><strong>完整任务：</strong>{{ item.action }}</p><p class="trend-note"><strong>适用边界：</strong>{{ item.boundary }}</p><div class="trend-citations"><button v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></div></div>
+            <div class="trend-teaching__body"><p><strong>完整任务：</strong>{{ item.action }}</p><p class="trend-note"><strong>适用边界：</strong>{{ item.boundary }}</p><div class="trend-citations"><button class="app-text-action" v-for="(c, i) in item.evidence" :key="i" type="button" @click="citation = c">{{ sourceLabel(c) }} <ArrowUpRight :size="14" aria-hidden="true" /></button></div></div>
           </details></div>
           <p v-if="!teaching.length" class="trend-note">本次资料未形成该学期有充分依据的建议，可以切换学期查看。</p>
         </section>
@@ -144,7 +144,7 @@ watch(() => report.value?.id, closeEvidence)
       <EntranceTrendDifficulty v-if="papers.length" :statistics="statistics" @evidence="citation = $event" />
       <details v-if="report" class="trend-comparisons"><summary><strong>三年完整对照</strong><span>{{ report.analysis.comparisons.length }} 类考查任务</span><ChevronDown :size="14" aria-hidden="true" /></summary>
         <div class="trend-table-scroll"><table class="trend-comparison"><thead><tr><th scope="col">考查任务</th><th v-for="year in years" :key="year ?? 0" scope="col">{{ year }}</th></tr></thead><tbody><template v-for="(row, index) in report.analysis.comparisons" :key="index">
-          <tr><th scope="row"><span class="trend-kind" :class="`is-${row.kind}`">{{ KIND[row.kind] }}</span><strong>{{ row.title }}</strong></th><td v-for="year in years" :key="year ?? 0"><button v-for="(example, i) in row.examples.filter(e => e.year === year)" :key="i" type="button" @click="citation = example.citation">{{ example.task }}<small>{{ sourceLabel(example.citation) }} ↗</small></button><span v-if="!row.examples.some(e => e.year === year)" class="trend-note">暂无可比依据</span></td></tr>
+          <tr><th scope="row"><span class="trend-kind" :class="`is-${row.kind}`">{{ KIND[row.kind] }}</span><strong>{{ row.title }}</strong></th><td v-for="year in years" :key="year ?? 0"><button class="app-text-action" v-for="(example, i) in row.examples.filter(e => e.year === year)" :key="i" type="button" @click="citation = example.citation">{{ example.task }}<small>{{ sourceLabel(example.citation) }} ↗</small></button><span v-if="!row.examples.some(e => e.year === year)" class="trend-note">暂无可比依据</span></td></tr>
           <tr class="trend-comparison__observation"><td :colspan="years.length + 1">{{ row.observation }}</td></tr>
         </template></tbody></table></div>
       </details>

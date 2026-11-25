@@ -117,9 +117,9 @@ function restoreFocus(event: Event): void {
             <template v-else-if="evidenceItem">
               <p class="cause-drawer__score">{{ evidenceItem.teacher_locked ? '教师最终分' : '当前得分' }} <strong>{{ evidenceItem.score_awarded === null ? '未记分' : formatScore(evidenceItem.score_awarded) }}</strong><template v-if="evidenceItem.score_awarded !== null"> / {{ formatScore(evidenceItem.max_score) }} 分</template></p>
               <div class="cause-drawer__sources" role="group" aria-label="作答图片来源">
-                <AppButton variant="ghost" size="small" :aria-pressed="evidenceSource === 'crop'" :disabled="!evidenceItem.media.crop_url" @click="evidenceSource = 'crop'">裁剪证据</AppButton>
-                <AppButton variant="ghost" size="small" :aria-pressed="evidenceSource === 'original_front'" :disabled="!evidenceItem.media.original_front_url" @click="evidenceSource = 'original_front'">原卷正面</AppButton>
-                <AppButton variant="ghost" size="small" :aria-pressed="evidenceSource === 'original_back'" :disabled="!evidenceItem.media.original_back_url" @click="evidenceSource = 'original_back'">原卷反面</AppButton>
+                <AppButton class="is-evidence-source" variant="secondary" size="small" :aria-pressed="evidenceSource === 'crop'" :disabled="!evidenceItem.media.crop_url" @click="evidenceSource = 'crop'">裁剪证据</AppButton>
+                <AppButton class="is-evidence-source" variant="secondary" size="small" :aria-pressed="evidenceSource === 'original_front'" :disabled="!evidenceItem.media.original_front_url" @click="evidenceSource = 'original_front'">原卷正面</AppButton>
+                <AppButton class="is-evidence-source" variant="secondary" size="small" :aria-pressed="evidenceSource === 'original_back'" :disabled="!evidenceItem.media.original_back_url" @click="evidenceSource = 'original_back'">原卷反面</AppButton>
               </div>
               <ReviewEvidenceViewer v-if="evidenceItem.media.crop_url || evidenceItem.media.original_front_url || evidenceItem.media.original_back_url" :key="`${evidence.sessionId}:${evidence.questionId}:${evidence.studentId}`" class="cause-drawer__evidence" :item="evidenceItem" :previous-item="null" :next-item="null" :source="evidenceSource" :expandable="false" />
               <p v-else class="cause-drawer__muted">未保存作答图片，下方保留已有批语。</p>
@@ -148,8 +148,8 @@ function restoreFocus(event: Event): void {
           <section class="cause-drawer__section">
             <h3>涉及学生 <span>{{ questionStudents.length }} 人</span></h3>
             <p class="cause-drawer__muted">点学生查看本题作答。</p>
-            <button v-for="s in showAllStudents ? questionStudents : questionStudents.slice(0, 8)" :key="s.id" type="button" class="cause-drawer__student" @click="selectEvidence(sessionId, sessionName, questionId, s.id, s.name)"><span>{{ s.name }}<small>{{ classLabel(s.className) }} · {{ s.themes.join('、') }}</small></span><span class="cause-drawer__action">查看作答</span></button>
-            <AppButton v-if="questionStudents.length > 8" variant="ghost" size="small" :aria-expanded="showAllStudents" @click="showAllStudents = !showAllStudents">{{ showAllStudents ? '收起名单' : `查看其余 ${questionStudents.length - 8} 人` }}</AppButton>
+            <button v-for="s in showAllStudents ? questionStudents : questionStudents.slice(0, 8)" :key="s.id" type="button" class="cause-drawer__student" @click="selectEvidence(sessionId, sessionName, questionId, s.id, s.name)"><span>{{ s.name }}<small>{{ classLabel(s.className) }} · {{ s.themes.join('、') }}</small></span><span class="cause-drawer__action app-action-label">查看作答</span></button>
+            <AppButton v-if="questionStudents.length > 8" variant="disclosure" size="small" :aria-expanded="showAllStudents" @click="showAllStudents = !showAllStudents">{{ showAllStudents ? '收起名单' : `查看其余 ${questionStudents.length - 8} 人` }}</AppButton>
           </section>
         </template>
         <template v-else-if="target?.kind === 'student'">
@@ -161,7 +161,7 @@ function restoreFocus(event: Event): void {
             <div class="cause-drawer__question-line"><span>本场考试</span><AppButton v-for="qid in entry.question_ids" :key="qid" variant="ghost" size="small" @click="selectEvidence(sessionId, sessionName, qid, entry.student_id, entry.student_name)">{{ qid }}</AppButton></div>
             <div v-for="earlier in entry.earlier" :key="earlier.session_id" class="cause-drawer__question-line"><span>{{ earlier.session_name }}</span><AppButton v-for="qid in earlier.question_ids" :key="qid" variant="ghost" size="small" @click="selectEvidence(earlier.session_id, earlier.session_name, qid, entry.student_id, entry.student_name)">{{ qid }}</AppButton></div>
           </section>
-          <AppButton v-if="studentThemes.length > 4" variant="ghost" size="small" :aria-expanded="showAllStudentThemes" @click="showAllStudentThemes = !showAllStudentThemes">{{ showAllStudentThemes ? '收起主题' : `查看其余 ${studentThemes.length - 4} 个主题` }}</AppButton>
+          <AppButton v-if="studentThemes.length > 4" variant="disclosure" size="small" :aria-expanded="showAllStudentThemes" @click="showAllStudentThemes = !showAllStudentThemes">{{ showAllStudentThemes ? '收起主题' : `查看其余 ${studentThemes.length - 4} 个主题` }}</AppButton>
           <StatePanel v-if="!studentThemes.length" compact kind="empty" title="该生本场没有归类的错因" />
         </template>
       </div>

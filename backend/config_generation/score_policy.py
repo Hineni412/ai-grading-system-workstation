@@ -277,7 +277,8 @@ def _apply_solution_group_scores(
 def normalize_solution_question_types(questions: list[Any]) -> None:
     """Correct only high-confidence type mistakes without collapsing all geometry into proof."""
     for question in questions:
-        if not isinstance(question, dict):
+        if (not isinstance(question, dict) or question.get("question_type_confirmed")
+                or question.get("source_evidence_version_id")):
             continue
         qtype = _normalize_type(str(question.get("question_type") or ""))
         if qtype not in {"calculation", "comprehensive", "solution", "general_solution"}:

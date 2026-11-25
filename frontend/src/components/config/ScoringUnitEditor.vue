@@ -278,7 +278,7 @@ watch(
               @click="removeStep(partIndex, stepIndex)"
             ><X :size="16" aria-hidden="true" /></AppIconButton>
           </div>
-          <button v-if="step.evidence" type="button" class="scoring-unit-editor__inspect" :disabled="disabled"
+          <button v-if="step.evidence" type="button" class="scoring-unit-editor__inspect app-disclosure app-disclosure--caret" :disabled="disabled"
             :aria-expanded="expandedStep === `${part.part_id}/${step.step_id}`"
             @click="expandedStep = expandedStep === `${part.part_id}/${step.step_id}` ? '' : `${part.part_id}/${step.step_id}`">核对判定点{{ evidenceError(step.evidence) ? ' · 待补全或选择' : '' }}</button>
           <ScoringEvidenceEditor v-if="step.evidence && expandedStep === `${part.part_id}/${step.step_id}`"
@@ -312,7 +312,7 @@ watch(
         type="button"
         name="单题AI重试"
         :disabled="disabled"
-        variant="ghost" size="small" @click="emit('retry', questionId)"
+        variant="secondary" size="small" @click="emit('retry', questionId)"
       >AI 只重试这道题</AppButton>
       <AppButton
         type="button"

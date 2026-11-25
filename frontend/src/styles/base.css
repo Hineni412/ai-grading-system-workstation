@@ -117,6 +117,14 @@ small {
   overflow-wrap: anywhere;
 }
 
+.app-button .t-button__text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.app-button__icon { flex: none; }
+.app-button[aria-expanded='true'] .app-button__chevron { transform: rotate(180deg); }
+
 .app-button.app-button.app-button.is-block { width: 100%; }
 
 .app-icon-button.app-icon-button.app-icon-button {
@@ -164,17 +172,84 @@ summary.app-icon-button { list-style: none; }
   color: var(--color-text-primary);
 }
 
-.app-button.app-button.app-button[data-variant='ghost'],
 .app-icon-button.app-icon-button.app-icon-button[data-variant='ghost'] {
   background: transparent;
   color: var(--color-text-secondary);
 }
 
-.app-button.app-button.app-button[data-variant='ghost']:hover:not(:disabled),
 .app-icon-button.app-icon-button.app-icon-button[data-variant='ghost']:hover:not(:disabled) {
   background: var(--color-bg-subtle);
   color: var(--color-text-primary);
 }
+
+.app-button.app-button.app-button[data-variant='preview'] {
+  border-color: var(--color-border-strong);
+  background: var(--color-bg-surface);
+  color: var(--color-accent-active);
+}
+.app-button.app-button.app-button[data-variant='disclosure'] {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-active);
+}
+.app-button.app-button.app-button:is([data-variant='preview'], [data-variant='disclosure']):hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+.app-button.app-button.app-button[data-variant='ghost'],
+:is(button, a).app-text-action.app-text-action {
+  color: var(--color-accent-active);
+  background-color: transparent;
+}
+.app-button[data-variant='ghost'] .app-button__label,
+.app-action-label.app-action-label,
+:is(button, a).app-text-action.app-text-action {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .2em;
+}
+.app-action-label.app-action-label { color: var(--color-accent-active); }
+.app-button.app-button.app-button[data-variant='ghost']:hover:not(:disabled),
+:is(button, a).app-text-action.app-text-action:hover:not(:disabled) {
+  background-color: var(--color-accent-subtle);
+}
+button.app-disclosure.app-disclosure {
+  color: var(--color-accent-active);
+}
+button.app-disclosure.app-disclosure:where(:not(.app-disclosure--row)) {
+  background-color: var(--color-accent-subtle);
+}
+button.app-disclosure.app-disclosure:hover:not(:disabled) {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+/* 普通折叠文字自带箭头；整行有自己的箭头时只共用静置底色。 */
+button.app-disclosure--caret::before,
+.app-disclosure-label::before {
+  content: '';
+  display: inline-block;
+  width: .5em;
+  height: .5em;
+  margin: 0 .6em .18em .15em;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+button.app-disclosure--caret[aria-expanded='true']::before,
+button[aria-expanded='true'] .app-disclosure-label::before {
+  transform: rotate(225deg);
+  vertical-align: -.16em;
+}
+.app-button.app-button.app-button:is([data-variant='ghost'], [data-variant='disclosure'], [data-variant='preview']):disabled,
+button:is(.app-text-action, .app-disclosure):disabled {
+  color: var(--color-text-muted);
+  background-color: transparent;
+}
+.app-button[data-variant='ghost']:disabled .app-button__label,
+button:disabled .app-action-label,
+button.app-text-action.app-text-action:disabled {
+  text-decoration: none;
+}
+button:disabled .app-action-label { color: var(--color-text-muted); }
 
 .app-button.app-button.app-button[data-variant='danger'] {
   background: var(--color-danger);
@@ -185,7 +260,8 @@ summary.app-icon-button { list-style: none; }
   opacity: 0.9;
 }
 
-.app-button.app-button.app-button.is-selected[data-variant='secondary'] {
+.app-button.app-button.app-button.is-selected[data-variant='secondary'],
+.app-button.app-button.app-button.is-evidence-source[aria-pressed='true'] {
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
   color: var(--color-accent);
@@ -197,9 +273,12 @@ summary.app-icon-button { list-style: none; }
   --app-control-font: var(--font-size-dense);
 }
 
-.app-button.app-button.app-button[data-variant='ghost'].is-danger,
+.app-button.app-button.app-button[data-variant='ghost'].is-danger:not(:disabled),
 .app-icon-button.app-icon-button.app-icon-button[data-variant='ghost'].is-danger {
   color: var(--color-danger);
+}
+.app-button.app-button.app-button[data-variant='ghost'].is-danger:hover:not(:disabled) {
+  background-color: var(--color-danger-subtle);
 }
 
 .app-button .app-button__count {

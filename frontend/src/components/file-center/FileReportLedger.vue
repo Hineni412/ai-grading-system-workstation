@@ -72,7 +72,7 @@ const fileCenter = useFileCenterStore()
         发现 {{ reviewNoteCount(row.latest) }} 条建议核对，
         <button
           type="button"
-          class="file-link-button"
+          class="file-link-button app-text-action"
           data-testid="open-review-notes"
           @click="emit('open-review-notes')"
         >在成绩中心查看</button>
@@ -123,7 +123,7 @@ const fileCenter = useFileCenterStore()
           {{ row.latest ? '重新生成' : '生成' }}
         </AppButton>
         </template>
-        <AppButton variant="ghost"
+        <AppButton variant="secondary"
           v-if="row.type === 'score_excel'"
           data-testid="configure-score-excel"
           :disabled="fileCenter.reportContext?.has_results === false"
@@ -134,7 +134,7 @@ const fileCenter = useFileCenterStore()
         <button
           v-if="row.history.length"
           type="button"
-          class="file-link-button"
+          class="file-link-button app-disclosure app-disclosure--caret"
           :aria-expanded="historyOpen.has(row.type)"
           @click="emit('toggle-history', row.type)"
         >
@@ -150,21 +150,21 @@ const fileCenter = useFileCenterStore()
           <span class="file-status" :class="`file-status--${statusTone(reportDisplayStatus(job))}`">
             {{ fileStatusLabel(reportDisplayStatus(job)) }}
           </span>
-          <AppButton variant="ghost"
+          <AppButton variant="secondary"
             v-if="reportDisplayStatus(job) === 'available'"
             :data-testid="`download-report-${job.id}`"
             @click="emit('download', job)"
           >
             下载
           </AppButton>
-          <AppButton variant="ghost"
+          <AppButton class="is-danger" variant="ghost"
             v-if="reportDisplayStatus(job) === 'available' && isRetainedReport(job)"
             :data-testid="`delete-report-${job.id}`"
             @click="emit('delete-report', job)"
           >
             删除
           </AppButton>
-          <AppButton variant="ghost"
+          <AppButton variant="secondary"
             v-else-if="
               row.type !== 'personal_analysis_html' && (reportDisplayStatus(job) === 'expired'
               || reportDisplayStatus(job) === 'unavailable')
@@ -201,7 +201,7 @@ const fileCenter = useFileCenterStore()
               发现 {{ reviewNoteCount(row.latest) }} 条建议核对，
               <button
                 type="button"
-                class="file-link-button"
+                class="file-link-button app-text-action"
                 data-testid="open-review-notes"
                 @click="emit('open-review-notes')"
               >在成绩中心查看</button>
@@ -272,7 +272,7 @@ const fileCenter = useFileCenterStore()
               {{ row.latest ? '重新生成' : '生成' }}
             </AppButton>
             </template>
-            <AppButton variant="ghost"
+            <AppButton variant="secondary"
               v-if="row.type === 'score_excel'"
               data-testid="configure-score-excel"
               :disabled="fileCenter.reportContext?.has_results === false"
@@ -283,7 +283,7 @@ const fileCenter = useFileCenterStore()
             <button
               v-if="row.history.length"
               type="button"
-              class="file-link-button"
+              class="file-link-button app-disclosure app-disclosure--caret"
               :aria-expanded="historyOpen.has(row.type)"
               @click="emit('toggle-history', row.type)"
             >
@@ -302,21 +302,21 @@ const fileCenter = useFileCenterStore()
                 <span class="file-status" :class="`file-status--${statusTone(reportDisplayStatus(job))}`">
                   {{ fileStatusLabel(reportDisplayStatus(job)) }}
                 </span>
-                <AppButton variant="ghost"
+                <AppButton variant="secondary"
                   v-if="reportDisplayStatus(job) === 'available'"
                   :data-testid="`download-report-${job.id}`"
                   @click="emit('download', job)"
                 >
                   下载
                 </AppButton>
-                <AppButton variant="ghost"
+                <AppButton class="is-danger" variant="ghost"
                   v-if="reportDisplayStatus(job) === 'available' && isRetainedReport(job)"
                   :data-testid="`delete-report-${job.id}`"
                   @click="emit('delete-report', job)"
                 >
                   删除
                 </AppButton>
-                <AppButton variant="ghost"
+                <AppButton variant="secondary"
                   v-else-if="
                     row.type !== 'personal_analysis_html' && (reportDisplayStatus(job) === 'expired'
                     || reportDisplayStatus(job) === 'unavailable')

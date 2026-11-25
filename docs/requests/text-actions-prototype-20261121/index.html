@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>文字按钮 · 阅卷系统设计原型</title>
+  <link rel="stylesheet" href="prototype.css">
+  <link rel="stylesheet" href="examples.css">
+</head>
+<body>
+  <header class="app-head">
+    <div class="brand"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28"><rect x="1" y="1" width="26" height="26" rx="7" fill="#5151cd"/><path d="M7.5 8.5h9m-9 5h5m-4.5 5h3m3-2.2 2.4 2.4 4.6-5" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><strong>AI 阅卷系统</strong><span class="brand-rule"></span><span>设计原型</span></div>
+    <nav aria-label="原型内容"><a href="#compare" id="nav-compare">交互对照</a><a href="#inventory" id="nav-inventory">位置清单</a></nav>
+  </header>
+  <main>
+    <section id="compare" aria-labelledby="compare-title">
+      <div class="page-title"><div><h1 id="compare-title">文字按钮的可见性</h1><p>把鼠标移到卡片外，看哪些文字仍然像是可以点的。</p></div><a class="count-link" href="#inventory">查看 <strong id="scope-count"></strong> 处文字入口 <span aria-hidden="true">↗</span></a></div>
+      <div class="scenario-bar"><div class="scenario-switch" role="group" aria-label="对照场景">
+        <button data-scene="card">题库题卡</button><button data-scene="list">训练题位</button><button data-scene="row">典型错法</button>
+      </div><span id="scene-position"></span></div>
+      <div class="comparison">
+        <section class="specimen" aria-labelledby="before-title"><div class="specimen-head"><h2 id="before-title">截图中的样式</h2><span id="before-note">鼠标移开时</span></div><div class="specimen-body" id="before"></div></section>
+        <section class="specimen proposed" aria-labelledby="after-title"><div class="specimen-head"><h2 id="after-title">按动作用途区分</h2><span id="variant-tag">已采用 A</span></div><div class="specimen-body" id="after"></div></section>
+      </div>
+      <div class="judgement"><strong id="verdict-title"></strong><p id="verdict"></p></div>
+      <p id="scope-note" class="source-note"></p>
+      <div class="switch-dock" role="group" aria-label="设计方案">
+        <button id="prev-design" class="step" aria-label="上一个方案">‹</button>
+        <button data-design="A">A 按用途区分</button><button data-design="B">B 全部描边</button><button data-design="C">C 集中操作</button>
+        <button id="next-design" class="step" aria-label="下一个方案">›</button>
+      </div>
+    </section>
+    <section id="inventory" aria-labelledby="inventory-title" hidden>
+      <div class="page-title"><div><h1 id="inventory-title">按钮位置清单</h1><p>按模板中的使用位置计数。题卡和学生行重复显示时，每个入口只计一次。</p></div><a class="count-link" href="#compare">返回交互对照 <span aria-hidden="true">↗</span></a></div>
+      <div id="summary-counts" class="summary-counts"></div>
+      <details class="audit-note"><summary>统计口径与源码范围</summary><div id="method"></div></details>
+      <div class="filters">
+        <label>查找文字或位置<input id="search" type="search" placeholder="例如：答案与解析、收起详情、题库" autocomplete="off"></label>
+        <label>所在模块<select id="module-filter"><option value="">全部模块</option></select></label>
+        <label>清单范围<select id="kind-filter"><option value="targets">本次盘点的文字入口</option><option value="main">共用弱化文字</option><option value="hand">相似的手写文字</option><option value="answer">所有答案弹窗入口</option><option value="hidden">整项悬停出现</option><option value="relative">相关控件与对照</option><option value="links">链接与导航（核对用）</option><option value="other">其余原生按钮（核对用）</option><option value="all">所有已列位置</option></select></label>
+      </div>
+      <div class="results-head"><strong id="matched" aria-live="polite"></strong><span>源码位置按本次工作区快照记录</span></div>
+      <table class="inventory-table"><colgroup><col style="width:29%"><col style="width:25%"><col style="width:16%"><col style="width:30%"></colgroup><thead><tr><th>页面里的位置</th><th>按钮文字或用途</th><th>改动前的形式</th><th>方案 A 的处理</th></tr></thead><tbody id="items"></tbody></table>
+      <p id="empty" hidden>没有符合条件的位置。可以更换模块或清空关键词。</p>
+      <div id="pager"><button id="prev-page">上一页</button><span id="page-num"></span><button id="next-page">下一页</button></div>
+    </section>
+  </main>
+  <dialog id="reader" aria-labelledby="dialog-title"><header><div><p id="dialog-source"></p><h2 id="dialog-title"></h2></div><button id="close-dialog" aria-label="关闭窗口">×</button></header><div id="dialog-content"></div></dialog>
+  <script src="data/workbench.js"></script><script src="data/exam.js"></script><script src="data/bank.js"></script><script src="data/assembly.js"></script><script src="data/results.js"></script><script src="data/training.js"></script><script src="data/settings.js"></script>
+  <script src="examples.js"></script><script src="inventory.js"></script><script src="prototype.js"></script>
+</body>
+</html>

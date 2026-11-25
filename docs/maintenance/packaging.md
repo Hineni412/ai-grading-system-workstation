@@ -38,7 +38,7 @@ Windows 上复制数据和运行资源时使用长路径格式，保留深层目
 
 从仅有前端成品的便携目录再次打包时，校验并复制现有成品，不要求目标电脑安装 Node.js。发布工具复制本机已经准备好的 Python 和资源，不联网下载或安装依赖。新的源码环境准备工具为 tools/prepare_runtime.py，操作见 [源码环境准备](source-setup.md)。
 
-PowerShell 优先从 runtime/powershell 复制；源码目录没有随包副本时，使用本机标准 PowerShell 7 安装目录。关闭程序优先使用包内 PowerShell。OCR 模型或 Tectonic 目录缺失时打包失败。
+PowerShell 优先从 runtime/powershell 复制；源码目录没有随包副本时，使用本机标准 PowerShell 7 安装目录。关闭程序优先使用包内 PowerShell 7，其次查找本机 PowerShell 7，找不到时使用 Windows 自带的 PowerShell。OCR 模型或 Tectonic 目录缺失时打包失败。
 
 旧式 Word 嵌入公式转换仍需要目标机可用的 MathType。便携包不分发 MathType 程序和许可；不可用时沿用原图与核对提示。普通 Word 原生公式不依赖 MathType。Tectonic 的具体字体、排版资源及首次联网条件仍需在实际交付电脑验收，不能由二进制文件存在推定全部 PDF 模板已可用。
 

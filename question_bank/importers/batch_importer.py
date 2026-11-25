@@ -614,6 +614,7 @@ def parse_paper_text(
     keep_image_markers: bool = False,
     ocr_noise: bool = False,
     located_blocks: list[dict[str, Any]] | None = None,
+    infer_question_types: bool = True,
 ) -> ParsedPaperText:
     # Document-level image flags stay in the signature for callers, but each
     # question now uses only the images extracted for that numbered block.
@@ -683,15 +684,17 @@ def parse_paper_text(
         override_type, override_subtype = split_legacy_question_type(
             (type_overrides or {}).get(block.number)
         )
-        q_type = override_type or detect_question_type(
-            stem_text, section_type=question_section_type(block.section_hint) if block.section_hint else None,
-        )
+        q_type = override_type
+        if not q_type and infer_question_types:
+            q_type = detect_question_type(
+                stem_text, section_type=question_section_type(block.section_hint) if block.section_hint else None,
+            )
         question_text = stem_text
         if ocr_noise and q_type == "选择题":
             # 教辅括号里的红色答案字母被擦除后留下 "（____"，选择题恢复成空括号。
             question_text = _CHOICE_BLANK_PAREN.sub("（　）", question_text)
         essay_subtype = override_subtype
-        if q_type == "解答题" and essay_subtype is None:
+        if infer_question_types and q_type == "解答题" and essay_subtype is None:
             essay_subtype = detect_essay_subtype(stem_text)
         question_has_images = bool(question_image_paths)
         if block.merged_marker_count:
@@ -778,7 +781,7 @@ def import_scanned_papers(
     archive_sources: bool = True,
     asset_overrides: list[dict[str, Any]] | None = None,
     type_overrides: Mapping[str, str] | None = None,
-    confirmed_duplicates: Mapping[str, int] | None = None,
+    confirmed_duplicates: Mapping[str, int | None] | None = None,
     source_answers: Mapping[str, dict[str, Any]] | None = None,
     document_pipeline: QuestionDocumentPipeline | None = None,
     full_parser: Callable[[Path], str | None] | None = None,
@@ -898,7 +901,7 @@ def _import_scanned_paper(
     asset_root: Path | None = None,
     asset_overrides: list[dict[str, Any]] | None = None,
     type_overrides: Mapping[str, str] | None = None,
-    confirmed_duplicates: Mapping[str, int] | None = None,
+    confirmed_duplicates: Mapping[str, int | None] | None = None,
     source_answers: Mapping[str, dict[str, Any]] | None = None,
     duplicate_index: _DuplicateIndex | None = None,
     document_pipeline: QuestionDocumentPipeline | None = None,
@@ -998,6 +1001,7 @@ def _import_scanned_paper(
         keep_image_markers=extracted.ocr_applied or any(b.get("question_blocks") for b in located_blocks),
         ocr_noise=extracted.ocr_applied,
         located_blocks=located_blocks if located_blocks and not extracted.ocr_applied else None,
+        infer_question_types=not source_answers,
     )
     if extracted.ocr_applied:
         # 教辅扫描件常把答案/解析印在题干里，入库前再切一次。
@@ -1057,6 +1061,7 @@ def _import_scanned_paper(
         duplicate_index = _load_duplicate_index(db_path, data_root=(rich_content_root or _rich_content_root_for_database(db_path)).parent.parent)
     exact_keys: dict[str, str] = {}
     near_hints: list[dict[str, Any]] = []
+    duplicate_decisions = confirmed_duplicates or {}
     questions_requiring_review = {item.question_number for item in parsed.questions if item.needs_review}
     for item in parsed.questions:
         key = exact_question_key(asdict(item), data_root=duplicate_index.data_root, rich_content={
@@ -1064,11 +1069,7 @@ def _import_scanned_paper(
             "answer_blocks": rich_content["answer"].get(item.question_number, []),
         })
         exact_keys[item.question_number] = key
-        if duplicate_index.identity.match(key) is not None:
-            continue
-        if confirmed_duplicates and item.question_number in confirmed_duplicates:
-            # Teacher already confirmed this duplicate; the insert loop maps
-            # the occurrence directly and it must not surface as a hint.
+        if item.question_number in duplicate_decisions or duplicate_index.identity.match(key) is not None:
             continue
         hint = _near_duplicate_hint(item, duplicate_index)
         if hint is not None:
@@ -1129,21 +1130,19 @@ def _import_scanned_paper(
         paper_id = int(paper_cursor.lastrowid)
         for item in parsed.questions:
             key = exact_keys[item.question_number]
+            raw_confirmed = duplicate_decisions.get(item.question_number)
             confirmed_bank_id: int | None = None
-            if confirmed_duplicates:
-                raw_confirmed = confirmed_duplicates.get(item.question_number)
-                if raw_confirmed is not None:
-                    try:
-                        confirmed_bank_id = int(raw_confirmed)
-                    except (TypeError, ValueError):
-                        confirmed_bank_id = None
-                    if confirmed_bank_id is not None and conn.execute(
-                        "SELECT 1 FROM questions WHERE id=? AND COALESCE(is_deleted,0)=0",
-                        (confirmed_bank_id,),
-                    ).fetchone() is None:
-                        # A stale decision must not create a dangling link;
-                        # fall back to the normal match-and-insert path.
-                        confirmed_bank_id = None
+            if raw_confirmed is not None:
+                try:
+                    confirmed_bank_id = int(raw_confirmed)
+                except (TypeError, ValueError):
+                    confirmed_bank_id = None
+                if confirmed_bank_id is not None and conn.execute(
+                    "SELECT 1 FROM questions WHERE id=? AND COALESCE(is_deleted,0)=0",
+                    (confirmed_bank_id,),
+                ).fetchone() is None:
+                    # A stale decision falls back to the normal match-and-insert path.
+                    confirmed_bank_id = None
             if confirmed_bank_id is not None:
                 near_hints[:] = [
                     hint for hint in near_hints
@@ -1158,7 +1157,8 @@ def _import_scanned_paper(
                 )
                 pending_analysis_reuse.append((confirmed_bank_id, item.question_number))
                 continue
-            match = duplicate_index.identity.match(key)
+            confirmed_different = item.question_number in duplicate_decisions and raw_confirmed is None
+            match = None if confirmed_different else duplicate_index.identity.match(key)
             source_id = match.question_id if match is not None else None
             answer_conflict = False
             if source_id is not None and item.answer_text:
@@ -1875,9 +1875,9 @@ def map_rich_content_by_number(
 
     doc_title = _document_title_hint([str(item.get("text") or "") for item in rich_paragraphs])
     sectioned_paragraphs = _section_rich_paragraphs(
-        _move_image_only_paragraphs_to_following_question([
+        _move_image_only_paragraphs_to_following_question(_restore_word_boundary_material([
             {**paragraph, "source_paragraph": index + 1} for index, paragraph in enumerate(rich_paragraphs)
-        ]),
+        ])),
         clean_title=clean_title,
         doc_title=doc_title,
     )
@@ -2446,6 +2446,56 @@ def _without_picture_paths(paragraph, paths):
     return item
 
 
+_ILLUSTRATION_REFERENCE = re.compile(r"如[下右左]?图|[下右左]图|图[①-⑳1-9]|示意图|图所示")
+_TABLE_REFERENCE = re.compile(r"如(?:下)?表|[下左右]表|表格|表中|表所示|统计表")
+_LEADING_IMAGE_MARKERS = re.compile(r"^(?:\s*\[\[IMAGE:.+?\]\])+")
+
+
+def _leading_floating_paths(paragraph):
+    prefix = _LEADING_IMAGE_MARKERS.match(str(paragraph.get("text") or ""))
+    return ({match.group("path").strip() for match in _IMAGE_MARKER.finditer(prefix[0])}
+            & set(paragraph.get("floating_image_paths") or ())) if prefix else set()
+
+
+def _restore_word_boundary_material(paragraphs):
+    """Move a preceding asset only when the next stem supplies the missing reference."""
+    starts = list(_rich_question_positions(paragraphs).items())
+    cleaned = list(paragraphs)
+    inserts = {}
+    for index, ((start, (section, number)), (following, (next_section, next_number))) in enumerate(
+        zip(starts, starts[1:])
+    ):
+        if section != next_section or int(next_number) != int(number) + 1:
+            continue
+        end = starts[index + 2][0] if index + 2 < len(starts) else len(paragraphs)
+        current = paragraphs[start:following]
+        next_blocks = paragraphs[following:end]
+        next_stem = _boundary_text(str(next_blocks[0].get("text") or ""))
+        current_text = "\n".join(_boundary_text(str(p.get("text") or "")) for p in current
+                                 if not str(p.get("text") or "").lstrip().startswith("<table"))
+        if _ILLUSTRATION_REFERENCE.search(next_stem) and not _ILLUSTRATION_REFERENCE.search(current_text):
+            candidates = [(start + offset, path) for offset, item in enumerate(current)
+                          for path in _leading_floating_paths(item)]
+            if len(candidates) == 1 and not any(_IMAGE_MARKER.search(str(p.get("text") or "")) for p in next_blocks):
+                source_index, path = candidates[0]
+                cleaned[source_index] = _without_picture_paths(cleaned[source_index], {path})
+                inserts.setdefault(following, []).append({
+                    "text": f"[[IMAGE:{path}]]", "images_in_text_order": True,
+                })
+        table = str(current[-1].get("text") or "").lstrip()
+        if (table.startswith("<table") and not answer_table_entries(table)
+                and _TABLE_REFERENCE.search(next_stem) and not _TABLE_REFERENCE.search(current_text)
+                and not any(str(p.get("text") or "").lstrip().startswith("<table") for p in next_blocks)):
+            cleaned[following - 1] = None
+            inserts.setdefault(following, []).append(current[-1])
+    normalized = []
+    for index, item in enumerate(cleaned):
+        if item is not None and str(item.get("text") or "").strip():
+            normalized.append(item)
+        normalized.extend(inserts.get(index, ()))
+    return normalized
+
+
 def partition_ambiguous_floating_images(
     rich_paragraphs: list[dict[str, object]],
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
@@ -2456,6 +2506,7 @@ def partition_ambiguous_floating_images(
     figure reference while the next question requires one. Inline option
     pictures remain attached to their original options.
     """
+    rich_paragraphs = _restore_word_boundary_material(rich_paragraphs)
     normalized: list[dict[str, object]] = []
     candidates: list[dict[str, object]] = []
     section = "question"
@@ -2513,6 +2564,11 @@ def partition_ambiguous_floating_images(
                                  for p in rich_paragraphs[next_index:next_end]) if next_index is not None else ''
             owner_reference = bool(figure_reference.search(owner_text))
             next_reference = bool(figure_reference.search(next_text))
+            if (next_index is not None and index in positions and paths == _leading_floating_paths(paragraph)
+                    and owner_reference and next_reference and _leading_floating_paths(rich_paragraphs[next_index])):
+                # Both numbered stems lead with their own floating figure.
+                normalized.append(paragraph)
+                continue
             mismatched_reference = not owner_reference and next_reference
             boundary_review = boundary_picture and (_is_floating_image_only_paragraph(paragraph)
                                                     or not owner_reference or next_reference)

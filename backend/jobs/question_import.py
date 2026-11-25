@@ -99,10 +99,9 @@ def _run_question_import_job_locked(
     raw_confirmed = context.payload.get("confirmed_duplicates")
     confirmed_duplicates = (
         {
-            str(number): int(bank_id)
+            str(number): int(bank_id) if bank_id is not None else None
             for number, bank_id in raw_confirmed.items()
-            if str(number).strip() and str(bank_id).strip().isdigit()
-            and int(bank_id) > 0
+            if str(number).strip() and (bank_id is None or (str(bank_id).strip().isdigit() and int(bank_id) > 0))
         }
         if isinstance(raw_confirmed, dict)
         else None

@@ -45,27 +45,21 @@ def _apply_local_question_facts(payload: dict[str, Any], question_blocks: list[d
             continue
         local_type = str(fact.get("question_type") or "").strip()
         type_confirmed = fact.get("question_type_confirmed") is True
-        single_blank_fact = (
-            fact.get("response_form_fact") == "single_blank"
-            and not type_confirmed
-        )
         question["question_type_confirmed"] = type_confirmed
         if type_confirmed and local_type in {
             "choice",
+            "multi_choice",
             "fill_blank",
             "calculation",
             "proof",
             "comprehensive",
         }:
-            question["question_type"] = local_type
+            question["question_type"] = "choice" if local_type == "multi_choice" else local_type
             question["grading_mode"] = (
                 "direct_answer"
-                if local_type in {"choice", "fill_blank"}
+                if local_type in {"choice", "multi_choice", "fill_blank"}
                 else "deductive_obligation"
             )
-        elif single_blank_fact:
-            question["question_type"] = "fill_blank"
-            question["grading_mode"] = "direct_answer"
         image_semantic_source = str(fact.get("semantic_source") or "").strip() == "images"
         stem_summary = _local_stem_summary(fact)
         if stem_summary and not str(question.get("stem_summary") or "").strip():
@@ -121,41 +115,6 @@ def _apply_local_question_facts(payload: dict[str, Any], question_blocks: list[d
                                 step.pop(alias, None)
                     elif not str(part.get("answer") or "").strip():
                         part["answer"] = base_answer
-        has_conditions = any(
-            step.get("answer_kind") == "conditions"
-            for part in question.get("parts", []) if isinstance(part, dict)
-            for step in part.get("steps", []) if isinstance(step, dict)
-        )
-        if single_blank_fact and not has_conditions:
-            score = question.get("max_score", 1)
-            answer_value = str(answer.get("canonical_answer") or canonical).strip()
-            question["parts"] = [
-                {
-                    "part_id": qid,
-                    "part_score": score,
-                    "response_mode": "exact_objective",
-                    "presentation_rules": [],
-                    "require_final_answer": False,
-                    "steps": [
-                        {
-                            "step_id": "S1",
-                            "step_score": score,
-                            "core_goal": "填写正确或等价的答案",
-                            "required_elements": [answer_value] if answer_value else [],
-                            "allow_alternative_methods": True,
-                        }
-                    ],
-                }
-            ]
-            answer["parts"] = [
-                {
-                    "part_id": qid,
-                    "answer": answer_value,
-                    "analysis": str(fact.get("answer_text") or ""),
-                    "step_milestones": [],
-                }
-            ]
-
 def _fill_missing_stem_summaries(payload: dict[str, Any], question_blocks: list[dict[str, Any]]) -> None:
     if not isinstance(payload, dict):
         return

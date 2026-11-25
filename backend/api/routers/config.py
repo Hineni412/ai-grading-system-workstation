@@ -25,6 +25,7 @@ from backend.api.routers.jobs import _job_response
 from backend.api.routers.score_import import require_import_config_editable
 from backend.api.routers.sessions import _require_session
 from backend.api.schemas.config import (
+    ConfigAnalysisFailureResponse,
     ConfigEditorReadResponse,
     ConfigEditorSaveRequest,
     ConfigEditorSaveResponse,
@@ -38,6 +39,7 @@ from backend.api.schemas.config import (
 )
 from backend.api.schemas.jobs import JobResponse
 from backend.config_generation.status_projection import project_question_states
+from backend.config_workspace.analysis_failure import read_config_analysis_failure
 from backend.config_workspace.editor import (
     ConfigEditorEdit,
     ConfigEditorValidationError,
@@ -176,6 +178,7 @@ async def upload_config_source(
         ):
             raise ConfigSourceTooLargeError()
         filename = decode_upload_filename(request.headers.get("x-upload-filename"))
+        read_token = request.headers.get("x-source-read-token")
         answer_filename = None
         answer_size = None
         if request.headers.get("x-answer-filename") is not None:
@@ -205,6 +208,7 @@ async def upload_config_source(
             answer_filename=answer_filename,
             answer_size=answer_size,
             activation_guard=lambda: _source_activation_guard(manager, session_id),
+            **({"source_read_token": read_token} if read_token is not None else {}),
         )
         return record.public_snapshot()
     except BaseException as exc:
@@ -938,6 +942,36 @@ def get_config_generation_question_states(
 
 
 @router.get(
+    "/sessions/{session_id}/config/generation-jobs/{job_id}/failure-detail",
+    response_model=ConfigAnalysisFailureResponse,
+    responses={404: {"model": ErrorResponse, "description": "Question failure not found"}},
+)
+def get_config_generation_failure_detail(
+    session_id: int,
+    job_id: int,
+    question_id: str = Query(pattern=r"^[A-Za-z0-9_-]{1,100}$"),
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    manager: JobManager = Depends(get_job_manager),
+    upload_config_dir: Path = Depends(get_upload_config_dir),
+    data_root: Path = Depends(get_data_root),
+) -> ConfigAnalysisFailureResponse:
+    _require_active_session(db, session_id)
+    job = manager.store.get_job(job_id)
+    if (
+        job is None
+        or job.job_type != "config_generation"
+        or job.payload.get("session_id") not in (session_id, str(session_id))
+    ):
+        raise ApiError(404, "config_generation_job_not_found", "未找到这场考试的分析任务。")
+    detail = read_config_analysis_failure(
+        job, question_id, upload_config_dir=upload_config_dir, data_root=data_root,
+    )
+    if detail is None:
+        raise ApiError(404, "config_analysis_failure_not_found", "该任务没有保存这道题的失败记录。")
+    return ConfigAnalysisFailureResponse.model_validate(detail)
+
+
+@router.get(
     "/sessions/{session_id}/config/generation-jobs/requests/{request_token}",
     response_model=JobResponse,
     responses={404: {"model": ErrorResponse, "description": "Job not found"}},
@@ -1120,6 +1154,8 @@ def generate_session_config_from_source(
     if request.link_authorization is not None:
         from backend.jobs.question_bank_repair import intake_link_plan
         expected = {**intake_link_plan(len(prepared.confirmed_blocks)), 'confirmed': True}
+        if request.link_authorization.get('retry_uncertain_once') is True:
+            expected['retry_uncertain_once'] = True
         if request.link_authorization != expected:
             raise ApiError(409, 'link_preview_changed', '补关联预估已变化，请重新确认费用')
 
@@ -1411,13 +1447,23 @@ def retry_session_config_generation(
     if resume_saved_intake:
         if request.link_authorization is not None:
             from backend.jobs.question_bank_repair import intake_link_plan
-            link_ids = source.result.get("intake_link_question_ids")
+            uncertain = request.link_authorization.get("uncertain_question_ids")
+            if uncertain is not None and (not uncertain or uncertain != source.result.get("intake_uncertain_link_question_ids")):
+                raise ApiError(409, "link_preview_changed", "结果未知的题目已变化，请重新核对题号")
+            pending_ids = source.result.get("intake_link_question_ids") or []
+            together = request.link_authorization.get("include_pending_links") is True
+            if together and not (uncertain and pending_ids and source.result.get("intake_link_plan")):
+                raise ApiError(409, "link_preview_changed", "续办范围已变化，请重新核对题号")
+            link_ids = uncertain or pending_ids
+            plan_key = "intake_uncertain_link_plan" if uncertain else "intake_link_plan"
             if (
-                not isinstance(source.result.get("intake_link_plan"), dict)
+                not isinstance(source.result.get(plan_key), dict)
                 or not isinstance(link_ids, list)
                 or not link_ids
                 or request.link_authorization
-                != {**intake_link_plan(len(link_ids)), "confirmed": True}
+                != {**intake_link_plan(len(link_ids), pending_count=len(pending_ids) if together else 0), "confirmed": True,
+                    **({"include_pending_links": True} if together else {}),
+                    **({"uncertain_question_ids": uncertain} if uncertain else {})}
             ):
                 raise ApiError(
                     409, "link_preview_changed", "补关联预估已变化，请重新确认费用"

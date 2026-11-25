@@ -299,7 +299,7 @@ function difficultyLine(stage: ChapterExamStage): string {
         <button
           v-if="section.main_count"
           type="button"
-          class="cep-row-link cep-dumb-label"
+          class="cep-row-link cep-dumb-label app-text-action"
           @click="emit('section', section.id)"
         >{{ section.label }}<small>{{ section.main_count }} 题</small></button>
         <span v-else class="cep-row-static cep-dumb-label">{{ section.label }}</span>
@@ -379,7 +379,7 @@ function difficultyLine(stage: ChapterExamStage): string {
         <button
           v-if="section.main_count"
           type="button"
-          class="cep-row-link cep-bfly-label"
+          class="cep-row-link cep-bfly-label app-text-action"
           @click="emit('section', section.id)"
         >{{ section.label }}</button>
         <span v-else class="cep-row-static cep-bfly-label">{{ section.label }}</span>
@@ -413,8 +413,8 @@ function difficultyLine(stage: ChapterExamStage): string {
     </div>
     <p class="cep-note">
       另有
-      <button type="button" class="cep-inline-link" :disabled="!crossMidterm.length" @click="emit('cell', '跨章涉及 · 期中', crossMidterm)">期中 {{ crossMidterm.length }} 题</button>、
-      <button type="button" class="cep-inline-link" :disabled="!crossFinal.length" @click="emit('cell', '跨章涉及 · 期末', crossFinal)">期末 {{ crossFinal.length }} 题</button>
+      <button type="button" class="cep-inline-link app-text-action" :disabled="!crossMidterm.length" @click="emit('cell', '跨章涉及 · 期中', crossMidterm)">期中 {{ crossMidterm.length }} 题</button>、
+      <button type="button" class="cep-inline-link app-text-action" :disabled="!crossFinal.length" @click="emit('cell', '跨章涉及 · 期末', crossFinal)">期末 {{ crossFinal.length }} 题</button>
       主要考其他章、同时涉及本章。
     </p>
   </section>
@@ -430,9 +430,11 @@ function difficultyLine(stage: ChapterExamStage): string {
     <p v-if="masteryState === 'error'" class="cep-note">学情暂不可用，仅列出题数分布无法判断薄弱。</p>
     <p v-else-if="masteryState !== 'ready'" class="cep-note">正在读取本班学情…</p>
     <div v-else class="cep-quad-wrap">
+      <div class="cep-quad-head">
+        <span class="cep-quad-ylabel">明显薄弱占比</span>
+        <span class="cep-quad-tag">常考且薄弱 · 优先讲</span>
+      </div>
       <div class="cep-quad">
-        <span class="cep-quad-ylabel">明显薄弱占比 ↑</span>
-        <span class="cep-quad-xlabel">n＝两阶段主考题数 →</span>
         <span
           class="cep-quad-guide is-v"
           :style="{ left: `${(3 / quadMaxN) * 100}%` }"
@@ -443,7 +445,6 @@ function difficultyLine(stage: ChapterExamStage): string {
           :style="{ bottom: `${(30 / quadMaxY) * 100}%` }"
           aria-hidden="true"
         />
-        <span class="cep-quad-tag">常考且薄弱 · 优先讲</span>
         <button
           v-for="row in quadPlotted"
           :key="row.key"
@@ -465,6 +466,7 @@ function difficultyLine(stage: ChapterExamStage): string {
         <span>{{ Math.round(quadMaxN / 2) }}</span>
         <span>{{ quadMaxN }}</span>
       </div>
+      <div class="cep-quad-xlabel">两阶段主考题数</div>
     </div>
     <p v-if="quadInsufficient.length" class="cep-note cep-quad-list">证据不足：{{ quadInsufficient.map(row => row.name).join('、') }}</p>
     <p v-if="quadNoEvidence.length" class="cep-note cep-quad-list">暂无学情证据：{{ quadNoEvidence.map(row => row.name).join('、') }}</p>

@@ -14,6 +14,7 @@ import QuestionBasketDrawer from '../components/question-bank/QuestionBasketDraw
 import { assemblyBasketOpen } from '../composables/assembly-basket'
 import QuestionBankTodo from '../components/question-bank/QuestionBankTodo.vue'
 import QuestionLedger from '../components/question-bank/QuestionLedger.vue'
+import QuestionRestoreNotice from '../components/question-bank/QuestionRestoreNotice.vue'
 import QuestionTagBrowser from '../components/question-bank/QuestionTagBrowser.vue'
 import ChapterExamProfile from '../components/question-bank/ChapterExamProfile.vue'
 import ExamReferencePanel from '../components/question-bank/ExamReferencePanel.vue'
@@ -159,10 +160,10 @@ watch([() => bank.selectedQuestionId, () => bank.listState, tab], async ([id, st
   await nextTick()
   const card = document.getElementById(`qb-question-${id}`)
   const list = card?.closest('.qb-tag-results') ?? card?.closest('.qb-question-list')
-  if (!card || !list) return
+  if (!card || !list || card.contains(document.activeElement)) return
   const bounds = card.getBoundingClientRect(), viewport = list.getBoundingClientRect()
   if (bounds.top < viewport.top || bounds.top >= viewport.bottom) card.scrollIntoView({ block: 'start' })
-  if (!card.contains(document.activeElement)) card.querySelector<HTMLElement>('.qb-inline-card__title')?.focus({ preventScroll: true })
+  card.querySelector<HTMLElement>('.qb-inline-card__title')?.focus({ preventScroll: true })
 })
 
 const jobStore = useJobStore()
@@ -293,13 +294,13 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
         </Tabs>
       </template>
       <template #actions>
+        <QuestionRestoreNotice v-if="(tab !== 'tag' || !index || !scope.selectedVolumeId) && (tab !== 'paper' || !activePaper)" />
         <AppButton variant="secondary" @click="openRepair('all')"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 整理</AppButton>
         <div id="qb-library-actions" />
       </template>
     </PageHeader>
     <div class="qb-workspace-wrap">
     <div class="qb-workspace">
-    <FeedbackBanner v-if="bank.lastDeleted" role="status" tone="warning" :description="bank.writeMessage" action-label="立即恢复" @action="bank.restoreLastDeleted()" />
     <QuestionTagBrowser v-if="tab === 'tag'" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" />
     <div v-show="tab === 'paper'" class="qb-paper-layout">
       <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="setTab('todo')" @review-criteria="openCriteriaReview" /></aside>
@@ -307,7 +308,10 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
         <template v-if="activePaper">
           <header class="qb-paper-heading">
             <div>
-              <h2>{{ activePaper.title }}</h2>
+              <div class="flex flex-wrap items-baseline gap-x-3">
+                <h2>{{ activePaper.title }}</h2>
+                <QuestionRestoreNotice />
+              </div>
               <p class="qb-paper-heading__meta">
                 <PaperTags :paper="activePaper" />
                 <span v-if="activePaper.grade || activePaper.semester">{{ [activePaper.grade, activePaper.semester].filter(Boolean).join(' · ') }}</span>

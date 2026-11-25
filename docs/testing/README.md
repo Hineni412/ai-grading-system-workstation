@@ -86,7 +86,13 @@
 
 `quick` 和 `review` 复用完整用例。`release` 包含 `full`；数据库升级检查只在发布入口执行。`tools/smoke_check.py` 的后端检查委托给 `full --skip-frontend`，它还检查文档、静态编译和数据库副本初始化。普通测试命令的超时设为 900 秒；浏览器整轮设为 300 秒，外层命令设为 330 秒。
 
-GitHub 的 [CI 工作流](../../.github/workflows/ci.yml) 在同一个 Windows 任务中安装依赖，检查测试数量、文档和仓库数据边界，再运行 `release`。真实批改与恢复、复核、题库浏览器流程均在该入口执行。仓库数据与密钥路径检查的合成回归位于 `tests/test_llm_gateway.py`。CI 不配置真实模型密钥。
+GitHub 的 [CI 工作流](../../.github/workflows/ci.yml) 在同一个 Windows 任务中安装依赖，检查 Python 未定义名称、测试数量、文档和仓库数据边界，再运行 `release`。真实批改与恢复、复核、题库浏览器流程均在该入口执行。仓库数据与密钥路径检查的合成回归位于 `tests/test_llm_gateway.py`。CI 不配置真实模型密钥。
+
+Python 静态检查只启用 Ruff 的 `F821`，定位到使用未定义或未导入名称的行。安装 `requirements-test.txt` 后，可在项目根目录对受影响的文件运行同一规则。
+
+```powershell
+& .\runtime\python\python.exe -m ruff check --isolated --target-version py312 --select F821 backend/media/service.py
+```
 
 ## 浏览器验收
 

@@ -16,6 +16,8 @@ const props = defineProps<{
   title?: string
   description?: string
   actionLabel?: string
+  actionVariant?: 'secondary' | 'disclosure' | 'danger'
+  actionExpanded?: boolean
   dismissible?: boolean
 }>()
 
@@ -72,7 +74,11 @@ const computedRole = computed(() =>
       <slot />
     </div>
     <div v-if="actionLabel || dismissible" class="feedback-banner__actions flex flex-wrap gap-2 max-sm:col-start-2">
-      <AppButton v-if="actionLabel" type="button" variant="ghost" size="small" @click="$emit('action')">
+      <AppButton v-if="actionLabel" type="button" size="small"
+        :variant="actionVariant === 'danger' ? 'ghost' : (actionVariant ?? 'secondary')"
+        :class="{ 'is-danger': actionVariant === 'danger' }"
+        :aria-expanded="actionVariant === 'disclosure' ? actionExpanded : undefined"
+        @click="$emit('action')">
         {{ actionLabel }}
       </AppButton>
       <AppIconButton v-if="dismissible" label="关闭提示" @click="$emit('dismiss')" icon="close" />

@@ -2113,6 +2113,28 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     assert replay["successful_question_ids"] == second["successful_question_ids"] == [source_id]
     extraction.assert_not_called()
 
+    # 教师确认异题时，即使自动查重会复用，另一场考试也有独立题目记录。
+    from backend.config_workspace.sources import QuestionDecision
+    from backend.jobs.config_generation import _intake_confirmed_duplicates
+
+    separate_upload = service.stage_upload(filename="c.docx", content=b"synthetic-paper-c")
+    separate_request = service.create_import_request(upload_id=separate_upload.upload_id)
+    separate_payload = {
+        "request_id": separate_request.request_id,
+        "confirmed_duplicates": _intake_confirmed_duplicates([
+            QuestionDecision(question_id="Q1", excluded=False, bank_match="different"),
+        ]),
+    }
+    separate_job = store.create_job("question_import", separate_payload)
+    separate = run_question_import_job(
+        context=JobContext(separate_job.id, "question_import", separate_payload, store),
+        question_bank_db_path=db_path, data_root=data_root, write_service=service,
+    )
+    assert separate["outcome"] == "complete"
+    assert separate["exact_duplicates"] == []
+    separate_id = question_import_duplicates__single_question_id(db_path, "c")
+    assert separate_id != source_id and separate["successful_question_ids"] == [separate_id]
+
     # 超过 30 天未归档的上传副本由后台回收；上传说明与请求记录保留，
     # 之后的重试走既有的“未找到”路径而不是 500。
     import json

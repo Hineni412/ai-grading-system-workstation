@@ -939,9 +939,9 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     <span class="class-analysis__list-meta">独立失分 {{ hotspot.independent }}/{{ hotspot.observed }} 人 · {{ hotspot.questions.length }} 题</span>
                   </button>
                   <div class="key-step-repeats" data-testid="key-step-repeats">
-                    <button
+                    <button :aria-expanded="expandedRepeatedStep === hotspot.key"
                       type="button"
-                      class="key-step-repeats__count"
+                      class="key-step-repeats__count app-disclosure app-disclosure--caret"
                       :class="{ 'is-empty': !hotspot.repeated_students.length }"
                       :disabled="!hotspot.repeated_students.length"
                       :title="hotspot.repeated_students.length ? '展开反复卡住的学生名单' : '本关键步骤没有反复卡住的学生'"
@@ -949,7 +949,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     >其中反复卡住 {{ hotspot.repeated_students.length }} 人</button>
                     <ul v-if="expandedRepeatedStep === hotspot.key" class="key-step-repeats__list">
                       <li v-for="student in hotspot.repeated_students" :key="student.student_id">
-                        <button type="button" class="key-step-repeats__student" @click.stop="openRepeatedStudent(student.student_id, hotspot.key)">
+                        <button type="button" class="key-step-repeats__student app-text-action" @click.stop="openRepeatedStudent(student.student_id, hotspot.key)">
                           {{ student.student_name }}
                         </button>
                         <span>{{ student.fails }} 道小问</span>
@@ -1019,7 +1019,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                   <h3>涉及的步骤</h3>
                   <button v-for="row in hotspotQuestions" :key="`${row.questionId}:${row.step.step_id}`" type="button"
                     class="key-step__question" @click="selectQuestion(row.questionId)">
-                    <span><b>{{ row.questionId }}</b> · {{ row.step.step_id }} <QuestionHtmlBlock :text="row.step.goal" inline typeset-text /></span>
+                    <span><b class="app-action-label">{{ row.questionId }}</b> · {{ row.step.step_id }} <QuestionHtmlBlock :text="row.step.goal" inline typeset-text /></span>
                     <small>独立失分 {{ row.step.counts.independent ?? 0 }} 人 · 受前一步影响 {{ row.step.counts.carried ?? 0 }} 人 · 整题未作答 {{ row.step.counts.blank ?? 0 }} 人</small>
                   </button>
                 </section>
@@ -1145,7 +1145,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       >
                         <button
                           type="button"
-                          class="class-analysis__score-band-toggle"
+                          class="class-analysis__score-band-toggle app-disclosure app-disclosure--row"
                           :aria-expanded="expandedBands.has(`ad:${selectedQuestion.question_id}:${groupIndex}`)"
                           @click="toggleBand(`ad:${selectedQuestion.question_id}:${groupIndex}`)"
                         >
@@ -1185,7 +1185,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     </div>
                     <div v-else-if="selectedQuestion.records.length" class="class-analysis__score-bands">
                       <div v-for="band in selectedQuestion.scoreBands" :key="band.key" class="class-analysis__score-band">
-                        <button type="button" class="class-analysis__score-band-toggle" :aria-expanded="expandedBands.has(band.key)" :disabled="!band.records.length" :title="`${band.description}；占本题失分人数 ${band.share}%`" @click="toggleBand(band.key)">
+                        <button type="button" class="class-analysis__score-band-toggle app-disclosure app-disclosure--row" :aria-expanded="expandedBands.has(band.key)" :disabled="!band.records.length" :title="`${band.description}；占本题失分人数 ${band.share}%`" @click="toggleBand(band.key)">
                           <span class="class-analysis__score-band-arrow" :class="{ 'is-expanded': expandedBands.has(band.key) }" aria-hidden="true">▶</span>
                           <strong>{{ band.label }}</strong>
                           <span class="class-analysis__score-band-count">{{ band.records.length }} 人 · {{ band.share }}%</span>
@@ -1255,7 +1255,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                           </div>
                         </li>
                       </ol>
-                      <AppButton v-if="section.causes.length > 5" type="button" class="class-analysis__causes-toggle" :aria-expanded="expandedCauses.has(section.key)" variant="ghost" size="small" @click="toggleCauses(section.key)">
+                      <AppButton v-if="section.causes.length > 5" type="button" class="class-analysis__causes-toggle" :aria-expanded="expandedCauses.has(section.key)" variant="disclosure" size="small" @click="toggleCauses(section.key)">
                         {{ expandedCauses.has(section.key) ? '收起错因' : `展开其余 ${section.causes.length - 5} 条错因` }} · 共 {{ section.causes.length }} 条
                       </AppButton>
                     </details>

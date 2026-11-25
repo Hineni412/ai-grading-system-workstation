@@ -15,7 +15,7 @@ from question_bank.question_types import is_type_key
 from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node, load_curriculum_catalog
 
 ATTRIBUTES = ('ability', 'method', 'thought', 'model', 'special_type')
-FIELDS = ('types', 'knowledge', 'skills', *ATTRIBUTES)
+SIX_VOLUME_FIELDS = ('types', 'knowledge', 'skills')
 MARKER = 'intake_classification'
 
 POINT_KNOWLEDGE_RULES = (
@@ -61,7 +61,7 @@ def complete_candidates(governance, context=None):
     volume = load_curriculum_catalog()['volumes'][-1]['id']
     contract = governance.prompt_contract({**(context or {}), 'curriculum_volume_id': volume,
         'exam_type': '中考', 'type_candidate_scope': 'junior'})
-    fields = {field: [] for field in FIELDS}
+    fields = {field: [] for field in SIX_VOLUME_FIELDS}
     for term in contract['candidates']['knowledge']:
         key = term['id']
         if term.get('usage') in {'retrieval_only', 'do_not_use_as_knowledge', 'temporary_observation'}:
@@ -103,6 +103,20 @@ def markers(connection, question_ids):
 
 def save_marker(connection, qid, record):
     field, pid = record['field'], record.get('point_id', '')
+    # Preserve the first-round conclusion when a six-volume attempt replaces its
+    # marker. A failed supplementary send must not erase an accepted first pass.
+    if record.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}:
+        previous = connection.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='tag_status' "
+            "AND json_valid(tag_value)=1 AND json_extract(tag_value,'$.status')=? AND json_extract(tag_value,'$.field')=? "
+            "AND COALESCE(json_extract(tag_value,'$.point_id'),'')=? ORDER BY id DESC LIMIT 1",
+            (qid, MARKER, field, pid)).fetchone()
+        if previous:
+            old = json.loads(previous[0])
+            reason = old.get('reason') if old.get('state') == 'initial_no_match' else old.get('initial_reason')
+            if reason and valid_marker(old, source_hash=record['source_hash'],
+                    evidence_version_id=record.get('evidence_version_id') if pid else None,
+                    release_id=record.get('scope', {}).get('graph_release_id')):
+                record = {**record, 'initial_reason': reason}
     connection.execute("DELETE FROM question_tags WHERE question_id=? AND tag_type='tag_status' "
         "AND json_valid(tag_value)=1 AND json_extract(tag_value,'$.status')=? "
         "AND json_extract(tag_value,'$.field')=? AND COALESCE(json_extract(tag_value,'$.point_id'),'')=?",
@@ -212,10 +226,6 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
                 'scope': proofs[field], 'initial': old if valid else None})
         if not any(is_type_key(key) for key in existing.get('knowledge_point', [])):
             add('types')
-        for field in ATTRIBUTES:
-            # Optional blank fields are not gaps. A proposed term is an explicit failed match.
-            if not existing.get(field) and (field == 'ability' or saved.get(qid, {}).get((field, ''))):
-                add(field)
         teacher = any(link.source_kind == 'teacher' for rows in effective.values() for link in rows)
         from question_bank.services.exam_reference import is_entrance_paper
         entrance = is_entrance_paper(question.tagging_context.to_dict())
@@ -249,7 +259,7 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
 
 def completion_schema():
     match = {'type': 'object', 'additionalProperties': False, 'properties': {
-        'field': {'type': 'string', 'enum': list(FIELDS)}, 'point_id': {'type': 'string'},
+        'field': {'type': 'string', 'enum': list(SIX_VOLUME_FIELDS)}, 'point_id': {'type': 'string'},
         'term_ids': {'type': 'array', 'items': {'type': 'string'}},
         'role': {'type': 'string', 'enum': ['direct', 'supporting_prerequisite']},
         'reason': {'type': 'string'}},

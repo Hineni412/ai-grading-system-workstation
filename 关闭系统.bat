@@ -14,17 +14,17 @@ if not exist "%STOP_SCRIPT%" (
     goto hold_window
 )
 
-set "PWSH_EXE=%~dp0runtime\powershell\pwsh.exe"
-if not exist "%PWSH_EXE%" set "PWSH_EXE=C:\Program Files\PowerShell\7\pwsh.exe"
-if not exist "%PWSH_EXE%" set "PWSH_EXE="
-if not defined PWSH_EXE for /f "delims=" %%P in ('where pwsh.exe 2^>nul') do if not defined PWSH_EXE set "PWSH_EXE=%%P"
-if not defined PWSH_EXE (
-    echo PowerShell 7 is required to close the system safely.
-    echo Nothing was stopped. Install PowerShell 7, then try again.
+set "POWERSHELL_EXE=%~dp0runtime\powershell\pwsh.exe"
+if not exist "%POWERSHELL_EXE%" set "POWERSHELL_EXE=C:\Program Files\PowerShell\7\pwsh.exe"
+if not exist "%POWERSHELL_EXE%" set "POWERSHELL_EXE="
+if not defined POWERSHELL_EXE for /f "delims=" %%P in ('where pwsh.exe 2^>nul') do if not defined POWERSHELL_EXE set "POWERSHELL_EXE=%%P"
+if not defined POWERSHELL_EXE set "POWERSHELL_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%POWERSHELL_EXE%" (
+    echo PowerShell could not be found. Nothing was stopped.
     goto hold_window
 )
 
-"%PWSH_EXE%" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%STOP_SCRIPT%" -ProjectRoot "%PROJECT_ROOT%" -Port 8035
+"%POWERSHELL_EXE%" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%STOP_SCRIPT%" -ProjectRoot "%PROJECT_ROOT%" -Port 8035
 set "STOP_RESULT=%ERRORLEVEL%"
 
 :hold_window

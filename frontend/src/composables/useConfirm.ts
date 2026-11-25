@@ -5,6 +5,7 @@ export interface ConfirmDialogOptions {
   message?: string
   confirmLabel?: string
   cancelLabel?: string
+  option?: { label: string; checked: boolean; onChange: (checked: boolean) => void }
   danger?: boolean
 }
 
@@ -21,6 +22,7 @@ export interface ConfirmRequest {
   message?: string
   confirmLabel: string
   cancelLabel: string
+  option?: ConfirmDialogOptions['option']
   danger: boolean
   resolve: (value: boolean) => void
 }
@@ -52,6 +54,7 @@ export function useConfirm() {
         message: options.message,
         confirmLabel: options.confirmLabel ?? '确认',
         cancelLabel: options.cancelLabel ?? '取消',
+        option: options.option,
         danger: options.danger ?? false,
         resolve,
       })

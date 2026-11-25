@@ -66,7 +66,7 @@ watch(() => props.selection, () => {
 
 <template>
   <header class="qb-chapter-heading"><strong>章节</strong><small>题库题数</small><AppHelpTooltip label="章节题数与学情说明"><p>右侧题数随筛选条件更新，同一道题在每个主考小节只计一次。</p><p>学情按上方所选学生、本学期考试和已发布训练统计，不随题目标签筛选改变。</p><p>百分比为群体掌握度；色条为四档学生人数。需关注 = 明显薄弱人数 + 还不稳人数。</p><p>没有色条表示暂无作答证据，不表示掌握度为 0。</p><p>点击章、节名称只看该项；勾选框可以同时选择多项。</p></AppHelpTooltip></header>
-  <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton size="small" variant="ghost" @click="emit('retry')">重试</AppButton></div>
+  <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton size="small" variant="secondary" @click="emit('retry')">重试</AppButton></div>
   <nav class="qb-chapter-options" aria-label="章节范围">
     <div class="qb-chapter-row is-root" :class="{ 'is-active': !selection.length }">
       <button type="button" class="qb-chapter-name" :aria-pressed="!selection.length" @click="emit('all')">全部章节</button><small>{{ error ? '—' : `${total} 题` }}</small>

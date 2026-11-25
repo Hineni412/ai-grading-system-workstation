@@ -18,28 +18,12 @@ from question_bank.importers.batch_importer import (
 )
 from question_bank.parsers.type_detector import (
     detect_grading_question_type,
-    explicit_choice_labels,
     question_section_type,
     subq_mark_labels,
     validate_section_numbering,
 )
 
 _INLINE_IMAGE_MARKER = re.compile(r"\[\[IMAGE:(?P<path>.+?)\]\]")
-_VISIBLE_FILL_BLANK_MARK = re.compile(
-    r"(?:_{2,}|＿{1,}|﹏{2,}|<u\b[^>]*>.*?</u>|（\s*）|\(\s*\)|\b填空\b|[\u00a0\u3000]{2,})",
-    re.IGNORECASE | re.DOTALL,
-)
-_VISIBLE_SUBPART = re.compile(
-    r"(?:"
-    r"任务\s*[一二三四五六七八九十百\d]+"
-    r"|第[一二三四五六七八九十百\d]+问"
-    r")"
-)
-_TABLE_HTML = re.compile(r"<table\b[^>]*>.*?</table>", re.IGNORECASE | re.DOTALL)
-_TABLE_ROW_HTML = re.compile(r"<tr\b", re.IGNORECASE)
-_TABLE_CELL_HTML = re.compile(r"<(?:td|th)\b", re.IGNORECASE)
-_EXPLICIT_PROOF_MARKERS = ("证明", "求证")
-_DRAWING_MARKERS = ("作图", "作出", "画出", "保留作图痕迹")
 # Only this closed set of labels starts an answer/analysis bucket; stems use
 # open-vocabulary labels like 【问题情境】, which must stay in the stem text.
 # 【小题N】 is not here: inside a 【答案】 line it marks a sub-answer, and a
@@ -122,13 +106,29 @@ def check_saved_material_order(block):
                 break
 
 
-def parse_plain_question_blocks(doc_text: str) -> list[dict[str, Any]]:
+def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> list[dict[str, Any]]:
     question_text, _ = _split_local_question_answer_text(doc_text)
     validate_section_numbering(question_text)
     normalized_doc_text = "\n".join(_normalize_inline_main_question_lines(doc_text))
-    inline_blocks = _parse_inline_answer_blocks(normalized_doc_text)
+    inline_blocks = _parse_inline_answer_blocks(normalized_doc_text, source_only=source_only)
     if inline_blocks:
         return inline_blocks
+
+    if source_only:
+        question_text, answer_text = _split_local_question_answer_text(normalized_doc_text)
+        section_hints = _question_type_hints_from_section_headings(question_text)
+        answers = _local_answer_blocks(answer_text)
+        blocks = []
+        for question in _split_doc_text_into_question_blocks(question_text):
+            number = question["question_id"].removeprefix("Q")
+            lines = question["text"].splitlines()
+            if answer := answers.get(number):
+                lines.extend(["【答案】", *answer.splitlines()])
+            block = _parse_inline_segment(int(number), lines, {},
+                section_type=section_hints.get(number, ""), source_only=True)
+            if block:
+                blocks.append(block)
+        return blocks
 
     parsed_questions: list[Any] = []
     try:
@@ -192,10 +192,8 @@ def parse_plain_question_blocks(doc_text: str) -> list[dict[str, Any]]:
             answer_from_map = str(answer_blocks.get(number, "") or "").strip()
             parsed_answer = str(getattr(item, "answer_text", "") or "").strip()
             raw_answer = str(answer_from_map or parsed_answer).strip()
-            qtype = _infer_local_question_type(
+            qtype = detect_grading_question_type(
                 question_text,
-                raw_answer,
-                number,
                 section_type=section_hints.get(str(int(number)), ""),
             )
             canonical = _extract_canonical_answer_for_local_question(
@@ -232,10 +230,8 @@ def parse_plain_question_blocks(doc_text: str) -> list[dict[str, Any]]:
             number = qid.removeprefix("Q")
             question_text = str(block.get("text") or "")
             raw_answer = answer_blocks.get(number, "")
-            qtype = _infer_local_question_type(
+            qtype = detect_grading_question_type(
                 question_text,
-                raw_answer,
-                number,
                 section_type=(
                     section_hints.get(str(int(number)), "")
                     if number.isdigit()
@@ -275,7 +271,7 @@ def parse_plain_question_blocks(doc_text: str) -> list[dict[str, Any]]:
     return blocks
 
 
-def _parse_inline_answer_blocks(doc_text: str) -> list[dict[str, Any]] | None:
+def _parse_inline_answer_blocks(doc_text: str, *, source_only: bool = False) -> list[dict[str, Any]] | None:
     full_text = str(doc_text or "")
     text, answer_section = _split_local_question_answer_text(full_text)
     if ("【答案】" not in text) and ("【解析】" not in text):
@@ -302,19 +298,24 @@ def _parse_inline_answer_blocks(doc_text: str) -> list[dict[str, Any]] | None:
     if not markers:
         return None
 
-    choice_answers = _extract_choice_answer_sequence(
+    choice_answers = {} if source_only else _extract_choice_answer_sequence(
         answer_section or _local_answer_section_text(text),
         question_numbers=[str(number) for _, number in markers],
     )
+    answers = _local_answer_blocks(answer_section) if source_only else {}
     section_hints = _question_type_hints_from_section_headings(text)
     blocks: list[dict[str, Any]] = []
     for position, (start, number) in enumerate(markers):
         end = markers[position + 1][0] if position + 1 < len(markers) else len(lines)
+        segment = lines[start:end]
+        if answer := answers.get(str(number)):
+            segment = [*segment, "【答案】", *answer.splitlines()]
         parsed = _parse_inline_segment(
             number,
-            lines[start:end],
+            segment,
             choice_answers,
             section_type=section_hints.get(str(number), ""),
+            source_only=source_only,
         )
         if parsed:
             blocks.append(parsed)
@@ -327,6 +328,7 @@ def _parse_inline_segment(
     choice_answers: dict[str, str],
     *,
     section_type: str = "",
+    source_only: bool = False,
 ) -> dict[str, Any] | None:
     bucket = "stem"
     stem_lines: list[str] = []
@@ -364,9 +366,8 @@ def _parse_inline_segment(
         return None
 
     num_str = str(number)
-    qtype = _infer_local_question_type(
-        question_text, answer_raw, num_str, section_type=section_type
-    )
+    qtype = _printed_question_type(section_type) if source_only else detect_grading_question_type(
+        question_text, section_type=section_type)
     canonical = _extract_canonical_answer_for_local_question(
         number=num_str,
         qtype=qtype,
@@ -375,7 +376,7 @@ def _parse_inline_segment(
         choice_answers=choice_answers,
         explicitly_mapped=bool(answer_raw or choice_answers.get(num_str)),
     )
-    local_answer_trusted = _is_local_answer_trusted(
+    local_answer_trusted = (not source_only or qtype == "choice") and _is_local_answer_trusted(
         qtype=qtype,
         question_text=question_text,
         canonical_answer=canonical,
@@ -394,6 +395,8 @@ def _parse_inline_segment(
         "local_answer_trusted": local_answer_trusted,
         "needs_review": not bool(answer_raw or analysis_raw or canonical),
     }
+    if source_only:
+        block["printed_question_type"] = qtype
     first_answer = next((index for index, value in enumerate(segment_lines)
                          if _ANSWER_BLOCK_LABEL.search(value)), len(segment_lines))
     _apply_answer_evidence(block, [{"kind": "inline", "line": first_answer + 1,
@@ -587,7 +590,7 @@ def _apply_answer_evidence(block: dict[str, Any], sources: list[dict[str, Any]])
         return
     evidence = []
     for source in sources:
-        text = _strip_inline_html(str(source.get("text") or "")).strip()
+        text = _strip_inline_html(_INLINE_IMAGE_MARKER.sub(" ", str(source.get("text") or ""))).strip()
         if kind == "choice":
             values = _choice_answer_values(text)
         else:
@@ -669,70 +672,12 @@ def _extract_choice_answer_sequence(
     return {str(index): value for index, value in enumerate(found[:20], start=1)}
 
 
-def _stem_without_data_tables(value: str) -> str:
-    """Drop multi-cell tables so empty grid cells are not treated as blanks."""
-
-    def replace_table(match: re.Match[str]) -> str:
-        table = match.group(0)
-        rows = len(_TABLE_ROW_HTML.findall(table))
-        cells = len(_TABLE_CELL_HTML.findall(table))
-        if rows >= 2 or cells >= 3:
-            return " "
-        return table
-
-    return _TABLE_HTML.sub(replace_table, str(value or ""))
-
-
-def has_visible_subparts(value: str) -> bool:
-    """True when the stem has labeled tasks or numbered subquestions."""
-    raw = str(value or "")
-    if _VISIBLE_SUBPART.search(raw):
-        return True
-    # 括号小问编号走共享检测器：公式下标 S_(1)、分数 (1)/(2)、
-    # 函数参数 f(1) 等不算小问。
-    if subq_mark_labels(raw):
-        return True
-    stripped = _strip_inline_html(raw)
-    return (
-        stripped != raw
-        and (
-            _VISIBLE_SUBPART.search(stripped) is not None
-            or bool(subq_mark_labels(stripped))
-        )
-    )
-
-
-def has_visible_fill_blank_mark(value: str) -> bool:
-    """True when the stem has a fill-in slot, including Word underlines."""
-    raw = str(value or "")
-    if _VISIBLE_FILL_BLANK_MARK.search(raw):
-        return True
-    stripped = _strip_inline_html(raw)
-    return stripped != raw and _VISIBLE_FILL_BLANK_MARK.search(stripped) is not None
-
-
-def has_visible_stem_fill_blank_mark(value: str) -> bool:
-    """True when a fill-in slot sits in the stem, not only inside a data table."""
-    return has_visible_fill_blank_mark(_stem_without_data_tables(value))
-
-
-def has_explicit_choice_options(value: str) -> bool:
-    return len(_explicit_option_labels(value)) >= 3
-
-
-def _explicit_option_labels(value: str) -> set[str]:
-    """Return option letters only when they carry visible option punctuation."""
-    return explicit_choice_labels(value)
-
-
-def _infer_local_question_type(
-    question_text: str,
-    answer_text: str,
-    number: str,
-    *,
-    section_type: str = "",
-) -> str:
-    return detect_grading_question_type(question_text, section_type=section_type)
+def _printed_question_type(section_type: str) -> str:
+    if section_type in {"choice", "multi_choice", "fill_blank"}:
+        return section_type
+    if section_type in {"calculation", "proof", "comprehensive"}:
+        return "comprehensive"
+    return ""
 
 
 def _extract_canonical_answer_for_local_question(
@@ -1169,6 +1114,7 @@ def parse_rich_question_blocks(
     choice_answers: dict[str, str],
     *,
     section_type: str = "",
+    source_only: bool = False,
 ) -> dict[str, Any] | None:
     answer_sources = [
         {**(block.get("answer_source") or {"kind": "inline" if block.get("inline_answer") else "numbered",
@@ -1215,7 +1161,9 @@ def parse_rich_question_blocks(
         else:
             analysis_lines.append(line)
 
-    if answer_blocks:
+    if answer_blocks and source_only:
+        answer_lines.extend(_rich_block_text(block) for block in answer_blocks)
+    elif answer_blocks:
         final, analysis = _parse_answer_section_blocks(answer_blocks)
         if final:
             answer_lines = _merge_complete_rich_text(answer_lines, final)
@@ -1238,12 +1186,8 @@ def parse_rich_question_blocks(
         return None
 
     num_str = str(number)
-    qtype = _infer_local_question_type(
-        question_html or question_text,
-        answer_text,
-        num_str,
-        section_type=section_type,
-    )
+    qtype = _printed_question_type(section_type) if source_only else detect_grading_question_type(
+        question_html or question_text, section_type=section_type)
     canonical = _extract_canonical_answer_for_local_question(
         number=num_str,
         qtype=qtype,
@@ -1252,7 +1196,7 @@ def parse_rich_question_blocks(
         choice_answers=choice_answers,
         explicitly_mapped=bool(answer_text and (answer_lines or answer_blocks)),
     )
-    local_answer_trusted = _is_local_answer_trusted(
+    local_answer_trusted = (not source_only or qtype == "choice") and _is_local_answer_trusted(
         qtype=qtype,
         question_text=question_text,
         canonical_answer=canonical,
@@ -1275,5 +1219,7 @@ def parse_rich_question_blocks(
         "local_answer_trusted": local_answer_trusted,
         "needs_review": not bool(answer_text or analysis_html or canonical),
     }
+    if source_only:
+        block["printed_question_type"] = qtype
     _apply_answer_evidence(block, answer_sources)
     return block

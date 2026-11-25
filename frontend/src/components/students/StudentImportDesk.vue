@@ -86,7 +86,7 @@ async function commit(): Promise<void> {
                 <TOption v-for="column in roster.preview.columns" :key="column" :value="column" :label="(column)" />
               </TSelect>
             </label>
-            <AppButton variant="ghost" :disabled="roster.importState === 'previewing' || roster.importState === 'committing'" @click="applyMapping">重新比对</AppButton>
+            <AppButton variant="secondary" :disabled="roster.importState === 'previewing' || roster.importState === 'committing'" @click="applyMapping">重新比对</AppButton>
           </div>
           <div class="student-import__counts">
             <StatusBadge v-for="operation in (['insert', 'update', 'unchanged', 'invalid', 'duplicate'] as const)" :key="operation" :tone="operationTones[operation]" :label="`${operationLabels[operation]} ${roster.preview.counts[operation]}`" />

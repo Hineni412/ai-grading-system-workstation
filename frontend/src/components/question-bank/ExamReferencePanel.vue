@@ -338,7 +338,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
                 </tr>
               </tbody>
             </table>
-            <button v-if="filteredTypes.length > 10" type="button" class="entrance-more" @click="showAll = !showAll">{{ showAll ? '收起' : `展开全部 ${filteredTypes.length} 个题型` }}</button>
+            <button :aria-expanded="showAll" v-if="filteredTypes.length > 10" type="button" class="entrance-more app-disclosure app-disclosure--caret" @click="showAll = !showAll">{{ showAll ? '收起' : `展开全部 ${filteredTypes.length} 个题型` }}</button>
           </section>
           <section class="entrance-block">
             <h3>卷面地图</h3>
@@ -381,7 +381,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
                     <span>难度 ≥7：{{ paperDiffStats.get(paper.id)?.hard ?? 0 }} 题</span>
                   </p>
                   <button v-if="paperDiffStats.get(paper.id)?.hardest" type="button" class="entrance-hardest" :disabled="!typeRowFor(paperDiffStats.get(paper.id)!.hardest!)" @click="showHardest(paperDiffStats.get(paper.id)!.hardest!, paper.id)">
-                    最难 · {{ paperDiffStats.get(paper.id)!.hardest!.position }} <b>{{ paperDiffStats.get(paper.id)!.hardest!.difficulty }}</b><span>看题</span>
+                    最难 · {{ paperDiffStats.get(paper.id)!.hardest!.position }} <b>{{ paperDiffStats.get(paper.id)!.hardest!.difficulty }}</b><span class="app-action-label">看题</span>
                   </button>
                   <p v-else class="entrance-chart-note">难度待核对，暂不计算平均值。</p>
                 </div>
@@ -432,13 +432,13 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
                     <ul>
                       <li v-for="row in expandedChanges[group.key] ? group.rows : group.rows.slice(0, 6)" :key="row.key">
                         <button type="button" class="entrance-change-item" :aria-pressed="selected.key === row.key" @click="showTrendType(row)">
-                          <span>{{ displayName(row.name) }}</span>
+                          <span class="app-action-label">{{ displayName(row.name) }}</span>
                           <span v-for="year in years" :key="year" class="entrance-change-presence" :aria-label="`${year} 年${row.years.includes(year) ? '出现' : '未出现'}`"><i v-if="row.years.includes(year)" aria-hidden="true" /><span v-else aria-hidden="true">—</span></span>
                         </button>
                       </li>
                     </ul>
                     <p v-if="!group.rows.length" class="entrance-chart-note">本批参照卷没有{{ group.label }}的题型。</p>
-                    <button v-if="group.rows.length > 6" type="button" class="entrance-change-more" :aria-expanded="Boolean(expandedChanges[group.key])" @click="expandedChanges[group.key] = !expandedChanges[group.key]">{{ expandedChanges[group.key] ? '收起列表' : `展开全部 ${group.rows.length} 个题型` }}</button>
+                    <button v-if="group.rows.length > 6" type="button" class="entrance-change-more app-disclosure app-disclosure--caret" :aria-expanded="Boolean(expandedChanges[group.key])" @click="expandedChanges[group.key] = !expandedChanges[group.key]">{{ expandedChanges[group.key] ? '收起列表' : `展开全部 ${group.rows.length} 个题型` }}</button>
                   </section>
                 </div>
                 <p v-else class="entrance-note">只有 1 套参照卷，无法比较。再星标 2 套年份已知的往年深圳中考卷，这里显示新出现与未出现的题型。</p>

@@ -25,7 +25,7 @@ watch([() => curriculum.loadState, () => curriculum.selectedVolumeId], () => {
     <slot name="scope-status">
       <template v-if="store.loadState !== 'stale-error' && (store.publicationPending || store.keyStepPublicationPending)">
         <span role="status">{{ store.publicationPending ? '当前显示上次学情' : store.keyStepStats ? '关键步骤显示上次结果' : '等待关键步骤统计发布' }}</span>
-        <AppButton variant="ghost" size="small" :disabled="store.loadState === 'loading' || store.keyStepState === 'loading'" @click="store.refresh(curriculum.selectedVolumeId)">更新学情</AppButton>
+        <AppButton variant="secondary" size="small" :disabled="store.loadState === 'loading' || store.keyStepState === 'loading'" @click="store.refresh(curriculum.selectedVolumeId)">更新学情</AppButton>
       </template>
     </slot>
     <AppClassFilter :model-value="store.scopeSelection" :classes="classes" all-value="all"

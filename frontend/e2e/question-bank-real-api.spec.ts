@@ -9,7 +9,7 @@ test('teacher tags survive saving and reopening through the real API', async ({ 
   await page.goto('/question-bank?tab=skill')
   await page.getByRole('searchbox', { name: '搜题干' }).fill('LONG_FORMULA')
   await expect(page.locator('.qb-question-card')).toHaveCount(1)
-  await page.getByRole('button', { name: '第 1 题', exact: true }).click()
+  await page.getByRole('button', { name: '展开详情 · 第 1 题', exact: true }).click()
   await expect(page.locator('.qb-annotation')).toBeVisible()
   await page.getByRole('button', { name: '编辑标签', exact: true }).click()
   const value = 'TEST-保存后的能力标签'
@@ -22,7 +22,7 @@ test('teacher tags survive saving and reopening through the real API', async ({ 
   await page.reload()
   await page.getByRole('searchbox', { name: '搜题干' }).fill('LONG_FORMULA')
   await expect(page.locator('.qb-question-card')).toHaveCount(1)
-  await page.getByRole('button', { name: '第 1 题', exact: true }).click()
+  await page.getByRole('button', { name: '展开详情 · 第 1 题', exact: true }).click()
   await expect(page.locator('.qb-annotation')).toBeVisible()
   await page.getByRole('button', { name: '编辑标签', exact: true }).click()
   await expect(page.getByLabel('能力标签值').last()).toHaveValue(value)

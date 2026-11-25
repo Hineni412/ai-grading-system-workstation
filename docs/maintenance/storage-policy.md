@@ -42,6 +42,7 @@
 |---|---|---|---|
 | 核心数据库 | `user_data/databases/` | 考试、批改、题库等正式状态 | 始终保留，不参与自动归档或去重 |
 | 考试评分依据与判定点编辑回执 | `user_data/config/uploaded/` | 本场评分依据、答案、`evidence_snapshot-<场次>.json` 冻结判定资料，以及 `evidence-edit-<场次>-<操作编号>.json` 跨库保存回执；回执记录原修订、明确的目标库、候选资料、题库版本与完成状态 | 业务资料，随配置备份保留，不按缓存清理；快照可同时保存原资料与一次准备发布的资料，按场次绑定的评分依据选择生效版本，重试复用同一回执。旧快照中的阅卷库绝对路径按当前数据目录下的 `databases/` 读取对应库 |
+| 考试整卷识读回执 | `user_data/config/uploaded/config_sources/session-<场次>/` | `whole-paper-<操作编号>.json` 保存原件指纹、原来源修订、已接收的模型原文与结束状态 | 随考试配置备份保留，同一次接收复用原回执 |
 | 原始业务文件 | `user_data/exams/`、`user_data/templates/`、`user_data/question_bank/` | 试卷、样卷、模板、题库原件及衍生素材 | 原件默认保留；只有明确可再生成的副本才进入维护候选。题目富文本 sidecar 以 gzip 保存为 `question_bank/rich_content/question_<编号>.json.gz`，解压即原 JSON 文本；旧版 `question_<编号>.json` 作为兼容输入仍可读取，文档发布流程写入的 sidecar 保持 `.json` 不变 |
 | 待认领与已弃用答卷资料 | `user_data/templates/session_<场次>/unclaimed_papers/<答卷编号>.json` | 解除关联前的原归属、原卷路径、完整批改正文、明细、教师分锁和运行条目 | 解除与认领前各建一份阅卷库备份。解除时先原子保存快照，再在阅卷库事务中撤下原成绩，认领从同一份快照恢复评分和教师分锁。弃用和恢复只增删阅卷库 `app_settings` 中按场次和卷号保存的弃用标记，旧记录缺少标记时仍为待认领。原卷和快照随场次的业务资料备份保留 |
 | 题库永久删除暂存 | `user_data/question_bank/.paper-delete-staging/<操作编号>/` | 本次独有文件与原位置清单 | 只转存所选卷及真正删除题涉及、且没有保留引用的文件；存活题、预览、内容修订和发布文档引用的文件保留。提交前失败按清单恢复；提交后清除暂存失败保留待清理状态，由原恢复入口处理 |

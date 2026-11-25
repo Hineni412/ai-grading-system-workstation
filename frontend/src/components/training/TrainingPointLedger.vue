@@ -6,7 +6,6 @@ import { computed, nextTick, ref, watch } from 'vue'
 import type { PersonalizedPaperInstance, TrainingAssessmentPoint, TrainingAssessmentQuestion, TrainingPaperItemBlocks, TrainingPointState, TrainingScanBatch } from '../../api/training'
 import { trainingApi } from '../../api/training'
 import { issueLabel, needsReview, pointKey, resultTotals, stateLabel, type ReturnRow } from '../../features/training/training-return'
-import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
@@ -102,21 +101,22 @@ defineExpose({ focusPending })
             :disabled="editingDisabled" :loading="row.record?.busy === 'publish'" loading-label="正在更新掌握度" @click="emit('publish')">
             {{ row.stage === 'review' ? `仅更新已完成的 ${totals.completed} 题` : '确认并更新掌握度' }}
           </AppButton>
-          <AppButton v-if="hasNext" size="small" :variant="row.stage === 'done' ? 'primary' : 'ghost'" @click="emit('next')">下一份待处理</AppButton>
+          <AppButton v-if="hasNext" size="small" :variant="row.stage === 'done' ? 'primary' : 'secondary'" @click="emit('next')">下一份待处理</AppButton>
         </div>
       </div>
-      <div v-if="(feedback && showReview) || row.stage === 'review'" class="ledger-tools">
+      <div v-if="(feedback && showReview) || row.stage === 'review' || staleFeedback" class="ledger-tools">
         <nav v-if="feedback && showReview" class="ledger-view-tabs" aria-label="台账内容">
           <button type="button" :aria-pressed="!showFeedback" @click="emit('view', 'points')">逐点结果</button>
           <button ref="feedbackTab" type="button" :aria-pressed="showFeedback" @click="emit('view', 'feedback')">掌握度变化</button>
         </nav>
+        <p v-if="staleFeedback" class="ledger-feedback-stale m-0 text-(--color-warning)" role="status">判定已修改，需重新确认并更新掌握度</p>
         <TCheckbox v-if="row.stage === 'review' && !showFeedback" class="only-pending" :checked="onlyPending" @change="checked => emit('onlyPending', checked)">只看待复核</TCheckbox>
       </div>
       <p v-if="row.record?.error" role="alert" class="ledger-error">{{ row.record.error }}</p>
     </header>
-    <div ref="body" class="return-ledger__body"><FeedbackBanner v-if="staleFeedback" tone="warning" description="判定已修改，需重新确认并更新掌握度" />
+    <div ref="body" class="return-ledger__body">
       <TrainingScanIssueForm v-if="row.page" :key="row.id" :batch="batch" :page="row.page" :busy="busy" @resolve="(action, id, n) => emit('resolve', action, id, n)" />
-      <div v-else-if="row.stage === 'scan_issue'"><p>{{ row.submission?.issue_codes.map(issueLabel).join('；') }}</p><p>补传扫描件，或在异常页中匹配到这一份</p><AppButton variant="ghost" :disabled="busy" @click="emit('cancel')">取消这份提交</AppButton></div>
+      <div v-else-if="row.stage === 'scan_issue'"><p>{{ row.submission?.issue_codes.map(issueLabel).join('；') }}</p><p>补传扫描件，或在异常页中匹配到这一份</p><AppButton class="is-danger" variant="ghost" :disabled="busy" @click="emit('cancel')">取消这份提交</AppButton></div>
       <div v-else-if="row.stage === 'running'" class="ledger-running">
         <div v-for="n in 3" :key="n" class="ledger-skeleton" aria-hidden="true" />
         <p>{{ row.record?.message || assessment?.action_message || '正在等待判定结果' }}</p>
@@ -135,7 +135,7 @@ defineExpose({ focusPending })
           <QuestionAnswerPreview v-if="itemBlocks(q)?.answer_blocks?.length" :title="`第 ${q.item_order} 题 · 参考答案`"
             :question="{ rich_content: itemBlocks(q) }" />
           <article v-for="p in q.review_points" :key="p.point_id" class="ledger-point" :class="{ 'is-pending': needsReview(p) }" :data-point-key="key(q, p)" :data-pending="needsReview(p)" tabindex="-1" :aria-label="`第 ${q.item_order} 题 · ${p.content}`">
-            <div class="point-text"><button type="button" class="point-content" :class="{ expanded: expanded[key(q, p)] }" :aria-expanded="Boolean(expanded[key(q, p)])" @click="expanded[key(q, p)] = !expanded[key(q, p)]">{{ p.content }}</button><small v-if="p.evidence">{{ p.teacher_locked ? '依据：' : 'AI：' }}{{ p.evidence }}</small><small v-if="p.teacher_locked && p.teacher_reason">教师：{{ p.teacher_reason }}</small><span v-if="needsReview(p)" class="point-warning">{{ pendingLabel(p) }}</span></div>
+            <div class="point-text"><button type="button" class="point-content app-disclosure app-disclosure--caret app-disclosure--row" :class="{ expanded: expanded[key(q, p)] }" :aria-expanded="Boolean(expanded[key(q, p)])" @click="expanded[key(q, p)] = !expanded[key(q, p)]">{{ p.content }}</button><small v-if="p.evidence">{{ p.teacher_locked ? '依据：' : 'AI：' }}{{ p.evidence }}</small><small v-if="p.teacher_locked && p.teacher_reason">教师：{{ p.teacher_reason }}</small><span v-if="needsReview(p)" class="point-warning">{{ pendingLabel(p) }}</span></div>
             <div class="point-controls"><div class="app-segmented point-segments"><button v-for="state in states" :key="state" type="button" :data-final-state="state" :aria-label="`${p.content}：${stateLabel(state)}`" :aria-pressed="!needsReview(p) && p.state === state" :disabled="editingDisabled" @click="emit('lock', q, p, state)">{{ stateLabel(state) }}</button></div><small>{{ p.teacher_locked ? '教师已锁定' : 'AI' }}</small><details class="point-menu"><summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="判定点更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary><div><AppButton variant="ghost" :disabled="editingDisabled" @click="emit('lock', q, p, 'uncertain')">标为不确定</AppButton><label>加备注<input class="app-input" :value="notes[key(q, p)] || ''" maxlength="500" :disabled="editingDisabled" @input="emit('note', key(q, p), ($event.target as HTMLInputElement).value)"></label></div></details></div>
             <label v-if="p.state === 'not_met'" class="point-impact">失分影响
               <AppSelect :value="p.learning_impact || 'unknown'" :disabled="editingDisabled" aria-label="本点失分影响"

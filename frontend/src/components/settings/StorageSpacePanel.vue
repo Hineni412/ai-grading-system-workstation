@@ -92,7 +92,7 @@ function runAction(key: string, label: string) {
         <div class="settings-space-cards">
           <article v-for="category in group.items" :key="category.key" class="settings-space-card" :style="{ '--storage-category-color': color(category.key) }">
             <div class="settings-space-card__row">
-              <button type="button" class="settings-space-card__head" :aria-expanded="Boolean(expanded[category.key])" :aria-controls="`storage-category-${category.key}`" @click="toggle(category.key)">
+              <button type="button" class="settings-space-card__head app-disclosure app-disclosure--row" :aria-expanded="Boolean(expanded[category.key])" :aria-controls="`storage-category-${category.key}`" @click="toggle(category.key)">
                 <span class="settings-space-card__name">{{ category.label }}</span>
                 <span class="settings-space-card__size">{{ formatBytes(category.bytes) }}</span>
                 <ChevronDown :size="15" :stroke-width="1.8" class="settings-space-card__chevron" :class="{ 'is-open': expanded[category.key] }" aria-hidden="true" />
@@ -118,6 +118,6 @@ function runAction(key: string, label: string) {
         </div>
       </section>
     </div>
-    <div v-if="storage.legacy_annotations.bytes" class="settings-inline settings-legacy"><span class="settings-note">旧批注图 {{ formatBytes(storage.legacy_annotations.bytes) }} · 已不再使用，可清理</span><AppButton variant="ghost" :disabled="busy" @click="emit('cleanLegacy')">清理</AppButton></div>
+    <div v-if="storage.legacy_annotations.bytes" class="settings-inline settings-legacy"><span class="settings-note">旧批注图 {{ formatBytes(storage.legacy_annotations.bytes) }} · 已不再使用，可清理</span><AppButton class="is-danger" variant="ghost" :disabled="busy" @click="emit('cleanLegacy')">清理</AppButton></div>
   </div>
 </template>

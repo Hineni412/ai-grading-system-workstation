@@ -193,6 +193,7 @@ def normalize_generated_config_schema(payload: dict[str, Any]) -> None:
         _normalize_answer_item(answer_item, question)
         if (
             not bool(question.get("question_type_confirmed"))
+            and not question.get("source_evidence_version_id")
             and _should_treat_as_direct_answer_question(qtype, question, answer_item)
         ):
             qtype = "fill_blank"
@@ -217,12 +218,6 @@ def normalize_new_generated_config_payload(payload: dict[str, Any]) -> None:
         return
     strip_generated_config_knowledge_fields(payload)
     normalize_generated_config_schema(payload)
-    rubric = payload.get("rubric")
-    questions = rubric.get("questions") if isinstance(rubric, dict) else None
-    for question in questions or []:
-        if isinstance(question, dict):
-            # Only local teacher decisions may later change this to true.
-            question["question_type_confirmed"] = False
     repairs = canonicalize_new_generated_structure_ids(payload)
     canonical = canonicalize_grading_config_payload(payload)
     payload.clear()
@@ -1338,6 +1333,9 @@ def _enforce_objective_question_rules(question: dict[str, Any], answer_item: dic
         ):
             continue
         answer_part = answer_parts[index] if index < len(answer_parts) and isinstance(answer_parts[index], dict) else {}
+        evidence_response = question.get("source_evidence_version_id") and part.get("response_mode") in {
+            "exact_objective", "short_answer_points",
+        }
         condition_steps = [
             step for step in part.get("steps", [])
             if isinstance(step, dict) and step.get("answer_kind") == "conditions"
@@ -1346,7 +1344,8 @@ def _enforce_objective_question_rules(question: dict[str, Any], answer_item: dic
             if qtype == "choice":
                 raise ValueError("choice answers must use fixed answer_kind")
             steps = [step for step in part["steps"] if isinstance(step, dict)]
-            part["response_mode"] = "exact_objective" if len(steps) == 1 else "short_answer_points"
+            if not evidence_response:
+                part["response_mode"] = "exact_objective" if len(steps) == 1 else "short_answer_points"
             part["presentation_rules"] = []
             part["deduction_policy"] = ["每个结果按该点全部条件或固定等价答案独立判定，不要求过程。"]
             part["proof_obligations"] = []
@@ -1361,7 +1360,8 @@ def _enforce_objective_question_rules(question: dict[str, Any], answer_item: dic
             qtype == "fill_blank"
             and len(independent_answer_values) > 1
         )
-        part["response_mode"] = "short_answer_points" if is_independent_fill else "exact_objective"
+        if not evidence_response:
+            part["response_mode"] = "short_answer_points" if is_independent_fill else "exact_objective"
         part["presentation_rules"] = []
         part["deduction_policy"] = [
             "仅按标准答案或等价答案判分，不要求书写过程。"
@@ -1370,6 +1370,8 @@ def _enforce_objective_question_rules(question: dict[str, Any], answer_item: dic
         part["visual_requirements"] = []
         part["require_final_answer"] = False
         part["answer_only_max_score"] = int(round(_safe_float(part.get("part_score"), 0.0)))
+        if evidence_response:
+            continue
 
         part_answers: list[str] = []
         if answer_part:

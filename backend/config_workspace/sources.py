@@ -16,8 +16,8 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
-from contextlib import closing, nullcontext
-from dataclasses import asdict, dataclass, field, replace
+from contextlib import ExitStack, closing, nullcontext
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, ContextManager, Literal
 from urllib.parse import unquote
@@ -41,10 +41,6 @@ from backend.document_parsing import (
 from backend.document_parsing.question_blocks import (
     _strip_leading_question_number,
     flag_question_number_gaps,
-    has_explicit_choice_options,
-    has_visible_fill_blank_mark,
-    has_visible_stem_fill_blank_mark,
-    has_visible_subparts,
 )
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -77,6 +73,7 @@ _HTML_QUESTION_SECTION_HEADING = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _RICH_TABLE_PATTERN = re.compile(r"<table\b[^>]*>.*?</table>", re.IGNORECASE | re.DOTALL)
+_WORD_IMAGE_POSITION_WARNING = re.compile(r"嵌图 I[0-9]+ 的内容块号需核对，已按原图编号取图。")
 _RICH_TABLE_ROW_PATTERN = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
 _RICH_TABLE_CELL_PATTERN = re.compile(
     r"<(?:td|th)\b[^>]*>(.*?)</(?:td|th)>",
@@ -88,12 +85,12 @@ _RICH_INLINE_TOKEN_PATTERN = re.compile(
 )
 _ALLOWED_QUESTION_TYPES = {
     "choice",
+    "multi_choice",
     "fill_blank",
     "calculation",
     "proof",
     "comprehensive",
 }
-_DISPLAY_QUESTION_TYPES = _ALLOWED_QUESTION_TYPES | {"single_choice", "multi_choice"}
 _IMAGE_FORMATS = {
     "JPEG": (".jpg", "image/jpeg"),
     "PNG": (".png", "image/png"),
@@ -136,6 +133,7 @@ class ConfigSourceParseError(ConfigSourceInvalidError):
             "pdf_layout_unconfirmed",
             "material_unconfirmed",
             "question_count_unconfirmed",
+            "whole_paper_read",
         ],
         message: str | None = None,
     ) -> None:
@@ -149,6 +147,7 @@ class ConfigSourceParseError(ConfigSourceInvalidError):
             "pdf_layout_unconfirmed": "请核对 PDF 拆题后再开始分析。",
             "material_unconfirmed": "待发题目资料不完整，请核对原件。",
             "question_count_unconfirmed": "请对照原卷确认全卷题数。",
+            "whole_paper_read": "整卷识读未完成。",
         }[reason])
 
 
@@ -175,8 +174,6 @@ class ConfigQuestionPreview:
     answer_preview: str
     answer_present: bool
     needs_review: bool
-    question_type_review_required: bool
-    question_type_review_reason: str
     local_answer_trusted: bool
     has_question_asset: bool
     has_answer_asset: bool
@@ -204,6 +201,10 @@ class ConfigSourceRecord:
     private_answer_source_path: Path | None = None
     private_question_files: dict[str, str] = field(default_factory=dict)
 
+    @property
+    def whole_paper_read_token(self) -> str | None:
+        return self.private_blocks[0].get("whole_paper_read_token") if self.private_blocks else None
+
     def require_analysis_layout(self) -> None:
         issues = [issue for block in self.private_blocks for issue in block.get("material_issues", ())]
         if issues:
@@ -214,6 +215,8 @@ class ConfigSourceRecord:
         if issues:
             raise ConfigSourceParseError("pdf_layout_unconfirmed",
                 "拆题待核对，尚未发送 AI。" + " ".join(dict.fromkeys(issues)))
+        if self.whole_paper_read_token:
+            return  # The model draft uses cited pages and separate figure crops.
         if not all(block.get("pdf_boundaries_checked") == PDF_BOUNDARY_REVISION for block in self.private_blocks):
             raise ConfigSourceParseError("pdf_layout_unconfirmed",
                 "这份 PDF 来源缺少新版题面、题间裁线或页脚核对记录。请重新上传原文件，再开始新的分析。")
@@ -236,7 +239,7 @@ class ConfigSourceRecord:
                 f"全卷应有 {expected} 题，实际拆出 {actual} 题{detail}。请核对来源，尚未发送 AI。")
 
     def bank_source_material(self) -> dict[str, dict[str, Any]]:
-        """Keep confirmed PDF question regions and original solutions through bank import."""
+        """Keep the confirmed source material and original solutions through bank import."""
         from backend.document_parsing.question_blocks import rich_blocks_plain_text
         from question_bank.services.rich_content_service import strip_leading_question_number
         result = {}
@@ -246,23 +249,22 @@ class ConfigSourceRecord:
                                          if key in {"text", "xml", "image_relationships", "parse_warnings"}})
                           for paragraph in block.get("answer_blocks") or []]
             number = qid.lstrip("Qq")
+            material = result.setdefault(number, {})
             if self.suffix == ".docx" and block.get("question_blocks"):
-                result[number] = {"source_question": {
+                material["source_question"] = {
                     "question_id": qid, "question_text": block.get("question_html") or block["question_text"],
-                    "question_type": block.get("question_type"),
                     "question_blocks": copy.deepcopy(block["question_blocks"]),
-                }}
+                }
             elif self.suffix == ".pdf" and "pdf_regions" in block and qid in self.private_question_files:
-                result[number] = {"pdf_question": {
+                question = {
                     "question_id": qid, "question_text": block.get("question_text", ""),
-                    "question_type": block.get("question_type"),
                     "pdf_regions": block["pdf_regions"].get("question", []),
-                }}
-                question = result[number]["pdf_question"]
+                }
                 if "question" in block.get("pdf_material_roles", ()):
                     question["question_blocks"] = copy.deepcopy(block["question_blocks"])
                 else:
                     question["question_image"] = self.private_question_files[qid]
+                material["pdf_question"] = question
             legacy_answer_crop = ("answer" not in block.get("pdf_material_roles", ())
                     and (self.answer_safe_filename or self.safe_filename).lower().endswith(".pdf"))
             if legacy_answer_crop:
@@ -280,7 +282,7 @@ class ConfigSourceRecord:
                 source_text = "\n".join(dict.fromkeys(str(block.get(field) or "").strip()
                     for field in ("answer_html", "analysis_html") if str(block.get(field) or "").strip()))
                 paragraph_text = "\n".join(str(p.get("text") or "") for p in paragraphs)
-                result.setdefault(number, {}).update({
+                material.update({
                     "answer_text": paragraph_text if legacy_answer_crop else
                         source_text or rich_blocks_plain_text(paragraphs) or paragraph_text,
                     "answer_blocks": paragraphs,
@@ -289,38 +291,7 @@ class ConfigSourceRecord:
         return result
 
     def public_snapshot(self) -> dict[str, Any]:
-        return {
-            "session_id": self.session_id,
-            "source_id": self.source_id,
-            "source_revision": self.source_revision,
-            "safe_filename": self.safe_filename,
-            "suffix": self.suffix,
-            "size_bytes": self.size_bytes,
-            "sha256_prefix": self.sha256[:12],
-            "parse_state": "ready",
-            "answer_filename": self.answer_safe_filename,
-            "printed_question_count": self.private_blocks[0].get("printed_question_count") if self.private_blocks else None,
-            "questions": _public_questions_with_rich_content(
-                self.questions,
-                self.private_blocks,
-                session_id=self.session_id,
-                source_id=self.source_id,
-                source_revision=self.source_revision,
-                source_suffix=self.suffix,
-                source_docx=self.private_source_bytes,
-            ),
-            "ambiguous_assets": _public_ambiguous_assets(
-                self.private_blocks,
-                session_id=self.session_id,
-                source_id=self.source_id,
-            ),
-            "assets": _public_source_assets(
-                self.questions,
-                self.private_blocks,
-                session_id=self.session_id,
-                source_id=self.source_id,
-            ),
-        }
+        return _public_source_snapshot(self, source_docx=self.private_source_bytes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,7 +312,6 @@ class _ConfigSourceMetadata:
     private_document_text: str
     asset_files: dict[str, dict[str, str | None]]
     whole_page_files: tuple[str, ...]
-    stored_questions: tuple[ConfigQuestionPreview, ...] | None = None
     answer_safe_filename: str | None = None
 
     def public_snapshot(
@@ -349,38 +319,49 @@ class _ConfigSourceMetadata:
         *,
         source_bytes: bytes | None = None,
     ) -> dict[str, Any]:
-        return {
-            "session_id": self.session_id,
-            "source_id": self.source_id,
-            "source_revision": self.source_revision,
-            "safe_filename": self.safe_filename,
-            "suffix": self.suffix,
-            "size_bytes": self.size_bytes,
-            "sha256_prefix": self.sha256[:12],
-            "parse_state": "ready",
-            "answer_filename": self.answer_safe_filename,
-            "printed_question_count": self.private_blocks[0].get("printed_question_count") if self.private_blocks else None,
-            "questions": _public_questions_with_rich_content(
-                self.questions,
-                self.private_blocks,
-                session_id=self.session_id,
-                source_id=self.source_id,
-                source_revision=self.source_revision,
-                source_suffix=self.suffix,
-                source_docx=source_bytes,
-            ),
-            "ambiguous_assets": _public_ambiguous_assets(
-                self.private_blocks,
-                session_id=self.session_id,
-                source_id=self.source_id,
-            ),
-            "assets": _public_source_assets(
-                self.questions,
-                self.private_blocks,
-                session_id=self.session_id,
-                source_id=self.source_id,
-            ),
-        }
+        return _public_source_snapshot(self, source_docx=source_bytes)
+
+
+def _public_source_snapshot(
+    source: ConfigSourceRecord | _ConfigSourceMetadata,
+    *,
+    source_docx: bytes | None,
+) -> dict[str, Any]:
+    blocks = source.private_blocks
+    first_block = blocks[0] if blocks else {}
+    return {
+        "session_id": source.session_id,
+        "source_id": source.source_id,
+        "source_revision": source.source_revision,
+        "safe_filename": source.safe_filename,
+        "suffix": source.suffix,
+        "size_bytes": source.size_bytes,
+        "sha256_prefix": source.sha256[:12],
+        "parse_state": "ready",
+        "read_method": "whole_paper" if first_block.get("whole_paper_read_token") else "local",
+        "answer_filename": source.answer_safe_filename,
+        "printed_question_count": first_block.get("printed_question_count"),
+        "questions": _public_questions_with_rich_content(
+            source.questions,
+            blocks,
+            session_id=source.session_id,
+            source_id=source.source_id,
+            source_revision=source.source_revision,
+            source_suffix=source.suffix,
+            source_docx=source_docx,
+        ),
+        "ambiguous_assets": _public_ambiguous_assets(
+            blocks,
+            session_id=source.session_id,
+            source_id=source.source_id,
+        ),
+        "assets": _public_source_assets(
+            source.questions,
+            blocks,
+            session_id=source.session_id,
+            source_id=source.source_id,
+        ),
+    }
 
 
 class _OwnedFileRegistry:
@@ -422,6 +403,7 @@ class QuestionDecision:
     excluded: bool
     question_type: Literal[
         "choice",
+        "multi_choice",
         "fill_blank",
         "calculation",
         "proof",
@@ -510,8 +492,11 @@ class ConfigSourceService:
         answer_filename: str | None = None,
         answer_size: int | None = None,
         activation_guard: Callable[[], ContextManager[None]] | None = None,
+        source_read_token: str | None = None,
     ) -> ConfigSourceRecord:
         clean_session_id = _positive_session_id(session_id)
+        if source_read_token is not None and not _SOURCE_ID.fullmatch(source_read_token):
+            raise ConfigSourceInvalidError()
         safe_filename, suffix = _safe_filename(filename)
         answer_safe_filename: str | None = None
         answer_suffix: str | None = None
@@ -578,18 +563,28 @@ class ConfigSourceService:
                 registry.register(source_path, manifest_owned=True)
                 self._files.replace(temporary_path, source_path)
 
-                parse_task = asyncio.create_task(
-                    asyncio.to_thread(
-                        self._parse_staged_source,
-                        clean_session_id,
-                        suffix,
-                        source_path,
-                        source_dir,
-                        registry,
-                        answer_bytes,
-                        answer_suffix,
+                source_before_read = None
+                answer_sha256 = None
+                if source_read_token is not None:
+                    receipt_path = self._session_dir(clean_session_id) / f"whole-paper-{source_read_token}.json"
+                    answer_sha256 = hashlib.sha256(answer_bytes).hexdigest() if answer_bytes is not None else None
+                    inputs = {"paper": [safe_filename, source_sha256], "answer": [answer_safe_filename, answer_sha256]}
+                    with session_config_lock(self.upload_config_dir, clean_session_id):
+                        source_before_read = self._active_source_identity(clean_session_id)
+                        receipt = self._read_json_object(receipt_path) if receipt_path.is_file() else {}
+                        if receipt and receipt.get("inputs") != inputs:
+                            raise ConfigSourceParseError("whole_paper_read", "这次识读对应的文件已变更，请重新选择文件。")
+                        if receipt and receipt.get("source_before_read") != source_before_read:
+                            return self._recovered_source_read(clean_session_id, source_read_token)
+                    parse = asyncio.to_thread(
+                        self._parse_staged_whole_paper, clean_session_id, source_path, registry,
+                        answer_bytes, answer_suffix, source_read_token, receipt_path, receipt,
+                        {"inputs": inputs, "source_before_read": source_before_read},
                     )
-                )
+                else:
+                    parse = asyncio.to_thread(self._parse_staged_source, clean_session_id, suffix, source_path,
+                                              source_dir, registry, answer_bytes, answer_suffix)
+                parse_task = asyncio.create_task(parse)
                 try:
                     blocks, document_text, asset_files, whole_page_files = await asyncio.shield(parse_task)
                 except asyncio.CancelledError:
@@ -598,7 +593,6 @@ class ConfigSourceService:
                 del answer_bytes
                 for block in blocks:
                     _strip_embedded_question_section_heading(block)
-                    _align_question_type_with_visible_blank(block)
                 questions = _question_previews(blocks, asset_files)
                 manifest_path = source_dir / "manifest.json"
                 registry.register(manifest_path, manifest_owned=True)
@@ -625,7 +619,8 @@ class ConfigSourceService:
                     for filename in entry.values() if filename
                 }
                 file_inventory = self._staged_inventory(
-                    source_path, size_bytes, source_sha256, expected_roles, budgeted_assets
+                    source_path, size_bytes, source_sha256, expected_roles, budgeted_assets,
+                    answer_sha256=answer_sha256,
                 )
                 owned_names = sorted({*expected_roles, "manifest.json"})
                 manifest = {
@@ -664,6 +659,8 @@ class ConfigSourceService:
                 with session_config_lock(self.upload_config_dir, clean_session_id):
                     guard = activation_guard() if activation_guard is not None else nullcontext()
                     with guard:
+                        if source_read_token is not None and self._active_source_identity(clean_session_id) != source_before_read:
+                            return self._recovered_source_read(clean_session_id, source_read_token)
                         record = self._activate_source_locked(manifest_path, manifest)
                 completed = True
                 return record
@@ -674,6 +671,58 @@ class ConfigSourceService:
             finally:
                 if not completed:
                     registry.cleanup()
+
+    def _active_source_identity(self, session_id: int) -> list[str] | None:
+        path = self._active_path(session_id)
+        self._assert_controlled_path(path)
+        return list(self._read_active(session_id)) if path.is_file() else None
+
+    def _recovered_source_read(self, session_id: int, token: str) -> ConfigSourceRecord:
+        active = self.load_active_record(session_id=session_id)
+        if active.whole_paper_read_token != token:
+            raise ConfigSourceChangedError()
+        return active
+
+    def _parse_staged_whole_paper(
+        self, session_id: int, source_path: Path, registry: _OwnedFileRegistry,
+        answer_bytes: bytes | None, answer_suffix: str | None, token: str,
+        receipt_path: Path, receipt: dict, identity: dict,
+    ) -> tuple[list[dict[str, Any]], str, dict[str, dict[str, str | None]], list[str]]:
+        from backend.config_workspace.whole_paper_read import materialize_read, open_read_document, request_read
+
+        unknown = "这次整卷识读尚无可确认的返回。请核对调用记录。"
+        if receipt and "raw" not in receipt:
+            raise ConfigSourceParseError("whole_paper_read", unknown)
+        source_dir = source_path.parent
+
+        def record_attempt(attempt: int) -> None:
+            with session_config_lock(self.upload_config_dir, session_id):
+                if self._active_source_identity(session_id) != identity["source_before_read"]:
+                    raise ConfigSourceChangedError()
+                if attempt != 1 or receipt_path.is_file():
+                    raise ConfigSourceParseError("whole_paper_read", unknown)
+                with self._files.create_exclusive(receipt_path) as stream:
+                    stream.write(json.dumps(identity, ensure_ascii=False).encode("utf-8"))
+
+        def open_document(stack, raw, suffix, name):
+            if suffix == ".docx":
+                _validate_docx_archive(raw, max_member_bytes=self.max_docx_member_bytes,
+                                       max_expanded_bytes=self.max_docx_expanded_bytes)
+            return stack.enter_context(open_read_document(raw, suffix, source_dir / name, max_pdf_pages=self.max_pdf_pages))
+
+        with ExitStack() as stack:
+            paper = open_document(stack, self._files.read_bytes(source_path), source_path.suffix, "paper")
+            answer = open_document(stack, answer_bytes, answer_suffix, "answer") if answer_bytes is not None else None
+            if "raw" not in receipt:
+                result = request_read(paper, answer, token=token, record_attempt=record_attempt,
+                                      max_image_bytes=self.max_total_image_bytes)
+                receipt = {**identity, **result}
+                self._files.write_json_atomic(receipt_path, receipt)
+            return materialize_read(
+                receipt, paper, answer or paper, source_dir=source_dir, token=token,
+                separate_answer=answer is not None, max_image_pixels=self.max_image_pixels,
+                write_asset=lambda path, data: _write_bytes_atomic(path, data, registry=registry, filesystem=self._files),
+            )
 
     def _activate_source_locked(
         self,
@@ -806,6 +855,8 @@ class ConfigSourceService:
         source_sha256: str,
         roles: dict[str, dict[str, Any]],
         budgeted_assets: set[str],
+        *,
+        answer_sha256: str | None = None,
     ) -> dict[str, dict[str, Any]]:
         inventory = {source_path.name: {
             "role": "source", "size_bytes": source_size, "sha256": source_sha256,
@@ -830,7 +881,8 @@ class ConfigSourceService:
                         raise ConfigSourceInvalidError()
                 else:
                     _image_type(content)
-            inventory[name] = {**role, "size_bytes": size, "sha256": hashlib.sha256(content).hexdigest()}
+            digest = answer_sha256 if role["role"] == "answer_source" else None
+            inventory[name] = {**role, "size_bytes": size, "sha256": digest or hashlib.sha256(content).hexdigest()}
         return inventory
 
     def load(
@@ -1280,25 +1332,17 @@ class ConfigSourceService:
             if question_id in unresolved_question_ids:
                 continue
             _strip_embedded_question_section_heading(block)
+            block.pop("response_form_fact", None)
             if decision is not None and decision.question_type is not None:
                 block["question_type"] = decision.question_type
                 block["question_type_confirmed"] = True
-                block.pop("response_form_fact", None)
             else:
-                # Teacher confirmation remains distinct from a visible answer-form
-                # fact.  A single printed blank is still not permission for the
-                # model to invent process subquestions.
-                _align_question_type_with_visible_blank(block)
                 block["question_type_confirmed"] = False
-                if _visible_response_form_fact(block) == "single_blank":
-                    block["response_form_fact"] = "single_blank"
-                else:
-                    block.pop("response_form_fact", None)
             if decision is not None and decision.answer_confirmed:
                 if decision.answer_override is not None:
                     block["answer_text"] = decision.answer_override
                 block["answer_confirmed"] = True
-            if ("answer" in block.get("pdf_material_roles", ())
+            if (not record.whole_paper_read_token and "answer" in block.get("pdf_material_roles", ())
                     and question_id in record.private_answer_files
                     and block.get("answer_text") == private_block.get("answer_text")
                     and question_images[question_id].get("answer")
@@ -1626,6 +1670,7 @@ class ConfigSourceService:
                                                   original_pdf=file_bytes)
             blocks = flag_question_number_gaps(parse_pdf_question_blocks(
                 regions, separate_answer_text=document_text if layout.get("answer_pdf") else "",
+                source_only=True,
             ))
             positions = {}
             table_numbers = set()
@@ -1839,21 +1884,11 @@ class ConfigSourceService:
         for block in private_blocks:
             if block.get("material_order_checked") != 2:
                 check_saved_material_order(block)
-        normalized_questions = _question_previews(private_blocks, normalized_assets)
-        if normalized_questions != questions and not _matches_legacy_question_previews(
-            questions,
-            normalized_questions,
-            private_blocks,
-        ):
-            stored_ids = [question.question_id for question in questions]
-            recomputed_ids = [
-                question.question_id for question in normalized_questions
-            ]
-            if stored_ids != recomputed_ids:
-                raise ConfigSourceInvalidError()
         # Stored previews may predate current preview rules. The immutable
         # source revision is reused; reading does not re-hash its contents.
-        current_questions = normalized_questions
+        current_questions = _question_previews(private_blocks, normalized_assets)
+        if [question.question_id for question in questions] != [question.question_id for question in current_questions]:
+            raise ConfigSourceInvalidError()
 
         expected_roles = _expected_inventory_roles(
             source_dir=manifest_path.parent,
@@ -1915,7 +1950,6 @@ class ConfigSourceService:
             private_document_text=document_text,
             asset_files=normalized_assets,
             whole_page_files=tuple(normalized_whole_pages),
-            stored_questions=questions,
             answer_safe_filename=answer_safe_filename,
         )
 
@@ -1935,6 +1969,10 @@ class ConfigSourceService:
             else None
         )
         pages = metadata.whole_page_files if include_document_media and include_whole_pages else ()
+        asset_question_ids = dict.fromkeys(
+            entry["question_id"] for entry in metadata.file_inventory.values()
+            if entry["role"] == "question_asset"
+        ) if include_media else {}
         assets = {
             question_id: {
                 kind: _question_asset_filenames(
@@ -1943,7 +1981,7 @@ class ConfigSourceService:
                 )
                 for kind in ("question", "answer")
             }
-            for question_id in (metadata.asset_files if include_media else ())
+            for question_id in asset_question_ids
         }
         filenames = [source_name] if source_name else []
         filenames.extend(name for kinds in assets.values() for names in kinds.values() for name in names)
@@ -2700,10 +2738,6 @@ def _public_questions_with_rich_content(
         block = copy.deepcopy(original_block) if isinstance(original_block, dict) else None
         if block is not None:
             _strip_embedded_question_section_heading(block)
-            _align_question_type_with_visible_blank(block)
-            payload["question_type"] = str(
-                block.get("question_type") or question.question_type
-            )
         image_semantic_source = (block or {}).get("semantic_source", "images" if source_suffix == ".pdf" else "text") == "images"
         if image_semantic_source:
             answer_text = str((block or {}).get('answer_html') or (block or {}).get('answer_text')
@@ -2725,35 +2759,22 @@ def _public_questions_with_rich_content(
                 or block.get("text")
                 or ""
             )
-            review_reason = _question_type_review_reason(
-                str(block.get("question_type") or question.question_type),
-                question_value,
-            )
             payload.update(
                 {
                     "question_preview": _public_preview(_strip_leading_question_number(
                         question.question_id.removeprefix("Q"), str(question_value),
                     )),
                     "answer_preview": _answer_summary(block),
-                    "question_type_review_required": bool(review_reason),
-                    "question_type_review_reason": review_reason,
                 }
             )
-        payload["question_type_basis"] = _question_type_basis(
-            str(payload.get("question_type") or question.question_type),
-            (
-                ""
-                if image_semantic_source or block is None
-                else (
-                    block.get("question_html")
-                    or block.get("question_text")
-                    or block.get("text")
-                    or question.question_preview
-                )
-            ),
-        )
-        warnings = [*(block or {}).get("pdf_layout_issues", ()), *(block or {}).get("material_issues", ()),
-                    *(block or {}).get("parse_warnings", ())]
+        warnings = [*(block or {}).get("pdf_layout_issues", ()), *(block or {}).get("material_issues", ())]
+        parse_warnings = (block or {}).get("parse_warnings", ())
+        if (block or {}).get("whole_paper_read_token"):
+            # Earlier receipts mixed model commentary with the local Word image-position warning.
+            warnings.extend(value for value in parse_warnings if _WORD_IMAGE_POSITION_WARNING.fullmatch(str(value)))
+            payload["needs_review"] = bool(warnings or not payload["answer_present"])
+        else:
+            warnings.extend(parse_warnings)
         payload["parse_warnings"] = [str(value)[:200] for value in warnings][:20]
         payload["rich_content"] = _config_rich_content(
             block,
@@ -3052,10 +3073,6 @@ def _question_previews(
             or block.get("text")
             or ""
         )
-        type_review_reason = _question_type_review_reason(
-            str(block.get("question_type") or "comprehensive"),
-            question_value,
-        )
         assets = asset_files.get(question_id, {})
         image_semantic_source = (
             str(block.get("semantic_source") or "").strip() == "images"
@@ -3063,7 +3080,7 @@ def _question_previews(
         questions.append(
             ConfigQuestionPreview(
                 question_id=question_id,
-                question_type=str(block.get("question_type") or "comprehensive"),
+                question_type=str(block.get("printed_question_type") or "pending"),
                 question_preview=(
                     "" if image_semantic_source else _public_preview(question_value)
                 ),
@@ -3077,9 +3094,7 @@ def _question_previews(
                         or assets.get("answer")
                     )
                 ),
-                needs_review=bool(block.get("needs_review")) or bool(type_review_reason) or (image_semantic_source and not assets.get("question")),
-                question_type_review_required=bool(type_review_reason),
-                question_type_review_reason=type_review_reason,
+                needs_review=bool(block.get("needs_review")) or (image_semantic_source and not assets.get("question")),
                 local_answer_trusted=(
                     False
                     if image_semantic_source
@@ -3110,135 +3125,6 @@ def _answer_summary(block: dict[str, Any]) -> str:
     if canonical and not canonical.startswith("答案"):
         lead = f"答案 {canonical}"
     return lead[:220]
-
-
-def _matches_legacy_question_previews(
-    stored: Sequence[ConfigQuestionPreview],
-    normalized: Sequence[ConfigQuestionPreview],
-    blocks: Sequence[dict[str, Any]],
-) -> bool:
-    """Accept version-2 manifests written before answer previews became summaries."""
-    if len(stored) != len(normalized) or len(stored) != len(blocks):
-        return False
-    legacy: list[ConfigQuestionPreview] = []
-    for question, block in zip(normalized, blocks, strict=True):
-        answer_value = (
-            block.get("answer_html")
-            or block.get("answer_text")
-            or block.get("canonical_answer")
-            or ""
-        )
-        legacy.append(
-            replace(question, answer_preview=_public_preview(answer_value))
-        )
-    return tuple(stored) == tuple(legacy)
-
-
-def _align_question_type_with_visible_blank(block: dict[str, Any]) -> None:
-    """If an unconfirmed stem has one fill-in slot, prefer fill_blank."""
-    if block.get("question_type_confirmed") is True:
-        return
-    question_value = (
-        block.get("question_html")
-        or block.get("question_text")
-        or block.get("text")
-        or ""
-    )
-    current_type = str(block.get("question_type") or "").strip()
-    reason = _question_type_review_reason(current_type, question_value)
-    if reason.startswith("题面只有一个明确填空位置"):
-        block["question_type"] = "fill_blank"
-        return
-    if (
-        current_type == "fill_blank"
-        and has_visible_subparts(str(question_value or ""))
-    ):
-        # A labeled multi-task stem was only looking like a fill-in because a
-        # table cell or one blank sat inside a larger worked question.
-        block["question_type"] = "comprehensive"
-
-
-def _question_type_review_reason(question_type: str, question_value: Any) -> str:
-    raw = str(question_value or "")
-    plain = html.unescape(_HTML_TAG.sub(" ", raw)).replace("\r", "")
-    if _QUESTION_SECTION_HEADING.search(plain):
-        return "检测到下一部分标题可能粘在本题末尾，请确认题型。"
-    normalized_type = str(question_type or "").strip()
-    looks_like_choice = (
-        normalized_type in {"choice", "single_choice", "multi_choice"}
-        or "选择" in normalized_type
-        or has_explicit_choice_options(raw)
-        or has_explicit_choice_options(plain)
-    )
-    labeled_subparts = has_visible_subparts(raw) or has_visible_subparts(plain)
-    if (
-        normalized_type != "fill_blank"
-        and has_visible_stem_fill_blank_mark(raw)
-        and not labeled_subparts
-        and not looks_like_choice
-    ):
-        return "题面只有一个明确填空位置，但当前题型不是填空题。"
-    if (
-        normalized_type == "comprehensive"
-        and labeled_subparts
-        and has_visible_fill_blank_mark(raw)
-    ):
-        return "题面既有多个小问，也有填空位置。本地按综合解答题处理，请确认题型。"
-    if (
-        normalized_type in {"choice", "fill_blank"}
-        and labeled_subparts
-    ):
-        return "题面包含多个小问，但当前题型是选择题或填空题，请确认题型。"
-    return ""
-
-
-def _question_type_basis(question_type: str, question_value: Any) -> str:
-    normalized = str(question_type or "").strip()
-    if normalized not in _DISPLAY_QUESTION_TYPES:
-        return ""
-    raw = str(question_value or "")
-    plain = html.unescape(_HTML_TAG.sub(" ", raw)).replace("\r", "")
-    parts: list[str] = []
-    if has_explicit_choice_options(raw) or has_explicit_choice_options(plain):
-        parts.append("题面有选项")
-    if has_visible_stem_fill_blank_mark(raw) or (
-        (has_visible_subparts(raw) or has_visible_subparts(plain))
-        and has_visible_fill_blank_mark(raw)
-    ):
-        parts.append("题面有填空位置")
-    if has_visible_subparts(raw) or has_visible_subparts(plain):
-        parts.append("题面有多个小问")
-    if parts:
-        return " · ".join(parts)
-    fallback = {
-        "choice": "按选择题处理",
-        "single_choice": "按选择题处理",
-        "multi_choice": "按选择题处理",
-        "fill_blank": "按填空题处理",
-        "calculation": "按计算题处理",
-        "proof": "按证明题处理",
-        "comprehensive": "按综合解答题处理",
-    }
-    return fallback[normalized]
-
-
-def _visible_response_form_fact(block: dict[str, Any]) -> str:
-    question_type = str(block.get("question_type") or "").strip()
-    raw = str(
-        block.get("question_html")
-        or block.get("question_text")
-        or block.get("text")
-        or ""
-    )
-    plain = html.unescape(_HTML_TAG.sub(" ", raw))
-    if (
-        question_type == "fill_blank"
-        and has_visible_stem_fill_blank_mark(raw)
-        and not has_visible_subparts(raw)
-        and not has_visible_subparts(plain)
-    ):
-        return "single_blank"
-    return ""
 
 
 def _strip_embedded_question_section_heading(block: dict[str, Any]) -> None:
@@ -3274,12 +3160,6 @@ def _question_from_dict(value: Any) -> ConfigQuestionPreview:
     if not isinstance(value, dict):
         raise ConfigSourceInvalidError()
     try:
-        type_review_reason = str(value.get("question_type_review_reason") or "")
-        if not type_review_reason:
-            type_review_reason = _question_type_review_reason(
-                str(value["question_type"]),
-                value["question_preview"],
-            )
         question = ConfigQuestionPreview(
             question_id=str(value["question_id"]),
             question_type=str(value["question_type"]),
@@ -3287,11 +3167,6 @@ def _question_from_dict(value: Any) -> ConfigQuestionPreview:
             answer_preview=str(value["answer_preview"]),
             answer_present=value["answer_present"] is True,
             needs_review=value["needs_review"] is True,
-            question_type_review_required=(
-                value.get("question_type_review_required") is True
-                or bool(type_review_reason)
-            ),
-            question_type_review_reason=type_review_reason,
             local_answer_trusted=value["local_answer_trusted"] is True,
             has_question_asset=value["has_question_asset"] is True,
             has_answer_asset=value["has_answer_asset"] is True,

@@ -1020,7 +1020,7 @@ onMounted(() => {
             报告提示 · {{ pendingReviewNotes.length }} 条待核对
           </span>
           <AppButton
-            variant="ghost"
+            variant="disclosure"
             :aria-expanded="reviewNotesExpanded"
             @click="reviewNotesExpanded = !reviewNotesExpanded"
           >{{ reviewNotesExpanded ? '收起' : '查看明细' }}</AppButton>
@@ -1313,7 +1313,7 @@ onMounted(() => {
                     @blur="scatterHotId = null"
                     @click="emit('open-student', row.student.student_id)"
                   >
-                    <span class="overview__scatter-rowname">
+                    <span class="overview__scatter-rowname app-action-label">
                       {{ row.student.student_name }}<small v-if="scope === null">
                         {{ classDisplayLabel(row.student.class_name) }}
                       </small>
@@ -1372,7 +1372,7 @@ onMounted(() => {
                   :aria-label="rankAria(entry)"
                   @click="emit('open-student', entry.student.student_id)"
                 >
-                  <span class="overview__rank-name">
+                  <span class="overview__rank-name app-action-label">
                     {{ entry.student.student_name }}<small v-if="scope === null">
                       {{ classDisplayLabel(entry.student.class_name) }}
                     </small>
@@ -1430,7 +1430,7 @@ onMounted(() => {
             :data-question-id="row.questionId"
             @click="openQuestion(row.questionId)"
           >
-            <span class="overview__qid">
+            <span class="overview__qid app-action-label">
               {{ row.questionId }}
               <i v-if="row.combinedGroup" class="overview__combined" title="这几题合起来给一个总分">合并</i>
             </span>

@@ -261,7 +261,7 @@ function selectStage(id: ScanStageId): void {
           </template>
           <template v-else-if="resultsFailed">
             <p class="review-distribution__note">成绩暂时无法读取</p>
-            <AppButton variant="ghost" @click="retryResults">重试</AppButton>
+            <AppButton variant="secondary" @click="retryResults">重试</AppButton>
           </template>
           <template v-else-if="resultsSummary">
             <p class="review-distribution__summary">

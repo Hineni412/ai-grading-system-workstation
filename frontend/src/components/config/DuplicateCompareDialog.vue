@@ -11,6 +11,7 @@ import type {
 } from '../../api/config-workspace'
 import { questionBankApi, type QuestionBankDetail } from '../../api/question-bank'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
+import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import {
   configSourceDuplicateTag,
   duplicateDecisionRecorded,
@@ -136,6 +137,7 @@ function decideBankAnswer(): void {
                 empty-label="题目文字未提供预览。"
                 media-mode="review"
                 paper-media-flow
+                typeset-text
               />
               <div
                 v-if="questionAssets.length || answerAssets.length"
@@ -179,6 +181,7 @@ function decideBankAnswer(): void {
                   empty-label="题库题目暂无题干。"
                   image-alt="题目配图"
                   media-mode="detail"
+                  typeset-text
                 />
                 <QuestionAnswerPreview :question="bankDetail" label="题库答案" :title="`题库 · 第 ${bankDetail.question_number || bankDetail.id} 题`" />
               </template>
@@ -189,11 +192,11 @@ function decideBankAnswer(): void {
             <div class="dup-compare__answers">
               <div>
                 <strong>本卷答案</strong>
-                <p>{{ question.answer_preview || '未识别' }}</p>
+                <QuestionHtmlBlock :text="question.answer_preview || '未识别'" typeset-text />
               </div>
               <div>
                 <strong>题库答案</strong>
-                <p>{{ item.bank_answer_text || '未提供' }}</p>
+                <QuestionHtmlBlock :text="item.bank_answer_text || '未提供'" typeset-text />
               </div>
             </div>
           </QuestionAnswerPreview>
@@ -223,7 +226,7 @@ function decideBankAnswer(): void {
                 </span>
                 <button
                   type="button"
-                  class="dup-compare__undo"
+                  class="dup-compare__undo app-text-action"
                   @click="emit('reset')"
                 >撤销</button>
               </template>
@@ -263,8 +266,9 @@ function decideBankAnswer(): void {
                   <button
                     type="button"
                     class="dup-compare__action"
+                    title="保留本卷答案，按新题分析入库"
                     @click="decideBankMatch('different')"
-                  >本卷答案正确</button>
+                  >不是同一题</button>
                   <span class="dup-compare__action-note">
                     <button
                       type="button"

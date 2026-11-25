@@ -57,8 +57,8 @@ const renderedHtml = computed(() => {
 async function hydrateFormulas(): Promise<void> {
   const root = host.value
   if (!root) return
+  markDelimitedFormulas(root)
   if (props.typesetText || props.text || root.querySelector('.calculation-parts')) {
-    markDelimitedFormulas(root)
     markLinearFormulas(root)
   }
   const targets = root.querySelectorAll<HTMLElement>('.qm[data-latex]:not(.qm--done)')
@@ -72,7 +72,7 @@ async function hydrateFormulas(): Promise<void> {
       const key = `${displayMode}:${latex}`
       let html = formulaCache.get(key)
       if (html === undefined) {
-        html = katex.renderToString(latex, { throwOnError: true, displayMode })
+        html = katex.renderToString(mathWithPrimes(latex), { throwOnError: true, displayMode })
         if (formulaCache.size >= 256) formulaCache.delete(formulaCache.keys().next().value!)
         formulaCache.set(key, html)
       }
@@ -89,8 +89,15 @@ async function hydrateFormulas(): Promise<void> {
 // server's layout, so this branch reads only labels separated in the plain text.
 function layoutTextCalculations(container: HTMLElement): void {
   const source = container.innerHTML
-  const masked = source.replace(/<(u|sup|sub)>[\s\S]*?<\/\1>|\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]/g,
+  const styled = source.replace(/<(u|sup|sub)>[\s\S]*?<\/\1>/g,
     match => '\uFFFC'.repeat(match.length))
+  const maskedParts: string[] = []
+  let offset = 0
+  for (const { start, end } of delimitedFormulas(styled)) {
+    maskedParts.push(styled.slice(offset, start), '\uFFFC'.repeat(end - start))
+    offset = end
+  }
+  const masked = maskedParts.join('') + styled.slice(offset)
   const circled = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
   const labels = [...masked.matchAll(/[（(][ \u3000]*([0-9０-９]{1,2})[ \u3000]*[）)]|([①-⑳])/g)]
   const first = labels[0]
@@ -120,46 +127,125 @@ function layoutTextCalculations(container: HTMLElement): void {
     + `<div class="calculation-parts">${html.join('')}</div>`
 }
 
-function markDelimitedFormulas(root: HTMLElement): void {
-  for (const node of [...root.childNodes]) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = node.textContent ?? ''
-      const matches = [...text.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g)]
-      if (!matches.length) continue
-      const fragment = document.createDocumentFragment()
-      let offset = 0
-      for (const match of matches) {
-        fragment.append(text.slice(offset, match.index))
-        const span = document.createElement('span')
-        span.className = match[1] || match[4] ? 'qm qm--display' : 'qm'
-        span.dataset.latex = match[1] ?? match[2] ?? match[3] ?? match[4] ?? ''
-        span.textContent = match[0]
-        fragment.append(span)
-        offset = match.index + match[0].length
-      }
-      fragment.append(text.slice(offset))
-      node.replaceWith(fragment)
-    } else if (node instanceof HTMLElement && !node.classList.contains('qm')) {
-      markDelimitedFormulas(node)
+const closingDelimiters = {
+  '$$': /^((?:\\[\s\S]|[^\\$])+)\$\$/,
+  '$': /^((?:\\[^\r\n]|[^\\$\r\n])+)\$/,
+  '\\(': /^((?:\\[^()]|[^\\])+)\\\)/,
+  '\\[': /^((?:\\[^\[\]]|[^\\])+)\\\]/,
+} as const
+
+function* delimitedFormulas(text: string) {
+  const openings = /\\\\|\\\$|\$\$?|\\[([]/g
+  for (let opening = openings.exec(text); opening; opening = openings.exec(text)) {
+    const start = opening.index
+    const marker = opening[0]
+    if (marker === '\\\\' || marker === '\\$') continue
+    const body = start + marker.length
+    const match = closingDelimiters[marker as keyof typeof closingDelimiters].exec(text.slice(body))
+    const latex = match?.[1]
+    if (!match || !latex?.trim()) continue
+    const end = body + match[0].length
+    if (marker === '$') {
+      const next = text[end] ?? ''
+      const amountWithProse = /^\s*\d+(?:[.,]\d+)?(?:[ \t]+[A-Za-z]{2,}\b|[ \t]*[\p{Script=Han}，。；、])/u
+      // 遇到下一个金额或算式的起始符号时，让它在下一轮配对。
+      if (/\d/.test(next) || (/[\p{Letter}\\]/u.test(next) && amountWithProse.test(latex))) continue
     }
+    yield { start, end, latex, display: marker === '$$' || marker === '\\[' }
+    openings.lastIndex = end
   }
 }
 
-// Preserve nested radicands instead of stopping at the first closing parenthesis.
+function markDelimitedFormulas(root: HTMLElement): void {
+  let run: Text[] = []
+  function flush() {
+    if (!run.length) return
+    const text = run.map(node => node.data).join('')
+    let index = 0
+    let offset = 0
+    const ranges = []
+    for (const { start, end, latex, display } of delimitedFormulas(text)) {
+      while (start >= offset + run[index]!.length) offset += run[index++]!.length
+      const range = document.createRange()
+      range.setStart(run[index]!, start - offset)
+      while (end > offset + run[index]!.length) offset += run[index++]!.length
+      range.setEnd(run[index]!, end - offset)
+      ranges.push({ range, latex, display })
+    }
+    // Work backwards so replacing one formula keeps earlier text offsets valid.
+    for (const { range, latex, display } of ranges.reverse()) {
+      const span = document.createElement('span')
+      span.className = display ? 'qm qm--display' : 'qm'
+      span.dataset.latex = latex
+      span.append(range.extractContents())
+      range.insertNode(span)
+    }
+    run = []
+  }
+  function visit(parent: HTMLElement) {
+    for (const node of [...parent.childNodes]) {
+      if (node instanceof Text && node.length) {
+        run.push(node)
+      } else if (node instanceof Element && !(node instanceof HTMLElement)) {
+        flush()
+      } else if (node instanceof HTMLElement) {
+        if (/^(SPAN|B|STRONG|I|EM|U)$/.test(node.tagName) && !node.classList.contains('qm')) {
+          visit(node)
+        } else {
+          flush()
+          if (!node.classList.contains('qm')) visit(node)
+          flush()
+        }
+      }
+    }
+  }
+  visit(root)
+  flush()
+}
+
+function closingBracket(text: string, open: number, close: string): number {
+  let depth = 1
+  for (let i = open + 1; i < text.length; i += 1) {
+    if (text[i] === '\\') i += 1
+    else if (text[i] === text[open]) depth += 1
+    else if (text[i] === close && --depth === 0) return i
+  }
+  return -1
+}
+
+// 数学撇号在 KaTeX 中须附着于前一个符号。在文字命令的参数里保留原字形。
+function mathWithPrimes(latex: string): string {
+  if (!/[′″‴’]/.test(latex)) return latex
+  let textEnd = 0
+  return latex.replace(/\\(?:[A-Za-z]+\*?|[\s\S])|[′″‴]+|’/g, (token: string, index: number) => {
+    if (index < textEnd) return token
+    if (/^\\(?:text[a-z]*|mbox|operatorname\*?)$/.test(token)) {
+      const open = index + token.length + (latex.slice(index + token.length).match(/^\s*/)?.[0].length ?? 0)
+      if (latex[open] === '{') textEnd = closingBracket(latex, open, '}')
+    }
+    if (token.startsWith('\\')) return token
+    const before = latex[index - 1] ?? ''
+    const after = latex[index + token.length] ?? ''
+    if (token === '’') {
+      return /[A-Z]/.test(before) && !/[a-z]/.test(after) && !/[a-z]/.test(latex[index - 2] ?? '') ? "'" : token
+    }
+    const count = [...token].reduce((sum, char) => sum + '′″‴'.indexOf(char) + 1, 0)
+    if (/[\p{Letter}0-9)\]}]/u.test(before)) return "'".repeat(count)
+    if (before === '{' && after === '}') return '\\prime '.repeat(count)
+    return token
+  })
+}
+
 function convertRadicals(value: string): string {
   let result = ''
   for (let i = 0; i < value.length; i += 1) {
     if (value[i] !== '√') { result += value[i]; continue }
-    if (value[i + 1] === '(') {
-      let end = i + 2
-      let depth = 1
-      for (; end < value.length && depth; end += 1) {
-        if (value[end] === '(') depth += 1
-        if (value[end] === ')') depth -= 1
-      }
-      if (depth) { result += value.slice(i); break }
-      result += `\\sqrt{${convertRadicals(value.slice(i + 2, end - 1))}}`
-      i = end - 1
+    const bracket = value[i + 1]
+    if (bracket === '(' || bracket === '（') {
+      const end = closingBracket(value, i + 1, bracket === '(' ? ')' : '）')
+      if (end < 0) { result += value.slice(i); break }
+      result += `\\sqrt{${convertRadicals(value.slice(i + 2, end))}}`
+      i = end
     } else {
       const term = value.slice(i + 1).match(/^(?:\d+(?:\.\d+)?|[A-Za-z])/)
       if (term) { result += `\\sqrt{${term[0]}}`; i += term[0].length }
@@ -167,6 +253,31 @@ function convertRadicals(value: string): string {
     }
   }
   return result
+}
+
+function mapLinearExpressions(fragment: string, render: (formula: string) => string): string {
+  const tokens = /<su[pb]>[^<]+<\/su[pb]>|&(?:lt|gt);|\\(?:[A-Za-z]+|[\s\S])|[A-Za-z]+(?:['’][A-Za-z]+)*(?:[0-9]|[-_][A-Za-z0-9]+)*|[{}()[\]（）,]/g
+  let offset = 0
+  let braces = 0
+  let parens = 0
+  let result = ''
+  for (const { 0: token, index } of fragment.matchAll(tokens)) {
+    if (token === '{') braces += 1
+    if (token === '}') braces = Math.max(braces - 1, 0)
+    if (/^[(\[（]$/.test(token)) parens += 1
+    if (/^[)\]）]$/.test(token)) parens = Math.max(parens - 1, 0)
+    const word = token.match(/^[A-Za-z]+(?:['’][A-Za-z]+)*/)?.[0] ?? ''
+    // 单个变量与大写几何点名可以连写。普通单词和编号留在算式外。
+    const next = fragment[index + token.length] ?? ''
+    const prose = /^[A-Za-z]-[A-Za-z]{2}/.test(token)
+      || (word.length > 1 && /[a-z]/.test(word) && !(/^[a-z]{2}$/.test(word) && /[=+^_]/.test(next)))
+    if (!braces && (prose || (token === ',' && !parens))) {
+      if (prose && /[=+×÷≤≥≠<>]/.test(next)) return fragment
+      result += render(fragment.slice(offset, index)) + token
+      offset = index + token.length
+    }
+  }
+  return result + render(fragment.slice(offset))
 }
 
 // Some Word sources use ordinary runs + superscripts rather than OMML.
@@ -182,30 +293,31 @@ function markLinearFormulas(root: HTMLElement): void {
       span.textContent = node.textContent
       return span.innerHTML
     }).join('')
-    const pattern = /(?:<sup>[+\-−A-Za-z0-9]+<\/sup>|<sub>[A-Za-z0-9]+<\/sub>|&(?:lt|gt);|\\[A-Za-z]+|(?!(?:[A-D][.．、]))[A-Za-z0-9πθ√±∠△+\-−×÷=<>≤≥≠²³^_{}()./]|[ \t])+/g
-    const updated = original.replace(pattern, fragment => {
+    const pattern = /(?:<sup>[+\-−A-Za-z0-9]+<\/sup>|<sub>[A-Za-z0-9]+<\/sub>|\\(?:[A-Za-z]+|[\\,;:!{}%#$_& ])|&(?:lt|gt);|(?!(?:[A-D][.．、]))[A-Za-z0-9πθ√±∠△°+\-−×÷=<>≤≥≠⁰¹²³⁴-⁹₀-₉′″‴'’^_{}()[\]（）.,/|]|[ \t])+/g
+    const updated = original.replace(pattern, run => mapLinearExpressions(run, fragment => {
       const prefix = fragment.match(/^[ .\t]*/)?.[0] ?? ''
-      const suffix = fragment.match(/[ \t]*$/)?.[0] ?? ''
+      const suffix = fragment.match(/(?<!\\)[ \t]*$/)?.[0] ?? ''
       const formula = fragment.slice(prefix.length, fragment.length - suffix.length)
       if (/&lt;\/?[A-Za-z]+\s+[A-Za-z]+=/.test(formula)) return fragment
-      if (!/[=+×÷≤≥≠²³√±∠△^_]|\\[A-Za-z]+|<su[pb]>|&(?:lt|gt);/.test(formula)
-        && !/[A-Za-z].*[-−]|[-−].*[A-Za-z]/.test(formula)) return fragment
+      if (/[=+×÷≤≥≠<>]$/.test(formula)
+        || !/[=+×÷≤≥≠⁰¹²³⁴-⁹₀-₉√±∠△′″‴^_]|\\[A-Za-z]+|<su[pb]>|&(?:lt|gt);|(?<![A-Za-z0-9])[a-z]\s*[-−]|[-−]\s*[a-z](?![A-Za-z0-9])/.test(formula)) return fragment
       if (!/[A-Za-z0-9πθ]/.test(formula)) return fragment
       const text = document.createElement('span')
       text.innerHTML = formula.replace(/<sup>([^<]+)<\/sup>/g, '^{$1}').replace(/<sub>([^<]+)<\/sub>/g, '_{$1}')
       const latex = convertRadicals(text.textContent ?? '')
         // 连续下划线是填空占位符；原样进 KaTeX 会因裸 _ 解析失败而退化成纯文本。
         .replace(/_{2,}/g, (run) => `\\underline{\\hspace{${(run.length * 0.45).toFixed(2)}em}}`)
-        .replace(/−/g, '-').replace(/²/g, '^{2}').replace(/³/g, '^{3}')
+        .replace(/−/g, '-')
         .replace(/×/g, '\\times ').replace(/÷/g, '\\div ').replace(/≤/g, '\\leq ').replace(/≥/g, '\\geq ')
         .replace(/≠/g, '\\ne ').replace(/π/g, '\\pi ').replace(/θ/g, '\\theta ')
         .replace(/±/g, '\\pm ').replace(/∠/g, '\\angle ').replace(/△/g, '\\triangle ')
+      if (/[√（）]/.test(latex)) return fragment
       const span = document.createElement('span')
       span.className = 'qm'
       span.dataset.latex = latex
       span.innerHTML = formula
       return prefix + span.outerHTML + suffix
-    })
+    }))
     if (updated !== original) {
       const template = document.createElement('template')
       template.innerHTML = updated

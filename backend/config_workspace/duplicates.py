@@ -33,7 +33,7 @@ _REASON_BY_KIND = {
     "exact_reusable": "题库已有相同题目，生成时将复用已有分析，不调用 AI。",
     "exact_needs_analysis": "题库已有相同题目，但已存分析缺失或失效；请先在题库补齐分析，再回到本场考试继续。",
     "image_uncertain": "题库存在相同题干的带图题，图片内容需人工核对。",
-    "answer_conflict": "题面与题库相同，但参考答案不同，请核对答案。",
+    "answer_conflict": "参考答案与题库候选不同。请先对照题目，确认是否为同一题。",
     "same_session": _SAME_SESSION_REASON,
 }
 

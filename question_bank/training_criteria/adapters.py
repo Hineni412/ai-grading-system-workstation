@@ -172,23 +172,16 @@ class ExistingTagProjectionWriter:
             fill_missing_only=self.fill_missing_only,
         ):
             raise RuntimeError("tag projection could not be saved")
-        from question_bank.services.intake_classification import ATTRIBUTES, initial_no_match
-        with connect(self.write_service.db_path, data_root=self.write_service.data_root,
-                     external_connection=self.connection) as connection:
-            if self.allow_classification_gaps and not checked.analysis.ability_tags:
-                from question_bank.services.intake_classification import save_marker, scope_proof
-                save_marker(connection, question.question_id, {'field': 'ability', 'state': 'missing',
-                    'source_hash': question.source_content_hash, 'reason': '首轮没有返回能力分类，等待完整词表补打',
-                    'scope': scope_proof('ability', question.taxonomy_contract.get('candidates', {}).get('ability', []),
-                        release_id=question.taxonomy_contract.get('knowledge_graph_release_id'),
-                        taxonomy_revision=question.taxonomy_contract.get('taxonomy_revision'))})
-            for proposal in checked.proposals:
-                field = proposal.get('dimension')
-                if field in ATTRIBUTES and not connection.execute(
-                        'SELECT 1 FROM question_tags WHERE question_id=? AND tag_type=?',
-                        (question.question_id, field)).fetchone():
-                    initial_no_match(connection, question, field, str(proposal.get('reason') or ''),
-                        question.taxonomy_contract.get('candidates', {}).get(field, []))
+        if self.allow_classification_gaps and not checked.analysis.ability_tags:
+            from question_bank.services.intake_classification import save_marker, scope_proof
+            with connect(self.write_service.db_path, data_root=self.write_service.data_root,
+                         external_connection=self.connection) as connection:
+                save_marker(connection, question.question_id, {
+                    'field': 'ability', 'state': 'reviewed_empty', 'source_hash': question.source_content_hash,
+                    'reason': '首轮未选出贴切的能力分类',
+                    'scope': scope_proof('ability', contract.get('candidates', {}).get('ability', []),
+                        release_id=contract.get('knowledge_graph_release_id'), taxonomy_revision=contract.get('taxonomy_revision')),
+                })
         # 新口径下整题知识点/章归属由判定点关联派生：有可派生链接时写入
         # taxonomy 行，无链接时写入 tag_status='derived_pending' 标记。
         # 持久化校验只要求模型维度（能力）+难度在位，归属按两种落库形态检查。
@@ -512,6 +505,7 @@ class OpenAICombinedAnalysisGateway:
             deferred_links=self.deferred_links,
             include_type_labels=any(q.taxonomy_contract.get("question_type_mode") is True for q in batch.questions),
             type_only=request_projection == "tag" and set(batch.question_ids).issubset(self.type_only_question_ids),
+            questions=batch.questions,
         )
         request = {
             "text": {"format": output_format},
@@ -967,6 +961,7 @@ def question_analysis_input_from_config_source(
         question_id=int(question_id),
         semantic_source="images" if image_semantics else "text",
         answer_semantic_source="images" if image_answer else "text",
+        exam_source_type=str(source.get("printed_question_type") or ""),
         original_pdf_answer_crop=str(source.get("_original_pdf_answer_crop") or ""),
         pdf_answer_cell=tuple(source.get("pdf_answer_cell") or ()),
         question_type_confirmed=(
@@ -1229,7 +1224,10 @@ def model_question_material(question):
         def reference(match):
             path = match.group("path").strip()
             return f"〔{label}{order.setdefault(path, len(order)+1)}〕"
-        result[role+"_text"] = rich_text_for_model(_IMAGE_MARKER.sub(reference, text))
+        projected_text = _IMAGE_MARKER.sub(reference, text)
+        if "[[IMAGE:" in projected_text.upper():
+            raise ValueError(f"第 {question.question_id} 题的{label}标记不完整，尚未发送。")
+        result[role+"_text"] = rich_text_for_model(projected_text)
         if len(order) > sum(im.role == role for im in question.images):
             raise ValueError(f"第 {question.question_id} 题的{label}缺少实际图片，尚未发送。")
     if question.images:
@@ -1252,7 +1250,13 @@ def _combined_prompt(
     output_schema: Mapping[str, Any],
     *, deferred_links: bool = False,
 ) -> list[dict[str, Any]]:
-    output_fields = output_schema["properties"]["results"]["items"]["properties"]
+    item_schema = output_schema["properties"]["results"]["items"]
+    variants = [option["properties"] for option in item_schema.get("anyOf", [item_schema])]
+    output_fields = next((fields for fields in variants if "dependencies" not in fields), {})
+    dependency_choices = {
+        qid: {step: rule["items"].get("enum", []) for step, rule in fields["dependencies"]["properties"].items()}
+        for fields in variants if "dependencies" in fields for qid in fields["question_id"]["enum"]
+    }
     include_evidence = "solution_evidence" in output_fields
     part_schema = (
         output_fields["solution_evidence"]["properties"]["parts"]["items"]
@@ -1277,6 +1281,12 @@ def _combined_prompt(
         "validation_issues、allowed_changes、immutable_fields 和 previous_result；"
         "只修复已列出的问题，保留正确内容，按本次格式返回该范围的完整结果。"
     )
+    if dependency_choices:
+        instructions += (
+            "带 dependency_choices 的题只返回 question_id 和 dependencies。逐个检查列出的步骤在原解答中实际用到"
+            "本小问前面的哪些步骤，从该步提供的编号中选取。直接使用题设或独立完成时返回空数组。"
+            "原有引用正确的部分要保留，不要为通过检查而删去真实依据。"
+        )
     if "tag_analysis" in output_fields:
         instructions += (
             "tag_analysis 的 method_tags、thought_tags、ability_tags、"
@@ -1332,10 +1342,9 @@ def _combined_prompt(
         )
     if "question_type_suggestion" in output_fields:
         instructions += (
-            "question_type_confirmed=false 的本地题型只是预览提示，不是评分事实。"
+            "question_type_confirmed=false 时，已有题型仅供参考。"
             "每题必须返回 question_type_suggestion："
-            "question_type 只能取 选择题、多选题、填空题、解答题；认可本地题型时"
-            "原样返回对应值，认为本地题型有误时返回真实题型并在 reason 写一句依据。"
+            "question_type 只能取 选择题、多选题、填空题、解答题；按题面实际要求返回题型和理由。"
             "question_type_confirmed=true 的题型是教师确认事实，question_type_suggestion "
             "必须与之一致。解答题能明确子类时 essay_subtype 填画图、计算或证明，"
             "其余情况该字段填 null。"
@@ -1345,9 +1354,9 @@ def _combined_prompt(
         "正例中的 part 是 parts 的一项，why_correct 是对该例的说明。"
         "solution_evidence 只返回数学判定内容并拆成 parts；"
         "内部题号、版本、小问编号、判定点编号和步骤序号由程序填写。"
-        "先以 source_tasks 确定原题实际作答位置及要求，再用 reference_solution 核对数学内容。"
+        "先根据题面确定实际作答位置及要求，再用 reference_solution 核对数学内容。"
         "给定材料、示例和已知结论不计分；注明不需要证明的模型不能变成作答任务。"
-        "source_tasks 的 label、response_mode、answer_count 是题面约束，不能被参考解答的详略改写。"
+        "提供 source_tasks 时，其 label、response_mode、answer_count 是题面约束，不能被参考解答的详略改写。"
         "exact_objective 和 short_answer_points 只为原题各独立答案项建立判定点。"
         "答案项正确即可达成，不要求推导；proof_obligations、visual_requirements、depends_on 都返回空数组。"
         "有确定 answer_count 时，结果判定点不能超过答案位置数；一个空中的全部解作为一个答案集合，"
@@ -1424,6 +1433,16 @@ def _combined_prompt(
     )
     if include_evidence:
         instructions += evidence_instructions
+        if any(item.exam_source_type is not None for item in batch.questions):
+            instructions += (
+                "exam_source=true 的题，question_type 只照录卷面大类，空值表示原卷未标明。"
+                "教师指定时以 question_type_confirmed 为准。根据完整题面、选项、空格、原印小问编号和配图"
+                "独立识别学生实际需作答的每项任务，并按原文顺序、编号及各自的作答要求返回 parts。"
+                "阅读材料、引出后面各问的句子和原题已给出的结论只提供背景；同处确实要求填写、"
+                "说明或计算的独立任务需要有判定资料。"
+                "整道选择题返回一个 exact_objective 放完整选项答案。填空只判结果，"
+                "一空中的多个值是同一个答案，独立的空单独判定。解答题可同时含结果、过程和作图小问。"
+            )
         if include_links:
             instructions += (
                 "fine_term_links 只返回知识编号和关联角色，fine_term_id 原样使用候选的 id。"
@@ -1458,11 +1477,20 @@ def _combined_prompt(
     contracts: dict[str, dict[str, Any]] = {}
     contract_refs: dict[str, str] = {}
     for item in batch.questions:
+        if item.question_id in dependency_choices:
+            questions.append({
+                "question_id": item.question_id, "question": model_question_material(item),
+                "reference_solution": dict(item.reference_solution), "repair_context": dict(item.repair_context),
+                "dependency_choices": dependency_choices[item.question_id],
+            })
+            continue
         context = item.tagging_context.to_dict()
         material = model_question_material(item)
         context.update({key: value for key, value in material.items() if key != "image_refs"})
         context.pop("existing_tags", None)
         context.pop("existing_tags_by_dimension", None)
+        if item.exam_source_type is not None and not item.question_type_confirmed:
+            context["question_type"] = item.exam_source_type
         question_payload = {
             "question_id": item.question_id,
             "semantic_source": item.semantic_source,
@@ -1480,20 +1508,22 @@ def _combined_prompt(
             ),
             "reference_solution": dict(item.reference_solution),
             "question_type_confirmed": item.question_type_confirmed,
-            "response_shape": item.objective_response_shape,
-            "expected_part_count": (
-                len(item.explicit_part_labels)
-                if item.explicit_part_labels
-                else None
-            ),
-            "explicit_part_labels": list(item.explicit_part_labels),
-            "source_tasks": [
-                {"label": task.label, "text": _IMAGE_MARKER.sub("[图片]", task.text),
-                 "response_mode": task.response_mode, "answer_count": task.answer_count}
-                for task in item.source_tasks
-            ],
             "expected_projection": projection,
         }
+        if item.exam_source_type is not None:
+            question_payload["exam_source"] = True
+        else:
+            labels = list(item.explicit_part_labels)
+            question_payload.update(
+                response_shape=item.objective_response_shape,
+                expected_part_count=len(labels) if labels else None,
+                explicit_part_labels=labels,
+                source_tasks=[
+                    {"label": task.label, "text": _IMAGE_MARKER.sub("[图片]", task.text),
+                     "response_mode": task.response_mode, "answer_count": task.answer_count}
+                    for task in item.source_tasks
+                ],
+            )
         if item.repair_context:
             repair = dict(item.repair_context)
             if deferred_links:
@@ -1514,6 +1544,8 @@ def _combined_prompt(
         dimension_refs: dict[tuple[str, str], str] = {}
         shares_dimensions = False
         for question in questions:
+            if "candidate_contract" not in question:
+                continue
             contract = question.pop("candidate_contract")
             key = json.dumps(contract, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             reference = contract_refs.get(key)
@@ -1537,21 +1569,23 @@ def _combined_prompt(
                         shares_dimensions = True
                 contracts[reference] = contract
             question["candidate_contract_ref"] = reference
-        instructions += (
-            "题目的 candidate_contract_ref 指向顶层 candidate_contracts 中同名目录；"
-            "规则中的该题 candidate_contract 均指此目录。只使用该题引用的目录，不得跨目录混用。"
-        )
+        if contracts:
+            instructions += (
+                "题目的 candidate_contract_ref 指向顶层 candidate_contracts 中同名目录；"
+                "规则中的该题 candidate_contract 均指此目录。只使用该题引用的目录，不得跨目录混用。"
+            )
         if shares_dimensions:
             instructions += (
                 "若 candidates 中某维度写为 {\"same_as\": 目录名}，"
                 "表示该维度的候选与所指目录的同名维度完全相同；引用不扩大本题候选范围。"
             )
-    instructions += (
-        "候选维度也可用 tables 表示：每张表的 columns 是字段名，rows 中每行按相同顺序给出字段值；"
-        "defaults 的字段和值适用于该表每一行。展开后的每行就是一条完整候选，id、定义及角色约束含义不变。"
-    )
+    if output_fields:
+        instructions += (
+            "候选维度也可用 tables 表示：每张表的 columns 是字段名，rows 中每行按相同顺序给出字段值；"
+            "defaults 的字段和值适用于该表每一行。展开后的每行就是一条完整候选，id、定义及角色约束含义不变。"
+        )
     task_payload: dict[str, Any] = {
-        "task": "初中数学题联合分析（标签、解题证据与训练判定点）",
+        "task": "初中数学题联合分析（标签、解题证据与训练判定点）" if output_fields else "修复解题步骤的前置引用",
         "rules": instructions,
         "questions": questions,
     }

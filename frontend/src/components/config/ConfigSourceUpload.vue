@@ -5,11 +5,13 @@ import AppButton from '../design-system/AppButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 
 import {
+  createClientRequestToken,
   fetchActiveConfigSource,
   uploadConfigSource,
   type ConfigSource,
 } from '../../api/config-workspace'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
+import { useConfirm } from '../../composables/useConfirm'
 import { useConfigWorkspaceStore } from '../../stores/config-workspace'
 import { useJobStore } from '../../stores/jobs'
 import { formatBytes } from '../../lib/format'
@@ -20,7 +22,7 @@ const props = withDefaults(defineProps<{
   sessionId: number
   importLayout?: boolean
   source?: ConfigSource | null
-  uploader?: (sessionId: number, file: File, answerFile?: File) => Promise<ConfigSource>
+  uploader?: (sessionId: number, file: File, answerFile?: File, sourceReadToken?: string) => Promise<ConfigSource>
   beforeUpload?: () => boolean | Promise<boolean>
   activeSourceLoader?: (sessionId: number) => Promise<ConfigSource>
 }>(), {
@@ -37,8 +39,12 @@ const emit = defineEmits<{
 const replacing = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const selectedFiles = ref<File[]>([])
-const uploading = ref(false)
+const uploadMethod = ref<'local' | 'whole_paper' | null>(null)
+const uploading = computed(() => uploadMethod.value !== null)
+const readToken = ref('')
+const readStorageKey = `config-source-read:${props.sessionId}`
 const errorMessage = ref('')
+const { confirm } = useConfirm()
 const configStore = useConfigWorkspaceStore()
 const jobStore = useJobStore()
 const fileAccept = '.docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -85,6 +91,22 @@ function looksLikeAnswerFile(file: File): boolean {
   return /答案|评分标准|answer/i.test(file.name) && !/(?:含|附|无)(?:参考)?答案/.test(file.name)
 }
 
+function selectedFileSignature(): string {
+  return JSON.stringify(selectedFiles.value.map(({ name, size, lastModified }) => [name, size, lastModified]))
+}
+
+function restoreReadToken(): void {
+  readToken.value = ''
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(readStorageKey) ?? 'null')
+    if (saved?.files === selectedFileSignature() && /^[0-9a-f]{32}$/.test(saved.token)) {
+      readToken.value = saved.token
+    }
+  } catch {
+    // The current selection can still keep its token in memory.
+  }
+}
+
 function selectFiles(files: FileList | null | undefined): void {
   if (fileControlsLocked.value || !files?.length) return
   const next = Array.from(files)
@@ -94,6 +116,7 @@ function selectFiles(files: FileList | null | undefined): void {
     next.reverse()
   }
   selectedFiles.value = next
+  restoreReadToken()
   errorMessage.value = ''
 }
 
@@ -105,25 +128,53 @@ function onFileChange(event: Event): void {
 
 function swapFiles(): void {
   selectedFiles.value = [...selectedFiles.value].reverse()
+  restoreReadToken()
   errorMessage.value = ''
 }
 
 function cancelSelection(): void {
+  if (readToken.value) {
+    try {
+      sessionStorage.removeItem(readStorageKey)
+    } catch {
+      // Storage can be disabled by the browser.
+    }
+  }
   selectedFiles.value = []
+  readToken.value = ''
   errorMessage.value = ''
   replacing.value = false
 }
 
-async function submit(): Promise<void> {
+async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> {
   const [file, answerFile] = selectedFiles.value
   if (!file || submitDisabled.value) return
-  uploading.value = true
+  uploadMethod.value = method
   try {
     if (!await props.beforeUpload()) return
+    if (method === 'whole_paper' && !readToken.value) {
+      if (!await confirm({
+        title: '用 AI 整卷识读？',
+        message: `将把${answerFile ? '这份试卷与答案' : '这个文件'}一次发送给内容生成模型，可能产生一次模型调用费用。返回后请逐题核对，后续 AI 分析单独确认。`,
+        confirmLabel: '确认整卷识读',
+      })) return
+      readToken.value = createClientRequestToken()
+      try {
+        sessionStorage.setItem(readStorageKey, JSON.stringify({ token: readToken.value, files: selectedFileSignature() }))
+      } catch {
+        // Keep the same token for this selection even without session storage.
+      }
+    }
     errorMessage.value = ''
-    acceptSource(await props.uploader(props.sessionId, file, answerFile))
+    if (method === 'whole_paper') {
+      acceptSource(await props.uploader(props.sessionId, file, answerFile, readToken.value))
+    } else {
+      acceptSource(await props.uploader(props.sessionId, file, answerFile))
+    }
   } catch (error) {
-    if (isAmbiguousWriteError(error)) {
+    if (method === 'whole_paper' && isAmbiguousWriteError(error)) {
+      errorMessage.value = '整卷识读结果尚未确认。可保持文件选择，点击「接收本次识读」继续。'
+    } else if (isAmbiguousWriteError(error)) {
       try {
         const active = await props.activeSourceLoader(props.sessionId)
         if (active.source_id !== props.source?.source_id
@@ -150,7 +201,7 @@ async function submit(): Promise<void> {
           : '新文件未接收成功，当前试卷来源已保留。')
     }
   } finally {
-    uploading.value = false
+    uploadMethod.value = null
   }
 }
 </script>
@@ -161,11 +212,12 @@ async function submit(): Promise<void> {
       <FileText v-if="importLayout" aria-hidden="true" />
       <div v-if="importLayout" class="import-file-summary__names">
         <strong :title="sourceFileNames">{{ sourceFileNames }}</strong>
-        <p>{{ source.questions.length }} 题 · 已对应答案 {{ sourceAnsweredCount }} 题</p>
+        <p>{{ source.questions.length }} 题 · 已对应答案 {{ sourceAnsweredCount }} 题<template v-if="source.read_method === 'whole_paper'"> · AI 整卷识读</template></p>
       </div>
       <span v-else class="config-source__summary" :title="sourceFileNames">
         {{ sourceFileNames }} · {{ source.questions.length }} 题
         · 已对应答案 {{ sourceAnsweredCount }} 题
+        <template v-if="source.read_method === 'whole_paper'"> · AI 整卷识读</template>
         <template v-if="!source.answer_filename"> · {{ formatBytes(source.size_bytes) }}</template>
       </span>
       <AppButton :variant="importLayout ? 'ghost' : 'secondary'" :disabled="fileControlsLocked" @click="replacing = true">
@@ -173,7 +225,7 @@ async function submit(): Promise<void> {
       </AppButton>
     </div>
 
-    <form v-else @submit.prevent="submit">
+    <form v-else @submit.prevent="submit('local')">
       <input ref="fileInput" type="file" hidden :accept="fileAccept" :multiple="!addingFile"
         :disabled="fileControlsLocked" @change="onFileChange">
       <div class="config-source__compact">
@@ -184,18 +236,21 @@ async function submit(): Promise<void> {
           @drop.prevent="selectFiles($event.dataTransfer?.files)"
         >
           <component v-if="importLayout" :is="selectedFiles.length ? FileText : Upload" aria-hidden="true" />
-          <div class="config-source__selection" aria-live="polite">
-            <template v-if="selectedFiles.length === 0">
-              <p>试卷与答案可合成 1 个文件，或分成 2 个文件。</p>
-              <p>可拖入 DOCX 或 PDF，合计最多 200 MiB。</p>
-            </template>
-            <p v-else-if="selectedFiles.length > 2">已选择 {{ selectedFiles.length }} 个文件</p>
-            <template v-else>
-              <p v-for="(file, index) in selectedFiles" :key="index" class="config-source__file">
-                <span>{{ selectedFiles.length === 1 ? '试卷与答案' : index === 0 ? '试卷' : '答案' }}</span>
-                <strong>{{ file.name }}</strong>
-              </p>
-            </template>
+          <div class="config-source__selection">
+            <div aria-live="polite">
+              <template v-if="selectedFiles.length === 0">
+                <p>试卷与答案可合成 1 个文件，或分成 2 个文件。</p>
+                <p>可拖入 DOCX 或 PDF，合计最多 200 MiB。</p>
+              </template>
+              <p v-else-if="selectedFiles.length > 2">已选择 {{ selectedFiles.length }} 个文件</p>
+              <template v-else>
+                <p v-for="(file, index) in selectedFiles" :key="index" class="config-source__file">
+                  <span>{{ selectedFiles.length === 1 ? '试卷与答案' : index === 0 ? '试卷' : '答案' }}</span>
+                  <strong>{{ file.name }}</strong>
+                </p>
+              </template>
+            </div>
+            <p v-if="selectionError" class="config-source__selection-error" role="alert">{{ selectionError }}</p>
           </div>
           <AppButton v-if="selectedFiles.length === 2" variant="ghost" size="small" aria-label="互换试卷与答案"
             :disabled="fileControlsLocked" @click="swapFiles">互换</AppButton>
@@ -203,20 +258,22 @@ async function submit(): Promise<void> {
         </div>
         <div v-if="selectedFiles.length || replacing" class="config-source__compact">
           <AppButton variant="ghost" :disabled="uploading" @click="cancelSelection">{{ replacing ? '取消' : '清除选择' }}</AppButton>
-          <AppButton v-if="selectedFiles.length" type="submit" variant="primary" :loading="uploading" :disabled="submitDisabled">
+          <AppButton v-if="selectedFiles.length" variant="secondary" :loading="uploadMethod === 'whole_paper'" :disabled="submitDisabled" @click="submit('whole_paper')">
+            {{ readToken ? '接收本次识读' : 'AI 整卷识读' }}
+          </AppButton>
+          <AppButton v-if="selectedFiles.length" type="submit" variant="primary" :loading="uploadMethod === 'local'" :disabled="submitDisabled">
             {{ errorMessage ? '重新上传并拆题' : '上传并拆题' }}
           </AppButton>
         </div>
       </div>
 
       <p v-if="source" class="config-source__current">当前来源 {{ sourceFileNames }}</p>
-      <FeedbackBanner v-if="selectionError || errorMessage" class="config-source__feedback" role="alert" tone="error"
-        :description="selectionError || errorMessage" />
+      <FeedbackBanner v-if="errorMessage" class="config-source__feedback" tone="error" :description="errorMessage" />
     </form>
 
     <div v-if="uploading" class="config-source__progress" role="status" aria-live="polite">
       <progress v-if="!importLayout" aria-label="上传并拆题进度" />
-      <span>正在上传并拆题，请保持页面打开…</span>
+      <span>{{ uploadMethod === 'whole_paper' ? '正在处理整卷识读，请保持页面打开…' : '正在上传并拆题，请保持页面打开…' }}</span>
     </div>
     <p v-if="source && source.questions.length === 0" class="config-source__empty" role="status">
       未识别到题目。当前来源已接收，可以选择更换文件。

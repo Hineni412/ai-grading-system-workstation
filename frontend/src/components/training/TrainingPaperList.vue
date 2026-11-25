@@ -108,7 +108,7 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
               <span class="tpl__status" :class="`is-${PAPER_STAGES[p.stage].tone}`">{{ PAPER_STAGES[p.stage].label }}</span>
             </div>
           </div>
-          <button v-if="olderMore > 0" type="button" class="tpl__more" @click="emit('loadMoreOlder')">显示更多（还有 {{ olderMore }} 份）</button>
+          <button v-if="olderMore > 0" type="button" class="tpl__more app-text-action" @click="emit('loadMoreOlder')">显示更多（还有 {{ olderMore }} 份）</button>
         </details>
       </template>
       <p v-if="!groups.some(g => g.items.length)" class="tpl__empty">没有符合条件的训练卷。</p>

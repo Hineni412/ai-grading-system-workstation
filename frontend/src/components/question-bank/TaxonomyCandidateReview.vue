@@ -647,7 +647,7 @@ onBeforeUnmount(() => {
               继续未完成项
             </AppButton>
             <AppButton
-              variant="ghost"
+              variant="secondary"
               :disabled="store.loadState === 'loading' || store.writeState === 'saving'"
               @click="store.load()"
             >

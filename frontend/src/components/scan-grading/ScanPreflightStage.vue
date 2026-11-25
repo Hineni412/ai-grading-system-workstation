@@ -179,7 +179,7 @@ function selectStage(id: ScanStageId): void {
     <div v-if="!uploadFrozen && editableUploadBatch?.files.length" class="scan-file-list">
       <div v-for="file in editableUploadBatch.files" :key="file.id">
         <span><strong>{{ file.name }}</strong><small>{{ file.sha256_prefix }} · {{ formatBytes(file.size_bytes) }}</small></span>
-        <AppButton v-if="editableUploadBatch.state === 'draft'" variant="ghost"
+        <AppButton class="is-danger" v-if="editableUploadBatch.state === 'draft'" variant="ghost"
           :disabled="!store.canUploadAction(store.draftUploadAction)" @click="store.remove(file.id)">移除</AppButton>
       </div>
     </div>
@@ -231,12 +231,13 @@ function selectStage(id: ScanStageId): void {
     <template v-else-if="store.preflight && !store.replacementBatch">
       <FeedbackBanner
         v-if="inputChanged"
+        class="w-fit max-w-full"
         tone="warning"
-        title="已新增答卷文件，下方结果还未包含它们"
-        :description="store.preflight?.appended_file_count ? `批次中现有 ${store.preflight.appended_file_count} 个新增文件；原有匹配决定会在重新预检时保留。` : '答卷文件已变化；原有匹配决定会在重新预检时保留。'"
-        :action-label="store.canUploadAction('preflight') ? '重新运行预检' : undefined"
-        @action="store.analyze"
-      />
+        :title="store.preflight.appended_file_count ? `${store.preflight.appended_file_count} 个新增文件待预检` : '答卷文件已变化，待重新预检'"
+        description="重新预检会保留原有匹配决定。"
+      >
+        <AppButton variant="secondary" size="small" class="justify-self-start" :disabled="!store.canUploadAction('preflight')" @click="store.analyze">重新运行预检</AppButton>
+      </FeedbackBanner>
       <FeedbackBanner v-if="store.preflight.grading_blockers.length && !inputChanged" tone="warning"
         :description="store.preflight.summary.conflicting_papers ? '请先处理答卷归属冲突。' : store.preflight.grading_blockers[0]?.message" />
       <PaperAssignmentTools v-if="store.sessionId" ref="assignmentTools" :session-id="store.sessionId" :show-trigger="false"
@@ -327,7 +328,7 @@ function selectStage(id: ScanStageId): void {
                 <AppButton variant="secondary" :disabled="!store.canEditDecisions || Boolean(store.busyAction)"
                   @click="keepConflictTarget(selectedConflict.card, selectedConflict.target)">保留这份</AppButton>
                 <span v-for="other in otherConflictTargets" :key="`${other.targetType}:${other.targetId}`">
-                  另一份：<button type="button" class="text-button" @click="jumpToRow(`${other.targetType}:${other.targetId}`)">{{ other.label }}</button>
+                  另一份：<button type="button" class="text-button app-text-action" @click="jumpToRow(`${other.targetType}:${other.targetId}`)">{{ other.label }}</button>
                 </span>
               </div>
               <div v-if="!selectedRow.item.assignment_locked && rowSuggestions(selectedRow).length" class="scan-review-detail__suggest">
@@ -355,7 +356,7 @@ function selectStage(id: ScanStageId): void {
                 <AppButton v-if="!otherAssignedPapers(String(selectedRow.item.id)).length" variant="secondary"
                   :disabled="!selectedStudents[String(selectedRow.item.id)] || !selectedRow.item.back_media_url || !store.canEditDecisions || Boolean(store.busyAction)"
                   @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'match')">{{ selectedRow.targetType === 'group' ? '确认归属' : '匹配' }}</AppButton>
-                <AppButton variant="ghost" :disabled="!store.canEditDecisions || Boolean(store.busyAction)" @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'invalid')">标记无效</AppButton>
+                <AppButton class="is-danger" variant="ghost" :disabled="!store.canEditDecisions || Boolean(store.busyAction)" @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'invalid')">标记无效</AppButton>
                 <AppButton variant="ghost" :disabled="!store.canEditDecisions || Boolean(store.busyAction)" @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'pending')">稍后处理</AppButton>
               </div>
               <div v-if="!selectedRow.item.assignment_locked && otherAssignedPapers(String(selectedRow.item.id)).length" class="scan-transfer" data-transfer-panel>
@@ -365,7 +366,7 @@ function selectStage(id: ScanStageId): void {
                 </span>
                 <AppButton variant="secondary" :disabled="!selectedRow.item.back_media_url || !store.canEditDecisions || Boolean(store.busyAction)"
                   @click="transferMatch(selectedRow.targetType, String(selectedRow.item.id), 'pending')">改用当前卷（原卷转待处理）</AppButton>
-                <AppButton variant="ghost" :disabled="!store.canEditDecisions || Boolean(store.busyAction)"
+                <AppButton class="is-danger" variant="ghost" :disabled="!store.canEditDecisions || Boolean(store.busyAction)"
                   @click="transferMatch(selectedRow.targetType, String(selectedRow.item.id), 'invalid')">原卷标无效</AppButton>
               </div>
             </div>
@@ -469,7 +470,7 @@ function selectStage(id: ScanStageId): void {
         <div class="scan-file-list">
           <div v-for="file in editableUploadBatch?.files ?? []" :key="file.id">
             <span><strong>{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}{{ file.appended ? ' · 新增' : '' }}</small></span>
-            <AppButton v-if="file.appended && store.workspace?.upload_actions.removable_appended_ids.includes(file.id)"
+            <AppButton class="is-danger" v-if="file.appended && store.workspace?.upload_actions.removable_appended_ids.includes(file.id)"
               variant="ghost" size="small" :disabled="!store.canRemoveAppended(file.id)"
               @click="store.remove(file.id, true)">移除</AppButton>
           </div>
@@ -478,7 +479,7 @@ function selectStage(id: ScanStageId): void {
           <input ref="appendInput" type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
             :disabled="!store.canUploadAction('append')" @change="appendFiles">
           <AppButton :disabled="!store.canUploadAction('append')" @click="appendInput?.click()">新增答卷文件</AppButton>
-          <AppButton variant="ghost" :disabled="!store.canUploadAction('begin_replacement')"
+          <AppButton variant="secondary" :disabled="!store.canUploadAction('begin_replacement')"
             @click="setBatchOpen(false); store.beginReplacement()">替换全部答卷</AppButton>
         </div>
       </template>

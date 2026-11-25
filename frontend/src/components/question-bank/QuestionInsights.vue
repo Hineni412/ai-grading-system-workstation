@@ -104,7 +104,7 @@ const TIPS = {
         <template v-if="insight.frequency">期末 <strong class="qb-insight-freq" :class="{ 'qb-insight-mute': insight.frequency.final === null }">{{ pct(insight.frequency.final) }}</strong> 期中 <strong class="qb-insight-freq" :class="{ 'qb-insight-mute': insight.frequency.midterm === null }">{{ pct(insight.frequency.midterm) }}</strong></template>
         <span v-else class="qb-insight-mute">暂无考频</span>
       </span>
-      <button v-if="expandable" type="button" class="qb-insight-toggle" :aria-expanded="detailOpen" @click="detailOpen = !detailOpen">考情详情 {{ detailOpen ? '▾' : '▸' }}</button>
+      <button v-if="expandable" type="button" class="qb-insight-toggle app-disclosure app-disclosure--caret" :aria-expanded="detailOpen" @click="detailOpen = !detailOpen">考情详情</button>
     </p>
     <div v-if="expandable && detailOpen" class="qb-insight-detail">
       <section>

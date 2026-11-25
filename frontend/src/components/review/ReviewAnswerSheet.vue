@@ -185,7 +185,7 @@ watch(
       >
       <div v-else class="review-answer-sheet__image-error" role="status">
         <span>答卷图片暂时无法显示</span>
-        <AppButton type="button" variant="ghost" size="small" @click="retryImage">重新加载答卷图片</AppButton>
+        <AppButton type="button" variant="secondary" size="small" @click="retryImage">重新加载答卷图片</AppButton>
       </div>
     </div>
 
@@ -228,7 +228,7 @@ watch(
       </div>
       <div class="review-answer-sheet__decision-side">
         <strong v-if="draft.stepScores">合计 {{ draft.scoreText || '—' }} / {{ reviewItem.max_score }}</strong>
-        <button type="button" class="review-answer-sheet__deep" aria-label="深查答卷" @click="emit('openItem', reviewItem.review_item_id)">深查 ›</button>
+        <button type="button" class="review-answer-sheet__deep app-text-action" aria-label="深查答卷" @click="emit('openItem', reviewItem.review_item_id)">深查 ›</button>
       </div>
     </div>
     <p v-if="issue && !reviewItem.teacher_locked" :id="`batch-score-error-${position}`" class="review-field-error">{{ issue }}</p>

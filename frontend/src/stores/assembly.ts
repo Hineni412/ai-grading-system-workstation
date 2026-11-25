@@ -159,8 +159,9 @@ export const useAssemblyStore = defineStore('assembly', () => {
         ) return
         const byId = new Map(merged.map((item) => [item.id, item]))
         for (const item of result.items) byId.set(item.id, item)
-        merged = [...byId.values()].filter((item) => keep.has(item.id))
         missing = result.missing_question_ids
+        for (const id of missing) byId.delete(id)
+        merged = [...byId.values()].filter((item) => keep.has(item.id))
       }
       if (
         generation !== questionGeneration ||

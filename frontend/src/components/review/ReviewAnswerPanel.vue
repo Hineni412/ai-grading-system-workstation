@@ -244,7 +244,7 @@ watch(
         </div>
         <p v-else-if="previewState === 'error'" class="review-answer-panel__warning" role="alert">
           原题暂时无法读取。
-          <AppButton type="button" variant="ghost" size="small" @click="loadPreview">重试</AppButton>
+          <AppButton type="button" variant="secondary" size="small" @click="loadPreview">重试</AppButton>
         </p>
         <template v-else-if="preview">
           <p v-if="preview.notice" class="review-answer-panel__muted">{{ preview.notice }}</p>
@@ -270,7 +270,7 @@ watch(
         </p>
         <p v-else-if="rubricState === 'error'" class="review-answer-panel__warning" role="alert">
           评分标准暂时无法读取。
-          <AppButton type="button" variant="ghost" size="small" @click="loadRubric">重试</AppButton>
+          <AppButton type="button" variant="secondary" size="small" @click="loadRubric">重试</AppButton>
         </p>
         <p v-else-if="rubric && rubric.points.length === 0" class="review-answer-panel__muted">
           当前题没有更细的评分要点。

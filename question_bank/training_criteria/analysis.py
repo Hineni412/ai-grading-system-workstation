@@ -133,6 +133,12 @@ class _AnalysisFieldsMismatch(ProjectionValidationError):
         super().__init__("；".join(details))
 
 
+class _InvalidAnalysisValues(ProjectionValidationError):
+    def __init__(self, problems: Mapping[str, str]) -> None:
+        self.paths = tuple(path for path in problems if path and path != "question_id")
+        super().__init__("；".join(problems.values()))
+
+
 class GatewayResponseParseError(ValueError):
     """A physical model response arrived but its payload was unusable."""
 
@@ -228,6 +234,8 @@ class QuestionAnalysisInput:
     repair_context: Mapping[str, Any] = field(default_factory=dict)
     semantic_source: str = "text"
     answer_semantic_source: Literal["text", "images"] = "text"
+    # None denotes a bank question. An empty string denotes an exam source without a printed category.
+    exam_source_type: str | None = None
     # Local duplicate evidence only. Neither participates in paid input identity or transport.
     original_pdf_answer_crop: str = field(default="", compare=False, repr=False)
     pdf_answer_cell: tuple[float, ...] = field(default=(), compare=False, repr=False)
@@ -371,7 +379,7 @@ class QuestionAnalysisInput:
 
     @property
     def source_tasks(self) -> tuple[SourceQuestionTask, ...]:
-        if self.semantic_source == "images":
+        if self.exam_source_type is not None or self.semantic_source == "images":
             return ()
         return source_question_tasks(self.tagging_context.question_text)
 
@@ -393,7 +401,9 @@ class QuestionAnalysisInput:
         for subtype in ESSAY_SUBTYPES:
             if subtype in special_types:
                 return _ESSAY_SUBTYPE_GROUPS[subtype]
-        value = str(self.tagging_context.question_type or "").casefold()
+        source_type = (self.exam_source_type if self.exam_source_type is not None
+                       and not self.question_type_confirmed else self.tagging_context.question_type)
+        value = str(source_type or "").casefold()
         text = str(self.tagging_context.question_text or "")
         if any(token in value for token in ("证明", "proof")):
             return "proof"
@@ -404,6 +414,8 @@ class QuestionAnalysisInput:
         if any(token in value for token in ("填空", "fill")):
             return "fill_blank"
         if any(token in value for token in ("计算", "解答", "calculation")):
+            return "calculation"
+        if self.exam_source_type is not None:
             return "calculation"
         if "证明" in text:
             return "proof"
@@ -428,7 +440,7 @@ class QuestionAnalysisInput:
     ) -> ObjectiveResponseShape:
         """按给定题组推导客观作答形态（题型建议被采纳时使用真实题组）。"""
 
-        if self.explicit_part_labels:
+        if self.exam_source_type is not None or self.explicit_part_labels:
             return "unknown"
         if not str(self.tagging_context.answer_text or "").strip():
             return "unknown"
@@ -2646,7 +2658,7 @@ def criteria_from_confirmed_rubric(
         for part in rubric_question.get("parts", []) if isinstance(part, Mapping)
         for step in part.get("steps", []) if isinstance(step, Mapping)
     )
-    if not has_conditions and question.objective_response_shape in {
+    if not has_conditions and not rubric_question.get("source_evidence_version_id") and question.objective_response_shape in {
         "single_choice",
         "single_blank",
         "multiple_blank",
@@ -3781,6 +3793,7 @@ def combined_response_format(
     deferred_links: bool = False,
     include_type_labels: bool = False,
     type_only: bool = False,
+    questions: Sequence[QuestionAnalysisInput] = (),
 ) -> dict[str, Any]:
     selected = _selected_projections(_projection(projection))
     ids = {
@@ -3827,9 +3840,30 @@ def combined_response_format(
             },
             "reason": {"type": "string"},
         })
-    schema = _output_object({
-        "results": {"type": "array", "items": _output_object(item_properties)},
-    })
+    item_schema = _output_object(item_properties)
+    repairs = []
+    regular_ids = []
+    for question in questions:
+        choices = _dependency_repair_choices(question.repair_context)
+        if not choices:
+            regular_ids.append(question.question_id)
+            continue
+        repairs.append(_output_object({
+            "question_id": {"type": "integer", "enum": [question.question_id]},
+            "dependencies": _output_object({
+                step: {"type": "array", "items": {"type": "string", "enum": earlier}, "maxItems": len(earlier)}
+                if earlier else {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+                for step, earlier in choices.items()
+            }),
+        }))
+    if repairs:
+        if regular_ids:
+            item_properties["question_id"]["enum"] = regular_ids
+            repairs.append(item_schema)
+        else:
+            defs.clear()
+        item_schema = repairs[0] if len(repairs) == 1 else {"anyOf": repairs}
+    schema = _output_object({"results": {"type": "array", "items": item_schema}})
     if defs:
         schema["$defs"] = defs
     name = "combined_analysis" if projection == "both" else f"{projection}_projection"
@@ -4004,6 +4038,15 @@ def _solution_evidence_schema(
     })
 
 
+def _result_schema_for(schema: Mapping[str, Any], question_id: object) -> Mapping[str, Any]:
+    if "anyOf" not in schema:
+        return schema
+    for option in schema["anyOf"]:
+        if question_id in option["properties"]["question_id"]["enum"]:
+            return option
+    raise ProjectionValidationError("本次请求没有该题的返回格式")
+
+
 def validate_combined_output(
     value: object, schema: Mapping[str, Any], *,
     definitions: Mapping[str, Any] | None = None, path: str = "返回",
@@ -4013,6 +4056,8 @@ def validate_combined_output(
         definitions = schema.get("$defs", {})
     if "$ref" in schema:
         schema = definitions[schema["$ref"].removeprefix("#/$defs/")]
+    if "anyOf" in schema:
+        schema = _result_schema_for(schema, value.get("question_id") if isinstance(value, Mapping) else None)
     kind = schema["type"]
     location = path or "返回"
     valid = {
@@ -4025,9 +4070,9 @@ def validate_combined_output(
         "null": value is None,
     }
     if not any(valid[key] for key in (kind if isinstance(kind, list) else [kind])):
-        raise ProjectionValidationError(f"{location} 的字段类型不符")
+        raise _InvalidAnalysisValues({path: f"{location} 的字段类型不符"})
     if "enum" in schema and value not in schema["enum"]:
-        raise ProjectionValidationError(f"{location} 超出允许的值")
+        raise _InvalidAnalysisValues({path: f"{location} 超出允许的值"})
     if kind == "object":
         properties = schema["properties"]
         missing = [key for key in schema["required"] if key not in value]
@@ -4038,14 +4083,23 @@ def validate_combined_output(
             validate_combined_output(content, properties[key], definitions=definitions, path=f"{path}.{key}" if path else key)
     elif kind == "array":
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
-            raise ProjectionValidationError(f"{location} 的条目数超出允许范围")
+            raise _InvalidAnalysisValues({path: f"{location} 的条目数超出允许范围"})
+        child = schema["items"]
+        if "$ref" in child:
+            child = definitions[child["$ref"].removeprefix("#/$defs/")]
         for index, content in enumerate(value):
-            validate_combined_output(content, schema["items"], definitions=definitions, path=f"{path}[{index}]")
+            try:
+                validate_combined_output(content, child, definitions=definitions, path=f"{path}[{index}]")
+            except _InvalidAnalysisValues as exc:
+                # A correction can remove a bad value from a list of labels or references.
+                if child.get("type") in ("string", "number", "integer", "boolean"):
+                    raise _InvalidAnalysisValues({path: str(exc)}) from exc
+                raise
     elif kind in ("integer", "number"):
         if not schema.get("minimum", -math.inf) <= value <= schema.get("maximum", math.inf):
-            raise ProjectionValidationError(f"{location} 的数值超出允许范围")
+            raise _InvalidAnalysisValues({path: f"{location} 的数值超出允许范围"})
     elif "pattern" in schema and not re.search(schema["pattern"], value):
-        raise ProjectionValidationError(f"{location} 缺少内容或格式不符")
+        raise _InvalidAnalysisValues({path: f"{location} 缺少内容或格式不符"})
 
 
 def saved_analysis_output_schema(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -4073,6 +4127,7 @@ def _materialize_combined_result(
     labels: dict[str, str] = {}
     point_ids: set[str] = set()
     if "solution_evidence" in item:
+        invalid_dependencies: dict[str, str] = {}
         for part_index, part in enumerate(item["solution_evidence"]["parts"], start=1):
             part_id = f"part-{part_index}"
             part["part_id"] = part_id
@@ -4081,7 +4136,8 @@ def _materialize_combined_result(
             result_only = mode in {"exact_objective", "short_answer_points"}
             answer_field = "canonical_answer" if mode == "exact_objective" else "full_answer"
             if not part[answer_field].strip():
-                raise ProjectionValidationError(f"{part_id} 缺少 {answer_field}，不能用其他字段补写")
+                raise _InvalidAnalysisValues({f"solution_evidence.parts[{part_index - 1}].{answer_field}":
+                    f"{part_id} 缺少 {answer_field}，不能用其他字段补写"})
             if result_only and (part["proof_obligations"] or part["visual_requirements"]):
                 raise ProjectionValidationError(f"{part_id} 只判结果，不能要求证明或作图")
             points = part["evidence_points"]
@@ -4092,13 +4148,17 @@ def _materialize_combined_result(
                 dependencies = point["depends_on"]
                 if ((result_only and dependencies) or not prior.issuperset(dependencies)
                         or len(dependencies) != len(set(dependencies))):
-                    raise ProjectionValidationError(f"{point_id} 的 depends_on 必须引用本小问更早的不同判定点")
+                    path = f"solution_evidence.parts[{part_index - 1}].evidence_points[{step_index - 1}].depends_on"
+                    expected = "只判断答案，应留空" if result_only else "只能引用本小问中更早的步骤，每步最多一次"
+                    invalid_dependencies[path] = f"第 {part_index} 小问第 {step_index} 步引用了 {', '.join(dependencies)}，{expected}"
                 if point["answer_kind"] == "conditions" and (
                     not result_only or effective_group == "single_choice"
                 ):
                     raise ProjectionValidationError(f"{point_id} 的作答形式不能使用 conditions")
                 prior.add(point_id)
             point_ids.update(prior)
+        if invalid_dependencies:
+            raise _InvalidAnalysisValues(invalid_dependencies)
     elif question is not None:
         for part in question.tagging_context.evidence_parts:
             labels[part["part_id"]] = part.get("part_label") or ""
@@ -4127,11 +4187,12 @@ class _RejectedAnalysisResult:
     category: Literal["missing_result", "result_validation"]
     previous_result: Mapping[str, Any] = field(default_factory=dict)
     field_mismatch: _AnalysisFieldsMismatch | None = None
+    invalid_paths: tuple[str, ...] = ()
 
     @property
     def allowed_changes(self) -> tuple[str, ...]:
         if self.field_mismatch is None:
-            return ()
+            return self.invalid_paths
         return self.field_mismatch.missing_paths + self.field_mismatch.extra_paths
 
 
@@ -4233,6 +4294,39 @@ def _unique_original_result(group: Sequence[Mapping[str, Any]], question_id: int
     return result
 
 
+def _dependency_repair_choices(repair: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Build choices only for existing dependency fields of an attributable rejected result."""
+    paths = repair.get("allowed_changes")
+    original = repair.get("previous_result")
+    if not paths or not repair.get("scopes") or repair.get("validation_issues") or not isinstance(original, Mapping):
+        return {}
+    evidence = original.get("solution_evidence")
+    if not isinstance(evidence, Mapping) or not isinstance(evidence.get("parts"), list):
+        return {}
+    parts = evidence["parts"]
+    choices = {}
+    for path in paths:
+        match = re.fullmatch(r"solution_evidence\.parts\[(\d+)\]\.evidence_points\[(\d+)\]\.depends_on", path)
+        if not match:
+            return {}
+        part_index, step_index = map(int, match.groups())
+        if part_index >= len(parts) or not isinstance(parts[part_index], Mapping):
+            return {}
+        part = parts[part_index]
+        points = part.get("evidence_points")
+        if ("response_mode" not in part or not isinstance(points, list)
+                or step_index >= len(points) or not isinstance(points[step_index], Mapping)):
+            return {}
+        dependencies = points[step_index].get("depends_on")
+        if not isinstance(dependencies, list) or not all(
+                isinstance(ref, str) and re.fullmatch(r"part-[1-9]\d*-step-[1-9]\d*", ref) for ref in dependencies):
+            return {}
+        prefix = f"part-{part_index + 1}-step-"
+        count = 0 if part["response_mode"] in {"exact_objective", "short_answer_points"} else step_index
+        choices[prefix + str(step_index + 1)] = [prefix + str(n) for n in range(1, count + 1)]
+    return choices
+
+
 def _apply_field_repair(original: Mapping, reply: Mapping, paths: Collection[str]) -> Mapping:
     """Take only the named additions/removals from this question's repair."""
     missing = object()
@@ -4288,18 +4382,38 @@ def receive_analysis_results(
     merge_notes: dict[int, str] = {}
     definitions = output_schema.get("$defs", {}) if output_schema is not None else {}
     for question_id, group in grouped.items():
+        original_for_retry = {}
+        paths_for_retry = ()
         try:
             question = inputs.get(question_id)
             repair = question.repair_context if question else {}
-            if (len(group) == 1 and repair.get("allowed_changes") and repair.get("scopes")
-                    and repair.get("previous_result") and not repair.get("validation_issues")):
+            schema = _result_schema_for(item_schema, question_id) if item_schema else None
+            compact = schema is not None and "dependencies" in schema["properties"]
+            if compact:
+                if len(group) != 1:
+                    raise _DuplicateMergeUnsafeError("同一题重复返回了步骤修复")
+                original_for_retry = repair.get("previous_result", {})
+                paths_for_retry = tuple(repair.get("allowed_changes", ()))
+                if not original_for_retry or not paths_for_retry:
+                    raise ProjectionValidationError("缺少该题修复前的原回答或字段位置")
+                validate_combined_output(group[0], schema, path="")
+                original = copy.deepcopy(original_for_retry)
+                for step, earlier in group[0]["dependencies"].items():
+                    _, part_number, _, step_number = step.split("-")
+                    part = original["solution_evidence"]["parts"][int(part_number) - 1]
+                    part["evidence_points"][int(step_number) - 1]["depends_on"] = earlier
+                group = [original]
+                original_for_retry, paths_for_retry = {}, ()
+            elif (len(group) == 1 and repair.get("allowed_changes") and repair.get("scopes")
+                  and repair.get("previous_result") and not repair.get("validation_issues")):
                 group = [_apply_field_repair(repair["previous_result"], group[0], repair["allowed_changes"])]
             if item_schema is None:
                 normalized = [_normalize_legacy_analysis_result(item, question_id) for item in group]
             else:
                 if len(group) > 1:
                     raise _DuplicateMergeUnsafeError("当前格式的每道题必须只返回一次")
-                validate_combined_output(group[0], item_schema, definitions=definitions, path="")
+                if not compact:
+                    validate_combined_output(group[0], schema, definitions=definitions, path="")
                 normalized = [_materialize_combined_result(group[0], inputs.get(question_id))]
             items[question_id], note = _merge_duplicate_results(normalized)
             if note:
@@ -4309,10 +4423,11 @@ def receive_analysis_results(
                 f"题目 {question_id} 返回了内容冲突的重复结果：{exc}", "result_validation",
             )
         except ValueError as exc:
-            previous_result = _unique_original_result(group, question_id)
+            previous_result = original_for_retry or _unique_original_result(group, question_id)
             errors[question_id] = _RejectedAnalysisResult(
                 f"题目 {question_id}：{exc}", "result_validation", previous_result,
-                exc if previous_result and isinstance(exc, _AnalysisFieldsMismatch) else None,
+                exc if previous_result and not paths_for_retry and isinstance(exc, _AnalysisFieldsMismatch) else None,
+                paths_for_retry or (exc.paths if isinstance(exc, _InvalidAnalysisValues) else ()),
             )
     for question_id in expected - items.keys() - errors.keys():
         detail = f"本批没有返回题目 {question_id} 的可识别分析结果"

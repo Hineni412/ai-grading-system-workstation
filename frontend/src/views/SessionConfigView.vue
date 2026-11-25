@@ -20,7 +20,6 @@ import {
   abandonConfigGenerationRequest,
   createClientRequestToken,
   fetchConfigEditor,
-  fetchConfigGenerationPreview,
   fetchConfigGenerationJobByToken,
   saveConfigEditor,
   submitConfigGeneration,
@@ -34,12 +33,11 @@ import type { JobResponse } from '../api/jobs'
 import type { SessionKind } from '../api/sessions'
 import { fetchScoreImportState } from '../api/score-import'
 import { fetchRegionReadiness, type RegionReadiness } from '../api/template-regions'
-import { chapterTypeCostNote } from '../api/question-bank'
 import { useConfirm } from '../composables/useConfirm'
 import { useConfigQuestionFocus } from '../composables/useConfigQuestionFocus'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import {
-  configMappingStatus, generationConfigSaved, publishedGenerationId, useConfigWorkspaceStore,
+  confirmExamAnalysis, configMappingStatus, generationConfigSaved, publishedGenerationId, useConfigWorkspaceStore,
 } from '../stores/config-workspace'
 import { useJobStore } from '../stores/jobs'
 import { useSessionStore } from '../stores/session'
@@ -569,11 +567,7 @@ async function regenerateEditorQuestions(
   request.curriculum_volume_id = curriculumVolumeId
   regenerationSubmitting.value = true
   try {
-    const preview = await fetchConfigGenerationPreview(sessionId, request)
-    if (!await confirm({ title: '确认重新分析？',
-      message: `预计 ${preview.analysis_request_estimate} 次分析请求。${chapterTypeCostNote(preview)}分析后补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次；仍缺分类时六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '重新分析' })) return
-    if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
-    if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
+    if (!await confirmExamAnalysis(sessionId, request, '重新分析')) return
   } catch (error) {
     regenerationError.value = error instanceof ApiError && error.code === 'config_source_invalid'
       ? error.message : '费用预估暂时无法读取，尚未提交分析。'

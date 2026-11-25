@@ -37,7 +37,7 @@ async function save() {
       </div>
       <section class="student-danger" aria-label="删除学生">
         <h3>删除学生</h3>
-        <AppButton v-if="roster.deletionState === 'idle' || roster.deletionState === 'error'" variant="ghost" class="settings-danger-ghost" data-action="review-deletion" @click="roster.loadDeletionImpact()">删除这名学生…</AppButton>
+        <AppButton v-if="roster.deletionState === 'idle' || roster.deletionState === 'error'" variant="ghost" class="settings-danger-ghost is-danger" data-action="review-deletion" @click="roster.loadDeletionImpact()">删除这名学生…</AppButton>
         <p v-else-if="roster.deletionState === 'loading'" role="status">正在核对关联记录…</p>
         <template v-if="roster.deletionImpact">
           <p>将删除 {{ roster.deletionImpact.counts.deleted_results }} 份成绩、{{ roster.deletionImpact.counts.deleted_details }} 条评分明细、{{ roster.deletionImpact.counts.deleted_annotations }} 条批注记录和 {{ roster.deletionImpact.counts.deleted_attendance }} 条考勤记录，并解除 {{ roster.deletionImpact.counts.unlinked_papers }} 份答卷与该生的关联。删除前会自动备份。</p>

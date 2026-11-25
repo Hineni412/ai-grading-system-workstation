@@ -1329,6 +1329,12 @@
   max-inline-size: 52ch;
 }
 
+.config-source__selection .config-source__selection-error {
+  margin-block-start: var(--space-1);
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
 .config-source__selection p,
 .config-source__current {
   margin: 0;

@@ -147,7 +147,7 @@ COMPLETE_CONFIDENCE_THRESHOLD = 0.72
 REVIEW_CONFIDENCE_THRESHOLD = 0.45
 ABILITY_TAG_INSTRUCTIONS = (
     "ability_tags 只选题面或解题过程能证明是本题主要考查的 1–2 项能力。"
-    "没有贴切候选或依据不足时返回空数组，保留能力缺项供核对，不用宽泛能力凑数。"
+    "本轮对照所给的完整能力词表完成判定。有贴切候选时填写，依据不足时返回空数组。"
 )
 
 
@@ -2798,7 +2798,7 @@ def _evaluate_analysis_quality(
     missing = []
     if not analysis.ability_tags and "ability" not in proposal_dimensions:
         if allow_missing_ability:
-            notes.append("能力标签待核对")
+            notes.append("本题无匹配的能力分类")
         else:
             missing.append("缺少能力标签")
     if not analysis.part_features:

@@ -133,7 +133,7 @@ async function clear(): Promise<void> {
     </SheetHeader>
     <div class="assembly-basket__scroll">
       <div class="assembly-basket__sum">
-        <p class="assembly-basket__line"><b>{{ assembly.selectedQuestionCount }} 题</b> · 约 {{ minutes }} 分钟<template v-if="context === 'class' && total"> · 覆盖失分题 {{ covered ?? 0 }}/{{ total }}</template></p>
+        <p class="assembly-basket__line"><b>{{ assembly.selectedQuestionCount }} 题</b><template v-if="assembly.missingQuestionIds.length"> · 可用 {{ assembly.orderedQuestions.length }} 题</template> · 约 {{ minutes }} 分钟<template v-if="context === 'class' && total"> · 覆盖失分题 {{ covered ?? 0 }}/{{ total }}</template></p>
         <p class="assembly-basket__comp">选 {{ counts.choice }} · 填 {{ counts.fill }} · 解 {{ counts.essay }}<template v-if="rules">/{{ rules.max_written_questions }}</template> · 难度 {{ difficultyText }}</p>
         <button
           v-if="rules"
@@ -146,7 +146,6 @@ async function clear(): Promise<void> {
       </div>
       <p v-if="assembly.loadState === 'loading'" role="status" class="assembly-basket__note">正在读取试卷篮…</p>
       <FeedbackBanner v-if="assembly.message" role="status" tone="info" :description="assembly.message" />
-      <FeedbackBanner v-if="assembly.missingQuestionIds.length" tone="warning" description="部分篮中题目已不可用，请到编辑页核对。" />
       <AssemblyPaperSheet variant="drawer" :swap="context === 'class'" @replace="replaceQuestion" />
     </div>
     <footer class="assembly-basket__foot">

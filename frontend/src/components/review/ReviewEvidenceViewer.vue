@@ -504,7 +504,7 @@ onBeforeUnmount(() => {
       </p>
       <div v-else-if="viewer.loadState.value === 'error'" class="review-evidence-state" role="alert">
         <p>{{ errorMessage }}</p>
-        <AppButton type="button" variant="ghost" size="small" @click.stop="retryImage">重新加载</AppButton>
+        <AppButton type="button" variant="secondary" size="small" @click.stop="retryImage">重新加载</AppButton>
       </div>
     </div>
 

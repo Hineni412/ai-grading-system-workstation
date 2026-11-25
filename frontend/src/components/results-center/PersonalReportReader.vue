@@ -118,11 +118,11 @@ onBeforeUnmount(() => {
         <AppButton ref="back" variant="ghost" size="small" @click="emit('close', currentStudentId)">← 返回成绩明细（Esc）</AppButton>
         <div class="personal-reader__identity"><b>{{ student?.student_name }}</b><span>{{ student?.student_code }} · {{ student?.class_name }}</span></div>
         <span class="personal-reader__position">第 {{ position + 1 }} / {{ students.length }} 人<span>按当前排序和筛选</span></span>
-        <AppButton :disabled="position <= 0" variant="ghost" size="small" @click="move(-1)">← 上一位</AppButton>
-        <AppButton :disabled="position >= students.length - 1" variant="ghost" size="small" @click="move(1)">下一位 →</AppButton>
+        <AppButton :disabled="position <= 0" variant="secondary" size="small" @click="move(-1)">← 上一位</AppButton>
+        <AppButton :disabled="position >= students.length - 1" variant="secondary" size="small" @click="move(1)">下一位 →</AppButton>
         <div class="personal-reader__actions">
-          <AppButton :disabled="!exam || !['current', 'stale', 'old_prompt'].includes(exam.status)" variant="ghost" size="small" @click="exportHtml">导出本场 HTML</AppButton>
-          <AppButton :disabled="!ready || !canRead" variant="ghost" size="small" @click="iframe?.contentWindow?.print()">打印</AppButton>
+          <AppButton :disabled="!exam || !['current', 'stale', 'old_prompt'].includes(exam.status)" variant="secondary" size="small" @click="exportHtml">导出本场 HTML</AppButton>
+          <AppButton :disabled="!ready || !canRead" variant="secondary" size="small" @click="iframe?.contentWindow?.print()">打印</AppButton>
         </div>
       </header>
       <nav class="personal-reader__exams" aria-label="切换考试">
@@ -151,7 +151,7 @@ onBeforeUnmount(() => {
         :description="exam ? '成绩与教师批语保留在成绩明细中。' : '该生在所选考试没有可查看的报告。'"
       >
         <template #actions>
-          <AppButton v-if="error" variant="ghost" size="small" @click="load">重新读取</AppButton>
+          <AppButton v-if="error" variant="secondary" size="small" @click="load">重新读取</AppButton>
         </template>
       </StatePanel>
     </section>

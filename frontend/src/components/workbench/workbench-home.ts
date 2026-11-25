@@ -5,6 +5,7 @@ import type { TrainingPaperListResponse } from '../../api/training'
 import { PAPER_STAGES, paperWorkItem } from '../../features/training/training-papers'
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import type { StepProgressStep } from '../design-system/StepProgress.vue'
+import type { ResourceState } from '../../stores/workbench'
 import type { StatusTone } from '../design-system/StatusBadge.vue'
 import { gradingRunState } from '../scan-grading/scan-stage'
 
@@ -108,40 +109,58 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   return { need, waiting: waitingRows, overflow, suggestions, reports }
 }
 
+export type TodoReadIssue = { source: 'overview' | 'readiness' | 'analysis' | 'training'; message: string }
+
+export function overviewReadIssue(state: ResourceState, label: string): string {
+  if (state === 'error') return `${label}暂时无法读取`
+  if (state === 'stale-error') return `${label}更新失败，显示上次结果`
+  return ''
+}
+
 export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): StepProgressStep[] {
   const p = overview?.progress, r = overview?.review
-  const available = sessionId !== null && overview?.current_session?.id === sessionId
-  const isImport = overview?.current_session?.kind === 'zhixue_import'
+  const exam = overview?.current_session
+  const available = sessionId !== null && exam?.id === sessionId
+  const isImport = exam?.kind === 'zhixue_import'
+  const hasMatchedPapers = (p?.matched_papers ?? 0) > 0
+  const hasResults = exam?.has_results ?? (isImport ? hasMatchedPapers : (p?.graded_papers ?? 0) > 0)
   const setupDone = !!readiness && (isImport
     ? readiness.scoring_configured
     : readiness.scoring_configured && readiness.template_ready)
   if (isImport) {
-    const importDone = !!p && p.matched_papers > 0
     return [
       { id: 'setup', label: '考试配置', status: setupDone ? 'done' : readiness ? 'in_progress' : 'todo',
         hint: readiness ? (setupDone ? '已完成' : '评分依据未完成') : '状态未读取' },
-      { id: 'import', label: '导入成绩', status: importDone ? 'done' : 'todo',
-        hint: importDone ? `${p!.matched_papers} 名学生已导入` : setupDone ? '待导入' : '完成配置后导入' },
-      { id: 'results', label: '成绩与讲评', status: importDone ? 'done' : 'todo',
-        hint: importDone ? '可查看' : '导入后可查看' },
+      { id: 'import', label: '导入成绩', status: hasMatchedPapers ? 'done' : 'todo',
+        hint: hasMatchedPapers ? `${p!.matched_papers} 名学生已导入` : setupDone ? '待导入' : '完成配置后导入' },
+      { id: 'results', label: '成绩与讲评', status: hasResults ? 'done' : 'todo',
+        hint: hasResults ? '可查看' : '导入后可查看' },
     ].map(step => ({ ...step, status: step.status as StepProgressStep['status'], available }))
   }
-  const prepareDone = !!p && p.total_papers > 0 && p.unmatched_papers === 0 && p.scan_issue_students === 0
-  const runState = overview?.current_session?.grading_state
-  const gradeDone = (!runState || runState === 'completed') && !!p
-    && p.matched_papers > 0 && p.graded_papers === p.matched_papers
-    && p.failed_papers === 0 && p.unmatched_papers === 0 && p.scan_issue_students === 0
+  const prepareDone = hasMatchedPapers && p?.scan_issue_students === 0
+  const runState = exam?.grading_state
+  const runCanBeComplete = !runState || ['completed', 'finished', 'review_required'].includes(runState)
+  const gradeDone = runCanBeComplete && hasMatchedPapers && p?.graded_papers === p?.matched_papers
+  const gradeStarted = Boolean(runState && runState !== 'created')
+    || (p !== null && p !== undefined && p.graded_papers + p.failed_papers + p.grading_papers > 0)
   const reviewDone = gradeDone && r?.item_count === 0
+  let gradeHint = '状态未读取'
+  if (gradeDone) gradeHint = gradingRunState('completed').label
+  else if (runState && !runCanBeComplete) gradeHint = gradingRunState(runState).label
+  else if (p) {
+    if (!hasMatchedPapers) gradeHint = '等待预检'
+    else if (!gradeStarted) gradeHint = '待批改'
+    else gradeHint = `${p.graded_papers}/${p.matched_papers} 份已批改${p.failed_papers ? ` · 失败 ${p.failed_papers} 份` : ''}`
+  }
   return [
     { id: 'setup', label: '考试配置', status: setupDone ? 'done' : readiness ? 'in_progress' : 'todo',
       hint: readiness ? setupHint(readiness) : '状态未读取' },
     { id: 'prepare', label: '答卷与预检', status: prepareDone ? 'done' : p && p.total_papers > 0 ? 'in_progress' : 'todo',
-      hint: !p ? '状态未读取' : !p.total_papers ? '待上传' : prepareDone ? `${p.matched_papers} 份已匹配` : `${p.matched_papers}/${p.total_papers} 份已匹配` },
-    { id: 'grade', label: '批改', status: gradeDone ? 'done' : runState || (p && p.matched_papers > 0) ? 'in_progress' : 'todo',
-      hint: runState ? gradingRunState(runState).label : !p || !p.matched_papers ? '—' : `${p.graded_papers}/${p.matched_papers}${p.failed_papers ? ` · 失败 ${p.failed_papers}` : ''}` },
+      hint: !p ? '状态未读取' : !p.total_papers ? '待上传' : hasMatchedPapers ? `${p.matched_papers} 份已匹配` : '待匹配' },
+    { id: 'grade', label: '批改', status: gradeDone ? 'done' : gradeStarted ? 'in_progress' : 'todo', hint: gradeHint },
     { id: 'review', label: '复核', status: reviewDone ? 'done' : r && r.item_count > 0 ? 'in_progress' : 'todo',
-      hint: !r ? '状态未读取' : r.item_count > 0 ? `${r.item_count} 项待复核` : reviewDone ? '0 项' : '等待批改' },
-    { id: 'results', label: '成绩与讲评', status: gradeDone && reviewDone ? 'done' : 'todo',
-      hint: gradeDone && reviewDone ? '可查看' : '复核后可查看' },
+      hint: !r ? '状态未读取' : r.item_count > 0 ? `${r.item_count} 项待复核` : reviewDone || hasResults ? '暂无待复核' : '等待批改' },
+    { id: 'results', label: '成绩与讲评', status: hasResults ? 'done' : 'todo',
+      hint: hasResults ? '可查看' : '待出分' },
   ].map(step => ({ ...step, status: step.status as StepProgressStep['status'], available }))
 }

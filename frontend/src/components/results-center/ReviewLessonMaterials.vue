@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { reactive } from 'vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import type { LessonCard, LessonErrorCard, LessonItem } from '../../api/review-lessons'
 
@@ -56,7 +58,7 @@ const stepErrors = (item: LessonItem) =>
               <span v-if="ec.added" class="rl-chip">已加入</span>
               <span class="rl-count">{{ countText(ec) }}</span>
               <span class="review-lesson__spacer" />
-              <AppButton v-if="ec.added" size="small" variant="ghost" @click="props.onRemoveAdded(item.id, ec.id)">移除</AppButton>
+              <AppButton class="is-danger" v-if="ec.added" size="small" variant="ghost" @click="props.onRemoveAdded(item.id, ec.id)">移除</AppButton>
             </div>
             <p class="rl-ecard-title">{{ ec.title }}</p>
             <ul v-if="ec.details.length" class="rl-detail"><li v-for="(d, i) in ec.details.slice(0, 3)" :key="i">{{ d }}</li></ul>
@@ -67,7 +69,7 @@ const stepErrors = (item: LessonItem) =>
                 <img v-if="s.crop" :src="s.crop" :alt="s.label"><span>{{ s.label }} · {{ s.score }}/{{ s.max }}</span>
               </button>
             </div>
-            <AppButton v-if="ec.samples[0]?.crop" size="small" variant="ghost"
+            <AppButton v-if="ec.samples[0]?.crop" size="small" variant="secondary"
               @click="props.onFocus(item.id, ec.id, ec.samples[0])">
               {{ ec.focus ? '聚焦框已设 · 重设' : '设聚焦框' }}</AppButton>
           </article>
@@ -91,7 +93,7 @@ const stepErrors = (item: LessonItem) =>
                 <img v-if="s.crop" :src="s.crop" :alt="s.label"><span>{{ s.label }} · {{ s.score }}/{{ s.max }}</span>
               </button>
             </div>
-            <AppButton v-if="ec.samples[0]?.crop" size="small" variant="ghost"
+            <AppButton v-if="ec.samples[0]?.crop" size="small" variant="secondary"
               @click="props.onFocus(item.id, ec.id, ec.samples[0])">
               {{ ec.focus ? '聚焦框已设 · 重设' : '设聚焦框' }}</AppButton>
           </article>
@@ -113,9 +115,9 @@ const stepErrors = (item: LessonItem) =>
             </button>
           </div>
           <div class="review-lesson__row rl-pager">
-            <AppButton size="small" variant="ghost" :disabled="ui(item).page === 0" @click="ui(item).page -= 1">‹</AppButton>
+            <AppIconButton size="small" label="上一页" variant="secondary" :disabled="ui(item).page === 0" @click="ui(item).page -= 1"><ChevronLeft :size="15" aria-hidden="true" /></AppIconButton>
             <span>{{ ui(item).page + 1 }} / {{ Math.max(1, Math.ceil(poolPage(item).total / PAGE)) }} 页 · {{ poolPage(item).total }} 份</span>
-            <AppButton size="small" variant="ghost" :disabled="(ui(item).page + 1) * PAGE >= poolPage(item).total" @click="ui(item).page += 1">›</AppButton>
+            <AppIconButton size="small" label="下一页" variant="secondary" :disabled="(ui(item).page + 1) * PAGE >= poolPage(item).total" @click="ui(item).page += 1"><ChevronRight :size="15" aria-hidden="true" /></AppIconButton>
           </div>
         </div>
       </section>

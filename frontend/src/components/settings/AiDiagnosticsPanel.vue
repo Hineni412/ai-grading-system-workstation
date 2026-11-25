@@ -309,7 +309,7 @@ onBeforeUnmount(() => {
         </div>
         <AppButton variant="secondary" size="small" :disabled="loadState === 'loading'" @click="void loadDiagnostics()">刷新</AppButton>
         <div class="ai-diagnostics__scope">
-          <AppButton variant="ghost" size="small" :aria-expanded="scopeOpen" aria-controls="ai-diagnostics-scope" @click="scopeOpen = !scopeOpen">记录范围</AppButton>
+          <AppButton variant="disclosure" size="small" :aria-expanded="scopeOpen" aria-controls="ai-diagnostics-scope" @click="scopeOpen = !scopeOpen">记录范围</AppButton>
           <div v-if="scopeOpen" id="ai-diagnostics-scope" class="ai-diagnostics__scope-pop ai-diagnostics__privacy">
             <p><strong>“成功”只表示请求完成。</strong>发送正文只留在本机调用日志里，不会写入任务摘要。</p>
             <p><strong>本机唯一正文日志。</strong>文本请求、文本响应与解析／校验原因只写入 <code>logs/llm_diagnostics.jsonl</code>；不会复制到终端、访问日志、任务摘要或浏览器存储，也不会进入 Git 或普通备份。API 密钥、Authorization、Cookie、密码、访问／刷新令牌，以及附件、图片、音频、长 base64 和本机绝对路径不会保留正文。每条最多 1 MB。这里只列出最近 100 次调用；更早的记录仍保存在 logs/llm_diagnostics.jsonl 及其滚动文件里。</p>
@@ -371,8 +371,8 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="diagnosticTab === 'request'" class="ai-diagnostic__body">
             <p class="ai-diagnostic__note">图片正文已替换为附件编号；其余内容是发送给模型的文本和参数。</p>
-            <div class="ai-diagnostic__body-tools"><AppButton variant="ghost" size="small" @click="void copyTab('request')">{{ copiedTab === 'request' ? '已复制' : '复制' }}</AppButton></div>
-            <FeedbackBanner v-if="requestPreview.truncated" tone="info" :description="'内容较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + requestPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRequestJson = true" />
+            <div class="ai-diagnostic__body-tools"><AppButton variant="secondary" size="small" @click="void copyTab('request')">{{ copiedTab === 'request' ? '已复制' : '复制' }}</AppButton></div>
+            <FeedbackBanner :action-expanded="expandRequestJson" action-variant="disclosure" v-if="requestPreview.truncated" tone="info" :description="'内容较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + requestPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRequestJson = true" />
             <pre>{{ requestPreview.text }}</pre>
           </div>
           <div v-else-if="diagnosticTab === 'attachments'" class="ai-diagnostic__body">
@@ -387,16 +387,16 @@ onBeforeUnmount(() => {
           </div>
           <div v-else-if="diagnosticTab === 'response'" class="ai-diagnostic__body">
             <p class="ai-diagnostic__note">{{ selected.response_chars ? `${selected.response_chars} 个字符` : '没有收到可显示的文本返回' }}</p>
-            <div class="ai-diagnostic__body-tools"><AppButton variant="ghost" size="small" @click="void copyTab('response')">{{ copiedTab === 'response' ? '已复制' : '复制' }}</AppButton></div>
-            <FeedbackBanner v-if="rawResponsePreview.truncated" tone="info" :description="'返回正文较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + rawResponsePreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRawResponse = true" />
+            <div class="ai-diagnostic__body-tools"><AppButton variant="secondary" size="small" @click="void copyTab('response')">{{ copiedTab === 'response' ? '已复制' : '复制' }}</AppButton></div>
+            <FeedbackBanner :action-expanded="expandRawResponse" action-variant="disclosure" v-if="rawResponsePreview.truncated" tone="info" :description="'返回正文较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + rawResponsePreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRawResponse = true" />
             <pre>{{ rawResponsePreview.text }}</pre>
           </div>
           <div v-else-if="diagnosticTab === 'parsed'" class="ai-diagnostic__body">
             <p class="ai-diagnostic__note">解析状态：{{ selected.parse_status }}<template v-if="selected.parse_operations.length"> · 本地修复：{{ selected.parse_operations.join('、') }}</template></p>
             <p v-if="selected.parse_error" class="ai-diagnostic__error-text">{{ selected.parse_error }}</p>
             <p v-if="selected.validation_issue_codes.length" class="ai-diagnostic__error-text">校验原因码：{{ selected.validation_issue_codes.join('、') }}</p>
-            <div class="ai-diagnostic__body-tools"><AppButton variant="ghost" size="small" @click="void copyTab('parsed')">{{ copiedTab === 'parsed' ? '已复制' : '复制' }}</AppButton></div>
-            <FeedbackBanner v-if="parsedPreview.truncated" tone="info" :description="'解析结果较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + parsedPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandParsedJson = true" />
+            <div class="ai-diagnostic__body-tools"><AppButton variant="secondary" size="small" @click="void copyTab('parsed')">{{ copiedTab === 'parsed' ? '已复制' : '复制' }}</AppButton></div>
+            <FeedbackBanner :action-expanded="expandParsedJson" action-variant="disclosure" v-if="parsedPreview.truncated" tone="info" :description="'解析结果较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + parsedPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandParsedJson = true" />
             <pre>{{ parsedPreview.text }}</pre>
           </div>
           <div v-else class="ai-diagnostic__body">

@@ -2581,7 +2581,7 @@ export interface ChapterTypePlan {
   pending_question_ids?: number[]
   link_plan?: Omit<KnowledgeLinkAuthorization, 'confirmed'>
 }
-export type KnowledgeLinkAuthorization = { question_count: number; request_limit: number; completion_version?: 1; classification_request_limit?: number; confirmed: true }
+export type KnowledgeLinkAuthorization = { retry_uncertain_once?: true; include_pending_links?: true; uncertain_question_ids?: number[]; question_count: number; request_limit: number; completion_version?: 1; classification_request_limit?: number; confirmed: true }
 export type ChapterTypeAuthorization = ChapterTypePlan & { confirmed: true; request_limit: number }
 export function decodeChapterTypePlan(value: unknown): ChapterTypePlan {
   if (!isRecord(value) || typeof value.base_release_id !== 'string' || typeof value.input_fingerprint !== 'string'

@@ -270,8 +270,8 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
         <details ref="addMenu" class="import-cards-add">
           <summary :aria-disabled="busy" @click="busy && $event.preventDefault()">添加答题卡</summary>
           <div class="import-cards-add-options">
-            <AppButton variant="ghost" :disabled="busy" @click="pick('folder')">选择文件夹</AppButton>
-            <AppButton variant="ghost" :disabled="busy" @click="pick('files')">选择图片或 PDF</AppButton>
+            <AppButton variant="secondary" :disabled="busy" @click="pick('folder')">选择文件夹</AppButton>
+            <AppButton variant="secondary" :disabled="busy" @click="pick('files')">选择图片或 PDF</AppButton>
           </div>
         </details>
         <input ref="fileInput" type="file" aria-label="添加答题卡文件" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" multiple hidden @change="onPicked">
@@ -280,7 +280,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
       <template v-if="pages.length">
         <div class="import-cards-summary">
           <p><strong>{{ mappedStudents }} 名学生 · {{ pages.length }} 张图片</strong><span v-if="pendingCount"> · {{ pendingCount }} 份待处理</span></p>
-          <AppButton v-if="unfinished" variant="ghost" :disabled="busy" @click="run(prepare)">继续整理</AppButton>
+          <AppButton v-if="unfinished" variant="secondary" :disabled="busy" @click="run(prepare)">继续整理</AppButton>
         </div>
         <div class="import-cards-browser">
           <aside class="import-cards-students" aria-label="学生答题卡列表">
@@ -296,9 +296,9 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
             </ul>
             <p v-if="!visibleGroups.length" class="import-cards-empty">没有符合条件的答题卡。</p>
             <nav v-if="pageCount > 1" class="import-cards-pagination" aria-label="学生答题卡分页">
-              <AppButton variant="ghost" :disabled="pageIndex === 1" @click="pageIndex--">上一页</AppButton>
+              <AppButton variant="secondary" :disabled="pageIndex === 1" @click="pageIndex--">上一页</AppButton>
               <span>{{ pageIndex }} / {{ pageCount }}</span>
-              <AppButton variant="ghost" :disabled="pageIndex === pageCount" @click="pageIndex++">下一页</AppButton>
+              <AppButton variant="secondary" :disabled="pageIndex === pageCount" @click="pageIndex++">下一页</AppButton>
             </nav>
           </aside>
           <div v-if="activeGroup && viewedPage" class="import-card-reader">

@@ -24,7 +24,7 @@ onMounted(() => { if (assembly.loadState === 'idle') void assembly.load(); void 
 <template>
   <section class="assembly is-workspace-wide">
     <PageHeader title="组卷工作台">
-      <template #meta>当前试卷篮 {{ assembly.selectedQuestionCount }} 题</template>
+      <template #meta><span aria-live="polite" aria-atomic="true">当前试卷篮 {{ assembly.selectedQuestionCount }} 题</span></template>
       <template #navigation>
         <nav class="page-tabs" aria-label="组卷流程">
           <button type="button" :class="{ 'is-active': mode === 'assistant' }" :aria-current="mode === 'assistant' ? 'page' : undefined" @click="setMode('assistant')"><UsersRound :size="15" :stroke-width="2" aria-hidden="true" /><span>班级组卷</span></button>

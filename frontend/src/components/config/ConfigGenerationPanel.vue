@@ -5,7 +5,6 @@ import { computed, onMounted, ref, watch } from 'vue'
 import {
   abandonConfigGenerationRequest,
   createClientRequestToken,
-  fetchConfigGenerationPreview,
   fetchConfigGenerationJobByToken,
   fetchConfigGenerationQuestionStates,
   retryConfigGeneration,
@@ -16,11 +15,11 @@ import {
 import { chapterTypeJobSummary, type JobResponse } from '../../api/jobs'
 import { ApiError, isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../../api/errors'
 import {
-  chapterTypeCostNote,
   type CurriculumCatalog,
   type KnowledgeLinkAuthorization,
 } from '../../api/question-bank'
 import {
+  confirmExamAnalysis,
   generationConfigSaved,
   publishedGenerationId,
   useConfigWorkspaceStore,
@@ -31,6 +30,7 @@ import { useJobStore } from '../../stores/jobs'
 import { useConfigQuestionFocus } from '../../composables/useConfigQuestionFocus'
 import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
+import ConfigAnalysisFailureReview from './ConfigAnalysisFailureReview.vue'
 import { taskDetail } from '../shell/task-center-format'
 import { Info, Check, LoaderCircle, CircleAlert, CircleCheck } from '@lucide/vue'
 
@@ -73,6 +73,8 @@ const { confirm } = useConfirm()
 const submitting = ref(false)
 const requestError = ref('')
 const selectedFailed = ref<string[]>([])
+const openFailureBatch = ref<string | null>(null)
+const intakeDetailOpen = ref(false)
 const curriculumLoading = computed(() => ['idle', 'loading'].includes(curriculumScope.loadState))
 const curriculumError = computed(() => curriculumScope.loadState === 'error'
   ? '教材目录暂时无法读取，请重试。当前不会调用题目分析模型。' : '')
@@ -88,7 +90,7 @@ const analysisVolumeId = computed(() => curriculumScope.volumes.find(
 const missingVolumeMessage = '请在上方选择并保存「所属教学学期」。'
 const generationBlockReason = computed(() => {
   if (configStore.hasPendingEditorSave) {
-    return `请先回到${props.importLayout ? '原卷分值核对' : '本场赋分'}处理评分依据保存。`
+    return props.importLayout ? '请先完成上一项保存。' : '请先回到本场赋分处理评分依据保存。'
   }
   if (workspacePending.value) return '正在核对上一项请求，请稍候。'
   const source = configStore.source
@@ -119,6 +121,12 @@ onMounted(() => {
 })
 
 const job = computed(() => configStore.jobId === null ? null : jobStore.jobs[configStore.jobId] ?? null)
+const failureSource = computed(() => {
+  const source = configStore.source
+  const payload = job.value?.payload
+  return source && payload?.source_id === source.source_id && payload.source_revision === source.source_revision
+    ? source : null
+})
 const syncError = computed(() => configStore.jobId === null
   ? null : jobStore.syncErrors[configStore.jobId] ?? null)
 const progress = computed(() => Math.min(1, Math.max(0, job.value?.progress ?? 0)))
@@ -245,6 +253,8 @@ const intakeBlocked = computed(() =>
   job.value?.result.exam_intake_complete === false
   || ['partial', 'failed', 'intake_failed'].includes(questionBankSyncState.value),
 )
+const noBankRecordsSaved = computed(() => intakeBlocked.value
+  && safeCount(job.value?.result.question_bank_imported_count) === 0)
 const analysisReusedIds = computed(() => {
   const raw = job.value?.result.analysis_reused_question_ids
   if (!Array.isArray(raw)) return []
@@ -275,7 +285,17 @@ const intakeQuestionIds = computed(() => {
 const canResumeIntake = computed(() => terminal.value && intakeBlocked.value
   && failedBatches.value.length === 0 && generatedCount.value > 0
   && generatedCount.value === totalQuestionCount.value && retryable.value)
+const legacyIntake = computed(() => canResumeIntake.value && !Array.isArray(job.value?.result.intake_question_notes))
+const intakeNotes = computed(() => {
+  const rows = job.value?.result.intake_question_notes
+  if (!Array.isArray(rows)) return []
+  return rows.filter((row): row is { question_id: string, kind: string, reason: string } =>
+    row && typeof row.question_id === 'string' && typeof row.kind === 'string' && typeof row.reason === 'string')
+})
+const supplementalNotes = computed(() => intakeNotes.value.filter(row => row.kind === 'supplemental'))
+const uncertainLinks = computed(() => intakeNotes.value.filter(row => row.kind === 'uncertain'))
 const intakeLinkPlan = computed(() => {
+  if (legacyIntake.value) return null
   const value = job.value?.result.intake_link_plan
   return (value && typeof value === 'object') ? value as Record<string, number> : null
 })
@@ -287,8 +307,36 @@ const intakeFailedSourceRefs = computed(() => {
   return intakeQuestionIds.value
 })
 const intakePendingCount = computed(() => intakeFailedSourceRefs.value.length)
+const intakeErrorText = computed(() => typeof job.value?.result.exam_intake_error === 'string'
+  ? job.value.result.exam_intake_error : '')
+const intakeDetailQuestions = computed(() => {
+  const questions = failureSource.value?.questions ?? []
+  const ids = intakeFailedSourceRefs.value.map((ref) =>
+    questions.find((question) => question.question_id.replace(/^Q/, '') === ref.replace(/^Q/, ''))?.question_id)
+  return [...new Set(ids.filter((id): id is string => Boolean(id)))]
+})
+const intakeQuestionDescriptions = computed(() => {
+  if (intakeNotes.value.length) return Object.fromEntries(intakeNotes.value.map(row => [row.question_id, row.reason]))
+  if (job.value?.result.exam_intake_category !== 'required_analysis_incomplete') return {}
+  const reasons = new Map([...intakeErrorText.value.matchAll(/(?:^|；)第\s*(\d+)\s*题[：:]\s*([^；。]+)/g)]
+    .map((match) => [match[1]!, match[2]!.replace('缺attributes', '旧记录标记了分类待办，可先免费核对')]))
+  return Object.fromEntries(intakeDetailQuestions.value.flatMap((id) => {
+    const reason = reasons.get(id.replace(/^Q/, ''))
+    return reason ? [[id, reason]] : []
+  }))
+})
 const questionBankSyncCopy = computed(() => {
   if (!questionBankSyncRequested.value) return ''
+  if (props.importLayout) {
+    if (['blocked', 'submission_failed'].includes(questionBankSyncState.value)) {
+      return '题库任务未启动。请查看本场任务的失败原因后继续。'
+    }
+    if (!intakeBlocked.value) return ''
+    if (noBankRecordsSaved.value) {
+      return '题目记录尚未写入题库，因此标签和判定资料也还未写入。接续入库时会沿用本机已保存的分析。'
+    }
+    return '接续入库时会保留已写入的资料，并补齐缺项。'
+  }
   const failedIds = Array.isArray(job.value?.result.exam_intake_failed_question_ids)
     ? job.value.result.exam_intake_failed_question_ids.filter(
       (item): item is string => typeof item === 'string' && item.length > 0,
@@ -379,8 +427,13 @@ const safeDetail = computed(() => {
   const current = job.value
   if (current === null || terminal.value) return ''
   if (current.stage === 'question_bank_intake' && current.detail.trim() === 'complete') {
-    return '题目记录已导入，正在保存标签与判定资料。'
+    return '正在核对题库写入结果。'
   }
+  if (props.importLayout && current.stage === 'question_analysis'
+    && /^正在分析题目：\d+\/\d+。$/.test(current.detail.trim())) {
+    return '正在为本卷整理标签和判定资料。'
+  }
+  if (current.stage === 'classification_completion') return current.detail
   if (current.stage === 'question_bank_links' || current.stage === 'knowledge_link') {
     return '正在补关联与缺项分类'
   }
@@ -401,16 +454,40 @@ const questionStatusCopy = computed(() => {
   return parts.join(' · ')
 })
 
+const uncertainLinkPlan = computed(() => {
+  const value = job.value?.result.intake_uncertain_link_plan
+  return value && typeof value === 'object' ? value as Record<string, number> : null
+})
+
 async function completeIntakeMaterials(): Promise<void> {
-  const plan = intakeLinkPlan.value
-  if (plan === null || !canResumeIntake.value || submitting.value || workspacePending.value) return
-  const names = intakeFailedSourceRefs.value.map((id) => `第 ${id.replace(/^Q/, '')} 题`).join('、')
-  if (!await confirm({
-    title: '补齐入库资料？',
-    message: `${names || '部分题目'}将补关联不超过 ${plan.request_limit} 次、六册缺项补打不超过 ${plan.classification_request_limit} 次，按服务商计费；已有分析不重做，结果未知时不会自动重发。`,
-    confirmLabel: '补齐入库资料',
-  })) return
-  await retrySelected(true, false, { ...plan, confirmed: true } as KnowledgeLinkAuthorization)
+  const pending = intakeLinkPlan.value
+  const unknown = uncertainLinkPlan.value
+  const uncertainIds = job.value?.result.intake_uncertain_link_question_ids
+  if ((!pending && !unknown) || !canResumeIntake.value || submitting.value || workspacePending.value) return
+  if (unknown && (!Array.isArray(uncertainIds) || !uncertainIds.length)) return
+  const unknownRefs = uncertainLinks.value.map(row => row.question_id)
+  const safeRefs = job.value?.result.intake_link_source_refs
+  const pendingRefs = Array.isArray(safeRefs) ? safeRefs : intakeFailedSourceRefs.value.filter(id => !unknownRefs.includes(id))
+  const risk = unknown ? `${unknownRefs.join('、')} 上次未收到回答，重发可能重复计费。` : ''
+  const scope = pending && pendingRefs.length ? `${pendingRefs.join('、')} 继续补齐资料。` : ''
+  const authorization: KnowledgeLinkAuthorization = {
+    confirmed: true, completion_version: 1,
+    question_count: (pending?.question_count ?? 0) + (unknown?.question_count ?? 0),
+    request_limit: (pending?.request_limit ?? 0) + (unknown?.request_limit ?? 0),
+    classification_request_limit: (pending?.classification_request_limit ?? 0) + (unknown?.classification_request_limit ?? 0),
+    ...(unknown && Array.isArray(uncertainIds) ? { uncertain_question_ids: uncertainIds } : {}),
+    ...(unknown && pending ? { include_pending_links: true } : {}),
+  }
+  let includeUnknown = true
+  if (await confirm({ title: '继续补齐入库资料？', confirmLabel: '继续补齐',
+    option: pending && unknown ? {
+      label: '一并重发上次未收到回答的题', checked: true,
+      onChange: (checked) => { includeUnknown = checked },
+    } : undefined,
+    message: `${scope}${risk}补关联最多 ${authorization.request_limit} 次，随后仅为有需要的题自动查六册词表，最多 ${authorization.classification_request_limit} 次，按实际请求计费。` })) {
+    const selected = !includeUnknown && pending ? { ...pending, confirmed: true } as KnowledgeLinkAuthorization : authorization
+    await retrySelected(true, false, selected)
+  }
 }
 const importDetailsVisible = computed(() => {
   if (job.value === null) {
@@ -421,6 +498,7 @@ const importDetailsVisible = computed(() => {
   const terminalStatuses = ['succeeded', 'failed', 'cancelled'].includes(status)
   return (
     (terminal.value && !!questionBankSyncCopy.value && !intakeBlocked.value && !completeSuccess.value)
+    || supplementalNotes.value.length > 0
     || !!chapterTypeSummary.value
     || intakeBlocked.value
     || localJsonRepairs.value.length > 0
@@ -446,15 +524,39 @@ function safeCount(value: unknown): number {
 function failureCategoryCopy(category: string): string {
   if (category === 'model_transport') return '模型服务或网络请求失败'
   if (category === 'service_config') return '分析服务设置有误（密钥、权限或参数），请检查模型配置'
-  if (category === 'model_response_parse') return '模型已返回，但 JSON 无法解析'
+  if (category === 'model_response_parse') return '模型已返回，但回复无法读取'
   if (category === 'model_output_contract') return '模型已返回，但题目结构不符合约定'
   if (['first_batch_rejected', 'channel_paused', 'not_sent'].includes(category)) return '尚未发送'
+  if (category === 'cancelled') return '任务已取消'
   if (category === 'missing_result') return '本批已收到回复，但没有返回本题'
-  if (category === 'evidence_granularity_insufficient') return '模型已返回，但评分点粒度不足'
+  if (category === 'incomplete_response') return '模型返回不完整，需要核对'
+  if (category === 'local_storage') return '本机未能保存模型回执'
+  if (category === 'evidence_granularity_insufficient') return props.importLayout
+    ? '模型已返回，但判定资料不够具体' : '模型已返回，但评分点粒度不足'
   if (category === 'local_validation') return '模型已返回，但本地业务校验未通过'
   if (category === 'duplicate_content_uncertain') return '题库存在相同题干的带图题，图片内容需人工核对'
   if (category === 'duplicate_analysis_missing') return '题库已有相同题目，但已存分析缺失或无法复用'
   return '模型请求或结果处理失败'
+}
+
+function failureSeverity(category: string): 'error' | 'review' | 'pending' {
+  if (['first_batch_rejected', 'channel_paused', 'not_sent'].includes(category)) return 'pending'
+  if (['duplicate_content_uncertain', 'incomplete_response', 'cancelled'].includes(category)) return 'review'
+  return 'error'
+}
+
+function failureStageCopy(category: string): string {
+  if (failureSeverity(category) === 'pending') return '发送前'
+  if (['model_transport', 'service_config', 'model_request'].includes(category)) return '请求模型'
+  if (['model_response_parse', 'missing_result', 'incomplete_response'].includes(category)) return '读取模型回复'
+  if (category === 'local_storage') return '保存本机回执'
+  if (category === 'cancelled') return '任务中止'
+  if (['duplicate_content_uncertain', 'duplicate_analysis_missing'].includes(category)) return '核对题库资料'
+  return '校验题目分析'
+}
+
+function failureQuestionLabel(batch: FailedBatch): string {
+  return '第 ' + batch.question_ids.map((id) => id.replace(/^Q(?=\d+$)/, '')).join('、') + ' 题'
 }
 
 function statusCopy(value: JobResponse): string {
@@ -464,7 +566,9 @@ function statusCopy(value: JobResponse): string {
   }
   if (value.status === 'queued') return '等待开始'
   if (value.status === 'running') {
-    if (generationConfigSaved(value)) return '评分依据已保存，正在处理样卷题框'
+    if (generationConfigSaved(value)) return props.importLayout
+      ? '正在整理入库结果' : '评分依据已保存，正在处理样卷题框'
+    if (value.stage === 'classification_completion') return '正在查六册词表'
     if (value.stage === 'question_bank_links' || value.stage === 'knowledge_link') return '正在补齐入库资料'
     if (['question_bank_intake', 'question_bank_analysis_adoption'].includes(value.stage)) return '正在保存入库资料'
     if (value.stage === 'question_analysis') return '正在分析题目'
@@ -478,7 +582,8 @@ function statusCopy(value: JobResponse): string {
     return '部分题目等待处理'
   }
   if (value.status === 'failed') return '生成失败'
-  return outcome.value === 'partial' ? '评分标准生成失败' : props.importLayout ? '题目资料已入库' : '评分依据已生成'
+  if (props.importLayout) return outcome.value === 'partial' ? '分析未全部完成' : '题目资料已入库'
+  return outcome.value === 'partial' ? '评分标准生成失败' : '评分依据已生成'
 }
 
 function continueToEditor(): void {
@@ -565,11 +670,7 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   }
   submitting.value = true
   try {
-    const preview = await fetchConfigGenerationPreview(sessionId, request)
-    if (!await confirm({ title: '确认分析并入库？',
-      message: `首次分析最多 ${preview.analysis_request_estimate} 次请求，实际按题型和内容分批。${chapterTypeCostNote(preview)}分析后补关联不超过 ${preview.link_plan?.request_limit ?? 0} 次；仍缺分类时六册缺项补打不超过 ${preview.link_plan?.classification_request_limit ?? 0} 次。将使用配置的模型，按服务商计费；失败或结果不确定时不自动追加请求。`, confirmLabel: '开始分析' })) return
-    if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
-    if (preview.link_plan) request.link_authorization = { ...preview.link_plan, confirmed: true }
+    if (!await confirmExamAnalysis(sessionId, request, '开始分析并入库')) return
   } catch (error) {
     requestError.value = error instanceof ApiError && error.code === 'config_source_invalid'
       ? error.message : '费用预估暂时无法读取，尚未提交分析。'
@@ -714,7 +815,10 @@ async function retrySelected(
 const chapterTypeSummary = computed(() => chapterTypeJobSummary(job.value, jobStore.jobs))
 
 watch(job, (current, previous) => {
-  if (current?.id !== previous?.id) selectedFailed.value = []
+  if (current?.id === previous?.id) return
+  selectedFailed.value = []
+  openFailureBatch.value = null
+  intakeDetailOpen.value = false
 }, { immediate: true })
 watch(
   () => job.value === null ? '' : `${job.value.id}:${job.value.status}:${job.value.updated_at}`,
@@ -821,12 +925,12 @@ watch(
         </div>
         <span v-if="active" class="config-generation__percentage">{{ Math.round(progress * 100) }}%</span>
         <AppButton
-          v-if="canResumeIntake && intakeLinkPlan" name="补齐入库资料" variant="primary" size="small"
-          :disabled="submitting || workspacePending" @click="completeIntakeMaterials">补齐入库资料</AppButton>
+          v-if="canResumeIntake && (intakeLinkPlan || uncertainLinkPlan)" name="补齐入库资料" variant="primary" size="small"
+          :disabled="submitting || workspacePending" @click="completeIntakeMaterials()">补齐入库资料</AppButton>
         <AppButton
           v-else-if="canResumeIntake" name="继续入库并赋分" variant="primary" size="small"
-          :disabled="submitting || workspacePending" @click="retrySelected(true)">继续保存入库资料</AppButton>
-        <AppButton
+          :disabled="submitting || workspacePending" @click="retrySelected(true)">{{ legacyIntake || uncertainLinks.length ? '核对本地记录（免费）' : '继续保存入库资料' }}</AppButton>
+        <AppButton class="is-danger"
           v-if="active && !job.cancel_requested"
           name="取消生成"
           variant="ghost"
@@ -848,20 +952,42 @@ watch(
       </details>
       <p v-else-if="chapterTypeSummary" class="config-generation__retained" role="status">{{ chapterTypeSummary.note }}</p>
       <Teleport :to="intakeTeleportTarget ?? 'body'" :disabled="importLayout || intakeTeleportTarget === null">
+      <div v-if="supplementalNotes.length" class="config-generation__retained" role="status">
+        <p>以下题目可稍后在题库补判，不影响导入成绩。</p>
+        <p v-for="row in supplementalNotes" :key="row.question_id">第 {{ row.question_id.replace(/^Q/, '') }} 题 · {{ row.reason }}</p>
+      </div>
       <div v-if="intakeBlocked" class="config-generation__partial config-generation__intake-alert" role="alert">
+        <p v-if="importLayout && generatedCount > 0" class="config-generation__intake-reason">
+          分析已通过 {{ generatedCount }} / {{ totalQuestionCount }} 题，结果已保存在本机。下方统计写入题库的题数。
+        </p>
         <dl class="config-generation__intake-counts">
-          <div><dt>题目记录</dt><dd>{{ job.result.question_bank_imported_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
+          <div><dt>{{ importLayout ? '题库题目记录' : '题目记录' }}</dt><dd>{{ job.result.question_bank_imported_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
           <div><dt>标签已保存</dt><dd :class="{ 'is-incomplete': safeCount(job.result.question_bank_tagged_count) < totalQuestionCount }">{{ job.result.question_bank_tagged_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
           <div><dt>判定资料已保存</dt><dd :class="{ 'is-incomplete': safeCount(job.result.question_bank_evidence_count) < totalQuestionCount }">{{ job.result.question_bank_evidence_count ?? 0 }} / {{ totalQuestionCount }} 题</dd></div>
         </dl>
         <p class="config-generation__intake-reason">
-          <template v-if="intakeFailedSourceRefs.length > 0"><AppButton v-for="id in intakeFailedSourceRefs" :key="id" type="button" variant="ghost" size="small" @click="locateQuestion(id)">第 {{ id.replace(/^Q/, '') }} 题</AppButton>的入库资料尚未完成。</template>
+          <template v-if="importLayout && noBankRecordsSaved">本次还没有题目写入题库。</template>
+          <template v-else-if="intakeFailedSourceRefs.length > 0"><AppButton v-for="id in intakeFailedSourceRefs" :key="id" type="button" variant="ghost" size="small" @click="locateQuestion(id)">第 {{ id.replace(/^Q/, '') }} 题</AppButton>的入库资料尚未完成。</template>
           <template v-else>仍有题目的入库资料未保存完整。</template>补齐后才能继续{{ importLayout ? '导入成绩' : '本场赋分' }}。
         </p>
-        <details v-if="questionBankSyncCopy" class="config-generation__intake-details"><summary>查看具体原因</summary><p>{{ questionBankSyncCopy }}</p></details>
+        <div v-if="intakeErrorText || questionBankSyncCopy" class="config-generation__intake-details">
+          <AppButton variant="disclosure" size="small" :aria-expanded="intakeDetailOpen"
+            @click="intakeDetailOpen = !intakeDetailOpen">{{ intakeDetailOpen ? '收起入库原因' : '查看具体原因' }}</AppButton>
+          <template v-if="intakeDetailOpen">
+            <ConfigAnalysisFailureReview v-if="intakeDetailQuestions.length" :key="job.id"
+              :source="failureSource" :question-ids="intakeDetailQuestions"
+              :description="intakeErrorText || questionBankSyncCopy" :question-descriptions="intakeQuestionDescriptions"
+              category="保存入库资料" severity="error" />
+            <p v-else class="config-generation__confirmed-error">{{ intakeErrorText || questionBankSyncCopy }}</p>
+          </template>
+        </div>
         <template v-if="canResumeIntake">
+          <div v-if="uncertainLinks.length" class="config-generation__resume">
+            <span>{{ uncertainLinks.map(row => row.question_id).join('、') }} 的知识关联没有收到可靠回答。</span>
+            <AppButton variant="secondary" :disabled="submitting || workspacePending" @click="retrySelected(true)">核对本地记录（免费）</AppButton>
+          </div>
           <div class="config-generation__resume">
-            <span v-if="intakeLinkPlan">复用已保存的分析；缺细项知识点、关键步骤或分类的题按确认上限补齐，会产生费用。</span>
+            <span v-if="intakeLinkPlan || uncertainLinkPlan">复用已保存的分析；缺细项知识点、关键步骤或分类的题按确认上限补齐，会产生费用。</span>
             <span v-else>复用已保存的分析，无需再次调用模型。</span>
           </div>
         </template>
@@ -889,7 +1015,7 @@ watch(
       </p>
       <div
         v-if="terminal && outcome === 'partial' && uncertainQuestionIds.length > 0"
-        class="config-generation__partial"
+        class="config-generation__partial config-generation__uncertain"
       >
         <p>
           <strong>已完成 {{ generatedCount }} / {{ totalQuestionCount }} 道题。</strong>
@@ -914,21 +1040,39 @@ watch(
         <p>
           本次共 {{ totalQuestionCount }} 道题
           <template v-if="totalBatchCount">，分为 {{ totalBatchCount }} 个批次</template>；
-          <strong>失败 {{ failedCount }} 道题</strong>，已成功 {{ generatedCount }} 道题。
+          <strong :class="{ 'config-generation__confirmed-error': failedCount > 0 }">{{ importLayout ? '分析失败' : '失败' }} {{ failedCount }} 道题</strong>，{{ importLayout ? '分析通过' : '已成功' }} {{ generatedCount }} 道题。
           <template v-if="notSentIds.length">尚未发送 {{ notSentIds.length }} 题（{{ notSentIds.join('、') }}）。</template>
-          <template v-if="retryable">已通过批次保存在本机；失败题补齐并完整入库后才会统一赋分。</template>
+          <template v-if="retryable && !importLayout">已通过批次保存在本机；失败题补齐并完整入库后才会统一赋分。</template>
+          <template v-else-if="retryable && !intakeBlocked">已通过的分析保存在本机。补齐失败题后继续入库。</template>
         </p>
-        <fieldset v-if="retryable">
-          <legend>选择要重试的失败批次</legend>
-          <TCheckbox v-for="batch in failedBatches" :key="batch.batch_id" :disabled="batch.category === 'first_batch_rejected' && firstBatchPending.length > 0" :checked="selectedFailed.includes(batch.batch_id)" @change="checked => selectedFailed = checked ? [...selectedFailed, batch.batch_id] : selectedFailed.filter(value => value !== batch.batch_id)" :value="batch.batch_id" :aria-label="`选择失败批次 ${batch.batch_id}`">
-
-            <span>
-              {{ batch.batch_id }}（{{ batch.question_ids.join('、') }}）：
-              {{ failureCategoryCopy(batch.category) }}
-              <small v-if="batch.error">{{ batch.error }}</small>
-            </span>
-          </TCheckbox>
-        </fieldset>
+        <component :is="retryable ? 'fieldset' : 'div'" class="config-generation__failure-list">
+          <legend v-if="retryable">选择要重试的失败批次</legend>
+          <div v-for="batch in failedBatches" :key="batch.batch_id" class="config-generation__failure-batch">
+            <div class="config-generation__failure-row">
+              <TCheckbox v-if="retryable" :disabled="batch.category === 'first_batch_rejected' && firstBatchPending.length > 0"
+                :checked="selectedFailed.includes(batch.batch_id)" :value="batch.batch_id"
+                :aria-label="'选择失败批次 ' + batch.batch_id + ' ' + failureQuestionLabel(batch)"
+                @change="checked => selectedFailed = checked ? [...selectedFailed, batch.batch_id] : selectedFailed.filter(value => value !== batch.batch_id)">
+                <strong>{{ failureQuestionLabel(batch) }}</strong>
+              </TCheckbox>
+              <strong v-else>{{ failureQuestionLabel(batch) }}</strong>
+              <span class="config-generation__failure-category" :data-severity="failureSeverity(batch.category)">
+                {{ failureCategoryCopy(batch.category) }}
+              </span>
+              <AppButton variant="disclosure" size="small"
+                :aria-expanded="openFailureBatch === batch.batch_id"
+                :aria-label="(openFailureBatch === batch.batch_id ? '收起' : '查看详情') + ' ' + failureQuestionLabel(batch)"
+                @click="openFailureBatch = openFailureBatch === batch.batch_id ? null : batch.batch_id">
+                {{ openFailureBatch === batch.batch_id ? '收起' : '查看详情' }}
+              </AppButton>
+            </div>
+            <ConfigAnalysisFailureReview v-if="openFailureBatch === batch.batch_id"
+              :key="job.id + ':' + batch.batch_id" :source="failureSource" :question-ids="batch.question_ids"
+              :description="batch.error" :category="failureStageCopy(batch.category)" :severity="failureSeverity(batch.category)"
+              :job-id="failureSeverity(batch.category) === 'pending' ? undefined : job.id"
+              :session-id="configStore.sessionId ?? undefined" />
+          </div>
+        </component>
         <div class="config-generation__failure-actions">
           <AppButton v-if="retryable" name="重试所选批次" variant="primary" :disabled="submitting || workspacePending || selectedFailed.length === 0" @click="retrySelected()">
             重试所选失败题
@@ -939,7 +1083,7 @@ watch(
         </div>
       </div>
 
-      <div v-if="['succeeded', 'failed', 'cancelled'].includes(job.status) && outcome === 'partial' && failedBatches.length === 0 && scoreAllocationPending && !intakeBlocked" class="config-generation__partial">
+      <div v-if="!importLayout && terminal && outcome === 'partial' && failedBatches.length === 0 && scoreAllocationPending && !intakeBlocked" class="config-generation__partial">
         <p>
           <strong>
             {{ totalQuestionCount || generatedCount }} 道题
@@ -1026,7 +1170,7 @@ watch(
             <LoaderCircle class="config-generation__state-icon--running" aria-hidden="true" />
             <strong>{{ statusCopy(job) }}</strong>
             <span>{{ questionStatusCopy }}</span>
-            <span>{{ Math.round(progress * 100) }}%</span>
+            <span>任务进度 {{ Math.round(progress * 100) }}%</span>
           </p>
           <p class="import-sticky-bar__sub">{{ waitingForCancel ? '已收到取消请求，正在等待已发出的请求返回；当前任务尚未取消。' : safeDetail }}</p>
         </template>
@@ -1045,7 +1189,7 @@ watch(
           <p class="import-sticky-bar__sub">分析通过 {{ passedStateCount }} · 已入库 {{ safeCount(job.result.question_bank_imported_count) }} · 复用分析 {{ analysisReusedIds.length }} · 需处理 {{ redStateCount }}</p>
         </template>
         <p v-else-if="publicationPending" class="import-sticky-bar__status is-warning">
-          <CircleAlert aria-hidden="true" />分析结果已保存，本场评分依据待发布
+          <CircleAlert aria-hidden="true" />分析结果已保存，判定资料待发布
         </p>
         <p v-else-if="outcome === 'stale'" class="import-sticky-bar__status">{{ statusCopy(job) }}</p>
         <template v-else>
@@ -1057,7 +1201,7 @@ watch(
         </template>
       </div>
       <div class="import-sticky-bar__actions">
-        <AppButton v-if="active && job && !job.cancel_requested" name="取消生成" variant="ghost" :disabled="workspacePending" @click="jobStore.cancel(job.id)">取消任务</AppButton>
+        <AppButton class="is-danger" v-if="active && job && !job.cancel_requested" name="取消生成" variant="ghost" :disabled="workspacePending" @click="jobStore.cancel(job.id)">取消任务</AppButton>
         <AppButton
           v-if="job === null"
           name="开始生成"
@@ -1067,33 +1211,33 @@ watch(
           @click="startGeneration()"
         >开始分析并入库</AppButton>
         <AppButton
-          v-else-if="canResumeIntake && intakeLinkPlan"
+          v-else-if="canResumeIntake && (intakeLinkPlan || uncertainLinkPlan)"
           name="补齐入库资料"
           variant="primary"
           :disabled="submitting || workspacePending"
-          @click="completeIntakeMaterials"
+          @click="completeIntakeMaterials()"
         >补齐入库资料</AppButton>
         <AppButton
           v-else-if="canResumeIntake"
-          name="继续入库并赋分"
+          name="继续保存入库资料"
           variant="primary"
           :disabled="submitting || workspacePending"
           @click="retrySelected(true)"
-        >继续保存入库资料</AppButton>
+        >{{ legacyIntake || uncertainLinks.length ? '核对本地记录（免费）' : '继续保存入库资料' }}</AppButton>
         <AppButton
           v-else-if="completeSuccess"
-          name="进入评分标准编辑"
+          name="下一步：导入成绩"
           variant="primary"
           :disabled="!publishedConfigPresent || editorRefreshing || editorLoadError || configStore.hasPendingEditorSave"
           @click="continueToEditor"
         >下一步：导入成绩</AppButton>
         <AppButton
           v-else-if="publicationPending"
-          name="继续发布评分依据"
+          name="继续发布判定资料"
           variant="primary"
           :disabled="submitting || workspacePending"
           @click="retrySelected(true)"
-        >继续发布评分依据</AppButton>
+        >继续发布判定资料</AppButton>
         <AppButton
           v-else-if="terminal && redStateCount > 0 && retryable"
           variant="primary"
@@ -1160,7 +1304,6 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__intake-counts dd { margin: 0; font-size: var(--font-size-body); font-variant-numeric: tabular-nums; }
 .config-generation__job .config-generation__intake-reason { color: var(--color-text-primary); font-size: var(--font-size-dense); }
 .config-generation__intake-details { margin-block-end: var(--space-4); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.config-generation__intake-details summary { width: fit-content; cursor: pointer; }
 .config-generation__intake-details p { margin-block-start: var(--space-2); max-width: 70ch; }
 .config-generation__resume { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .config-generation__resume span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
@@ -1175,12 +1318,38 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .import-generation .config-generation__resume { align-items: flex-start; flex-direction: column; gap: var(--space-2); }
 @keyframes generation-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .config-generation__state-icon--running { animation: none; } }
-.config-generation__partial fieldset { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: 0 0 var(--space-3); padding: var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-control); }
-.config-generation__partial label { display: inline-flex; align-items: center; gap: var(--space-2); }
+.config-generation__failure-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-control);
+  min-inline-size: 0;
+}
+.config-generation__failure-list legend { padding-inline: var(--space-1); }
+.config-generation__failure-batch + .config-generation__failure-batch {
+  border-block-start: var(--border-width) solid var(--color-border-subtle);
+}
+.config-generation__failure-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+}
+.config-generation__failure-category { color: var(--color-text-secondary); }
+.config-generation__failure-category[data-severity=error],
+.config-generation__job .config-generation__confirmed-error,
+.config-generation__intake-alert .config-generation__confirmed-error { color: var(--color-danger); }
+.config-generation__failure-category[data-severity=review],
+.config-generation__job .config-generation__uncertain > p:first-child { color: var(--color-warning); }
 .config-generation__warning,
 .config-generation__error { margin: var(--space-3) 0 0; padding: var(--space-3) var(--space-4); }
 .config-generation__warning { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); border-radius: var(--radius-control); background: var(--color-warning-subtle); }
-.config-generation__error { border-radius: var(--radius-control); background: var(--color-danger-subtle); color: var(--color-danger); }
+.config-generation__error { border-radius: var(--radius-control); background: var(--color-danger-subtle); }
+.config-generation__error,
+.config-generation__job .config-generation__error { color: var(--color-danger); }
 @media (max-width: 820px) {
   .config-generation__metadata { grid-template-columns: 1fr; align-items: stretch; }
 }

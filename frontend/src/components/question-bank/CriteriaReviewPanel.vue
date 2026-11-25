@@ -106,7 +106,7 @@ onBeforeUnmount(() => {
             <span>道题等待核对</span>
           </div>
           <AppButton
-            variant="ghost"
+            variant="secondary"
             :disabled="loadState === 'loading'"
             @click="load"
           >

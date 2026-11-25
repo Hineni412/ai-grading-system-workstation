@@ -8,7 +8,7 @@ from .contracts import MathExpression, ReviewState, SourceRegion
 
 OMML_NAMESPACE = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 _TOKEN = re.compile(
-    r"\\[A-Za-z]+|[A-Za-z]+|[0-9]+(?:\.[0-9]+)?|[{}_^]|[+\-*/=<>(),.\[\]|:]|\S"
+    r"\\[A-Za-z]+|\\\\|\\\s|[A-Za-z]+|[0-9]+(?:\.[0-9]+)?|[{}_^]|[+\-*/=<>(),.\[\]|:]|\S"
 )
 _SAFE_COMMANDS = {
     "alpha": "α",
@@ -84,6 +84,7 @@ _SAFE_COMMANDS = {
     "therefore": "∴",
     "because": "∵",
     "circ": "°",
+    "prime": "′",
     "wedge": "∧",
     "vee": "∨",
     "lnot": "¬",
@@ -107,7 +108,7 @@ _SAFE_COMMANDS = {
     "cdots": "⋯",
     "dots": "…",
 }
-_OPERATOR_CHARS = set("+-*/=<>(),.[]|:×·÷±∓≤≥≠∈∉∋⊂⊃⊆⊇∩∪∅∞≈∼≃≅≡∝∥∦⊥∴∵∧∨¬∀∃⊙⊕⊗→←⇒⇐⇔↦…⋯")
+_OPERATOR_CHARS = set("+-*/=<>(),.[]|:×·÷±∓≤≥≠∈∉∋⊂⊃⊆⊇∩∪∅∞≈∼≃≅≡∝∥∦⊥∴∵∧∨¬∀∃⊙⊕⊗→←⇒⇐⇔↦…⋯′※")
 
 # 纯文本包裹命令：内容按原样输出为直立体文本（不切分公式）。
 _TEXT_GROUP_COMMANDS = {
@@ -118,7 +119,7 @@ _TEXT_GROUP_COMMANDS = {
 # 反斜杠后跟单字符的转义/间距命令：\% \& \_ 等转义字符，\, \; \: \! 间距。
 _ESCAPED_CHARS = {"%": "%", "&": "&", "#": "#", "_": "_", "$": "$",
                   "{": "{", "}": "}", ",": " ", ";": " ", ":": " ",
-                  "!": "", " ": " ", "\\": "", "'": "′", "`": "‵",
+                  "!": "", "'": "′", "`": "‵",
                   "\"": "″"}
 _SPACING_COMMANDS = {"quad": " ", "qquad": "  ", "enspace": " ",
                      "thinspace": " ", "hspace": " "}
@@ -153,7 +154,7 @@ class _Parser:
         self.source = source
         self.tokens = _TOKEN.findall(source)
         self.index = 0
-        joined = "".join(self.tokens)
+        joined = re.sub(r"\s+", "", "".join(self.tokens))
         compact = re.sub(r"\s+", "", source)
         if joined != compact:
             raise RestrictedMathError("expression contains unsupported characters")
@@ -211,6 +212,10 @@ class _Parser:
             return _MathNode("text", value=" ")
         if token.startswith("\\"):
             command = token[1:]
+            if command.isspace():
+                return _MathNode("text", value=" ")
+            if command == "\\":
+                return _MathNode("text", value="")
             if command == "":
                 # 裸反斜杠：转义字符或间距命令（\% \, \; \! 等）。
                 if self.index >= len(self.tokens):
@@ -219,9 +224,6 @@ class _Parser:
                 if escaped is not None:
                     self.index += 1
                     return _MathNode("text", value=escaped)
-                if re.fullmatch(r"[A-Za-z]+|[一-鿿]", self.tokens[self.index]):
-                    # 形如 `20\ m`：tokenizer 吃掉了空格，按"转义空格+字母"处理。
-                    return _MathNode("text", value=" ")
                 raise RestrictedMathError("escaped token is not supported")
             if command in {"left", "right"}:
                 if self.index >= len(self.tokens):
@@ -244,6 +246,8 @@ class _Parser:
                 return _MathNode("operator", value="∑" if command == "sum" else "∫")
             if command in _TEXT_GROUP_COMMANDS:
                 return _MathNode("text", value=self._raw_group("text content"))
+            if command in {"sin", "cos", "tan"}:
+                return _MathNode("text", value=command)
             if command in _SPACING_COMMANDS:
                 value = _SPACING_COMMANDS[command]
                 if command == "hspace":
@@ -277,6 +281,8 @@ class _Parser:
             raise RestrictedMathError("unmatched closing brace")
         if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", token):
             return _MathNode("number", value=token)
+        if token in {"'", "’"}:
+            return _MathNode("operator", value="′")
         if token in _OPERATOR_CHARS:
             return _MathNode("operator", value=token)
         if re.fullmatch(r"[A-Za-z]+", token):
