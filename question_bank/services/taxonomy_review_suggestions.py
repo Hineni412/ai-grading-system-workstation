@@ -492,6 +492,7 @@ class TaxonomySuggestionService:
                 self._end_without_suggestion(item, "not_sent", cancelled=run["cancellation_requested"])
         self._settle_state(run)
         self._write_state_unlocked(state)
+        self._release_suggested(run, claimed)
         return self._public_run(run)
 
     @staticmethod
@@ -933,6 +934,17 @@ class TaxonomySuggestionService:
                     self._end_without_suggestion(item, "response_saved" if self.archive is not None else "outcome_unknown")
             self._settle_state(run)
             self._write_state_unlocked(state)
+            self._release_suggested(run, items)
+
+    def _release_suggested(self, run, items):
+        if self.archive is None:
+            return
+        batches = {}
+        for item in items:
+            if item["status"] == "suggested" and item.get("request_id"):
+                batches.setdefault(item["request_id"], []).append(item["proposal_id"])
+        for request_id, proposal_ids in batches.items():
+            self.archive.release_applied(self._operation_id(run["run_id"]), request_id, proposal_ids)
 
     @staticmethod
     def _record_suggestions(items, suggestions):

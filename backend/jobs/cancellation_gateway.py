@@ -24,6 +24,10 @@ class CancellationAwareGateway:
     def should_stop(self) -> bool:
         return self.context.is_cancel_requested()
 
+    @property
+    def response_archive(self):
+        return getattr(self.gateway, "response_archive", None)
+
     def analyze(self, *args: Any, should_stop: Callable[[], bool] | None = None, **kwargs: Any) -> Any:
         if isinstance(self.gateway, OpenAICombinedAnalysisGateway):
             return self.gateway.analyze(*args, **kwargs, should_stop=should_stop or self.should_stop)

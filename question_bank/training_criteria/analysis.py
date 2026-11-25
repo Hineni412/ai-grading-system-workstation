@@ -829,6 +829,9 @@ class QuestionTypeSuggestionWriter(Protocol):
 
 
 class AnalysisProjectionRepository(Protocol):
+    def release_saved_batches(self, archive: Any, operation_id: str, *,
+                              committed_ids: set[int] | None = None) -> None: ...
+
     def begin_operation(
         self,
         *,
@@ -1734,7 +1737,7 @@ class CombinedQuestionAnalysisModule:
                         )
                 archive = getattr(self.gateway, "response_archive", None)
                 if archive is not None and not operation_id.startswith("criterion-backfill:"):
-                    self.repository.release_saved_batches(archive, operation_id)
+                    self.repository.release_saved_batches(archive, operation_id, committed_ids=set(batch.question_ids))
                 if (
                     failed_feedback
                     and attempt.feedback_left > 0

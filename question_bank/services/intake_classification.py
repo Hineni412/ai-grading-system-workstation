@@ -346,11 +346,14 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
         saved = (reconcile_marker_sends(markers(conn, [qid]), data_root).get(qid, {})
                  if recovery_job_id is not None else {})
         pending_links = {}
+        committed_units = set()
         for unit in item['units']:
             field, pid = unit['field'], unit['point_id']
             prior = saved.get((field, pid))
             if prior and prior.get('source_hash') == item['source_hash'] and prior.get('evidence_version_id') == version:
                 if prior.get('state') in {'matched', 'no_match'}:
+                    if prior.get('request_id') == item.get('request_id'):
+                        committed_units.add((field, pid))
                     continue
                 if (prior.get('request_id') and prior.get('state') != 'not_sent'
                         and (prior.get('job_id') != recovery_job_id
@@ -405,6 +408,8 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
                             'evidence_point_id': pid, 'links': []})
                         bucket['links'].extend({'term_id': key, 'stable_key': key, 'role': role} for key in ids)
                     record.update(state='matched', reason=reason, full_scope=True)
+            if record['state'] in {'matched', 'no_match'}:
+                committed_units.add((field, pid))
             if prior == {'status': MARKER, **record}:
                 continue
             save_marker(conn, qid, record)
@@ -428,6 +433,9 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
                 replace_point_links(conn, evidence_version_id=version, question_id=qid, graph_release_id=release,
                     points=[{**point, 'links': list(merged.values())}], source_kind=kind, replace=False,
                     source_reference=f'intake:{job_id}', data_root=data_root)
+    if item.get('request_id') and len(committed_units) == len(item['units']) and committed_units:
+        from question_bank.training_criteria.repository import AnalysisResponseArchive
+        AnalysisResponseArchive(data_root).release_applied(item['request_id'], item['request_id'], [qid])
     return results
 
 
@@ -459,6 +467,8 @@ def recover_completion(db_path, data_root, ids, *, source_job_id, taxonomy_gover
         except AnalysisRecoveryError:
             record = None
         state = archive.state(record) if record is not None else 'outcome_unknown'
+        if state == 'applied':
+            continue
         if state != 'received':
             reason = '原六册请求尚未发送' if state == 'not_sent' else '原六册请求没有可靠返回'
             summary['remaining'].extend({'question_id': qid, 'reason': reason} for qid in sorted(question_ids))

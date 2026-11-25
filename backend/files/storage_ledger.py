@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.files.session_originals import (
-    _overview_entries, _overview_part, _STORAGE_CATEGORIES, storage_category,
+    _LOCAL_GRADING_PARTS, _QUESTION_BANK_PARTS, _overview_entries, _overview_part, _STORAGE_CATEGORIES, storage_category,
 )
 
 _SCHEMA = """
@@ -435,13 +435,26 @@ def read_storage_ledger(data_root: Path, db: Any, workspace: Any) -> dict[str, A
                 raise StorageLedgerUnavailable("空间台账尚未完成初始化。")
             if connection.execute("SELECT 1 FROM storage_pending LIMIT 1").fetchone():
                 raise StorageLedgerUnavailable("文件写入尚未完成落账，请完成当前操作后刷新；中断的写入需离线重建台账。")
-            for row in connection.execute("SELECT category,part_key,part_label,SUM(bytes) AS bytes "
-                                          "FROM storage_files GROUP BY category,part_key,part_label"):
-                totals[row["category"]] += row["bytes"]
-                if row["part_key"]:
-                    parts[row["category"]][row["part_key"]] = {
-                        "key": row["part_key"], "label": row["part_label"], "bytes": row["bytes"],
-                    }
+            # Older ledgers grouped local grading files with unrelated root files.
+            for category, key, label, size in connection.execute(
+                """SELECT CASE WHEN category='other' AND path GLOB 'assistant_tasks/*'
+                               THEN 'local_grading_tasks' ELSE category END AS display_category,
+                          CASE WHEN category='other' AND path GLOB 'assistant_tasks/*'
+                               THEN CASE WHEN lower(path) GLOB '*.jpg' OR lower(path) GLOB '*.jpeg'
+                                         OR lower(path) GLOB '*.png' THEN 'images' ELSE 'records' END
+                               ELSE part_key END AS display_key,
+                          part_label, SUM(bytes) FROM storage_files
+                   GROUP BY display_category, display_key, part_label"""
+            ):
+                totals[category] += size
+                if not key:
+                    continue
+                if category == "local_grading_tasks":
+                    label = _LOCAL_GRADING_PARTS[key]
+                elif category == "question_bank":
+                    label = _QUESTION_BANK_PARTS.get(key, key)
+                part = parts[category].setdefault(key, {"key": key, "label": label, "bytes": 0})
+                part["bytes"] += size
             legacy = connection.execute("SELECT COALESCE(SUM(bytes),0),COUNT(*) FROM storage_files WHERE legacy=1").fetchone()
             stored = {row["session_id"]: dict(row) for row in connection.execute("SELECT * FROM storage_sessions")}
             rows = []

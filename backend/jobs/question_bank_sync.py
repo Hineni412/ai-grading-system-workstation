@@ -1155,6 +1155,21 @@ def _adopt_deferred_analysis_with_links(
         if on_committed is not None:
             connection.commit()
             on_committed(_committed_adoption_summary(adoption_results, requested_count, unresolved_source_refs))
+    # Draft checkpoints use paper-local question numbers. Only release their
+    # original requests after adopting those exact items at confirmed bank IDs.
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    archive = AnalysisResponseArchive(data_root)
+    accepted = {row["source_question_ref"] for row in adoption_results
+                if row["tag_status"] in {"succeeded", "reused"}
+                and row["evidence_status"] in {"succeeded", "reused"}
+                and row["criteria_status"] in {"succeeded", "not_requested", "reused"}
+                and not row.get("taxonomy_retry_required")}
+    items_by_ref = {item.source_question_ref: item for item in artifact.bundle.items}
+    for request in artifact.bundle.requests:
+        if request.status in {"succeeded", "partial"}:
+            adopted_ids = [items_by_ref[ref].analysis_question_id for ref in request.source_question_refs
+                           if ref in accepted]
+            archive.release_applied(artifact.bundle.operation_id, request.request_id, adopted_ids)
     if cancellation is None and on_progress is not None:
         on_progress(len(linked_items), len(linked_items))
     # A successful write is not proof that all required analysis fields exist.

@@ -295,6 +295,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         material_images=None,
     ) -> Mapping[int, Any]:
         gateway.receive_errors = {}
+        gateway.already_applied = False
         gateway.reused_saved_response = False
         gateway.response_received = False
         if service.mock_mode:
@@ -354,6 +355,9 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         # 已计费的响应可以本地重复接收；同一输入的确定性 id 命中诊断记录。
         gateway.operation_id = operation_id
         record = archive.load(operation_id, operation_id)
+        if record and record.get('state') == 'applied':
+            gateway.already_applied = True
+            return {}
         legacy = None if record is not None else JsonlDiagnosticJournal().saved_response(operation_id, operation_id)
         if recover_only and not legacy:
             state = archive.state(record) if record is not None else None
@@ -540,7 +544,8 @@ def recover_knowledge_links(*, context: JobContext, source_job_id: int,
             record = archive.load_link_return(source_job_id, reference)
         except AnalysisRecoveryError:
             record = {"request_id": request_id}
-        records.append((record, reference["question_sources"]))
+        if record.get("state") != "applied":
+            records.append((record, reference["question_sources"]))
     if not records:
         return {"requests_sent": 0, "reused_saved_response": 0, "receive_failures": [], "recovered_question_ids": []}
     child = replace(context, payload={**context.payload, 'mode': 'missing_links'})
@@ -663,7 +668,7 @@ def _run_knowledge_link_job(
         for version, points in skill_reviews.items():
             covered.setdefault(version, set()).update(points)
 
-    def _pending_links(version: dict[str, Any]) -> list[dict[str, Any]]:
+    def _pending_links(version: dict[str, Any], *, unsettled_ids: set[int] | None = None) -> list[dict[str, Any]]:
         from question_bank.services.intake_classification import reconcile_marker_sends
         with connect(db_path, data_root=data_root) as connection:
             effective = load_point_links(db_path, [version['evidence_version_id']], release_id,
@@ -691,6 +696,8 @@ def _run_knowledge_link_job(
         for (field, point_id), marker in classified[version['question_id']].items():
             if marker['state'] != 'not_sent':
                 completed_fields.setdefault(field, set()).add(point_id)
+                if unsettled_ids is not None and marker['state'] not in {'matched', 'no_match'}:
+                    unsettled_ids.add(version['question_id'])
         no_knowledge_candidates = any(m.get('part') == 'knowledge_points'
             and m.get('review_source') == 'no_candidates' for m in markers)
         knowledge_reasons = {str(pid) for m in markers if m.get('part') == 'knowledge_points'
@@ -943,7 +950,7 @@ def _run_knowledge_link_job(
     link_part = 'knowledge_points' if mode == 'missing_knowledge' else 'skills'
 
     def _record_link_no_match(item: dict[str, Any], review_source: str,
-                              part: str | None = None, point_reasons: dict[str, str] | None = None) -> None:
+                              part: str | None = None, point_reasons: dict[str, str] | None = None) -> bool:
         """模型确认无合适项时保存结论，输入未变时不再重复提交该部分。"""
         revision = (contracts.get(item['question_id']) or {}).get('taxonomy_revision')
         point_ids = sorted(
@@ -1172,6 +1179,9 @@ def _run_knowledge_link_job(
             )
             retry_pool.clear()
 
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    response_archive = AnalysisResponseArchive(data_root)
+    requests_by_question: dict[int, set[str]] = {}
     processed = 0
     for batch_index, (batch, round_number) in enumerate(batches):
         if saved_returns is not None:
@@ -1274,6 +1284,9 @@ def _run_knowledge_link_job(
                     question_sources=({str(item['question_id']): inputs[item['question_id']].source_content_hash
                                        for item in batch} if mode == 'missing_links' else None),
                 ) or {}
+                if getattr(link_gateway, 'already_applied', False):
+                    _end_round_one()
+                    continue
         except _LinkAuthorizationExhausted:
             summary['stop_category'] = 'authorization_limit'
             _mark_not_sent(batch_index, 'authorization_limit', '已达本次确认的请求次数上限，后续关联未发送')
@@ -1361,8 +1374,12 @@ def _run_knowledge_link_job(
                 summary["reused_saved_response"]
             ) + 1
 
+        request_id = record['request_id'] if saved_returns is not None else getattr(link_gateway, 'operation_id', '')
+        committed_members = set()
         for item in batch:
             question_id = item["question_id"]
+            if request_id:
+                requests_by_question.setdefault(question_id, set()).add(request_id)
             if question_id in receive_errors:
                 summary["questions_failed"] = int(summary["questions_failed"]) + 1
                 summary["receive_failures"].append(  # type: ignore[union-attr]
@@ -1758,6 +1775,8 @@ def _run_knowledge_link_job(
                         'reason': f'关联保存失败（{type(exc).__name__}: {str(exc)[:120]}）；保留原返回，本次不请求模型修复'})
                 continue
             summary["questions_linked"] = int(summary["questions_linked"]) + 1
+            if not rejected_candidate and set(by_point) == set(valid_points):
+                committed_members.add(question_id)
             linked_questions.add(question_id)
             if saved_returns is not None:
                 recovered_questions.add(question_id)
@@ -1772,13 +1791,27 @@ def _run_knowledge_link_job(
                     _record_link_no_match(item, 'model_result', part='skills', point_reasons=reasons)
         # 记录写在各题写事务之外：复用同一组复核，任一状态漂移则放弃结论。
         for no_match_item in no_match_attempts:
-            _record_link_no_match(no_match_item, 'model_result')
+            if _record_link_no_match(no_match_item, 'model_result'):
+                committed_members.add(no_match_item['question_id'])
         no_match_attempts.clear()
+        pending_after_save = {}
+        if mode == 'missing_links' and summary['stop_category'] != 'local_storage':
+            unsettled_ids = set(receive_errors)
+            pending_after_save = {item['question_id']: _pending_links(item, unsettled_ids=unsettled_ids) for item in batch}
+            committed_members = {qid for qid, pending in pending_after_save.items() if not pending and qid not in unsettled_ids}
+        elif mode == 'missing_links':
+            committed_members.clear()
+        saved_by_request = {}
+        for qid in committed_members:
+            for paid_request in requests_by_question.pop(qid, ()):
+                saved_by_request.setdefault(paid_request, []).append(qid)
+        for paid_request, members in saved_by_request.items():
+            response_archive.release_applied(paid_request, paid_request, members)
         if mode == 'missing_links' and summary['stop_category'] == 'local_storage' and saved_returns is None:
             _mark_not_sent(batch_index + 1, 'local_storage', '本地保存失败，后续关联未发送')
             break
         if mode == 'missing_links' and round_number == 1:
-            retry = [{**item, 'parts': parts} for item in batch if (parts := _pending_links(item))]
+            retry = [{**item, 'parts': parts} for item in batch if (parts := pending_after_save[item['question_id']])]
             retry_pool.extend(retry)
         _end_round_one()
         context.report(
@@ -1982,6 +2015,8 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
         if receipt is None:
             return bool(JsonlDiagnosticJournal().saved_response(request_id, request_id))
         state = archive.state(receipt)
+        if state == 'applied':
+            return True
         if state not in {'received', 'not_sent'}:
             uncertain_requests.add(request_id)
             return True  # Keep its original batch intact and skip the send below.
@@ -2033,6 +2068,8 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
                 context, link_gateway, request, summary, limit=remaining_limit,
                 save_markers=save_markers, material_images=material_images,
             ) or {}
+            if getattr(link_gateway, 'already_applied', False):
+                continue
             response_ready = True
             uncertain_count = 0
             if getattr(link_gateway, 'reused_saved_response', False):

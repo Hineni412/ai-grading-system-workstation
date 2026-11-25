@@ -566,6 +566,8 @@ def test_atomic_criterion_approval_and_revision_conflict_are_public(
             return result.json()["run"]
 
         batch_path, original_id = start([3, 4, 5], "a")
+        partial_receipt, = archive.records(f"criterion-backfill:{original_id}")
+        assert partial_receipt["raw_response"] and partial_receipt["request"]
         before = client.get(batch_path).json()
         first = module.freeze([inputs[3]])[0]
         assert before["items"][0]["status"] == "succeeded"
@@ -629,6 +631,14 @@ def test_atomic_criterion_approval_and_revision_conflict_are_public(
 
         modern = recover(modern_path, "5")
         assert modern["status"] == "succeeded"
+        applied, = archive.records(f"criterion-backfill:{modern_id}")
+        assert applied["state"] == "applied" and "raw_response" not in applied and "request" not in applied
+        assert not archive._path(applied["operation_id"], applied["request_id"]).with_suffix(".input").exists()
+        from question_bank.training_criteria.analysis import AnalysisRecoveryError
+        with pytest.raises(AnalysisRecoveryError, match="已入库"):
+            archive.prepare_request(operation_id=applied["operation_id"], request_id=applied["request_id"],
+                model_name=applied["model_name"], projection=applied["projection"],
+                question_sources=applied["question_sources"], taxonomy_contracts={}, request={})
         assert [row["status"] for row in modern["items"]] == ["succeeded", "succeeded"]
         proposal = client.get("/api/question-bank/criteria/questions/10").json()
         assert [row["status"] for row in proposal["versions"]] == ["proposed", "approved"]

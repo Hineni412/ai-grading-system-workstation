@@ -258,6 +258,7 @@ def run_criterion_backfill_job(
                 )
 
     result = criterion_module.complete_backfill(run_id, stopped=context.is_cancel_requested())
+    _release_saved_backfill(criterion_module, run_id, result, archive)
     link_job_queued = False
     if not context.is_cancel_requested() and link_job_submitter is not None and any(
         item["status"] == "succeeded" for item in result["items"]
@@ -275,6 +276,13 @@ def run_criterion_backfill_job(
     if context.is_cancel_requested():
         raise JobCancellationRequested(f"job {context.job_id} cancellation requested", result=summary)
     return summary
+
+
+def _release_saved_backfill(module, run_id, result, archive):
+    committed = {item["question_id"] for item in result["items"] if item["status"] == "succeeded"}
+    if committed:
+        CombinedAnalysisRepository(module.db_path).release_saved_batches(
+            archive, f"criterion-backfill:{run_id}", committed_ids=committed)
 
 
 def backfill_summary(result, *, link_job_queued: bool = False) -> dict[str, Any]:
@@ -426,6 +434,7 @@ def recover_criterion_backfill(
             _receive_backfill_returns(module, run_id, archive, repository,
                                       {qid: returned[qid] for qid in eligible}, governance)
             run = module.complete_backfill(run_id, stopped=stopped)
+    _release_saved_backfill(module, run_id, run, archive)
     return run
 
 

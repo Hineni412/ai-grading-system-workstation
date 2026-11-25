@@ -492,6 +492,8 @@ def storage_category(parts: tuple[str, ...]) -> str:
         return "reports"
     if head in {"backups", "archives"}:
         return "backups"
+    if head == "assistant_tasks":
+        return "local_grading_tasks"
     if (parts[:2] == ("runtime_state", "ops") and len(parts) >= 5
             and parts[2] == "operations" and parts[4] == "staging"):
         return "update_copies"
@@ -507,19 +509,23 @@ def storage_category(parts: tuple[str, ...]) -> str:
 _STORAGE_CATEGORIES = (
     ("originals", "学生原卷"), ("grading_database", "阅卷数据库"), ("reports", "报告与导出"),
     ("question_bank", "题库文件"), ("bank_database", "题库数据库"), ("cache", "缓存"),
-    ("backups", "备份"), ("update_copies", "更新前副本"), ("other", "其他"),
+    ("backups", "备份"), ("update_copies", "更新前副本"),
+    ("local_grading_tasks", "本地代批改与打标"), ("other", "配置与运行文件"),
 )
 _QUESTION_BANK_PARTS = {
     "raw_papers": "题库原卷（Word）", "extracted_images": "题目图片",
     "personalized_papers": "个性化训练卷", "knowledge_releases": "知识标准发布文件",
     "rich_content": "题目排版正文", "import_staging": "导入暂存",
     "entrance_trends": "中考趋势报告",
+    "analysis_responses": "AI 分析请求与入库记录", "classification_runs": "题目分类任务记录",
+    "other": "题库根目录文件",
 }
 _OTHER_PARTS = {
     "templates": "样卷模板", "config": "配置", "runtime_state": "运行状态",
     "logs": "运行日志", "previews": "预览图", "annotated": "旧批注图",
     "databases": "旧数据库文件",
 }
+_LOCAL_GRADING_PARTS = {"images": "题目与答卷图片", "records": "批改与打标要求、返回结果和任务状态"}
 
 
 def _overview_part(category: str, parts: tuple[str, ...]) -> tuple[str, str]:
@@ -528,7 +534,10 @@ def _overview_part(category: str, parts: tuple[str, ...]) -> tuple[str, str]:
     second = parts[1] if len(parts) > 1 else ""
     if category == "question_bank":
         key = second if len(parts) > 2 else "other"
-        return key, _QUESTION_BANK_PARTS.get(key, "其他")
+        return key, _QUESTION_BANK_PARTS.get(key, key)
+    if category == "local_grading_tasks":
+        key = "images" if name.lower().endswith((".jpg", ".jpeg", ".png")) else "records"
+        return key, _LOCAL_GRADING_PARTS[key]
     if category in {"bank_database", "grading_database"}:
         if name.endswith((".db-wal", ".db-shm")):
             return "wal", "未合并的写入（自动合并）"

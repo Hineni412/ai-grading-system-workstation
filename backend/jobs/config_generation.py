@@ -2039,8 +2039,9 @@ def _run_exam_paper_intake(
                     if request_id.startswith('knowledge_link:') and set(map(int, reference['question_sources'])) & set(saved_ids):
                         record = archive.load_link_return(source_job.id, reference)
                         state = archive.state(record)
-                        if state == 'outcome_unknown' or (state == 'received' and
-                                record.get('request', {}).get('confirmed_retry_job_id')):
+                        if (state == 'outcome_unknown' or (state == 'received' and
+                                record.get('request', {}).get('confirmed_retry_job_id'))
+                                or (state == 'applied' and record.get('confirmed_retry_job_id'))):
                             for qid in map(int, reference['question_sources']):
                                 entry = (int(record.get('created_at_ns') or 0), state)
                                 if qid not in latest_receipts or entry > latest_receipts[qid]:

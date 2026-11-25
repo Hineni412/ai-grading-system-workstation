@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from question_bank.stored_json import encode_stored_json, load_stored_json, stored_json_text
 import sqlite3
 import threading
@@ -39,8 +40,10 @@ class AnalysisResponseArchive:
             return cls._locks.setdefault(path, threading.Lock())
 
     @staticmethod
-    def state(record: Mapping[str, Any]) -> Literal["not_sent", "received", "outcome_unknown"]:
+    def state(record: Mapping[str, Any]) -> Literal["not_sent", "received", "outcome_unknown", "applied"]:
         state = record.get("state")
+        if state == "applied":
+            return "applied"
         if state == "received":
             return "received"
         if state == "not_sent" and record.get("attempt") == 0:
@@ -111,7 +114,54 @@ class AnalysisResponseArchive:
         return {"request_id": request_id, "state": "not_sent", "attempt": 0}
 
     def load(self, operation_id: str, request_id: str) -> dict[str, Any] | None:
-        return self._read_receipt(self._path(operation_id, request_id), operation_id, request_id)
+        path = self._path(operation_id, request_id)
+        with self._request_lock(path):
+            return self._read_receipt(path, operation_id, request_id)
+
+    def release_applied(self, operation_id: str, request_id: str, members: Sequence[int | str]) -> None:
+        """After business commit, release bodies only once every original member is saved."""
+        from backend.files.storage_ledger import track_storage_files
+        if not members:
+            return
+        path = self._path(operation_id, request_id)
+        input_path = path.with_suffix(".input")
+        try:
+            with self._request_lock(path):
+                if not path.is_file():
+                    return
+                record = self._read_part(path, operation_id, request_id)
+                if record.get("state") != "applied":
+                    if record.get("receipt_state", record.get("state")) != "received" or self.incomplete(record):
+                        return
+                    expected = set(record.get("question_sources", {}))
+                    if record.get("projection") == "taxonomy_suggestion":
+                        original = self._join_input(path, record.copy())
+                        expected = {str(row["proposal_id"]) for row in original["request"]["suggestions"]}
+                    prior = set(record.get("applied_members", ()))
+                    applied = prior | expected.intersection(map(str, members))
+                    if not expected or applied == prior:
+                        return
+                    if applied != expected:
+                        record["applied_members"] = sorted(applied)
+                        self._write_json(path, self._store_input(path, record))
+                        return
+                    # Old readers treat this terminal state as already sent. Publish it
+                    # first so an interrupted unlink can never make a paid request fresh.
+                    summary = {key: record[key] for key in (
+                        "operation_id", "request_id", "created_at_ns", "projection", "question_sources",
+                        "job_id", "call_id", "attempt", "model_name", "usage", "latency_ms",
+                    ) if key in record}
+                    if record.get("projection") == "knowledge_links":
+                        original = self._join_input(path, record.copy())
+                        retry_job = original["request"].get("confirmed_retry_job_id")
+                        if retry_job:
+                            summary["confirmed_retry_job_id"] = retry_job
+                    self._write_json(path, {**summary, "state": "applied"})
+                if input_path.exists():
+                    with track_storage_files(input_path):
+                        input_path.unlink(missing_ok=True)
+        except (OSError, AnalysisRecoveryError, KeyError, ValueError, TypeError):
+            logging.getLogger(__name__).warning("已入库分析的原始材料未完成回收")
 
     def _read_part(self, path: Path, operation_id: str, request_id: str | None) -> dict[str, Any]:
         try:
@@ -155,7 +205,8 @@ class AnalysisResponseArchive:
                               if part.suffix in {".json", ".input"})
         records = []
         for path in paths:
-            record = self._read_receipt(path, operation_id, None)
+            with self._request_lock(path):
+                record = self._read_receipt(path, operation_id, None)
             if record is not None:
                 records.append(record)
         return sorted(records, key=lambda row: int(row.get("created_at_ns", 0)))
@@ -194,6 +245,8 @@ class AnalysisResponseArchive:
                     record["criterion_revisions"] = dict(criterion_revisions)
                 self._write_json(path, self._store_input(path, record))
                 return None
+        if existing.get("state") == "applied":
+            raise AnalysisRecoveryError("本批结果已入库，原始材料已回收，同一请求不会重发。")
         if existing.get("question_sources") != sources or existing.get("projection") != projection:
             raise AnalysisRecoveryError("原请求的题目版本或分析范围不同，不能采用旧返回。")
         state = self.state(existing)
@@ -272,7 +325,10 @@ class AnalysisResponseArchive:
                 returned["output_incomplete"] = True
         path = self._path(operation_id, request_id)
         with self._request_lock(path):
-            record = self._store_input(path, self._read_part(path, operation_id, request_id))
+            record = self._read_part(path, operation_id, request_id)
+            if record.get("state") == "applied":
+                raise AnalysisRecoveryError("本批结果已入库，不重复接收返回。")
+            record = self._store_input(path, record)
             record.update(returned)
             record["receipt_state" if "receipt_state" in record else "state"] = "received"
             if not record.get("attempt"):
@@ -280,7 +336,7 @@ class AnalysisResponseArchive:
             if not record.get("call_id"):
                 record["call_id"] = hashlib.sha256(f"{request_id}\0{record['attempt']}".encode("utf-8")).hexdigest()[:24]
             self._write_json(path, record)
-        return self._join_input(path, record)
+            return self._join_input(path, record)
 
     def mark_unknown(self, operation_id: str, request_id: str) -> None:
         path = self._path(operation_id, request_id)
@@ -321,6 +377,29 @@ class CombinedAnalysisRepository:
                 "json_each(question_ids_json) AS question WHERE operation_id=?",
                 (operation_id,),
             )}
+
+    def release_saved_batches(self, archive: AnalysisResponseArchive, operation_id: str, *,
+                              committed_ids: set[int] | None = None) -> None:
+        """Use committed projection rows, including members saved by an earlier attempt."""
+        selected = None if committed_ids is None else json.dumps(sorted(committed_ids))
+        try:
+            with connect(self.db_path) as connection:
+                rows = connection.execute("""
+                    SELECT r.request_id, i.question_id
+                    FROM question_analysis_requests r JOIN json_each(r.question_ids_json) member
+                    JOIN question_analysis_items i ON i.operation_id=r.operation_id AND i.question_id=member.value
+                    WHERE r.operation_id=? AND (? IS NULL OR i.question_id IN (SELECT value FROM json_each(?)))
+                      AND (r.projection='training_criteria' OR i.tag_status='succeeded')
+                      AND (r.projection='tag' OR i.criteria_status='succeeded')
+                """, (operation_id, selected, selected)).fetchall()
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning("暂时无法核对整批入库状态，保留分析材料")
+            return
+        batches: dict[str, list[int]] = {}
+        for request_id, qid in rows:
+            batches.setdefault(request_id, []).append(qid)
+        for request_id, members in batches.items():
+            archive.release_applied(operation_id, request_id, members)
 
     def reconcile_request_return(self, record: Mapping[str, Any], *, error_category: str) -> None:
         usage = record.get("usage") or {}

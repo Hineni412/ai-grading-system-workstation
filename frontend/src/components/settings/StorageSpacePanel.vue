@@ -20,7 +20,7 @@ const expanded = ref<Record<string, boolean>>({})
 const groups = [
   { key: 'exam', label: '考试阅卷', categories: ['originals', 'grading_database', 'reports'] },
   { key: 'bank', label: '题库与训练', categories: ['question_bank', 'bank_database'] },
-  { key: 'system', label: '系统文件', categories: ['cache', 'backups', 'update_copies', 'other'] },
+  { key: 'system', label: '系统文件', categories: ['cache', 'backups', 'update_copies', 'local_grading_tasks', 'other'] },
 ]
 const categoryColors: Record<string, string> = {
   originals: 'var(--settings-space-originals)',
@@ -43,6 +43,7 @@ const categoryDescriptions: Record<string, string> = {
   backups: '可用来恢复数据，新备份成功后自动清理旧备份',
   update_copies: '更新或恢复时留下的数据库副本，成功后只保留最近一次',
   other: '样卷模板、配置、运行日志等',
+  local_grading_tasks: '用本地 agent 代替系统配置的模型批改答卷、给题目打标签时保存的资料',
 }
 const byKey = computed(() => new Map(props.storage.categories.map(c => [c.key, c])))
 const visibleGroups = computed(() => groups
