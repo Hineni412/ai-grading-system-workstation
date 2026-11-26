@@ -60,6 +60,7 @@ const resultsPage = ref<HTMLElement | null>(null)
 const matrixScroller = ref<HTMLElement | null>(null)
 const matrixCollapsed = ref(false)
 let pendingRestoration: ResultsViewState | null = null
+let returnLayoutObserver: MutationObserver | null = null
 const selectedStudent = ref<ResultsCenterStudent | null>(null)
 const studentPaperPanel = ref<InstanceType<typeof StudentPaperPanel> | null>(null)
 const paperRefresh = ref<'idle' | 'loading' | 'failed'>('idle')
@@ -367,7 +368,14 @@ function closePersonalReport(studentId: number) {
   readerStudentId.value = null
   highlightedStudentId.value = studentId
   const student = results.value?.students.find(s => s.student_id === studentId)
-  if (student) openStudentDrawer(student)
+  if (student) {
+    const reportButton = matrixScroller.value?.querySelector<HTMLElement>(
+      `tr[data-student-id="${studentId}"] .personal-report-status`,
+    )
+    const returnTarget = reportButton ?? drawerTrigger ?? matrixScroller.value
+    openStudentDrawer(student)
+    drawerTrigger = returnTarget
+  }
 }
 function reviewFromPersonalReport(studentId: number, questionId: string, reportSessionId: number) {
   const student = results.value?.students.find(s => s.student_id === studentId)
@@ -426,6 +434,7 @@ watch(
   () => sessionStore.selectedSessionId,
   (sessionId) => {
     closeStudentDrawer(false)
+    finishViewRestoration()
     const saved = resultsStore.viewState
     pendingRestoration = saved?.sessionId === sessionId && saved.fullPath === route.fullPath ? saved : null
     searchQuery.value = pendingRestoration?.searchQuery ?? ''
@@ -444,11 +453,12 @@ watch(
 
 function rememberView(): void {
   const sessionId = sessionStore.selectedSessionId
-  if (sessionId === null || activeTab.value !== 'details') return
+  if (sessionId === null) return
   const scroller = resultsPage.value?.parentElement
   resultsStore.viewState = {
     sessionId,
     fullPath: route.fullPath,
+    tabLabel: tabs.find(tab => tab.id === activeTab.value)?.label ?? '成绩中心',
     searchQuery: searchQuery.value,
     selectedClass: selectedClass.value,
     matrixSort: { ...matrixSort.value },
@@ -457,6 +467,12 @@ function rememberView(): void {
     matrixScrollTop: matrixScroller.value?.scrollTop ?? 0,
     matrixScrollLeft: matrixScroller.value?.scrollLeft ?? 0,
   }
+}
+
+function finishViewRestoration(): void {
+  pendingRestoration = null
+  returnLayoutObserver?.disconnect()
+  returnLayoutObserver = null
 }
 
 async function restoreViewPosition(): Promise<void> {
@@ -468,19 +484,34 @@ async function restoreViewPosition(): Promise<void> {
     if (!resultsPage.value || pendingRestoration !== saved) return
     const scroller = resultsPage.value.parentElement
     if (scroller) {
-      scroller.scrollTop = saved.scrollTop
-      scroller.scrollLeft = saved.scrollLeft
+      const restoringOverview = activeTab.value === 'overview'
+      const leavingViewMounted = restoringOverview && scroller.childElementCount > 1
+      if (!leavingViewMounted) {
+        scroller.scrollTop = saved.scrollTop
+        scroller.scrollLeft = saved.scrollLeft
+      }
+      // 旧页退出和总览内容陆续绘制都会改变可滚动的范围。
+      if (restoringOverview && (leavingViewMounted || scroller.scrollTop + 1 < saved.scrollTop)) {
+        if (!returnLayoutObserver) {
+          returnLayoutObserver = new MutationObserver(() => { void restoreViewPosition() })
+          returnLayoutObserver.observe(scroller, { childList: true, subtree: true })
+        }
+        return
+      }
     }
     if (matrixScroller.value) {
       matrixScroller.value.scrollTop = saved.matrixScrollTop
       matrixScroller.value.scrollLeft = saved.matrixScrollLeft
     }
-    pendingRestoration = null
+    finishViewRestoration()
   })
 }
 
-onBeforeRouteLeave(rememberView)
+onBeforeRouteLeave((to) => {
+  if (activeTab.value === 'details' || to.query.entry === 'results') rememberView()
+})
 onMounted(() => { void restoreViewPosition() })
+onBeforeUnmount(finishViewRestoration)
 watch(results, () => { void restoreViewPosition() }, { flush: 'post' })
 
 // 总览「看名单」直达：按总分升序排，覆盖默认排序但不覆盖视图恢复。
@@ -887,6 +918,9 @@ function closeStudentDrawer(restoreFocus = true): void {
     class="results-center"
     :class="{ 'results-center--matrix': activeTab === 'details' }"
     aria-labelledby="results-center-title"
+    @pointerdown.capture="finishViewRestoration"
+    @wheel.passive="finishViewRestoration"
+    @keydown.capture="finishViewRestoration"
   >
     <PageHeader title="成绩中心" title-id="results-center-title">
       <template #meta>

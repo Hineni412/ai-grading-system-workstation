@@ -115,7 +115,7 @@ onBeforeUnmount(() => {
   <AppDialog :open="true" title="学生个人报告" layout="fullscreen" hide-header :dismissible="false">
     <section class="personal-reader" data-testid="personal-report-reader">
       <header class="personal-reader__header">
-        <AppButton ref="back" variant="ghost" size="small" @click="emit('close', currentStudentId)">← 返回成绩明细（Esc）</AppButton>
+        <AppButton ref="back" variant="ghost" size="small" @click="emit('close', currentStudentId)">← 返回学生成绩（Esc）</AppButton>
         <div class="personal-reader__identity"><b>{{ student?.student_name }}</b><span>{{ student?.student_code }} · {{ student?.class_name }}</span></div>
         <span class="personal-reader__position">第 {{ position + 1 }} / {{ students.length }} 人<span>按当前排序和筛选</span></span>
         <AppButton :disabled="position <= 0" variant="secondary" size="small" @click="move(-1)">← 上一位</AppButton>

@@ -87,16 +87,19 @@ const { onKeydown, focusBatchScore } = useReviewKeyboard({
   onStudentNav: openStudentNav,
 })
 
+const resultsReturnView = computed(() => {
+  const saved = resultsStore.viewState
+  return saved?.sessionId === sessionStore.selectedSessionId ? saved : null
+})
 const resultsReturnPath = computed(() => {
   if (route.query.entry !== 'results') return null
-  const saved = resultsStore.viewState
-  if (saved && saved.sessionId === sessionStore.selectedSessionId) return saved.fullPath
+  if (resultsReturnView.value) return resultsReturnView.value.fullPath
   return router.resolve({
     path: '/results',
     query: { tab: 'details', ...(sessionStore.selectedSessionId === null ? {} : { session: String(sessionStore.selectedSessionId) }) },
   }).fullPath
 })
-const resultsReturnLabel = computed(() => (resultsReturnPath.value ? '成绩明细' : ''))
+const resultsReturnLabel = computed(() => resultsReturnPath.value ? resultsReturnView.value?.tabLabel ?? '成绩明细' : '')
 
 const isImportSession = ref(false)
 watch(() => sessionStore.selectedSessionId, async (sessionId) => {

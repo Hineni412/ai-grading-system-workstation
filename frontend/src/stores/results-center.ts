@@ -30,6 +30,7 @@ export interface ReviewNavigation {
 export interface ResultsViewState {
   sessionId: number
   fullPath: string
+  tabLabel: string
   searchQuery: string
   selectedClass: string | null
   matrixSort: {

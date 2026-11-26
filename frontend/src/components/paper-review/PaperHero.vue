@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import type { PaperReview, PaperDimension } from '../../api/paper-review'
 import { dimLine, pct, questionTypeName } from './display'
 const props = defineProps<{ review: PaperReview; cls: string }>()
 defineEmits<{ go: [id: string] }>()
 const openKey = ref<PaperDimension['key'] | null>(null)
+let dimensionTrigger: HTMLElement | SVGElement | null = null
 const open = computed(() => props.review.dimensions.find(d => d.key === openKey.value))
 const issueRows = computed(() => props.review.dimensions.flatMap(d => d.issues.map(issue => ({ key: d.key, name: d.name, issue }))))
 const naCount = computed(() => props.review.dimensions.filter(d => d.status === 'na').length)
@@ -35,8 +36,21 @@ const alphaLine = computed(() => {
   return `信度 α ${r.alpha.toFixed(2)} · ${r.alpha >= 0.8 ? '较好' : r.alpha >= 0.6 ? '可接受' : '偏低'}`
 })
 function partLabel(parent: string, part: string) { return part.startsWith(parent) ? part.slice(parent.length) : part }
-function openDim(key: PaperDimension['key']) { openKey.value = key }
-function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === key ? null : key }
+function openDim(key: PaperDimension['key'], event: Event) {
+  const trigger = event.currentTarget
+  dimensionTrigger = trigger instanceof HTMLElement || trigger instanceof SVGElement ? trigger : null
+  openKey.value = key
+}
+function toggle(key: PaperDimension['key'], event: Event) {
+  if (openKey.value === key) openKey.value = null
+  else openDim(key, event)
+}
+async function closeDim() {
+  openKey.value = null
+  const trigger = dimensionTrigger
+  await nextTick()
+  trigger?.focus()
+}
 </script>
 <template>
   <section class="pr-card pr-hero">
@@ -49,7 +63,7 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
             <polygon v-if="!naCount && axes.length" :points="radarPolygon" fill="color-mix(in srgb, var(--color-accent) 12%, transparent)" />
             <line v-for="edge in radarEdges" :key="edge.key" :x1="edge.from.x" :y1="edge.from.y" :x2="edge.to.x" :y2="edge.to.y" stroke="var(--color-accent)" stroke-width="1.6" />
           </g>
-          <g v-for="axis in axes" :key="axis.dimension.key" class="pr-axis" :class="{ on: openKey === axis.dimension.key }" tabindex="0" role="button" :aria-label="`${axis.dimension.name}：${statusNames[axis.dimension.status]}，查看详情`" :aria-expanded="openKey === axis.dimension.key" @click="toggle(axis.dimension.key)" @keydown.enter.prevent="toggle(axis.dimension.key)" @keydown.space.prevent="toggle(axis.dimension.key)">
+          <g v-for="axis in axes" :key="axis.dimension.key" class="pr-axis" :class="{ on: openKey === axis.dimension.key }" tabindex="0" role="button" :aria-label="`${axis.dimension.name}：${statusNames[axis.dimension.status]}，查看详情`" :aria-expanded="openKey === axis.dimension.key" @click="toggle(axis.dimension.key, $event)" @keydown.enter.prevent="toggle(axis.dimension.key, $event)" @keydown.space.prevent="toggle(axis.dimension.key, $event)">
             <circle v-if="axis.point" :cx="axis.point.x" :cy="axis.point.y" r="4" :fill="axis.dimension.status === 'ok' ? 'var(--color-success)' : 'var(--color-warning)'" stroke="var(--color-bg-surface)" stroke-width="1.5" />
             <text :x="axis.label.x" :y="axis.label.y + axis.labelDy" :text-anchor="axis.anchor" class="pr-axis-name">{{ axis.dimension.name }}</text>
             <text :x="axis.label.x" :y="axis.label.y + axis.labelDy + 17" :text-anchor="axis.anchor" class="pr-axis-status" :class="statusClasses[axis.dimension.status]">{{ statusNames[axis.dimension.status] }}</text>
@@ -71,21 +85,21 @@ function toggle(key: PaperDimension['key']) { openKey.value = openKey.value === 
         <p v-if="!issueRows.length" class="pr-hint">只表示六项检查都没有触发，不等于试卷没有可改进之处。</p>
         <div class="pr-issue-list">
           <div v-for="(row, i) in issueRows" :key="i" class="pr-issue-row">
-            <button class="pr-chip" @click="openDim(row.key)">{{ row.name }}</button>
+            <button class="pr-chip" @click="openDim(row.key, $event)">{{ row.name }}</button>
             <div class="pr-issue-text"><span>{{ row.issue.text }}</span><button v-for="id in row.issue.items" :key="id" class="pr-chip" @click="$emit('go', id)">{{ id }}</button></div>
           </div>
         </div>
       </div>
     </div>
     <div class="pr-dim-grid">
-      <button v-for="d in review.dimensions" :key="d.key" class="pr-dim-card" :class="{ on: openKey === d.key }" :aria-expanded="openKey === d.key" @click="toggle(d.key)">
+      <button v-for="d in review.dimensions" :key="d.key" class="pr-dim-card" :class="{ on: openKey === d.key }" :aria-expanded="openKey === d.key" @click="toggle(d.key, $event)">
         <span class="pr-dim-head"><b>{{ d.name }}</b><span class="pr-chip" :class="statusClasses[d.status]">{{ statusNames[d.status] }}</span></span>
         <span class="pr-dim-line" :title="dimLine(d)">{{ dimLine(d) }}</span>
       </button>
     </div>
   </section>
   <section v-if="open" class="pr-card pr-dim-panel">
-    <AppIconButton size="small" class="pr-close" label="关闭维度详情" @click="openKey = null"><X :size="16" aria-hidden="true" /></AppIconButton>
+    <AppIconButton size="small" class="pr-close" label="关闭维度详情" @click="closeDim"><X :size="16" aria-hidden="true" /></AppIconButton>
     <h3>{{ open.name }} · {{ statusNames[open.status] }}</h3>
     <p v-if="open.status === 'na'" class="pr-hint">该维度数据不足，未判定。</p>
     <template v-else-if="open.key === 'coverage'">
