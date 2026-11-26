@@ -157,7 +157,7 @@ function selectStep(step: string) {
   if (isImport && step === 'setup') { openPath('/sessions'); return }
   openPath(step === 'import' ? `/sessions/${id}/import`
     : step === 'setup' ? setupPath(id, readiness.value) : step === 'review' ? '/grading'
-    : step === 'results' ? '/results' : `/sessions/${id}/grading-run`)
+    : step === 'results' ? '/results' : `/sessions/${id}/grading-run?stage=${step}`)
 }
 async function selectExam(id: number, results: boolean) {
   if (!await switchSession(id)) return

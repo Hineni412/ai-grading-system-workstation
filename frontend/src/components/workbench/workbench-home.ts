@@ -83,7 +83,8 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
       preflightIssues && `${preflightIssues}，请在「答卷与预检」核对`,
       a.failed_papers && `${a.failed_papers} 份批改失败，请在「批改」查看`,
     ].filter(Boolean).join('。')
-    need.push(row('anomalies', '处理答卷异常', fact, '去考试批改', gradingPath))
+    need.push(row('anomalies', '处理答卷异常', fact, '去考试批改',
+      `${gradingPath}?stage=${preflightIssues ? 'prepare' : 'grade'}`))
   }
   const gradingActive = activeJobs(jobs).some(job => ['grading_run', 'grading'].includes(job.job_type)
     && Number(job.payload.session_id ?? job.result.session_id) === sessionId)
@@ -91,7 +92,7 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   const resumable = runState === 'paused' || runState === 'interrupted'
   if (!isImport && p && !gradingActive && (resumable
     || (!runState && p.matched_papers > 0 && p.graded_papers + p.failed_papers < p.matched_papers))) {
-    need.push(row('grade', '继续批改', `已批改 ${p.graded_papers}/${p.matched_papers} 份`, '继续批改', gradingPath))
+    need.push(row('grade', '继续批改', `已批改 ${p.graded_papers}/${p.matched_papers} 份`, '继续批改', `${gradingPath}?stage=grade`))
   }
   if (!isImport && r && r.item_count > 0) {
     need.push(row('review', `复核 ${r.item_count} 项评分`, `涉及 ${r.question_count} 道题`, '开始复核', '/grading'))

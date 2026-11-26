@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { TERMINAL_JOB_STATUSES } from '../api/jobs'
 import { fetchReviewQuestions, type ReviewQuestionSummary } from '../api/review'
@@ -26,6 +26,7 @@ import { useSessionStore } from '../stores/session'
 import '../styles/scan-grading.css'
 
 const route = useRoute()
+const router = useRouter()
 const store = useScanGradingStore()
 const resultsStore = useResultsCenterStore()
 const sessionStore = useSessionStore()
@@ -174,6 +175,11 @@ async function loadRoute(): Promise<void> {
   await store.load(id)
   if (request !== routeRequest) return
   restoringSession = null
+  // 仅在进入时定位工作台点选的步骤，后续仍按教师切换和批改进度显示。
+  if (typeof route.query.stage === 'string') {
+    selectStage(route.query.stage)
+    void router.replace({ query: { ...route.query, stage: undefined }, hash: route.hash })
+  }
   void loadInterventionSummary(id)
 }
 
