@@ -7,7 +7,7 @@ import type { TrainingPaperGroup, TrainingPaperSummary } from '../../api/trainin
 import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
 
 const props = defineProps<{ items: TrainingPaperSummary[]; selectedId: string; olderTotal?: number }>()
-const emit = defineEmits<{ select: [id: string]; loadMoreOlder: [] }>()
+const emit = defineEmits<{ select: [id: string, button?: HTMLButtonElement]; loadMoreOlder: [] }>()
 
 const FILTERS = [
   { id: 'todo', label: '待我处理' }, { id: 'active', label: '进行中' },
@@ -81,33 +81,33 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
       <template v-for="g in groups" :key="g.key">
         <section v-if="g.key !== 'older' && g.items.length" class="tpl__group">
           <h3 class="tpl__groupTitle">{{ g.title }}（{{ g.items.length }}）</h3>
-          <div v-for="p in g.items" :key="p.draft_id" class="tpl__item"
-            :class="{ 'is-selected': p.draft_id === selectedId }" @click="emit('select', p.draft_id)">
-            <div class="tpl__l1">
+          <button v-for="p in g.items" :key="p.draft_id" type="button" class="tpl__item"
+            :class="{ 'is-selected': p.draft_id === selectedId }" :aria-pressed="p.draft_id === selectedId" @click="emit('select', p.draft_id, $event.currentTarget as HTMLButtonElement)">
+            <span class="tpl__l1">
               <span class="tpl__tag" :class="{ 'tpl__tag--handout': p.kind === 'handout' }">{{ KIND_LABEL[p.kind] }}</span>
               <span class="tpl__who">{{ p.title }}</span>
               <span class="tpl__date">{{ dateOf(p) }}</span>
-            </div>
-            <div class="tpl__l2">
-              <span class="tpl__dots"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
+            </span>
+            <span class="tpl__l2">
+              <span class="tpl__dots" aria-hidden="true"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
               <span class="tpl__status" :class="`is-${PAPER_STAGES[p.stage].tone}`">{{ PAPER_STAGES[p.stage].label }}</span>
-            </div>
-          </div>
+            </span>
+          </button>
         </section>
         <details v-else-if="g.items.length" class="tpl__older" :open="g.items.some(p => p.draft_id === selectedId)">
           <summary>{{ g.title }}（{{ g.items.length }}）</summary>
-          <div v-for="p in g.items" :key="p.draft_id" class="tpl__item"
-            :class="{ 'is-selected': p.draft_id === selectedId }" @click="emit('select', p.draft_id)">
-            <div class="tpl__l1">
+          <button v-for="p in g.items" :key="p.draft_id" type="button" class="tpl__item"
+            :class="{ 'is-selected': p.draft_id === selectedId }" :aria-pressed="p.draft_id === selectedId" @click="emit('select', p.draft_id, $event.currentTarget as HTMLButtonElement)">
+            <span class="tpl__l1">
               <span class="tpl__tag" :class="{ 'tpl__tag--handout': p.kind === 'handout' }">{{ KIND_LABEL[p.kind] }}</span>
               <span class="tpl__who">{{ p.title }}</span>
               <span class="tpl__date">{{ dateOf(p) }}</span>
-            </div>
-            <div class="tpl__l2">
-              <span class="tpl__dots"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
+            </span>
+            <span class="tpl__l2">
+              <span class="tpl__dots" aria-hidden="true"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
               <span class="tpl__status" :class="`is-${PAPER_STAGES[p.stage].tone}`">{{ PAPER_STAGES[p.stage].label }}</span>
-            </div>
-          </div>
+            </span>
+          </button>
           <button v-if="olderMore > 0" type="button" class="tpl__more app-text-action" @click="emit('loadMoreOlder')">显示更多（还有 {{ olderMore }} 份）</button>
         </details>
       </template>
@@ -127,7 +127,7 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
 .tpl__older { margin-top: 4px; }
 .tpl__older summary { font-size: var(--font-size-caption); color: var(--color-text-muted); cursor: pointer; padding: 4px; }
 .tpl__more { display: block; width: 100%; margin-top: 4px; padding: 6px; border: 0; background: transparent; font: inherit; font-size: var(--font-size-caption); color: var(--color-accent); cursor: pointer; text-align: center; }
-.tpl__item { padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; }
+.tpl__item { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-panel); background: transparent; cursor: pointer; margin-bottom: 2px; text-align: start; }
 .tpl__item:hover { background: var(--color-bg-subtle); }
 .tpl__item.is-selected { background: var(--color-accent-subtle); box-shadow: inset 3px 0 0 var(--color-accent); }
 .tpl__l1 { display: flex; align-items: center; gap: 8px; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/design-system/AppButton.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
@@ -64,10 +64,15 @@ watch(selectedId, id => { void fetchDetail(id) }, { immediate: true })
 watch(() => route.query.item, v => {
   if (typeof v === 'string' && v !== selectedId.value) selectedId.value = v
 })
-function select(id: string) {
+async function select(id: string, button?: HTMLButtonElement) {
   selectedId.value = id
   const item = id || undefined
-  if (route.query.item !== item) router.replace({ query: { ...route.query, item } })
+  if (route.query.item === item) return
+  await router.replace({ query: { ...route.query, item } })
+  await nextTick()
+  if (selectedId.value === id && button?.isConnected && document.activeElement?.id === 'tps-title') {
+    button.focus({ preventScroll: true })
+  }
 }
 function openSelected() {
   if (selected.value) router.push(paperOpenPath(selected.value))

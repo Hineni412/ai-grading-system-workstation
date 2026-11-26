@@ -100,7 +100,9 @@ function unlearned(order: number) { return order > (selectedProgress.value?.orde
 const learnedChapters = computed(() => chapters.value.filter(chapter => !unlearned(chapter.order)))
 const unlearnedChapters = computed(() => learnedChapters.value.length ? chapters.value.filter(chapter => unlearned(chapter.order)) : [])
 const unlearnedOpen = ref(unlearnedChapters.value.some(chapter => rangeKeys.value.includes(chapter.knowledge_id) || chapter.sections.some(section => rangeKeys.value.includes(section.knowledge_id))))
-const visibleChapters = computed(() => [...learnedChapters.value, ...(unlearnedOpen.value ? unlearnedChapters.value : [])])
+const visibleChapters = computed(() => selectedProgress.value
+  ? [...learnedChapters.value, ...(unlearnedOpen.value ? unlearnedChapters.value : [])]
+  : chapters.value)
 const basisText = computed(() => !props.studentIds?.length ? '筛选结果为空，暂无统计'
   : props.basisSelected ? `按已选 ${props.studentIds.length} 人统计` : `未勾选学生，暂按筛出 ${props.studentIds.length} 人统计`)
 function selectLearned() {
@@ -113,16 +115,16 @@ function selectLearned() {
     <div class="paper-block-title"><span class="paper-block-no">2</span>训练范围
       <AppHelpTooltip label="图例与口径"><p><span v-for="tier in tiers" :key="tier" class="range-legend-item"><i :class="`tier-${tier}`" />{{ labels[tier] }}</span></p><p>每人取本节最弱档位；没有作答观测的学生不计入四档条。未学章节也可勾选。</p></AppHelpTooltip>
       <span class="range-title-actions">
-        <AppButton variant="ghost" size="small" @click="selectLearned">全选已学</AppButton>
+        <AppButton variant="ghost" size="small" :disabled="!learnedChapters.length" @click="selectLearned">全选已学</AppButton>
         <AppButton variant="ghost" size="small" :disabled="!rangeKeys.length" @click="rangeKeys = []">清空</AppButton>
       </span>
     </div>
     <p v-if="targetNames?.length" class="range-book-note">只练该{{ targetLabel || '训练目标' }}：{{ targetNames.join('、') }} <AppButton variant="ghost" @click="emit('clear-target')">改为整节</AppButton></p>
     <p v-if="purpose === 'wrong_book'" class="range-book-note">全册：全部错题（含未归属章节）；部分章节：仅所选范围。</p>
     <p class="range-stat-basis">{{ basisText }}</p>
-    <div v-for="chapter in visibleChapters" :key="chapter.id" class="range-chapter" :class="{ 'is-unlearned': unlearned(chapter.order) }">
+    <div v-for="chapter in visibleChapters" :key="chapter.id" class="range-chapter" :class="{ 'is-unlearned': selectedProgress && unlearned(chapter.order) }">
       <div class="range-row range-row-ch">
-        <label class="range-row-label"><TCheckbox :aria-label="`选择${chapter.label}`" :checked="chapterChecked(chapter)" @change="toggleChapter(chapter)" /><span>{{ chapter.label }}<small v-if="unlearned(chapter.order)" class="range-unlearned-label"> 未学</small></span></label>
+        <label class="range-row-label"><TCheckbox :aria-label="`选择${chapter.label}`" :checked="chapterChecked(chapter)" @change="toggleChapter(chapter)" /><span>{{ chapter.label }}<small v-if="selectedProgress && unlearned(chapter.order)" class="range-unlearned-label"> 未学</small></span></label>
         <div class="range-tier-bar" :aria-label="tiers.map(tier => `${labels[tier]} ${chapterStats(chapter).counts[tier]} 人`).join('，')"><i v-for="tier in tiers" :key="tier" :class="`tier-${tier}`" :style="{ flexGrow: chapterStats(chapter).counts[tier] }" /></div>
         <small class="range-count" :class="{ none: !chapterStats(chapter).total }">{{ chapterStats(chapter).total ? (chapterStats(chapter).counts.weak ? `明显薄弱 ${chapterStats(chapter).counts.weak} 人` : '') : '无作答' }}</small>
         <AppIconButton type="button" :label="`${expanded.includes(chapter.knowledge_id) ? '收起' : '展开'}${chapter.label}`" :aria-expanded="expanded.includes(chapter.knowledge_id)" variant="secondary" size="compact" class="range-caret" @click="toggleExpanded(chapter.knowledge_id)"><ChevronDown :size="14" aria-hidden="true" /></AppIconButton>

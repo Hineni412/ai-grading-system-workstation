@@ -67,7 +67,12 @@ const groupTitle = computed(() => knowledgeLeafLabel(knowledgeLabel.value)
   .replace(/^(?:题型|技能)[·：:]\s*/, '').trim() || '群体错题')
 const groupLocation = computed(() => knowledgeLabel.value.split(/[|｜/]/)
   .slice(0, -1).map(part => part.trim()).filter(Boolean).join(' · '))
-const backTarget = { name: 'knowledge-overview' }
+const backTarget = computed(() => ({
+  name: 'knowledge-overview',
+  ...(route.query.from === 'overview' && knowledgeKey.value
+    ? { query: { view: 'types', focus: knowledgeKey.value } }
+    : {}),
+}))
 const backDestination = '学情'
 
 const loadState = ref<'loading' | 'ready' | 'error'>('loading')
