@@ -42,6 +42,9 @@ import {
   resolvedItemScore,
 } from './results-overview'
 import {
+  invalidateStudentPaperData,
+  studentPaperDataFor,
+  unexpectedLosses,
   paperMarks,
   importedPaperMarks,
   paperPageTotal,
@@ -50,7 +53,6 @@ import {
   scoreStatusLabel,
   type PaperMark,
 } from './student-paper'
-import { invalidateWalkthroughData, unexpectedLosses, walkthroughDataFor } from './paper-walkthrough'
 import { invalidateSessionResults } from './session-results-cache'
 
 const props = defineProps<{
@@ -190,7 +192,7 @@ watch(selectedItem, (item) => {
   stepRubric.value = null
   if (!item) return
   const request = ++stepMarkRequest
-  const data = walkthroughDataFor(props.results)
+  const data = studentPaperDataFor(props.results)
   void Promise.all([
     data.items(item.question_id).then(
       (items) => items.find((entry) => entry.review_item_id === item.review_item_id) ?? null,
@@ -236,7 +238,7 @@ function ensureDeduction(item: ResultsCenterItem): void {
   deductionRequest += 1
   const request = deductionRequest
   deduction.value = { key: item.review_item_id, state: 'loading', text: null }
-  walkthroughDataFor(props.results).items(item.question_id)
+  studentPaperDataFor(props.results).items(item.question_id)
     .then((items) => {
       if (request !== deductionRequest) return
       const match = items.find(
@@ -397,7 +399,7 @@ async function loadReviewContext(item: ResultsCenterItem): Promise<boolean> {
     rubric: null,
     rubricFailed: false,
   }
-  const data = walkthroughDataFor(props.results)
+  const data = studentPaperDataFor(props.results)
   const [items, rubricResult] = await Promise.all([
     data.items(item.question_id).then(
       (items) => items,
@@ -453,7 +455,7 @@ async function submitReviewContext(): Promise<void> {
     const outcome = await draftStore.confirmSingle(item, draft)
     if (outcome === 'saved') {
       invalidateSessionResults(target.sessionId)
-      invalidateWalkthroughData(submittedResults)
+      invalidateStudentPaperData(submittedResults)
       if (isCurrent()) emit('saved', target, isCurrent)
     } else if (isCurrent()) submitFailed.value = outcome
   } finally {

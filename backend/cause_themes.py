@@ -529,7 +529,7 @@ def build_cause_overview(repositories: Any, session_id: int,
                     {"reason": reason,
                      "student_count": len(man["students"]),
                      "questions": [
-                         {"question_id": qid, "count": len(sids)}
+                         {"question_id": qid, "count": len(sids), "student_ids": sorted(sids)}
                          for qid, sids in sorted(
                              man["questions"].items(),
                              key=lambda kv: _natural_key(kv[0]))],

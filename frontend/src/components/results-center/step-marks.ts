@@ -163,7 +163,7 @@ export function hasStepMarks(item: ResolvedReviewItem | null | undefined): boole
   )
 }
 
-/** 教师已确认的卷面步骤分：revision 对齐才生效（同 PaperWalkthroughCard.steps）。 */
+/** 教师已确认的卷面步骤分：revision 对齐才生效。 */
 export function teacherStepsFor(item: ResolvedReviewItem): Record<string, number> | null {
   if (!item.teacher_locked) return null
   const review = item.metadata?.teacher_review

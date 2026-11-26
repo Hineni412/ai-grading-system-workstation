@@ -40,7 +40,7 @@ pwsh -NoLogo -NoProfile -File .\docs\requests\post-exam-review-prototype-2026103
 | 复用候选 | 本次采用的含义 | 本次不能直接复用的部分 |
 | --- | --- | --- |
 | [试题诊断](../../../frontend/src/components/results-center/ClassAnalysisPanel.vue) | 原题、选择和填空的失分作答归组、已保存的错因证据、逐点记录 | 原组件绑定正式成绩和接口；不能用原型数据替换其应用状态 |
-| [看卷10分钟](../../../frontend/src/components/results-center/PaperWalkthrough.vue) | 原题、具体作答和依据并读；按学生切换；不计时，不自动改分 | 当前看卷用于教师抽查，不是课堂课件；本次证据窗口也没有冒充完整的四类抽卡功能 |
+| 原型设计时的“看卷 10 分钟” | 原题、具体作答和依据并读；按学生切换；不计时，不自动改分 | 当时的看卷页用于教师抽查，不是课堂课件；本次证据窗口也没有冒充完整的四类抽卡功能 |
 | [班级组卷与训练](../../product/KNOWLEDGE_AND_TRAINING.md) | 练习与无分判定点关联；训练卷审核、打印、回收、复核与发布边界 | 未连接题库、推荐器或冻结训练卷；只预览人工预设的练习与学生范围 |
 | [项目样式](../../ui/STYLE.md)、[视觉令牌](../../../frontend/src/styles/tokens.css) | 冷白、鸢尾蓝、灰蓝边框、字号、控件圆角和状态颜色 | 复制一份令牌到原型目录；不引用或构建正式前端 |
 

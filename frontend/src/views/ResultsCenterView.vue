@@ -20,7 +20,7 @@ import ClassAnalysisPanel from '../components/results-center/ClassAnalysisPanel.
 import CauseAnalysisPanel from '../components/results-center/CauseAnalysisPanel.vue'
 import ResultsOverviewPanel from '../components/results-center/ResultsOverviewPanel.vue'
 import StudentPaperPanel from '../components/results-center/StudentPaperPanel.vue'
-import { scoreStatusLabel } from '../components/results-center/student-paper'
+import { invalidateStudentPaperData, scoreStatusLabel } from '../components/results-center/student-paper'
 import {
   classRanksOf,
   combinedGroupMembers,
@@ -37,7 +37,6 @@ import { Input } from '../components/ui/input'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { useResultsCenterStore, type ResultsViewState } from '../stores/results-center'
 import type { ReviewTarget } from '../stores/review-drafts'
-import { invalidateWalkthroughData } from '../components/results-center/paper-walkthrough'
 import { useSessionStore } from '../stores/session'
 import FileCenterView from './FileCenterView.vue'
 import PaperReviewPanel from '../components/paper-review/PaperReviewPanel.vue'
@@ -795,7 +794,7 @@ async function refreshStudentPaper(retry = false): Promise<void> {
   const inSameDrawer = () => version === paperRefreshVersion
     && sessionStore.selectedSessionId === sessionId && selectedStudent.value?.student_id === studentId
   paperRefresh.value = 'loading'
-  if (retry && results.value) invalidateWalkthroughData(results.value)
+  if (retry && results.value) invalidateStudentPaperData(results.value)
   try {
     const outcome = retry ? await resultsStore.load(sessionId) : await resultsStore.ensure(sessionId)
     if (!inSameDrawer()) return

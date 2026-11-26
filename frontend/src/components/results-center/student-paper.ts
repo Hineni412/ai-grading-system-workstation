@@ -1,5 +1,13 @@
+import {
+  fetchReviewItems,
+  fetchReviewRubric,
+  resolveReviewItem,
+  type ResolvedReviewItem,
+  type ReviewRubricSection,
+} from '../../api/review'
 import type {
   ResultsCenterItem,
+  ResultsCenterResponse,
   ResultsCenterStudent,
   ResultsScoreStatus,
 } from '../../api/results-center'
@@ -8,7 +16,7 @@ import {
   type Region,
   type RegionWorkspace,
 } from '../../api/template-regions'
-import { resolvedItemScore, subQuestionOf } from './results-overview'
+import { medianOf, resolvedItemScore, studentRate, subQuestionOf } from './results-overview'
 import type { ImportCardPage } from '../../api/score-import'
 
 export type PaperMarkState = 'full' | 'partial' | 'zero' | 'pending'
@@ -170,4 +178,106 @@ export function regionWorkspaceFor(sessionId: number): Promise<RegionWorkspace> 
 
 export function resetRegionWorkspaceCache(): void {
   workspacePromises.clear()
+}
+
+export interface StudentPaperData {
+  items: (questionId: string) => Promise<ResolvedReviewItem[]>
+  rubric: (questionId: string) => Promise<ReviewRubricSection | null>
+}
+
+// 一份成绩快照共享加载中的请求与结果；新快照自然使用新缓存。
+const dataCaches = new WeakMap<ResultsCenterResponse, StudentPaperData>()
+const CACHE_TTL_MS = 60_000
+const CACHE_MAX_QUESTIONS = 16
+
+export function studentPaperDataFor(results: ResultsCenterResponse): StudentPaperData {
+  const cached = dataCaches.get(results)
+  if (cached) return cached
+  function loader<T>(load: (qid: string) => Promise<T>): (qid: string) => Promise<T> {
+    const entries = new Map<string, { promise: Promise<T>; expires: number }>()
+    return (qid) => {
+      const entry = entries.get(qid)
+      if (entry && entry.expires > Date.now()) return entry.promise
+      entries.delete(qid)
+      const promise = load(qid)
+      entries.set(qid, { promise, expires: Date.now() + CACHE_TTL_MS })
+      if (entries.size > CACHE_MAX_QUESTIONS) entries.delete(entries.keys().next().value!)
+      void promise.catch(() => {
+        if (entries.get(qid)?.promise === promise) entries.delete(qid)
+      })
+      return promise
+    }
+  }
+  const cache: StudentPaperData = {
+    items: loader((qid) => fetchReviewItems(results.session_id, qid, { scope: 'all' })
+      .then((items) => items.map(resolveReviewItem))),
+    rubric: loader((qid) => fetchReviewRubric(results.session_id, qid)),
+  }
+  dataCaches.set(results, cache)
+  return cache
+}
+
+export function invalidateStudentPaperData(results: ResultsCenterResponse): void {
+  dataCaches.delete(results)
+}
+
+function itemOf(
+  student: ResultsCenterStudent,
+  questionId: string,
+): ResultsCenterItem | null {
+  return student.items.find((item) => item.question_id === questionId) ?? null
+}
+
+export interface UnexpectedLoss {
+  questionId: string
+  score: number
+  maxScore: number
+  /** 本班已给分学生中的满分比例 */
+  fullFraction: number
+  key: number
+}
+
+/**
+ * 意外失分的逐题条件：本班满分比例 ≥75%，该生本题未拿满，
+ * 且总分得分率不低于本班中位。按 满分比例×失分比例 降序。
+ * 传入该生本班的完整学生列表。
+ */
+export function unexpectedLosses(
+  student: ResultsCenterStudent,
+  classCompleteStudents: readonly ResultsCenterStudent[],
+): UnexpectedLoss[] {
+  const rate = studentRate(student)
+  const median = medianOf(
+    classCompleteStudents
+      .map(studentRate)
+      .filter((value): value is number => value !== null),
+  )
+  if (rate === null || median === null || rate < median) return []
+  const out: UnexpectedLoss[] = []
+  for (const item of student.items) {
+    const score = resolvedItemScore(item)
+    if (score === null || item.max_score <= 0 || score >= item.max_score) continue
+    let resolved = 0
+    let full = 0
+    for (const peer of classCompleteStudents) {
+      if (peer.student_id === student.student_id) continue
+      const peerItem = itemOf(peer, item.question_id)
+      const peerScore = resolvedItemScore(peerItem)
+      if (peerScore === null || peerItem === null) continue
+      resolved += 1
+      if (peerItem.max_score > 0 && peerScore >= peerItem.max_score) full += 1
+    }
+    // 学生自己也算在分母里（满分比例 = 本班满分人数 / 已给分人数）
+    resolved += 1
+    const fullFraction = resolved > 0 ? full / resolved : 0
+    if (fullFraction < 0.75) continue
+    out.push({
+      questionId: item.question_id,
+      score,
+      maxScore: item.max_score,
+      fullFraction,
+      key: fullFraction * ((item.max_score - score) / item.max_score),
+    })
+  }
+  return out.sort((left, right) => right.key - left.key)
 }

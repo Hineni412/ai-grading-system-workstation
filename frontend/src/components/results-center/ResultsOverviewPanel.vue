@@ -7,10 +7,10 @@ const reviewNotesCache = new Map<number, AnalysisReviewNoteItem[]>()
 
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 
 import {
   classAnalysisApi,
@@ -32,8 +32,7 @@ import {
   rememberClassAnalysis,
 } from './class-analysis-cache'
 import { comparisonResultsRevision, loadComparisonResults } from './comparison-results-cache'
-import PaperWalkthrough from './PaperWalkthrough.vue'
-import { walkthroughDataFor } from './paper-walkthrough'
+import OverviewFindings from './OverviewFindings.vue'
 import {
   OVERVIEW_BANDS,
   classDelta,
@@ -51,7 +50,6 @@ import {
   formatScore,
   groupRateFor,
   groupStructureFor,
-  isCompleteStudent,
   lineCrossings,
   questionRatesFor,
   rankChangeGroups,
@@ -76,14 +74,13 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'open-student': [studentId: number]
+  'open-student': [studentId: number, itemKey?: string, event?: MouseEvent]
   'open-question': [questionId: string, className: string | null]
   'open-review': [scope: 'teacher_pending' | 'all']
   'update:scope': [scope: string | null]
 }>()
 
 const router = useRouter()
-const route = useRoute()
 const sessionStore = useSessionStore()
 const jobStore = useJobStore()
 
@@ -367,7 +364,7 @@ const sortOptions = computed<{ id: QuestionSort; label: string }[]>(() => {
   return options
 })
 
-const questionRows = computed<QuestionRow[]>(() => {
+const questionsInOrder = computed<QuestionRow[]>(() => {
   const analysisById = new Map(
     (scopeAnalysisQuestions.value ?? []).map(
       (question) => [question.question_id, question] as const,
@@ -444,6 +441,11 @@ const questionRows = computed<QuestionRow[]>(() => {
       classRateGap: classRateGapOf(classRates.map((entry) => entry.rate)),
     }
   })
+  return rows
+})
+
+const questionRows = computed(() => {
+  const rows = [...questionsInOrder.value]
   if (sortBy.value === 'rate') {
     rows.sort(compareByRate)
   } else if (sortBy.value === 'zero') {
@@ -890,77 +892,16 @@ function openReviewNote(note: AnalysisReviewNoteItem): void {
   })
 }
 
-// ---- 看卷 10 分钟 ----
-const WALKTHROUGH_RESUME_KEY = 'ai-grading:paper-walkthrough:v1'
-const walkthroughOpen = ref(false)
-const isImportSession = computed(
-  () => sessionStore.currentSession?.kind === 'zhixue_import',
-)
-const walkthroughData = computed(() => walkthroughDataFor(props.results))
-const walkthroughResumeIndex = ref<number | undefined>(undefined)
-const walkthroughAvailable = computed(() => (
-  !isImportSession.value && studentsInScope.value.some(isCompleteStudent)
-))
-const previousScopeStudents = computed(() => {
-  if (!previousResults.value) return null
-  return scope.value === null
-    ? previousResults.value.students
-    : previousResults.value.students.filter(
-      (student) => (student.class_name ?? '') === scope.value,
-    )
-})
-const walkthroughScopeLabel = computed(() => (
-  scope.value === null ? '全部班级' : classDisplayLabel(scope.value)
-))
-// 班级分析与对比考试数据到位前不允许开看卷，否则错法分组/名次变化会缺类
-const walkthroughReady = computed(() => (
-  (analysisState.value === 'ready' || analysisState.value === 'error')
-  && previousState.value !== 'loading'
-))
-
-function openWalkthrough(): void {
-  walkthroughResumeIndex.value = undefined
-  walkthroughOpen.value = true
+const isImportSession = computed(() => sessionStore.currentSession?.kind === 'zhixue_import')
+const rateList = ref<HTMLOListElement | null>(null)
+const ratesExpanded = ref(true)
+async function locateRate(qid: string): Promise<void> {
+  ratesExpanded.value = true
+  await nextTick()
+  const row = rateList.value?.querySelector<HTMLElement>(`[data-question-id="${CSS.escape(qid)}"]`)
+  row?.focus({ preventScroll: true })
+  row?.scrollIntoView({ block: 'center' })
 }
-
-// 首页入口只在本次参数请求就绪后打开一次；关闭后不再次自动打开。
-watch([() => route.query.open, walkthroughAvailable, walkthroughReady], ([open, available, ready]) => {
-  if (open !== 'walkthrough' || !available || !ready) return
-  openWalkthrough()
-  const query = { ...route.query }
-  delete query.open
-  void router.replace({ query })
-}, { immediate: true })
-
-onMounted(() => {
-  let saved: { sessionId?: number; scope?: string | null; index?: number } | null = null
-  try {
-    const raw = sessionStorage.getItem(WALKTHROUGH_RESUME_KEY)
-    if (!raw) return
-    saved = JSON.parse(raw) as { sessionId?: number; scope?: string | null; index?: number }
-    sessionStorage.removeItem(WALKTHROUGH_RESUME_KEY)
-  } catch { return }
-  if (!saved || saved.sessionId !== props.sessionId) return
-  const targetScope = saved.scope === undefined ? null : saved.scope
-  if (targetScope !== null && !classKeys.value.includes(targetScope)) return
-  if (targetScope !== scope.value) emit('update:scope', targetScope)
-  // 等该范围的分析与对比数据就绪后再恢复；考试切换则放弃
-  const tryResume = (): boolean => {
-    if (props.sessionId !== saved!.sessionId) return true
-    if (!walkthroughReady.value || scope.value !== targetScope) return false
-    if (!walkthroughAvailable.value) return true
-    walkthroughResumeIndex.value = typeof saved!.index === 'number'
-      ? saved!.index
-      : undefined
-    walkthroughOpen.value = true
-    return true
-  }
-  if (tryResume()) return
-  const stop = watch(
-    [walkthroughReady, scope, () => props.sessionId],
-    () => { if (tryResume()) stop() },
-  )
-})
 </script>
 
 <template>
@@ -987,25 +928,11 @@ onMounted(() => {
               variant="secondary"
               @click="emit('open-review', 'teacher_pending')"
             >去复核</AppButton>
-            <AppButton
-              v-if="walkthroughAvailable"
-              variant="secondary"
-              :disabled="!walkthroughReady"
-              :title="walkthroughReady ? undefined : '正在准备数据…'"
-              @click="openWalkthrough"
-            >看卷 10 分钟</AppButton>
           </template>
           <template v-else>
             <span class="overview__todo-text">
               复核 · 已全部确认（教师确认 {{ results.summary.teacher_final_item_count }} · AI 评分 {{ results.summary.ai_ready_item_count }}）
             </span>
-            <AppButton
-              v-if="walkthroughAvailable"
-              variant="primary"
-              :disabled="!walkthroughReady"
-              :title="walkthroughReady ? undefined : '正在准备数据…'"
-              @click="openWalkthrough"
-            >看卷 10 分钟</AppButton>
             <AppButton
               variant="secondary"
               @click="emit('open-review', 'all')"
@@ -1407,10 +1334,18 @@ onMounted(() => {
     </section>
     </div>
 
+    <OverviewFindings
+      :session-id="sessionId" :scope="scope" :revision="revision"
+      :rows="questionsInOrder" :students="studentsInScope"
+      @open-student="(sid, key, event) => emit('open-student', sid, key, event)"
+      @locate="locateRate"
+    />
+
     <section class="overview__section" aria-labelledby="overview-questions-title">
       <div class="overview__section-head">
         <h2 id="overview-questions-title" class="overview__title">题目得分率</h2>
-        <div class="overview__sort" role="group" aria-label="题目排序">
+        <AppButton size="small" variant="disclosure" :aria-expanded="ratesExpanded" aria-controls="overview-rate-list" @click="ratesExpanded = !ratesExpanded">{{ ratesExpanded ? '收起全表' : '展开全表' }}</AppButton>
+        <div v-if="ratesExpanded" class="overview__sort" role="group" aria-label="题目排序">
           <button
             v-for="option in sortOptions"
             :key="option.id"
@@ -1421,7 +1356,7 @@ onMounted(() => {
           >{{ option.label }}</button>
         </div>
       </div>
-      <ol class="overview__questions">
+      <ol v-show="ratesExpanded" id="overview-rate-list" ref="rateList" class="overview__questions">
         <li v-for="row in questionRows" :key="row.questionId">
           <button
             type="button"
@@ -1495,21 +1430,6 @@ onMounted(() => {
         </li>
       </ol>
     </section>
-
-    <PaperWalkthrough
-      v-if="walkthroughOpen"
-      :session-id="sessionId"
-      :scope-key="scope"
-      :scope-label="walkthroughScopeLabel"
-      :students="studentsInScope"
-      :question-ids="questionIds"
-      :analysis-questions="scopeAnalysisQuestions"
-      :previous-students="previousScopeStudents"
-      :pending-count="reviewPending"
-      :initial-index="walkthroughResumeIndex"
-      :data-cache="walkthroughData"
-      @close="walkthroughOpen = false"
-    />
 
   </div>
 </template>
