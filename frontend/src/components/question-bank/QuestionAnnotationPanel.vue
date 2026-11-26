@@ -9,6 +9,7 @@ import {
   knowledgeLeafLabel,
   type QuestionBankListItem,
   type EssayPart,
+  type EssayTask,
   type QuestionSolutionEvidenceResponse,
   QUESTION_BANK_TAG_TYPES,
   questionBankApi,
@@ -81,6 +82,12 @@ function mappedPatterns(pointId: string) {
   return (store.detail?.error_patterns ?? []).filter(item => item.trigger_kind === 'step' && item.trigger_value === pointId)
 }
 function attributeTags(type: string) { return (store.detail?.tags ?? []).filter(tag => tag.tag_type === type).map(tag => tag.tag_value) }
+function essayTaskLabel(task: EssayTask): string {
+  const basis = task.basis.trim()
+  const target = task.kind === '求指定量' ? basis.match(/(?:^|[。；])\s*所求对象为([^。；\n]+)/)?.[1]?.trim() || basis : ''
+  return [target || task.kind, task.object, task.tool, task.grid && '格点', task.application && (task.purpose || '实际应用')]
+    .filter(Boolean).join(' · ')
+}
 function typeLabel(label: string): string {
   return knowledgeLeafLabel(label).replace(/^题型[·：:]\s*/, '')
 }
@@ -621,7 +628,10 @@ watch(() => store.selectedQuestionId, () => {
                 <details v-if="store.detail.essay_parts?.length" class="qb-essay-facts"><summary>逐问解答任务</summary>
                   <div v-for="part in store.detail.essay_parts" :key="part.part_id" class="qb-tagpanel__row">
                     <strong class="qb-tagpanel__label">{{ part.label }}</strong><div>
-                      <p v-for="(task, index) in part.tasks" :key="index">{{ [task.kind, task.object, task.tool, task.grid && '格点', task.application && (task.purpose || '实际应用')].filter(Boolean).join(' · ') }}<br><small class="qb-help">{{ task.basis }}</small></p>
+                      <p v-for="(task, index) in part.tasks" :key="index" :title="task.kind === '求指定量' ? task.basis : undefined">
+                        {{ essayTaskLabel(task) }}
+                        <template v-if="task.kind !== '求指定量'"><br><small class="qb-help">{{ task.basis }}</small></template>
+                      </p>
                       <small v-if="part.pending_reason" class="qb-warning">{{ part.pending_reason }}</small>
                       <small v-if="part.source" class="qb-help">{{ ({ manual: '教师修订', ai: 'AI 判断', local: '本地整理' } as Record<string, string>)[part.source] }}</small>
                     </div>
