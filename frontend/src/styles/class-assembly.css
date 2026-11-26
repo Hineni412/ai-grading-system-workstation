@@ -105,6 +105,14 @@
 .ca-skill-group{font-size:var(--font-size-caption);margin:10px 0 6px;color:var(--color-text-muted)}
 .class-assembly button:disabled{cursor:default;opacity:.5}
 .ca-candidate .question-content{max-width:100%;overflow-x:auto}
+@media (min-width: 981px) {
+  .class-assembly { display: flex; flex-direction: column; overflow: hidden; }
+  .ca-scope, .ca-scope-note, .ca-head, .need-filters { flex: none; }
+  .ca-columns { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .ca-needs, .ca-matching, .ca-needs > .ca-body { display: flex; flex-direction: column; min-height: 0; }
+  .ca-need-list { min-height: 0; max-height: none; }
+  .ca-matching > .ca-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+}
 @media(max-width:1150px){.ca-columns{grid-template-columns:minmax(220px,.8fr) minmax(280px,1.3fr);gap:10px}.ca-body{padding:10px}}
 @media(max-width:980px){.ca-columns{grid-template-columns:1fr}.ca-need-list{max-height:330px}.class-assembly{overflow:visible}}
 

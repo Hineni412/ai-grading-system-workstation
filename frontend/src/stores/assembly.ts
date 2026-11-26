@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 import {
@@ -80,6 +80,7 @@ function safeMessage(error: unknown): string {
 }
 
 export const useAssemblyStore = defineStore('assembly', () => {
+  const jobs = useJobStore()
   const draft = ref<AssemblyDraft>(emptyDraft())
   const questions = ref<AssemblyQuestion[]>([])
   const missingQuestionIds = ref<number[]>([])
@@ -90,6 +91,8 @@ export const useAssemblyStore = defineStore('assembly', () => {
   const saveState = ref<AssemblySaveState>('idle')
   const message = ref('')
   const exportJobId = ref<number | null>(null)
+  const exportJob = computed(() => exportJobId.value === null ? null : jobs.jobs[exportJobId.value] ?? null)
+  const refreshingExportDraft = ref(false)
   const trainingSource = ref<{ revision: string; draftId: string } | null>(null)
   try { trainingSource.value = JSON.parse(sessionStorage.getItem('assembly:training-source') ?? 'null') } catch { /* Empty session. */ }
   const trainingDraftId = computed(() => trainingSource.value?.revision === draft.value.revision ? trainingSource.value.draftId : '')
@@ -110,7 +113,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
     0,
   ))
   const selectedQuestionCount = computed(() => draft.value.order_ids.length)
-  const canExport = computed(() => selectedQuestionCount.value > 0 && saveState.value === 'idle')
+  const canExport = computed(() => selectedQuestionCount.value > 0 && saveState.value === 'idle' && !refreshingExportDraft.value)
 
   function configure(next?: Partial<AssemblyStoreDependencies>): void {
     dependencies = { ...defaultDependencies, ...next }
@@ -191,6 +194,34 @@ export const useAssemblyStore = defineStore('assembly', () => {
       message.value = safeMessage(error)
     }
   }
+
+  async function finishExport(job: JobResponse): Promise<void> {
+    void loadRecords()
+    const previous = draft.value
+    if (job.result.draft_cleared !== true || job.payload.draft_revision !== previous.revision || saveState.value !== 'idle') return
+
+    refreshingExportDraft.value = true
+    try {
+      const current = await dependencies.api.getDraft()
+      // A save or record restore started during the read owns the draft.
+      if (draft.value !== previous || saveState.value !== 'idle') return
+      draft.value = current
+      loadState.value = current.order_ids.length ? 'ready' : 'empty'
+      await loadQuestions()
+    } catch (error) {
+      if (draft.value === previous && saveState.value === 'idle') message.value = safeMessage(error)
+    } finally {
+      refreshingExportDraft.value = false
+    }
+  }
+
+  watch(
+    () => exportJob.value?.status === 'succeeded' ? exportJob.value.id : null,
+    (id) => {
+      const job = id === null ? null : jobs.jobs[id]
+      if (job) void finishExport(job)
+    },
+  )
 
   // Draft saves are optimistic and serialized: every edit applies to the UI
   // at once, then a single in-flight PUT persists the latest draft. Edits
@@ -429,7 +460,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
         format,
       )
       exportJobId.value = job.id
-      useJobStore().track(job)
+      jobs.track(job)
       return job
     } catch (error) {
       message.value = safeMessage(error)
@@ -445,7 +476,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
     try {
       const job = await dependencies.api.retryExport(jobId)
       exportJobId.value = job.id
-      useJobStore().track(job)
+      jobs.track(job)
       return job
     } catch (error) {
       message.value = safeMessage(error)
@@ -496,7 +527,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
     recordsState,
     saveState,
     message,
-    exportJobId,
+    exportJob,
     trainingDraftId,
     rememberTrainingDraft,
     submitting,

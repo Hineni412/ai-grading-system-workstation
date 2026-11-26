@@ -32,6 +32,7 @@ const needChapters=ref<string[]>([]), uncoveredOnly=ref(false), noskillOpen=ref(
 const relMoreOpen=ref(false), origCollapsed=ref(false)
 const relative=ref(''), quickBusy=ref(false), blocked=ref<Record<number,string>>({}), replacingId=ref<number|null>(null)
 const original=ref<AssemblyQuestion|null>(null), leftList=ref<HTMLElement|null>(null)
+const matchingBody=ref<HTMLElement|null>(null)
 const activeOriginalKey=ref(''), selectedNoSkillKey=ref(''), selectedOutSkillKey=ref('')
 const relativeQuestions=ref<AssemblyQuestion[]>([]), relativeLimit=ref(12), relativeLoading=ref(false)
 const basketOpen=assemblyBasketOpen
@@ -124,6 +125,9 @@ const activeItem=computed<SkillItem|null>(()=>{
 const activeOutOfVolume=computed(()=>activeItem.value?.outOfVolume===true)
 const showCandidates = computed(() => !selectedNoSkill.value && !activeOutOfVolume.value)
 const selectedId=computed(()=>selectedNoSkillKey.value||selectedOutSkillKey.value||assistant.selectedKey)
+watch([selectedId,activeOriginalKey],()=>{
+ if(matchingBody.value)matchingBody.value.scrollTop=0
+})
 function itemId(item:NeedItem){return item.kind==='skill'?item.item.key:item.q.key}
 async function selectItem(item:NeedItem){relative.value='';originalExpanded.value=false;replacingId.value=null;relMoreOpen.value=false
  if(item.kind==='question'){noskillOpen.value=true;selectedNoSkillKey.value=item.q.key;selectedOutSkillKey.value='';activeOriginalKey.value=item.q.key;return}
@@ -345,6 +349,9 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
 
 <template>
 <section class="class-assembly" aria-label="班级组卷">
+ <StatePanel v-if="curriculum.loadState === 'ready' && !curriculum.selectedVolumeId"
+   kind="empty" title="请选择教学学期" description="打开侧栏的“当前考试”，选择教学学期后查看所选班级的失分题。" />
+ <template v-else>
  <div class="ca-scope ca-panel">
   <div class="ca-scope-row">
     <div class="app-class-checkboxes" role="group" aria-label="组卷班级（可多选）">
@@ -357,7 +364,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         :title="selectedClasses.length === 1 && selectedClasses.includes(name) ? '至少保留一个班级' : undefined"
         @change="toggleClass(name)">{{ classLabel(name) }}</TCheckbox>
     </div>
-    <span class="ca-muted">合计 {{assistant.examResult?.student_count??assistant.result?.student_count??'—'}} 人</span>
+    <span class="ca-muted">名册 {{assistant.examResult?.student_count??assistant.result?.student_count??'—'}} 人</span>
     <span class="ca-scope-basis ca-muted">{{curriculum.selectedVolume?.label??'本学期'}} · 全部考试<template v-if="assistant.examState==='ready'">（{{exams.length}} 场）</template>与已发布训练</span>
     <template v-if="assistant.publicationPending && assistant.examState !== 'error'">
       <span class="ca-refresh-pill" role="status">{{exams.length || assistant.result ? '当前显示上次依据' : '等待考试依据发布'}}</span>
@@ -384,7 +391,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <StatePanel v-if="assistant.examState === 'ready' && !assistant.publicationPending && !needFlat.length" kind="empty" compact title="当前依据下没有符合条件的失分题，可调整筛选。" />
     <p class="ca-muted ca-local">本地筛选 · 无模型费用</p>
   </div></section>
-  <section class="ca-panel ca-matching" aria-label="配题"><header class="ca-head"><h2>配题</h2><span v-if="replacingId" class="ca-muted">请选择替换题</span></header><div class="ca-body">
+  <section class="ca-panel ca-matching" aria-label="配题"><header class="ca-head"><h2>配题</h2><span v-if="replacingId" class="ca-muted">请选择替换题</span></header><div ref="matchingBody" class="ca-body">
     <template v-if="activeItem"><div class="ca-pt-head"><strong>{{activeItem.name}}</strong><span class="ca-muted">{{activeItem.section}} · {{activeItem.weak===null?'—':activeItem.weak}} 人需关注 / {{activeItem.evidence===null?'—':activeItem.evidence}} 人有证据</span></div>
     <div v-if="activeItem.related.length" class="ca-rel-strip"><span class="ca-rel-label">相关失分题</span><span class="ca-rel-scroll"><button v-for="q in activeItem.related.slice(0,3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q)">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span><span v-if="activeItem.related.length>3" class="ca-rel-more"><button type="button" class="ca-rel-chip ca-rel-chip--more" @click.stop="relMoreOpen=!relMoreOpen">+{{activeItem.related.length-3}} 道</button><span v-if="relMoreOpen" class="ca-pop ca-rel-pop"><button v-for="q in activeItem.related.slice(3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q);relMoreOpen=false">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span></span></div>
     <p v-else class="ca-muted">本学期考试中无相关失分题</p></template>
@@ -442,7 +449,8 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     </article>
     <AppButton v-if="hasMore" :disabled="busy||assistant.loadingMore" variant="secondary" @click="moreCandidates()">{{assistant.loadingMore?'读取中…':'显示更多候选题'}}</AppButton></template>
   </div></section>
-  <QuestionBasketDrawer v-model:open="basketOpen" context="class" :covered="coveredCount" :total="failingQs.length" @replace="switchSource" @proceed="proceed" />
  </div>
+ </template>
+ <QuestionBasketDrawer v-model:open="basketOpen" context="class" :covered="coveredCount" :total="failingQs.length" @replace="switchSource" @proceed="proceed" />
 </section>
 </template>

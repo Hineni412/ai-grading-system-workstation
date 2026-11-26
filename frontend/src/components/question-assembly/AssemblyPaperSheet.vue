@@ -360,7 +360,7 @@ onBeforeUnmount(() => observer?.disconnect())
               <QuestionAnswerPreview :title="`试卷第 ${displayIndexById.get(question.id)} 题`" :question="question" />
             </div>
           </div>
-          <p v-if="!section.questions.length && (section.id !== 'all' || !missingQuestions.length)" class="aps-empty">拖到这里</p>
+          <p v-if="(variant === 'drawer' || displayQuestions.length) && !section.questions.length && (section.id !== 'all' || !missingQuestions.length)" class="aps-empty">拖到这里</p>
           <button
             v-if="section.questions.length > visibleCount(section.id)"
             type="button"

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type QuestionBankDetail, type QuestionBankListResponse } from '../api/question-bank';
 import { assemblyApi, type AssemblyDraft } from '../api/assembly';
 import { ApiError } from '../api/errors';
+import type { JobResponse } from '../api/jobs';
 
 function page(
   keyword: string,
@@ -129,8 +130,9 @@ describe('assembly draft save queue', () => {
     for (let i = 0; i < 10; i += 1) await Promise.resolve()
   }
 
-  it('applies edits immediately, coalesces background saves, and reloads the server draft on conflict', async () => {
+  it('keeps the draft in sync through queued edits, export, record restore, and save conflict', async () => {
     const { useAssemblyStore } = await import('../stores/assembly')
+    const { useJobStore } = await import('../stores/jobs')
     const pending: Array<{
       call: { revision: string; order: number[] }
       resolve: (draft: AssemblyDraft) => void
@@ -147,6 +149,7 @@ describe('assembly draft save queue', () => {
       resolveQuestions: vi.fn(async () => ({ items: [], missing_question_ids: [] })),
       listRecords: vi.fn(async () => ({ items: [], total: 0 })),
       submitExport: vi.fn(assemblyApi.submitExport),
+      restoreRecord: vi.fn(assemblyApi.restoreRecord),
     }
     const store = useAssemblyStore()
     await store.load({ api })
@@ -180,6 +183,26 @@ describe('assembly draft save queue', () => {
     expect(store.saveState).toBe('idle')
     expect(await store.whenSaved()).toBe(true)
 
+    const queuedExport: JobResponse = {
+      id: 71, job_type: 'assembly_export', payload: { draft_revision: 'rev-c' }, result: {},
+      status: 'queued', progress: 0, stage: '', detail: '', error: null, cancel_requested: false,
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+      started_at: null, finished_at: null,
+    }
+    api.submitExport.mockResolvedValueOnce(queuedExport)
+    expect(await store.submitExport('docx')).toEqual(queuedExport)
+    expect(api.submitExport).toHaveBeenCalledWith('rev-c', 'docx')
+
+    getDraft.mockResolvedValueOnce(serverDraft('rev-cleared', []))
+    useJobStore().track({ ...queuedExport, status: 'succeeded', progress: 1, result: { draft_cleared: true } })
+    await flush()
+    expect(store.draft).toEqual(serverDraft('rev-cleared', []))
+    expect(store.canExport).toBe(false)
+
+    api.restoreRecord.mockResolvedValueOnce(serverDraft('rev-restored', [3, 2, 1]))
+    expect(await store.restoreRecord('record-1')).toBe(true)
+    expect(api.restoreRecord).toHaveBeenCalledWith('record-1', 'rev-cleared')
+
     // A rejected PUT reloads the authoritative draft and reports the conflict.
     getDraft.mockResolvedValueOnce(serverDraft('rev-server', [7, 8]))
     const failed = store.moveQuestion(3, 1)
@@ -196,14 +219,14 @@ describe('assembly draft save queue', () => {
       retryable: false,
     }))
     expect(await failed).toBe(false)
-    expect(getDraft).toHaveBeenCalledTimes(2)
+    expect(getDraft).toHaveBeenCalledTimes(3)
     expect(store.draft.revision).toBe('rev-server')
     expect(store.draft.order_ids).toEqual([7, 8])
     expect(store.saveState).toBe('conflict')
     expect(store.message).toBe('组卷草稿已经被另一个窗口更新，请重新加载后再保存。')
     expect(await store.whenSaved()).toBe(false)
     expect(await store.submitExport('docx')).toBeNull()
-    expect(api.submitExport).not.toHaveBeenCalled()
+    expect(api.submitExport).toHaveBeenCalledTimes(1)
   })
 
 })

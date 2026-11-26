@@ -36,9 +36,7 @@ watch(recordsOpen, (open) => { if (open) void assembly.loadRecords() })
 
 const { editableSections, sheetSections } = useSheetSections()
 
-const currentJob = computed(() => (
-  assembly.exportJobId === null ? null : jobs.jobs[assembly.exportJobId] ?? null
-))
+const currentJob = computed(() => assembly.exportJob)
 const currentJobDone = computed(() => (
   currentJob.value !== null && TERMINAL_JOB_STATUSES.has(currentJob.value.status)
 ))
@@ -50,10 +48,6 @@ const currentJobLabel = computed(() => currentJob.value ? {
   failed: '导出失败',
   cancelled: '导出已取消',
 }[currentJob.value.status] : '')
-
-watch(() => currentJob.value?.status, (status) => {
-  if (status === 'succeeded') void assembly.loadRecords()
-})
 
 async function restoreRecord(recordId: string): Promise<void> {
   if (await assembly.restoreRecord(recordId)) recordsOpen.value = false
@@ -75,6 +69,10 @@ const settings = ref(defaultPaperRules())
 watch(rules, (value) => { settings.value = { ...value } }, { immediate: true })
 const rulesChanged = computed(() => JSON.stringify(settings.value) !== JSON.stringify(rules.value))
 const violations = computed(() => assembly.draft.rule_violations ?? [])
+const trainingCountOutOfRange = computed(() => isTraining.value
+  && (assembly.selectedQuestionCount < 8 || assembly.selectedQuestionCount > 12))
+const countNeedsAdjustment = computed(() => trainingCountOutOfRange.value
+  || violations.value.some((violation) => violation.code === 'count'))
 const settingsMessage = ref('')
 const rulesOpen = ref(false)
 
@@ -128,7 +126,7 @@ const primaryReason = computed(() => (
     : rulesChanged.value
       ? '出卷设置尚未保存，请重试。'
       : violations.value[0]?.message
-        ?? (isTraining.value && (assembly.selectedQuestionCount < 8 || assembly.selectedQuestionCount > 12)
+        ?? (trainingCountOutOfRange.value
           ? '训练卷需要 8–12 道题，请继续调整。'
           : '')
 ))
@@ -288,7 +286,7 @@ async function deleteRecord(recordId: string): Promise<void> {
           <p v-if="settingsMessage" class="assembly-rules-note" role="status">{{ settingsMessage }}</p>
         </details>
         <div v-if="practiceRules" class="assembly-rules-checks">
-          <p class="is-ok">✓ 题数 {{ assembly.selectedQuestionCount }} / 目标 {{ rules.question_count }}</p>
+          <p :class="countNeedsAdjustment ? 'is-warn' : 'is-ok'">{{ countNeedsAdjustment ? '!' : '✓' }} 题数 {{ assembly.selectedQuestionCount }} / 目标 {{ rules.question_count }}</p>
           <p :class="violations.some((v) => v.code === 'skill') ? 'is-warn' : 'is-ok'">{{ violations.some((v) => v.code === 'skill') ? '!' : '✓' }} 同{{ targetLabel }}最多 {{ rules.max_questions_per_skill }} 道</p>
           <p :class="violations.some((v) => v.code === 'written') ? 'is-warn' : 'is-ok'">{{ violations.some((v) => v.code === 'written') ? '!' : '✓' }} 解答题最多 {{ rules.max_written_questions }} 道</p>
           <p :class="violations.some((v) => v.code === 'difficulty') ? 'is-warn' : 'is-ok'">{{ violations.some((v) => v.code === 'difficulty') ? '!' : '✓' }} 难度不超过 {{ rules.difficulty_max }} 级</p>
@@ -315,7 +313,7 @@ async function deleteRecord(recordId: string): Promise<void> {
             </div>
           </div>
           <div v-else class="assembly-default-sections"><div v-for="section in sheetSections" :key="section.id"><span>{{ section.title }}</span><small>{{ section.questions.length }} 题</small></div></div>
-          <p class="assembly-paper__hint">拖动卷面题目或题号，调整试题顺序。</p>
+          <p v-if="sheetSections.some((section) => section.questions.length)" class="assembly-paper__hint">拖动卷面题目或题号，调整试题顺序。</p>
         </section>
 
       </aside>
