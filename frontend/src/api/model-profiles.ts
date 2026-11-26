@@ -604,7 +604,7 @@ export const modelProfilesApi = {
   ): Promise<ModelProfilesState> {
     for (const binding of Object.values(bindings)) {
       if (!binding.profile_name || !binding.model.trim()) {
-        throw new ModelProfileInputError('请为四类工作分别选择 API 站点并填写模型名称。')
+        throw new ModelProfileInputError('请为每项任务选择服务账号并填写模型名称。')
       }
     }
     return apiClient.request('/api/model-profiles/routing/task-bindings', {

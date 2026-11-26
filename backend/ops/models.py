@@ -15,6 +15,7 @@ class OpsOperation(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class OpsInternalPlan:
+    operation_id: str
     operation: OpsOperation
     parameters: dict[str, Any]
     resource_fingerprint: str

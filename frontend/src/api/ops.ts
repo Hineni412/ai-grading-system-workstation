@@ -1,5 +1,5 @@
 import { apiClient, type ApiBinaryResponse } from './client'
-import { decodeJobResponse, type JobResponse } from './jobs'
+import { decodeJobIdList, decodeJobResponse, jobApi, type JobResponse } from './jobs'
 import { isRecord } from './validation'
 
 export type OriginalsState = 'complete' | 'scans_released' | 'clearing' | 'cleared'
@@ -295,6 +295,7 @@ export interface OpsPreflightSummary {
 
 export interface OpsPreflight {
   operation: OpsOperation
+  operation_id: string
   confirmation_token: string
   expires_at: string
   requires_restart: boolean
@@ -321,12 +322,20 @@ export interface OpsApi {
   stageImport(file: File, signal?: AbortSignal): Promise<OpsImportUpload>
   preflight(request: OpsPreflightRequest, signal?: AbortSignal): Promise<OpsPreflight>
   submit(confirmationToken: string, signal?: AbortSignal): Promise<JobResponse>
+  findSubmittedJob(operation: OpsOperation, operationId: string): Promise<JobResponse | null>
   getOperation(operationId: string, signal?: AbortSignal): Promise<OpsOperationState>
   cancelOperation(operationId: string, signal?: AbortSignal): Promise<OpsOperationState>
   downloadJob(jobId: number, signal?: AbortSignal): Promise<ApiBinaryResponse>
 }
 
 const CHECK_STATUSES = new Set<OpsCheckStatus>(['ok', 'warning', 'error'])
+const OPS_JOB_TYPES: Record<OpsOperation, string> = {
+  backup: 'ops_backup',
+  restore: 'ops_restore_prepare',
+  migration: 'ops_migration_prepare',
+  transfer_import: 'ops_transfer_import_prepare',
+  transfer_export: 'ops_transfer_export',
+}
 const OFFLINE_STATUSES = new Set<OpsOfflineStatus>([
   'prepared',
   'restart_required',
@@ -493,12 +502,15 @@ export function decodeOpsPreflight(value: unknown): OpsPreflight {
     !isRecord(value)
     || !exactKeys(value, [
       'operation',
+      'operation_id',
       'confirmation_token',
       'expires_at',
       'requires_restart',
       'summary',
     ])
     || !isOperation(value.operation)
+    || typeof value.operation_id !== 'string'
+    || !UUID_PATTERN.test(value.operation_id)
     || !nonEmptyString(value.confirmation_token)
     || !nonEmptyString(value.expires_at)
     || !Number.isFinite(Date.parse(value.expires_at))
@@ -665,6 +677,14 @@ export const opsApi: OpsApi = {
       decode: decodeJobResponse,
       signal,
     })
+  },
+  async findSubmittedJob(operation, operationId) {
+    const id = requireOperationId(operationId)
+    const query = new URLSearchParams({ job_type: OPS_JOB_TYPES[operation], page_size: '50' })
+    const { items } = await apiClient.request(`/api/jobs?${query}`, { decode: decodeJobIdList })
+    if (!items.length) return null
+    const jobs = await jobApi.getJobStatusBatch(items.map(item => item.id))
+    return jobs.find(({ job }) => job?.payload.operation_id === id)?.job ?? null
   },
   async getOperation(operationId, signal) {
     const id = requireOperationId(operationId)

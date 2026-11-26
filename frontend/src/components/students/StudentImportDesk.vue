@@ -15,10 +15,24 @@ import StatusBadge from '../design-system/StatusBadge.vue'
 
 const roster = useStudentRosterStore()
 const selectedFile = ref<File | null>(null)
+const mappingFields = ['student_code', 'name', 'class_name'] as const
 
-const open = computed({ get: () => Boolean(roster.preview), set: value => { if (!value && roster.importState !== 'committing') roster.resetImport() } })
+const open = computed({
+  get: () => selectedFile.value !== null,
+  set: value => {
+    if (value || roster.importState === 'committing') return
+    selectedFile.value = null
+    roster.resetImport()
+  },
+})
 const onlyChanges = ref(true)
 const visibleRows = computed(() => roster.preview?.rows.filter(row => !onlyChanges.value || row.operation !== 'unchanged') ?? [])
+const mappingChanged = computed(() => {
+  const preview = roster.preview
+  return preview !== null && mappingFields.some(field => roster.importMapping[field] !== preview.mapping[field])
+})
+const canWrite = computed(() => roster.selectedImportRows.length > 0 && !mappingChanged.value
+  && roster.importState !== 'committing' && roster.importState !== 'previewing')
 const picker = ref<HTMLInputElement | null>(null)
 const operationLabels: Record<StudentImportOperation, string> = {
   insert: '新增',
@@ -39,10 +53,12 @@ const operationTones: Record<StudentImportOperation, 'success' | 'info' | 'neutr
 function chooseFile(event: Event): void {
   const input = event.currentTarget as HTMLInputElement
   const file = input.files?.[0] ?? null
+  input.value = ''
+  if (!file) return
+  roster.resetImport()
   selectedFile.value = file
   onlyChanges.value = true
-  input.value = ''
-  if (file) void roster.previewFile(file)
+  void roster.previewFile(file)
 }
 
 function applyMapping(): void {
@@ -52,9 +68,10 @@ function applyMapping(): void {
 }
 
 async function commit(): Promise<void> {
+  if (!canWrite.value) return
   await roster.commitPreview()
   if (roster.importState === 'committed') {
-    roster.resetImport()
+    open.value = false
     await roster.load({ page: 1 })
   }
 }
@@ -79,11 +96,11 @@ async function commit(): Promise<void> {
         <template v-if="roster.preview">
           <div class="student-import__mapping">
             <span>表格里哪一列是：</span>
-            <label v-for="field in (['student_code', 'name', 'class_name'] as const)" :key="field">
+            <label v-for="field in mappingFields" :key="field">
               <span>{{ { student_code: '学号', name: '姓名', class_name: '班级' }[field] }}</span>
               <TSelect v-select-input :value="roster.importMapping[field] ?? 0" @change="roster.importMapping[field] = typeof $event === 'string' ? $event : null" class="app-select" :aria-label="`${{ student_code: '学号', name: '姓名', class_name: '班级' }[field]}列`" :disabled="roster.importState === 'committing'">
                 <TOption :value="0" :label="(field === 'class_name' ? '不导入班级' : '请选择')" />
-                <TOption v-for="column in roster.preview.columns" :key="column" :value="column" :label="(column)" />
+                <TOption v-for="column in roster.preview?.columns" :key="column" :value="column" :label="(column)" />
               </TSelect>
             </label>
             <AppButton variant="secondary" :disabled="roster.importState === 'previewing' || roster.importState === 'committing'" @click="applyMapping">重新比对</AppButton>
@@ -100,12 +117,14 @@ async function commit(): Promise<void> {
               <td><StatusBadge :tone="operationTones[row.operation]" :label="operationLabels[row.operation]" /></td><td>{{ row.issues.join('；') || '—' }}</td>
             </tr></tbody>
           </table><StatePanel v-if="!visibleRows.length" kind="empty" compact title="没有有变化的行" /></div>
-          <FeedbackBanner v-if="roster.errorMessage" role="alert" tone="error" :description="roster.errorMessage" />
-          <footer class="settings-dialog__footer">
-            <span class="settings-note">已选 {{ roster.selectedImportRows.length }} 行，确认后才会写入。</span>
-            <AppButton variant="secondary" :disabled="roster.importState === 'committing'" @click="open = false">取消</AppButton>
-            <AppButton variant="primary" data-action="commit-import" :disabled="roster.selectedImportRows.length === 0 || roster.importState === 'committing' || roster.importState === 'previewing'" @click="commit">{{ roster.importState === 'committing' ? '正在写入…' : `写入名单（${roster.selectedImportRows.length} 人）` }}</AppButton>
-          </footer>
         </template>
+        <StatePanel v-else-if="roster.importState === 'previewing'" kind="loading" compact title="正在比对名单…" />
+        <FeedbackBanner v-if="roster.errorMessage" role="alert" tone="error" :description="roster.errorMessage" />
+        <footer class="settings-dialog__footer">
+          <span v-if="mappingChanged" class="settings-note" role="status">列对应已更改，请先重新比对。</span>
+          <span v-else-if="roster.preview" class="settings-note">已选 {{ roster.selectedImportRows.length }} 行，确认后才会写入。</span>
+          <AppButton variant="secondary" :disabled="roster.importState === 'committing'" @click="open = false">取消</AppButton>
+          <AppButton v-if="roster.preview" variant="primary" data-action="commit-import" :disabled="!canWrite" @click="commit">{{ roster.importState === 'committing' ? '正在写入…' : `写入名单（${roster.selectedImportRows.length} 人）` }}</AppButton>
+        </footer>
   </AppDialog>
 </template>

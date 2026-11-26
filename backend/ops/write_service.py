@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +144,7 @@ class OpsWriteService:
         token, expires_at = self.plan_store.issue(plan)
         return {
             "operation": operation.value,
+            "operation_id": plan.operation_id,
             "confirmation_token": token,
             "expires_at": expires_at,
             "requires_restart": operation in _OFFLINE_OPERATIONS,
@@ -159,7 +161,7 @@ class OpsWriteService:
 
     def build_job_payload(self, plan: OpsInternalPlan) -> dict[str, object]:
         return {
-            "operation_id": str(uuid.uuid4()),
+            "operation_id": plan.operation_id,
             "operation": plan.operation.value,
             "parameters": dict(plan.parameters),
             "resource_fingerprint": plan.resource_fingerprint,
@@ -172,6 +174,7 @@ class OpsWriteService:
     ) -> str:
         return self._fingerprint_for_plan(
             OpsInternalPlan(
+                operation_id="",
                 operation=operation,
                 parameters=dict(parameters),
                 resource_fingerprint="",
@@ -358,6 +361,7 @@ class OpsWriteService:
         resource_fingerprint: str | None = None,
     ) -> OpsInternalPlan:
         plan = OpsInternalPlan(
+            operation_id=str(uuid.uuid4()),
             operation=operation,
             parameters=parameters,
             resource_fingerprint=resource_fingerprint or "",
@@ -365,13 +369,7 @@ class OpsWriteService:
             created_monotonic=time.monotonic(),
         )
         if resource_fingerprint is None and operation in _RESOURCE_BOUND_OPERATIONS:
-            plan = OpsInternalPlan(
-                operation=operation,
-                parameters=parameters,
-                resource_fingerprint=self._fingerprint_for_plan(plan),
-                summary=summary,
-                created_monotonic=plan.created_monotonic,
-            )
+            plan = replace(plan, resource_fingerprint=self._fingerprint_for_plan(plan))
         return plan
 
     def _fingerprint_for_plan(self, plan: OpsInternalPlan) -> str:

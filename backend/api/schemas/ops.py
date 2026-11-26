@@ -135,6 +135,7 @@ class OpsPreflightResponse(_OpsModel):
     operation: Literal[
         "backup", "restore", "migration", "transfer_import", "transfer_export"
     ]
+    operation_id: str
     confirmation_token: str
     expires_at: datetime
     requires_restart: bool

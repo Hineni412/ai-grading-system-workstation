@@ -627,12 +627,18 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     write_incremental_backup(entries, base_zip, filename=base_zip.name, backups_dir=paths.backups_dir)
     write_incremental_backup(entries, delta_zip, filename=delta_zip.name, backups_dir=paths.backups_dir)
     assert backup_manifest(delta_zip) is not None
+    service = OpsWriteService(paths, plan_store=OpsPlanStore())
+    preflight = service.preflight(SimpleNamespace(
+        operation="backup", reason="manual", scopes=["grading"], full=True,
+    ))
+    plan = service.consume_plan(preflight["confirmation_token"])
+    payload = service.build_job_payload(plan)
+    assert payload["operation_id"] == preflight["operation_id"]
     store = SimpleNamespace(update_progress=lambda *a, **k: None,
                             is_cancel_requested=lambda *a, **k: False)
     context = JobContext(
         job_id=41, job_type="ops_backup", store=store,
-        payload={"operation": "backup", "operation_id": OPERATION_ID,
-                 "parameters": {"reason": "manual", "scopes": ["grading"], "full": True}})
+        payload=payload)
     result = run_ops_backup_job(context=context, paths=paths)
     assert result["outcome"] == "published"
     assert result["reused_files"] == 0

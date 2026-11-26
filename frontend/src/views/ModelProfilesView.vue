@@ -485,9 +485,7 @@ onBeforeUnmount(() => {
       <section class="model-service-accounts" aria-labelledby="model-accounts-title">
         <header class="model-accounts-heading"><h3 id="model-accounts-title">服务账号</h3><AppButton variant="secondary" :disabled="isBusy" @click="beginNewProfile">添加服务</AppButton></header>
         <div class="model-accounts">
-          <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号">
-            <template #actions><AppButton variant="secondary" @click="beginNewProfile">添加服务</AppButton></template>
-          </StatePanel>
+          <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号" />
           <div v-for="profile in profilesStore.profiles" :key="profile.name" class="model-account-row">
             <div class="model-account-identity">
               <strong>{{ profile.name }}</strong><span class="model-account-host">{{ hostname(profile.base_url) }}</span>

@@ -1,9 +1,11 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
+import { useLocalStorage } from '@vueuse/core'
 
 import {
   ApiError,
   isAmbiguousWriteError,
+  isAuthoritativeNotFoundError,
 } from '../api/errors'
 import {
   opsApi,
@@ -156,11 +158,13 @@ export const useOpsStore = defineStore('ops', () => {
   const preflightRequest = ref<OpsPreflightRequest | null>(null)
   const preflightLoading = ref(false)
   const submitting = ref(false)
-  const resultUnknown = ref(false)
+  const unconfirmedSubmission = ref<Pick<OpsPreflight, 'operation' | 'operation_id'> | null>(null)
+  const resultUnknown = computed(() => unconfirmedSubmission.value !== null)
   const actionError = ref<OpsUiError | null>(null)
   const activeJobId = ref<number | null>(null)
   const operationState = ref<OpsOperationState | null>(null)
   const operationLoading = ref(false)
+  const lastRestoreId = useLocalStorage('ai-grading:ops:last-restore-operation:v1', '')
 
   let selfCheckGeneration = 0
   let backupGeneration = 0
@@ -294,6 +298,7 @@ export const useOpsStore = defineStore('ops', () => {
     const state = operationState.value
     if (state && !['prepared', 'restart_required', 'applying'].includes(state.status)) {
       operationState.value = null
+      if (state.operation_id === lastRestoreId.value) lastRestoreId.value = ''
     }
   }
 
@@ -319,7 +324,7 @@ export const useOpsStore = defineStore('ops', () => {
     preflight.value = null
     preflightRequest.value = request
     actionError.value = null
-    resultUnknown.value = false
+    unconfirmedSubmission.value = null
     try {
       const next = await api.preflight(request, controller.signal)
       if (generation !== preflightGeneration) return
@@ -336,23 +341,23 @@ export const useOpsStore = defineStore('ops', () => {
 
   async function submitConfirmed(api: OpsApi = opsApi): Promise<void> {
     if (submitPromise) return submitPromise
-    const token = preflight.value?.confirmation_token
-    if (!token) return
+    const confirmed = preflight.value
+    if (!confirmed) return
     const controller = new AbortController()
     submitController = controller
     submitting.value = true
     actionError.value = null
-    resultUnknown.value = false
+    unconfirmedSubmission.value = null
     const request = (async () => {
       try {
-        const job = await api.submit(token, controller.signal)
+        const job = await api.submit(confirmed.confirmation_token, controller.signal)
         jobStore.track(job)
         activeJobId.value = job.id
         operationState.value = null
         actionError.value = null
       } catch (error) {
         if (isAmbiguousWriteError(error)) {
-          resultUnknown.value = true
+          unconfirmedSubmission.value = { operation: confirmed.operation, operation_id: confirmed.operation_id }
           actionError.value = {
             message: '提交结果未知，请先刷新状态，不要重复操作',
             impact: '系统不会自动再次提交该危险操作',
@@ -393,7 +398,7 @@ export const useOpsStore = defineStore('ops', () => {
     importUpload.value = null
     clearPreparedFlow()
     actionError.value = null
-    resultUnknown.value = false
+    unconfirmedSubmission.value = null
     try {
       const next = await api.stageImport(file, controller.signal)
       if (generation !== uploadGeneration) return
@@ -420,9 +425,14 @@ export const useOpsStore = defineStore('ops', () => {
       const next = await api.getOperation(operationId, controller.signal)
       if (generation !== operationGeneration) return
       operationState.value = next
+      if (next.operation === 'restore') lastRestoreId.value = next.operation_id
       actionError.value = null
     } catch (error) {
       if (generation !== operationGeneration) return
+      if (operationId === lastRestoreId.value && isAuthoritativeNotFoundError(error, 'ops_resource_not_found')) {
+        lastRestoreId.value = ''
+        return
+      }
       actionError.value = safeActionError(error, '保留当前任务状态，尚未确认最终应用结果')
     } finally {
       if (generation === operationGeneration) operationLoading.value = false
@@ -438,17 +448,26 @@ export const useOpsStore = defineStore('ops', () => {
   }
 
   async function recoverTrackedOperation(api: OpsApi = opsApi): Promise<void> {
-    await jobStore.refreshTracked(reference => reference.jobType.startsWith('ops_'))
-    const job = newestOpsJob(jobStore.jobs)
-    if (!job) return
-    activeJobId.value = job.id
-    if (
-      job.status === 'succeeded'
-      && OFFLINE_JOB_TYPES.has(job.job_type)
-    ) {
-      const operationId = operationIdFromJob(job)
-      if (operationId) await loadOperation(operationId, api)
+    const submission = unconfirmedSubmission.value
+    let job: JobResponse | null
+    if (submission) {
+      try { job = await api.findSubmittedJob(submission.operation, submission.operation_id) }
+      catch { return }
+      if (!job || unconfirmedSubmission.value !== submission) return
+      jobStore.track(job)
+      unconfirmedSubmission.value = null
+      actionError.value = null
+    } else {
+      await jobStore.refreshTracked(reference => reference.jobType.startsWith('ops_'))
+      if (unconfirmedSubmission.value) return
+      job = newestOpsJob(jobStore.jobs)
     }
+    if (job) activeJobId.value = job.id
+    const jobOperationId = job?.status === 'succeeded' && OFFLINE_JOB_TYPES.has(job.job_type)
+      ? operationIdFromJob(job)
+      : ''
+    const operationId = (submission ? '' : lastRestoreId.value) || jobOperationId
+    if (operationId) await loadOperation(operationId, api)
   }
 
   async function cancelCurrent(api: OpsApi = opsApi): Promise<void> {
@@ -486,12 +505,13 @@ export const useOpsStore = defineStore('ops', () => {
 
   function resetFlow(): void {
     if (hasBlockingOperation.value) return
+    clearFinishedDisplay()
     clearPreparedFlow()
     importUpload.value = null
     activeJobId.value = null
     operationState.value = null
     actionError.value = null
-    resultUnknown.value = false
+    unconfirmedSubmission.value = null
   }
 
   function dispose(): void {

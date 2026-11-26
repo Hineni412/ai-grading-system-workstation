@@ -216,7 +216,7 @@ function decodeJobStatusBatch(value: unknown): JobStatusBatchItem[] {
   })
 }
 
-function decodeJobIdList(value: unknown): JobIdListResponse {
+export function decodeJobIdList(value: unknown): JobIdListResponse {
   if (
     !isRecord(value)
     || !Array.isArray(value.items)

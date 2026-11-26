@@ -4,7 +4,7 @@
 .student-ledger__entry { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 0; break-inside: avoid; text-align: left; font: inherit; color: inherit; background: none; border: 0; border-radius: 0; padding: 5px 15px; cursor: pointer; }
 .student-ledger__entry:hover { background: var(--color-bg-subtle); }
 .student-ledger__entry mark { background: var(--color-warning-subtle); color: inherit; padding: 0; border-radius: 2px; }
-.student-ledger__code { flex: none; min-width: 62px; font-size: var(--font-size-caption); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.student-ledger__code { flex: none; min-width: 62px; max-width: max(62px, 42%); overflow-wrap: anywhere; font-size: var(--font-size-caption); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .student-ledger__name { min-width: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
 .student-ledger__edit-icon { flex: none; margin-left: auto; color: var(--color-text-muted); opacity: .65; }
 .student-ledger__entry:hover .student-ledger__edit-icon, .student-ledger__entry:focus-visible .student-ledger__edit-icon { color: var(--color-accent); opacity: 1; }
