@@ -29,7 +29,15 @@ const assembly = computed(() => props.suggestions.find(row => row.id === 'assemb
     </div>
     <template v-else-if="overview?.current_session">
       <p class="workbench-exam-name" :title="overview.current_session.name">{{ overview.current_session.name }}</p>
-      <p class="workbench-meta">{{ formatSessionDate(overview.current_session.created_at) || '日期未知' }} · {{ overview.progress?.total_papers ?? '—' }} 份答卷</p>
+      <p class="workbench-meta">
+        {{ formatSessionDate(overview.current_session.created_at) || '日期未知' }} · {{ overview.progress?.total_papers ?? '—' }} 份答卷
+        <template v-if="overview.current_session.kind === 'scan' && overview.progress?.unmatched_papers">
+          · {{ overview.progress.unmatched_papers }} 份未匹配
+        </template>
+        <template v-if="overview.current_session.kind === 'scan' && overview.progress?.discarded_papers">
+          · {{ overview.progress.discarded_papers }} 份已弃用
+        </template>
+      </p>
       <div v-if="readinessFailed" class="workbench-source-error">
         <span role="status">考试配置状态暂时无法读取</span><AppButton variant="secondary" size="small" aria-label="重试读取考试配置状态" @click="$emit('retryReadiness')">重试</AppButton>
       </div>
@@ -37,7 +45,7 @@ const assembly = computed(() => props.suggestions.find(row => row.id === 'assemb
         <div class="workbench-done-line">
           <span class="workbench-ok-dot" aria-hidden="true">✓</span>
           <span v-if="overview.current_session.kind === 'zhixue_import'">{{ overview.progress?.matched_papers ?? 0 }} 名学生成绩已导入</span>
-          <span v-else>批改与复核已完成 · {{ overview.progress?.graded_papers ?? 0 }} 份答卷</span>
+          <span v-else>{{ overview.progress?.graded_papers ?? 0 }} 份已匹配答卷完成批改与复核</span>
         </div>
         <details class="workbench-steps-more">
           <summary>查看步骤</summary>

@@ -32,6 +32,9 @@ export function setupPath(sessionId: number, readiness: RegionReadiness | null):
 export function activeJobs(jobs: JobResponse[]): JobResponse[] {
   return jobs.filter(job => !TERMINAL_JOB_STATUSES.has(job.status))
 }
+export function gradingAllowsCompletion(state: string | null | undefined): boolean {
+  return !state || ['completed', 'finished', 'review_required'].includes(state)
+}
 export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, training }: HomeInputs) {
   const need: TodoRow[] = [], suggestions: TodoRow[] = []
   let reports: TodoRow | null = null
@@ -74,10 +77,13 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
     need.push(row('upload', '上传答卷', '评分依据与样卷题框已就绪', '上传答卷', gradingPath))
   }
   if (!isImport && a && (a.unmatched_papers > 0 || a.scan_issue_students > 0 || a.failed_papers > 0)) {
-    const fact = [a.unmatched_papers && `${a.unmatched_papers} 份答卷未匹配学生`,
-      a.scan_issue_students && `${a.scan_issue_students} 名学生扫描页有问题`,
-      a.failed_papers && `${a.failed_papers} 份批改失败`].filter(Boolean).join('，')
-    need.push(row('anomalies', '处理答卷异常', fact, '处理异常', gradingPath))
+    const preflightIssues = [a.unmatched_papers && `${a.unmatched_papers} 份答卷未匹配学生`,
+      a.scan_issue_students && `${a.scan_issue_students} 名学生扫描页有问题`].filter(Boolean).join('，')
+    const fact = [
+      preflightIssues && `${preflightIssues}，请在「答卷与预检」核对`,
+      a.failed_papers && `${a.failed_papers} 份批改失败，请在「批改」查看`,
+    ].filter(Boolean).join('。')
+    need.push(row('anomalies', '处理答卷异常', fact, '去考试批改', gradingPath))
   }
   const gradingActive = activeJobs(jobs).some(job => ['grading_run', 'grading'].includes(job.job_type)
     && Number(job.payload.session_id ?? job.result.session_id) === sessionId)
@@ -101,7 +107,7 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
     reports = row('reports', `个人报告：${personalReports.stale} 人需重新生成`,
       `${personalReports.current} 人已是最新`, '去查看', '/results?tab=details')
   }
-  if (p && (!runState || runState === 'completed') && p.matched_papers > 0
+  if (p && gradingAllowsCompletion(runState) && p.matched_papers > 0
     && p.graded_papers + p.failed_papers === p.matched_papers && r?.item_count === 0) {
     suggestions.push(row('assembly', '按失分题组讲义', '班级组卷默认依据最近两场考试，列出得分率低于 70% 的题',
       '去组卷', '/question-assembly?mode=assistant', '组卷', 'ai'))
@@ -139,7 +145,7 @@ export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): 
   }
   const prepareDone = hasMatchedPapers && p?.scan_issue_students === 0
   const runState = exam?.grading_state
-  const runCanBeComplete = !runState || ['completed', 'finished', 'review_required'].includes(runState)
+  const runCanBeComplete = gradingAllowsCompletion(runState)
   const gradeDone = runCanBeComplete && hasMatchedPapers && p?.graded_papers === p?.matched_papers
   const gradeStarted = Boolean(runState && runState !== 'created')
     || (p !== null && p !== undefined && p.graded_papers + p.failed_papers + p.grading_papers > 0)

@@ -57,7 +57,7 @@ class WorkbenchService:
             recent_sessions.append(
                 {
                     "session": _session_summary(session, data_root, grading_states.get(session["id"])),
-                    "progress": self.db.papers.get_session_progress(int(session["id"])),
+                    "progress": self.db.papers.get_workbench_progress(int(session["id"])),
                     "review": self._review_summary(int(session["id"]), session, workspace),
                 }
             )
@@ -81,7 +81,7 @@ class WorkbenchService:
                     review = current["review"]
                 else:
                     current_session = _session_summary(session, data_root, grading_states.get(session_id))
-                    progress = self.db.papers.get_session_progress(int(session_id))
+                    progress = self.db.papers.get_workbench_progress(int(session_id))
                     review = self._review_summary(int(session_id), session, workspace)
                 anomalies = {
                     "unmatched_papers": progress["unmatched_papers"],

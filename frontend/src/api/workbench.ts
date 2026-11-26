@@ -10,10 +10,11 @@ import {
   isRecord,
 } from './validation'
 
-export interface SessionProgress {
+export interface WorkbenchProgress {
   total_papers: number
   matched_papers: number
   unmatched_papers: number
+  discarded_papers: number
   graded_papers: number
   failed_papers: number
   grading_papers: number
@@ -43,13 +44,13 @@ export interface WorkbenchReviewSummary {
 
 export interface RecentSessionSummary {
   session: SessionSummary
-  progress: SessionProgress
+  progress: WorkbenchProgress
   review: WorkbenchReviewSummary
 }
 
 export interface WorkbenchOverview {
   current_session: SessionSummary | null
-  progress: SessionProgress | null
+  progress: WorkbenchProgress | null
   review: WorkbenchReviewSummary | null
   anomalies: {
     unmatched_papers: number
@@ -83,17 +84,18 @@ export interface SessionAnomalyResponse {
 
 
 
-function isSessionProgress(value: unknown): value is SessionProgress {
+function isWorkbenchProgress(value: unknown): value is WorkbenchProgress {
   if (!isRecord(value)) return false
   return (
     hasExactKeys(value, [
-      'total_papers', 'matched_papers', 'unmatched_papers', 'graded_papers',
+      'total_papers', 'matched_papers', 'unmatched_papers', 'discarded_papers', 'graded_papers',
       'failed_papers', 'grading_papers', 'needs_human_review', 'absent_students',
       'scan_issue_students', 'progress_percent',
     ]) &&
     isNonnegativeInteger(value.total_papers) &&
     isNonnegativeInteger(value.matched_papers) &&
     isNonnegativeInteger(value.unmatched_papers) &&
+    isNonnegativeInteger(value.discarded_papers) &&
     isNonnegativeInteger(value.graded_papers) &&
     isNonnegativeInteger(value.failed_papers) &&
     isNonnegativeInteger(value.grading_papers) &&
@@ -137,7 +139,7 @@ function isRecentSessionSummary(value: unknown): value is RecentSessionSummary {
     isRecord(value) &&
     hasExactKeys(value, ['session', 'progress', 'review']) &&
     isSessionSummary(value.session) &&
-    isSessionProgress(value.progress) &&
+    isWorkbenchProgress(value.progress) &&
     value.review !== null &&
     isNullableSummary(value.review, ['question_count', 'item_count'])
   )
@@ -160,7 +162,7 @@ export function decodeWorkbenchOverview(value: unknown): WorkbenchOverview {
       'recent_sessions', 'updated_at', 'personal_reports',
     ]) ||
     !(value.current_session === null || isSessionSummary(value.current_session)) ||
-    !(value.progress === null || isSessionProgress(value.progress)) ||
+    !(value.progress === null || isWorkbenchProgress(value.progress)) ||
     !isNullableSummary(value.review, ['question_count', 'item_count']) ||
     !isNullableSummary(value.personal_reports, ['current', 'stale', 'missing']) ||
     !isNullableSummary(value.anomalies, [

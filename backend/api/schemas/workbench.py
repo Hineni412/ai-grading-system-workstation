@@ -19,9 +19,13 @@ class WorkbenchAnomalySummary(BaseModel):
     failed_papers: int
 
 
+class WorkbenchProgress(SessionProgress):
+    discarded_papers: int
+
+
 class RecentSessionSummary(BaseModel):
     session: SessionSummary
-    progress: SessionProgress
+    progress: WorkbenchProgress
     review: WorkbenchReviewSummary
 
 
@@ -33,7 +37,7 @@ class PersonalReportSummary(BaseModel):
 
 class WorkbenchOverviewResponse(BaseModel):
     current_session: SessionSummary | None = None
-    progress: SessionProgress | None = None
+    progress: WorkbenchProgress | None = None
     review: WorkbenchReviewSummary | None = None
     anomalies: WorkbenchAnomalySummary | None = None
     personal_reports: PersonalReportSummary | None = None

@@ -147,15 +147,19 @@ class PaperRepository:
             """
             SELECT
                 COUNT(*) AS total,
-                SUM(CASE WHEN match_status = 'matched' THEN 1 ELSE 0 END) AS matched,
-                SUM(CASE WHEN match_status <> 'matched' THEN 1 ELSE 0 END) AS unmatched,
-                SUM(CASE WHEN processing_status = 'graded' AND match_status = 'matched' THEN 1 ELSE 0 END) AS graded,
-                SUM(CASE WHEN processing_status = 'failed' THEN 1 ELSE 0 END) AS failed,
-                SUM(CASE WHEN processing_status = 'grading' THEN 1 ELSE 0 END) AS in_progress
-            FROM exam_papers
-            WHERE session_id = ?
+                SUM(CASE WHEN p.match_status = 'matched' THEN 1 ELSE 0 END) AS matched,
+                SUM(CASE WHEN p.match_status <> 'matched' THEN 1 ELSE 0 END) AS unmatched,
+                SUM(CASE WHEN p.processing_status = 'graded' AND p.match_status = 'matched' THEN 1 ELSE 0 END) AS graded,
+                SUM(CASE WHEN p.processing_status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                SUM(CASE WHEN p.processing_status = 'grading' THEN 1 ELSE 0 END) AS in_progress,
+                COUNT(discarded.setting_key) AS discarded
+            FROM exam_papers p
+            LEFT JOIN app_settings discarded
+                ON p.match_status = 'unmatched' AND p.processing_status = 'graded' AND p.student_id IS NULL
+                AND discarded.setting_key = ? || p.session_id || ':' || p.id
+            WHERE p.session_id = ?
             """,
-            (int(session_id),),
+            (DISCARDED_PAPER_KEY_PREFIX, int(session_id)),
         ).fetchone()
         review_count = self.session.connection.execute(
             """
@@ -179,6 +183,7 @@ class PaperRepository:
             "total": int(counts["total"] or 0),
             "matched": int(counts["matched"] or 0),
             "unmatched": int(counts["unmatched"] or 0),
+            "discarded": int(counts["discarded"]),
             "graded": int(counts["graded"] or 0),
             "failed": int(counts["failed"] or 0),
             "in_progress": int(counts["in_progress"] or 0),
@@ -306,6 +311,11 @@ class PaperRepository:
                 ep.created_at AS created_at
             FROM exam_papers ep
             WHERE ep.session_id = ? AND ep.match_status <> 'matched'
+              AND NOT EXISTS (
+                  SELECT 1 FROM app_settings discarded
+                  WHERE ep.match_status = 'unmatched' AND ep.processing_status = 'graded' AND ep.student_id IS NULL
+                    AND discarded.setting_key = ? || ep.session_id || ':' || ep.id
+              )
 
             UNION ALL
 
@@ -324,7 +334,7 @@ class PaperRepository:
 
             ORDER BY anomaly_type, anomaly_id
             """,
-            (int(session_id), int(session_id)),
+            (int(session_id), DISCARDED_PAPER_KEY_PREFIX, int(session_id)),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -499,7 +509,17 @@ class PaperRepositoryGateway:
             )
 
     def get_session_progress(self, session_id: int) -> dict[str, int | float]:
+        return self._session_progress(self.get_session_progress_source(session_id))
+
+    def get_workbench_progress(self, session_id: int) -> dict[str, int | float]:
         source = self.get_session_progress_source(session_id)
+        progress = self._session_progress(source)
+        progress["unmatched_papers"] = source["unmatched"] - source["discarded"]
+        progress["discarded_papers"] = source["discarded"]
+        return progress
+
+    @staticmethod
+    def _session_progress(source: dict[str, int]) -> dict[str, int | float]:
         total = source["total"]
         matched = source["matched"]
         unmatched = source["unmatched"]

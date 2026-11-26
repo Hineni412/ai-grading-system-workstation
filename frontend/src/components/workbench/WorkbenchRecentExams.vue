@@ -7,7 +7,7 @@ import { formatSessionDate } from '../../lib/session-date'
 import { examStatusLabel, examStatusTone } from '../../lib/session-status'
 import type { SessionSummary } from '../../api/sessions'
 import type { ResourceState } from '../../stores/workbench'
-import { overviewReadIssue } from './workbench-home'
+import { gradingAllowsCompletion, overviewReadIssue } from './workbench-home'
 const props = defineProps<{ items: RecentSessionSummary[]; sessionId: number | null; state: ResourceState }>()
 defineEmits<{ select: [id: number, results: boolean]; create: []; retry: [] }>()
 const notice = computed(() => overviewReadIssue(props.state, '最近考试'))
@@ -34,14 +34,24 @@ function tone(session: SessionSummary): StatusTone {
             <span class="workbench-prog-none">—</span>
             <StatusBadge :tone="tone(item.session)" :label="examStatusLabel(item.session)" />
           </template>
-          <span v-else-if="(item.session.grading_state ?? item.session.status) === 'completed'
+          <span v-else-if="gradingAllowsCompletion(item.session.grading_state ?? item.session.status)
             && item.progress.graded_papers === item.progress.matched_papers
             && item.progress.unmatched_papers === 0 && item.progress.scan_issue_students === 0
-            && item.review.item_count === 0" class="workbench-prog-ok">✓ 已完成</span>
+            && item.review.item_count === 0" class="workbench-prog-ok">
+            ✓ {{ item.progress.discarded_papers ? `${item.progress.graded_papers} 份已完成` : '已完成' }}
+          </span>
           <template v-else>
-            <span class="workbench-table-progress"><span class="workbench-bar" aria-hidden="true"><i :style="{ width: `${item.progress.matched_papers ? Math.min(100, item.progress.graded_papers / item.progress.matched_papers * 100) : 0}%` }" /></span><span>{{ item.progress.graded_papers }}/{{ item.progress.matched_papers }}</span></span>
+            <span class="workbench-table-progress">
+              <span class="workbench-bar" aria-hidden="true"><i :style="{ width: `${item.progress.matched_papers ? Math.min(100, item.progress.graded_papers / item.progress.matched_papers * 100) : 0}%` }" /></span>
+              <span v-if="item.session.kind === 'scan'">已批改 {{ item.progress.graded_papers }}/{{ item.progress.matched_papers }} 份已匹配答卷</span>
+              <span v-else>{{ item.progress.graded_papers }}/{{ item.progress.matched_papers }}</span>
+            </span>
             <StatusBadge :tone="tone(item.session)" :label="examStatusLabel(item.session)" />
           </template>
+          <StatusBadge v-if="item.session.kind === 'scan' && item.progress.unmatched_papers > 0"
+            tone="warning" :label="`${item.progress.unmatched_papers} 份未匹配`" />
+          <StatusBadge v-if="item.session.kind === 'scan' && item.progress.discarded_papers > 0"
+            tone="neutral" :label="`${item.progress.discarded_papers} 份已弃用`" />
           <StatusBadge v-if="item.review.item_count > 0" tone="warning" :label="`待复核 ${item.review.item_count}`" />
         </div></td>
         <td><AppButton variant="ghost" @click="$emit('select', item.session.id, true)">看成绩</AppButton></td>
