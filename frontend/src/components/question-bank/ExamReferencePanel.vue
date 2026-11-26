@@ -172,9 +172,10 @@ function pointsText(row: EntranceTypeRow): string {
 }
 function selectType(row: EntranceTypeRow, occ?: EntranceTypeOccurrence) {
   selected.value = { key: row.key, occ: occ ?? row.occurrences[0] ?? null }
+  if (detailAnchor.value) detailAnchor.value.scrollTop = 0
 }
 function onSelectOccurrence(occ: EntranceTypeOccurrence) {
-  selected.value.occ = occ
+  if (selectedRow.value) selectType(selectedRow.value, occ)
 }
 function ensureSelection() {
   const rows = types.value

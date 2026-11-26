@@ -12,7 +12,7 @@ import OverviewTierBar from '../knowledge-overview/OverviewTierBar.vue'
 
 const props = defineProps<{
   chapters: Chapters
-  counts: QuestionBankFacets['primary_sections']
+  counts: QuestionBankFacets['primary_sections'] | null
   selection: string[]
   error: string
   overviewNodes: TrainingOverviewNode[]
@@ -20,7 +20,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ exclusive: [id: string]; toggle: [id: string]; all: []; retry: [] }>()
 const expanded = ref(new Set<string>())
-const counts = computed(() => new Map(props.counts.map(item => [item.value, item.count])))
+const counts = computed(() => new Map((props.counts ?? []).map(item => [item.value, item.count])))
+const countsReady = computed(() => props.counts !== null && !props.error)
 const overviewReadable = computed(() => props.overviewState === 'ready' || props.overviewState === 'stale-error')
 const overviewNodes = computed(() => new Map(props.overviewNodes
   .filter(node => node.kind === 'chapter' || node.kind === 'section')
@@ -49,8 +50,7 @@ function stat(id: string): ChapterStat | null {
 const sections = computed(() => selectedSections(props.chapters, props.selection))
 const ownIds = computed(() => new Set(props.chapters.flatMap(chapter => chapter.sections.map(section => section.id))))
 const chapterCount = (chapter: Chapters[number]) => chapter.sections.reduce((total, section) => total + (counts.value.get(section.id) ?? 0), 0)
-const total = computed(() => props.chapters.reduce((total, chapter) => total + chapterCount(chapter), 0))
-const other = computed(() => props.counts.filter(item => !ownIds.value.has(item.value)).reduce((total, item) => total + item.count, 0))
+const other = computed(() => (props.counts ?? []).filter(item => !ownIds.value.has(item.value)).reduce((total, item) => total + item.count, 0))
 const checked = (chapter: Chapters[number]) => props.selection.includes(chapter.id) || (chapter.sections.length > 0 && chapter.sections.every(section => sections.value.has(section.id)))
 const partial = (chapter: Chapters[number]) => !checked(chapter) && chapter.sections.some(section => sections.value.has(section.id))
 function toggleOpen(id: string) {
@@ -65,24 +65,24 @@ watch(() => props.selection, () => {
 </script>
 
 <template>
-  <header class="qb-chapter-heading"><strong>章节</strong><small>题库题数</small><AppHelpTooltip label="章节题数与学情说明"><p>右侧题数随筛选条件更新，同一道题在每个主考小节只计一次。</p><p>学情按上方所选学生、本学期考试和已发布训练统计，不随题目标签筛选改变。</p><p>百分比为群体掌握度；色条为四档学生人数。需关注 = 明显薄弱人数 + 还不稳人数。</p><p>没有色条表示暂无作答证据，不表示掌握度为 0。</p><p>点击章、节名称只看该项；勾选框可以同时选择多项。</p></AppHelpTooltip></header>
+  <header class="qb-chapter-heading"><strong>章节</strong><small>主考题数</small><AppHelpTooltip label="章节题数与学情说明"><p>各章、节按当前筛选结果中的主考小节统计题数。筛选结果总题数见题目清单上方。</p><p>学情按上方所选学生、本学期考试和已发布训练统计，不随题目标签筛选改变。</p><p>百分比为群体掌握度；色条为四档学生人数。需关注 = 明显薄弱人数 + 还不稳人数。</p><p>没有色条表示暂无作答证据，不表示掌握度为 0。</p><p>点击章、节名称只看该项；勾选框可以同时选择多项。</p></AppHelpTooltip></header>
   <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton size="small" variant="secondary" @click="emit('retry')">重试</AppButton></div>
   <nav class="qb-chapter-options" aria-label="章节范围">
     <div class="qb-chapter-row is-root" :class="{ 'is-active': !selection.length }">
-      <button type="button" class="qb-chapter-name" :aria-pressed="!selection.length" @click="emit('all')">全部章节</button><small>{{ error ? '—' : `${total} 题` }}</small>
+      <button type="button" class="qb-chapter-name" :aria-pressed="!selection.length" @click="emit('all')">全部章节</button>
     </div>
     <div v-for="chapter in chapters" :key="chapter.id" class="qb-chapter-group">
-      <div class="qb-chapter-row" :class="{ 'is-active': checked(chapter), 'is-zero': !error && !chapterCount(chapter) }">
+      <div class="qb-chapter-row" :class="{ 'is-active': checked(chapter), 'is-zero': countsReady && !chapterCount(chapter) }">
         <button type="button" class="qb-chapter-toggle" :aria-label="`${expanded.has(chapter.id) ? '收起' : '展开'}${chapter.label}`" :aria-expanded="expanded.has(chapter.id)" @click="toggleOpen(chapter.id)">{{ expanded.has(chapter.id) ? '▾' : '▸' }}</button>
         <TCheckbox :aria-label="`同时看${chapter.label}`" :checked="checked(chapter)" :indeterminate="partial(chapter)" @change="emit('toggle', chapter.id)" />
-        <button type="button" class="qb-chapter-name" :aria-pressed="checked(chapter)" @click="emit('exclusive', chapter.id)">{{ chapter.label }}</button><small>{{ error ? '—' : `${chapterCount(chapter)} 题` }}</small>
+        <button type="button" class="qb-chapter-name" :aria-pressed="checked(chapter)" @click="emit('exclusive', chapter.id)">{{ chapter.label }}</button><small>{{ countsReady ? `${chapterCount(chapter)} 题` : '—' }}</small>
       </div>
       <div v-if="stat(chapter.id)" class="qb-chapter-stat" :data-knowledge="chapter.id" :title="stat(chapter.id)!.title"><b class="qb-chapter-rate" :class="`rate-${stat(chapter.id)!.band}`">{{ stat(chapter.id)!.rate }}</b><OverviewTierBar :distribution="stat(chapter.id)!.distribution" /><span class="qb-chapter-need" :class="{ 'is-none': stat(chapter.id)!.need === 0 }">需关注 {{ stat(chapter.id)!.need }}</span></div>
       <div v-if="expanded.has(chapter.id)" class="qb-chapter-sections">
         <div v-for="section in chapter.sections" :key="section.id" class="qb-chapter-entry">
-          <div class="qb-chapter-row is-section" :class="{ 'is-active': sections.has(section.id), 'is-zero': !error && !(counts.get(section.id) ?? 0) }">
+          <div class="qb-chapter-row is-section" :class="{ 'is-active': sections.has(section.id), 'is-zero': countsReady && !(counts.get(section.id) ?? 0) }">
             <TCheckbox :aria-label="`同时看${chapter.label} · ${section.label}`" :checked="sections.has(section.id)" @change="emit('toggle', section.id)" />
-            <button type="button" class="qb-chapter-name" :aria-pressed="sections.has(section.id)" @click="emit('exclusive', section.id)">{{ section.label }}</button><small>{{ error ? '—' : `${counts.get(section.id) ?? 0} 题` }}</small>
+            <button type="button" class="qb-chapter-name" :aria-pressed="sections.has(section.id)" @click="emit('exclusive', section.id)">{{ section.label }}</button><small>{{ countsReady ? `${counts.get(section.id) ?? 0} 题` : '—' }}</small>
           </div>
           <div v-if="stat(section.id)" class="qb-chapter-stat is-section" :data-knowledge="section.id" :title="stat(section.id)!.title"><b class="qb-chapter-rate" :class="`rate-${stat(section.id)!.band}`">{{ stat(section.id)!.rate }}</b><OverviewTierBar :distribution="stat(section.id)!.distribution" /><span class="qb-chapter-need" :class="{ 'is-none': stat(section.id)!.need === 0 }">需关注 {{ stat(section.id)!.need }}</span></div>
         </div>

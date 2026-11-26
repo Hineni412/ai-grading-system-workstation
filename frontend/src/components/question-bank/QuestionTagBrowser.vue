@@ -85,7 +85,6 @@ const chips = computed(() => [
 ])
 function writeSelection(next: TagSelection) {
   bank.clearSelection()
-  void bank.selectQuestion(null)
   const query = { ...route.query }
   delete query.question
   void router.replace({ query: selectionQuery(query, next) })
@@ -184,9 +183,11 @@ watch([
 ], () => { bank.clearSelection(); refreshReferenceActive(); void reload() }, { immediate: true })
 watch(filters, () => {
   bank.clearSelection()
-  void bank.selectQuestion(null)
   clearTimeout(timer)
-  timer = setTimeout(() => void reload(), 250)
+  timer = setTimeout(() => {
+    void bank.selectQuestion(null)
+    void reload()
+  }, 250)
 })
 function toggleChoice() {
   if (filters.questionTypes.some(type => /选择/.test(type))) filters.questionTypes = filters.questionTypes.filter(type => !/选择/.test(type))
@@ -244,7 +245,7 @@ onBeforeUnmount(() => {
           :description="mastery.loadState === 'stale-error' ? '显示上次学情，本次刷新失败。' : mastery.errorMessage || '班级学情暂时无法读取。'"
           action-label="重试学情" @action="mastery.refresh(scope.selectedVolumeId)" />
       </div>
-      <QuestionChapterTree :chapters="index.chapters" :counts="facets?.primary_sections ?? []" :selection="selection.sections" :error="facetsError"
+      <QuestionChapterTree :chapters="index.chapters" :counts="facets?.primary_sections ?? null" :selection="selection.sections" :error="facetsError"
         :overview-nodes="mastery.overview?.nodes ?? []" :overview-state="mastery.loadState"
         @exclusive="chooseChapters([$event])" @toggle="chooseChapters(toggleChapter(chapters, selection.sections, $event))" @all="chooseChapters([])" @retry="reload" />
     </aside>
@@ -292,7 +293,12 @@ onBeforeUnmount(() => {
             <QuestionSortControl v-model="filters.questionSort" />
             <TCheckbox :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="checked => selectPage(checked)">选择本页</TCheckbox>
           </div></details>
-          <span class="qb-result-total">{{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.entranceOnly || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本学期全部题目' }} · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small></span>
+          <span class="qb-result-total">
+            <template v-if="bank.listState === 'ready' || bank.listState === 'empty'">
+              {{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.entranceOnly || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本册试卷及相关中考题' }}
+              · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small>
+            </template>
+          </span>
           <QuestionRestoreNotice />
         </div>
       </section>

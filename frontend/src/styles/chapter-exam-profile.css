@@ -638,6 +638,9 @@
 
 .chapter-exam .cep-dumb-dot.is-midterm { background: var(--cep-midterm); }
 .chapter-exam .cep-dumb-dot.is-final { background: var(--cep-final); }
+.chapter-exam .cep-dumb-track.has-close-dots { height: 28px; }
+.chapter-exam .cep-dumb-track.has-close-dots .is-midterm { top: calc(50% - 7px); }
+.chapter-exam .cep-dumb-track.has-close-dots .is-final { top: calc(50% + 7px); }
 
 .chapter-exam .cep-dumb-dot:hover {
   box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 30%, transparent);

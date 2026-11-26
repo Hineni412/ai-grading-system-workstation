@@ -141,9 +141,10 @@ watch(tab, value => {
   if (value !== 'entrance' && scope.selectedVolumeId && !index.value) void loadIndex()
 })
 onBeforeUnmount(() => { indexController?.abort(); summaryController?.abort(); mastery.stopReading() })
-function setTab(next: BankTab) { void bank.selectQuestion(null); void router.push({ query: { ...route.query, tab: next, question: undefined } }) }
+function setTab(next: BankTab) {
+  void router.push({ query: { ...route.query, tab: next, question: undefined } })
+}
 function openSkill(key: string) {
-  void bank.selectQuestion(null)
   const type = index.value?.types?.some(type => type.value === key) || (!key.startsWith('sk_') && /_t\d+$/.test(key))
   void router.push({ query: { tab: 'tag', ...(type ? { type: key } : { skill: key }) } })
 }
@@ -153,7 +154,8 @@ watch(() => route.query.question, value => {
   else if (!value && bank.selectedQuestionId) void bank.selectQuestion(null)
 }, { immediate: true })
 watch(() => bank.selectedQuestionId, id => {
-  if (Number(route.query.question) !== id) void router.replace({ query: { ...route.query, question: id ? String(id) : undefined } })
+  const question = id ? String(id) : undefined
+  if (route.query.question !== question) void router.replace({ query: { ...route.query, question } })
 })
 watch([() => bank.selectedQuestionId, () => bank.listState, tab], async ([id, state]) => {
   if (!id || state !== 'ready') return
@@ -279,7 +281,22 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
 <template>
   <section class="question-bank">
     <PageHeader title="题库管理">
-      <template #meta>{{ scope.selectedVolume?.label || '请选择教学学期' }}<template v-if="tab === 'entrance'"> · 中考考情（累计学期）</template><template v-else-if="index"> · {{ index.question_count }} 题 <AppHelpTooltip label="题库标签覆盖"><p>题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题</p><p>知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</p></AppHelpTooltip></template><template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template></template>
+      <template #meta>
+        <template v-if="tab === 'paper' || tab === 'todo'">全部试卷</template>
+        <template v-else>
+          {{ scope.selectedVolume?.label || '请选择教学学期' }}
+          <template v-if="tab === 'entrance'"> · 中考考情（累计学期）</template>
+          <template v-else-if="index">
+            · 本册试卷 {{ index.question_count }} 题
+            <AppHelpTooltip label="题库标签覆盖">
+              <p>按试卷登记的教材册别统计。</p>
+              <p>题型覆盖 {{ index.coverage?.types ?? 0 }} / {{ index.question_count }} 题</p>
+              <p>知识点覆盖 {{ index.coverage?.knowledge_points ?? 0 }} / {{ index.question_count }} 题</p>
+            </AppHelpTooltip>
+          </template>
+          <template v-else-if="scope.selectedVolumeId"> · {{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template>
+        </template>
+      </template>
       <template #navigation>
         <Tabs :value="tab" class="qb-view-tabs" aria-label="题库视图" @change="setTab($event as BankTab)">
           <TabPanel v-for="item in VIEW_TABS" :key="item.key" :value="item.key">

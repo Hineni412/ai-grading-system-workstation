@@ -101,14 +101,18 @@ onBeforeUnmount(() => {
 function coverageArrow(section: ChapterExamSection): { left: string; width: string; back: boolean } | null {
   const first = section.coverage.midterm.percent
   const second = section.coverage.final.percent
-  if (first === null || second === null || first === second) return null
+  if (first === null || second === null || coverageDotsOverlap(section)) return null
   const gap = Math.abs(second - first)
-  if ((gap / 100) * dumbTrackWidth.value < 16) return null
   return {
     left: `calc(${Math.min(first, second)}% + ${ARROW_PAD}px)`,
     width: `calc(${gap}% - ${ARROW_PAD * 2}px)`,
     back: second < first,
   }
+}
+
+function coverageDotsOverlap(section: ChapterExamSection): boolean {
+  const delta = coverageDelta(section)
+  return delta !== null && Math.abs(delta) / 100 * dumbTrackWidth.value < ARROW_PAD * 2
 }
 
 function stageIds(section: ChapterExamSection, stage: ChapterExamStage): number[] {
@@ -280,7 +284,7 @@ function difficultyLine(stage: ChapterExamStage): string {
       <div class="cep-card-title">
         <h3 id="cep-coverage-title" class="cep-block-title">{{ chapter.label }} · 出卷率</h3>
         <AppHelpTooltip label="出卷率统计口径">
-          <p>同源试卷合并为一组，其他试卷各自为一组。某小节的出卷率等于该阶段出现本小节主考题的卷组数除以该阶段卷组总数。</p>
+          <p>样本取自本册题库的期中、期末试卷。同源试卷合并为一组，其他试卷各自为一组。某小节的出卷率等于该阶段出现本小节主考题的卷组数除以该阶段卷组总数。</p>
           <p>期中、期末分别统计。连线连接同一小节的两个出卷率，右侧显示期末比期中变化了多少个百分点。</p>
           <template v-if="mergedGroups.length">
             <p>同源卷合并明细</p>
@@ -292,7 +296,7 @@ function difficultyLine(stage: ChapterExamStage): string {
           </template>
         </AppHelpTooltip>
       </div>
-      <p class="cep-card-sub">{{ stageSample('midterm') }} · {{ stageSample('final') }} · 右侧为出卷率差值</p>
+      <p class="cep-card-sub">本册题库样本 · {{ stageSample('midterm') }} · {{ stageSample('final') }} · 右侧为出卷率差值</p>
     </header>
     <div class="cep-dumb">
       <div v-for="section in chapter.sections" :key="section.id" class="cep-dumb-row" :class="{ 'is-empty': !section.main_count }">
@@ -303,7 +307,7 @@ function difficultyLine(stage: ChapterExamStage): string {
           @click="emit('section', section.id)"
         >{{ section.label }}<small>{{ section.main_count }} 题</small></button>
         <span v-else class="cep-row-static cep-dumb-label">{{ section.label }}</span>
-        <div class="cep-dumb-track" :ref="captureTrack">
+        <div class="cep-dumb-track" :class="{ 'has-close-dots': coverageDotsOverlap(section) }" :ref="captureTrack">
           <template v-if="section.main_count">
             <span class="cep-dumb-axis" aria-hidden="true" />
             <span
