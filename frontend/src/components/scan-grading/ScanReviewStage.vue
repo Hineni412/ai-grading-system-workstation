@@ -118,6 +118,7 @@ const scoreDistribution = computed(() => {
   }
   return {
     bins,
+    complete,
     incomplete: (resultsStore.results?.students.length ?? 0) - complete,
     max: Math.max(0, ...bins),
   }
@@ -265,7 +266,7 @@ function selectStage(id: ScanStageId): void {
           </template>
           <template v-else-if="resultsSummary">
             <p class="review-distribution__summary">
-              {{ resultsSummary.student_count }} 人 · 均分 {{ formatScore(resultsSummary.average_score) }} · 最高 {{ formatScore(resultsSummary.highest_score) }} · 最低 {{ formatScore(resultsSummary.lowest_score) }}
+              各题都有分数 {{ resultsSummary.average_sample_count }} 人 · 均分 {{ formatScore(resultsSummary.average_score) }} · 最高 {{ formatScore(resultsSummary.highest_score) }} · 最低 {{ formatScore(resultsSummary.lowest_score) }}
             </p>
             <div class="review-distribution__chart" role="img" :aria-label="scoreDistributionLabel">
               <i
@@ -279,7 +280,7 @@ function selectStage(id: ScanStageId): void {
               <li v-for="index in 10" :key="index">{{ (index - 1) * 10 }}</li>
             </ol>
             <p v-if="scoreDistribution.incomplete > 0" class="review-distribution__note">
-              另有 {{ scoreDistribution.incomplete }} 人评分未完成，未计入
+              柱图计入 {{ scoreDistribution.complete }} 人，另有 {{ scoreDistribution.incomplete }} 人有待处理评分项。
             </p>
             <AppButton variant="ghost" @click="openResults">在成绩中心查看明细</AppButton>
           </template>

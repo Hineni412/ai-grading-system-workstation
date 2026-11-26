@@ -96,6 +96,8 @@ onBeforeUnmount(() => {
             :students="store.students"
             placeholder="姓名、学号或拼音"
             aria-label="为当前原卷选择学生"
+            @keydown.left.stop
+            @keydown.right.stop
           />
           <AppButton
             variant="primary"
