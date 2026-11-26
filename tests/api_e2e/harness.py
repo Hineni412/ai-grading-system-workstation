@@ -690,6 +690,7 @@ def install_dependency_overrides(
 ) -> None:
     job_files = JobFileService(
         paths.reports_dir,
+        assembly_outputs_dir=paths.data_root / "question_bank" / "assembly_exports",
         backups_dir=paths.backups_dir,
         ops_outputs_dir=paths.outputs_dir / "ops",
     )
