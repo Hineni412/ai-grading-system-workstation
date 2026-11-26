@@ -91,6 +91,7 @@ watch(expanded, async (value, wasExpanded) => {
       <h3 class="qb-inline-card__title" tabindex="-1">
         <strong>第 {{ question.question_number || question.id }} 题</strong>
         <span v-if="!paperMode" class="qb-inline-card__source" :title="question.paper_title || undefined">{{ question.paper_title || '未命名试卷' }}</span>
+        <span v-if="!paperMode && question.labels?.primary_type" class="qb-dim-tag is-main" :title="`主题型：${question.labels.primary_type.label}`">{{ typeLabel(question.labels.primary_type.label) }}</span>
       </h3>
       <span v-if="badgeLabel" class="qb-badge-label">{{ badgeLabel }}</span>
       <div class="qb-inline-card__heading-actions">
@@ -115,7 +116,7 @@ watch(expanded, async (value, wasExpanded) => {
         <div class="qb-inline-card__tags">
           <span class="qb-dim-tag is-form">{{ questionTypeWithSubtype(question.question_type, question.tags) }}</span>
           <span class="qb-dim-tag is-diff">难度 {{ question.difficulty || '待定' }}</span>
-          <span v-if="question.labels?.primary_type" class="qb-dim-tag is-main" :title="`主题型：${question.labels.primary_type.label}`">{{ typeLabel(question.labels.primary_type.label) }}</span>
+          <span v-if="paperMode && question.labels?.primary_type" class="qb-dim-tag is-main" :title="`主题型：${question.labels.primary_type.label}`">{{ typeLabel(question.labels.primary_type.label) }}</span>
           <span v-for="type in question.labels?.secondary_types ?? []" :key="type.key" class="qb-dim-tag is-sub" :title="`次题型：${type.label}`">{{ typeLabel(type.label) }}</span>
           <span v-for="point in knowledgePoints.slice(0, 2)" :key="point.key" class="qb-dim-tag is-kp" :title="point.label">{{ knowledgeLeafLabel(point.label) }}</span>
           <span v-if="knowledgePoints.length > 2" class="qb-dim-tag is-kp" :title="`另有 ${knowledgePoints.length - 2} 个知识点`">+{{ knowledgePoints.length - 2 }}</span>
@@ -155,4 +156,5 @@ watch(expanded, async (value, wasExpanded) => {
 
 <style scoped>
 .qb-question-card.is-exam-preferred { border-color: var(--color-accent); }
+.qb-inline-card__title .is-main { max-inline-size: 55%; overflow: hidden; text-overflow: ellipsis; }
 </style>
