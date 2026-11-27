@@ -181,36 +181,41 @@ async function renameDraft(): Promise<void> {
       class="session-draft-panel__form"
       @submit.prevent="sessionStore.currentSession ? renameDraft() : createDraft()"
     >
-      <label class="sr-only" for="session-draft-name">考试名称</label>
-      <input class="app-input"
-        id="session-draft-name"
-        v-model="name"
-        :disabled="busy"
-        required
-        maxlength="200"
-        placeholder="考试名称"
-        autocomplete="off"
-      >
-      <label class="sr-only" for="session-draft-curriculum">所属教学学期</label>
-      <TSelect v-select-input class="app-select"
-        id="session-draft-curriculum"
-        :value="curriculumVolumeId ?? ''"
-        :disabled="busy || curriculumScope.loadState === 'loading'"
-        @change="curriculumVolumeId = typeof $event === 'string' && $event ? $event : null; volumeManuallyChanged = true"
-      >
-        <TOption value="" label="暂不归类" />
-        <TOption v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id" :label="(volume.label)" />
-      </TSelect>
-      <template v-if="!sessionStore.currentSession">
-        <label class="sr-only" for="session-draft-kind">考试方式</label>
-        <TSelect v-select-input class="app-select"
-          id="session-draft-kind"
-          v-model="kind"
+      <div class="session-draft-panel__field">
+        <label for="session-draft-name">考试名称</label>
+        <input class="app-input"
+          id="session-draft-name"
+          v-model="name"
           :disabled="busy"
+          required
+          maxlength="200"
+          autocomplete="off"
         >
-          <TOption value="scan" label="扫描批改" title="扫描批改（周测等）" />
-          <TOption value="zhixue_import" label="导入成绩" title="导入已有考试成绩" />
+      </div>
+      <div class="session-draft-panel__field">
+        <label for="session-draft-curriculum">所属教学学期</label>
+        <TSelect v-select-input class="app-select"
+          id="session-draft-curriculum"
+          :value="curriculumVolumeId ?? ''"
+          :disabled="busy || curriculumScope.loadState === 'loading'"
+          @change="curriculumVolumeId = typeof $event === 'string' && $event ? $event : null; volumeManuallyChanged = true"
+        >
+          <TOption value="" label="暂不归类" />
+          <TOption v-for="volume in curriculumOptions" :key="volume.id" :value="volume.id" :label="volume.label" />
         </TSelect>
+      </div>
+      <template v-if="!sessionStore.currentSession">
+        <div class="session-draft-panel__field">
+          <label for="session-draft-kind">考试方式</label>
+          <TSelect v-select-input class="app-select"
+            id="session-draft-kind"
+            v-model="kind"
+            :disabled="busy"
+          >
+            <TOption value="scan" label="扫描批改" title="扫描批改（周测等）" />
+            <TOption value="zhixue_import" label="导入成绩" title="导入已有考试成绩" />
+          </TSelect>
+        </div>
         <p v-if="kind === 'zhixue_import'" class="session-draft-panel__hint">
           上传本次试卷、参考答案和成绩表。答题卡可同时上传或稍后补传，用于作答诊断。
         </p>
@@ -230,7 +235,7 @@ async function renameDraft(): Promise<void> {
         type="submit"
         :disabled="busy || !name.trim() || (kind === 'zhixue_import' && !examDate)"
       >
-        {{ sessionStore.currentSession ? '保存' : '创建草稿' }}
+        {{ sessionStore.currentSession ? '保存考试信息' : '创建草稿' }}
       </AppButton>
       <FeedbackBanner v-if="message" role="status" tone="info" :description="message" />
     </form>

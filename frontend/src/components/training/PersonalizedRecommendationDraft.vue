@@ -18,6 +18,7 @@ import {
   type TrainingDraftKeyStepMatchesResponse,
   type TrainingEvidenceReference,
   type TrainingExamScopeRequest,
+  type TrainingQuestionSourceFilters,
   type TrainingStage,
   type TrainingStudentScopeRequest,
 } from '../../api/training'
@@ -33,6 +34,7 @@ import StatusBadge from '../design-system/StatusBadge.vue'
 import TrainingScanBatchPanel from './TrainingScanBatchPanel.vue'
 import QuestionPreviewDialog from './QuestionPreviewDialog.vue'
 import type { InitialFocus, ReturnPhase } from '../../features/training/training-return'
+import { questionSourceSummary } from '../../features/training/paper-selection-session'
 import {
   clearPaperDraftSession,
   loadPaperDraftSession,
@@ -50,8 +52,9 @@ const props = defineProps<{
   maxQuestionsPerSkill?: number
   maxWrittenQuestions?: number
   recentActivityCount?: number
-  maxConsolidationQuestions?: number
-  maxUnmeasuredQuestions?: number
+  sourceFilters?: TrainingQuestionSourceFilters
+  maxConsolidationQuestions?: number | null
+  maxUnmeasuredQuestions?: number | null
   questionCount: number
   excludeCurrentExamOriginals: boolean
   paperMode?: 'individual' | 'shared'
@@ -82,6 +85,7 @@ const selectedTargets = ref<string[]>([])
 const editReason = ref('教师根据课堂安排调整推荐草稿')
 const state = ref<RequestState>('idle')
 const draft = ref<PersonalizedRecommendationDraft | null>(null)
+const draftSourceSummary = computed(() => questionSourceSummary(draft.value?.config ?? {}))
 const selectedDraftStudentId = ref('')
 const confirmDiscard = ref(false)
 const discardingDraft = ref(false)
@@ -279,6 +283,11 @@ const selectedTargetsAreGoverned = computed(() => selectedTargets.value.every((k
   key.startsWith('kp_') || key.startsWith('ki_') || key.startsWith('sk_')
 )))
 
+const supplementLimits = computed(() => ({
+  max_unmeasured_questions: props.paperMode === 'shared' ? 0 : props.purpose === 'handout' ? props.maxUnmeasuredQuestions ?? props.questionCount : 4,
+  max_consolidation_questions: props.paperMode === 'shared' || props.purpose !== 'handout' ? 0 : props.maxConsolidationQuestions ?? props.questionCount,
+}))
+
 const canGenerate = computed(() => (
   Boolean(props.diagnosis)
   && !props.disabled
@@ -290,7 +299,7 @@ const canGenerate = computed(() => (
   && Number.isInteger(props.maxQuestionsPerSkill ?? 1) && (props.maxQuestionsPerSkill ?? 1) >= 1 && (props.maxQuestionsPerSkill ?? 1) <= props.questionCount
   && Number.isInteger(props.maxWrittenQuestions ?? 2) && (props.maxWrittenQuestions ?? 2) >= 0 && (props.maxWrittenQuestions ?? 2) <= props.questionCount
   && Number.isInteger(props.recentActivityCount ?? 3) && (props.recentActivityCount ?? 3) >= 0
-  && (props.purpose !== 'handout' || props.paperMode === 'shared' || [props.maxConsolidationQuestions ?? 6, props.maxUnmeasuredQuestions ?? 6].every(value => Number.isInteger(value) && value >= 0 && value <= props.questionCount))
+  && Object.values(supplementLimits.value).every(value => Number.isInteger(value) && value >= 0 && value <= props.questionCount)
   && Number.isInteger(difficultyMax.value)
   && difficultyMax.value >= 1
   && difficultyMax.value <= 10
@@ -318,12 +327,12 @@ const canDiscardDraft = computed(() => (
 ))
 
 const requestSettings = computed(() => JSON.stringify({
-  maxUnmeasuredQuestions: props.paperMode === 'shared' ? 0 : props.purpose === 'handout' ? props.maxUnmeasuredQuestions ?? 6 : 4,
-  maxConsolidationQuestions: props.paperMode === 'shared' || props.purpose !== 'handout' ? 0 : props.maxConsolidationQuestions ?? 6,
+  ...supplementLimits.value,
   purpose: props.purpose ?? 'training',
   maxQuestionsPerSkill: props.maxQuestionsPerSkill ?? 1,
   maxWrittenQuestions: props.maxWrittenQuestions ?? 2,
   recentActivityCount: props.recentActivityCount ?? 3,
+  sourceFilters: props.sourceFilters,
   scope: props.scope,
   examScope: props.examScope,
   questionCount: props.questionCount,
@@ -493,7 +502,14 @@ function compositionSummary(items: PersonalizedRecommendationItem[]): string {
 function shortageExplanation(): string {
   if (!draft.value?.config.remediation_only || effectivePaperMode.value !== 'individual') return '可返回设置调整范围、题量或近期原题排除次数。'
   const config = draft.value.config
-  return `优先补弱；未测目标新练习最多 ${Number(config.max_unmeasured_questions ?? 0)} 题，巩固题最多 ${Number(config.max_consolidation_questions ?? 0)} 题。新练习不计作薄弱点覆盖。题量不足保留缺口，可展开选题说明核对原因。`
+  const total = Number(config.question_count ?? props.questionCount)
+  const limits = [
+    { name: '新练习', count: Number(config.max_unmeasured_questions ?? 0) },
+    { name: '巩固题', count: Number(config.max_consolidation_questions ?? 0) },
+  ].filter(({ count }) => count < total)
+    .map(({ name, count }) => `${name}最多 ${count} 题`)
+  const limitText = limits.length ? limits.join('，') : '新练习和巩固共用总题数上限'
+  return `优先补弱。${limitText}。题量不足保留缺口，可展开选题说明核对原因。`
 }
 
 function shortageStage(shortage: Record<string, unknown>): TrainingStage {
@@ -656,11 +672,11 @@ async function generate(): Promise<void> {
       max_questions_per_skill: props.maxQuestionsPerSkill ?? 1,
       max_written_questions: props.maxWrittenQuestions ?? 2,
       recent_activity_count: props.recentActivityCount ?? 3,
+      ...props.sourceFilters,
       difficulty_max: difficultyMax.value,
       paper_mode: props.paperMode ?? 'individual',
       remediation_only: props.paperMode !== 'shared',
-      max_unmeasured_questions: props.paperMode === 'shared' ? 0 : props.purpose === 'handout' ? props.maxUnmeasuredQuestions ?? 6 : 4,
-      max_consolidation_questions: props.paperMode === 'shared' || props.purpose !== 'handout' ? 0 : props.maxConsolidationQuestions ?? 6,
+      ...supplementLimits.value,
       target_keys: selectedTargetsAreGoverned.value ? selectedTargets.value : [],
       scope_keys: (props.scopeKeys ?? []).filter((key) => key.startsWith('kp_') || key.startsWith('ki_')),
       target_names: selectedTargetsAreGoverned.value ? [] : selectedTargetLabels.value,
@@ -993,7 +1009,7 @@ async function editItem(
       <section v-show="viewStep === 'review'" class="draft-review">
         <div class="personalized-draft-toolbar">
           <strong>{{ effectivePaperMode === 'shared' ? `共同试题 · ${draft.students.length} 人` : `${draft.students.length} 份个人草稿` }}</strong>
-          <AppHelpTooltip class="draft-data-notes" label="选题设置"><p>每卷 {{ draft.config.question_count ?? questionCount }} 题 · 难度 ≤ {{ draft.config.difficulty_max ?? difficultyMax }} 级 · 同{{ targetLabel }} ≤ {{ draft.config.max_questions_per_skill ?? maxQuestionsPerSkill ?? 1 }} 道 · 解答题 ≤ {{ draft.config.max_written_questions ?? maxWrittenQuestions ?? 2 }} 道 · 排除最近 {{ draft.config.recent_activity_count ?? recentActivityCount ?? 3 }} 次原题</p></AppHelpTooltip>
+          <AppHelpTooltip class="draft-data-notes" label="选题设置"><p>每卷 {{ draft.config.question_count ?? questionCount }} 题 · 难度 ≤ {{ draft.config.difficulty_max ?? difficultyMax }} 级 · 同{{ targetLabel }} ≤ {{ draft.config.max_questions_per_skill ?? maxQuestionsPerSkill ?? 1 }} 道 · 解答题 ≤ {{ draft.config.max_written_questions ?? maxWrittenQuestions ?? 2 }} 道 · 排除最近 {{ draft.config.recent_activity_count ?? recentActivityCount ?? 3 }} 次原题</p><p v-if="draftSourceSummary">题目来源 {{ draftSourceSummary }}</p></AppHelpTooltip>
           <AppHelpTooltip v-if="draft.warnings.length" class="draft-data-notes" :label="`数据说明（${draft.warnings.length}）`"><ul><li v-for="warning in draft.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
           <template v-if="canDiscardDraft || discardingDraft">
             <AppButton class="is-danger" v-if="!confirmDiscard" variant="ghost" data-testid="discard-paper-draft" @click="confirmDiscard = true">放弃草稿</AppButton>
@@ -1044,11 +1060,11 @@ async function editItem(
 
       <section v-show="viewStep === 'print'" class="personalized-print">
         <section v-if="isHandout" class="personalized-batch-panel" aria-label="讲义导出">
-          <div><h3>{{ effectivePaperMode === 'shared' ? '小组讲义' : '一人一份讲义' }}</h3><p>每名学生一份学生版和一份含答案版，打包为 ZIP。讲义只打印，不回收、不更新掌握度。</p></div>
+          <div><h3>{{ effectivePaperMode === 'shared' ? '小组讲义' : '一人一份讲义' }}</h3><p>题目在前，答案和解析在后。一次导出多份时打包下载。</p></div>
           <AppButton variant="primary" data-testid="export-handout" :disabled="Boolean(paperBusy) || handoutActive || !eligiblePaperCount || discardingDraft" @click="exportHandout('pdf')">{{ paperBusy === 'handout' || handoutActive ? '正在导出讲义…' : '导出 PDF（直接打印）' }}</AppButton>
           <AppButton variant="secondary" data-testid="export-handout-docx" :disabled="Boolean(paperBusy) || handoutActive || !eligiblePaperCount || discardingDraft" @click="exportHandout('docx')">导出 Word（可编辑）</AppButton>
           <p v-if="handoutJob && handoutActive" role="status">正在导出讲义 · {{ Math.round(handoutJob.progress * 100) }}%</p>
-          <AppButton v-if="handoutJob?.result.download_url" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadHandout">下载讲义 ZIP</AppButton>
+          <AppButton v-if="handoutJob?.result.download_url" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadHandout">{{ handoutJob.result.format === 'zip' ? '下载讲义 ZIP' : '下载讲义' }}</AppButton>
         </section>
         <section v-else class="personalized-batch-panel" aria-labelledby="personalized-batch-title">
           <div><h3 id="personalized-batch-title">{{ hasPrintablePapers ? `${paperBatch?.succeeded_count ?? paperInstances.filter(item => item.status === 'frozen').length} 份 PDF 试卷已就绪` : effectivePaperMode === 'shared' ? `生成 ${draft.students.length} 份实名同题卷` : `生成 ${draft.students.length} 份个人训练卷` }}</h3></div>

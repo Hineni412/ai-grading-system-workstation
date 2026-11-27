@@ -294,7 +294,22 @@
 }
 .template-regions-view__snapshot--confirmed p { margin: 0; color: var(--color-text-secondary); }
 .template-regions-view__snapshot--confirmed button { min-height: var(--control-height-small); }
-.template-regions-view__faces { margin-inline-start: auto; }
+.template-regions-view__exam {
+  max-inline-size: min(20rem, 100%);
+  overflow-wrap: anywhere;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
+}
+.template-regions-view__faces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0 0 0 auto;
+  padding: 0;
+  color: var(--color-text-secondary);
+  list-style: none;
+}
+.template-regions-view__faces span { color: var(--color-warning); }
 .template-regions-view__prerequisite { padding: var(--space-5); border-block-end: var(--border-width) solid var(--color-border-default); background: var(--color-info-subtle); }
 .template-regions-view__prerequisite p { margin-block: var(--space-2) var(--space-4); color: var(--color-text-secondary); }
 .template-regions-view__choice-actions { display: flex; gap: var(--space-2); margin-block-start: var(--space-2); }

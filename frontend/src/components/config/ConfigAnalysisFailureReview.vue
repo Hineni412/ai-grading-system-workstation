@@ -5,14 +5,17 @@ import {
   fetchConfigAnalysisFailure,
   type ConfigAnalysisFailure,
   type ConfigAnalysisFailurePoint,
+  type ConfigAmbiguousAssetDecision,
   type ConfigSource,
 } from '../../api/config-workspace'
 import { normalizeAnswerText } from '../../utils/answer-dedupe'
 import AppButton from '../design-system/AppButton.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
+import { configAssetPlacement, configQuestionPreviewContent, configSourceAssets, sourceQuestionAssetUrl } from './config-question-materials'
 
 const props = defineProps<{
   source: ConfigSource | null
+  assetDecisions?: ConfigAmbiguousAssetDecision[]
   questionIds: string[]
   description: string
   category?: string
@@ -33,12 +36,27 @@ const answerHeading = ref<HTMLElement | null>(null)
 const matchedAnswer = ref<HTMLElement | null>(null)
 
 const question = computed(() => props.source?.questions.find((row) => row.question_id === questionId.value))
-const questionBlocks = computed(() => question.value?.rich_content?.question_blocks ?? [])
-const answerBlocks = computed(() => question.value?.rich_content?.answer_blocks ?? [])
+const sourceAssets = computed(() => props.source ? configSourceAssets(props.source) : [])
+const decisionsByAsset = computed(() => new Map(
+  (props.assetDecisions ?? []).map((decision) => [decision.candidate_id, decision]),
+))
+function previewContent(kind: 'question' | 'answer') {
+  if (!question.value) return { blocks: [], supplemental: [] }
+  const urls = sourceAssets.value.flatMap((asset) => {
+    const decision = decisionsByAsset.value.get(asset.asset_id)
+    const placement = configAssetPlacement(asset, decision)
+    return decision?.action !== 'ignore' && placement.questionId === questionId.value && placement.assetKind === kind
+      ? [asset.asset_url] : []
+  })
+  return configQuestionPreviewContent(question.value, kind, urls)
+}
+const questionPreview = computed(() => previewContent('question'))
+const answerPreview = computed(() => previewContent('answer'))
+const answerBlocks = computed(() => answerPreview.value.blocks)
 const questionAsset = computed(() => question.value?.has_question_asset ? assetUrl('question') : '')
 const answerAsset = computed(() => question.value?.has_answer_asset ? assetUrl('answer') : '')
 const answerAvailable = computed(() => Boolean(
-  answerBlocks.value.length || question.value?.answer_preview || answerAsset.value,
+  answerBlocks.value.length || question.value?.answer_preview || answerPreview.value.supplemental.length || answerAsset.value,
 ))
 const issues = computed(() => detail.value?.issues ?? [])
 const parts = computed(() => detail.value?.parts ?? [])
@@ -74,9 +92,7 @@ watch([questionId, () => props.jobId, readAttempt], async (_, __, onCleanup) => 
 }, { immediate: true })
 
 function assetUrl(kind: 'question' | 'answer'): string {
-  if (!props.source) return ''
-  return '/api/sessions/' + props.source.session_id + '/config/sources/' + props.source.source_id
-    + '/questions/' + encodeURIComponent(questionId.value) + '/assets/' + kind
+  return props.source ? sourceQuestionAssetUrl(props.source, questionId.value, kind) : ''
 }
 
 function questionLabel(id: string): string {
@@ -145,8 +161,8 @@ function toggleAnswer(): void {
           </header>
           <div class="failure-review__content">
             <QuestionContentRenderer
-              :key="questionId" :blocks="questionBlocks" :fallback="question?.question_preview"
-              :supplemental-image-urls="!questionBlocks.length && questionAsset ? [questionAsset] : []"
+              :key="questionId" :blocks="questionPreview.blocks" :fallback="question?.question_preview"
+              :supplemental-image-urls="questionPreview.supplemental"
               :empty-label="questionAsset ? '' : '当前试卷来源未提供本题题面。'"
               media-mode="detail" typeset-text
             />
@@ -169,7 +185,10 @@ function toggleAnswer(): void {
                   media-mode="detail" typeset-text />
               </div>
               <QuestionContentRenderer v-if="answerMatch.index + 1 < answerBlocks.length"
-                :blocks="answerBlocks.slice(answerMatch.index + 1)" media-mode="detail" typeset-text />
+                :blocks="answerBlocks.slice(answerMatch.index + 1)" :supplemental-image-urls="answerPreview.supplemental"
+                image-alt="原参考答案" />
+              <QuestionContentRenderer v-else-if="answerPreview.supplemental.length"
+                :supplemental-image-urls="answerPreview.supplemental" image-alt="原参考答案" />
             </template>
             <template v-else>
               <p v-if="comparedPoint" class="failure-review__muted">未能定位到唯一答案段落，请核对原参考答案。</p>
@@ -177,7 +196,7 @@ function toggleAnswer(): void {
                 模型给出的答案依据「{{ comparedPoint.answer_anchor }}」
               </p>
               <QuestionContentRenderer :key="questionId" :blocks="answerBlocks" :fallback="question?.answer_preview"
-                :supplemental-image-urls="!answerBlocks.length && answerAsset ? [answerAsset] : []"
+                :supplemental-image-urls="answerPreview.supplemental"
                 empty-label="" image-alt="原参考答案" media-mode="detail" typeset-text />
             </template>
           </div>
@@ -203,7 +222,7 @@ function toggleAnswer(): void {
             <div v-if="point" class="failure-review__point-context">
               <strong>{{ point.target || '本判定点' }}</strong>
               <QuestionContentRenderer v-if="point.requirement && point.requirement !== point.target" :fallback="point.requirement"
-                empty-label="" typeset-text />
+                empty-label="" dense />
             </div>
             <dl v-if="issue.expected || issue.actual || issue.references.length" class="failure-review__values">
               <div v-if="issue.expected"><dt>校验要求</dt><dd>{{ issue.expected }}</dd></div>

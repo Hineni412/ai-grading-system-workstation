@@ -93,6 +93,7 @@ export interface ConfigQuestionGenerationState {
   reason: string
   retryable: boolean
   category?: string
+  question_type?: QuestionType | null
 }
 
 export interface ConfigAnalysisFailureIssue {
@@ -623,12 +624,14 @@ export async function fetchLatestConfigGenerationJob(
 export async function fetchConfigGenerationQuestionStates(
   sessionId: number,
   jobId: number,
+  signal?: AbortSignal,
 ): Promise<ConfigQuestionGenerationState[]> {
   const id = requireSessionId(sessionId)
   if (!isPositiveInteger(jobId)) throw new Error('Invalid job id')
   return apiClient.request(
     `/api/sessions/${id}/config/generation-jobs/${jobId}/question-states`,
     {
+      signal,
       decode: (value) => {
         if (!isRecord(value) || !hasExactKeys(value, ['job_id', 'questions'])
           || value.job_id !== jobId || !Array.isArray(value.questions)) {
@@ -639,11 +642,13 @@ export async function fetchConfigGenerationQuestionStates(
           && hasExactKeys(item, [
             'question_id', 'state', 'reason', 'retryable',
             ...('category' in item ? ['category'] : []),
+            ...('question_type' in item ? ['question_type'] : []),
           ])
           && typeof item.question_id === 'string'
           && ['pending', 'running', 'passed', 'blocked', 'failed'].includes(String(item.state))
           && typeof item.reason === 'string' && typeof item.retryable === 'boolean'
-          && (item.category === undefined || typeof item.category === 'string'))) {
+          && (item.category === undefined || typeof item.category === 'string')
+          && (item.question_type == null || QUESTION_TYPES.some((type) => type === item.question_type)))) {
           throw new Error('Invalid config question states response')
         }
         return questions as ConfigQuestionGenerationState[]

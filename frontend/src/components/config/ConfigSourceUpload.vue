@@ -210,16 +210,14 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
   <section class="config-source" :class="{ 'import-source': importLayout }" aria-label="上传与拆题">
     <div v-if="source && !replacing" class="config-source__compact" :class="{ 'import-file-summary': importLayout }">
       <FileText v-if="importLayout" aria-hidden="true" />
-      <div v-if="importLayout" class="import-file-summary__names">
-        <strong :title="sourceFileNames">{{ sourceFileNames }}</strong>
-        <p>{{ source.questions.length }} 题 · 已对应答案 {{ sourceAnsweredCount }} 题<template v-if="source.read_method === 'whole_paper'"> · AI 整卷识读</template></p>
+      <div :class="importLayout ? 'import-file-summary__names' : 'config-source__summary'">
+        <strong>{{ sourceFileNames }}</strong>
+        <p>
+          {{ source.questions.length }} 题 · 已对应答案 {{ sourceAnsweredCount }} 题
+          <template v-if="source.read_method === 'whole_paper'"> · AI 整卷识读</template>
+          <template v-if="!importLayout && !source.answer_filename"> · {{ formatBytes(source.size_bytes) }}</template>
+        </p>
       </div>
-      <span v-else class="config-source__summary" :title="sourceFileNames">
-        {{ sourceFileNames }} · {{ source.questions.length }} 题
-        · 已对应答案 {{ sourceAnsweredCount }} 题
-        <template v-if="source.read_method === 'whole_paper'"> · AI 整卷识读</template>
-        <template v-if="!source.answer_filename"> · {{ formatBytes(source.size_bytes) }}</template>
-      </span>
       <AppButton :variant="importLayout ? 'ghost' : 'secondary'" :disabled="fileControlsLocked" @click="replacing = true">
         更换文件
       </AppButton>

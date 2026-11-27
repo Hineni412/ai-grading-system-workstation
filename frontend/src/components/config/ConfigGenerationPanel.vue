@@ -139,7 +139,9 @@ const questionStates = computed(() => {
     retryable: false,
   })
 })
-const passedStateCount = computed(() => questionStates.value.filter((item) => item.state === 'passed').length)
+const passedStateCount = computed(() => questionStates.value.filter(
+  (item) => item.state === 'passed' || item.reason === 'question_bank_intake',
+).length)
 const redStateCount = computed(() => questionStates.value.filter((item) => ['blocked', 'failed'].includes(item.state)).length)
 const outcome = computed(() => {
   const result = job.value?.result.outcome
@@ -337,11 +339,7 @@ const questionBankSyncCopy = computed(() => {
     }
     return '接续入库时会保留已写入的资料，并补齐缺项。'
   }
-  const failedIds = Array.isArray(job.value?.result.exam_intake_failed_question_ids)
-    ? job.value.result.exam_intake_failed_question_ids.filter(
-      (item): item is string => typeof item === 'string' && item.length > 0,
-    )
-    : []
+  const failedIds = intakeFailedSourceRefs.value
   const intakeError = typeof job.value?.result.exam_intake_error === 'string'
     ? job.value.result.exam_intake_error
     : ''
@@ -416,6 +414,8 @@ const terminal = computed(() => job.value !== null
 const waitingForCancel = computed(() => job.value?.cancel_requested === true
   && (job.value.status === 'queued' || job.value.status === 'running'))
 const completeSuccess = computed(() => publishedGenerationId(job.value) !== null)
+const updatedSelectedQuestions = computed(() => job.value?.payload.mode === 'regenerate_questions'
+  || job.value?.payload.resume_regenerate_questions === true)
 const publicationPending = computed(() => !completeSuccess.value && outcome.value === 'complete'
   && (job.value?.status === 'failed' || job.value?.status === 'cancelled'))
 const publishedConfigPresent = computed(() => configStore.editor?.configured === true)
@@ -607,16 +607,6 @@ async function retryRedQuestions(): Promise<void> {
       .some((item) => item.question_id === id && ['blocked', 'failed'].includes(item.state))))
     .map((batch) => batch.batch_id)
   await retrySelected()
-}
-
-async function refreshQuestionStates(): Promise<void> {
-  if (configStore.sessionId === null || job.value === null) return
-  try {
-    configStore.setQuestionStates(await fetchConfigGenerationQuestionStates(
-      configStore.sessionId,
-      job.value.id,
-    ))
-  } catch { /* keep the last durable projection */ }
 }
 
 async function restartAnalysis(): Promise<void> {
@@ -821,8 +811,18 @@ watch(job, (current, previous) => {
   intakeDetailOpen.value = false
 }, { immediate: true })
 watch(
-  () => job.value === null ? '' : `${job.value.id}:${job.value.status}:${job.value.updated_at}`,
-  () => { void refreshQuestionStates() },
+  [() => configStore.sessionId, () => job.value?.id, () => job.value?.status, () => job.value?.updated_at],
+  async ([sessionId, jobId], _, onCleanup) => {
+    if (sessionId === null || jobId === undefined) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const states = await fetchConfigGenerationQuestionStates(sessionId, jobId, controller.signal)
+      if (!controller.signal.aborted && configStore.sessionId === sessionId && configStore.jobId === jobId) {
+        configStore.setQuestionStates(states)
+      }
+    } catch { /* keep the last durable projection */ }
+  },
   { immediate: true },
 )
 </script>
@@ -976,6 +976,7 @@ watch(
           <template v-if="intakeDetailOpen">
             <ConfigAnalysisFailureReview v-if="intakeDetailQuestions.length" :key="job.id"
               :source="failureSource" :question-ids="intakeDetailQuestions"
+              :asset-decisions="configStore.assetDecisions"
               :description="intakeErrorText || questionBankSyncCopy" :question-descriptions="intakeQuestionDescriptions"
               category="保存入库资料" severity="error" />
             <p v-else class="config-generation__confirmed-error">{{ intakeErrorText || questionBankSyncCopy }}</p>
@@ -1068,6 +1069,7 @@ watch(
             </div>
             <ConfigAnalysisFailureReview v-if="openFailureBatch === batch.batch_id"
               :key="job.id + ':' + batch.batch_id" :source="failureSource" :question-ids="batch.question_ids"
+              :asset-decisions="configStore.assetDecisions"
               :description="batch.error" :category="failureStageCopy(batch.category)" :severity="failureSeverity(batch.category)"
               :job-id="failureSeverity(batch.category) === 'pending' ? undefined : job.id"
               :session-id="configStore.sessionId ?? undefined" />
@@ -1184,9 +1186,10 @@ watch(
         <template v-else-if="completeSuccess">
           <p class="import-sticky-bar__status is-success">
             <CircleCheck aria-hidden="true" />
-            <span>{{ totalQuestionCount }} 道题已分析并入库 · 判定依据已生成</span>
+            <span v-if="updatedSelectedQuestions">所选 {{ totalQuestionCount }} 道题的判定依据已更新</span>
+            <span v-else>{{ totalQuestionCount }} 道题已分析并入库 · 判定依据已生成</span>
           </p>
-          <p class="import-sticky-bar__sub">分析通过 {{ passedStateCount }} · 已入库 {{ safeCount(job.result.question_bank_imported_count) }} · 复用分析 {{ analysisReusedIds.length }} · 需处理 {{ redStateCount }}</p>
+          <p v-if="!updatedSelectedQuestions" class="import-sticky-bar__sub">分析通过 {{ passedStateCount }} · 已入库 {{ safeCount(job.result.question_bank_imported_count) }} · 复用分析 {{ analysisReusedIds.length }} · 需处理 {{ redStateCount }}</p>
         </template>
         <p v-else-if="publicationPending" class="import-sticky-bar__status is-warning">
           <CircleAlert aria-hidden="true" />分析结果已保存，判定资料待发布

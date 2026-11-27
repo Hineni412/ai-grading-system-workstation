@@ -162,6 +162,11 @@ def merge_targeted_regeneration(
         for ref in targeted_source_refs
         if str(ref).strip()
     }
+    if isinstance(structure_meta.get("question_states"), list):
+        meta["question_states"] = merge_question_states(
+            meta.get("question_states"),
+            structure_meta["question_states"],
+        )
     if isinstance(structure_meta.get("reference_assessments"), list):
         meta["reference_assessments"] = merge_question_states(
             meta.get("reference_assessments"),

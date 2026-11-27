@@ -142,7 +142,6 @@ function similarReasonTitle(reason: SimilarityReason): string | undefined {
               :fallback="item.question_text"
               image-alt="相似题配图"
               media-mode="list"
-              compact
             />
             <footer>
               <span>{{ item.paper_title || '未命名试卷' }}</span>

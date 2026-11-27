@@ -9,10 +9,9 @@
 
 /* 页头考试信息块（#meta 插槽） */
 .import-exam-chip { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.import-exam-chip__line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.import-exam-chip__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
 .import-exam-chip__name {
-  min-width: 0; max-width: 320px; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; max-inline-size: min(320px, 100%); overflow-wrap: anywhere;
   font-size: var(--font-size-body); font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
 }

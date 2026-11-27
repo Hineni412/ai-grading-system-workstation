@@ -79,6 +79,7 @@ from backend.config_workspace.sources import (
     QuestionDecision,
     decode_upload_filename,
 )
+from backend.exam_intake import session_intake_details
 from backend.jobs.config_generation import (
     discard_config_generation_input,
     load_config_generation_input,
@@ -797,6 +798,7 @@ def get_latest_config_generation_job(
         source_id=source_id,
         source_revision=source_revision,
         generation_mode=generation_mode,
+        modes=frozenset({"generate", "retry", "regenerate_questions"}),
     )
     if job is None:
         raise ApiError(
@@ -840,6 +842,8 @@ def _ancestor_config_generation_draft(
             parent is None
             or parent.job_type != "config_generation"
             or int(parent.payload.get("session_id") or 0) != int(session_id)
+            or parent.payload.get("source_id") != job.payload.get("source_id")
+            or parent.payload.get("source_revision") != job.payload.get("source_revision")
         ):
             return None
         draft = read_config_generation_draft(upload_config_dir, parent.id)
@@ -861,7 +865,7 @@ def get_config_generation_question_states(
     upload_config_dir: Path = Depends(get_upload_config_dir),
     source_service: ConfigSourceService = Depends(get_config_source_service),
 ) -> ConfigGenerationQuestionStatesResponse:
-    _require_active_session(db, session_id)
+    session = _require_active_session(db, session_id)
     job = manager.store.get_job(job_id)
     if (
         job is None
@@ -869,23 +873,39 @@ def get_config_generation_question_states(
         or int(job.payload.get("session_id") or 0) != int(session_id)
     ):
         raise ApiError(404, "config_generation_job_not_found", "Config generation job not found")
-    # Windows cannot replace the checkpoint while a progress reader holds it.
-    with session_config_lock(upload_config_dir, session_id):
-        draft = read_config_generation_draft(upload_config_dir, job.id)
-        if not _config_generation_draft_has_questions(draft):
-            ancestor = _ancestor_config_generation_draft(
-                upload_config_dir, manager, job, session_id
-            )
-            if ancestor is not None:
-                draft = ancestor
-    question_ids: list[str] = []
-    if draft is not None:
-        meta = draft.get("meta") if isinstance(draft.get("meta"), dict) else {}
-        question_ids = [
-            str(item.get("question_id") or "").strip()
-            for item in meta.get("question_states") or []
-            if isinstance(item, dict) and str(item.get("question_id") or "").strip()
-        ]
+    result = job.result
+    result_questions = result.get("questions") or []
+    draft = None
+    if not result_questions or not all(isinstance(row, dict) and "question_type" in row for row in result_questions):
+        # A new completed job already carries this projection. Read the
+        # checkpoint for active work and for compatible older results.
+        with session_config_lock(upload_config_dir, session_id):
+            draft = read_config_generation_draft(upload_config_dir, job.id)
+            if not _config_generation_draft_has_questions(draft):
+                published_job_id = session_intake_details(session).get("job_id")
+                if str(published_job_id) == str(job.id):
+                    try:
+                        loaded = load_editor_config(db, session_id)
+                    except (OSError, KeyError, ValueError):
+                        pass
+                    else:
+                        if loaded.configured and session_intake_details(loaded.session).get("job_id") == published_job_id:
+                            draft = loaded.payload
+                if not _config_generation_draft_has_questions(draft) and not result_questions:
+                    draft = _ancestor_config_generation_draft(upload_config_dir, manager, job, session_id)
+                    if draft is not None:
+                        # The continuation has not saved its own per-question
+                        # result. Keep the inherited states together.
+                        result = {}
+    payload = draft or {}
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    rubric = payload.get("rubric") if isinstance(payload.get("rubric"), dict) else {}
+    question_ids = list(dict.fromkeys(
+        ref
+        for rows in (result_questions, meta.get("question_states") or [], rubric.get("questions") or [])
+        for row in rows
+        if isinstance(row, dict) and (ref := str(row.get("question_id") or "").strip())
+    ))
     input_id = str(job.payload.get("input_id") or "").strip()
     if not question_ids and input_id:
         try:
@@ -914,29 +934,13 @@ def get_config_generation_question_states(
                 ]
         except Exception:
             question_ids = []
-    result_questions = job.result.get("questions") if isinstance(job.result, dict) else None
-    if not question_ids and isinstance(result_questions, list):
-        question_ids = [
-            str(item.get("question_id") or "").strip()
-            for item in result_questions
-            if isinstance(item, dict) and str(item.get("question_id") or "").strip()
-        ]
-    projection_payload = draft or {
-        "meta": {
-            "question_states": result_questions or [],
-            "failed_question_ids": (
-                job.result.get("failed_question_ids", [])
-                if isinstance(job.result, dict)
-                else []
-            ),
-        }
-    }
     return ConfigGenerationQuestionStatesResponse(
         job_id=job.id,
         questions=project_question_states(
             question_ids,
-            projection_payload,
+            payload,
             job_status=job.status,
+            result=result,
         ),
     )
 

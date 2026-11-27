@@ -53,10 +53,18 @@
 
 .session-draft-panel__form {
   display: flex;
-  align-items: center;
+  align-items: end;
   flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
+}
+
+.session-draft-panel__field {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
 }
 
 .session-draft-panel input {
@@ -961,7 +969,6 @@
 }
 
 .scoring-unit-editor__actions,
-.config-editor__save-bar,
 .config-save-result {
   display: flex;
   align-items: center;
@@ -1180,6 +1187,8 @@
 
 .config-editor__save-bar {
   position: sticky;
+  display: grid;
+  gap: var(--space-2);
   z-index: 5;
   inset-block-end: 0;
   margin-block-start: var(--space-3);
@@ -1188,6 +1197,14 @@
   border-radius: var(--radius-control);
   background: var(--color-bg-surface);
   box-shadow: var(--shadow-floating);
+}
+
+.config-editor__save-bar:empty { display: none; }
+
+.config-editor__save-bar > .config-save-result {
+  max-block-size: 32dvh;
+  overflow: auto;
+  border-radius: var(--radius-control);
 }
 
 .config-editor__save-actions {
@@ -1216,7 +1233,7 @@
   color: var(--color-accent);
 }
 
-.config-editor__save-bar > .config-editor__save-state {
+.config-editor__save-state {
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }
@@ -1406,19 +1423,34 @@
 }
 
 .config-source__summary {
-  display: inline-block;
   min-width: 0;
-  max-width: min(46ch, 100%);
-  margin: 0;
-  padding: 4px var(--space-2);
-  overflow: hidden;
-  border: var(--border-width) solid var(--color-border-subtle);
-  border-radius: var(--radius-tag);
-  background: var(--color-bg-subtle);
+  max-inline-size: min(46ch, 100%);
+  overflow-wrap: anywhere;
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.config-source__summary strong {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-dense);
+  font-weight: var(--font-weight-medium);
+}
+
+.config-source__summary p { margin: 0; }
+
+.config-source__question-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+  font-size: var(--font-size-dense);
+}
+
+.config-source__question-count input { inline-size: 5rem; }
+.config-source__question-count span {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
 }
 
 .question-review__count {

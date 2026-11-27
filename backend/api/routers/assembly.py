@@ -725,7 +725,7 @@ def resolve_assembly_questions(
             selected = candidate_question_ids(conn, service.db_path, service.data_root,
                 knowledge_keys=(), config=None, resolver=service.current_knowledge, question_ids=ordered_ids)
             skills = {}
-            for qid, _, keys in selected:
+            for qid, _, keys, _ in selected:
                 targets = training_keys(keys, service.current_knowledge)
                 skills[qid] = [key for key in keys if key in targets]
         except (ValueError, PersonalizedRecommendationError):

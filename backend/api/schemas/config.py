@@ -174,6 +174,9 @@ class ConfigSourceDuplicatesResponse(BaseModel):
     items: list[ConfigSourceDuplicateItemResponse] = Field(max_length=500)
 
 
+ConfigQuestionType = Literal["choice", "multi_choice", "fill_blank", "calculation", "proof", "comprehensive"]
+
+
 class ConfigQuestionGenerationStateResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -182,6 +185,7 @@ class ConfigQuestionGenerationStateResponse(BaseModel):
     reason: str = Field(default="", max_length=160)
     retryable: bool
     category: str = Field(default="", pattern=r"^[a-z_]{0,80}$")
+    question_type: ConfigQuestionType | None = None
 
 
 class ConfigGenerationQuestionStatesResponse(BaseModel):
@@ -233,14 +237,7 @@ class ConfigSourceQuestionDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")
-    question_type: Literal[
-        "choice",
-        "multi_choice",
-        "fill_blank",
-        "calculation",
-        "proof",
-        "comprehensive",
-    ] | None = None
+    question_type: ConfigQuestionType | None = None
     excluded: bool
     answer_confirmed: bool = False
     answer_override: str | None = Field(default=None, max_length=20_000)

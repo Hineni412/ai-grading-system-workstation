@@ -1117,6 +1117,9 @@ class TrainingEvidencePublisher:
                         "training_intent",
                         "teaching_progress_chapter_id",
                         "exclude_current_exam_originals",
+                        "source_years",
+                        "source_exam_types",
+                        "source_paper_ids",
                     )
                     if field in config_payload
                 }

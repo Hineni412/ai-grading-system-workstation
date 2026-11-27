@@ -381,6 +381,9 @@ def _build_grouped_diagnosis(service, grouping_module, *, scope_dump, exam_scope
             curriculum_volume_id=grouping.curriculum_volume_id,
             training_intent=grouping.training_intent,
             teaching_progress_chapter_id=grouping.teaching_progress_chapter_id,
+            source_years=tuple(grouping.source_years),
+            source_exam_types=tuple(grouping.source_exam_types),
+            source_paper_ids=tuple(grouping.source_paper_ids),
         )
 
         def _grouping_compute() -> dict[str, Any]:
@@ -1088,6 +1091,9 @@ def create_personalized_recommendation_draft(
                 group_source_version=body.group_source_version,
                 training_intent=body.training_intent,
                 teaching_progress_chapter_id=body.teaching_progress_chapter_id,
+                source_years=tuple(body.source_years),
+                source_exam_types=tuple(body.source_exam_types),
+                source_paper_ids=tuple(body.source_paper_ids),
             ),
             actor_ref="local_teacher",
             graded_activities=graded_activities,

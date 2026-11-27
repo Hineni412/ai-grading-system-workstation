@@ -30,7 +30,6 @@ const props = defineProps<{
   sessionId: number
   questionId: string
   embedded?: boolean
-  compactQuestion?: boolean
   importSession?: boolean
   stepStats?: KeyStepStats[]
   availableStepKeys?: string[]
@@ -254,7 +253,6 @@ watch(
             empty-label="此题尚无可预览的原题内容"
             image-alt="原题配图"
             media-mode="detail"
-            :dense="compactQuestion"
             typeset-text
           />
         </template>

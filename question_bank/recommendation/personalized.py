@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
-from itertools import combinations
+from itertools import chain, combinations
 from pathlib import Path
 from statistics import median
 from typing import Any, Literal
@@ -141,6 +141,9 @@ class PersonalizedRecommendationConfig:
     group_source_version: str = ""
     training_intent: Literal["remediation", "challenge"] = "remediation"
     teaching_progress_chapter_id: str = ""
+    source_years: tuple[str, ...] = ()
+    source_exam_types: tuple[str, ...] = ()
+    source_paper_ids: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.paper_mode not in {"individual", "shared"}:
@@ -181,6 +184,10 @@ class PersonalizedRecommendationConfig:
         object.__setattr__(self, "target_keys", normalized_targets)
         object.__setattr__(self, "scope_keys", normalized_scope)
         object.__setattr__(self, "group_scope_keys", _identity_keys(self.group_scope_keys, field="group_scope_keys"))
+        for field in ("source_years", "source_exam_types"):
+            values = tuple(sorted({value.strip() for value in getattr(self, field) if value.strip()}))
+            object.__setattr__(self, field, values)
+        object.__setattr__(self, "source_paper_ids", tuple(sorted(set(self.source_paper_ids))))
         object.__setattr__(self, "curriculum_volume_id", normalized_volume)
         progress = str(self.teaching_progress_chapter_id or "").strip()
         if progress and not any(
@@ -203,7 +210,10 @@ class PersonalizedRecommendationConfig:
     def to_dict(self) -> dict[str, Any]:
         return {
             **{key: value for key, value in asdict(self).items()
-               if key not in {"expected_minutes", "difficulty_min", "training_intent", "group_source_version"}},
+               if key not in {"expected_minutes", "difficulty_min", "training_intent", "group_source_version"}
+               and not key.startswith("source_")},
+            **{key: list(getattr(self, key)) for key in ("source_years", "source_exam_types", "source_paper_ids")
+               if getattr(self, key)},
             "target_keys": list(self.target_keys),
             "scope_keys": list(self.scope_keys),
             "group_scope_keys": list(self.group_scope_keys),
@@ -1538,6 +1548,45 @@ def _group_rank(group: Sequence[Mapping[str, Any]], needs: set,
             match_level, *reference_priority(group[0]["candidate"]), *fit, qid)
 
 
+def _add_typical_handout_variants(groups, first_choices, selected, *, config, limit, pair_memo):
+    """Fill second, then third occurrences of types supported by independent papers."""
+    type_sources: dict[str, set[str]] = {}
+    for group in chain(groups.values(), (group for _, group in first_choices)):
+        if not group:
+            continue
+        candidate = group[0]["candidate"]
+        source = str(candidate.get("source_paper_group") or candidate.get("source_paper") or "").strip()
+        if source:
+            for entry in group:
+                if is_type_key(entry["key"]):
+                    type_sources.setdefault(entry["key"], set()).add(source)
+    typical = {key: len(sources) for key, sources in type_sources.items() if len(sources) >= 2}
+    per_type_limit = min(3, config.max_questions_per_skill)
+    while typical and len(selected) < limit:
+        printed = [entry["candidate"] for entry, _ in selected]
+        quota_state = _paper_quota_state(printed, pair_memo)
+        counts, _ = quota_state
+
+        def rank(entry):
+            candidate = entry["candidate"]
+            return (counts[entry["key"]], -typical[entry["key"]],
+                    _pattern_count(candidate, printed, pair_memo=pair_memo),
+                    *_entry_fit_rank(entry), candidate["question_id"], entry["key"])
+
+        choices = []
+        for identity, group in groups.items():
+            variants = [entry for entry in group if entry["key"] in typical
+                        and 1 <= counts.get(entry["key"], 0) < per_type_limit]
+            if variants and _paper_diversity_allowed(group[0]["candidate"], printed, config,
+                                                      pair_memo=pair_memo, quota_state=quota_state):
+                choices.append((min(variants, key=rank), variants, identity))
+        if not choices:
+            break
+        best, variants, identity = min(choices, key=lambda choice: rank(choice[0]))
+        selected.append((best, [{**entry, "variant_source_count": typical[entry["key"]]} for entry in variants]))
+        groups.pop(identity)
+
+
 def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: int,
                              config: PersonalizedRecommendationConfig | None = None, *,
                              selection_audit: list[dict[str, Any]] | None = None,
@@ -1633,6 +1682,7 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
             local_students.update(e["student_id"] for e in group if e.get("local_practice"))
             local_groups.pop(best["candidate"].get("duplicate_identity") or best["candidate"]["question_id"])
         practiced = {e.get("matched_key", e["key"]) for _, group in selected for e in group}
+        first_new = len(selected)
         added = 0
         while added < config.max_unmeasured_questions and len(selected) < question_count:
             printed = [entry["candidate"] for entry, _ in selected]
@@ -1661,6 +1711,11 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
             practiced.update(e["key"] for e in group)
             unmeasured_groups.pop(best["candidate"].get("duplicate_identity") or best["candidate"]["question_id"])
             added += 1
+        if config.purpose == "handout" and added < config.max_unmeasured_questions and len(selected) < question_count:
+            _add_typical_handout_variants(unmeasured_groups, selected[first_new:], selected, config=config,
+                                         limit=min(question_count, len(selected) + config.max_unmeasured_questions - added),
+                                         pair_memo=pair_memo)
+            practiced.update(e["key"] for _, group in selected[first_new:] for e in group)
         selected_ids = {entry['candidate'].get('duplicate_identity') or entry['candidate']['question_id'] for entry, _ in selected}
         consolidation_groups = {qid: group for qid, group in consolidation_groups.items() if qid not in selected_ids}
         added = 0
@@ -3331,17 +3386,26 @@ class PersonalizedRecommendationModule:
             missing = config.question_count - len(items)
             warnings = warnings_by_student[sid]
             if config.remediation_only and config.paper_mode == "individual":
-                warnings.append(f"本卷优先补弱，再安排最多 {config.max_unmeasured_questions} 道未测目标新练习；新练习不认定为薄弱，不计入失分需要覆盖。"
-                                if config.max_unmeasured_questions else "本卷只安排有有效失分依据的补弱题；题量不足保留缺口。")
+                if config.max_unmeasured_questions:
+                    limit = (f"最多 {config.max_unmeasured_questions} 道"
+                             if config.max_unmeasured_questions < config.question_count else "")
+                    warnings.append(f"本卷优先补弱，再安排{limit}未测目标新练习。新练习不计入失分需要覆盖。")
                 if config.purpose == 'handout' and config.max_consolidation_questions:
-                    warnings.append(f"新练习之后，再安排最多 {config.max_consolidation_questions} 道巩固题；巩固题不计入失分需要覆盖。")
+                    limit = (f"最多 {config.max_consolidation_questions} 道"
+                             if config.max_consolidation_questions < config.question_count else "")
+                    warnings.append(f"新练习之后，剩余题位可安排{limit}巩固题。巩固题不计入失分需要覆盖。")
+                if not config.max_unmeasured_questions and not (
+                    config.purpose == 'handout' and config.max_consolidation_questions
+                ):
+                    warnings.append("本卷只安排有有效失分依据的补弱题。题量不足保留缺口。")
                 if any(item.get("target", {}).get("diagnostic_check") for item in items):
                     warnings.append("新练习名额中包含用于确认旧综合题失分环节的独立短题；诊断性新练习不计入补弱覆盖。")
                 if not items:
                     warnings.append("当前范围暂无可直接补弱的可用题目；请核对失分依据与候选缺口。")
             if missing:
                 target_word = _target_word(targets_by_student[sid])
-                warnings.append(f"符合范围、适合难度、近期原题排除与整卷限制的题目不足；同{target_word}最多{config.max_questions_per_skill}道、解答题最多{config.max_written_questions}道，相似题受限，保留 {missing} 道缺口。")
+                source_limit = "题目来源、" if config.source_years or config.source_exam_types or config.source_paper_ids else ""
+                warnings.append(f"符合{source_limit}范围、适合难度、近期原题排除与整卷限制的题目不足；同{target_word}最多{config.max_questions_per_skill}道、解答题最多{config.max_written_questions}道，相似题受限，保留 {missing} 道缺口。")
             covered = {key for item in items for key in item["covered_loss_keys"]}
             missing_targets = [target for target in targets_by_student[sid]
                                if _loss_refs(target) and target["stable_key"] not in covered]
@@ -3514,6 +3578,7 @@ class PersonalizedRecommendationModule:
     ) -> tuple:
         from question_bank.services.question_projection import candidate_question_ids
 
+        source_paper_groups: dict[str, str] = {}
         with connect(self.db_path) as connection:
             selected = candidate_question_ids(
                 connection, self.db_path, self.data_root,
@@ -3526,7 +3591,7 @@ class PersonalizedRecommendationModule:
                 # Exact/secondary hits survive without a text comparison.
                 # Nearby-section hits need the same stem threshold as matching.
                 direct_keys = set(candidate_config.target_keys) | set(source_secondary_keys)
-                nearby_ids = [qid for qid, deferred, keys in selected
+                nearby_ids = [qid for qid, deferred, keys, _ in selected
                               if not deferred and not direct_keys.intersection(keys)]
                 near_matches = set()
                 if nearby_ids:
@@ -3540,9 +3605,20 @@ class PersonalizedRecommendationModule:
                                     if secondary or any(_stem_similarity(source, str(text or ""))
                                                         >= TYPE_NEAR_MATCH_SIMILARITY for source in source_texts)}
                 # Retain the original representative and candidate order.
-                selected = [(qid, deferred, keys) for qid, deferred, keys in selected
+                selected = [(qid, deferred, keys, source) for qid, deferred, keys, source in selected
                             if deferred or direct_keys.intersection(keys) or qid in near_matches]
-        readable = [qid for qid, deferred, _ in selected if not deferred]
+            if (candidate_config is not None and candidate_config.purpose == "handout"
+                    and candidate_config.paper_mode == "individual" and candidate_config.max_unmeasured_questions
+                    and candidate_config.curriculum_volume_id):
+                row = connection.execute(
+                    "SELECT json_extract(profile, '$.merged_groups') FROM proj.volume_exam_profile WHERE volume_id=?",
+                    (candidate_config.curriculum_volume_id,)).fetchone()
+                for group in (json.loads(row[0] or "[]") if row else ()):
+                    titles = [str(paper.get("title") or "").strip() for paper in group["papers"]]
+                    titles = [title for title in titles if title]
+                    if titles:
+                        source_paper_groups.update(dict.fromkeys(titles, titles[0]))
+        readable = [qid for qid, deferred, _, _ in selected if not deferred]
         if readable:
             candidates, relations, _ = self._load_candidate_materials(
                 question_ids=readable, include_relations=include_relations)
@@ -3550,13 +3626,21 @@ class PersonalizedRecommendationModule:
             candidates, relations = (), self._candidate_relations() if include_relations else ()
         by_id = {item["question_id"]: item for item in candidates}
         if candidate_config is not None:
-            for item in candidates:
+            for qid, _, _, source in selected:
+                item = by_id.get(qid)
+                if item is None:
+                    continue
                 item["training_target_keys"] = sorted(training_keys(
                     item["stable_keys"], self.current_knowledge, candidate_config.curriculum_volume_id))
+                if source is not None:
+                    item["source_paper"], item["question_number"] = source
+                if source_paper_groups:
+                    title = str(item.get("source_paper") or "").strip()
+                    item["source_paper_group"] = source_paper_groups.get(title, title)
         # Excluded originals need only their identity for the existing warning
         # counts. They cannot enter matching, printing or per-paper selection.
         result = tuple({"question_id": qid, "difficulty": None, "stable_keys": keys} if deferred else by_id[qid]
-                       for qid, deferred, keys in selected if deferred or qid in by_id)
+                       for qid, deferred, keys, _ in selected if deferred or qid in by_id)
         return result, relations, ""
 
     def _candidate_relations(self) -> tuple:
@@ -4823,6 +4907,8 @@ def _draft_item(
         reason += (" 本题用于目标练习；原任务信息不足，完整任务覆盖待确认。"
                    if (match_details or {}).get("task_evidence_level") == "target_only" else
                    " 本题作为目标环节练习；未确认覆盖原小问的完整作答要求。")
+    if source_count := (match_details or {}).get("variant_source_count"):
+        reason += f" 此题型在本次合格候选中见于 {source_count} 个卷组，本题用于同型变式练习。"
     return {
         "item_id": item_id,
         "item_order": 0,
@@ -4997,6 +5083,9 @@ def _config_constructor(value: Mapping[str, Any]) -> dict[str, Any]:
         "group_source_version": str(value.get("group_source_version") or ""),
         "training_intent": str(value.get("training_intent") or "remediation"),
         "teaching_progress_chapter_id": str(value.get("teaching_progress_chapter_id") or ""),
+        "source_years": tuple(value.get("source_years") or ()),
+        "source_exam_types": tuple(value.get("source_exam_types") or ()),
+        "source_paper_ids": tuple(value.get("source_paper_ids") or ()),
     }
 
 

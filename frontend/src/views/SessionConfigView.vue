@@ -81,7 +81,7 @@ type StageId = 'draft' | 'source' | 'generation' | 'editor' | 'template' | 'impo
 const activePanel = ref<'source' | 'editor'>('source')
 const sourceStage = ref<'draft' | 'source' | 'generation'>('draft')
 const transitionName = ref<'fx-stage-forward' | 'fx-stage-back'>('fx-stage-forward')
-const pendingStageFocus = ref<'draft' | 'source' | 'generation' | null>(null)
+const pendingStageFocus = ref<'draft' | 'source' | 'generation' | 'editor' | null>(null)
 const structureQuestion = ref('')
 const regenerationSubmitting = ref(false)
 const activeRegenerationMode = ref<'batched' | null>(null)
@@ -102,7 +102,7 @@ watch([() => route.query.kind, () => sessionStore.selectedSessionId], ([kind, se
 const isImportSession = computed(
   () => (sessionStore.currentSession?.kind ?? draftKind.value) === 'zhixue_import',
 )
-const importVolumeLabel = computed(() => curriculumScope.volumes.find(
+const examVolumeLabel = computed(() => curriculumScope.volumes.find(
   volume => volume.id === sessionStore.currentSession?.curriculum_volume_id,
 )?.label ?? '暂不归类')
 async function reviewImportQuestion(questionId: string): Promise<void> {
@@ -316,9 +316,13 @@ async function selectStage(stage: StageId): Promise<void> {
   if (stage === 'editor') {
     if (!configStore.editor?.configured && !configStore.hasPendingEditorSave) return
     transitionName.value = 'fx-stage-forward'
+    const panelChanging = activePanel.value !== 'editor'
+    pendingStageFocus.value = 'editor'
     activePanel.value = 'editor'
-    await nextTick()
-    document.querySelector<HTMLElement>('#rubric-ledger-title')?.focus()
+    if (!panelChanging) {
+      await nextTick()
+      focusPendingStage()
+    }
     return
   }
   if (configStore.source) void configStore.loadSourceDuplicates()
@@ -336,14 +340,19 @@ async function selectStage(stage: StageId): Promise<void> {
 function focusPendingStage(): void {
   const stage = pendingStageFocus.value
   if (stage === null) return
-  pendingStageFocus.value = null
-  const target = document.querySelector<HTMLElement>(
+  const target = workspace.value?.querySelector<HTMLElement>(
     stage === 'draft' ? '#session-draft-title'
       : stage === 'source' ? '#config-source-stage'
-        : '#config-generation-stage',
+        : stage === 'generation' ? '#config-generation-stage' : '#rubric-ledger-title',
   )
-  target?.focus({ preventScroll: true })
-  target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  if (!target) return
+  pendingStageFocus.value = null
+  target.focus({ preventScroll: true })
+  if (stage === 'editor') {
+    workspace.value?.closest('.main-workspace')?.scrollTo({ top: 0, behavior: 'instant' })
+  } else {
+    target.scrollIntoView({ behavior: 'instant', block: 'start' })
+  }
 }
 
 const currentSessionId = computed(() => sessionStore.currentSession?.id ?? null)
@@ -752,15 +761,17 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
   >
     <PageHeader title="考试配置">
       <template
-        v-if="isImportSession && sessionStore.currentSession && !pageLoading && sessionStore.loadState !== 'error'"
+        v-if="sessionStore.currentSession && !pageLoading && sessionStore.loadState !== 'error'"
         #meta
       >
         <div class="import-exam-chip">
           <div class="import-exam-chip__line">
             <span class="import-exam-chip__name" :title="sessionStore.currentSession.name">{{ sessionStore.currentSession.name }}</span>
-            <StatusBadge tone="neutral" label="已有成绩导入" />
+            <StatusBadge v-if="isImportSession" tone="neutral" label="已有成绩导入" />
           </div>
-          <span class="import-exam-chip__meta">{{ importVolumeLabel }} · {{ sessionStore.currentSession.exam_date || '未记录日期' }}</span>
+          <span class="import-exam-chip__meta">
+            {{ examVolumeLabel }}<template v-if="sessionStore.currentSession.exam_date"> · {{ sessionStore.currentSession.exam_date }}</template>
+          </span>
         </div>
       </template>
       <template
@@ -820,12 +831,14 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
               />
             </div>
             <template v-if="sessionStore.currentSession">
-              <label v-if="configStore.source && configStore.source.printed_question_count == null">
-                原卷总题数
-                <input type="number" min="1" max="500" step="1" :value="configStore.expectedQuestionCount"
-                  aria-label="原卷总题数" placeholder="按原卷或答题卡填写"
+              <div v-if="configStore.source && configStore.source.printed_question_count == null" class="config-source__question-count">
+                <label for="config-expected-question-count">原卷总题数</label>
+                <input id="config-expected-question-count" class="app-input"
+                  type="number" min="1" max="500" step="1" :value="configStore.expectedQuestionCount"
+                  aria-describedby="config-expected-question-count-help"
                   @input="configStore.setExpectedQuestionCount(($event.target as HTMLInputElement).valueAsNumber)" />
-              </label>
+                <span id="config-expected-question-count-help">按原卷或答题卡填写</span>
+              </div>
               <QuestionBlockReview
                 v-if="configStore.source"
                 :source="configStore.source"
@@ -918,15 +931,22 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             </template>
           </RubricEditorTable>
 
-          <div v-if="configStore.editor?.configured" class="config-editor__save-bar">
-            <span v-if="saving" class="config-editor__save-state">正在保存…</span>
-            <span v-else-if="!configStore.hasPendingEditorSave && saveBlocked" class="config-editor__save-state is-blocked">
-              需先处理阻断问题
-            </span>
-            <span v-else-if="!configStore.hasPendingEditorSave && saveNeeded" class="config-editor__save-state">
-              有未保存修改
-            </span>
-            <div class="config-editor__save-actions">
+          <div class="config-editor__save-bar">
+            <ConfigSaveResult
+              :status="configStore.saveStatus"
+              :template-notice="templateNotice"
+              :bank-saved="configStore.bankSaved"
+              :receipt-missing="configStore.evidenceReceiptMissing"
+              :failure-reason="configStore.saveFailureReason"
+              :reloading="reloadingLatestEditor"
+              :reload-error="latestEditorLoadError"
+              :issues="configStore.serverIssues"
+              @check="checkEditorSave"
+              @continue="saveEditor"
+              @reload="reloadLatestEditor"
+              @close="configStore.stopUnconfirmedEvidenceSave"
+            />
+            <div v-if="configStore.editor?.configured" class="config-editor__save-actions">
               <a
                 v-if="isImportSession && !configStore.hasPendingEditorSave && !editorReloadPending"
                 class="config-editor__next-link"
@@ -952,22 +972,15 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 :disabled="!saveNeeded || saveBlocked || editorLocked || reloadingLatestEditor"
                 @click="saveEditor"
               >{{ saving ? '正在保存…' : '保存评分依据' }}</AppButton>
+              <span v-if="saving" class="sr-only" role="status">正在保存评分依据。</span>
+              <span v-else-if="!configStore.hasPendingEditorSave && saveBlocked" class="config-editor__save-state is-blocked">
+                需先处理阻断问题
+              </span>
+              <span v-else-if="!configStore.hasPendingEditorSave && saveNeeded" class="config-editor__save-state">
+                有未保存修改
+              </span>
             </div>
           </div>
-          <ConfigSaveResult
-            :status="configStore.saveStatus"
-            :template-notice="templateNotice"
-            :bank-saved="configStore.bankSaved"
-            :receipt-missing="configStore.evidenceReceiptMissing"
-            :failure-reason="configStore.saveFailureReason"
-            :reloading="reloadingLatestEditor"
-            :reload-error="latestEditorLoadError"
-            :issues="configStore.serverIssues"
-            @check="checkEditorSave"
-            @continue="saveEditor"
-            @reload="reloadLatestEditor"
-            @close="configStore.stopUnconfirmedEvidenceSave"
-          />
         </section>
       </Transition>
     </template>

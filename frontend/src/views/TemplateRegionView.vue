@@ -13,6 +13,7 @@ import StatePanel from '../components/design-system/StatePanel.vue'
 import BackButton from '../components/design-system/BackButton.vue'
 import { fetchScoreImportState } from '../api/score-import'
 import { useConfirm } from '../composables/useConfirm'
+import { useSessionStore } from '../stores/session'
 import { useTemplateRegionStore } from '../stores/template-regions'
 import type { PageRole, UploadPageRole } from '../api/template-regions'
 import '../styles/template-regions.css'
@@ -20,8 +21,10 @@ import '../styles/template-regions.css'
 const route = useRoute()
 const router = useRouter()
 const store = useTemplateRegionStore()
+const sessionStore = useSessionStore()
 const { confirm } = useConfirm()
 const routeSessionId = computed(() => Number(route.params.sessionId))
+const examName = computed(() => sessionStore.sessions.find(session => session.id === routeSessionId.value)?.name)
 const isImportSession = ref(false)
 const finishing = ref(false)
 const retryingSnapshot = ref(false)
@@ -180,6 +183,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
   <article class="template-regions-view" :class="{ 'is-focus-layout': focusLayout }">
     <PageHeader title="样卷题框" class="template-regions-view__header">
       <template #back><BackButton label="考试配置" to="/sessions" /></template>
+      <template v-if="examName" #meta><span class="template-regions-view__exam">{{ examName }}</span></template>
       <template #actions>
         <ConfigStageRail
           phase="editor"
@@ -215,12 +219,13 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       <div class="template-regions-view__ruler" :data-state="store.templateReady && store.readOnly ? 'confirmed' : 'draft'">
         <strong>{{ store.snapshotPending ? '正式题框 · 待完成确认' : store.readOnly ? '正式版本 · 只读' : '草稿标定中' }}</strong>
         <span>{{ draftSaveLabel }}</span>
-        <div v-if="store.editorReady" class="template-regions-view__faces app-segmented" aria-label="正反面题框状态">
-          <button type="button" :aria-pressed="store.editorState.active_page === 'front'"
-            @click="store.showPage('front')">正面 {{ pageCounts.front.total }} 框 · 已绑定 {{ pageCounts.front.bound }} · 待处理 {{ pageCounts.front.pending }} · 异常 {{ pageCounts.front.issues }}</button>
-          <button type="button" :aria-pressed="store.editorState.active_page === 'back'"
-            @click="store.showPage('back')">反面 {{ pageCounts.back.total }} 框 · 已绑定 {{ pageCounts.back.bound }} · 待处理 {{ pageCounts.back.pending }} · 异常 {{ pageCounts.back.issues }}</button>
-        </div>
+        <ul v-if="store.editorReady" class="template-regions-view__faces" aria-label="正反面题框状态">
+          <li v-for="(counts, page) in pageCounts" :key="page">
+            {{ page === 'front' ? '正面' : '反面' }} {{ counts.total }} 框
+            <span v-if="counts.pending"> · 待绑定 {{ counts.pending }}</span>
+            <span v-if="counts.issues"> · 异常 {{ counts.issues }}</span>
+          </li>
+        </ul>
       </div>
       <div class="template-regions-view__messages">
         <FeedbackBanner v-if="store.saveState === 'error'" class="w-fit max-w-full justify-self-end" tone="error"

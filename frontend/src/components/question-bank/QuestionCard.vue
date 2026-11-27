@@ -111,7 +111,7 @@ watch(expanded, async (value, wasExpanded) => {
     </header>
     <ExamReferenceBadge compact :assessment="question.exam_reference" />
     <div class="qb-inline-card__body">
-      <div class="qb-inline-card__stem"><QuestionContentRenderer :blocks="question.rich_content?.question_blocks" :fallback="question.question_text" image-alt="题目配图" media-mode="list" compact typeset-text /></div>
+      <div class="qb-inline-card__stem"><QuestionContentRenderer :blocks="question.rich_content?.question_blocks" :fallback="question.question_text" image-alt="题目配图" /></div>
       <div class="qb-inline-card__summary">
         <div class="qb-inline-card__tags">
           <span class="qb-dim-tag is-form">{{ questionTypeWithSubtype(question.question_type, question.tags) }}</span>

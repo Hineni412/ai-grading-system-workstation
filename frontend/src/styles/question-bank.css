@@ -2774,9 +2774,6 @@ details[open] > summary > .qb-caret, details[open] > summary > .qb-switcher-care
 .qb-inline-card:not(.is-expanded) { content-visibility: auto; contain-intrinsic-size: auto 170px; }
 
 .qb-inline-card .app-button { --app-control-height: var(--control-height-small); --app-control-padding: 10px; --app-control-font: var(--font-size-caption); }
-.qb-inline-card__stem .question-content { font-family: var(--font-family-document); font-size: var(--font-size-question); line-height: 1.8; }
-.qb-inline-card__stem .question-content p { margin: 0; }
-.qb-expanded-stem .question-content { font-size: var(--font-size-body); line-height: 1.8; }
 .qb-evidence-summary .app-button { --app-control-height: var(--control-height-small); --app-control-padding: 9px; --app-control-font: var(--font-size-caption); }
 .qb-progress-filter .app-select.app-input.app-input.app-input { width: 70px; max-width: 130px; }
 .qb-number-nav button { min-height: var(--control-height-small); }

@@ -14,7 +14,6 @@ const props = withDefaults(defineProps<{
   fallback?: string | null
   emptyLabel?: string
   imageAlt?: string
-  compact?: boolean
   dense?: boolean
   typesetText?: boolean
   paperMediaFlow?: boolean
@@ -34,9 +33,8 @@ const props = withDefaults(defineProps<{
   fallback: '',
   emptyLabel: '内容暂未录入',
   imageAlt: '题目图片',
-  compact: false,
   dense: false,
-  typesetText: false,
+  typesetText: true,
   paperMediaFlow: false,
   compactMediaWithText: undefined,
   supplementalImageUrls: () => [],
@@ -324,7 +322,6 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   <div
     class="question-content"
     :class="{
-      'is-compact': compact,
       'is-dense': dense,
       'is-paper-media-flow': paperMediaFlow,
       [`is-media-${mediaMode}`]: true,
@@ -516,14 +513,18 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   container-type: inline-size;
   display: flow-root;
   font-family: var(--font-family-document);
-  font-size: var(--font-size-h3);
-  line-height: 1.86;
+  font-size: var(--font-size-question);
+  line-height: var(--line-height-question);
   min-width: 0;
 }
 
-.question-content.is-compact {
-  font-size: var(--font-size-body);
-  line-height: 1.68;
+.question-content :deep(.question-html p) {
+  margin: 0;
+}
+
+.question-content.is-media-paper {
+  font-size: var(--font-size-h3);
+  line-height: 1.86;
 }
 
 .question-content.is-dense {
@@ -804,15 +805,11 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   border-radius: 0;
   display: block;
   height: auto;
-  max-height: min(220px, 34vh);
+  max-height: min(200px, 32vh);
   max-width: min(100%, 360px);
   object-fit: contain;
   padding: 0;
   width: auto;
-}
-
-.question-content.is-compact .question-content__media img {
-  max-height: min(200px, 32vh);
 }
 
 .question-content.is-dense .question-content__media {
@@ -824,11 +821,6 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   margin-top: 8px;
 }
 
-.question-content.is-dense .question-content__media img {
-  max-height: min(220px, 34vh);
-  max-width: min(100%, 360px);
-}
-
 .question-content.is-media-review .question-content__media img {
   max-height: min(180px, 30vh);
   max-width: min(100%, 280px);
@@ -837,11 +829,6 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 .question-content.is-media-paper .question-content__media img {
   max-height: min(300px, 44vh);
   max-width: min(100%, 480px);
-}
-
-.question-content.is-media-detail .question-content__media img {
-  max-height: min(360px, 52vh);
-  max-width: min(100%, 720px);
 }
 
 .question-content.is-paper-media-flow .question-content__media img {
@@ -857,16 +844,9 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 .question-content__option-grid .question-content__media img,
 .question-content__media--options img {
   height: auto;
-  max-height: 120px;
+  max-height: 96px;
   max-width: 100%;
   width: 100%;
-}
-
-.question-content.is-dense .question-content__option-grid .question-content__media img,
-.question-content.is-media-list .question-content__option-grid .question-content__media img,
-.question-content.is-dense .question-content__media--options img,
-.question-content.is-media-list .question-content__media--options img {
-  max-height: 96px;
 }
 
 .question-content.is-media-review .question-content__option-grid .question-content__media img,
@@ -874,9 +854,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   max-height: 110px;
 }
 
-.question-content.is-media-detail .question-content__option-grid .question-content__media img,
 .question-content.is-media-paper .question-content__option-grid .question-content__media img,
-.question-content.is-media-detail .question-content__media--options img,
 .question-content.is-media-paper .question-content__media--options img {
   max-height: 160px;
 }
@@ -886,18 +864,12 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   max-width: 100%;
 }
 
-.question-content.is-compact :deep(.question-html img.qimg--float-right),
-.question-content.is-compact :deep(.question-html img.qimg--float-left),
+.question-content.is-media-detail :deep(.question-html img.qimg--float-right),
+.question-content.is-media-detail :deep(.question-html img.qimg--float-left),
 .question-content.is-media-list :deep(.question-html img.qimg--float-right),
 .question-content.is-media-list :deep(.question-html img.qimg--float-left) {
   max-height: 180px;
   max-width: min(38%, 240px);
-}
-
-.question-content.is-media-detail :deep(.question-html img.qimg--float-right),
-.question-content.is-media-detail :deep(.question-html img.qimg--float-left) {
-  max-height: 280px;
-  max-width: min(45%, 320px);
 }
 
 @container (max-width: 480px) {

@@ -29,7 +29,7 @@ from backend.config_generation.quality import (
     refresh_generated_config_quality_warnings,
 )
 from backend.config_generation.reference_context import build_reference_context
-from backend.config_generation.status_projection import project_question_states
+from backend.config_generation.status_projection import project_question_states, resolved_config_question_type
 from backend.config_generation.targeted import (
     merge_targeted_failure_draft,
     merge_targeted_regeneration,
@@ -1284,6 +1284,14 @@ def _run_config_generation_job_impl(
             structure_meta["analysis_reused_question_ids"] = list(
                 analysis_reused_refs
             )
+            structure_meta["question_states"] = [
+                {
+                    "question_id": item.source_question_ref,
+                    "state": "passed",
+                    "question_type": resolved_config_question_type(item.resolved_question_type),
+                }
+                for item in compose_bundle.items
+            ]
         normalize_new_generated_config_payload(structure)
         refresh_generated_config_quality_warnings(structure)
         blocked_ids = blocking_quality_question_ids(structure)
@@ -1366,6 +1374,9 @@ def _run_config_generation_job_impl(
                 meta["exam_intake_category"] = intake_classified["category"]
                 meta["exam_intake_failed_question_ids"] = list(
                     intake_classified["failed_question_ids"]
+                )
+                meta["exam_intake_failed_source_refs"] = list(
+                    intake_classified.get("exam_intake_failed_source_refs") or []
                 )
                 meta["exam_intake_retryable"] = bool(
                     intake_classified["retryable"]
@@ -1460,15 +1471,6 @@ def _run_config_generation_job_impl(
     )
     if analysis_artifact is not None and summary["failed_batches"]:
         summary["analysis_checkpoint_hash"] = analysis_artifact.content_hash
-    summary["questions"] = project_question_states(
-        [
-            str(block.get("question_id") or "").strip()
-            for block in summary_blocks
-            if isinstance(block, dict)
-        ],
-        payload,
-        job_status="succeeded",
-    )
     taxonomy_review_ids = _taxonomy_review_question_ids(payload)
     summary["taxonomy_review_count"] = len(taxonomy_review_ids)
     summary["taxonomy_review_question_ids"] = taxonomy_review_ids
@@ -1478,6 +1480,16 @@ def _run_config_generation_job_impl(
     )
     if intake_classified is not None:
         _apply_intake_summary(summary, intake_classified)
+    summary["questions"] = project_question_states(
+        [
+            str(block.get("question_id") or "").strip()
+            for block in confirmed_blocks
+            if isinstance(block, dict) and block.get("question_id")
+        ],
+        payload,
+        job_status="succeeded",
+        result=summary,
+    )
     repair_meta = payload.get("meta") if isinstance(payload, dict) else None
     stagnated_ids = (
         list(repair_meta.get("quality_repair_stagnated_question_ids") or [])
@@ -2787,7 +2799,10 @@ def _deferred_analysis_draft(
     if uncertain_refs:
         warnings.append("部分模型请求结果未知，需要教师决定是否重新发起新分析")
     question_states = []
-    item_refs = {item.source_question_ref for item in bundle.items}
+    approved_types = {
+        item.source_question_ref: resolved_config_question_type(item.resolved_question_type)
+        for item in bundle.items
+    }
     running_refs = set(bundle.running_source_refs)
     uncertain_set = set(uncertain_refs)
     failure_by_ref = {item.source_question_ref: item for item in bundle.failures}
@@ -2804,7 +2819,7 @@ def _deferred_analysis_draft(
             state = "blocked" if failure.category == "local_validation" or reuse_blocked else "failed"
             reason = failure.validation_error if reuse_blocked else failure.category
             retryable = not reuse_blocked
-        elif source_ref in item_refs:
+        elif source_ref in approved_types:
             state, reason, retryable = "passed", "", False
         else:
             state, reason, retryable = "pending", "", False
@@ -2814,6 +2829,7 @@ def _deferred_analysis_draft(
             "reason": reason,
             "retryable": retryable,
             "category": failure.category if failure is not None else "",
+            "question_type": approved_types.get(source_ref),
         })
     return {
         "rubric": {

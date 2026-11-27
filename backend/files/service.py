@@ -53,7 +53,7 @@ JOB_FILE_RULES = {
         root_name="reports_dir", data_root_depth=1, consume_after_download=True,
     ),
     "personalized_handout_export": JobFileRule(
-        result_field="file_path", allowed_suffixes=frozenset({".docx", ".zip"}),
+        result_field="file_path", allowed_suffixes=frozenset({".pdf", ".docx", ".zip"}),
         root_name="reports_dir", data_root_depth=1, consume_after_download=True,
     ),
     "report_export": JobFileRule(

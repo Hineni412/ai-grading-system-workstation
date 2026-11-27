@@ -115,7 +115,7 @@ function generationFlag(
 ): ConfigQuestionFlag | null {
   if (!state) return null
   if (state.reason === 'question_bank_intake') {
-    return { label: '入库异常', title: '本题入库未完成，完整入库后才能赋分。' }
+    return { label: '入库异常', title: '本题分析已通过，入库资料还需要补齐。' }
   }
   if (state.state === 'blocked' || state.state === 'failed') {
     if (state.category === 'duplicate_content_uncertain') {

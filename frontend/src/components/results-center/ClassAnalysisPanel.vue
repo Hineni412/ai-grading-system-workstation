@@ -1086,7 +1086,6 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     :session-id="props.sessionId"
                     :question-id="selectedQuestion.question_id"
                     embedded
-                    compact-question
                     :import-session="importSession"
                     :step-stats="selectedQuestion.key_steps"
                     :available-step-keys="hotspots.map(hotspot => hotspot.key)"

@@ -3099,6 +3099,10 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert set(blocked['exam_intake_failed_source_refs']) == {'Q1', 'Q9'}
     assert set(blocked['intake_link_question_ids']) == {1, 9}
     assert state['lost_resends'] == 1 and not blocked.get('intake_uncertain_link_question_ids')
+    states_url = f"/api/sessions/{session_id}/config/generation-jobs"
+    blocked_states = client.get(f"{states_url}/{retry_job.id}/question-states").json()["questions"]
+    assert {item["question_id"] for item in blocked_states if item["reason"] == "question_bank_intake"} == {"Q1", "Q9"}
+    assert {item["question_type"] for item in blocked_states} == {"choice"}
     staged = generation.load_config_generation_input(tmp_path / "uploaded", retry_job.payload["input_id"])
     saved = generation._load_staged_generation_analysis(tmp_path / "uploaded", staged, session_id)
     seventh = saved.bundle.get('Q7').solution_evidence
@@ -3245,6 +3249,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert settled.result["mapping_status"] == "not_present"
     assert settled.result["config_saved"] is True
     assert len(calls) == calls_before_publish
+    reopened_states = client.get(f"{states_url}/{published_id}/question-states").json()["questions"]
+    assert [(item["question_id"], item["state"], item["question_type"]) for item in reopened_states] == [
+        (f"Q{index}", "passed", "choice") for index in range(1, 11)
+    ]
+    assert reopened_states == settled.result["questions"]
     restarted_manager.shutdown()
 
     from backend.config_workspace.publish import load_editor_config
@@ -3356,6 +3365,9 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert prepared_target.error == "TEST-publication-interrupted"
     assert load_editor_config(db, session_id).revision == loaded.revision
     assert load_snapshot(upload_config_dir, session_id) == original
+    latest = client.get(f"{states_url}/latest", params={key: request[key]
+        for key in ("source_id", "source_revision", "generation_mode")})
+    assert latest.status_code == 200 and latest.json()["id"] == target_candidate_id
 
     monkeypatch.setattr(generation, "_publish_config_generation", real_publish)
     monkeypatch.setattr(generation, "_run_exam_paper_intake", lambda **_kwargs:
@@ -3371,6 +3383,8 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     regenerated = manager.get(published_target_id)
     assert regenerated.status == "succeeded", (regenerated.error, regenerated.result)
     assert regenerated.result.get("config_saved") is True, regenerated.result
+    after_target = client.get(f"{states_url}/{published_target_id}/question-states").json()["questions"]
+    assert [item for item in after_target if item["question_id"] != "Q1"] == reopened_states[1:]
 
     published = load_editor_config(db, session_id)
     snapshot = load_snapshot(upload_config_dir, session_id)

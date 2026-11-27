@@ -11,7 +11,7 @@ import type {
 } from '../../api/config-workspace'
 import { questionBankApi, type QuestionBankDetail } from '../../api/question-bank'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
-import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
+import { configQuestionPreviewContent } from './config-question-materials'
 import {
   configSourceDuplicateTag,
   duplicateDecisionRecorded,
@@ -22,13 +22,10 @@ const props = defineProps<{
   /** null = dialog closed. */
   item: ConfigSourceDuplicateItem | null
   question: ConfigQuestionPreview | null
-  /** Local question blocks rendered the same way as the continuous preview. */
-  questionBlocks: NonNullable<ConfigQuestionPreview['rich_content']>['question_blocks']
   questionAssets: ConfigSourceAsset[]
   /** Answer-side assets are still question evidence (e.g. a figure the
       splitter attached to the answer region); shown alongside question assets. */
   answerAssets: ConfigSourceAsset[]
-  answerBlocks: NonNullable<ConfigQuestionPreview['rich_content']>['answer_blocks']
   decision?: QuestionDecision
   index: number
   total: number
@@ -41,6 +38,11 @@ const emit = defineEmits<{
   decide: [decision: QuestionDecision]
   reset: []
 }>()
+
+const localStem = computed(() => props.question
+  ? configQuestionPreviewContent(props.question, 'question', props.questionAssets.map((asset) => asset.asset_url)) : null)
+const localAnswer = computed(() => props.question
+  ? configQuestionPreviewContent(props.question, 'answer', props.answerAssets.map((asset) => asset.asset_url)) : null)
 
 const kindTag = computed<ConfigQuestionFlag | null>(() => (
   props.item ? configSourceDuplicateTag(props.item, props.decision) : null
@@ -132,23 +134,15 @@ function decideBankAnswer(): void {
             <section class="dup-compare__pane">
               <header><strong>本卷 · {{ question.question_id }}</strong></header>
               <QuestionContentRenderer
-                :blocks="questionBlocks"
+                :blocks="localStem?.blocks"
                 :fallback="question.question_preview"
                 empty-label="题目文字未提供预览。"
-                media-mode="review"
-                paper-media-flow
-                typeset-text
+                :supplemental-image-urls="localStem?.supplemental"
               />
               <div
-                v-if="questionAssets.length || answerAssets.length"
+                v-if="answerAssets.length"
                 class="dup-compare__assets"
               >
-                <img
-                  v-for="(asset, indexOf) in questionAssets"
-                  :key="asset.asset_id"
-                  :src="asset.asset_url"
-                  :alt="`${question.question_id} 题目图 ${indexOf + 1}`"
-                >
                 <img
                   v-for="(asset, indexOf) in answerAssets"
                   :key="asset.asset_id"
@@ -156,14 +150,14 @@ function decideBankAnswer(): void {
                   :alt="`${question.question_id} 答案图 ${indexOf + 1}`"
                 >
               </div>
-              <QuestionAnswerPreview v-if="answerBlocks.length || question.answer_preview || answerAssets.length"
+              <QuestionAnswerPreview v-if="localAnswer?.blocks.length || question.answer_preview || answerAssets.length"
                 label="本卷答案" :title="`本卷 · ${question.question_id}`">
-                <QuestionContentRenderer :blocks="answerBlocks" :fallback="question.answer_preview"
-                  :supplemental-image-urls="answerAssets.map(asset => asset.asset_url)" empty-label="答案内容暂未识别。"
-                  image-alt="本卷答案图" media-mode="detail" typeset-text />
+                <QuestionContentRenderer :blocks="localAnswer?.blocks" :fallback="question.answer_preview"
+                  :supplemental-image-urls="localAnswer?.supplemental" empty-label="答案内容暂未识别。"
+                  image-alt="本卷答案图" />
                 <template #stem>
-                  <QuestionContentRenderer :blocks="questionBlocks" :fallback="question.question_preview"
-                    :supplemental-image-urls="questionAssets.map(asset => asset.asset_url)" media-mode="detail" typeset-text />
+                  <QuestionContentRenderer :blocks="localStem?.blocks" :fallback="question.question_preview"
+                    :supplemental-image-urls="localStem?.supplemental" />
                 </template>
               </QuestionAnswerPreview>
             </section>
@@ -192,11 +186,13 @@ function decideBankAnswer(): void {
             <div class="dup-compare__answers">
               <div>
                 <strong>本卷答案</strong>
-                <QuestionHtmlBlock :text="question.answer_preview || '未识别'" typeset-text />
+                <QuestionContentRenderer :blocks="localAnswer?.blocks" :fallback="question.answer_preview"
+                  :supplemental-image-urls="localAnswer?.supplemental" empty-label="未识别" image-alt="本卷答案图" />
               </div>
               <div>
                 <strong>题库答案</strong>
-                <QuestionHtmlBlock :text="item.bank_answer_text || '未提供'" typeset-text />
+                <QuestionContentRenderer :blocks="bankDetail?.rich_content.answer_blocks"
+                  :fallback="bankDetail?.answer_text || item.bank_answer_text" empty-label="未提供" image-alt="题库答案图" />
               </div>
             </div>
           </QuestionAnswerPreview>

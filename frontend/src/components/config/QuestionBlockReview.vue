@@ -25,6 +25,13 @@ import AppIconButton from '../design-system/AppIconButton.vue'
 import type { ConfigQuestionGenerationState } from '../../api/config-workspace'
 import { useConfigQuestionFocus } from '../../composables/useConfigQuestionFocus'
 import {
+  configAssetPlacement,
+  configQuestionPreviewContent,
+  configSourceAssets,
+  sourceQuestionAssetUrl,
+  sourceQuestionBlocks,
+} from './config-question-materials'
+import {
   BANK_DUPLICATE_KINDS,
   REVIEW_DUPLICATE_KINDS,
   configQuestionFlags,
@@ -53,57 +60,16 @@ const emit = defineEmits<{
   'update:decisions': [decisions: QuestionDecision[]]
   'update:asset-decisions': [decisions: ConfigAmbiguousAssetDecision[]]
 }>()
-const emptyRichContent: NonNullable<ConfigQuestionPreview['rich_content']> = {
-  available: false,
-  question_block_count: 0,
-  answer_block_count: 0,
-  question_blocks: [],
-  answer_blocks: [],
-}
-
-const sourceAssets = computed<ConfigSourceAsset[]>(() => {
-  if (props.source.assets !== undefined) return props.source.assets
-  let automaticIndex = 0
-  const automatic = props.source.questions.flatMap((question) => (
-    (['question', 'answer'] as const).flatMap((assetKind) => (
-      imageUrls(question, assetKind).map((assetUrl) => ({
-        asset_id: `P${++automaticIndex}`,
-        asset_url: assetUrl,
-        assignment_state: 'automatic' as const,
-        question_id: question.question_id,
-        asset_kind: assetKind,
-        candidate_question_ids: [],
-      }))
-    ))
-  ))
-  return [
-    ...automatic,
-    ...(props.source.ambiguous_assets ?? []).map((item) => ({
-      asset_id: item.candidate_id,
-      asset_url: item.asset_url,
-      assignment_state: 'uncertain' as const,
-      question_id: null,
-      asset_kind: item.source_section,
-      candidate_question_ids: [item.previous_question_id, item.next_question_id],
-    })),
-  ]
-})
+const sourceAssets = computed(() => configSourceAssets(props.source))
 
 const uncertainAssets = computed(() => sourceAssets.value
   .filter((item) => item.assignment_state === 'uncertain'))
-
-function richContent(question: ConfigQuestionPreview): NonNullable<ConfigQuestionPreview['rich_content']> {
-  return question.rich_content ?? emptyRichContent
-}
 
 function textBlocks(
   question: ConfigQuestionPreview,
   kind: 'question' | 'answer',
 ): NonNullable<ConfigQuestionPreview['rich_content']>['question_blocks'] {
-  const blocks = kind === 'question'
-    ? richContent(question).question_blocks
-    : richContent(question).answer_blocks
-  return blocks.map((block) => ({ ...block, asset_indexes: [], asset_urls: [] }))
+  return configQuestionPreviewContent(question, kind, []).blocks
 }
 
 function assetDecision(candidateId: string): ConfigAmbiguousAssetDecision | undefined {
@@ -162,38 +128,26 @@ function dropCandidate(
 }
 
 function assetUrl(questionId: string, assetKind: 'question' | 'answer'): string {
-  return `/api/sessions/${props.source.session_id}/config/sources/${encodeURIComponent(props.source.source_id)}`
-    + `/questions/${encodeURIComponent(questionId)}/assets/${assetKind}`
-}
-
-function imageUrls(question: ConfigQuestionPreview, assetKind: 'question' | 'answer'): string[] {
-  const blocks = assetKind === 'question'
-    ? richContent(question).question_blocks
-    : richContent(question).answer_blocks
-  const urls = blocks.flatMap((block) => block.asset_urls)
-  if (urls.length) return urls
-  const hasAsset = assetKind === 'question'
-    ? question.has_question_asset
-    : question.has_answer_asset
-  return hasAsset ? [assetUrl(question.question_id, assetKind)] : []
-}
-
-function assetPlacement(asset: ConfigSourceAsset): { questionId: string | null; assetKind: 'question' | 'answer' } | null {
-  const decision = assetDecision(asset.asset_id)
-  if (decision?.action === 'ignore') {
-    return { questionId: asset.question_id, assetKind: asset.asset_kind }
-  }
-  if (decision?.action === 'bind') {
-    return { questionId: decision.question_id, assetKind: decision.asset_kind }
-  }
-  return { questionId: asset.question_id, assetKind: asset.asset_kind }
+  return sourceQuestionAssetUrl(props.source, questionId, assetKind)
 }
 
 function placedAssets(questionId: string, assetKind: 'question' | 'answer'): ConfigSourceAsset[] {
   return sourceAssets.value.filter((asset) => {
-    const placement = assetPlacement(asset)
-    return placement?.questionId === questionId && placement.assetKind === assetKind
+    const placement = configAssetPlacement(asset, assetDecision(asset.asset_id))
+    return placement.questionId === questionId && placement.assetKind === assetKind
   })
+}
+
+function previewProps(question: ConfigQuestionPreview, kind: 'question' | 'answer') {
+  const urls = placedAssets(question.question_id, kind).filter((asset) => !isIgnored(asset.asset_id))
+    .map((asset) => asset.asset_url)
+  const { blocks, supplemental } = configQuestionPreviewContent(question, kind, urls)
+  return {
+    blocks,
+    supplementalImageUrls: supplemental,
+    fallback: kind === 'question' ? question.question_preview : question.answer_preview,
+    imageAlt: kind === 'question' ? '题目配图' : '答案配图',
+  }
 }
 
 function candidatesBefore(questionId: string): ConfigSourceAsset[] {
@@ -213,16 +167,14 @@ function restoreAsset(assetId: string): void {
   ))
 }
 
+const statesByQuestion = computed(() => new Map(props.questionStates.map((item) => [item.question_id, item])))
+
 function generationStateOf(questionId: string): ConfigQuestionGenerationState | undefined {
-  return props.questionStates.find((item) => item.question_id === questionId)
+  return statesByQuestion.value.get(questionId)
 }
 
 function stateOf(questionId: string): 'pending' | 'running' | 'passed' | 'blocked' | 'failed' | '' {
   return generationStateOf(questionId)?.state ?? ''
-}
-
-function intakeFailed(questionId: string): boolean {
-  return props.questionStates.some((item) => item.question_id === questionId && item.reason === 'question_bank_intake')
 }
 
 function answerStatus(question: ConfigQuestionPreview): string {
@@ -242,7 +194,7 @@ const questionTypeLabels: Record<QuestionType, string> = {
 
 function questionTypeLabel(question: ConfigQuestionPreview): string {
   const confirmed = decisionFor(question.question_id)?.question_type
-  const type = confirmed ?? question.question_type
+  const type = confirmed ?? generationStateOf(question.question_id)?.question_type ?? question.question_type
   return questionTypeLabels[type as QuestionType] ?? '待分析'
 }
 
@@ -407,7 +359,6 @@ function needsAttention(question: ConfigQuestionPreview): boolean {
 
 function isFailedState(question: ConfigQuestionPreview): boolean {
   return ['blocked', 'failed'].includes(stateOf(question.question_id))
-    || intakeFailed(question.question_id)
 }
 
 const attentionCount = computed(() =>
@@ -582,6 +533,16 @@ function originalPdf(question: ConfigQuestionPreview, role: 'question' | 'answer
     : (props.source.answer_filename ?? props.source.safe_filename).toLowerCase().endsWith('.pdf') && question.has_answer_asset
 }
 const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [asset.asset_id, asset.asset_url])))
+function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
+  const sent = materials.value?.[questionId]
+  const assetIds = kind === 'question' ? sent?.question_assets : sent?.answer_assets
+  return {
+    fallback: kind === 'question' ? sent?.question_text : sent?.answer_text,
+    imageAlt: kind === 'question' ? '题图' : '答案图',
+    supplementalImageUrls: (assetIds ?? []).map((id) => originalAssets.value.get(id))
+      .filter((url): url is string => url !== undefined),
+  }
+}
 </script>
 
 <template>
@@ -796,8 +757,8 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
                 @click="openDuplicateCompare(question.question_id)"
               >对照</AppButton>
             </div>
-            <p v-if="intakeFailed(question.question_id)" class="question-review__type-check" role="alert">
-              <strong>本题入库未完成。</strong>已保留 AI 分析。请核对题目边界和配图归属，再继续入库。
+            <p v-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check" role="alert">
+              <strong>本题入库未完成。</strong>分析结果已保留，具体原因见「分析结果」。
             </p>
             <p
               v-for="warning in question.parse_warnings ?? []"
@@ -815,19 +776,12 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
                     ? (originalPdf(question, role) ? (role === 'question' ? '原卷页' : '原参考答案页') : '整卷识读稿')
                     : (role === 'question' ? '原题面' : '原参考答案') }}</strong></header>
                   <img v-if="originalPdf(question, role)" :src="assetUrl(question.question_id, role)" :alt="role === 'question' ? '原卷题区' : '原答案题区'">
-                  <QuestionContentRenderer v-else :blocks="role === 'question' ? richContent(question).question_blocks : richContent(question).answer_blocks"
-                    :fallback="role === 'question' ? question.question_preview : question.answer_preview" typeset-text />
+                  <QuestionContentRenderer v-else :blocks="sourceQuestionBlocks(question, role)"
+                    :fallback="role === 'question' ? question.question_preview : question.answer_preview" />
                 </section>
                 <section class="question-review__paper-panel">
                   <header><strong>{{ role === 'question' ? '待发题面' : '待发参考答案' }}</strong></header>
-                  <QuestionHtmlBlock
-                    :text="role === 'question' ? materials[question.question_id]!.question_text : materials[question.question_id]!.answer_text"
-                    typeset-text
-                  />
-                  <figure v-for="(id, n) in (role === 'question' ? materials[question.question_id]!.question_assets : materials[question.question_id]!.answer_assets)" :key="id">
-                    <figcaption>{{ role === 'question' ? '题图' : '答案图' }}{{ n + 1 }}</figcaption>
-                    <img :src="originalAssets.get(id)" :alt="`${role === 'question' ? '题图' : '答案图'}${n + 1}`">
-                  </figure>
+                  <QuestionContentRenderer v-bind="sentMaterialProps(question.question_id, role)" />
                 </section>
               </div>
             </template>
@@ -844,10 +798,6 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
                     :blocks="textBlocks(question, 'question')"
                     :fallback="question.question_preview"
                     empty-label="题目文字未提供预览。"
-                    media-mode="review"
-                    paper-media-flow
-                    typeset-text
-                    dense
                   />
                 </div>
                 <div v-if="placedAssets(question.question_id, 'question').length" class="question-review__image-well" :data-image-count="placedAssets(question.question_id, 'question').length" :aria-label="`${question.question_id} 题目图片放置区`">
@@ -897,13 +847,9 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
                 </div>
                 <div class="question-review__answer-actions">
                   <QuestionAnswerPreview :title="`本卷 · ${question.question_id}`">
-                    <QuestionContentRenderer :blocks="textBlocks(question, 'answer')" :fallback="question.answer_preview"
-                      :supplemental-image-urls="placedAssets(question.question_id, 'answer').filter(a => !isIgnored(a.asset_id)).map(a => a.asset_url)"
-                      empty-label="答案内容暂未识别。" image-alt="答案配图" media-mode="detail" typeset-text />
+                    <QuestionContentRenderer v-bind="previewProps(question, 'answer')" empty-label="答案内容暂未识别。" />
                     <template #stem>
-                      <QuestionContentRenderer :blocks="textBlocks(question, 'question')" :fallback="question.question_preview"
-                        :supplemental-image-urls="placedAssets(question.question_id, 'question').filter(a => !isIgnored(a.asset_id)).map(a => a.asset_url)"
-                        media-mode="detail" typeset-text />
+                      <QuestionContentRenderer v-bind="previewProps(question, 'question')" />
                     </template>
                   </QuestionAnswerPreview>
                 </div>
@@ -941,10 +887,8 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
     <DuplicateCompareDialog
       :item="compareItem"
       :question="compareQuestion"
-      :question-blocks="compareQuestion ? textBlocks(compareQuestion, 'question') : []"
       :question-assets="compareQuestion ? placedAssets(compareQuestion.question_id, 'question') : []"
       :answer-assets="compareQuestion ? placedAssets(compareQuestion.question_id, 'answer') : []"
-      :answer-blocks="compareQuestion ? textBlocks(compareQuestion, 'answer') : []"
       :decision="compareQuestion ? decisionFor(compareQuestion.question_id) : undefined"
       :index="Math.max(compareIndex, 0)"
       :total="compareItems.length"
@@ -959,8 +903,6 @@ const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [a
 
 <style scoped>
 .question-review__material img { max-width: 100%; height: auto; }
-.question-review__material p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.question-review__material figure { margin: var(--space-2) 0; }
 .question-review__bar {
   display: flex;
   align-items: center;

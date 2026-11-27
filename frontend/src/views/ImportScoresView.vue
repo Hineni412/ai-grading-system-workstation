@@ -307,9 +307,12 @@ watch(attentionQuestions, questions => {
     ...questions.map(question => question.question_id),
   ])
 })
+const hasReviewMappings = computed(() => mappingQuestions.value.some(
+  question => question.choice !== 'combined' && retainedQuestionIds.value.has(question.question_id),
+))
 const visibleQuestions = computed(() => (
   mappingQuestions.value.filter(question => question.choice !== 'combined' && (
-    showAllMapping.value || retainedQuestionIds.value.has(question.question_id)
+    !hasReviewMappings.value || showAllMapping.value || retainedQuestionIds.value.has(question.question_id)
   ))
 ))
 const orderedQuestionGroups = computed(() => {
@@ -741,10 +744,11 @@ watch(sessionId, () => {
               <h2 id="import-questions-title">题目与满分</h2>
               <div class="import-sec__side">
                 <StatusBadge :tone="questionsBadge.tone" :label="questionsBadge.label" />
-                <div class="app-segmented" role="group" aria-label="题目显示范围">
+                <div v-if="hasReviewMappings" class="app-segmented" role="group" aria-label="题目显示范围">
                   <button type="button" :class="{ 'is-active': !showAllMapping }" :aria-pressed="!showAllMapping" @click="showAllMapping = false">需核对 {{ attentionQuestions.length }}</button>
                   <button type="button" :class="{ 'is-active': showAllMapping }" :aria-pressed="showAllMapping" @click="showAllMapping = true">全部 {{ mappingQuestions.length }}</button>
                 </div>
+                <span v-else class="import-note">共 {{ mappingQuestions.length }} 题</span>
               </div>
             </header>
             <div class="import-table-wrap"><table class="app-table import-map-table" aria-label="题目与满分对应表">
@@ -792,11 +796,11 @@ watch(sessionId, () => {
                     </tr>
                   </template>
                 </template>
-                <tr v-if="!orderedQuestionGroups.length"><td colspan="7">本轮没有需核对的题目，可切换到“全部”查看</td></tr>
+                <tr v-if="!orderedQuestionGroups.length"><td colspan="7">本轮没有可显示的题目对应</td></tr>
               </tbody>
               <tfoot>
                 <tr>
-                  <td colspan="4">全卷合计</td>
+                  <th scope="row" colspan="4">合计（按评分项相加）</th>
                   <td class="is-num">{{ preview.proposed_rubric_total ?? '待确定' }}</td>
                   <td class="is-num">{{ observedTotal }}</td>
                   <td :class="{ 'is-success': totalVerdictOk }"><span class="import-verdict"><CircleCheck v-if="totalVerdictOk" :size="15" aria-hidden="true" class="import-verdict-icon" />{{ totalVerdict }}</span></td>

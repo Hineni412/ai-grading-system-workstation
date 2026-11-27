@@ -11,6 +11,7 @@ import {
   trainingApi,
   type TrainingDiagnosis, type TrainingPaperDiagnosis, type TrainingReadDiagnosis, type TrainingReadStudent,
   type TrainingGroupingRequest,
+  type TrainingQuestionSourceFilters,
   type TrainingExamScopeRequest,
   type TrainingStudentScopeRequest,
   type StandingTier,
@@ -28,7 +29,7 @@ import StatePanel from '../components/design-system/StatePanel.vue'
 import BackButton from '../components/design-system/BackButton.vue'
 import StepProgress, { type StepProgressStep } from '../components/design-system/StepProgress.vue'
 import { loadEvidenceScope, saveEvidenceScope, semesterEvidenceQuery } from '../features/evidence-scope/session'
-import { loadPaperSelectionSession, savePaperSelectionSession, resolvePaperScope, selectedPracticeRange, DEFAULT_TRAINING_RULES, DEFAULT_HANDOUT_RULES, type PracticeRules, type AdoptedChapterGroup, type ChapterGroupEditor, type ChapterGroupSort } from '../features/training/paper-selection-session'
+import { loadPaperSelectionSession, savePaperSelectionSession, resolvePaperScope, selectedPracticeRange, DEFAULT_TRAINING_RULES, DEFAULT_HANDOUT_RULES, EMPTY_SOURCE_FILTERS, type PracticeRules, type AdoptedChapterGroup, type ChapterGroupEditor, type ChapterGroupSort } from '../features/training/paper-selection-session'
 import '../styles/training-recommendations.css'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useTrainingStore } from '../stores/training'
@@ -58,6 +59,7 @@ const selectedStudentIds = ref<string[]>(savedPaperSelection?.selectedStudentIds
 const trainingRules = ref<PracticeRules>({ ...DEFAULT_TRAINING_RULES, ...savedPaperSelection?.trainingRules })
 const handoutRules = ref<PracticeRules>({ ...DEFAULT_HANDOUT_RULES, ...savedPaperSelection?.handoutRules })
 const initialRules = purpose.value === 'handout' ? handoutRules.value : trainingRules.value
+const sourceFilters = ref<TrainingQuestionSourceFilters>(initialRules.sourceFilters ?? EMPTY_SOURCE_FILTERS)
 const maxConsolidationQuestions = ref(initialRules.maxConsolidationQuestions)
 const maxUnmeasuredQuestions = ref(initialRules.maxUnmeasuredQuestions)
 const wrongBookSessionIds = ref<number[] | null>(savedPaperSelection?.wrongBook?.sessionIds ?? null)
@@ -201,7 +203,7 @@ const paperNumericSettingsValid = computed(() => (
   && Number.isInteger(maxQuestionsPerSkill.value) && maxQuestionsPerSkill.value >= 1 && maxQuestionsPerSkill.value <= questionCount.value
   && Number.isInteger(maxWrittenQuestions.value) && maxWrittenQuestions.value >= 0 && maxWrittenQuestions.value <= questionCount.value
   && Number.isInteger(recentActivityCount.value) && recentActivityCount.value >= 0
-  && (purpose.value !== 'handout' || paperMode.value !== 'individual' || [maxConsolidationQuestions.value, maxUnmeasuredQuestions.value].every(value => Number.isInteger(value) && value >= 0 && value <= questionCount.value))
+  && (purpose.value !== 'handout' || paperMode.value !== 'individual' || [maxConsolidationQuestions.value, maxUnmeasuredQuestions.value].every(value => value === null || (Number.isInteger(value) && value >= 0 && value <= questionCount.value)))
   && Number.isInteger(difficultyMax.value)
   && difficultyMax.value >= 1
   && difficultyMax.value <= 10
@@ -294,6 +296,7 @@ async function loadPaperDiagnosis(force = false): Promise<void> {
 }
 const groupingSettings = computed<TrainingGroupingRequest>(() => ({
   scope_keys: [...individualScope.value.keys],
+  ...sourceFilters.value,
   question_count: questionCount.value,
   purpose: purpose.value === 'wrong_book' ? 'training' : purpose.value, max_questions_per_skill: maxQuestionsPerSkill.value,
   max_written_questions: maxWrittenQuestions.value, recent_activity_count: recentActivityCount.value,
@@ -517,7 +520,8 @@ watch([selectedStudentIds, selectedRangeKeys, paperMode, paperSourceKey], (_next
 
 function currentRules(): PracticeRules { return { questionCount: questionCount.value, difficultyMax: difficultyMax.value,
   maxQuestionsPerSkill: maxQuestionsPerSkill.value, maxWrittenQuestions: maxWrittenQuestions.value,
-  recentActivityCount: recentActivityCount.value, maxConsolidationQuestions: maxConsolidationQuestions.value, maxUnmeasuredQuestions: maxUnmeasuredQuestions.value } }
+  recentActivityCount: recentActivityCount.value, maxConsolidationQuestions: maxConsolidationQuestions.value, maxUnmeasuredQuestions: maxUnmeasuredQuestions.value,
+  sourceFilters: sourceFilters.value } }
 watch(purpose, (next, previous) => {
   if (previous === 'training') trainingRules.value = currentRules()
   if (previous === 'handout') handoutRules.value = currentRules()
@@ -527,8 +531,9 @@ watch(purpose, (next, previous) => {
   maxQuestionsPerSkill.value = rules.maxQuestionsPerSkill; maxWrittenQuestions.value = rules.maxWrittenQuestions
   recentActivityCount.value = rules.recentActivityCount; maxConsolidationQuestions.value = rules.maxConsolidationQuestions
   maxUnmeasuredQuestions.value = rules.maxUnmeasuredQuestions
+  sourceFilters.value = rules.sourceFilters ?? EMPTY_SOURCE_FILTERS
 }, { flush: 'sync' })
-watch([questionCount, difficultyMax, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, maxConsolidationQuestions, maxUnmeasuredQuestions], () => {
+watch([questionCount, difficultyMax, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, maxConsolidationQuestions, maxUnmeasuredQuestions, sourceFilters], () => {
   if (purpose.value === 'training') trainingRules.value = currentRules()
   if (purpose.value === 'handout') handoutRules.value = currentRules()
 })
@@ -544,7 +549,7 @@ watch(
     selectedRangeKeys,
     questionCount, purpose, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, selectedStudentIds,
     maxConsolidationQuestions, maxUnmeasuredQuestions, wrongBookSessionIds, wrongBookJobId, wrongBookFormat, includeSourceLabel, includeAnswerSpace, filterCurrentNeeds,
-    difficultyMax,
+    difficultyMax, sourceFilters,
     teachingProgressChapterId,
     scopeMode,
     excludeCurrentOriginals,
@@ -669,7 +674,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
           :volume-id="curriculumScope.selectedVolumeId ?? ''" :scope-keys="wrongBookScopeKeys" :valid="panelValid" :blocked-reason="blockedReason"
           :generating="draftRequestState === 'loading'" :target-kind="paperDiagnosis?.target_kind ?? training.diagnosis?.target_kind" v-model:purpose="purpose" v-model:paper-mode="paperMode"
           v-model:question-count="questionCount" v-model:difficulty-max="difficultyMax" v-model:max-questions-per-skill="maxQuestionsPerSkill"
-          v-model:max-written-questions="maxWrittenQuestions" v-model:recent-activity-count="recentActivityCount"
+          v-model:max-written-questions="maxWrittenQuestions" v-model:recent-activity-count="recentActivityCount" v-model:source-filters="sourceFilters"
           v-model:max-consolidation-questions="maxConsolidationQuestions" v-model:max-unmeasured-questions="maxUnmeasuredQuestions"
           v-model:wrong-book-session-ids="wrongBookSessionIds" v-model:wrong-book-job-id="wrongBookJobId" v-model:wrong-book-format="wrongBookFormat" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace" v-model:filter-current-needs="filterCurrentNeeds"
           @go-paper="goPaper(paperMode)" @remove-student="removeSelectedStudent">
@@ -731,6 +736,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               :max-questions-per-skill="maxQuestionsPerSkill"
               :max-written-questions="maxWrittenQuestions"
               :recent-activity-count="recentActivityCount"
+              :source-filters="sourceFilters"
               :question-count="questionCount"
               :difficulty-max="difficultyMax"
               :teaching-progress-chapter-id="individualScope.progressId"

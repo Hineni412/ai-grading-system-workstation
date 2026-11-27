@@ -30,6 +30,12 @@ export interface TrainingExamScopeRequest {
   curriculum_volume_id?: string | null
 }
 
+export interface TrainingQuestionSourceFilters {
+  source_years: string[]
+  source_exam_types: string[]
+  source_paper_ids: number[]
+}
+
 export interface TrainingDiagnosisRequest {
   scope: TrainingStudentScopeRequest
   exam_scope: TrainingExamScopeRequest
@@ -37,7 +43,7 @@ export interface TrainingDiagnosisRequest {
   include_student_detail?: boolean
 }
 
-export interface TrainingGroupingRequest {
+export interface TrainingGroupingRequest extends Partial<TrainingQuestionSourceFilters> {
   scope_keys: string[]
   member_ids?: string[]
   target_keys?: string[]
@@ -95,7 +101,7 @@ export interface TrainingGrouping {
 }
 
 export interface PersonalizedRecommendationCreateRequest
-  extends TrainingDiagnosisRequest {
+  extends TrainingDiagnosisRequest, Partial<TrainingQuestionSourceFilters> {
   remediation_only?: boolean
   max_unmeasured_questions?: number
   max_consolidation_questions?: number

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 
 
 class _TrainingModel(BaseModel):
@@ -154,7 +154,13 @@ class RecommendationRulesRequest(_TrainingModel):
         return self
 
 
-class TrainingGroupingRequest(RecommendationRulesRequest):
+class PersonalizedRecommendationRulesRequest(RecommendationRulesRequest):
+    source_years: list[str] = Field(default_factory=list)
+    source_exam_types: list[str] = Field(default_factory=list)
+    source_paper_ids: list[PositiveInt] = Field(default_factory=list)
+
+
+class TrainingGroupingRequest(PersonalizedRecommendationRulesRequest):
     scope_keys: list[str] = Field(min_length=1, max_length=50)
     member_ids: list[str] = Field(default_factory=list, max_length=500)
     target_keys: list[str] = Field(default_factory=list, max_length=50)
@@ -180,7 +186,7 @@ class TrainingOverviewRequest(_TrainingModel):
     include_student_detail: bool = True
 
 
-class PersonalizedRecommendationCreateRequest(TrainingDiagnosisRequest, RecommendationRulesRequest):
+class PersonalizedRecommendationCreateRequest(TrainingDiagnosisRequest, PersonalizedRecommendationRulesRequest):
     remediation_only: bool = True
     max_unmeasured_questions: int = Field(default=4, ge=0)
     max_consolidation_questions: int = Field(default=0, ge=0)

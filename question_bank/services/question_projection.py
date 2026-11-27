@@ -998,12 +998,42 @@ def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path |
 
 def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: Path | None, *,
                            knowledge_keys, config, resolver, question_ids=(), excluded=(), deferred=(),
-                           matching_keys=None, secondary_targets=()) -> list[tuple[int, bool, list[str]]]:
+                           matching_keys=None, secondary_targets=()) -> list[tuple[int, bool, list[str], tuple[str, str] | None]]:
     """Filter all eligible identities in SQL; never cap the candidate set."""
     from question_bank.recommendation.personalized import (
         _allowed_keys_for_config, _progress_chapter, _scope_descendants)
     attach_projection(bank, db_path, data_root)
     conditions, parameters = [], []
+    source_conditions = []
+    if config is not None:
+        for column, values in (
+            ("TRIM(p.year)", config.source_years),
+            ("TRIM(p.exam_type)", config.source_exam_types),
+            ("p.id", config.source_paper_ids),
+        ):
+            if values:
+                source_conditions.append(f"{column} IN (SELECT value FROM json_each(?))")
+                parameters.append(json.dumps(values))
+    source_ctes, source_join = "", ""
+    source_columns = "NULL AS source_title, NULL AS source_number"
+    if source_conditions:
+        # All dimensions must match the same active paper. Within that set,
+        # prefer the canonical occurrence, then the earliest paper ID.
+        source_ctes = (
+            "source_papers AS (SELECT p.id, COALESCE(NULLIF(TRIM(p.title), ''), '未命名试卷 #' || p.id) AS title "
+            "FROM papers p WHERE p.deleted_at IS NULL AND COALESCE(p.import_status, '') <> 'deleted' AND "
+            + " AND ".join(source_conditions) + "), "
+            "source_occurrences AS ("
+            "SELECT q.id AS question_id, p.id AS paper_id, p.title, q.question_number, 0 AS from_occurrence "
+            "FROM source_papers p JOIN questions q ON q.paper_id=p.id "
+            "UNION ALL "
+            "SELECT o.question_id, p.id, p.title, o.question_number, 1 "
+            "FROM source_papers p JOIN paper_question_occurrences o ON o.paper_id=p.id), "
+            "sources AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY question_id "
+            "ORDER BY from_occurrence, paper_id, question_number) AS source_order FROM source_occurrences), "
+        )
+        source_join = " JOIN sources s ON s.question_id=c.question_id AND s.source_order=1"
+        source_columns = "s.title AS source_title, s.question_number AS source_number"
     if question_ids:
         conditions.append("c.question_id IN (SELECT value FROM json_each(?))")
         parameters.append(json.dumps(sorted(set(question_ids))))
@@ -1046,10 +1076,11 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
     where = " AND ".join(conditions) or "1"
     # The original source reader folds exact duplicates after scope/difficulty,
     # before recent-original exclusions. Preserve that representative and order.
-    sql = ("WITH qualified AS (SELECT c.question_id, c.stable_keys, c.target_keys, ROW_NUMBER() OVER "
+    sql = ("WITH " + source_ctes + "qualified AS (SELECT c.question_id, c.stable_keys, c.target_keys, "
+           + source_columns + ", ROW_NUMBER() OVER "
            "(PARTITION BY c.duplicate_identity ORDER BY c.question_id) AS position "
-           "FROM proj.question_candidate_filter c WHERE " + where + ") "
-           "SELECT question_id, question_id IN (SELECT value FROM json_each(?)), stable_keys "
+           "FROM proj.question_candidate_filter c" + source_join + " WHERE " + where + ") "
+           "SELECT question_id, question_id IN (SELECT value FROM json_each(?)), stable_keys, source_title, source_number "
            "FROM qualified WHERE position=1")
     parameters.append(json.dumps(sorted(deferred)))
     if matching_keys is not None:
@@ -1062,8 +1093,8 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
                 "(SELECT value FROM json_each(?))))")
         parameters.extend((json.dumps(sorted(matching_keys)), json.dumps(sorted(secondary_targets))))
     sql += " ORDER BY question_id"
-    return [(int(qid), bool(skip), json.loads(keys))
-            for qid, skip, keys in bank.execute(sql, parameters)]
+    return [(int(qid), bool(skip), json.loads(keys), (title, str(number or qid)) if title is not None else None)
+            for qid, skip, keys, title, number in bank.execute(sql, parameters)]
 
 
 def load_parts(bank: sqlite3.Connection, question_ids) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:

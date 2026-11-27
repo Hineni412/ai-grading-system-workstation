@@ -87,18 +87,21 @@ def run_training_handout_export(*, context: JobContext, question_bank_db_path: P
                     common["keep_question_together"] = True
                 try:
                     paths.append(export_paper(question_bank_db_path, ids, student_root,
-                        title=f"{label} 讲义", include_answer=False, **common))
-                    context.raise_if_cancelled()
-                    paths.append(export_paper(question_bank_db_path, ids, student_root,
-                        title=f"{label} 讲义（含答案）", include_answer=True, **common))
+                        title=f"{label} 讲义", include_answer=True, **common))
                 except LatexRenderError as exc:
                     raise LatexRenderError(f"{label} 讲义：{exc}") from exc
                 context.report(.9 * index / len(students), "handout_export", "正在生成讲义")
-            filename = f"{'小组' if shared else '个性化'}讲义-{context.job_id}.zip"
-            staged = staging_root / filename
-            with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for index, path in enumerate(paths, 1):
-                    archive.write(path, f"{index:03d}-{path.name}")
+            if len(paths) == 1:
+                staged = paths[0]
+                filename = f"{staged.stem}-{context.job_id}{staged.suffix}"
+                result_format = fmt
+            else:
+                filename = f"个性化讲义-{context.job_id}.zip"
+                staged = staging_root / filename
+                result_format = "zip"
+                with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    for index, path in enumerate(paths, 1):
+                        archive.write(path, f"{index:03d}-{path.name}")
             # Sources/revision may change while Word files are rendering. Publish only the checked content.
             checked_handout_draft(module, draft_id, revision)
             context.raise_if_cancelled()
@@ -114,6 +117,6 @@ def run_training_handout_export(*, context: JobContext, question_bank_db_path: P
         )
         connection.commit()
     return {"file_path": str(published), "filename": filename,
-            "format": "zip", "paper_count": len(students),
+            "format": result_format, "paper_count": len(students),
             "skipped_student_count": skipped,
             "question_count": sum(len(student["items"]) for student in students)}
