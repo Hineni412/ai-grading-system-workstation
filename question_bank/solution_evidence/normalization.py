@@ -220,7 +220,7 @@ def normalize_model_solution_evidence(
         ]
 
     if expected_tasks:
-        _validate_source_tasks(parts, expected_tasks)
+        _validate_source_tasks(parts, expected_tasks, question_type=question_type)
 
     if response_shape == "single_choice" or (
         response_shape == "unknown" and confirmed_type == "single_choice"
@@ -307,6 +307,8 @@ def _source_task_label(value: object) -> str:
 def _validate_source_tasks(
     parts: Sequence[Mapping[str, Any]],
     tasks: Sequence[SourceQuestionTask],
+    *,
+    question_type: str,
 ) -> None:
     if len(parts) != len(tasks):
         raise SourceTaskContractError(
@@ -329,6 +331,19 @@ def _validate_source_tasks(
         if any(point["depends_on"] for point in points):
             raise SourceTaskContractError(f"原题 {task.label} 的答案项必须独立判定，不能依赖过程点。")
         if task.response_mode in result_modes and task.answer_count is not None and len(points) > task.answer_count:
+            if question_type in {"calculation", "proof", "construction"} and mode == "short_answer_points":
+                # Physical blanks can contain several independent final answers.
+                # Each additional point must be traceable to its own answer,
+                # never to a line of the reference derivation.
+                answer = "".join(part["canonical_answer"].split()).replace("$", "").removesuffix("。")
+                anchors = ["".join(point["answer_anchor"].split()).replace("$", "") for point in points]
+                if task.answer_count == 1 and len(set(anchors)) != len(anchors):
+                    raise SourceTaskContractError(f"原题 {task.label} 的独立答案项重复。")
+                separator = r"(?:或|以及|和|[、,，;；∪]|\\cup)"
+                pattern = separator.join(re.escape(anchor) for anchor in anchors)
+                if not all(anchors) or not re.fullmatch(pattern, answer):
+                    raise SourceTaskContractError(f"原题 {task.label} 的各答案项须完整对应最终答案，请用分号逐项列出。")
+                continue
             raise SourceTaskContractError(
                 f"原题 {task.label} 只有 {task.answer_count} 个答案位置，"
                 f"模型返回了 {len(points)} 个判定点，不能把参考过程计分。"

@@ -1143,6 +1143,27 @@ def test_supplement_grades_only_new_sources_without_clearing_prior_results(
     assert any(entry["reason"] == "unknown_paper_key" for entry in failed)
 
 
+def _three_root_answer_steps():
+    from question_bank.parsers.type_detector import source_question_tasks
+    from question_bank.solution_evidence.contracts import QuestionSolutionEvidence
+    from question_bank.solution_evidence.normalization import SourceTaskContractError, normalize_model_solution_evidence
+    from question_bank.training_criteria.analysis import rubric_skeleton_from_solution_evidence
+
+    roots = ["x=-2", "x=1", "x=3"]
+    part = {"label": "1", "response_mode": "short_answer_points", "canonical_answer": " 或 ".join(roots),
+            "full_answer": "由零乘积性质得到三个根。", "evidence_points": [
+                {"target": "填出 " + root, "observable_evidence": root, "answer_anchor": root} for root in roots]}
+    args = dict(question_id=36, expected_tasks=source_question_tasks("（1）方程的全部根是____。"), taxonomy_contract={})
+    with pytest.raises(SourceTaskContractError, match="只有 1 个答案位置"):
+        normalize_model_solution_evidence({"parts": [part]}, question_type="fill_blank", **args)
+    normalized = normalize_model_solution_evidence({"parts": [part]}, question_type="calculation", **args)
+    evidence = QuestionSolutionEvidence.from_model_dict(normalized.payload, question_id=36,
+                                                        source_content_hash="a" * 64, resolver=None)
+    steps = rubric_skeleton_from_solution_evidence(evidence)["parts"][0]["steps"]
+    assert [step["required_elements"] for step in steps] == [["x=-2"], ["x=1"], ["x=3"]]
+    return [{**step, "step_score": 1} for step in steps]
+
+
 def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
     db, session_id = grading_pause_resume__seed(tmp_path, [(1, "TEST-student")])
     # A fresh paper uses the production grading path with synthetic model
@@ -1158,7 +1179,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
                   {"step_id": "S2", "step_score": 2, "core_goal": "得出最简结果"}]
     premise_steps = [{"step_id": "S1", "step_score": 1, "core_goal": "重述直角条件"},
                      {"step_id": "S2", "step_score": 2, "core_goal": "列式并求出边长"}]
-    grading_rubric = {"total_score": 15, "questions": [
+    grading_rubric = {"total_score": 18, "questions": [
         {"question_id": "Q31", "question_type": "calculation", "max_score": 3,
          "parts": [{"part_id": "Q31(P1)", "part_score": 3, "response_mode": "process_required", "steps": calc_steps}]},
         {"question_id": "Q32", "question_type": "choice", "max_score": 3, "stem_summary": "TEST A.甲 B.乙 C.丙 D.丁"},
@@ -1166,6 +1187,9 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
          "parts": [{"part_id": "Q33(P1)", "part_score": 3, "response_mode": "process_required", "steps": premise_steps}]},
         {"question_id": "Q34", "question_type": "choice", "max_score": 3, "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"}},
         {"question_id": "Q35", "question_type": "choice", "max_score": 3, "option_labels": ["A", "B", "C", "D"]},
+        {"question_id": "Q36", "question_type": "calculation", "max_score": 3,
+         "parts": [{"part_id": "Q36(P1)", "part_score": 3, "response_mode": "short_answer_points",
+                    "steps": _three_root_answer_steps()}]},
     ]}
     grading_answers = {"questions": [
         {"question_id": "Q31", "max_score": 99, "canonical_answer": "3√2",
@@ -1174,6 +1198,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         {"question_id": "Q33", "max_score": 99, "canonical_answer": "13"},
         {"question_id": "Q34", "canonical_answer": "A"},
         {"question_id": "Q35", "canonical_answer": "A"},
+        {"question_id": "Q36", "canonical_answer": "x=-2 或 x=1 或 x=3"},
     ]}
     unchanged_answers = copy.deepcopy(grading_answers)
     regions = [
@@ -1182,6 +1207,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         {"page": "front", "mapped_question_id": "Q32", "x": 50, "y": 50, "w": 350, "h": 80},
         {"page": "front", "mapped_question_id": "Q34", "x": 50, "y": 140, "w": 350, "h": 80},
         {"page": "front", "mapped_question_id": "Q35", "x": 50, "y": 230, "w": 350, "h": 80},
+        {"page": "front", "mapped_question_id": "Q36(P1)", "x": 50, "y": 500, "w": 350, "h": 80},
     ]
     calls = []
     request_material = {}
@@ -1219,6 +1245,15 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
                          {"step_id": "S2", "achievement": "none", "score_awarded": 0, "student_evidence": "√18", "missing_or_error": "未化为最简根式", "reason": "未化为最简根式"}],
                      "final_answer_simplification": {"required": True, "equivalent": True, "simplified": False,
                                                      "student_evidence": "√18", "requirement_evidence": "计算"}}
+        elif qid == "Q36":
+            grade = {"question_id": "Q36(P1)", "score_awarded": 2, "confidence_score": 98,
+                     "observed_answer": "3，-2", "step_assessments": [
+                         {"step_id": "part-1-step-1", "achievement": "full", "score_awarded": 1,
+                          "student_evidence": "-2", "reason": "写出负根"},
+                         {"step_id": "part-1-step-2", "achievement": "none", "score_awarded": 0,
+                          "missing_or_error": "漏根 1", "reason": "未写 1"},
+                         {"step_id": "part-1-step-3", "achievement": "full", "score_awarded": 1,
+                          "student_evidence": "3", "reason": "写出根 3"}]}
         else:
             grade = {"question_id": "Q33(P1)", "score_awarded": 2, "confidence_score": 98,
                      "observed_answer": "5²+12²=169，边长13", "deduction_reason": "未重述直角条件",
@@ -1244,8 +1279,8 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     result = next(iter(graded.results_by_paper_key.values()))
     metadata = result.raw_json["detail_metadata"]
     assert [(d.question_id, d.score_awarded) for d in result.grading_details] == [
-        ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q34", 0), ("Q35", 3)]
-    assert result.student_score == 9 and result.needs_human_review is True
+        ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q34", 0), ("Q35", 3), ("Q36(P1)", 2)]
+    assert result.student_score == 11 and result.needs_human_review is True
     assert metadata["Q31(P1)"]["presentation_deduction"] == 0
     assert metadata["Q31(P1)"]["presentation_deduction_pending_review"] is True
     assert metadata["Q31(P1)"]["needs_human_review"] is True
@@ -1254,7 +1289,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     assert metadata["Q33(P1)"]["step_assessments"][0]["learning_impact"] == "local"
     assert "learning_impact" not in metadata["Q33(P1)"]["step_assessments"][1]
     assert metadata["Q34"]["need_review"] is True and metadata["Q35"]["need_review"] is True
-    assert calls == [2, 2, 2]  # Detail + context in each original request; no review retry.
+    assert calls == [2, 2, 2, 2]  # Detail + context in each original request; no review retry.
     assert request_material["Q31"]["answer_key"] == {
         "question_id": "Q31", "canonical_answer": "3√2",
         "parts": [{"part_id": "Q31(P1)", "answer": "3√2", "analysis": "TEST-mathematics"}]}
@@ -1269,8 +1304,19 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         connection.commit()
     db.results.save_session_result(saved_session, 1, saved_paper, result)
     reopened = open_grading_repositories(db.db_path).results.get_session_results(saved_session)[0]
-    assert reopened["student_score"] == 9 and reopened["needs_human_review"] == 1
+    assert reopened["student_score"] == 11 and reopened["needs_human_review"] == 1
     assert reopened["raw_json"]["detail_metadata"] == metadata
+    saved_items = reopened["raw_json"]["detail_metadata"]["Q36(P1)"]["step_assessments"]
+    assert [(item["step_id"], item["score_awarded"]) for item in saved_items] == [
+        ("part-1-step-1", 1), ("part-1-step-2", 0), ("part-1-step-3", 1)]
+    assert saved_items[1]["missing_or_error"] == "漏根 1"
+    from integration.diagnosis_profile_service import _observed_step_points
+    result_steps = grading_rubric["questions"][-1]["parts"][0]["steps"]
+    projected = SimpleNamespace(steps=result_steps, evidence_points={
+        pid: {"depends_on": []} for step in result_steps for pid in step["evidence_point_ids"]})
+    observed = _observed_step_points(projected, saved_items)
+    assert {pid: item[0] for pid, item in observed.items()} == {
+        "part-1-step-1": 1, "part-1-step-2": 0, "part-1-step-3": 1}
 
     # A different top-level question using the same canonical identity must
     # still stop before another paid request, even when its part is valid.
@@ -1280,10 +1326,11 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     mapping_path.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(QuestionIdContractError, match="同一题号 Q31"):
         run_ai_batch_grading(**batch_args)
-    assert calls == [2, 2, 2]
+    assert calls == [2, 2, 2, 2]
 
     # 非过程作答的评分单元不保留模型上报的失分影响。
     from backend.scan_grading.solution_answer_guard import validate_step_assessments
+    assert validate_step_assessments(None, rubric=grading_rubric, question_id="Q36(P1)", score_awarded=2)[1]
     non_process_rubric = {"question_id": "Q33", "question_type": "proof", "parts": [
         {"part_id": "Q33(P1)", "part_score": 3, "response_mode": "short_answer_points", "steps": premise_steps}]}
     normalized_steps, steps_error = validate_step_assessments(

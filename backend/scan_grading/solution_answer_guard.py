@@ -324,9 +324,21 @@ def validate_step_assessments(
     返回 (规范化明细, None)；契约不满足时返回 (None, 原因)。
     """
     steps = rubric_scoring_unit_steps(rubric, question_id)
-    if value is None:
-        if steps and response_mode_requires_process(rubric_response_mode(rubric, question_id)):
+    if value is None or answer_only_correct:
+        mode = rubric_response_mode(rubric, question_id)
+        result_modes = {"short_answer_points", "exact_objective"}
+        multiple_answer_items = (
+            len(steps) > 1 and mode in result_modes
+            and rubric_question_meta(rubric, question_id)[0] not in _OBJECTIVE_TYPES
+            and any(rubric_response_mode(rubric, pid) in result_modes for pid in {step["part_id"] for step in steps})
+        )
+        if multiple_answer_items and answer_only_correct:
+            return None, "独立答案项按各项得分，不适用仅答案过程分。"
+        if multiple_answer_items:
+            return None, "多个独立答案项缺少 step_assessments"
+        if value is None and steps and response_mode_requires_process(mode):
             return None, "过程评分缺少 step_assessments"
+    if value is None:
         return None, None
     if not isinstance(value, list):
         return None, "step_assessments 不是数组"
@@ -423,9 +435,11 @@ def validate_step_assessments(
         ): record
         for record in normalized
     }
-    for item, record in zip(value, normalized):
+    for item, record, process_target in zip(value, normalized, process_targets):
         carried = item.get("carried_error_from")
         if not isinstance(carried, str) or not carried.strip():
+            continue
+        if rubric_response_mode(rubric, process_target) in {"exact_objective", "short_answer_points"}:
             continue
         carried = carried.strip()
         if record.get("achievement") != "none" or record.get("score_awarded") != 0:

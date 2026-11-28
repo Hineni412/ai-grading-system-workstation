@@ -1397,10 +1397,16 @@ def _combined_prompt(
         "内部题号、版本、小问编号、判定点编号和步骤序号由程序填写。"
         "先根据题面确定实际作答位置及要求，再用 reference_solution 核对数学内容。"
         "给定材料、示例和已知结论不计分；注明不需要证明的模型不能变成作答任务。"
-        "提供 source_tasks 时，其 label、response_mode、answer_count 是题面约束，不能被参考解答的详略改写。"
+        "提供 source_tasks 时按其 label、response_mode 对应原题，answer_count 指题面作答位置数。"
         "exact_objective 和 short_answer_points 只为原题各独立答案项建立判定点。"
         "答案项正确即可达成，不要求推导；proof_obligations、visual_requirements、depends_on 都返回空数组。"
-        "有确定 answer_count 时，结果判定点不能超过答案位置数；一个空中的全部解作为一个答案集合，"
+        "独立填空题同一空的全部解按一个完整结果判定，漏解不给该空分。"
+        "解答题内只填结果的小问用 short_answer_points：同一空要求写全的多个独立解或区间分支，"
+        "可分别给分时，每个独立结果各建一个点，canonical_answer 用分号逐项列出完整结果，"
+        "answer_anchor 按相同次序原样填写该项的完整结果（同一项内保留全部数学条件）。"
+        "例如一空要求全部解 x=-2 或 x=1 或 x=3，建三个结果点，只写 x=3 只达成对应一点。"
+        "原题或评分说明要求整组全对时仍建一个点。同一结果的等价写法、坐标的两个分量、"
+        "一个区间的两个端点、任选其一即可的示例都不拆点。"
         "不得把分类讨论、辅助线或中间结论拆成额外计分点。参考推导保留在 full_answer 和 justification。"
         "只有 process_required 才按独立可评分的数学台阶建立 evidence point；推导中有多个有意义"
         "中间结果时，每个结果各占一个 evidence point，不得把整段推导塞进同一个 "
@@ -1482,7 +1488,8 @@ def _combined_prompt(
                 "阅读材料、引出后面各问的句子和原题已给出的结论只提供背景；同处确实要求填写、"
                 "说明或计算的独立任务需要有判定资料。"
                 "整道选择题返回一个 exact_objective 放完整选项答案。填空只判结果，"
-                "一空中的多个值是同一个答案，独立的空单独判定。解答题可同时含结果、过程和作图小问。"
+                "独立填空题一空内的多个值按完整答案判定。解答题可同时含结果、过程和作图小问，"
+                "其中可分别给分的多个最终答案即使填在同一空，也各建一个结果点。"
             )
         if include_links:
             instructions += (
@@ -1817,7 +1824,7 @@ def _combined_evidence_examples(
             "每个 question_id 只返回一份 result，多问大题的小问都在该 result 的 parts 里。",
             "每个 result 都带 question_type_suggestion，question_type 取自封闭枚举。",
             "每个 part 对应 source_tasks 中同一原题作答位置，不把给定材料另立为任务。",
-            "结果型判定点只检查独立答案项，没有证明、辅助作图、过程依赖或超出答案位置的点。",
+            "结果点只核答案。独立填空同一空完整判定；解答题同一空可分别给分的独立结果逐项判定。",
             "只有过程型任务才把每个能单独给分的有意义中间结果建立为 evidence_point。",
             "没有任何 evidence_point 把多个独立可评分台阶合在一起。",
             "没有把无意义的代数书写或重复结论拆成新点。",
