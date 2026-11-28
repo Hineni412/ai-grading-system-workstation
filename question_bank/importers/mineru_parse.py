@@ -1010,6 +1010,68 @@ def _answers_from_regions(
     return answers, types, inline_regions
 
 
+# 空格线占位符在公式里可能被 OCR 成各种形状（\Box/\triangle/\vartriangle/\mathrm{~__~}），
+# 统一视作"占位符原子"；由它们组成的下标组或 \substack 组整体视为一个空格线。
+_BLANK_ATOM = (
+    r"(?:\\triangle|\\vartriangle|\\Delta|\\Box|\\square"
+    r"|\\mathrm\s*\{\s*(?:[_~\s]|\\_|\\[Bb]ox|\\square)*\}"
+    r"|_{2,}|\\_|□|☐|△|▲|~)"
+)
+_BLANK_RUN = rf"(?:{_BLANK_ATOM}|\s)+"
+_OCR_BLANK_BOX_RUN_STR = (
+    r"(?:\\[Bb]ox|\\square|[□☐])(?:\s*(?:\\[Bb]ox|\\square|[□☐]))*"
+)
+_BLANK_GROUP = re.compile(
+    rf"(?:_|\^)\s*\{{\s*\\substack\s*\{{\s*{_BLANK_RUN}\}}\s*\}}"
+    rf"|\\substack\s*\{{\s*{_BLANK_RUN}\}}"
+    rf"|(?:_|\^)\s*\{{\s*{_BLANK_RUN}\}}"
+    rf"|{_OCR_BLANK_BOX_RUN_STR}"
+)
+
+
+def normalize_ocr_blanks(text: str) -> str:
+    """把 OCR 对空格线的各种读法统一成 "____"，供题型判定与 Word 渲染。"""
+    normalized = str(text or "")
+
+    # 先把公式内部的占位符折到公式外：$b = \Box\Box\Box$ → $b =$ ____，
+    # 否则 "____" 留在 $...$ 里会被渲染层当成空下标。
+    def _split_blank_math(match: re.Match) -> str:
+        inner = _BLANK_GROUP.sub("\x00", match.group(1))
+        if "\x00" not in inner:
+            return match.group(0)
+        # 占位符被 OCR 包进 aligned 环境壳时先剥壳，否则 ____ 仍困在公式里。
+        inner = re.sub(r"\\(?:begin|end)\s*\{[^{}]*\}", " ", inner)
+        parts = inner.split("\x00")
+        segments: list[str] = []
+        for index, part in enumerate(parts):
+            part = part.strip()
+            if part:
+                segments.append(f"${part}$")
+            if index < len(parts) - 1:
+                segments.append("____")
+        return " ".join(segments)
+
+    normalized = re.sub(r"\$([^$]+)\$", _split_blank_math, normalized)
+    # 没被包进 $...$ 的残余占位符垃圾组（下标组/\substack/\Box 串）同样归一。
+    normalized = _BLANK_GROUP.sub("____", normalized)
+
+    normalized = re.sub(r"\\underline\{[^{}]*\}", "____", normalized)
+    normalized = re.sub(r"(?:\\_){2,}", "____", normalized)
+    normalized = re.sub(r"_{2,}", "____", normalized)
+    # OCR 把长下划线读成长破折号的形态；≥3 个才替换，避免误伤正文破折号。
+    normalized = re.sub(r"[—–―]{3,}", "____", normalized)
+    # 文本层的 □/口 占位符（未被并入公式的形态）。
+    normalized = re.sub(r"[□口☐]{2,}", "____", normalized)
+    normalized = re.sub(r"[□☐]", "____", normalized)
+    # 整段数学里只有空格线时剥掉 $...$，避免下标化失败。
+    normalized = re.sub(r"\$\s*_{2,}\s*\$", "____", normalized)
+    # 相邻占位符碎片合一："____·____"、"____口____" → "____"。
+    normalized = re.sub(
+        r"____(?:\s*(?:\$\s*\\cdot\s*\$|[·•.\s]*[□口])?[·•.\s]*____)+", "____", normalized
+    )
+    return normalized
+
+
 def _inject_inline_blanks(
     questions: list[_Question],
     inline_regions: dict[int, list],
@@ -1024,10 +1086,6 @@ def _inject_inline_blanks(
     """
     if not inline_regions:
         return
-    from question_bank.importers.batch_importer import (
-        _BLANK_GROUP,
-        _normalize_ocr_blanks,
-    )
 
     edits: dict[int, list[tuple[int, _Record]]] = {}
     for question in questions:
@@ -1042,7 +1100,7 @@ def _inject_inline_blanks(
             continue
         # 学生版 PDF 里写入的占位符多数已被 MinerU 读出；只在读出的空格
         # 少于答案区域数时才按坐标补注入，避免同一处出现两条空格线。
-        existing = _normalize_ocr_blanks(
+        existing = normalize_ocr_blanks(
             "\n".join(item.text for item in question.items)
         ).count("____")
         if existing >= len(regions):

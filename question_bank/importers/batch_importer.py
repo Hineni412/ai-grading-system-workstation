@@ -22,7 +22,7 @@ from lxml.etree import XMLSyntaxError, tostring
 from question_bank.database.schema import connect, initialize_database
 from question_bank.document_pipeline.contracts import TextLayerState
 from question_bank.importers.docx_importer import import_docx
-from question_bank.importers.mineru_parse import parse_pdf_full
+from question_bank.importers.mineru_parse import normalize_ocr_blanks, parse_pdf_full
 from question_bank.importers.pdf_importer import embedded_text_usable, import_pdf
 from question_bank.importers.types import ExtractedDocument
 from question_bank.parsers.paper_numbering import (
@@ -101,9 +101,6 @@ _BARE_LATEX_COMMAND = re.compile(r"\\[A-Za-z]{2,}")
 _CJK_CHAR = re.compile(r"[一-鿿]")
 _BARE_LATEX_CJK_LIMIT = 4
 
-# 文字层可读字符占比阈值：自定义字体映射的"伪文字层"（提取出 "!"#$% 类
-# 乱码）通常在 20% 左右，正常中英文排版远高于此。
-
 # MinerU Markdown 中的图片引用：![](data:image/…;base64,…) 或 ![](文件路径)。
 _MARKDOWN_IMAGE = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<src>[^)\s]+)\)")
 _DATA_URI_MIME_EXT = {
@@ -114,11 +111,6 @@ _DATA_URI_MIME_EXT = {
     "image/webp": ".webp",
     "image/bmp": ".bmp",
 }
-
-
-def _embedded_text_usable(text: str) -> bool:
-    """False 表示没有文字层，或文字层是乱码映射（需要走 OCR）。"""
-    return embedded_text_usable(text)
 
 
 def _pdf_text_layer_covers_all_pages(path: Path) -> bool:
@@ -292,70 +284,7 @@ def _normalize_mineru_formulas(text: str) -> str:
     return _wrap_bare_latex_lines(normalized)
 
 
-# 空格线占位符在公式里可能被 OCR 成各种形状（\Box/\triangle/\vartriangle/\mathrm{~__~}），
-# 统一视作"占位符原子"；由它们组成的下标组或 \substack 组整体视为一个空格线。
-_BLANK_ATOM = (
-    r"(?:\\triangle|\\vartriangle|\\Delta|\\Box|\\square"
-    r"|\\mathrm\s*\{\s*(?:[_~\s]|\\_|\\[Bb]ox|\\square)*\}"
-    r"|_{2,}|\\_|□|☐|△|▲|~)"
-)
-_BLANK_RUN = rf"(?:{_BLANK_ATOM}|\s)+"
-_OCR_BLANK_BOX_RUN_STR = (
-    r"(?:\\[Bb]ox|\\square|[□☐])(?:\s*(?:\\[Bb]ox|\\square|[□☐]))*"
-)
-_BLANK_GROUP = re.compile(
-    rf"(?:_|\^)\s*\{{\s*\\substack\s*\{{\s*{_BLANK_RUN}\}}\s*\}}"
-    rf"|\\substack\s*\{{\s*{_BLANK_RUN}\}}"
-    rf"|(?:_|\^)\s*\{{\s*{_BLANK_RUN}\}}"
-    rf"|{_OCR_BLANK_BOX_RUN_STR}"
-)
-_OCR_BLANK_BOX_RUN = re.compile(_OCR_BLANK_BOX_RUN_STR)
-
-
 _CHOICE_BLANK_PAREN = re.compile(r"[（(]\s*_{2,}\s*[)）]?")
-
-
-def _normalize_ocr_blanks(text: str) -> str:
-    """把 OCR 对空格线的各种读法统一成 "____"，供题型判定与 Word 渲染。"""
-    normalized = str(text or "")
-
-    # 先把公式内部的占位符折到公式外：$b = \Box\Box\Box$ → $b =$ ____，
-    # 否则 "____" 留在 $...$ 里会被渲染层当成空下标。
-    def _split_blank_math(match: re.Match) -> str:
-        inner = _BLANK_GROUP.sub("\x00", match.group(1))
-        if "\x00" not in inner:
-            return match.group(0)
-        # 占位符被 OCR 包进 aligned 环境壳时先剥壳，否则 ____ 仍困在公式里。
-        inner = re.sub(r"\\(?:begin|end)\s*\{[^{}]*\}", " ", inner)
-        parts = inner.split("\x00")
-        segments: list[str] = []
-        for index, part in enumerate(parts):
-            part = part.strip()
-            if part:
-                segments.append(f"${part}$")
-            if index < len(parts) - 1:
-                segments.append("____")
-        return " ".join(segments)
-
-    normalized = re.sub(r"\$([^$]+)\$", _split_blank_math, normalized)
-    # 没被包进 $...$ 的残余占位符垃圾组（下标组/\substack/\Box 串）同样归一。
-    normalized = _BLANK_GROUP.sub("____", normalized)
-
-    normalized = re.sub(r"\\underline\{[^{}]*\}", "____", normalized)
-    normalized = re.sub(r"(?:\\_){2,}", "____", normalized)
-    normalized = re.sub(r"_{2,}", "____", normalized)
-    # OCR 把长下划线读成长破折号的形态；≥3 个才替换，避免误伤正文破折号。
-    normalized = re.sub(r"[—–―]{3,}", "____", normalized)
-    # 文本层的 □/口 占位符（未被并入公式的形态）。
-    normalized = re.sub(r"[□口☐]{2,}", "____", normalized)
-    normalized = re.sub(r"[□☐]", "____", normalized)
-    # 整段数学里只有空格线时剥掉 $...$，避免下标化失败。
-    normalized = re.sub(r"\$\s*_{2,}\s*\$", "____", normalized)
-    # 相邻占位符碎片合一："____·____"、"____口____" → "____"。
-    normalized = re.sub(
-        r"____(?:\s*(?:\$\s*\\cdot\s*\$|[·•.\s]*[□口])?[·•.\s]*____)+", "____", normalized
-    )
-    return normalized
 
 
 @dataclass(frozen=True)
@@ -1395,7 +1324,7 @@ def _extract_paper(
             markdown, extracted_type_overrides = _extract_with_colored_layers(
                 path, image_dir=image_dir, layout_out=layout,
             )
-        if markdown or not _embedded_text_usable(extracted.text):
+        if markdown or not embedded_text_usable(extracted.text):
             # 无文字层或文字层乱码（自定义字体映射出 "!"#$% 类字符）的 PDF
             # 先走 MinerU 完整解析（版面+公式识别+OCR），输出带 LaTeX 的
             # Markdown；不可用或为空再退回行级 OCR 管线。
@@ -1411,7 +1340,7 @@ def _extract_paper(
                 # 多行块公式折成单行，$$...$$ 统一成行内 $...$ 供渲染层处理。
                 normalized = _normalize_mineru_formulas(normalized)
                 # 空格线的各种 OCR 形态统一成 "____"。
-                normalized = _normalize_ocr_blanks(normalized)
+                normalized = normalize_ocr_blanks(normalized)
                 normalized, saved_images = _materialize_markdown_images(normalized, image_dir,
                     data_root=asset_root.parent.parent if asset_root is not None else None)
                 normalized = _merge_image_caption_lines(normalized)
@@ -1435,7 +1364,7 @@ def _extract_paper(
                 )
                 extracted = replace(
                     extracted,
-                    needs_ocr=not _embedded_text_usable(extracted.text),
+                    needs_ocr=not embedded_text_usable(extracted.text),
                     ocr_applied=bool(extracted.text.strip()),
                 )
             elif not extracted.needs_ocr:
