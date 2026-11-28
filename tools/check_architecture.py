@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
+import sys
+import tempfile
+from importlib import import_module
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
@@ -58,6 +62,27 @@ def dependency_graphs() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
 
 
 
+def check_shared_imports() -> bool:
+    """Exercise package initializers and lazy exports in this fresh CLI process."""
+    from unittest.mock import patch
+
+    sys.path.insert(0, str(ROOT))
+    from tools.run_test_suite import RUN_PARENT, isolated_environment
+
+    RUN_PARENT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=RUN_PARENT, prefix="TEST-imports-") as directory:
+        with patch.dict(os.environ, isolated_environment(Path(directory)), clear=True):
+            for entry in ("backend.files.storage_ledger", "backend.files.storage_housekeeping",
+                          "question_bank.services.repair_preview"):
+                import_module(entry)
+                loaded = sorted(name for name in sys.modules
+                                if ".".join(name.split(".")[:2]) in {"backend.jobs", "backend.repositories", "backend.api"})
+                if loaded:
+                    print(f"Importing {entry} loads application modules: {', '.join(loaded)}")
+                    return False
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dot", choices=("top-level", "all"),
@@ -88,6 +113,8 @@ def main() -> int:
     if violations:
         for source, target in sorted(violations):
             print(f"Question-bank dependency crosses the application boundary: {source} -> {target}")
+        return 1
+    if not check_shared_imports():
         return 1
     print(f"Checked {len(direct)} Python modules and {sum(map(len, direct.values()))} module-level import edges.")
     return 0

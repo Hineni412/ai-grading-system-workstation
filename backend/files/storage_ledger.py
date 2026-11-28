@@ -10,16 +10,12 @@ import os
 import logging
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-from backend.files.session_originals import (
-    _LOCAL_GRADING_PARTS, _QUESTION_BANK_PARTS, _overview_entries, _overview_part, _STORAGE_CATEGORIES, storage_category,
-)
 
 _SCHEMA = """
 CREATE TABLE storage_state (
@@ -96,6 +92,127 @@ def _is_live(root: Path, parts: tuple[str, ...]) -> bool:
     return root.joinpath(*parts) in _live_paths(root)
 
 
+def iter_storage_entries(resolved_root: str, *, on_unreadable: Callable[[], None]) -> Iterator[tuple[tuple[str, ...], int]]:
+    """Yield relative paths and sizes for the ledger and offline maintenance, skipping links."""
+    stack: list[tuple[str, tuple[str, ...]]] = [(resolved_root, ())]
+    while stack:
+        directory, parts = stack.pop()
+        try:
+            with os.scandir(directory) as listing:
+                entries = list(listing)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            on_unreadable()
+            continue
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                on_unreadable()
+                continue
+            attributes = getattr(info, "st_file_attributes", 0)
+            if entry.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            child_parts = (*parts, entry.name)
+            if stat.S_ISDIR(info.st_mode):
+                stack.append((entry.path, child_parts))
+            elif stat.S_ISREG(info.st_mode):
+                yield child_parts, info.st_size
+
+
+def storage_category(parts: tuple[str, ...]) -> str:
+    head, name = parts[0], parts[-1]
+    if head == "exams" or (head == "templates" and name == "template_source_full_class.pdf"):
+        return "originals"
+    if head in {"cache", "temp"} or parts[:2] == ("reports", ".training_diagnosis"):
+        return "cache"
+    if head in {"reports", "outputs"}:
+        return "reports"
+    if head in {"backups", "archives"}:
+        return "backups"
+    if head == "assistant_tasks":
+        return "local_grading_tasks"
+    if (parts[:2] == ("runtime_state", "ops") and len(parts) >= 5
+            and parts[2] == "operations" and parts[4] == "staging"):
+        return "update_copies"
+    if head == "databases":
+        if name.startswith("question_bank.db"):
+            return "bank_database"
+        if name.startswith("grading_system.db"):
+            return "grading_database"
+        return "other"
+    return head if head == "question_bank" else "other"
+
+
+_STORAGE_CATEGORIES = (
+    ("originals", "学生原卷"), ("grading_database", "阅卷数据库"), ("reports", "报告与导出"),
+    ("question_bank", "题库文件"), ("bank_database", "题库数据库"), ("cache", "缓存"),
+    ("backups", "备份"), ("update_copies", "更新前副本"),
+    ("local_grading_tasks", "本地代批改与打标"), ("other", "配置与运行文件"),
+)
+_QUESTION_BANK_PARTS = {
+    "raw_papers": "题库原卷（Word）", "extracted_images": "题目图片",
+    "personalized_papers": "个性化训练卷", "knowledge_releases": "知识标准发布文件",
+    "rich_content": "题目排版正文", "import_staging": "导入暂存",
+    "entrance_trends": "中考趋势报告",
+    "analysis_responses": "AI 分析请求与入库记录", "classification_runs": "题目分类任务记录",
+    "other": "题库根目录文件",
+}
+_OTHER_PARTS = {
+    "templates": "样卷模板", "config": "配置", "runtime_state": "运行状态",
+    "logs": "运行日志", "previews": "预览图", "annotated": "旧批注图",
+    "databases": "旧数据库文件",
+}
+_LOCAL_GRADING_PARTS = {"images": "题目与答卷图片", "records": "批改与打标要求、返回结果和任务状态"}
+
+
+def _overview_part(category: str, parts: tuple[str, ...]) -> tuple[str, str]:
+    """Sub-area (key, label) for one file inside its storage category."""
+    head, name = parts[0], parts[-1]
+    second = parts[1] if len(parts) > 1 else ""
+    if category == "question_bank":
+        key = second if len(parts) > 2 else "other"
+        return key, _QUESTION_BANK_PARTS.get(key, key)
+    if category == "local_grading_tasks":
+        key = "images" if name.lower().endswith((".jpg", ".jpeg", ".png")) else "records"
+        return key, _LOCAL_GRADING_PARTS[key]
+    if category in {"bank_database", "grading_database"}:
+        if name.endswith((".db-wal", ".db-shm")):
+            return "wal", "未合并的写入（自动合并）"
+        return "data", "数据文件"
+    if category == "cache":
+        if head == "temp":
+            return "temp", "处理中间文件"
+        if head == "reports":
+            return "training_diagnosis", "学情计算结果"
+        if second.startswith("question_projection.db"):
+            return "question_projection", "题库读取库"
+        if second == "review_crops":
+            return "review_crops", "复核裁剪图"
+        if second.startswith("question_identity.cache"):
+            return "question_identity", "题目身份摘要"
+        if second == "paper_reviews":
+            return "paper_reviews", "试卷评价结果"
+        return "other", "其他缓存"
+    if category == "reports":
+        if head == "outputs":
+            return "outputs", "工具输出"
+        if second == ".personal_reports":
+            return "personal_reports", "个人报告正文"
+        if second == ".class_analysis":
+            return "class_analysis", "班级分析"
+        if second.startswith("."):
+            return "dot_dirs", "其他报告正文"
+        return "exports", "导出文件"
+    if category == "backups":
+        return ("archives", "原图恢复资料") if head == "archives" else ("backups", "恢复点与数据库快照")
+    key = head if head in _OTHER_PARTS else "other"
+    return key, _OTHER_PARTS.get(key, "其他")
+
+
 def _entry(parts: tuple[str, ...], size: int) -> tuple[Any, ...]:
     category = storage_category(parts)
     key, label = _overview_part(category, parts) if category not in {"originals", "update_copies"} else ("", "")
@@ -160,7 +277,7 @@ def _sync_scope(connection: sqlite3.Connection, root: Path, name: str) -> int:
     elif stat.S_ISDIR(info.st_mode):
         parent_parts = Path(name).parts if name else ()
         live = {path.relative_to(root).as_posix() for path in _live_paths(root)}
-        for child, size in _overview_entries(str(scope), on_unreadable=failed):
+        for child, size in iter_storage_entries(str(scope), on_unreadable=failed):
             parts = (*parent_parts, *child)
             if "/".join(parts) not in live:
                 rows.append(_entry(parts, size))
@@ -234,7 +351,6 @@ def initialize_storage_ledger(data_root: Path, db: Any) -> dict[str, int]:
 
 
 def _needs_session_sync(names: list[str]) -> bool:
-    from backend.files.session_originals import _MEDIA_SUFFIXES
     for name in names:
         parts = Path(name).parts
         if not name:
@@ -247,6 +363,7 @@ def _needs_session_sync(names: list[str]) -> bool:
                 continue
         else:
             continue
+        from backend.files.session_originals import _MEDIA_SUFFIXES
         suffix = Path(name).suffix.lower()
         if not suffix or suffix in _MEDIA_SUFFIXES or parts[-1] in {"originals_receipt.json", "source_manifest.json"}:
             return True
