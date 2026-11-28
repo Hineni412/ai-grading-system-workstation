@@ -6,9 +6,10 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import IO, Any, Literal
 
 
 def replace_with_retry(source: Path, destination: Path) -> None:
@@ -29,7 +30,8 @@ def replace_with_retry(source: Path, destination: Path) -> None:
                 time.sleep(min(0.05 * (attempt + 1), 0.4))
 
 
-def write_bytes_atomic(path: Path, data: bytes) -> None:
+@contextmanager
+def _atomic_writer(path: Path, mode: Literal["w", "wb"]) -> Iterator[IO[Any]]:
     from backend.files.storage_ledger import track_storage_files
     with track_storage_files(path) as storage_temporary:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,32 +43,22 @@ def write_bytes_atomic(path: Path, data: bytes) -> None:
         temporary = Path(temporary_name)
         storage_temporary.append(temporary)
         try:
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write(data)
+            encoding = "utf-8" if mode == "w" else None
+            with os.fdopen(descriptor, mode, encoding=encoding) as handle:
+                yield handle
                 handle.flush()
                 os.fsync(handle.fileno())
             replace_with_retry(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    with _atomic_writer(path, "wb") as handle:
+        handle.write(data)
 
 
 def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
-    from backend.files.storage_ledger import track_storage_files
-    with track_storage_files(path) as storage_temporary:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            dir=str(path.parent),
-        )
-        temporary = Path(temporary_name)
-        storage_temporary.append(temporary)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, ensure_ascii=False, indent=2)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            replace_with_retry(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    with _atomic_writer(path, "w") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")

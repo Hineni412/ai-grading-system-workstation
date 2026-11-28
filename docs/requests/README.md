@@ -6,7 +6,7 @@
 
 | 需要查什么 | 入口 | 使用范围 |
 |---|---|---|
-| 系统架构治理 | [工作记录与优化任务池](architecture-governance.md) | 查模块所有权、已选方案和下一批验证范围 |
+| 系统架构治理 | [工作记录与优化任务池](architecture-governance.md)、[技术与重复实现清单](architecture-governance-inventory.md) | 查模块所有权、已选方案和下一批验证范围 |
 | 尚未完成的功能与验证 | [待办](open-items.md) | 当前未完成事项的集中入口 |
 | 解答题按小问分类 | [实施路线与验收场景](essay-task-classification-plan-20261125.md) | 区分整题纯计算、实际应用等类别与含作图、含证明的小问，列出分类口径、旧题试标结果、隔离验收记录与正式库采用结果 |
 | 隐式状态机初始盘点 | [网页清单](implicit-state-machines-20261113.html)、[调查原稿](implicit-state-machines-20261113.md) | 保留实施前 71 组有状态流程的状态、触发条件和代码定位；后续结果见完成清单 |
