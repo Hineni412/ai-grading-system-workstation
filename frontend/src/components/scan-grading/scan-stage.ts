@@ -42,6 +42,11 @@ export function processedGradingPapers(run: GradingRunSummary): number {
 
 export type InterventionState = 'idle' | 'loading' | 'ready' | 'error'
 
+export interface ReviewOverviewPosition {
+  scrollTop: number
+  questionId: string | null
+}
+
 export interface InterventionSummary {
   total: number
   ungraded: number

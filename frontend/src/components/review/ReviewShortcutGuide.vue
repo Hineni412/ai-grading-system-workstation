@@ -11,11 +11,11 @@ withDefaults(defineProps<{ mode?: 'batch' | 'deep' }>(), { mode: 'batch' })
       <template v-if="mode === 'batch'">
         <div>
           <dt><i class="review-shortcut-guide__swatch" aria-hidden="true" /></dt>
-          <dd>红框：AI 拿不准或需要人工评分</dd>
+          <dd>红色给分框表示待核或需要人工评分</dd>
         </div>
         <div>
           <dt><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></dt>
-          <dd>下一个 / 上一个红框</dd>
+          <dd>下一个 / 上一个红色给分框</dd>
         </div>
         <div>
           <dt><kbd>Enter</kbd></dt>

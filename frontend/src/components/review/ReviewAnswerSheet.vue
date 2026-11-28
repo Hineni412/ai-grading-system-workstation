@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useIntersectionObserver } from '@vueuse/core'
 
-import { resolveReviewItem, type ReviewItemLike, type ReviewRubricSection } from '../../api/review'
+import {
+  cropUrlWithoutOutline,
+  fetchCropLayout,
+  resolveReviewItem,
+  type CropLayoutSegment,
+  type ReviewItemLike,
+  type ReviewRubricSection,
+} from '../../api/review'
 import { reviewDraftKey, reviewDraftIssue, scoreIssue, stepNumber, stepNeedsReview, aiStepFor, useReviewDraftStore } from '../../stores/review-drafts'
 import { displayErrorCategory, translateGradingReason } from '../../utils/grading-reasons'
 import { formatPercent, formatScore } from '../../lib/format'
 import AppButton from '../design-system/AppButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
+import StepMarksLayer from '../results-center/StepMarksLayer.vue'
+import { buildStepMarks, pageBoxToCropRect, teacherStepsFor } from '../results-center/step-marks'
 import ReviewImageDialog from './ReviewImageDialog.vue'
 import ReviewStepRecord from './ReviewStepRecord.vue'
 import { reviewStatus } from './review-status'
@@ -42,6 +51,33 @@ if (!cropRequested.value) {
 }
 const reviewItem = computed(() => resolveReviewItem(props.item))
 const draft = computed(() => draftStore.drafts[reviewDraftKey(props.item)]!)
+const cropUrl = computed(() => cropRequested.value || props.position === 0
+  ? cropUrlWithoutOutline(reviewItem.value.media.crop_url)
+  : null)
+const stepsToCheck = computed(() => {
+  const item = reviewItem.value
+  if (!cropUrl.value || !item.media.crop_layout_url) return []
+  return buildStepMarks(item, props.rubric, teacherStepsFor(item))
+    .filter((mark) => mark.box && mark.tone !== 'success')
+})
+const cropLayout = shallowRef<CropLayoutSegment[] | null>(null)
+const cropLayoutUrl = computed(() => stepsToCheck.value.length ? reviewItem.value.media.crop_layout_url : null)
+watch(cropLayoutUrl, async (url, _, onCleanup) => {
+  cropLayout.value = null
+  if (!url) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const layout = await fetchCropLayout(url, controller.signal).catch(() => null)
+  if (!controller.signal.aborted) cropLayout.value = layout
+}, { immediate: true })
+const cropMarks = computed(() => {
+  const layout = cropLayout.value
+  if (!layout?.length) return []
+  return stepsToCheck.value.flatMap((mark) => {
+    const box = mark.box && pageBoxToCropRect(mark.box, layout)
+    return box ? [{ ...mark, box }] : []
+  })
+})
 const issue = computed(() => reviewDraftIssue(draft.value, reviewItem.value.max_score))
 const riskReason = computed(() => {
   const item = reviewItem.value
@@ -167,29 +203,38 @@ watch(
 
     <div ref="imageFrame" class="review-answer-sheet__image-frame">
       <p v-if="reviewItem.media.originals_available === false" class="review-answer-sheet__image-error">原卷已清理，分数和作答记录仍保留。</p>
-      <img
-        v-else-if="!imageFailed"
-        :key="`${reviewItem.review_item_id}:${imageKey}`"
-        :class="{ 'review-answer-sheet__crop--pending': position > 0 && imageAspect === 0 }"
-        :src="cropRequested || position === 0 ? reviewItem.media.crop_url ?? undefined : undefined"
-        :alt="`${reviewItem.student_name} 的 ${reviewItem.question_id} 答卷裁剪`"
-        :data-testid="`answer-crop-${position}`"
-        role="button"
-        tabindex="0"
-        title="点击放大查看答卷"
-        @click="imageExpanded = true"
-        @keydown.enter.prevent="imageExpanded = true"
-        @keydown.space.prevent="imageExpanded = true"
-        @load="onImageLoad"
-        @error="onImageError"
-      >
+      <template v-else-if="!imageFailed">
+        <img
+          :key="`${reviewItem.review_item_id}:${imageKey}`"
+          :class="{ 'review-answer-sheet__crop--pending': position > 0 && imageAspect === 0 }"
+          :src="cropUrl ?? undefined"
+          :alt="`${reviewItem.student_name} 的 ${reviewItem.question_id} 答卷裁剪`"
+          :data-testid="`answer-crop-${position}`"
+          role="button"
+          tabindex="0"
+          title="点击放大查看答卷"
+          @click="imageExpanded = true"
+          @keydown.enter.prevent="imageExpanded = true"
+          @keydown.space.prevent="imageExpanded = true"
+          @load="onImageLoad"
+          @error="onImageError"
+        >
+        <div
+          v-if="imageAspect > 0 && cropMarks.length"
+          class="review-answer-sheet__crop-marks"
+          :style="{ '--review-crop-aspect': imageAspect }"
+          inert
+        >
+          <StepMarksLayer :marks="cropMarks" />
+        </div>
+      </template>
       <div v-else class="review-answer-sheet__image-error" role="status">
         <span>答卷图片暂时无法显示</span>
         <AppButton type="button" variant="secondary" size="small" @click="retryImage">重新加载答卷图片</AppButton>
       </div>
     </div>
 
-    <ReviewImageDialog v-if="imageExpanded" :item="item" @close="imageExpanded = false" />
+    <ReviewImageDialog v-if="imageExpanded" :item="item" hide-crop-outline @close="imageExpanded = false" />
 
     <div class="review-answer-sheet__ai">
       <span>AI <b>{{ formatScore(aiScore) }}/{{ formatScore(reviewItem.max_score) }}</b> · {{ formatConfidence(reviewItem.confidence_score) }}</span>

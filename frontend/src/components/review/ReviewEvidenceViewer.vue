@@ -5,6 +5,7 @@ import { Maximize2, RotateCcw, RotateCw, ZoomIn, ZoomOut } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
 import {
+  cropUrlWithoutOutline,
   fetchCropLayout,
   resolveReviewItem,
   type CropLayoutSegment,
@@ -40,6 +41,7 @@ const props = withDefaults(defineProps<{
   nextItem: ReviewItemLike | null
   source: EvidenceSource
   expandable?: boolean
+  hideCropOutline?: boolean
   marksVersion?: number
 }>(), { expandable: true, marksVersion: 0 })
 
@@ -131,22 +133,22 @@ function onStepSelect(key: string): void {
   reviewQueue.setStepMarkClick(reviewItem.value.review_item_id, key)
 }
 
-const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => ({
-  crop: (
-    hasStepMarks(reviewItem.value)
-    && reviewItem.value.media.crop_layout_url
-    && reviewItem.value.media.crop_url
-  )
-    ? `${reviewItem.value.media.crop_url}${reviewItem.value.media.crop_url.includes('?') ? '&' : '?'}outline=0`
-    : reviewItem.value.media.crop_url,
-  original_front: reviewItem.value.media.original_front_url,
-  original_back: reviewItem.value.media.original_back_url,
-}))
+const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => {
+  const item = reviewItem.value
+  const media = item.media
+  return {
+    crop: props.hideCropOutline || (media.crop_layout_url && hasStepMarks(item))
+      ? cropUrlWithoutOutline(media.crop_url)
+      : media.crop_url,
+    original_front: media.original_front_url,
+    original_back: media.original_back_url,
+  }
+})
 const effectiveSource = computed<EvidenceSource>(() =>
   mediaUrls.value[props.source] !== null ? props.source : 'crop',
 )
 const sourceUrl = computed(() =>
-  mediaUrls.value[viewer.source.value] ?? reviewItem.value.media.crop_url,
+  mediaUrls.value[viewer.source.value] ?? mediaUrls.value.crop,
 )
 const recordKey = computed(() => reviewItem.value.review_item_id)
 const sourceLabel = computed(() => sourceLabels[viewer.source.value])

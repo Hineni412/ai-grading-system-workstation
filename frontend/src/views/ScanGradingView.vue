@@ -17,6 +17,7 @@ import {
   SCAN_STAGE_ORDER,
   summarizeIntervention,
   type InterventionState,
+  type ReviewOverviewPosition,
   type ScanStageId,
 } from '../components/scan-grading/scan-stage'
 import { useScanPreflight } from '../components/scan-grading/useScanPreflight'
@@ -36,6 +37,7 @@ const gradingSubmissionPending = ref(false)
 const isImportSession = ref(false)
 const interventionQuestions = ref<ReviewQuestionSummary[]>([])
 const interventionState = ref<InterventionState>('idle')
+const reviewReturnPosition = ref<ReviewOverviewPosition | null>(null)
 let routeRequest = 0
 let summaryRequest = 0
 let restoringSession: number | null = null
@@ -156,6 +158,7 @@ async function loadRoute(): Promise<void> {
   const request = ++routeRequest
   summaryRequest += 1
   restoringSession = null
+  reviewReturnPosition.value = null
   if (!Number.isSafeInteger(id) || id <= 0) return
   restoringSession = id
   isImportSession.value = false
@@ -175,12 +178,23 @@ async function loadRoute(): Promise<void> {
   await store.load(id)
   if (request !== routeRequest) return
   restoringSession = null
+  const { scanReviewScrollTop, scanReviewQuestion } = router.options.history.state
   // 仅在进入时定位工作台点选的步骤，后续仍按教师切换和批改进度显示。
   if (typeof route.query.stage === 'string') {
     selectStage(route.query.stage)
     void router.replace({ query: { ...route.query, stage: undefined }, hash: route.hash })
+  } else if (typeof scanReviewScrollTop === 'number') {
+    selectStage('review')
   }
-  void loadInterventionSummary(id)
+  const summaryLoad = loadInterventionSummary(id)
+  if (typeof scanReviewScrollTop !== 'number' || activeStage.value !== 'review') return
+  // 处理完最后一项后入口会消失，等摘要刷新后再恢复焦点。
+  await summaryLoad
+  if (request !== routeRequest || activeStage.value !== 'review') return
+  reviewReturnPosition.value = {
+    scrollTop: scanReviewScrollTop,
+    questionId: typeof scanReviewQuestion === 'string' ? scanReviewQuestion : null,
+  }
 }
 
 onMounted(() => {
@@ -284,6 +298,8 @@ watch(
         :questions="interventionQuestions"
         :state="interventionState"
         :summary="interventionSummary"
+        :return-position="reviewReturnPosition"
+        @position-restored="reviewReturnPosition = null"
         @select-stage="selectStage"
       />
     </Transition>

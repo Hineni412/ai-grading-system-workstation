@@ -80,10 +80,21 @@
 .review-answer-sheet__identity h2 { margin: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
 .review-answer-sheet__identity p { margin: 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .review-answer-sheet__status { flex: none; }
-.review-answer-sheet__image-frame { display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-control); background: var(--color-bg-subtle); }
-.review-answer-sheet__image-frame img { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; cursor: zoom-in; }
+.review-answer-sheet__image-frame { --review-crop-max-height: 420px; position: relative; display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-control); background: var(--color-bg-subtle); }
+.review-answer-sheet__image-frame img { display: block; width: 100%; height: auto; max-height: var(--review-crop-max-height); object-fit: contain; cursor: zoom-in; }
 .review-answer-sheet__image-frame .review-answer-sheet__crop--pending { min-height: 140px; }
-.review-contact-sheet[data-question-layout="compact"] .review-answer-sheet__image-frame img { height: 140px; }
+.review-contact-sheet[data-question-layout="compact"] .review-answer-sheet__image-frame { --review-crop-max-height: 140px; }
+.review-contact-sheet[data-question-layout="compact"] .review-answer-sheet__image-frame img { height: var(--review-crop-max-height); }
+/* Match the centered image content when object-fit adds letterboxing. */
+.review-answer-sheet__crop-marks {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(100%, calc(var(--review-crop-max-height) * var(--review-crop-aspect)));
+  aspect-ratio: var(--review-crop-aspect);
+  overflow: hidden;
+}
 .review-answer-sheet__image-error { display: grid; place-items: center; gap: 8px; min-height: 140px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .review-answer-sheet__ai { display: grid; gap: 6px; min-width: 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .review-answer-sheet__ai b { color: var(--color-text-primary); }

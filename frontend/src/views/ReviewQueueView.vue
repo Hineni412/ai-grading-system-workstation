@@ -118,6 +118,12 @@ watch(() => sessionStore.selectedSessionId, async (sessionId) => {
   } catch { /* kind probe failed: keep the normal queue flow */ }
 }, { immediate: true })
 
+const overviewReturnPath = computed(() => {
+  const sessionId = sessionStore.selectedSessionId
+  if (route.query.entry !== 'intervention' || sessionId === null || isImportSession.value) return null
+  return router.resolve({ name: 'grading-run', params: { sessionId } }).path
+})
+
 async function returnToResults(): Promise<void> {
   const target = resultsReturnPath.value
   if (!target) return
@@ -125,6 +131,15 @@ async function returnToResults(): Promise<void> {
   await reviewStore.waitForRouteSync()
   if (router.options.history.state.back === target) router.back()
   else await router.replace(target)
+}
+
+async function returnToOverview(): Promise<void> {
+  const path = overviewReturnPath.value
+  if (!path) return
+  await reviewStore.waitForRouteSync()
+  const { back, fromScanReview } = router.options.history.state
+  if (fromScanReview === true && typeof back === 'string' && router.resolve(back).path === path) router.back()
+  else await router.replace({ path, query: { stage: 'review' } })
 }
 
 const hasRetainedContentError = computed(() =>
@@ -342,10 +357,15 @@ onBeforeUnmount(() => {
           :label="resultsReturnLabel"
           @click="returnToResults"
         />
+        <BackButton
+          v-else-if="overviewReturnPath && !deepItem"
+          label="复核总览"
+          @click="returnToOverview"
+        />
       </template>
       <template #actions>
         <AppButton
-          v-if="!resultsReturnPath && !isImportSession"
+          v-if="!resultsReturnPath && !overviewReturnPath && !isImportSession"
           class="review-page__run-switch"
           :disabled="sessionStore.selectedSessionId === null"
           :title="sessionStore.selectedSessionId === null ? '请先选择考试' : '返回当前考试的考试批改'"

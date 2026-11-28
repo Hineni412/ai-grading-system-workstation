@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useTemplateRef, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
 
 import type { ResultsCenterQuestion } from '../../api/results-center'
@@ -7,18 +7,23 @@ import type { ReviewQuestionSummary } from '../../api/review'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { useResultsCenterStore } from '../../stores/results-center'
-import type { InterventionState, InterventionSummary, ScanStageId } from './scan-stage'
+import type { InterventionState, InterventionSummary, ReviewOverviewPosition, ScanStageId } from './scan-stage'
 
 const props = defineProps<{
   sessionId: number
   questions: ReviewQuestionSummary[]
   state: InterventionState
   summary: InterventionSummary
+  returnPosition: ReviewOverviewPosition | null
 }>()
-const emit = defineEmits<{ 'select-stage': [id: ScanStageId] }>()
+const emit = defineEmits<{
+  'select-stage': [id: ScanStageId]
+  'position-restored': []
+}>()
 
 const router = useRouter()
 const resultsStore = useResultsCenterStore()
+const overview = useTemplateRef<HTMLElement>('overview')
 
 const interventionPending = computed(() => (
   props.summary.ungraded + props.summary.failed + props.summary.review
@@ -41,10 +46,24 @@ const resultsLoading = computed(() => !resultsStore.results
 const resultsFailed = computed(() => !resultsStore.results
   && (resultsStore.state === 'error' || resultsStore.state === 'stale-error'))
 
+watchEffect(() => {
+  const element = overview.value
+  const position = props.returnPosition
+  if (!element || !position || props.state !== 'ready' || resultsLoading.value) return
+  const entry = position.questionId === null
+    ? '[data-pending-review]'
+    : `[data-question-tile="${CSS.escape(position.questionId)}"]`
+  const target = element.querySelector<HTMLElement>(entry)
+    ?? element.querySelector<HTMLElement>('.review-status__headline')
+  element.closest('.main-workspace')?.scrollTo({ top: position.scrollTop, behavior: 'instant' })
+  target?.focus({ preventScroll: true })
+  emit('position-restored')
+}, { flush: 'post' })
+
 interface ReviewTile {
   question: ReviewQuestionSummary
   pending: number
-  confirmed: number
+  status: string
   rate: number | null
   average: number | null
 }
@@ -53,10 +72,12 @@ function reviewTile(question: ReviewQuestionSummary): ReviewTile {
   const rate = results?.average_score != null && question.max_score > 0
     ? Math.min(100, Math.round((results.average_score / question.max_score) * 100))
     : null
+  const pending = questionPending(question)
+  const confirmed = question.teacher_confirmed_count ?? 0
   return {
     question,
-    pending: questionPending(question),
-    confirmed: question.teacher_confirmed_count ?? 0,
+    pending,
+    status: pending > 0 ? `待处理 ${pending} 份` : confirmed > 0 ? `教师已确认 ${confirmed} 份` : '',
     rate,
     average: results?.average_score ?? null,
   }
@@ -75,22 +96,14 @@ const reviewRateGroups = computed(() => [
       .map(reviewTile),
   },
 ].filter((group) => group.tiles.length))
-function tileStatus(tile: ReviewTile): string {
-  if (tile.pending > 0) return `待处理 ${tile.pending}`
-  return tile.confirmed > 0 ? `确认 ${tile.confirmed}` : '未确认'
-}
 function tileAriaLabel(tile: ReviewTile): string {
-  const rateText = tile.rate === null ? '得分率 —' : `得分率 ${tile.rate}%`
-  const statusText = tile.pending > 0
-    ? `待处理 ${tile.pending} 项`
-    : `教师已确认 ${tile.confirmed} 项`
-  return `${tile.question.question_id}，${rateText}，${statusText}，进入复核`
+  const rateText = tile.rate === null ? '暂无得分率' : `得分率 ${tile.rate}%`
+  return [tile.question.question_id, rateText, tile.status, '查看本题答卷'].filter(Boolean).join('，')
 }
-function tileTone(tile: ReviewTile): string {
-  if (tile.rate === null) return ''
-  if (tile.rate >= 80) return 'is-high'
-  if (tile.rate < 50) return 'is-low'
-  return ''
+function tileRateColor(rate: number | null): string | undefined {
+  if (rate === null) return undefined
+  if (rate <= 50) return `color-mix(in srgb, var(--review-rate-low), var(--review-rate-mid) ${rate * 2}%)`
+  return `color-mix(in srgb, var(--review-rate-mid), var(--review-rate-high) ${(rate - 50) * 2}%)`
 }
 const reviewStatusSegments = computed(() => [
   { label: '教师已确认', count: props.summary.teacher, color: 'var(--color-accent)' },
@@ -135,14 +148,21 @@ function retryResults(): void {
   if (props.sessionId > 0) void resultsStore.load(props.sessionId)
 }
 
-function openPendingReview(): void {
+function openReview(scope: 'all' | 'teacher_pending', questionId: string | null): void {
+  const history = router.options.history
+  // 位置存在总览的历史条目上，浏览器后退也能恢复。
+  history.replace(history.location, {
+    scanReviewScrollTop: overview.value?.closest('.main-workspace')?.scrollTop ?? 0,
+    scanReviewQuestion: scope === 'all' ? questionId : null,
+  })
   void router.push({
     path: '/grading',
+    state: { fromScanReview: true },
     query: {
       session: String(props.sessionId),
-      scope: 'teacher_pending',
+      scope,
       entry: 'intervention',
-      ...(firstPendingQuestionId.value ? { question: firstPendingQuestionId.value } : {}),
+      ...(questionId ? { question: questionId } : {}),
     },
   })
 }
@@ -152,36 +172,23 @@ function openResults(): void {
     query: { session: String(props.sessionId) },
   })
 }
-function openQuestionReview(questionId: string): void {
-  void router.push({
-    path: '/grading',
-    query: {
-      session: String(props.sessionId),
-      scope: 'all',
-      entry: 'intervention',
-      question: questionId,
-    },
-  })
-}
 function selectStage(id: ScanStageId): void {
   emit('select-stage', id)
 }
 </script>
 
 <template>
-  <section class="scan-stage" aria-labelledby="review-title">
-    <div class="scan-stage__heading">
-      <h2 id="review-title">复核</h2>
-    </div>
+  <section ref="overview" class="scan-stage" aria-label="复核总览">
     <StatePanel v-if="state === 'loading'" kind="loading" title="正在读取复核摘要…" />
     <StatePanel v-else-if="state === 'error'" kind="error" title="摘要暂时无法读取" description="仍可进入复核页查看完整队列。" />
     <template v-else-if="state === 'ready' && summary.total > 0">
       <div class="review-status" data-review-status>
         <div class="review-status__main">
-          <strong
+          <h2
             class="review-status__headline"
             :class="{ 'is-pending': interventionPending > 0 }"
-          >{{ interventionPending > 0 ? `还有 ${interventionPending} 项需要老师处理` : 'AI 批改结果已全部就绪' }}</strong>
+            tabindex="-1"
+          >{{ interventionPending > 0 ? `还有 ${interventionPending} 项需要老师处理` : 'AI 批改结果已全部就绪' }}</h2>
           <p class="review-status__sub">
             <template v-if="interventionPending > 0">
               <span><i class="review-dot is-ungraded" aria-hidden="true" />未评分 {{ summary.ungraded }}</span>
@@ -204,31 +211,31 @@ function selectStage(id: ScanStageId): void {
         </div>
         <AppButton
           v-if="interventionPending > 0" variant="primary" data-pending-review
-          @click="openPendingReview"
+          @click="openReview('teacher_pending', firstPendingQuestionId)"
         >处理待复核 {{ interventionPending }} 项</AppButton>
       </div>
       <div class="review-main">
         <section class="review-rates" aria-label="各题得分率">
           <div class="review-rates__head">
-            <h3>各题得分率</h3>
-            <p class="review-rate-legend"><span><i class="is-high" aria-hidden="true" />得分率 ≥80%</span><span><i class="is-low" aria-hidden="true" />低于 50%</span></p>
+            <h2>各题得分率</h2>
+            <div class="review-rate-legend" role="img" aria-label="得分率颜色从 0% 的红色，经 50% 的黄色，到 100% 的绿色">
+              <span>0%</span><span class="review-rate-legend__scale" /><span>100%</span>
+            </div>
           </div>
           <div v-for="group in reviewRateGroups" :key="group.label" class="review-rate-group">
-            <h4>{{ group.label }}</h4>
+            <h3>{{ group.label }}</h3>
             <div class="review-rate-grid">
               <button
                 v-for="tile in group.tiles" :key="tile.question.question_id"
                 type="button"
                 class="review-rate-tile fx-lift"
-                :class="[tileTone(tile), { 'has-pending': tile.pending > 0 }]"
+                :class="{ 'has-pending': tile.pending > 0 }"
+                :style="{ backgroundColor: tileRateColor(tile.rate) }"
                 :data-question-tile="tile.question.question_id"
                 :aria-label="tileAriaLabel(tile)"
-                @click="openQuestionReview(tile.question.question_id)"
+                @click="openReview('all', tile.question.question_id)"
               >
-                <span class="review-rate-tile__top">
-                  <strong :title="tile.question.question_id">{{ tile.question.question_id }}</strong>
-                  <small v-if="tile.pending > 0" class="review-rate-tile__badge">待 {{ tile.pending }}</small>
-                </span>
+                <strong class="review-rate-tile__question" :title="tile.question.question_id">{{ tile.question.question_id }}</strong>
                 <span class="review-rate-tile__rate">
                   <i v-if="resultsLoading" class="review-skeleton" aria-hidden="true" />
                   <template v-else>
@@ -239,20 +246,14 @@ function selectStage(id: ScanStageId): void {
                     >{{ formatScore(tile.average) }}/{{ tile.question.max_score }}</small>
                   </template>
                 </span>
-                <small
-                  class="review-rate-tile__meta"
-                  :class="{ 'is-pending': tile.pending > 0 }"
-                >{{ tileStatus(tile) }}</small>
-                <span class="review-rate-tile__bar" aria-hidden="true">
-                  <i :style="{ width: `${tile.rate ?? 0}%` }" />
-                </span>
+                <small v-if="tile.status" class="review-rate-tile__meta">{{ tile.status }}</small>
               </button>
             </div>
           </div>
         </section>
         <aside class="review-distribution" aria-label="成绩分布">
           <div class="review-rates__head">
-            <h3>成绩分布</h3>
+            <h2>成绩分布</h2>
           </div>
           <template v-if="resultsLoading">
             <i class="review-skeleton review-skeleton--line" aria-hidden="true" />

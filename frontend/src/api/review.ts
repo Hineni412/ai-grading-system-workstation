@@ -436,6 +436,10 @@ export async function fetchReviewItems(
   return payload.items.map(resolveReviewItem)
 }
 
+export function cropUrlWithoutOutline(url: string | null): string | null {
+  return url ? `${url}${url.includes('?') ? '&' : '?'}outline=0` : null
+}
+
 export async function fetchCropLayout(
   url: string,
   signal?: AbortSignal,
