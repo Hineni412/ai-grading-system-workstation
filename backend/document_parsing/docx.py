@@ -7,7 +7,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from question_bank.parsers.paper_numbering import split_inline_main_question_paragraphs
 from backend.document_parsing.question_blocks import (
     _question_type_hints_from_section_headings,
     apply_printed_section_score,
@@ -20,6 +19,7 @@ from backend.document_parsing.question_blocks import (
     rich_blocks_plain_text,
     source_subpart_starts,
 )
+from question_bank.parsers.paper_numbering import split_answer_text, split_inline_main_question_paragraphs
 from question_bank.parsers.type_detector import (
     RepeatedQuestionNumberError,
     subq_mark_labels,
@@ -231,8 +231,7 @@ def _extract_rich_question_blocks(
     )
     if document_text_out is not None:
         document_text_out.append(rich_blocks_plain_text(extracted.rich_paragraphs))
-    from question_bank.importers.batch_importer import _split_answer_text
-    question_text, _ = _split_answer_text(extracted.text)
+    question_text, _ = split_answer_text(extracted.text)
     validate_section_numbering(question_text)
     normalized_paragraphs, ambiguous_assets = partition_ambiguous_floating_images(
         split_inline_main_question_paragraphs(extracted.rich_paragraphs)

@@ -72,9 +72,16 @@ def check_shared_imports() -> bool:
     RUN_PARENT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=RUN_PARENT, prefix="TEST-imports-") as directory:
         with patch.dict(os.environ, isolated_environment(Path(directory)), clear=True):
-            import_module("backend.document_parsing")
+            from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions, parse_pdf_question_blocks
+
+            sample = ROOT / "tests" / "fixtures" / "pdf_layout" / "compact.pdf"
+            regions = locate_pdf_question_regions(sample.read_bytes())
+            blocks = parse_pdf_question_blocks(regions, separate_answer_text="参考答案\n1. 【答案】A")
+            if not any(block["question_id"] == "Q1" and block["answer_text"] == "A" for block in blocks):
+                print("The exam PDF sample did not exercise matching the separate answer to Q1.")
+                return False
             if "question_bank.importers.batch_importer" in sys.modules:
-                print("Importing exam document parsing loads the question-bank batch importer.")
+                print("Parsing exam PDF questions loads the question-bank batch importer.")
                 return False
             for entry in ("backend.files.storage_ledger", "backend.files.storage_housekeeping",
                           "question_bank.services.repair_preview"):

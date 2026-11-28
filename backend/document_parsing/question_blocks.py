@@ -13,9 +13,11 @@ from question_bank.parsers.paper_numbering import (
     line_marker_is_decimal_looking,
     looks_like_answer_section_heading,
     next_leading_main_question_number,
+    split_answer_text,
     split_consecutive_inline_main_questions,
     split_inline_main_question_paragraphs,  # noqa: F401  (re-exported for document_parsing consumers)
 )
+from question_bank.parsers.paper_text import split_numbered_blocks
 from question_bank.parsers.type_detector import (
     detect_grading_question_type,
     question_section_type,
@@ -107,7 +109,7 @@ def check_saved_material_order(block):
 
 
 def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> list[dict[str, Any]]:
-    question_text, _ = _split_local_question_answer_text(doc_text)
+    question_text, _ = split_answer_text(doc_text)
     validate_section_numbering(question_text)
     normalized_doc_text = "\n".join(_normalize_inline_main_question_lines(doc_text))
     inline_blocks = _parse_inline_answer_blocks(normalized_doc_text, source_only=source_only)
@@ -115,7 +117,7 @@ def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> 
         return inline_blocks
 
     if source_only:
-        question_text, answer_text = _split_local_question_answer_text(normalized_doc_text)
+        question_text, answer_text = split_answer_text(normalized_doc_text)
         section_hints = _question_type_hints_from_section_headings(question_text)
         answers = _local_answer_blocks(answer_text)
         blocks = []
@@ -273,7 +275,7 @@ def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> 
 
 def _parse_inline_answer_blocks(doc_text: str, *, source_only: bool = False) -> list[dict[str, Any]] | None:
     full_text = str(doc_text or "")
-    text, answer_section = _split_local_question_answer_text(full_text)
+    text, answer_section = split_answer_text(full_text)
     if ("【答案】" not in text) and ("【解析】" not in text):
         return None
 
@@ -404,24 +406,6 @@ def _parse_inline_segment(
     return block
 
 
-def _split_local_question_answer_text(doc_text: str) -> tuple[str, str]:
-    text = str(doc_text or "")
-    try:
-        from question_bank.importers.batch_importer import _split_answer_text
-
-        question_text, answer_text = _split_answer_text(text)
-        return str(question_text or ""), str(answer_text or "")
-    except Exception:
-        for index, line in enumerate(text.splitlines()):
-            if looks_like_answer_section_heading(line):
-                lines = text.splitlines()
-                return (
-                    "\n".join(lines[:index]).strip(),
-                    "\n".join(lines[index + 1 :]).strip(),
-                )
-    return text, ""
-
-
 _EACH_QUESTION_SCORE = re.compile(r"每\s*(?:小|道)?\s*题\s*(?:为|计)?\s*(\d+(?:\.\d+)?)\s*分")
 _ITEM_SCORE = re.compile(r"^(?:\d+\s*[.．、]\s*)?[（(]\s*(?:本题\s*)?\d+(?:\.\d+)?\s*分\s*[)）]")
 
@@ -429,7 +413,7 @@ _ITEM_SCORE = re.compile(r"^(?:\d+\s*[.．、]\s*)?[（(]\s*(?:本题\s*)?\d+(?:
 def printed_paper_question_count(document_text: str) -> int | None:
     """Read independent printed totals. Never derive an expected count from detected question numbers."""
     from backend.document_parsing.rubric_auto_cropper import _SECTION_COUNT, _printed_count
-    text, _ = _split_local_question_answer_text(document_text)
+    text, _ = split_answer_text(document_text)
     titles = []
     started_questions = False
     for line in text.splitlines():
@@ -455,7 +439,7 @@ def printed_paper_question_count(document_text: str) -> int | None:
 def _question_type_hints_from_section_headings(
     doc_text: str, *, section_scores: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    question_text, _ = _split_local_question_answer_text(doc_text)
+    question_text, _ = split_answer_text(doc_text)
     current_type = ""
     current_score = ""
     in_heading = False
@@ -498,14 +482,9 @@ def apply_printed_section_score(block: dict[str, Any], points: str) -> None:
 
 def _local_answer_section_text(doc_text: str) -> str:
     text = str(doc_text or "")
-    try:
-        from question_bank.importers.batch_importer import _split_answer_text
-
-        _, answer_text = _split_answer_text(text)
-        if str(answer_text or "").strip():
-            return str(answer_text or "")
-    except (ImportError, ValueError, TypeError):
-        pass
+    _, answer_text = split_answer_text(text)
+    if answer_text:
+        return answer_text
     lines = text.splitlines()
     for index, line in enumerate(lines):
         if looks_like_answer_section_heading(line):
@@ -518,10 +497,8 @@ def _local_answer_blocks(answer_section: str) -> dict[str, str]:
     if not section.strip():
         return {}
     try:
-        from question_bank.importers.batch_importer import _split_numbered_blocks
-
         result: dict[str, str] = {}
-        for block in _split_numbered_blocks(section):
+        for block in split_numbered_blocks(section):
             number = str(getattr(block, "number", "") or "").strip()
             if number.isdigit() and 1 <= int(number) <= 99:
                 result.setdefault(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import textwrap
 from typing import Any
 from xml.etree import ElementTree
 
@@ -164,6 +165,14 @@ def extract_question_marker_number(line: str) -> int | None:
         if match and 1 <= int(match.group(1)) <= 99:
             return int(match.group(1))
     return None
+
+
+def split_answer_text(text: str) -> tuple[str, str]:
+    cleaned = textwrap.dedent(str(text or "")).strip()
+    heading = ANSWER_HEADING.search(cleaned)
+    if heading is None:
+        return cleaned, ""
+    return cleaned[: heading.start()].strip(), cleaned[heading.end() :].strip()
 
 
 def looks_like_answer_section_heading(line: str) -> bool:
