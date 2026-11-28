@@ -19,6 +19,7 @@ from docx.text.run import Run
 from question_bank.database.paths import project_data_root
 from question_bank.importers.mathtype import read_equations, replace_equations
 from question_bank.importers.types import ExtractedDocument
+from question_bank.parsers.word_rich_content import warn_ambiguous_floating_images
 
 _IMAGE_REL_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
 _IMAGE_MARKER = re.compile(r"\[\[IMAGE:.+?\]\]")
@@ -144,8 +145,6 @@ def import_docx(
         if record["text"]
     ]
     rich_paragraphs = _move_floating_image_paragraphs_to_following_question(rich_paragraphs)
-    from question_bank.importers.batch_importer import warn_ambiguous_floating_images
-
     rich_paragraphs = warn_ambiguous_floating_images(rich_paragraphs)
     paragraphs = [str(record["text"]) for record in rich_paragraphs]
     image_paths = list(saved_images.values())

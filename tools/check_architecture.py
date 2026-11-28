@@ -157,6 +157,9 @@ def main() -> int:
             print(f"Question-bank dependency crosses the application boundary: {source} -> {target}")
         return 1
     for source, target in (
+        ("backend.document_parsing.docx", "question_bank.importers.batch_importer"),
+        ("question_bank.importers.docx_importer", "question_bank.importers.batch_importer"),
+        ("question_bank.parsers.word_rich_content", "question_bank.importers.batch_importer"),
         ("question_bank.importers.mineru_parse", "question_bank.importers.batch_importer"),
         ("question_bank.importers.batch_importer", "backend.document_parsing.question_blocks"),
         ("backend.document_parsing.question_blocks", "question_bank.importers.batch_importer"),

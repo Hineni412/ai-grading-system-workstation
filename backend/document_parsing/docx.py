@@ -90,7 +90,7 @@ def _check_word_material(block, role, paragraphs, *, saved=False):
 def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_created_file):
     """Map a separate answer document through the existing rich-content parser."""
     from question_bank.importers.docx_importer import import_docx
-    from question_bank.importers.batch_importer import map_rich_content_by_number
+    from question_bank.parsers.word_rich_content import map_rich_content_by_number
     extracted = import_docx(io.BytesIO(file_bytes), source_name="answer.docx",
         asset_root=asset_root, asset_root_is_output_dir=True, write_created_file=write_created_file)
     mapped = map_rich_content_by_number(split_inline_main_question_paragraphs(extracted.rich_paragraphs), source_file="answer.docx")
@@ -202,7 +202,7 @@ def _extract_rich_question_blocks(
     preserve_preview_xml: bool = False,
     read_created_file: Callable[[str], bytes] | None = None,
 ) -> list[dict[str, Any]] | None:
-    from question_bank.importers.batch_importer import (
+    from question_bank.parsers.word_rich_content import (
         map_rich_content_by_number,
         partition_ambiguous_floating_images,
     )
