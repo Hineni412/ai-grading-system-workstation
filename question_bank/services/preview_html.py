@@ -23,7 +23,7 @@ import re
 from collections.abc import Mapping
 from xml.etree import ElementTree
 
-from question_bank.services.inline_math import omml_parts
+from question_bank.services.inline_math import omml_parts, xml_attribute, xml_child, xml_local_name
 
 _TAG_PATTERN = re.compile(r"<[^>]+>")
 _FORMULA_SPAN = re.compile(r'<span class="qm(?: qm--display)?" data-latex="[^"]*">[^<]*</span>')
@@ -58,7 +58,7 @@ def block_preview_html(
         return None
 
     budget = [_MAX_ELEMENTS]
-    name = _local_name(root.tag)
+    name = xml_local_name(root.tag)
     if name == "p":
         rendered = "".join(_paragraph_children_html(root, rel_urls, budget))
     elif name == "tbl":
@@ -77,25 +77,6 @@ def block_preview_html(
     return rendered
 
 
-def _local_name(tag: object) -> str:
-    text = str(tag)
-    return text.rsplit("}", 1)[-1] if "}" in text else text
-
-
-def _child(element: ElementTree.Element, name: str) -> ElementTree.Element | None:
-    for child in element:
-        if _local_name(child.tag) == name:
-            return child
-    return None
-
-
-def _attribute_value(element: ElementTree.Element, name: str) -> str | None:
-    for key, value in element.attrib.items():
-        if _local_name(key) == name:
-            return str(value)
-    return None
-
-
 # ---------------------------------------------------------------------------
 # paragraphs
 # ---------------------------------------------------------------------------
@@ -110,12 +91,12 @@ def _paragraph_children_html(
         if budget[0] <= 0:
             break
         budget[0] -= 1
-        name = _local_name(child.tag)
+        name = xml_local_name(child.tag)
         if name == "r":
             parts.extend(_run_html(child, rel_urls, budget))
         elif name == "hyperlink":
             for run in child:
-                if _local_name(run.tag) == "r":
+                if xml_local_name(run.tag) == "r":
                     parts.extend(_run_html(run, rel_urls, budget))
         elif name in ("oMath", "oMathPara"):
             formula = _formula_html(child, display=(name == "oMathPara"))
@@ -131,16 +112,16 @@ def _run_html(
     budget: list[int],
 ) -> list[str]:
     superscript = subscript = underline = False
-    rpr = _child(run, "rPr")
+    rpr = xml_child(run, "rPr")
     if rpr is not None:
-        vert = _child(rpr, "vertAlign")
+        vert = xml_child(rpr, "vertAlign")
         if vert is not None:
-            align = _attribute_value(vert, "val")
+            align = xml_attribute(vert, "val")
             superscript = align == "superscript"
             subscript = align == "subscript"
-        underline_element = _child(rpr, "u")
+        underline_element = xml_child(rpr, "u")
         if underline_element is not None:
-            underline = _attribute_value(underline_element, "val") not in (
+            underline = xml_attribute(underline_element, "val") not in (
                 "none", "0", "false",
             )
 
@@ -149,7 +130,7 @@ def _run_html(
         if budget[0] <= 0:
             break
         budget[0] -= 1
-        name = _local_name(child.tag)
+        name = xml_local_name(child.tag)
         if name == "t":
             text = _html.escape(child.text or "")
             if not text:
@@ -184,12 +165,12 @@ def _emu_to_px(value: str | None) -> int | None:
 
 def _frame_size(frame: ElementTree.Element) -> tuple[int | None, int | None]:
     """wp:extent EMU 尺寸换算为像素。"""
-    extent = _child(frame, "extent")
+    extent = xml_child(frame, "extent")
     if extent is None:
         return None, None
     return (
-        _emu_to_px(_attribute_value(extent, "cx")),
-        _emu_to_px(_attribute_value(extent, "cy")),
+        _emu_to_px(xml_attribute(extent, "cx")),
+        _emu_to_px(xml_attribute(extent, "cy")),
     )
 
 
@@ -209,33 +190,33 @@ def _drawing_html(
     drawing: ElementTree.Element,
     rel_urls: Mapping[str, str],
 ) -> list[str]:
-    kind = _local_name(drawing.tag)
+    kind = xml_local_name(drawing.tag)
     css_class = "qimg"
     width = height = None
     if kind == "drawing":
-        frame = _child(drawing, "inline")
+        frame = xml_child(drawing, "inline")
         if frame is None:
-            frame = _child(drawing, "anchor")
+            frame = xml_child(drawing, "anchor")
         if frame is not None:
             width, height = _frame_size(frame)
-            if _local_name(frame.tag) == "anchor":
+            if xml_local_name(frame.tag) == "anchor":
                 wrap = next(
-                    (c for c in frame if _local_name(c.tag).startswith("wrap")),
+                    (c for c in frame if xml_local_name(c.tag).startswith("wrap")),
                     None,
                 )
-                if wrap is not None and _local_name(wrap.tag) == "wrapTopAndBottom":
+                if wrap is not None and xml_local_name(wrap.tag) == "wrapTopAndBottom":
                     css_class = "qimg qimg--block"
                 else:
                     css_class = "qimg qimg--float-right"
-                    pos_h = _child(frame, "positionH")
+                    pos_h = xml_child(frame, "positionH")
                     if pos_h is not None:
-                        align = _child(pos_h, "align")
+                        align = xml_child(pos_h, "align")
                         if align is not None and (align.text or "").strip() == "left":
                             css_class = "qimg qimg--float-left"
     else:
         # VML pict/object：尺寸与绝对定位写在 v:shape 的 style 里
         for node in drawing.iter():
-            if _local_name(node.tag) != "shape":
+            if xml_local_name(node.tag) != "shape":
                 continue
             style = str(node.attrib.get("style") or "")
             width, height = _vml_size(style)
@@ -249,9 +230,9 @@ def _drawing_html(
         attrs += f' height="{height}"'
     images: list[str] = []
     for node in drawing.iter():
-        if _local_name(node.tag) != "blip":
+        if xml_local_name(node.tag) != "blip":
             continue
-        rel_id = _attribute_value(node, "embed") or _attribute_value(node, "link")
+        rel_id = xml_attribute(node, "embed") or xml_attribute(node, "link")
         if not rel_id:
             continue
         url = rel_urls.get(rel_id)
@@ -289,11 +270,11 @@ def _table_html(
         if budget[0] <= 0:
             break
         budget[0] -= 1
-        if _local_name(row.tag) != "tr":
+        if xml_local_name(row.tag) != "tr":
             continue
         cells: list[str] = []
         for cell in row:
-            if _local_name(cell.tag) != "tc":
+            if xml_local_name(cell.tag) != "tc":
                 continue
             cells.append(f"<td>{_cell_html(cell, rel_urls, budget)}</td>")
         if cells:
@@ -313,7 +294,7 @@ def _cell_html(
         if budget[0] <= 0:
             break
         budget[0] -= 1
-        name = _local_name(child.tag)
+        name = xml_local_name(child.tag)
         if name == "p":
             paragraph_html = "".join(_paragraph_children_html(child, rel_urls, budget))
             if paragraph_html:
