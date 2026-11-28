@@ -36,6 +36,7 @@ export interface StepMark {
   achievement: string
   brief: string
   fullText: string
+  labelPrefix?: string
   carriedFrom: number | null
   box: StepEvidenceBox | null
   tone: 'success' | 'danger' | 'warning'

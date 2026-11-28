@@ -89,7 +89,7 @@ onBeforeUnmount(() => controller?.abort())
           <StatePanel v-if="loading" kind="loading" title="正在读取原题" />
           <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="load" />
           <template v-else-if="detail">
-            <QuestionContentRenderer :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" media-mode="detail" />
+            <QuestionContentRenderer :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" />
             <QuestionAnswerPreview v-if="detail.answer_text || detail.rich_content.answer_blocks.length" :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
           </template>
         </template>

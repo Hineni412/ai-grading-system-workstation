@@ -111,7 +111,6 @@ function onUpdateOpen(open: boolean): void {
             :blocks="detail.rich_content.question_blocks"
             :fallback="detail.question_text"
             image-alt="题目配图"
-            media-mode="detail"
           />
         </section>
 

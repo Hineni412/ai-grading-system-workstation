@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
+  cropUrlWithoutOutline,
   fetchCropLayout,
   type CropLayoutSegment,
   type ResolvedReviewItem,
@@ -9,7 +10,6 @@ import { formatScore } from '../../lib/format'
 import StepMarksLayer from './StepMarksLayer.vue'
 import {
   circledStep,
-  hasStepMarks,
   pageBoxToCropRect,
   type StepMark,
 } from './step-marks'
@@ -61,14 +61,9 @@ const cropMarks = computed<StepMark[]>(() => {
     .filter((mark): mark is StepMark => mark.box !== null)
 })
 
-const cropUrl = computed(() => {
-  const base = props.item.media.crop_url
-  if (!base) return null
-  const showMarks = props.cause ? cropMarks.value.length > 0 : hasStepMarks(props.item) && props.item.media.crop_layout_url
-  return showMarks
-    ? `${base}${base.includes('?') ? '&' : '?'}outline=0`
-    : base
-})
+const cropUrl = computed(() => !props.cause || cropMarks.value.length > 0
+  ? cropUrlWithoutOutline(props.item.media.crop_url)
+  : props.item.media.crop_url)
 
 const image = computed(() => {
   const crop = { source: 'crop' as const, url: cropUrl.value }
@@ -125,7 +120,7 @@ const lostSteps = computed(() => props.stepMarks
         draggable="false"
         @error="onImageError"
       >
-      <StepMarksLayer :marks="imageMarks" :interactive="false" />
+      <StepMarksLayer v-if="imageMarks.length" :marks="imageMarks" />
     </div>
     <ul v-if="!cause && lostSteps.length" class="paper-question__lost">
       <li v-for="step in lostSteps" :key="step.key" :data-tone="step.tone">

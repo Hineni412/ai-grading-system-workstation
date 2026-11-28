@@ -42,6 +42,7 @@ const sourcePopover = ref<HTMLDetailsElement | null>(null)
 const sourceSearchInput = ref<HTMLInputElement | null>(null)
 const sourceSearch = ref('')
 const facets = ref<QuestionBankFacets | null>(null)
+const facetsPending = ref(false)
 const typeNames = ref(new Map<string, string>())
 const facetsError = ref('')
 const filters = reactive<{ keyword: string; questionTypes: string[]; essayTerms: string[]; essayMode: "any" | "all"; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean; entranceOnly: boolean }>({ keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10,
@@ -139,10 +140,14 @@ async function reload() {
   const next = requestFilters()
   const reading = bank.loadQuestions(next)
   questionReadVersion = bank.questionReadVersion
-  void reading.then(() => nextTick(() => { if (!bank.selectedQuestionId) results.value?.scrollTo?.({ top: 0 }) }))
+  void reading.then(() => nextTick(() => {
+    const pane = results.value
+    if (!bank.selectedQuestionId && !pane?.querySelector('.qb-essay-task-filter[open]')) pane?.scrollTo?.({ top: 0 })
+  }))
   facetController?.abort()
   const controller = new AbortController()
   facetController = controller
+  facetsPending.value = true
   facetsError.value = ''
   try {
     const result = await questionBankApi.listFacets(next, controller.signal)
@@ -174,6 +179,7 @@ async function reload() {
       }
     }
   } catch { if (!controller.signal.aborted) facetsError.value = '题数暂时无法读取' }
+  finally { if (!controller.signal.aborted) facetsPending.value = false }
 }
 watch([
   selectionKey, () => props.index, () => bank.readRevision, () => route.query.tab,
@@ -183,6 +189,8 @@ watch([
 ], () => { bank.clearSelection(); refreshReferenceActive(); void reload() }, { immediate: true })
 watch(filters, () => {
   bank.clearSelection()
+  facetController?.abort()
+  facetsPending.value = true
   clearTimeout(timer)
   timer = setTimeout(() => {
     void bank.selectQuestion(null)
@@ -253,20 +261,28 @@ onBeforeUnmount(() => {
       <section class="qb-tag-panel" aria-label="筛选题目">
         <QuestionTagBar :index="index" :volume-label="volumeLabel" :facets="facets" :type-names="typeNames" :selection="selection" :error="facetsError" @toggle="toggleTag" @clear="writeSelection({ ...selection, [$event]: [] })" @retry="reload" />
         <FeedbackBanner v-if="notice" role="status" tone="warning" :description="notice" />
-        <div v-if="chips.length" class="qb-selected-conditions">
-          <small>已选</small>
-          <span v-for="chip in chips" :key="`${chip.key}:${chip.value}`" class="qb-selected-chip" :class="{ 'is-legacy': chip.key === 'legacySkills' }">
-            {{ chip.label }}<AppIconButton size="compact" type="button" :label="`删除${chip.label}`" @click="removeChip(chip.key, chip.value)"><X :size="16" aria-hidden="true" /></AppIconButton>
-          </span>
+        <div class="qb-selected-conditions">
+          <small v-if="chips.length">已选</small>
+          <div class="app-selected-strip qb-selected-conditions__chips">
+            <span v-for="chip in chips" :key="`${chip.key}:${chip.value}`" class="qb-selected-chip" :class="{ 'is-legacy': chip.key === 'legacySkills' }">
+              {{ chip.label }}<AppIconButton size="compact" type="button" :label="`删除${chip.label}`" @click="removeChip(chip.key, chip.value)"><X :size="16" aria-hidden="true" /></AppIconButton>
+            </span>
+          </div>
+          <details v-if="singleType" :key="singleType.value" class="qb-label-popover qb-type-knowledge">
+            <summary>常涉及的知识点<ChevronDown class="qb-caret" aria-hidden="true" /></summary>
+            <div>
+              <small>按主题型题目统计</small>
+              <p v-for="point in singleType.common_knowledge_points" :key="point.key">{{ point.label }} · {{ point.question_count }} / {{ singleType.count }} 题</p>
+            </div>
+          </details>
           <AppButton v-if="chips.length" variant="ghost" size="small" @click="clearConditions">清空条件</AppButton>
         </div>
-        <details v-if="singleType" class="qb-type-knowledge"><summary>常涉及的知识点（按主题型题目统计）</summary><p v-for="point in singleType.common_knowledge_points" :key="point.key">{{ point.label }} · {{ point.question_count }} / {{ singleType.count }} 题</p></details>
         <div class="qb-permanent-filters">
           <div class="qb-filter-row"><small>作答形式</small><div class="qb-type-chips">
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.questionTypes.length }" :aria-pressed="!filters.questionTypes.length" @click="filters.questionTypes = []">全部</button>
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.questionTypes.some(type => /选择/.test(type)) }" :aria-pressed="filters.questionTypes.some(type => /选择/.test(type))" @click="toggleChoice">选择</button>
             <button v-for="type in ['填空题', '解答题']" :key="type" type="button" class="qb-filter-chip" :class="{ 'is-active': filters.questionTypes.includes(type) }" :aria-pressed="filters.questionTypes.includes(type)" @click="toggleAnswerType(type)">{{ type.slice(0, 2) }}</button>
-            <EssayTaskFilter :enabled="essayEnabled" :facets="facets?.essay_terms" :facets-error="Boolean(facetsError)"
+            <EssayTaskFilter :enabled="essayEnabled" :facets="facets?.essay_terms" :facets-pending="facetsPending" :facets-error="Boolean(facetsError)"
               v-model:mode="filters.essayMode" v-model:terms="filters.essayTerms" />
           </div></div>
           <div class="qb-filter-row"><small>难度</small><DifficultyRangeFilter v-model:min="filters.difficultyMin" v-model:max="filters.difficultyMax" compact /></div>

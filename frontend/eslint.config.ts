@@ -1,3 +1,4 @@
+import { plugin as pluginShadcn } from '@shadcn/lint'
 import { globalIgnores } from 'eslint/config'
 import pluginPlaywright from 'eslint-plugin-playwright'
 import pluginVue from 'eslint-plugin-vue'
@@ -41,6 +42,38 @@ export default defineConfigWithVueTs(
     files: ['src/components/ui/**/*.vue'],
     rules: {
       'vue/multi-word-component-names': 'off',
+    },
+  },
+  {
+    name: 'app/design-system-styles',
+    files: ['src/**/*.vue'],
+    ignores: ['src/components/design-system/**', 'src/components/ui/**'],
+    plugins: { shadcn: pluginShadcn },
+    rules: {
+      'shadcn/no-restyle': ['warn', {
+        componentImports: ['(?:^|/)design-system/(?:AppButton|AppSelect)\\.vue$'],
+        deny: [],
+        contracts: [
+          { pattern: '^App(?:Button|Select)$', deny: ['spacing', 'shape'] },
+        ],
+      }],
+      'shadcn/no-arbitrary-values': ['warn', {
+        deny: [
+          'spacing', 'shape', 'font-size',
+          'size-*', 'w-*', 'min-w-*', 'max-w-*', 'h-*', 'min-h-*', 'max-h-*',
+        ],
+      }],
+    },
+  },
+  {
+    name: 'app/tailwind-class-names',
+    files: ['src/components/ui/**/*.{vue,ts}'],
+    plugins: { shadcn: pluginShadcn },
+    rules: {
+      'shadcn/no-unknown-classes': ['warn', {
+        // app-input 的样式由 base.css 提供，其余三个类名标记组件根节点。
+        allow: ['app-input', 'file-tree-folder', 'image-compare', 'typewriter-text'],
+      }],
     },
   },
 )

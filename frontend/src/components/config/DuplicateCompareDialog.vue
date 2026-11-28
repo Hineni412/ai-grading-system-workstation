@@ -174,7 +174,6 @@ function decideBankAnswer(): void {
                   :fallback="bankDetail.question_text"
                   empty-label="题库题目暂无题干。"
                   image-alt="题目配图"
-                  media-mode="detail"
                   typeset-text
                 />
                 <QuestionAnswerPreview :question="bankDetail" label="题库答案" :title="`题库 · 第 ${bankDetail.question_number || bankDetail.id} 题`" />

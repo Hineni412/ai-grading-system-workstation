@@ -83,6 +83,8 @@
 | `review` | 复核保存与最终分锁、页面草稿，配合配置到批改、改分、刷新、重新进入、冲突保护与成绩表下载的浏览器流程 |
 | `browser` | 配置保存到批改、失败补批、运行中刷新重进、复核与导入诊断、题库保存与删除；可用 `--browser-files` 选择现有浏览器文件 |
 
+前端规范检查沿用 `npm run lint`。[ESLint 配置](../../frontend/eslint.config.ts) 对页面中用 Tailwind 类覆盖共用按钮、下拉框样式或写死尺寸，以及基础组件中无法识别的 Tailwind 类名给出警告。
+
 分组以 `tools/test_suite_manifest.py` 为准。后端按文件并行，默认最多 6 个进程，可用 `--workers` 指定；前端最多 4 个进程。`--durations` 默认显示 10 个慢用例，0 关闭明细。`--skip-frontend` 只适用于后端排查；`review` 不能跳过前端。
 
 `quick` 和 `review` 复用完整用例。`release` 包含 `full`；数据库升级检查只在发布入口执行。`tools/smoke_check.py` 的后端检查委托给 `full --skip-frontend`，它还检查文档、静态编译和数据库副本初始化。普通测试命令的超时设为 900 秒；浏览器整轮设为 300 秒，外层命令设为 330 秒。

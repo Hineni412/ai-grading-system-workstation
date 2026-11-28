@@ -104,12 +104,12 @@ defineExpose({ show })
         <slot name="notice" />
         <slot>
           <QuestionContentRenderer :blocks="answerBlocks" :fallback="answerText || referenceAnswer"
-            empty-label="暂未录入答案或解析" image-alt="答案配图" media-mode="detail" typeset-text />
+            empty-label="暂未录入答案或解析" image-alt="答案配图" typeset-text />
         </slot>
       </template>
       <slot v-else name="stem">
         <QuestionContentRenderer :blocks="previewQuestion?.rich_content?.question_blocks" :fallback="previewQuestion?.question_text"
-          empty-label="暂未录入题面" image-alt="题目配图" media-mode="detail" typeset-text />
+          empty-label="暂未录入题面" image-alt="题目配图" typeset-text />
       </slot>
     </div>
   </AppDialog>
@@ -123,5 +123,5 @@ defineExpose({ show })
   z-index: 1211;
 }
 .question-answer-dialog .app-dialog__body { display: flex; overflow: hidden; padding: 0; }
-.question-answer-page { width: 100%; overflow: auto; overscroll-behavior: contain; padding: var(--space-5) clamp(20px, 4vw, 64px); }
+.question-answer-page { width: 100%; overflow: auto; overscroll-behavior: contain; padding: var(--space-3) var(--space-4); }
 </style>

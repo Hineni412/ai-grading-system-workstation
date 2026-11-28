@@ -73,7 +73,7 @@ async function openReference(t: CoverageType) {
     </template>
     <p v-if="review.unlinked_sections" class="pr-hint">另有 {{ review.unlinked_sections }} 个小节未关联章节，未做对照。</p>
     <AppDialog v-model:open="showReference" :title="reference?.name ?? '参考典型题'" description="来自章节考情的参考题，供核对题型。">
-      <template v-if="reference"><p>{{ reference.role }}</p><p v-if="referenceLoading">正在读取参考题…</p><QuestionContentRenderer v-else-if="referenceQuestion || reference.stem" :blocks="referenceQuestion?.rich_content?.question_blocks" :fallback="reference.stem" media-mode="list" typeset-text /><p v-else>该题型暂无参考典型题。</p></template>
+      <template v-if="reference"><p>{{ reference.role }}</p><p v-if="referenceLoading">正在读取参考题…</p><QuestionContentRenderer v-else-if="referenceQuestion || reference.stem" :blocks="referenceQuestion?.rich_content?.question_blocks" :fallback="reference.stem" typeset-text /><p v-else>该题型暂无参考典型题。</p></template>
     </AppDialog>
   </section>
 </template>

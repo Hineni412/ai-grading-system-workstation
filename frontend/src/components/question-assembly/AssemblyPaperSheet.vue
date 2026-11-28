@@ -250,7 +250,7 @@ onBeforeUnmount(() => observer?.disconnect())
         <section v-for="(question, index) in displayQuestions.slice(0, visibleAnswers)" :key="question.id" class="aps-answer-entry">
           <h3>第 {{ index + 1 }} 题</h3>
           <QuestionContentRenderer :blocks="question.rich_content?.answer_blocks" :fallback="question.answer_text"
-            empty-label="暂未录入答案" image-alt="试卷答案配图" media-mode="detail" typeset-text />
+            empty-label="暂未录入答案" image-alt="试卷答案配图" typeset-text />
         </section>
         <AppButton v-if="displayQuestions.length > visibleAnswers" variant="ghost" @click="visibleAnswers += SHEET_CHUNK_SIZE">
           继续查看后 {{ Math.min(SHEET_CHUNK_SIZE, displayQuestions.length - visibleAnswers) }} 题
@@ -316,10 +316,8 @@ onBeforeUnmount(() => observer?.disconnect())
                 :blocks="stripStemBlocks(question.rich_content?.question_blocks)"
                 :fallback="stripLeadingPrint(question.question_text ?? '')"
                 image-alt="试卷题目配图"
-                media-mode="paper"
                 paper-media-flow
                 :compact-media-with-text="answerSpaceLines(question.question_type) === 0"
-                dense
               />
             </div>
             <details class="aps-tools">

@@ -471,8 +471,12 @@ class QuestionTypeFacetItem(QuestionFacetItem):
     label: str
 
 
+class EssayTaskFacetItem(QuestionFacetItem):
+    count: int = Field(ge=0)
+
+
 class QuestionFacetsResponse(_QuestionBankModel):
-    essay_terms: list[QuestionFacetItem] = Field(default_factory=list)
+    essay_terms: list[EssayTaskFacetItem] = Field(default_factory=list)
     task_types: list[QuestionTypeFacetItem] = Field(default_factory=list)
     exam_scopes: list[QuestionFacetItem]
     curriculum_sections: list[QuestionFacetItem]

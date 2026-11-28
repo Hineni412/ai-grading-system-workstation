@@ -563,7 +563,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
       const job = activeJobId.value === null ? null : jobStore.jobs[activeJobId.value]
       return job == null
         ? null
-        : `${job.id}:${job.status}:${job.progress}:${job.updated_at}`
+        : `${job.id}:${job.status}:${job.stage}:${job.progress}:${job.updated_at}`
     },
     (marker) => {
       if (marker !== null) void refreshWorkspaceSnapshot()

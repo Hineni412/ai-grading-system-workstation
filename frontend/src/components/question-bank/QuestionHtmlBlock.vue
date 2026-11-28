@@ -482,7 +482,7 @@ watch([renderedHtml, () => props.typesetText, () => props.inline], hydrateFormul
   border: 1px solid var(--border);
   min-width: 0;
   overflow-wrap: anywhere;
-  padding: 7px 10px;
+  padding: var(--question-cell-padding, 7px 10px);
   text-align: left;
   vertical-align: top;
 }

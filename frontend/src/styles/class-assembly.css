@@ -202,7 +202,6 @@
 .ca-cand-head button{min-height:var(--control-height-small);padding:3px 10px;font-size:var(--font-size-caption)}
 .ca-block-note{flex:none;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--font-size-caption);color:var(--color-text-muted)}
 .ca-cand-full{margin:0 0 9px}
-.ca-clamp-3{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .ca-candidate-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:var(--font-size-caption);color:var(--color-text-secondary);margin:8px 0}
 .ca-candidate-foot .ca-sim{margin-left:auto}
 .ca-similar{margin:6px 0;color:var(--color-warning)}.ca-similar article{margin-top:8px;border-top:1px solid var(--color-border-subtle);padding-top:8px}

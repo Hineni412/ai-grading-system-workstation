@@ -458,7 +458,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
               </p>
               <p v-if="originalMissingImages" class="ca-orig-reading-note">原题配图暂不可查看。</p>
               <QuestionContentRenderer :blocks="originalBlocks" :fallback="originalText"
-                empty-label="暂无可显示的原题题面。" image-alt="原题配图" media-mode="detail" />
+                empty-label="暂无可显示的原题题面。" image-alt="原题配图" />
             </template>
           </div>
         </SheetContent>
@@ -577,9 +577,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         <AppButton v-else :disabled="!canAct" variant="primary" @click="add(c.question_id)">加入</AppButton>
       </header>
       <ExamReferenceBadge :assessment="c.question.exam_reference" />
-      <div class="ca-clamp-3">
-        <QuestionContentRenderer :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
-      </div>
+      <QuestionContentRenderer :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
       <div class="ca-candidate-foot"><span>{{fitText(c)}}</span><AppButton :aria-expanded="similar.has(c.question_id)" v-if="c.similar_question_ids?.length" variant="disclosure" size="small" class="ca-sim" @click="similar.has(c.question_id)?similar.delete(c.question_id):assistant.previewsFor(c.similar_question_ids).then(items=>similar.set(c.question_id,items))">相似 {{c.similar_question_ids.length}} 题 · {{similar.has(c.question_id)?'收起':'查看'}}</AppButton></div>
       <div v-if="similar.get(c.question_id)?.length" class="ca-similar">
         <article v-for="q in similar.get(c.question_id)" :key="q.id">

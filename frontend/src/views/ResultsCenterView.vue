@@ -34,7 +34,7 @@ import StatePanel from '../components/design-system/StatePanel.vue'
 import AppIconButton from '../components/design-system/AppIconButton.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import { Input } from '../components/ui/input'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
+import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { useResultsCenterStore, type ResultsViewState } from '../stores/results-center'
 import type { ReviewTarget } from '../stores/review-drafts'
 import { useSessionStore } from '../stores/session'
@@ -1300,6 +1300,7 @@ function closeStudentDrawer(restoreFocus = true): void {
     <Sheet :open="selectedStudent !== null" @update:open="(value: boolean) => { if (!value) closeStudentDrawer() }">
       <SheetContent
         class="results-drawer"
+        :show-close="false"
         :aria-describedby="undefined"
         @open-auto-focus="focusDrawerClose"
       >
@@ -1321,12 +1322,15 @@ function closeStudentDrawer(restoreFocus = true): void {
               <em v-if="studentRankText(selectedStudent)">{{ studentRankText(selectedStudent) }}</em>
               <em v-if="studentIssueText(selectedStudent)">{{ studentIssueText(selectedStudent) }}</em>
             </div>
-            <div v-if="!isImportSession" class="results-drawer__actions">
-              <AppButton v-if="drawerReportAction" size="small" @click="openPersonalReport(selectedStudent)">
+            <div class="results-drawer__actions">
+              <AppButton v-if="!isImportSession && drawerReportAction" size="small" @click="openPersonalReport(selectedStudent)">
                 {{ drawerReportAction }}
               </AppButton>
-              <AppButton v-if="selectedStudent.items.some(item => item.result_id !== null)"
+              <AppButton v-if="!isImportSession && selectedStudent.items.some(item => item.result_id !== null)"
                 size="small" @click="paperAssignmentTools?.openUnlink(selectedStudent)">解除错误关联</AppButton>
+              <SheetClose as-child>
+                <AppIconButton size="small" label="关闭" icon="close" />
+              </SheetClose>
             </div>
             <p v-if="!isImportSession && (drawerReport?.read_error || drawerReportNote)" class="results-drawer__report-note">
               {{ drawerReport?.read_error }} {{ drawerReportNote }}

@@ -48,7 +48,7 @@ test('teacher tags survive saving and reopening through the real API', async ({ 
     const url = new URL(response.url())
     return url.pathname === '/api/question-bank/questions' && url.searchParams.getAll('essay_terms').includes('代数证明')
   })
-  await taskFilter.getByRole('group', { name: '证明与说理' }).getByRole('button', { name: /^代数证明\s*1 题$/ }).click()
+  await taskFilter.getByRole('group', { name: '证明与说理' }).getByRole('button', { name: /^代数证明\s*加上后 1 题$/ }).click()
   expect((await taskResponse).status()).toBe(200)
   await expect(taskFilter.getByRole('button', { name: '移除 代数证明' })).toBeVisible()
   await page.keyboard.press('Escape')

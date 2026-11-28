@@ -228,6 +228,9 @@ def run_objective_batch_recognition(
         if target_specs:
             paper_tasks.append((request_index, entry, target_specs))
 
+    if progress_callback is not None:
+        progress_callback({"stage": "objective_paper_summary", "total_papers": len(paper_tasks)})
+
     def _run_paper(
         task: tuple[int, ObjectivePaperEntry, list[ObjectiveQuestionSpec]],
     ) -> dict[str, Any]:
@@ -278,21 +281,6 @@ def run_objective_batch_recognition(
 
         prompt = build_objective_paper_prompt(request_specs, atlas["manifest"])
         usage: dict[str, Any] = {}
-        if progress_callback is not None:
-            progress_callback(
-                {
-                    "stage": "objective_paper_start",
-                    "paper_key": entry.paper_key,
-                    "student_id": entry.student_id,
-                    "request_index": request_index,
-                    "question_id": "选填整区",
-                    "batch_index": request_index,
-                    "target_question_ids": [spec.question_id for spec in request_specs],
-                    "target_question_count": len(request_specs),
-                    "item_count": 1,
-                }
-            )
-
         def _usage_callback(completion: Any, kwargs: dict[str, Any] | None = None) -> None:
             usage.update(extract_usage_fields(completion))
             usage["model"] = (kwargs or {}).get("model")
@@ -318,20 +306,6 @@ def run_objective_batch_recognition(
         except LLMRequestDeferred:
             raise
         except Exception as exc:
-            if progress_callback is not None:
-                progress_callback(
-                    {
-                        "stage": "objective_paper_error",
-                        "paper_key": entry.paper_key,
-                        "student_id": entry.student_id,
-                        "request_index": request_index,
-                        "question_id": "选填整区",
-                        "batch_index": request_index,
-                        "target_question_count": len(request_specs),
-                        "item_count": 1,
-                        "error": str(exc) or "objective_paper_model_failed",
-                    }
-                )
             reason = str(exc) or "objective_paper_model_failed"
             return {
                 "usage": None,
@@ -346,30 +320,24 @@ def run_objective_batch_recognition(
             specs=request_specs,
             min_confidence=min_confidence,
         )
-        if progress_callback is not None:
-            progress_callback(
-                {
-                    "stage": "objective_paper_done",
-                    "paper_key": entry.paper_key,
-                    "student_id": entry.student_id,
-                    "request_index": request_index,
-                    "question_id": "选填整区",
-                    "batch_index": request_index,
-                    "target_question_count": len(request_specs),
-                    "item_count": 1,
-                    "accepted_count": len(accepted),
-                    "review_count": len(model_review) + len(pending_review)
-                    + sum(bool(item["metadata"].get("need_review")) for item in accepted),
-                }
-            )
         return {
             "usage": usage,
             "accepted": accepted,
             "review": pending_review + model_review,
         }
 
+    def _run_paper_with_progress(
+        task: tuple[int, ObjectivePaperEntry, list[ObjectiveQuestionSpec]],
+    ) -> dict[str, Any]:
+        result = _run_paper(task)
+        if progress_callback is not None:
+            progress_callback({"stage": "objective_paper_processed"})
+        return result
+
     worker_count = max(1, min(int(batch_workers or 1), len(paper_tasks) or 1))
-    paper_results, deferred = run_until_paused(paper_tasks, _run_paper, worker_count, should_pause)
+    paper_results, deferred = run_until_paused(
+        paper_tasks, _run_paper_with_progress, worker_count, should_pause,
+    )
 
     for paper_result in paper_results:
         usage = paper_result.get("usage")

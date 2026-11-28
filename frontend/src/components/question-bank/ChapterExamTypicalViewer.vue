@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import {
   questionBankApi,
@@ -104,22 +104,8 @@ function retry(): void {
   void loadDetail()
 }
 
-/* 配图：题图放大到可读宽度（自然宽 ×2，至少 420px），点击在对话框内整宽/还原切换。 */
+/* 点击配图或按 F，在对话框内切换放大与还原。 */
 const bodyEl = ref<HTMLElement | null>(null)
-
-function sizeFigure(img: HTMLImageElement): void {
-  if (img.closest('.question-content__media--options')) return
-  img.style.width = `min(100%, ${Math.max(img.naturalWidth * 2, 420)}px)`
-}
-
-function sizeFigures(): void {
-  bodyEl.value?.querySelectorAll<HTMLImageElement>('img')
-    .forEach(img => { if (img.complete) sizeFigure(img) })
-}
-
-function onFigureLoad(event: Event): void {
-  if (event.target instanceof HTMLImageElement) sizeFigure(event.target)
-}
 
 function onFigureClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
@@ -136,8 +122,6 @@ function toggleFirstFigure(): void {
   bodyEl.value?.querySelector<HTMLImageElement>('.question-content__media img, .question-html img')
     ?.classList.toggle('is-zoom')
 }
-
-watch(() => question.value?.id, () => void nextTick(sizeFigures))
 
 // 快捷键在对话框内捕获；输入控件与嵌套浮层（相似题等）不触发。
 function onKeydown(event: KeyboardEvent): void {
@@ -200,17 +184,16 @@ function onOpenChange(open: boolean): void {
       <div
         ref="bodyEl"
         class="cep-tv-body"
-        @load.capture="onFigureLoad"
         @click.capture="onFigureClick"
       >
         <StatePanel v-if="detailState === 'loading' && !question" kind="loading" title="正在读取题目…" />
         <StatePanel v-else-if="detailState === 'error' && !question" kind="error" title="题目暂时无法读取。" retry-label="重试" @retry="retry" />
         <template v-else>
           <QuestionContentRenderer
+            :key="`stem-${pick.question_id}`"
             :blocks="detail?.id === pick.question_id ? detail.rich_content.question_blocks : summaryItem?.rich_content?.question_blocks"
             :fallback="question?.question_text ?? ''"
             image-alt="题目配图"
-            media-mode="detail"
           />
           <QuestionAnswerPreview v-if="detail?.id === pick.question_id" ref="answerPreview" :key="pick.question_id"
             :title="`典型题 · 第 ${detail.question_number || detail.id} 题`" :question="detail" />

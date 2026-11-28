@@ -819,66 +819,9 @@ class GradingService:
         completed = 0
         try:
             objective_completed = 0
+            objective_total = 0
             subjective_completed = 0
             subjective_total = 0
-
-            def _batch_progress(event: dict[str, Any]) -> None:
-                nonlocal objective_completed, subjective_completed, subjective_total
-                stage = str(event.get("stage") or "")
-                qid = str(event.get("question_id") or "?")
-                batch_index = event.get("batch_index")
-                unit = "位"
-                if stage.startswith("objective"):
-                    if stage.endswith(("_done", "_error")):
-                        objective_completed += 1
-                    objective_total = max(1, total)
-                    progress = 0.08 + 0.40 * min(
-                        1.0,
-                        objective_completed / objective_total,
-                    )
-                    if stage.endswith("_error"):
-                        msg = (
-                            f"正在识别客观题，已处理 "
-                            f"{objective_completed}/{objective_total} 份答卷；"
-                            "本次未识别项将转教师复核"
-                        )
-                    else:
-                        msg = (
-                            f"正在识别客观题，已处理 "
-                            f"{objective_completed}/{objective_total} 份答卷"
-                        )
-                    public_stage = "grading_objective"
-                elif stage.endswith("_summary"):
-                    subjective_total = int(event.get("total_batches") or 0)
-                    progress = 0.48
-                    msg = (
-                        f"客观题识别完成；正在准备主观题批改，"
-                        f"共 {subjective_total} 个批次"
-                    )
-                    public_stage = "grading_subjective"
-                elif stage.endswith(("_done", "_error")):
-                    subjective_completed += 1
-                    progress = 0.48 + 0.40 * min(
-                        1.0,
-                        subjective_completed / max(1, subjective_total),
-                    )
-                    suffix = "；失败项将转教师复核" if stage.endswith("_error") else ""
-                    msg = (
-                        f"正在批改主观题，已完成 "
-                        f"{subjective_completed}/{max(1, subjective_total)} 个批次"
-                        f"（当前 {qid}，第 {batch_index} {unit}）{suffix}"
-                    )
-                    public_stage = "grading_subjective"
-                else:
-                    return
-                event_queue.put(
-                    {
-                        "event": "grading_progress",
-                        "stage": public_stage,
-                        "progress": progress,
-                        "message": msg,
-                    }
-                )
 
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(
@@ -898,20 +841,46 @@ class GradingService:
                     ),
                     batch_workers=batch_worker_count,
                     rate_limiter=rate_limiter,
-                    progress_callback=_batch_progress,
+                    progress_callback=event_queue.put,
                     rubric_images_dir=get_path_manager().templates_dir / f"session_{session_id}" / "rubric_images",
                     skipped_questions_by_student=skipped_questions_by_student,
                     target_questions_by_student=targets_by_student,
                     question_tag_context=grader.question_tag_context,
                     should_pause=lambda: _pause_requested() or _cancel_requested(),
                 )
-                while not future.done():
+                while not future.done() or not event_queue.empty():
                     try:
-                        while True:
-                            yield event_queue.get_nowait()
+                        event = event_queue.get(timeout=0.1)
                     except queue.Empty:
-                        pass
-                    time.sleep(0.1)
+                        continue
+                    # Worker callbacks enqueue events. Count them here in one thread.
+                    stage = event["stage"]
+                    if stage == "objective_paper_summary":
+                        objective_total = event["total_papers"]
+                    elif stage == "objective_paper_processed":
+                        objective_completed += 1
+                    elif stage == "major_batch_summary":
+                        subjective_total = event["total_batches"]
+                    elif stage in {"major_batch_done", "major_batch_error"}:
+                        subjective_completed += 1
+                    else:
+                        continue
+                    if stage.startswith("objective_"):
+                        phase, processed, target = "objective", objective_completed, objective_total
+                        base, label, unit = 0.08, "客观题识别", "份答卷"
+                    else:
+                        phase, processed, target = "subjective", subjective_completed, subjective_total
+                        base, label, unit = 0.48, "解答题批改", "批"
+                    yield {
+                        "event": "grading_progress",
+                        "run_id": run.id if run is not None else None,
+                        "stage": f"grading_{phase}",
+                        "phase": phase,
+                        "processed": processed,
+                        "total": target,
+                        "progress": base + 0.40 * processed / max(1, target),
+                        "message": f"{label}已处理 {processed}/{target} {unit}" if target else f"本次无需{label}",
+                    }
                 batch_run = future.result()
             if _cancel_requested():
                 yield _cancel_batch(matched_records)

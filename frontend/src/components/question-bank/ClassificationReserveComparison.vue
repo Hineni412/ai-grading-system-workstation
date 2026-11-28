@@ -115,7 +115,7 @@ const previewImages = computed(() => detail.value?.rich_content.question_blocks.
         <h4>第 {{ current.number }} 题</h4>
         <p class="reserve-muted">{{ current.paper }}</p>
         <QuestionContentRenderer v-if="detail" :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text"
-          :supplemental-image-urls="previewImages" :image-alt="`第 ${current.number} 题配图`" media-mode="detail" pair-figure-captions />
+          :supplemental-image-urls="previewImages" :image-alt="`第 ${current.number} 题配图`" pair-figure-captions />
         <p v-else-if="stemFailed" role="alert">原题读取失败。<button class="app-text-action" @click="retry++">重试</button></p>
         <p v-else role="status">正在读取原题…</p>
       </section>
@@ -126,7 +126,7 @@ const previewImages = computed(() => detail.value?.rich_content.question_blocks.
         <ul v-else>
           <li v-for="row in gaps" :key="row.key">
             <strong>{{ row.location }}</strong>
-            <QuestionContentRenderer v-if="row.target" :fallback="row.target" dense />
+            <QuestionContentRenderer v-if="row.target" :fallback="row.target" />
             <div class="reserve-gaps__labels"><span v-for="label in row.labels" :key="label">{{ label }}待归类</span></div>
             <details><summary>未匹配说明</summary><p v-for="(reason, index) in row.reasons" :key="index">{{ reason }}</p></details>
           </li>

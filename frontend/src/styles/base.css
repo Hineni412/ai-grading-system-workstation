@@ -522,6 +522,24 @@ h3 {
   scrollbar-width: thin;
 }
 
+.app-selected-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  block-size: calc(var(--control-height-small) + var(--space-2));
+  contain: inline-size;
+  padding: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.app-selected-strip > * {
+  flex: none;
+  white-space: nowrap;
+}
+
 :is(.results-rail, .page-tabs) :is(button, a),
 .qb-view-tab {
   display: inline-flex;

@@ -1728,9 +1728,11 @@ class JobStore:
         progress: float,
         stage: str,
         detail: str = "",
+        result: dict[str, Any] | None = None,
     ) -> None:
         bounded_progress = min(1.0, max(0.0, float(progress)))
         clean_stage = str(stage or "").strip() or "running"
+        result_json = json.dumps(result, ensure_ascii=False, sort_keys=True) if result is not None else None
         with self._change_job(job_id) as conn:
             conn.execute(
                 """
@@ -1738,11 +1740,14 @@ class JobStore:
                 SET progress = :progress,
                     stage = :stage,
                     detail = :detail,
+                    result_json = COALESCE(:result, result_json),
                     updated_at = datetime('now','localtime')
                 WHERE id = :job_id AND status NOT IN ('succeeded','failed','cancelled')
-                    AND (progress <> :progress OR stage <> :stage OR detail <> :detail)
+                    AND (progress <> :progress OR stage <> :stage OR detail <> :detail
+                        OR (:result IS NOT NULL AND result_json <> :result))
                 """,
-                {"progress": bounded_progress, "stage": clean_stage, "detail": str(detail or ""), "job_id": int(job_id)},
+                {"progress": bounded_progress, "stage": clean_stage, "detail": str(detail or ""),
+                 "job_id": int(job_id), "result": result_json},
             )
 
     def finish(

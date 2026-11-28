@@ -51,6 +51,11 @@ export interface ScanUploadBatch {
   enhance_images?: boolean | null
 }
 
+export interface GradingPhaseCount {
+  processed: number
+  total: number
+}
+
 export interface GradingRunSummary {
   run_id: number
   job_id?: number | null
@@ -62,6 +67,7 @@ export interface GradingRunSummary {
   state: string
   outcome?: string | null
   counts: Record<'graded' | 'grading' | 'pending' | 'skipped' | 'failed' | 'conflict' | 'total', number>
+  phase_progress?: Record<'objective' | 'subjective', GradingPhaseCount | null> | null
   allowed_actions: string[]
   incomplete_result_count?: number
   incomplete_item_count?: number
@@ -220,7 +226,7 @@ function decodeUploadBatch(value: unknown): ScanUploadBatch {
 function decodeRun(value: unknown): GradingRunSummary {
   if (!isRecord(value) || !hasOnlyKeys(value, [
     'run_id', 'job_id', 'job_status', 'progress', 'started_at', 'updated_at',
-    'mode', 'state', 'outcome', 'counts', 'allowed_actions',
+    'mode', 'state', 'outcome', 'counts', 'phase_progress', 'allowed_actions',
     'incomplete_result_count', 'incomplete_item_count',
   ]) || !finiteInteger(value.run_id, 1)
     || (value.mode !== 'ai' && value.mode !== 'full_paper' && value.mode !== 'hybrid_batch')
@@ -239,6 +245,13 @@ function decodeRun(value: unknown): GradingRunSummary {
   const counts = value.counts
   const keys = ['graded', 'grading', 'pending', 'skipped', 'failed', 'conflict', 'total'] as const
   if (!hasExactKeys(counts, keys) || !keys.every((key) => finiteInteger(counts[key]))) throw new Error('Invalid grading counts')
+  const phases = value.phase_progress
+  if (phases != null && (!isRecord(phases) || !hasExactKeys(phases, ['objective', 'subjective'])
+    || ![phases.objective, phases.subjective].every((phase) => phase === null
+      || (isRecord(phase) && hasExactKeys(phase, ['processed', 'total'])
+        && finiteInteger(phase.processed) && finiteInteger(phase.total) && phase.processed <= phase.total)))) {
+    throw new Error('Invalid grading phase progress')
+  }
   return value as unknown as GradingRunSummary
 }
 

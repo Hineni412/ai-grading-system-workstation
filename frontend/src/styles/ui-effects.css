@@ -113,7 +113,6 @@
 }
 
 .scan-run-rail li[data-state='current'] > span,
-.hybrid-run-board__phases li.is-current > span,
 .config-stage-rail__item--active .config-stage-rail__number {
   box-shadow: 0 0 0 4px var(--fx-pulse-accent);
   animation: fx-step-pulse var(--duration-page) var(--ease-out) 1;
@@ -254,7 +253,6 @@
   .grading-plan__header > strong,
   .criterion-status__mark,
   .scan-run-rail li > span,
-  .hybrid-run-board__phases li > span,
   .config-stage-rail__number,
   .qb-question-card,
   .grading-modes button,

@@ -574,7 +574,7 @@ watch(() => store.selectedQuestionId, () => {
         <template v-if="!inlineDetails">
           <QuestionInsights :question="question" expandable />
           <div class="qb-expanded-stem">
-            <QuestionContentRenderer :blocks="store.detail.rich_content.question_blocks" :fallback="store.detail.question_text" image-alt="题目配图" media-mode="detail" />
+            <QuestionContentRenderer :blocks="store.detail.rich_content.question_blocks" :fallback="store.detail.question_text" image-alt="题目配图" />
             <QuestionAnswerPreview :title="`第 ${store.detail.question_number || store.detail.id} 题`"
               :question="store.detail" :evidence="evidence" />
             <div v-if="task" class="qb-expanded-links">

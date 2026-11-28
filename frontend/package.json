@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.61.1",
+    "@shadcn/lint": "0.2.5",
     "@tailwindcss/vite": "^4.3.3",
     "@tsconfig/node24": "24.0.4",
     "@types/jsdom": "28.0.3",

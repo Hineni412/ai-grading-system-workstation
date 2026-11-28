@@ -43,9 +43,12 @@ const props = withDefaults(defineProps<{
   expandable?: boolean
   hideCropOutline?: boolean
   marksVersion?: number
+  annotations?: { steps: StepMark[]; cropLayout: CropLayoutSegment[] | null }
+  wasdShortcuts?: boolean
 }>(), { expandable: true, marksVersion: 0 })
 
 const emit = defineEmits<{ expand: [] }>()
+const marksVisible = defineModel<boolean>('marksVisible', { default: true })
 
 const sourceLabels: Record<EvidenceSource, string> = {
   crop: '裁剪证据',
@@ -53,6 +56,9 @@ const sourceLabels: Record<EvidenceSource, string> = {
   original_back: '原卷反面',
 }
 const scoreGutter = 132
+const wasdPanKeys: Partial<Record<string, string>> = {
+  w: 'arrowup', a: 'arrowleft', s: 'arrowdown', d: 'arrowright',
+}
 
 const viewer = useEvidenceViewer()
 const canvasElement = ref<HTMLElement | null>(null)
@@ -68,8 +74,12 @@ watch(
     reviewItem.value.review_item_id,
     reviewItem.value.session_id,
     reviewItem.value.question_id,
+    props.annotations !== undefined,
   ] as const,
-  async ([startedItemId, sessionId, questionId]) => {
+  async ([startedItemId, sessionId, questionId, suppliedAnnotations], _, onCleanup) => {
+    if (suppliedAnnotations) return
+    let active = true
+    onCleanup(() => { active = false })
     const item = reviewItem.value
     const layoutUrl = item.media.crop_layout_url
     if (!hasStepMarks(item)) {
@@ -77,21 +87,13 @@ watch(
       stepCropLayout.value = null
       return
     }
-    const stillCurrent = () => {
-      const current = reviewItem.value
-      return (
-        current.review_item_id === startedItemId
-        && current.session_id === sessionId
-        && current.question_id === questionId
-      )
-    }
     const [loaded, layout] = await Promise.all([
-      loadReviewRubric(sessionId, questionId),
+      loadReviewRubric(sessionId, questionId).catch(() => null),
       layoutUrl
         ? fetchCropLayout(layoutUrl).catch(() => null)
         : Promise.resolve(null),
     ])
-    if (!stillCurrent()) return
+    if (!active || reviewItem.value.review_item_id !== startedItemId) return
     stepRubric.value = loaded ?? null
     stepCropLayout.value = layout
   },
@@ -99,6 +101,7 @@ watch(
 )
 
 const stepMarks = computed<StepMark[]>(() => {
+  if (props.annotations) return props.annotations.steps
   const item = reviewItem.value
   if (!hasStepMarks(item)) return []
   const draft = draftStore.drafts[reviewDraftKey(item)]
@@ -110,7 +113,7 @@ const stepMarks = computed<StepMark[]>(() => {
 })
 const stepMarksMissing = computed(() => stepMarks.value.filter((m) => m.box === null))
 const cropStepMarks = computed<StepMark[]>(() => {
-  const layout = stepCropLayout.value
+  const layout = props.annotations ? props.annotations.cropLayout : stepCropLayout.value
   if (!layout?.length) return []
   return stepMarks.value
     .map((m) => (m.box ? { ...m, box: pageBoxToCropRect(m.box, layout) } : m))
@@ -121,6 +124,7 @@ const pageStepMarks = computed<StepMark[]>(() => {
   return stepMarks.value.filter((m) => m.box?.page === page)
 })
 const stepActiveKey = computed(() => {
+  if (props.annotations) return null
   const focus = reviewQueue.stepMarkFocus
   return focus && focus.reviewItemId === reviewItem.value.review_item_id
     ? focus.stepKey
@@ -136,8 +140,9 @@ function onStepSelect(key: string): void {
 const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => {
   const item = reviewItem.value
   const media = item.media
+  const annotated = props.annotations ? cropStepMarks.value.length > 0 : media.crop_layout_url && hasStepMarks(item)
   return {
-    crop: props.hideCropOutline || (media.crop_layout_url && hasStepMarks(item))
+    crop: props.hideCropOutline || annotated
       ? cropUrlWithoutOutline(media.crop_url)
       : media.crop_url,
     original_front: media.original_front_url,
@@ -165,7 +170,6 @@ const errorMessage = computed(() => {
 })
 
 const naturalSize = ref({ width: 0, height: 0 })
-const marksVisible = ref(true)
 const sessionResults = shallowRef<ResultsCenterResponse | null>(null)
 const regionWorkspace = shallowRef<RegionWorkspace | null>(null)
 let marksGeneration = 0
@@ -305,11 +309,17 @@ function releaseDragging(): void {
 }
 
 function onCanvasKeydown(event: KeyboardEvent): void {
-  if (event.target !== event.currentTarget) return
+  if (event.defaultPrevented || event.target !== event.currentTarget || event.ctrlKey || event.altKey || event.metaKey) return
+  let key = event.key.toLowerCase()
+  if (props.wasdShortcuts && key !== 'enter') {
+    if (!event.shiftKey) return
+    key = wasdPanKeys[key] ?? ''
+  }
   let handled = true
-  switch (event.key.toLocaleLowerCase()) {
+  switch (key) {
     case 'enter':
-      if (props.expandable !== false) emit('expand')
+      if (props.expandable === false) return
+      emit('expand')
       break
     case 'arrowleft':
       viewer.panBy({ x: -32, y: 0 })
@@ -404,6 +414,7 @@ onBeforeUnmount(() => {
         v-if="isOriginalSource || cropStepMarks.length"
         type="button"
         :aria-pressed="marksVisible"
+        :aria-keyshortcuts="wasdShortcuts ? 'M' : undefined"
         @click="marksVisible = !marksVisible"
       >批改标记</button>
     </div>
@@ -414,7 +425,8 @@ onBeforeUnmount(() => {
       class="review-evidence-canvas"
       :class="{ 'is-dragging': isDragging }"
       tabindex="0"
-      :aria-label="`当前题 ${reviewItem.question_id} 的答卷图片画布，可拖动或用方向键查看`"
+      :aria-label="`${sourceLabel}图片，可拖动或用${wasdShortcuts ? ' Shift + W/A/S/D ' : '方向键'}查看`"
+      :aria-keyshortcuts="wasdShortcuts ? 'Shift+W Shift+A Shift+S Shift+D' : undefined"
       @keydown="onCanvasKeydown"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
@@ -457,14 +469,14 @@ onBeforeUnmount(() => {
             :marks="pageStepMarks"
             :missing="stepMarksMissing"
             :active-key="stepActiveKey"
-            :interactive="true"
+            :interactive="!annotations"
             @hover="onStepHover"
             @select="onStepSelect"
           />
         </div>
       </div>
       <div
-        v-else-if="marksVisible && cropStepMarks.length"
+        v-else
         :key="imageRenderKey"
         class="review-evidence-crop"
         :style="{ transform: viewer.transform.value }"
@@ -480,27 +492,15 @@ onBeforeUnmount(() => {
           @error="onImageError"
         >
         <StepMarksLayer
+          v-if="marksVisible && cropStepMarks.length"
           :marks="cropStepMarks"
           :missing="stepMarksMissing"
           :active-key="stepActiveKey"
-          :interactive="true"
+          :interactive="!annotations"
           @hover="onStepHover"
           @select="onStepSelect"
         />
       </div>
-      <img
-        v-else
-        :key="imageRenderKey"
-        :src="sourceUrl ?? undefined"
-        :data-load-key="imageRenderKey"
-        :alt="`${item.student_name} 的${sourceLabel}`"
-        :style="{ transform: viewer.transform.value }"
-        :class="{ 'is-unavailable': viewer.loadState.value === 'error' }"
-        draggable="false"
-        decoding="async"
-        @load="onImageLoad"
-        @error="onImageError"
-      >
       <p v-if="viewer.loadState.value === 'loading'" class="review-evidence-state">
         正在读取图片…
       </p>

@@ -30,6 +30,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import ReviewStepRecord from '../review/ReviewStepRecord.vue'
 import PaperMarksLayer from './PaperMarksLayer.vue'
 import PaperQuestionFocus from './PaperQuestionFocus.vue'
+import StepMarksLayer from './StepMarksLayer.vue'
 import {
   buildStepMarks,
   hasStepMarks,
@@ -80,6 +81,8 @@ const page = ref<PageRole>('front')
 const scale = ref(1)
 const view = ref<'question' | 'page'>('question')
 const selectedItemKey = ref<string | null>(null)
+const paperScroll = ref<HTMLDivElement | null>(null)
+const paperImage = ref<HTMLImageElement | null>(null)
 const paperList = ref<HTMLOListElement | null>(null)
 
 const workspace = ref<RegionWorkspace | null>(null)
@@ -140,10 +143,6 @@ const marks = computed<PaperMark[]>(() => {
   )
 })
 
-const marksOnPage = computed(() => (
-  marks.value.filter((mark) => mark.page === page.value)
-))
-
 function pageTotal(role: PageRole): number | null {
   const mappedItems = new Set(marks.value.flatMap((mark) => mark.items.map((item) => item.review_item_id)))
   if (props.items.some((item) => !mappedItems.has(item.review_item_id))) return null
@@ -163,11 +162,6 @@ const markByItem = computed(() => {
   return map
 })
 
-// 没有题框时不逐题提示。
-const hasAnyMark = computed(() => props.items.some(
-  (item) => markByItem.value.has(item.review_item_id),
-))
-
 const unexpectedIds = computed(() => {
   const peers = props.results.students.filter(
     (peer) => (peer.class_name ?? '') === (props.student.class_name ?? '')
@@ -184,34 +178,6 @@ const selectedItem = computed(() => (
   ) ?? null
 ))
 
-const stepReviewItem = ref<ResolvedReviewItem | null>(null)
-const stepRubric = ref<ReviewRubricSection | null>(null)
-let stepMarkRequest = 0
-watch(selectedItem, (item) => {
-  stepReviewItem.value = null
-  stepRubric.value = null
-  if (!item) return
-  const request = ++stepMarkRequest
-  const data = studentPaperDataFor(props.results)
-  void Promise.all([
-    data.items(item.question_id).then(
-      (items) => items.find((entry) => entry.review_item_id === item.review_item_id) ?? null,
-      () => null,
-    ),
-    data.rubric(item.question_id).catch(() => null),
-  ]).then(([loaded, rubric]) => {
-    if (request !== stepMarkRequest) return
-    stepReviewItem.value = loaded && hasStepMarks(loaded) ? loaded : null
-    stepRubric.value = rubric
-  })
-}, { immediate: true })
-
-const panelStepMarks = computed<StepMark[]>(() => {
-  const it = stepReviewItem.value
-  if (!it) return []
-  return buildStepMarks(it, stepRubric.value, teacherStepsFor(it))
-})
-
 const selectedMark = computed(() => (
   selectedItemKey.value === null
     ? null
@@ -219,7 +185,7 @@ const selectedMark = computed(() => (
 ))
 
 const highlightedItemKeys = computed(() => new Set(
-  (selectedMark.value?.items ?? []).map((item) => item.review_item_id),
+  (props.imported ? selectedMark.value?.items ?? [] : []).map((item) => item.review_item_id),
 ))
 
 const deduction = ref<{
@@ -279,6 +245,17 @@ const reviewContext = ref<{
 }>({ key: null, state: 'idle', item: null, rubric: null, rubricFailed: false })
 let reviewContextRequest = 0
 let activeReviewRead: { results: ResultsCenterResponse; itemId: string; promise: Promise<boolean> } | null = null
+
+const panelStepMarks = computed<StepMark[]>(() => {
+  const { item, rubric } = reviewContext.value
+  if (!item || item.review_item_id !== selectedItemKey.value || !hasStepMarks(item)) return []
+  return buildStepMarks(item, rubric, teacherStepsFor(item))
+})
+const pageStepMarks = computed(() => panelStepMarks.value.filter((mark) => mark.box?.page === page.value))
+
+const importedMarksOnPage = computed(() => props.imported
+  ? marks.value.filter((mark) => mark.page === page.value)
+  : [])
 
 // 左侧「本题」视图：选中题有裁剪图时默认展示；整页视图由「看整页」显式进入。
 const focusCropUrl = computed(() => reviewContext.value.item?.media.crop_url ?? null)
@@ -527,11 +504,31 @@ function scrollToSelectedRow(): void {
 }
 
 function scrollToSelectedMark(): void {
-  const mark = selectedItemKey.value ? markByItem.value.get(selectedItemKey.value) : null
-  if (mark) {
-    document.getElementById(`paper-mark-${mark.key}`)
-      ?.scrollIntoView?.({ block: 'center', inline: 'center' })
+  const mark = selectedMark.value
+  if (props.imported) {
+    if (mark) {
+      document.getElementById(`paper-mark-${mark.key}`)
+        ?.scrollIntoView?.({ block: 'center', inline: 'center' })
+    }
+    return
   }
+  const image = paperImage.value
+  const scroller = paperScroll.value
+  if (!image?.naturalWidth || !scroller) return
+  const box = pageStepMarks.value[0]?.box ?? (mark?.page === page.value
+    ? { x: mark.left / 100, y: mark.top / 100, w: mark.width / 100, h: mark.height / 100 }
+    : null)
+  if (!box) return
+  scroller.scrollTo({
+    left: (box.x + box.w / 2) * image.offsetWidth - scroller.clientWidth / 2,
+    top: (box.y + box.h / 2) * image.offsetHeight - scroller.clientHeight / 2,
+  })
+}
+
+function showFullPage(): void {
+  const firstBox = panelStepMarks.value.find((mark) => mark.box)?.box
+  if (firstBox && pageStepMarks.value.length === 0) page.value = firstBox.page
+  view.value = 'page'
 }
 
 function selectItem(item: ResultsCenterItem): void {
@@ -659,7 +656,7 @@ watch(markByItem, () => {
             :disabled="!hasNextItem"
             @click="stepSelectedItem(1)"
           >下一题 →</button>
-          <button type="button" @click="view = 'page'">看整页</button>
+          <button type="button" @click="showFullPage">看整页</button>
         </div>
         <template v-else>
           <div v-if="hasFocusCrop" class="paper-viewer__pages" role="group" aria-label="返回本题">
@@ -694,7 +691,7 @@ watch(markByItem, () => {
           >放大</button>
           <output>{{ Math.round(scale * 100) }}%</output>
         </div>
-        <p v-if="showQuestionView" class="paper-viewer__hint">↑/↓ 切换题目</p>
+        <p v-if="showQuestionView || !imported" class="paper-viewer__hint">↑/↓ 切换题目</p>
         <p v-else class="paper-viewer__legend">
           <i class="is-full"></i>满分
           <i class="is-partial"></i>部分得分
@@ -703,7 +700,7 @@ watch(markByItem, () => {
           <b class="paper-mark__review">待复核</b>
         </p>
       </div>
-      <div class="paper-viewer__scroll">
+      <div ref="paperScroll" class="paper-viewer__scroll">
         <template v-if="showQuestionView">
           <PaperQuestionFocus
             v-if="reviewContext.item"
@@ -720,21 +717,24 @@ watch(markByItem, () => {
             :style="{ width: `${scale * 100}%` }"
           >
             <img
+              ref="paperImage"
               :src="pageUrl!"
               :alt="`原卷${page === 'front' ? '正面' : '反面'}`"
               @load="scrollToSelectedMark"
               @error="imageFailed[page] = true"
             >
             <PaperMarksLayer
-              :marks="marksOnPage"
+              v-if="imported"
+              :marks="importedMarksOnPage"
               :selected-item-key="selectedItemKey"
               @select-item="selectItemFocused"
             />
+            <StepMarksLayer v-else-if="pageStepMarks.length" :marks="pageStepMarks" />
           </div>
           <p v-else class="paper-panel__note">
             {{ imported ? (workspaceState === 'loading' ? '正在读取答题卡…' : '这一面答题卡无法读取。请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。') : '原卷页暂时无法读取；原卷清理后只保留分数和作答记录。' }}
           </p>
-          <p v-if="workspaceState === 'error'" class="paper-panel__note">
+          <p v-if="imported && workspaceState === 'error'" class="paper-panel__note">
             题框读取失败，仅显示原卷
           </p>
         </template>
@@ -745,7 +745,7 @@ watch(markByItem, () => {
         <button
           type="button"
           class="paper-list__row"
-          :class="{ 'is-selected': highlightedItemKeys.has(item.review_item_id) }"
+          :class="{ 'is-selected': selectedItemKey === item.review_item_id || highlightedItemKeys.has(item.review_item_id) }"
           :aria-expanded="selectedItemKey === item.review_item_id"
           :data-status="item.score_status"
           @click="selectItemFocused(item)"
@@ -768,7 +768,7 @@ watch(markByItem, () => {
             意外失分
           </span>
           <span
-            v-if="!markByItem.has(item.review_item_id) && hasAnyMark"
+            v-if="imported && marks.length && !markByItem.has(item.review_item_id)"
             class="paper-list__tag is-muted"
           >卷面未框选</span>
         </button>

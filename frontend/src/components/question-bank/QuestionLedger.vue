@@ -90,19 +90,21 @@ function collapseOnBlank(event: MouseEvent) {
       </div>
     </header>
 
-    <div v-if="store.selectedCount" class="qb-selection-bar" role="status">
-      <span>
+    <div class="qb-selection-bar" :class="{ 'is-empty': !store.selectedCount }">
+      <span role="status">
         已选 <strong>{{ store.selectedCount }}</strong> 题
         <template v-if="store.hiddenSelectionCount">，其中 {{ store.hiddenSelectionCount }} 题在其他页</template>
       </span>
       <span class="qb-selection-bar__actions">
         <AppButton
           variant="primary"
+          size="small"
+          :disabled="!store.selectedCount"
           @click="addSelectionToAssembly"
         >
           加入试卷篮
         </AppButton>
-        <AppButton type="button" variant="ghost" size="small" @click="store.clearSelection">清空选择</AppButton>
+        <AppButton type="button" variant="ghost" size="small" :disabled="!store.selectedCount" @click="store.clearSelection">清空选择</AppButton>
       </span>
     </div>
 

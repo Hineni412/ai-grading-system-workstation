@@ -261,7 +261,6 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
           @click="emit('selectQuestion', question.question_id)">
           <i class="review-question-chip__dot" aria-hidden="true"></i>
           <strong>{{ question.question_id }}</strong><span v-if="pendingCount(question)">剩 {{ pendingCount(question) }}</span>
-          <i class="review-question-chip__progress"><i :style="{ width: `${(question.teacher_confirmed_count ?? 0) / (question.total_count || 1) * 100}%` }" /></i>
         </button>
       </nav>
       <AppButton variant="secondary" size="small" type="button" class="review-question-next" :disabled="!questions.some(q => pendingCount(q) > 0)" @click="nextPendingQuestion">下一道待处理 ›</AppButton>

@@ -2135,16 +2135,17 @@ class QuestionBankReadService:
             filters,
             current_knowledge=self.current_knowledge,
         )
-        source_cache: dict[QuestionReadFilters, tuple[str, list[Any]]] = {}
+        source_cache: dict[QuestionReadFilters, tuple[str, list[Any], dict[int, list[int]]]] = {}
 
         def facet_source(
             **excluded_dimension: object,
-        ) -> tuple[str, list[Any]]:
+        ) -> tuple[str, list[Any], dict[int, list[int]]]:
             facet_filters = replace(filters, **excluded_dimension)
             if facet_filters in source_cache:
                 return source_cache[facet_filters]
             joins, where, params = self._read_filter_parts(facet_filters, taxonomy_expansions=taxonomy_expansions)
             where_sql = "WHERE " + " AND ".join(where) if where else ""
+            scope = _ACTIVE_READ_SCOPE.get()
             result = (
                 " ".join(
                     [
@@ -2162,6 +2163,7 @@ class QuestionBankReadService:
                     ]
                 ),
                 params,
+                scope.duplicate_groups if scope is not None and facet_filters.collapse_duplicates else {},
             )
             source_cache[facet_filters] = result
             return result
@@ -2195,7 +2197,7 @@ class QuestionBankReadService:
         }
 
         if "解答题" in filters.question_types or filters.essay_terms:
-            sources["essay_terms"] = facet_source(**({"essay_terms": ()} if filters.essay_mode == "all" else {}))
+            sources["essay_terms"] = facet_source(essay_terms=())
         tag_specs = {
             "exam_scopes": ("exam_scope", None),
             "curriculum_sections": ("curriculum_section", None),
@@ -2218,7 +2220,7 @@ class QuestionBankReadService:
         # Each facet excludes only its own selection. Most facets share the
         # same source, so read its tags/columns once within this snapshot.
         grouped: dict[tuple[str, tuple[Any, ...]], list[str]] = {}
-        for name, (sql, params) in sources.items():
+        for name, (sql, params, _duplicates) in sources.items():
             grouped.setdefault((sql, tuple(params)), []).append(name)
         current_knowledge = self.current_knowledge
         from question_bank.services.question_projection import attach_projection
@@ -2293,12 +2295,25 @@ class QuestionBankReadService:
                                 node = current_knowledge.node(item["value"])
                                 item["label"] = node.display_name if node else item["value"]
                     elif name == "essay_terms":
+                        from question_bank.services.essay_tasks import add_filter
+
+                        # Match tasks on each question before counting its duplicate group once.
+                        _, _, duplicate_groups = sources[name]
+                        duplicate_members = {member: representative for representative, members in duplicate_groups.items()
+                                             for member in members}
+                        selected_where: list[str] = []
+                        selected_params: list[Any] = []
+                        if filters.essay_mode == "any":
+                            add_filter(selected_where, selected_params, filters.essay_terms, filters.essay_mode)
+                        selected = f" FILTER (WHERE {' AND '.join(selected_where)})" if selected_where else ""
                         whole = "AND h.whole=1" if filters.essay_mode == "all" else ""
                         result[name] = [dict(row) for row in conn.execute(
-                            f"WITH f AS ({sql}) SELECT h.term AS value,COUNT(DISTINCT f.id) AS count "
-                            "FROM f JOIN essay_task_records r ON r.question_id=f.id AND r.active=1 "
+                            f"WITH f AS ({sql}), members(id, group_id) AS ("
+                            "SELECT id, id FROM f UNION ALL SELECT CAST(key AS INTEGER), value FROM json_each(?)) "
+                            f"SELECT h.term AS value,COUNT(DISTINCT q.group_id){selected} AS count "
+                            "FROM members q JOIN essay_task_records r ON r.question_id=q.id AND r.active=1 "
                             f"JOIN essay_task_hits h ON h.record_id=r.id {whole} GROUP BY h.term ORDER BY h.term",
-                            params)]
+                            [*params, json.dumps(duplicate_members), *selected_params])]
                     elif name == "primary_sections":
                         result[name] = [
                             {"value": str(row["value"]), "count": int(row["count"])}

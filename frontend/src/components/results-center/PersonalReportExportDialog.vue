@@ -91,8 +91,15 @@ onBeforeUnmount(() => {
             :value="name">{{ formatClassName(name) }}</TCheckbox>
         </div>
         <div v-if="mode === 'pick'" class="pe-pick">
-          <input v-model="query" class="app-input" aria-label="搜索学生" placeholder="姓名、学号、班级或拼音首字母">
-          <div class="pe-chips"><button v-for="s in students.filter(s => picked.includes(s.student_id))" :key="s.student_id" type="button" @click="picked = picked.filter(id => id !== s.student_id)">{{ s.student_name }} <X :size="14" aria-hidden="true" /></button></div>
+          <div class="pe-pick-toolbar">
+            <input v-model="query" class="app-input" aria-label="搜索学生" placeholder="姓名、学号、班级或拼音首字母">
+            <div class="app-selected-strip pe-chips">
+              <button v-for="s in students.filter(s => picked.includes(s.student_id))" :key="s.student_id" type="button"
+                :aria-label="`移除 ${s.student_name}`" @click="picked = picked.filter(id => id !== s.student_id)">
+                {{ s.student_name }} <X :size="14" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
           <div class="pe-list"><div v-for="group in groups" :key="group.name"><div class="pe-group"><b>{{ formatClassName(group.name) }}（{{ group.students.length }} 人）</b><AppButton type="button" variant="ghost" size="small" @click="toggleClass(group)">全选 / 取消本班</AppButton></div>
             <TCheckbox v-for="s in group.students" :key="s.student_id" :checked="picked.includes(s.student_id)" @change="checked => picked = checked ? [...picked, s.student_id] : picked.filter(value => value !== s.student_id)" :value="s.student_id"> {{ s.student_name }} <span>{{ s.student_code }}</span></TCheckbox>
           </div></div>
@@ -112,5 +119,24 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .personal-export-dialog{font-size:var(--font-size-body)}
-fieldset{border:0;border-top:1px solid var(--color-border-default);padding:16px 0;margin:0}legend{float:left;width:100%;font-weight:var(--font-weight-semibold);margin-bottom:12px}label{display:inline-flex;gap:5px;align-items:center;margin:0 20px 10px 0}input{accent-color:var(--color-accent)}.pe-classes{clear:both;padding-top:8px}.pe-pick{clear:both}.pe-pick>.app-input{width:100%;margin-bottom:8px}.pe-list{max-height:200px;overflow:auto;border:1px solid var(--color-border-default);border-radius:6px}.pe-list label{margin:6px 10px;width:calc(50% - 20px);font-size:var(--font-size-dense)}.pe-list label span{color:var(--color-text-muted)}.pe-group{display:flex;justify-content:space-between;padding:6px 10px;background:var(--color-bg-subtle);font-size:var(--font-size-caption)}.pe-chips button{display:inline-flex;align-items:center;gap:4px}.pe-chips{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px}.pe-exams{clear:both;display:flex;flex-direction:column}.pe-exams label{display:flex;margin-right:0}.pe-exams span{margin-left:auto;font-size:var(--font-size-caption);color:var(--color-text-secondary)}.pe-summary{background:var(--color-bg-subtle);border-radius:6px;padding:12px;font-size:var(--font-size-dense)}.pe-filename{font-size:var(--font-size-caption);color:var(--color-text-muted);overflow-wrap:anywhere}.pe-error{color:var(--color-danger)}footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:12px}
+fieldset{border:0;border-top:1px solid var(--color-border-default);padding:16px 0;margin:0}legend{float:left;width:100%;font-weight:var(--font-weight-semibold);margin-bottom:12px}label{display:inline-flex;gap:5px;align-items:center;margin:0 20px 10px 0}input{accent-color:var(--color-accent)}.pe-classes{clear:both;padding-top:8px}.pe-pick{clear:both}.pe-list{max-height:200px;overflow:auto;border:1px solid var(--color-border-default);border-radius:6px}.pe-list label{margin:6px 10px;width:calc(50% - 20px);font-size:var(--font-size-dense)}.pe-list label span{color:var(--color-text-muted)}.pe-group{display:flex;justify-content:space-between;padding:6px 10px;background:var(--color-bg-subtle);font-size:var(--font-size-caption)}.pe-exams{clear:both;display:flex;flex-direction:column}.pe-exams label{display:flex;margin-right:0}.pe-exams span{margin-left:auto;font-size:var(--font-size-caption);color:var(--color-text-secondary)}.pe-summary{background:var(--color-bg-subtle);border-radius:6px;padding:12px;font-size:var(--font-size-dense)}.pe-filename{font-size:var(--font-size-caption);color:var(--color-text-muted);overflow-wrap:anywhere}.pe-error{color:var(--color-danger)}footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:12px}
+
+.pe-pick-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.pe-pick-toolbar > .app-input { width: min(16rem, 45%); min-width: 0; }
+.pe-chips { flex: 1; }
+.pe-chips button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  block-size: var(--space-6);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-tag);
+  background: var(--color-bg-subtle);
+  font-size: var(--font-size-caption);
+}
 </style>

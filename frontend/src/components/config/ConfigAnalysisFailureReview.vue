@@ -164,7 +164,7 @@ function toggleAnswer(): void {
               :key="questionId" :blocks="questionPreview.blocks" :fallback="question?.question_preview"
               :supplemental-image-urls="questionPreview.supplemental"
               :empty-label="questionAsset ? '' : '当前试卷来源未提供本题题面。'"
-              media-mode="detail" typeset-text
+              typeset-text
             />
           </div>
         </section>
@@ -178,11 +178,11 @@ function toggleAnswer(): void {
           <div v-if="answerOpen" class="failure-review__content failure-review__answer">
             <template v-if="answerMatch">
               <QuestionContentRenderer v-if="answerMatch.index > 0"
-                :blocks="answerBlocks.slice(0, answerMatch.index)" media-mode="detail" typeset-text />
+                :blocks="answerBlocks.slice(0, answerMatch.index)" typeset-text />
               <div ref="matchedAnswer" tabindex="-1" class="failure-review__matched">
                 <strong>{{ answerMatch.byResult ? '参考答案中结论相同的段落' : '参考答案中的对应段落' }}</strong>
                 <QuestionContentRenderer :blocks="answerBlocks.slice(answerMatch.index, answerMatch.index + 1)"
-                  media-mode="detail" typeset-text />
+                  typeset-text />
               </div>
               <QuestionContentRenderer v-if="answerMatch.index + 1 < answerBlocks.length"
                 :blocks="answerBlocks.slice(answerMatch.index + 1)" :supplemental-image-urls="answerPreview.supplemental"
@@ -197,7 +197,7 @@ function toggleAnswer(): void {
               </p>
               <QuestionContentRenderer :key="questionId" :blocks="answerBlocks" :fallback="question?.answer_preview"
                 :supplemental-image-urls="answerPreview.supplemental"
-                empty-label="" image-alt="原参考答案" media-mode="detail" typeset-text />
+                empty-label="" image-alt="原参考答案" typeset-text />
             </template>
           </div>
         </section>
@@ -222,7 +222,7 @@ function toggleAnswer(): void {
             <div v-if="point" class="failure-review__point-context">
               <strong>{{ point.target || '本判定点' }}</strong>
               <QuestionContentRenderer v-if="point.requirement && point.requirement !== point.target" :fallback="point.requirement"
-                empty-label="" dense />
+                empty-label="" />
             </div>
             <dl v-if="issue.expected || issue.actual || issue.references.length" class="failure-review__values">
               <div v-if="issue.expected"><dt>校验要求</dt><dd>{{ issue.expected }}</dd></div>

@@ -265,25 +265,27 @@ function selectStage(id: ScanStageId): void {
                   <strong>{{ rowDisplayName(entry.row) }}</strong>
                   <span class="scan-review-item__tag" :data-kind="entry.row.item.discarded ? 'discarded' : entry.row.bucket">{{ rowStatusLabel(entry.row) }}</span>
                 </span>
-                <small class="scan-review-item__meta">
-                  {{ itemSourceLabel(entry.row.item) || (entry.row.targetType === 'group' ? '答卷' : '异常答卷') }}<template v-if="entry.row.targetType === 'group' && !entry.row.item.assignment_locked"> · {{ matchMethodLabel(entry.row.item) }}</template>
-                </small>
-                <small v-if="pendingPickName(entry.row)" class="scan-review-item__pick">已选：{{ pendingPickName(entry.row) }}</small>
+                <span class="scan-review-item__meta-line">
+                  <small class="scan-review-item__meta">
+                    {{ itemSourceLabel(entry.row.item) || (entry.row.targetType === 'group' ? '答卷' : '异常答卷') }}<template v-if="entry.row.targetType === 'group' && !entry.row.item.assignment_locked"> · {{ matchMethodLabel(entry.row.item) }}</template>
+                  </small>
+                  <small v-if="pendingPickName(entry.row)" class="scan-review-item__pick" :title="pendingPickName(entry.row)">已选：{{ pendingPickName(entry.row) }}</small>
+                </span>
               </button>
             </template>
           </div>
-          <div
-            v-if="selectedMatches.length || store.busyAction === 'decisions' || savingDecisionCount || decisionNotice"
-            class="scan-review-footer"
-          >
-            <div v-if="selectedMatches.length || store.busyAction === 'decisions'" class="scan-stage__actions scan-match-actions">
-              <AppButton variant="secondary" data-match-selected :disabled="!selectedMatches.length || !store.canEditDecisions || Boolean(store.busyAction)" @click="submitDecisions(selectedMatches, true)">
-                {{ store.busyAction === 'decisions' ? '正在保存…' : `一键匹配（${selectedMatches.length} 项）` }}
+          <div class="scan-review-footer">
+            <div class="scan-match-actions">
+              <AppButton variant="secondary" size="small" data-match-selected
+                :disabled="!selectedMatches.length || !store.canEditDecisions || Boolean(store.busyAction)" @click="submitDecisions(selectedMatches, true)">
+                {{ store.busyAction === 'decisions' ? '正在保存…' : selectedMatches.length ? `一键匹配（${selectedMatches.length} 项）` : '一键匹配' }}
               </AppButton>
-              <span>重复归属的项会保留待处理</span>
+              <AppHelpTooltip label="一键匹配说明"><p>重复归属的项会保留待处理。</p></AppHelpTooltip>
             </div>
-            <p v-if="savingDecisionCount" class="scan-decision-state" role="status">正在保存 {{ savingDecisionCount }} 项，请稍候…</p>
-            <p v-else-if="decisionNotice" data-match-result :class="decisionFailed ? 'scan-match-conflict' : 'scan-decision-state'" :role="decisionFailed ? 'alert' : 'status'">{{ decisionNotice }}</p>
+            <div class="scan-match-feedback" :tabindex="savingDecisionCount || decisionNotice ? 0 : undefined">
+              <p v-if="savingDecisionCount" class="scan-decision-state" role="status">正在保存 {{ savingDecisionCount }} 项，请稍候…</p>
+              <p v-else-if="decisionNotice" data-match-result :class="decisionFailed ? 'scan-match-conflict' : 'scan-decision-state'" :role="decisionFailed ? 'alert' : 'status'">{{ decisionNotice }}</p>
+            </div>
           </div>
         </nav>
         <section class="scan-review-detail" aria-live="polite">
@@ -489,4 +491,32 @@ function selectStage(id: ScanStageId): void {
 
 <style scoped>
 .scan-enhancement-option { display:flex; align-items:center; gap:var(--space-2); }
+.scan-review-item__meta-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.scan-review-item__meta { min-width: 0; }
+.scan-review-item__pick {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scan-match-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.scan-match-feedback {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-body);
+  block-size: 2lh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.scan-match-feedback p { margin: 0; }
 </style>

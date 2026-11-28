@@ -48,12 +48,16 @@ class JobContext:
         Callable[[dict[str, Any]], tuple[JobRecord, bool]] | None
     ) = None
 
-    def report(self, progress: float, stage: str, detail: str = "") -> None:
+    def report(
+        self, progress: float, stage: str, detail: str = "", *,
+        result: dict[str, Any] | None = None,
+    ) -> None:
         self.store.update_progress(
             self.job_id,
             progress=progress,
             stage=stage,
             detail=detail,
+            result=result,
         )
 
     @property

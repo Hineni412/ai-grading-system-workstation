@@ -76,13 +76,15 @@ function optionalQuestionLimit(event: Event): number | null {
       <span>已选 {{ studentIds.length }} 人</span>
     </header>
     <div class="paper-sheet-body">
-      <div v-if="selectedStudents.length" class="paper-name-chips">
-        <span v-for="student in shownStudents" :key="student.id" class="paper-name-chip">
-          {{ student.name }}
-          <AppIconButton size="compact" type="button" :label="`移除${student.name}`" @click="emit('remove-student', student.id)">
-            <X :size="16" aria-hidden="true" />
-          </AppIconButton>
-        </span>
+      <div class="paper-selected-students">
+        <div class="app-selected-strip paper-name-chips">
+          <span v-for="student in shownStudents" :key="student.id" class="paper-name-chip">
+            {{ student.name }}
+            <AppIconButton size="compact" type="button" :label="`移除${student.name}`" @click="emit('remove-student', student.id)">
+              <X :size="16" aria-hidden="true" />
+            </AppIconButton>
+          </span>
+        </div>
         <AppButton v-if="selectedStudents.length > namePreviewCount" size="small" variant="ghost"
           :aria-expanded="namesExpanded" @click="namesExpanded = !namesExpanded">
           {{ namesExpanded ? '收起名单' : `另有 ${hiddenCount} 人` }}
@@ -260,24 +262,23 @@ function optionalQuestionLimit(event: Event): number | null {
   scroll-padding-block: var(--space-2);
   padding: var(--space-2) var(--space-4);
 }
-.paper-name-chips {
+.paper-selected-students {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
-  padding-block: var(--space-1) var(--space-2);
 }
+.paper-name-chips { flex: 1; }
+.paper-selected-students > .app-button { flex: none; }
+
 .paper-name-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  max-width: 100%;
   min-height: var(--space-6);
   padding-inline-start: var(--space-2);
   background: var(--color-bg-subtle);
   border-radius: var(--radius-tag);
   font-size: var(--font-size-caption);
-  overflow-wrap: anywhere;
 }
 .paper-range {
   padding-bottom: var(--space-2);

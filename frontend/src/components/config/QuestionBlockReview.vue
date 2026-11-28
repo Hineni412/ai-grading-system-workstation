@@ -938,9 +938,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                     :blocks="textBlocks(question, 'answer')"
                     :fallback="question.answer_preview"
                     empty-label="答案内容暂未识别。"
-                    media-mode="review"
                     typeset-text
-                    dense
                   />
                 </div>
                 <div class="question-review__answer-actions">

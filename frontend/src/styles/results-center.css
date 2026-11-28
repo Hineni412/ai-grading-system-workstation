@@ -587,13 +587,14 @@
   align-items: center;
   gap: var(--space-1) var(--space-4);
   padding: var(--space-1) 0 var(--space-3);
-  padding-inline-end: calc(var(--control-height-default) + var(--space-5));
   border-bottom: var(--border-width) solid var(--border);
 }
 
 .results-drawer__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: var(--space-2);
   margin-inline-start: auto;
 }

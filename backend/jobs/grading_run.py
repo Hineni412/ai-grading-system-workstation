@@ -22,6 +22,14 @@ class GradingServiceFactory(Protocol):
         ...
 
 
+class GradingProgressReporter(Protocol):
+    def __call__(
+        self, progress: float, stage: str, detail: str, /, *,
+        result: dict[str, Any] | None = None,
+    ) -> None:
+        ...
+
+
 def run_grading_job(
     *,
     db: GradingRepositoryAccess,
@@ -32,7 +40,7 @@ def run_grading_job(
     question_bank_db_path: Path | None,
     llm_client_factory: Callable[[], Any],
     service_factory: GradingServiceFactory = GradingService,
-    report: Callable[[float, str, str], None] | None = None,
+    report: GradingProgressReporter | None = None,
     grading_mode: str = "ai",
     scan_batch_id: str | None = None,
     failed_only: bool = False,
@@ -70,6 +78,7 @@ def run_grading_job(
     }
     state = "running"
     last_event: dict[str, Any] = {}
+    phase_progress: dict[str, Any] | None = None
     _report(report, 0.03, "grading_starting", "正在建立本次批改队列")
 
     for event in service.run_session_grading(
@@ -107,12 +116,14 @@ def run_grading_job(
             summary["failed"] += 1
             _report_saving_progress(report, event)
         elif event_type == "grading_progress":
-            _report(
-                report,
-                float(event.get("progress") or 0.08),
-                str(event.get("stage") or "grading_running"),
-                str(event.get("message") or "正在批改答卷"),
-            )
+            if phase_progress is None:
+                phase_progress = {"run_id": event["run_id"]}
+            phase_progress[event["phase"]] = {"processed": event["processed"], "total": event["total"]}
+            if report is not None:
+                report(
+                    event["progress"], event["stage"], event["message"],
+                    result={"phase_progress": phase_progress},
+                )
         elif event_type == "paper_skipped":
             summary["skipped"] += 1
         elif event_type == "paper_conflict":
@@ -168,6 +179,7 @@ def run_grading_job(
         "summary": summary,
         "remaining": remaining,
         "last_event": last_event,
+        "phase_progress": phase_progress,
         # 账本（附加层）写入失败不影响成绩；这里把警告透传给任务结果。
         "run_record_write_failed": bool(
             last_event.get("run_record_write_failed")

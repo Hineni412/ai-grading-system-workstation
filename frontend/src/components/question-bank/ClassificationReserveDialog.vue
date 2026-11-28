@@ -238,8 +238,11 @@ onBeforeUnmount(() => {
       <nav class="qb-focus-nav" aria-label="本次分类建议">
         <p class="qb-focus-nav__caption">{{ publishable.length }} 组可确认 · 请逐组核对</p>
         <button v-for="group in groups" :key="group.id" type="button" :class="{ 'is-active': current?.id === group.id }" :aria-pressed="current?.id === group.id" @click="activeGroup = group.id">
-          <span>{{ group.name || '继续储备' }}</span><small>{{ group.action === 'new' ? '新增建议' : group.action === 'existing' ? '归入已有' : group.action === 'not_applicable' ? '无需关键步骤' : '等待新证据' }} · {{ group.question_count }} 题</small>
-          <span v-if="selected.includes(group.id)" class="qb-selection-note">已勾选</span>
+          <span class="qb-classification-group-title">
+            <span>{{ group.name || '继续储备' }}</span>
+            <span class="qb-selection-note" :class="{ 'is-hidden': !selected.includes(group.id) }">已勾选</span>
+          </span>
+          <small>{{ group.action === 'new' ? '新增建议' : group.action === 'existing' ? '归入已有' : group.action === 'not_applicable' ? '无需关键步骤' : '等待新证据' }} · {{ group.question_count }} 题</small>
         </button>
       </nav>
       <section v-if="current" class="qb-focus-detail">
@@ -269,3 +272,16 @@ onBeforeUnmount(() => {
     </template>
   </AppDialog>
 </template>
+
+<style scoped>
+.qb-classification-group-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.qb-selection-note { white-space: nowrap; }
+.qb-selection-note.is-hidden { visibility: hidden; }
+</style>

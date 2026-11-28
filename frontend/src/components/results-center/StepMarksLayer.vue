@@ -52,6 +52,10 @@ function chipText(mark: StepMark): string {
   return shortNote(mark)
 }
 
+function markTitle(mark: StepMark): string {
+  return [mark.labelPrefix, mark.fullText || mark.goal || chipText(mark)].filter(Boolean).join(' ')
+}
+
 // 估算批注条宽度（px）：去掉 latex 记号按字符宽估，封顶 240。
 function estimateChipWidth(text: string): number {
   const latexGroups = (text.match(/\$[^$]*\$/g) ?? []).length
@@ -90,7 +94,7 @@ const placed = computed<Placed[]>(() => {
   const taken: RectPx[] = [...badges]
   return boxed.map((mark, i) => {
     const box = boxes[i]!
-    const text = chipText(mark)
+    const text = [mark.labelPrefix, chipText(mark)].filter(Boolean).join(' ')
     const chipW = estimateChipWidth(text)
     const candidates: RectPx[] = [
       { x: box.x + box.w + 6, y: box.y + 1, w: chipW, h: CHIP_H },
@@ -147,7 +151,7 @@ const onHover = (key: string | null) => {
           'is-faded': activeKey !== null && activeKey !== undefined && !isActive(p.mark.key),
         }]"
         :style="pxStyle(p.box)"
-        :title="p.mark.fullText || p.mark.goal"
+        :title="markTitle(p.mark)"
         :tabindex="interactive ? 0 : -1"
         @click.stop="onSelect(p.mark.key)"
         @mouseenter="onHover(p.mark.key)"
@@ -165,7 +169,7 @@ const onHover = (key: string | null) => {
         class="smp-label"
         :class="`is-${p.mark.tone}`"
         :style="pxStyle(p.chip)"
-        :title="p.mark.fullText || p.mark.goal"
+        :title="markTitle(p.mark)"
         :tabindex="interactive ? 0 : -1"
         @click.stop="onSelect(p.mark.key)"
         @mouseenter="onHover(p.mark.key)"
@@ -179,11 +183,13 @@ const onHover = (key: string | null) => {
         :key="`missing-${mark.key}`"
         type="button"
         class="smp-badge smp-badge--inline is-danger"
-        :title="mark.fullText || mark.goal"
+        :class="{ 'smp-badge--part': mark.labelPrefix }"
+        :title="markTitle(mark)"
+        :tabindex="interactive ? 0 : -1"
         @click.stop="onSelect(mark.key)"
         @mouseenter="onHover(mark.key)"
         @mouseleave="onHover(null)"
-      >{{ mark.index }}</button>
+      >{{ mark.labelPrefix }}{{ mark.index }}</button>
     </div>
   </div>
 </template>
@@ -227,6 +233,11 @@ const onHover = (key: string | null) => {
 .smp-badge--inline {
   position: static;
   display: inline-grid;
+}
+.smp-badge--part {
+  width: auto;
+  padding-inline: 4px;
+  border-radius: 4px;
 }
 .smp-label {
   position: absolute;

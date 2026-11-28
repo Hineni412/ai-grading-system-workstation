@@ -16,6 +16,7 @@ interface SheetContentProps extends DialogContentProps {
   class?: HTMLAttributes["class"]
   overlayClass?: HTMLAttributes["class"]
   side?: "top" | "right" | "bottom" | "left"
+  showClose?: boolean
 }
 
 defineOptions({
@@ -24,10 +25,11 @@ defineOptions({
 
 const props = withDefaults(defineProps<SheetContentProps>(), {
   side: "right",
+  showClose: true,
 })
 const emits = defineEmits<DialogContentEmits>()
 
-const delegatedProps = reactiveOmit(props, "class", "overlayClass", "side")
+const delegatedProps = reactiveOmit(props, "class", "overlayClass", "side", "showClose")
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
 </script>
@@ -52,7 +54,9 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     >
       <slot />
 
-      <DialogClose as-child><AppIconButton label="关闭" icon="close" class="absolute top-1.5 right-4" /></DialogClose>
+      <DialogClose v-if="showClose" as-child>
+        <AppIconButton label="关闭" icon="close" class="absolute top-1.5 right-4" />
+      </DialogClose>
     </DialogContent>
   </DialogPortal>
 </template>

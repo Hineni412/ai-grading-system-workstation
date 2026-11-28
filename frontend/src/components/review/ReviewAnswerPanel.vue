@@ -252,7 +252,6 @@ watch(
             :fallback="preview.text"
             empty-label="此题尚无可预览的原题内容"
             image-alt="原题配图"
-            media-mode="detail"
             typeset-text
           />
         </template>

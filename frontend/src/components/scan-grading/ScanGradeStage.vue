@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import type {
+  GradingPhaseCount,
   GradingPlanMetrics,
   SelectableGradingMode,
 } from '../../api/scan-grading'
@@ -12,7 +13,7 @@ import { jobApi, TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import type { ReportPipelineStatus } from '../../api/report-pipeline'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
-import { BorderBeam } from '@/components/ui/border-beam'
+import StatusBadge, { type StatusTone } from '../design-system/StatusBadge.vue'
 import { useJobStore } from '../../stores/jobs'
 import { useScanGradingStore } from '../../stores/scan-grading'
 import { useConfirm } from '../../composables/useConfirm'
@@ -168,42 +169,95 @@ const canConfirmPlan = computed(() => Boolean(
 const runProcessed = computed(() => {
   return store.gradingRun ? processedGradingPapers(store.gradingRun) : 0
 })
-const runProgress = computed(() => {
-  return Math.round((store.gradingRun?.progress ?? 0) * 100)
+const runStatusTone = computed<StatusTone>(() => {
+  const state = store.gradingState
+  if (state === 'failed') return 'danger'
+  if (['paused', 'interrupted', 'cancelled', 'pause_requested', 'cancel_requested', 'partial', 'review_required'].includes(state)) return 'warning'
+  return store.gradingPresentation.active ? 'ai' : 'success'
 })
-const runProgressText = computed(() => {
-  const total = store.gradingRun?.counts.total ?? 0
-  if (total > 0) return `已处理 ${runProcessed.value} / ${total} 份答卷`
-  return store.gradingPresentation.label
+const runCounts = computed(() => {
+  const counts = store.gradingRun?.counts
+  if (!counts) return []
+  return [
+    { label: '已保存', count: counts.graded, tone: 'success' },
+    { label: '处理中', count: counts.grading, tone: 'ai' },
+    { label: '待批改', count: counts.pending, tone: 'neutral' },
+    { label: '跳过', count: counts.skipped, tone: 'warning' },
+    { label: '失败', count: counts.failed, tone: 'danger' },
+    { label: '归属冲突', count: counts.conflict, tone: 'warning' },
+  ].filter(({ count, label }) => count > 0 || label === '已保存')
 })
-const runProgressDetail = computed(() => {
-  if (!store.gradingPresentation.active || store.gradingState.endsWith('_requested')) {
-    return store.gradingPresentation.label
+
+const currentPhase = computed(() => {
+  if (!store.gradingPresentation.active) return null
+  if (store.gradingJob?.stage === 'grading_saving') return 'save'
+  const phases = store.gradingRun?.phase_progress
+  if (!phases?.objective) return 'queue'
+  if (phases.objective.processed < phases.objective.total) return 'objective'
+  if (!phases.subjective || phases.subjective.processed < phases.subjective.total) return 'subjective'
+  return 'save'
+})
+const stoppedPhaseLabel = computed(() => ({
+  paused: '已暂停', interrupted: '已中断', cancelled: '已停止', failed: '已停止',
+})[store.gradingState] ?? '已停止')
+
+interface RunPhase {
+  id: 'queue' | 'objective' | 'subjective' | 'save'
+  label: string
+  status: string
+  tone: StatusTone
+  count?: GradingPhaseCount
+  unit?: string
+  hint?: string
+}
+
+function modelPhase(id: 'objective' | 'subjective', label: string, unit: string, hint: string): RunPhase {
+  const run = store.gradingRun
+  const count = run?.phase_progress?.[id]
+  const current = currentPhase.value === id
+  const base = { id, label, unit, hint }
+  if (count?.total === 0 || (runTerminal.value && run?.counts.total && run.counts.skipped === run.counts.total)) {
+    return { ...base, status: '无需处理', tone: 'neutral' }
   }
-  const job = store.gradingJob
-  const detail = job?.detail.trim() ?? ''
-  const legacyTotal = detail.match(/^total=(\d+)$/i)
-  if (legacyTotal) return `批改队列已建立，共 ${legacyTotal[1]} 份答卷`
-  const stage = job?.stage ?? ''
-  const stageLabels: Record<string, string> = {
-    grading_starting: '正在建立本次批改队列',
-    grading_queue_ready: '批改队列已建立，正在准备识别作答',
-    grading_objective: '正在识别客观题作答',
-    grading_subjective: '正在批改主观题',
-    grading_saving: '正在保存批改成绩',
+  if (!count) {
+    if (current) return { ...base, status: '准备中', tone: 'ai' }
+    if (store.gradingPresentation.active) return { ...base, status: '待开始', tone: 'neutral' }
+    return { ...base, status: run?.phase_progress ? '未开始' : '未记录明细', tone: 'neutral' }
   }
-  if (stageLabels[stage]) return stageLabels[stage]
-  if (/[\u3400-\u9fff]/u.test(detail)) return detail
-  return '正在处理本次批改任务'
+  if (count.processed === count.total) return { ...base, count, status: '已处理', tone: 'success' }
+  return { ...base, count, status: current ? '进行中' : stoppedPhaseLabel.value, tone: current ? 'ai' : 'warning' }
+}
+
+const runPhases = computed<RunPhase[]>(() => {
+  const run = store.gradingRun
+  if (!run || run.mode === 'full_paper') return []
+  const { total, graded } = run.counts
+  const active = store.gradingPresentation.active
+  const saving = currentPhase.value === 'save'
+  const ended = run.state === 'completed'
+  return [
+    {
+      id: 'queue', label: '答卷入队', unit: '份',
+      status: total ? '已入队' : active ? '准备中' : '无答卷',
+      tone: total ? 'success' : active ? 'ai' : 'neutral',
+      count: total ? { processed: total, total } : undefined,
+      hint: '本轮答卷',
+    },
+    modelPhase('objective', '客观题识别', '份', '按本次执行中需识别的答卷计'),
+    modelPhase('subjective', '解答题分批', '批', run.mode === 'ai' ? '每批对应一份答卷的一道解答大题' : '按本轮解答题批次计'),
+    {
+      id: 'save', label: '结果保存', unit: '份',
+      status: ended ? '已结束' : saving ? '保存中' : active ? '待保存' : stoppedPhaseLabel.value,
+      tone: saving ? 'ai' : ended && total > 0 && graded === total ? 'success' : 'neutral',
+      count: total ? { processed: graded, total } : undefined,
+      hint: '已保存结果 / 本轮答卷',
+    },
+  ]
 })
-const hybridPhase = computed(() => {
-  if (runTerminal.value) return 5
-  const stage = store.gradingJob?.stage ?? ''
-  if (stage === 'grading_saving') return 4
-  if (stage === 'grading_subjective') return 3
-  if (stage === 'grading_objective') return 2
-  return 1
-})
+
+function percent(processed: number, total: number): number {
+  return total > 0 ? Math.floor(100 * processed / total) : 0
+}
 const selectedModeOption = computed(() => gradingModes.find((item) => item.mode === store.selectedMode) ?? null)
 const confirmPlanLabel = computed(() => {
   if (store.selectedMode === 'manual') return '进入人工批改'
@@ -319,52 +373,69 @@ watch(
 <template>
   <section class="scan-stage" aria-labelledby="grade-title">
     <div class="scan-stage__heading">
-      <h2 id="grade-title">批改</h2>
-      <strong v-if="store.gradingState">{{ store.gradingPresentation.label }}</strong>
+      <h2 id="grade-title">{{ store.gradingRun ? '批改进度' : '批改' }}</h2>
+      <div v-if="store.gradingRun" role="status">
+        <StatusBadge :tone="runStatusTone" :label="store.gradingPresentation.label" />
+      </div>
+      <strong v-else-if="store.gradingState">{{ store.gradingPresentation.label }}</strong>
     </div>
     <div v-if="store.gradingRun" class="run-console">
-      <div class="scan-progress scan-progress--run" role="status" aria-live="polite">
-        <BorderBeam v-if="store.gradingPresentation.active" :size="120" :duration="4" />
-        <div class="scan-progress__copy">
-          <div>
-            <strong>{{ runProgressText }}（{{ runProgress }}%）</strong>
-            <span>{{ runProgressDetail }}</span>
+      <div class="run-progress-board">
+        <section class="run-overview" aria-label="答卷处理总览">
+          <div class="run-overview__main">
+            <div class="run-overview__amount">
+              <div>
+                <p>本轮已处理答卷</p>
+                <strong>{{ runProcessed }}</strong>
+                <span> / {{ store.gradingRun.counts.total }} 份</span>
+              </div>
+              <strong v-if="store.gradingRun.counts.total" class="run-overview__percent">
+                {{ percent(runProcessed, store.gradingRun.counts.total) }}%
+              </strong>
+            </div>
+            <progress class="run-meter"
+              :value="store.gradingRun.counts.total || !store.gradingPresentation.active ? runProcessed : undefined"
+              :max="store.gradingRun.counts.total || 1"
+              :aria-valuetext="`已处理 ${runProcessed} / ${store.gradingRun.counts.total} 份答卷`"
+              aria-label="批改运行进度" />
           </div>
-          <span v-if="store.gradingRun.counts.conflict">
-            冲突 {{ store.gradingRun.counts.conflict }}
-          </span>
-        </div>
-        <progress :value="runProgress" max="100" aria-label="批改运行进度">
-          {{ runProgress }}%
-        </progress>
-      </div>
-      <section
-        v-if="['hybrid_batch', 'ai'].includes(store.gradingRun.mode)"
-        class="hybrid-run-board"
-        aria-label="AI 批改统计"
-      >
-        <header>
-          <strong>AI 批改流水</strong>
-          <b>{{ store.gradingPresentation.label }}</b>
-        </header>
-        <ol class="hybrid-run-board__phases">
-          <li v-for="(label, index) in ['答卷入队', '客观题识别', '解答题分批', '教师交接']" :key="label" :class="{ 'is-current': hybridPhase === index + 1, 'is-done': hybridPhase > index + 1 }">
-            <span>{{ index + 1 }}</span><strong>{{ label }}</strong>
-          </li>
-        </ol>
-        <div class="hybrid-run-board__metrics">
-          <span>本轮答卷 <strong>{{ store.gradingRun.counts.total }}</strong></span>
-          <span>已保存 <strong>{{ store.gradingRun.counts.graded }}</strong> 份答卷结果</span>
-          <span v-if="store.gradingRun.counts.pending">待批改 <strong>{{ store.gradingRun.counts.pending }}</strong> 份答卷</span>
-          <span v-if="store.gradingRun.counts.failed">失败 <strong>{{ store.gradingRun.counts.failed }}</strong> 份答卷</span>
-          <span v-if="store.gradingRun.counts.skipped">跳过 <strong>{{ store.gradingRun.counts.skipped }}</strong> 份答卷</span>
-        </div>
-      </section>
-      <div v-else class="run-counts">
-        <span><strong>已完成 {{ store.gradingRun.counts.graded }}</strong></span>
-        <span>处理中 {{ store.gradingRun.counts.grading }}</span><span>待处理 {{ store.gradingRun.counts.pending }}</span>
-        <span>跳过 {{ store.gradingRun.counts.skipped }}</span><span>失败 {{ store.gradingRun.counts.failed }}</span>
-        <span>冲突 {{ store.gradingRun.counts.conflict }}</span>
+          <dl class="run-overview__counts">
+            <div v-for="item in runCounts" :key="item.label" :data-tone="item.tone">
+              <dt>{{ item.label }}</dt>
+              <dd><strong>{{ item.count }}</strong> 份</dd>
+            </div>
+          </dl>
+        </section>
+        <section v-if="runPhases.length" class="run-phases" aria-labelledby="run-phases-title">
+          <header class="run-phases__heading">
+            <h3 id="run-phases-title">AI 批改流水</h3>
+            <p v-if="store.gradingRun.phase_progress">识别和分批按本次执行统计，已处理包含转复核的项目</p>
+          </header>
+          <ol class="run-phases__list" role="list">
+            <li v-for="phase in runPhases" :key="phase.id" class="run-phase"
+              :data-phase="phase.id" :data-tone="phase.tone"
+              :aria-current="currentPhase === phase.id ? 'step' : undefined">
+              <div class="run-phase__heading">
+                <h4>{{ phase.label }}</h4>
+                <span v-if="phase.count">{{ phase.status }}</span>
+              </div>
+              <template v-if="phase.count">
+                <div class="run-phase__amount">
+                  <div>
+                    <strong>{{ phase.count.processed }}</strong>
+                    <span v-if="phase.id !== 'queue'"> / {{ phase.count.total }}</span>
+                    <span> {{ phase.unit }}</span>
+                  </div>
+                  <strong v-if="phase.id !== 'queue'">{{ percent(phase.count.processed, phase.count.total) }}%</strong>
+                </div>
+                <progress class="run-meter" :value="phase.count.processed" :max="phase.count.total"
+                  :aria-label="`${phase.label}进度`" />
+              </template>
+              <p v-else class="run-phase__message">{{ phase.status }}</p>
+              <p class="run-phase__hint">{{ phase.hint }}</p>
+            </li>
+          </ol>
+        </section>
       </div>
       <div
         v-if="(store.gradingRun.incomplete_item_count ?? 0) > 0"
@@ -375,10 +446,19 @@ watch(
         <strong>有 {{ store.gradingRun.incomplete_item_count }} 个小题没有 AI 评分结果。</strong>
         这些题保留为未评分，不会自动给分；可「仅重试失败项」或在下方复核中评分。
       </div>
+      <div class="scan-stage__actions">
+        <AppButton v-if="runTerminal" variant="primary" data-action="go-review" @click="selectStage('review')">去复核</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('pause')" data-action="pause" variant="secondary" @click="store.control('pause')">安全暂停（可继续）</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('resume')" data-action="resume" variant="secondary" @click="store.control('resume')">继续本次运行</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('retry_failed')" data-action="retry-failed" variant="secondary" @click="store.control('retry-failed')">仅重试失败项</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('supplement_new_matches')" data-action="supplement" variant="secondary"
+          :disabled="!store.canSupplement" @click="store.supplement">补批后来匹配的答卷</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('cancel')" data-action="cancel" variant="danger" @click="cancelRun">取消本次运行（不可继续）</AppButton>
+      </div>
       <p
         v-if="store.gradingRun.allowed_actions.includes('pause') || store.gradingRun.allowed_actions.includes('cancel')"
         class="run-control-help"
-      >安全暂停后可继续；取消后未完成的答卷需重新发起。已保存的成绩都会保留。</p>
+      >安全暂停后可继续。取消后未完成的答卷需重新发起。已保存的成绩都会保留。</p>
       <section v-if="runTerminal" class="pipeline-followup" aria-label="后续整理" data-pipeline-followup>
         <div v-if="pipelineActive || pipelineStatus?.complete" class="pipeline-followup__row">
           <p>{{ pipelineActive ? '正在整理错因和个人报告…' : '错因和个人报告已整理完成' }}</p>
@@ -394,15 +474,6 @@ watch(
           <p v-if="pipelineError" class="pipeline-auto__error" role="alert">{{ pipelineError }}</p>
         </template>
       </section>
-      <div class="scan-stage__actions">
-        <AppButton v-if="runTerminal" variant="primary" data-action="go-review" @click="selectStage('review')">去复核</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('pause')" data-action="pause" variant="secondary" @click="store.control('pause')">安全暂停（可继续）</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('resume')" data-action="resume" variant="secondary" @click="store.control('resume')">继续本次运行</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('retry_failed')" data-action="retry-failed" variant="secondary" @click="store.control('retry-failed')">仅重试失败项</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('supplement_new_matches')" data-action="supplement" variant="secondary"
-          :disabled="!store.canSupplement" @click="store.supplement">补批后来匹配的答卷</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('cancel')" data-action="cancel" variant="danger" @click="cancelRun">取消本次运行（不可继续）</AppButton>
-      </div>
     </div>
     <StatePanel v-else-if="gradingStarting" data-grading-starting kind="loading" title="启动请求已接收" description="正在建立本次批改进度。可以留在本页等待，刷新后也会自动恢复。" />
     <StatePanel v-else-if="store.gradingState && !gradingCanRestart" data-grading-completed-without-run kind="empty" :title="store.gradingPresentation.label" description="本次未生成完整的运行记录，请查看已保存的成绩。">

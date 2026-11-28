@@ -1129,10 +1129,23 @@
   padding: 0;
 }
 
-.chapter-exam .cep-qcard-body img {
-  max-width: 100%;
-  max-height: 240px;
-  object-fit: contain;
+.chapter-exam .cep-qcard-body .qb-inline-card__heading,
+.chapter-exam .cep-qcard-body .qb-inline-card__title {
+  flex-wrap: wrap;
+}
+
+.chapter-exam .cep-qcard-body .qb-inline-card__title {
+  flex-basis: 100%;
+}
+
+.chapter-exam .cep-qcard-body .qb-inline-card__title > strong {
+  display: none;
+}
+
+.chapter-exam .cep-qcard-body .qb-inline-card__title .is-main {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .chapter-exam .cep-qcard-more {
@@ -1245,46 +1258,25 @@
   min-width: 0;
 }
 
-.cep-tv-body {
-  min-height: 200px;
-}
-
-/* 题图默认放大到可读宽度（JS 内联宽度 min(100%, max(自然宽×2, 420px))），点击整宽/还原。 */
-.cep-tv-body .question-content__media figure {
-  width: 100%;
-  margin: 10px 0;
-}
-
-.cep-tv-body .question-content__media figure .question-content__image-button {
-  display: block;
-  width: 100%;
-  min-height: 0;
-}
-
-.cep-tv-dialog .cep-tv-body .question-content__media figure img,
-.cep-tv-dialog .cep-tv-body .question-html img {
-  display: block;
-  max-width: 100%;
-  max-height: 46vh;
-  object-fit: contain;
-  margin-inline: auto;
-  cursor: zoom-in;
-}
-
 .cep-tv-body .question-content__media figure:has(img.is-zoom) {
   grid-column: 1 / -1;
+  width: 100%;
 }
 
-.cep-tv-body .question-content__media figure:has(img.is-zoom) .question-content__image-button,
-.cep-tv-dialog .cep-tv-body img.is-zoom {
+.cep-tv-body .question-content__media figure:has(img.is-zoom) .question-content__image-button {
   cursor: zoom-out;
+  width: 100%;
 }
 
 .cep-tv-dialog .cep-tv-body .question-content__media figure img.is-zoom,
-.cep-tv-dialog .cep-tv-body .question-html img.is-zoom {
-  width: 100% !important;
+.cep-tv-dialog .cep-tv-body .question-content .question-html img.is-zoom {
+  display: block;
+  float: none;
+  width: 100%;
   max-width: 100%;
   max-height: none;
+  margin-inline: auto;
+  cursor: zoom-out;
 }
 
 

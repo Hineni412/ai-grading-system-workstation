@@ -234,6 +234,13 @@ class ScanGradingWorkspace:
             "allowed_actions": actions,
             **incomplete,
         }
+        progress_job = active_job or latest_job
+        phase_progress = progress_job.result.get("phase_progress") if progress_job else None
+        if isinstance(phase_progress, dict) and phase_progress.get("run_id") == run.id:
+            result["phase_progress"] = {
+                "objective": phase_progress.get("objective"),
+                "subjective": phase_progress.get("subjective"),
+            }
         if active_job is not None:
             job = active_job
             result.update(

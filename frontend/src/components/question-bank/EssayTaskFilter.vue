@@ -3,7 +3,7 @@ import { ChevronDown, X } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { questionBankApi, type EssayCatalog, type QuestionBankFacet } from '../../api/question-bank'
 
-const props = defineProps<{ enabled: boolean; facets?: QuestionBankFacet[]; facetsError: boolean }>()
+const props = defineProps<{ enabled: boolean; facets?: QuestionBankFacet[]; facetsPending: boolean; facetsError: boolean }>()
 const mode = defineModel<'any' | 'all'>('mode', { required: true })
 const terms = defineModel<string[]>('terms', { required: true })
 const modes = [{ value: 'any', label: '其中含有' }, { value: 'all', label: '整题都是' }] as const
@@ -37,11 +37,18 @@ const drawingTools = computed(() => (catalog.value?.tools ?? []).filter(tool => 
 const otherDrawingConditions = computed(() => conditions.value.filter(item => item.value.split('|').slice(1)
   .some(value => value !== '格点' && !catalog.value?.tools.includes(value))))
 const drawingTerm = computed(() => ['几何作图', drawingTool.value, drawingGrid.value ? '格点' : ''].filter(Boolean).join('|'))
-const drawingCount = computed(() => counts.value.get(drawingTerm.value) ?? 0)
 
 function baseTerm(term: string) { return term.split('|', 1)[0] }
 function termLabel(term: string) { return term.split('|').join(' · ') }
 function conditionLabel(term: string) { return termLabel(term.slice(conditionBase.value.length + 1)) }
+function countLabel(term: string) {
+  if (props.facetsPending) return '计算中…'
+  const action = terms.value.includes(term) ? '当前' : mode.value === 'all' ? '选中后' : '加上后'
+  return `${action} ${counts.value.get(term) ?? 0} 题`
+}
+function canToggleTerm(term: string) {
+  return terms.value.includes(term) || (!props.facetsPending && Boolean(counts.value.get(term)))
+}
 
 async function loadCatalog() {
   if (catalog.value || loadingCatalog.value) return
@@ -79,6 +86,7 @@ function removeTerm(term: string) {
   terms.value = terms.value.filter(value => value !== term)
 }
 function toggleTerm(term: string) {
+  if (!canToggleTerm(term)) return
   if (group.value) selectedGroup.value = group.value.name
   if (terms.value.includes(term)) removeTerm(term)
   else terms.value = mode.value === 'all' ? [term] : [...terms.value, term]
@@ -108,7 +116,7 @@ function toggleConditions(term: string) {
       <div class="app-segmented qb-essay-task-modes" role="group" aria-label="解答任务匹配范围">
         <button v-for="item in modes" :key="item.value" type="button" :aria-pressed="mode === item.value" @click="chooseMode(item.value)">{{ item.label }}</button>
       </div>
-      <div v-if="terms.length" class="qb-essay-task-selections" role="group" aria-label="已选解答任务">
+      <div class="qb-essay-task-selections" role="group" aria-label="已选解答任务">
         <button v-for="term in terms" :key="term" type="button" class="qb-filter-chip is-active"
           :aria-label="`移除 ${termLabel(term)}`" @click="removeTerm(term)">{{ termLabel(term) }}<X :size="14" aria-hidden="true" /></button>
       </div>
@@ -122,12 +130,13 @@ function toggleConditions(term: string) {
           <button v-for="item in groups" :key="item.name" type="button" class="qb-essay-task-choice"
             :aria-pressed="group?.name === item.name" @click="chooseGroup(item.name)">{{ item.name }}</button>
         </div>
-        <div class="qb-essay-task-options" role="group" :aria-label="group?.name">
+        <div class="qb-essay-task-options" role="group" :aria-label="group?.name" :aria-busy="facetsPending || undefined">
           <p v-if="!availableTerms.length" class="qb-essay-task-status" role="status">当前范围没有这类题。</p>
           <template v-for="term in availableTerms" :key="term">
             <div class="qb-essay-task-option-row">
-              <button type="button" class="qb-essay-task-choice" :aria-pressed="terms.includes(term)" @click="toggleTerm(term)">
-                {{ term === group?.name && term !== '实际应用' ? '不限细类' : term }}<small>{{ counts.get(term) }} 题</small>
+              <button type="button" class="qb-essay-task-choice" :aria-pressed="terms.includes(term)"
+                :aria-disabled="!canToggleTerm(term) || undefined" @click="toggleTerm(term)">
+                {{ term === group?.name && term !== '实际应用' ? '不限细类' : term }}<small>{{ countLabel(term) }}</small>
               </button>
               <button v-if="withConditions.has(term)" type="button" class="qb-essay-task-link"
                 :aria-expanded="conditionBase === term" @click="toggleConditions(term)">{{ term === '几何作图' ? '工具与条件' : '限定条件' }}</button>
@@ -142,13 +151,14 @@ function toggleConditions(term: string) {
                   <input type="checkbox" v-model="drawingGrid">格点
                 </label>
                 <button v-if="drawingTools.length || counts.has('几何作图|格点')" type="button" class="qb-essay-task-choice"
-                  :disabled="drawingTerm === term || !drawingCount" @click="toggleTerm(drawingTerm)">
-                  {{ terms.includes(drawingTerm) ? '取消条件' : '应用条件' }}<small>{{ drawingCount }} 题</small>
+                  :disabled="drawingTerm === term" :aria-disabled="!canToggleTerm(drawingTerm) || undefined" @click="toggleTerm(drawingTerm)">
+                  {{ terms.includes(drawingTerm) ? '取消条件' : '应用条件' }}<small v-if="drawingTerm !== term">{{ countLabel(drawingTerm) }}</small>
                 </button>
               </template>
               <button v-for="item in term === '几何作图' ? otherDrawingConditions : conditions" :key="item.value" type="button"
-                class="qb-essay-task-choice" :aria-pressed="terms.includes(item.value)" @click="toggleTerm(item.value)">
-                {{ conditionLabel(item.value) }}<small>{{ item.count }} 题</small>
+                class="qb-essay-task-choice" :aria-pressed="terms.includes(item.value)"
+                :aria-disabled="!canToggleTerm(item.value) || undefined" @click="toggleTerm(item.value)">
+                {{ conditionLabel(item.value) }}<small>{{ countLabel(item.value) }}</small>
               </button>
             </div>
           </template>
@@ -191,17 +201,24 @@ function toggleConditions(term: string) {
   font-size: var(--font-size-caption);
 }
 .qb-essay-task-menu .qb-essay-task-modes { width: max-content; }
-.qb-essay-task-selections, .qb-essay-task-tools {
+.qb-essay-task-tools {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
 }
 .qb-essay-task-selections {
-  max-height: 80px;
-  overflow: auto;
-  padding-bottom: var(--space-2);
+  box-sizing: border-box;
+  block-size: calc(var(--control-height-small) + var(--space-1));
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 2px;
+  margin-bottom: var(--space-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
-.qb-essay-task-selections > button { gap: 4px; }
+.qb-essay-task-selections > button { flex: none; gap: 4px; }
 .qb-essay-task-groups {
   display: grid;
   grid-template-columns: 112px minmax(0, 1fr);
@@ -233,14 +250,15 @@ function toggleConditions(term: string) {
   color: var(--color-text-primary);
   cursor: pointer;
 }
-.qb-essay-task-choice:hover:not(:disabled), .qb-essay-task-link:hover { background: var(--color-bg-subtle); }
+.qb-essay-task-choice:hover:not(:disabled, [aria-disabled="true"]), .qb-essay-task-link:hover { background: var(--color-bg-subtle); }
+.qb-essay-task-choice[aria-disabled="true"] { color: var(--color-text-muted); cursor: default; }
 .qb-essay-task-choice[aria-pressed="true"] {
   background: var(--color-accent-subtle);
   color: var(--color-accent);
   font-weight: var(--font-weight-semibold);
 }
 .qb-essay-task-choice > small, .qb-essay-task-status { color: var(--color-text-muted); }
-.qb-essay-task-choice > small { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qb-essay-task-choice > small { flex: none; min-inline-size: 7em; text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .qb-essay-task-choice:disabled { opacity: .55; cursor: default; }
 .qb-essay-task-link {
   flex: none;

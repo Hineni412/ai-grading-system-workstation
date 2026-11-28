@@ -1081,7 +1081,6 @@ onBeforeUnmount(() => {
               :blocks="previewQuestion.rich_content.question_blocks"
               :fallback="previewQuestion.question_text"
               image-alt="题目配图"
-              media-mode="detail"
             />
           </section>
           <QuestionAnswerPreview :question="previewQuestion" :title="`第 ${previewQuestion.question_number || previewQuestion.id} 题`" />

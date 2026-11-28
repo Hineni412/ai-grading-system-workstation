@@ -97,6 +97,16 @@ class GradingRunCountsResponse(BaseModel):
     total: int = Field(ge=0)
 
 
+class GradingPhaseCountResponse(BaseModel):
+    processed: int = Field(ge=0)
+    total: int = Field(ge=0)
+
+
+class GradingPhaseProgressResponse(BaseModel):
+    objective: GradingPhaseCountResponse | None = None
+    subjective: GradingPhaseCountResponse | None = None
+
+
 class GradingRunSummaryResponse(BaseModel):
     run_id: int = Field(gt=0)
     job_id: int | None = Field(default=None, gt=0)
@@ -108,6 +118,7 @@ class GradingRunSummaryResponse(BaseModel):
     state: str
     outcome: str | None = None
     counts: GradingRunCountsResponse
+    phase_progress: GradingPhaseProgressResponse | None = None
     allowed_actions: list[str]
     incomplete_result_count: int = Field(default=0, ge=0)
     incomplete_item_count: int = Field(default=0, ge=0)

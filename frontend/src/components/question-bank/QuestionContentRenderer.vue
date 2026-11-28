@@ -14,7 +14,6 @@ const props = withDefaults(defineProps<{
   fallback?: string | null
   emptyLabel?: string
   imageAlt?: string
-  dense?: boolean
   typesetText?: boolean
   pairFigureCaptions?: boolean
   paperMediaFlow?: boolean
@@ -28,18 +27,15 @@ const props = withDefaults(defineProps<{
    */
   compactMediaWithText?: boolean
   supplementalImageUrls?: string[]
-  mediaMode?: 'list' | 'detail' | 'paper' | 'review'
 }>(), {
   blocks: () => [],
   fallback: '',
   emptyLabel: '内容暂未录入',
   imageAlt: '题目图片',
-  dense: false,
   typesetText: true,
   paperMediaFlow: false,
   compactMediaWithText: undefined,
   supplementalImageUrls: () => [],
-  mediaMode: 'list',
 })
 
 const failedImages = ref(new Set<string>())
@@ -332,14 +328,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 </script>
 
 <template>
-  <div
-    class="question-content"
-    :class="{
-      'is-dense': dense,
-      'is-paper-media-flow': paperMediaFlow,
-      [`is-media-${mediaMode}`]: true,
-    }"
-  >
+  <div class="question-content">
     <template v-if="blocks.length">
       <div
         v-for="group in renderGroups"
@@ -524,11 +513,14 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 
 <style scoped>
 .question-content {
+  --question-image-height: min(165px, 30vh);
+  --question-image-width: min(100%, 260px);
+  --question-cell-padding: 4px 7px;
   color: var(--color-text-primary);
   container-type: inline-size;
   display: flow-root;
   font-family: var(--font-family-document);
-  font-size: var(--font-size-question);
+  font-size: var(--font-size-dense);
   line-height: var(--line-height-question);
   min-width: 0;
 }
@@ -537,33 +529,16 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   margin: 0;
 }
 
-.question-content.is-media-paper {
-  font-size: var(--font-size-h3);
-  line-height: 1.86;
-}
-
-.question-content.is-dense {
-  font-size: var(--font-size-dense);
-  line-height: 1.62;
-}
-
-.question-content__render-group + .question-content__render-group {
-  margin-top: 10px;
-}
-
-.question-content.is-dense .question-content__render-group + .question-content__render-group {
-  margin-top: 6px;
-}
-
+.question-content__render-group + .question-content__render-group,
 .question-content__block + .question-content__block {
-  margin-top: 10px;
+  margin-top: 6px;
 }
 
 .question-content__media-strip {
   align-items: flex-start;
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
 }
 
 .question-content__media-strip--right {
@@ -695,17 +670,9 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   max-width: 100%;
 }
 
-.question-content__block + .question-content__block {
-  margin-top: 10px;
-}
-
 .question-content__full-block {
   display: block;
   width: 100%;
-}
-
-.question-content.is-dense .question-content__block + .question-content__block {
-  margin-top: 6px;
 }
 
 .question-content__text,
@@ -739,7 +706,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 
 .question-content__table-wrap {
   display: block;
-  margin: 12px 0;
+  margin: 8px 0;
   max-width: 100%;
   overflow: visible;
   width: 100%;
@@ -758,41 +725,28 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   border: 1px solid var(--border);
   min-width: 0;
   overflow-wrap: anywhere;
-  padding: 7px 10px;
+  padding: var(--question-cell-padding);
   text-align: left;
   vertical-align: top;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.question-content.is-dense .question-content__table-wrap {
-  margin: 8px 0;
-}
-
-.question-content.is-dense table {
-  min-width: 0;
-}
-
-.question-content.is-dense td {
-  min-width: 0;
-  padding: 4px 7px;
-}
-
 .question-content__media {
   align-items: flex-start;
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 6px;
 }
 
 .question-content__media--supplemental {
-  margin-top: 14px;
+  margin-top: 8px;
 }
 
 .question-content__media--captioned figure { flex: 1 1 115px; text-align: center; }
 .question-content__media--captioned .question-content__image-button { margin-inline: auto; }
-.question-content__media--captioned figure img { max-height: 145px; max-width: 100%; }
+.question-content__media--captioned figure img { max-height: 145px; }
 .question-content__figure-label { margin-top: 4px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 
 .question-content__media figure {
@@ -825,40 +779,15 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   border-radius: 0;
   display: block;
   height: auto;
-  max-height: min(200px, 32vh);
-  max-width: min(100%, 360px);
   object-fit: contain;
   padding: 0;
   width: auto;
 }
 
-.question-content.is-dense .question-content__media {
-  gap: 8px;
-  margin-top: 6px;
-}
-
-.question-content.is-dense .question-content__media--supplemental {
-  margin-top: 8px;
-}
-
-.question-content.is-media-review .question-content__media img {
-  max-height: min(180px, 30vh);
-  max-width: min(100%, 280px);
-}
-
-.question-content.is-media-paper .question-content__media img {
-  max-height: min(300px, 44vh);
-  max-width: min(100%, 480px);
-}
-
-.question-content.is-paper-media-flow .question-content__media img {
-  max-height: 220px;
-  max-width: min(100%, 360px);
-}
-
-.question-content.is-paper-media-flow .question-content__media-strip .question-content__media img {
-  max-height: 165px;
-  max-width: min(100%, 260px);
+.question-content__media img,
+.question-content :deep(.question-html img) {
+  max-height: var(--question-image-height);
+  max-width: var(--question-image-width);
 }
 
 .question-content__option-grid .question-content__media img,
@@ -869,26 +798,13 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   width: 100%;
 }
 
-.question-content.is-media-review .question-content__option-grid .question-content__media img,
-.question-content.is-media-review .question-content__media--options img {
-  max-height: 110px;
-}
-
-.question-content.is-media-paper .question-content__option-grid .question-content__media img,
-.question-content.is-media-paper .question-content__media--options img {
-  max-height: 160px;
-}
-
-.question-content.is-paper-media-flow .question-content__option-grid .question-content__media img {
-  max-height: 120px;
+.question-content__option-grid :deep(.question-html img) {
+  max-height: 96px;
   max-width: 100%;
 }
 
-.question-content.is-media-detail :deep(.question-html img.qimg--float-right),
-.question-content.is-media-detail :deep(.question-html img.qimg--float-left),
-.question-content.is-media-list :deep(.question-html img.qimg--float-right),
-.question-content.is-media-list :deep(.question-html img.qimg--float-left) {
-  max-height: 180px;
+.question-content :deep(.question-html img.qimg--float-right),
+.question-content :deep(.question-html img.qimg--float-left) {
   max-width: min(38%, 240px);
 }
 
@@ -899,7 +815,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
     display: block;
     float: none;
     margin: 8px auto;
-    max-width: 100%;
+    max-width: var(--question-image-width);
   }
 }
 
@@ -910,16 +826,11 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   }
 }
 
-.question-content.is-dense .question-content__media figcaption,
-.question-content.is-dense .question-content__empty {
-  font-size: var(--font-size-caption);
-}
-
 .question-content__media figcaption,
 .question-content__empty {
   color: var(--color-text-muted);
   font-family: inherit;
-  font-size: var(--font-size-dense);
+  font-size: var(--font-size-caption);
   margin: 0;
 }
 
