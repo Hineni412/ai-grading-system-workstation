@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 from tools.performance.page_report import (  # noqa: E402
     ACTIONS, SCHEMA, apply_request_metrics, render_comparison, render_report,
 )
-from tools.run_test_suite import isolated_environment  # noqa: E402
+from tools.run_test_suite import PROJECT_RUNNER, RUN_PARENT, isolated_environment  # noqa: E402
 
 SOURCE_PATHS = (
     "backend", "integration", "question_bank", "migrations", "components", "path_manager.py",
@@ -37,14 +37,14 @@ SOURCE_PATHS = (
     "frontend/vite.adblock-filenames.ts", "frontend/package.json", "frontend/package-lock.json",
     "frontend/scripts/measure-pages.mjs", "tests/api_e2e/harness.py",
     "tests/question_bank_support.py", "tools/run_performance.py", "tools/run_test_suite.py",
-    "tools/performance/page_report.py", "tools/scale_experiment/replay.py",
+    "tools/run_project_module.py", "tools/performance/page_report.py", "tools/scale_experiment/replay.py",
     "tools/performance/real_exam.py", "tools/performance/real_service.py",
     "tools/scale_experiment/build.py",
     "VERSION", "config/app_config.yaml",
 )
 MEMORY_INTERVAL_MS = 50
-BROWSER_FIXTURE = (sys.executable, "-B", "-m", "tests.api_e2e.harness")
-REAL_SERVICE = (sys.executable, "-B", "-m", "tools.performance.real_service")
+BROWSER_FIXTURE = (sys.executable, "-B", PROJECT_RUNNER, "tests.api_e2e.harness")
+REAL_SERVICE = (sys.executable, "-B", PROJECT_RUNNER, "tools.performance.real_service")
 
 
 def source_identity() -> dict:
@@ -193,7 +193,7 @@ def measure(args) -> None:
     if browser_path is None:
         browser_path = str(Path(os.environ["LOCALAPPDATA"]) / "ms-playwright")
     code = source_identity()
-    scratch = ROOT / ".test-runs"
+    scratch = RUN_PARENT if args.real_session is None else ROOT / ".test-runs"
     scratch.mkdir(exist_ok=True)
     runs = []
     sample_conditions = None
@@ -253,6 +253,7 @@ def measure(args) -> None:
             **({"input_revision": snapshot.input_revision} if snapshot is not None else {}),
             **({"semester_overview_source": "calculate"} if snapshot is not None else {}),
             **({"actions": args.actions} if args.actions else {}),
+            "config_ready": "point-preview",
             "viewport": args.viewport,
             "device_scale": args.device_scale,
             "samples": args.samples,
