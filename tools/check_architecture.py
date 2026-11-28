@@ -129,6 +129,7 @@ def main() -> int:
         ("question_bank.importers.mineru_parse", "question_bank.importers.batch_importer"),
         ("question_bank.importers.batch_importer", "backend.document_parsing.question_blocks"),
         ("backend.files.storage_housekeeping", "question_bank.services.question_write_service"),
+        ("backend.repositories.review", "backend.review.service"),
     ):
         if target in full[source]:
             print(f"Unexpected module dependency: {source} -> {target}")

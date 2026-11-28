@@ -9,7 +9,7 @@ from typing import Any
 
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
 from backend.repositories.results import RubricUnreadableError
-from backend.repositories.review import ReviewAdjustmentOwnershipError
+from backend.repositories.review import REVIEW_CONFIRMED_REASON, ReviewAdjustmentOwnershipError
 from backend.review.rubric import ReviewRubricConfigError
 from backend.scan_grading.grading_completeness import (
     combined_scoring_groups,
@@ -32,7 +32,6 @@ from backend.question_id_contract import (
 
 _LIST_ITEMS_CACHE = ResultCache(24, max_bytes=64 * 1024 * 1024)
 
-REVIEW_CONFIRMED_REASON = "人工复核已确认"
 REVIEW_CONFIRMED_CATEGORY = "已复核"
 REVIEW_CONFIRMED_SUMMARY = "manual_review_confirmed"
 AI_RESULT_CONFLICT_REASON = "同一题存在多份 AI 评分结果，请人工确认。"

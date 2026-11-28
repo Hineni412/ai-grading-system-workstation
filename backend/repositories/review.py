@@ -12,6 +12,8 @@ from backend.repositories.results import safe_json_loads
 from backend.scan_grading.grading_completeness import combined_scores_total
 from backend.question_id_contract import question_id_coordinates
 
+REVIEW_CONFIRMED_REASON = "人工复核已确认"
+
 
 class ReviewAdjustmentOwnershipError(ValueError):
     def __init__(
@@ -555,8 +557,6 @@ class ReviewRepository:
             # 明细扣分理由写回规则：有批语写批语；无批语且确认满分写复核占位；
             # 无批语且仍扣分时保留明细原理由（原值为空才写占位）。
             # 未显式提供 teacher_note 的旧调用方维持原行为：deduction_reason 即写入值。
-            from backend.review.service import REVIEW_CONFIRMED_REASON
-
             for item in normalized:
                 detail = detail_targets[
                     (item["student_id"], item["question_id"])
