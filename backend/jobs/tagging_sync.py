@@ -100,7 +100,8 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
         taxonomy_governance: Any) -> dict[str, Any]:
     """Only adopt previously returned analysis; no model factory is involved."""
     from types import SimpleNamespace
-    from .question_bank_repair import load_inputs_by_volume, _with_type_contracts, repair_preview
+    from .question_bank_repair import _with_type_contracts, repair_preview
+    from question_bank.training_criteria.adapters import load_inputs_by_volume
 
     db = Path(question_bank_db_path)
     ids = _normalize_question_ids(context.payload.get("question_ids"))

@@ -43,6 +43,7 @@ from question_bank.services.rich_content_service import (
 from question_bank.solution_evidence.repository import (
     load_evidence_parts_for_tagging,
 )
+from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 from question_bank.training_criteria.analysis import (
     AnalysisProjection,
     AnalysisRecoveryError,
@@ -652,6 +653,60 @@ def parse_combined_response(output_text: str, *, compatibility: bool = True) -> 
     # Per-question normalization needs the requested identities. Both callers
     # perform it through receive_analysis_results, after this JSON-only step.
     return payload
+
+
+# Entrance papers have no own volume; their analysis runs under the canonical
+# all-junior scope (the governance expands their candidates to every volume).
+# 保存结论的题面核对只依赖现行 source_content_hash，它不含册别参数；
+# 兼容集里带册别的旧版哈希不影响现行标记的有效性。
+ENTRANCE_ANALYSIS_VOLUME = 'bnu24-math-g9-lower'
+
+
+def analysis_volumes(conn, question_ids, entrance_ids=None) -> dict[int, str | None]:
+    """每题的分析册别：学期试卷题用其试卷册别，中考题固定用九下。
+
+    中考题无论传哪一册，题型候选与现行题面哈希都相同（治理层对中考卷
+    展开为全初中），统一用 ENTRANCE_ANALYSIS_VOLUME 使补齐分组稳定。
+    """
+    ids = sorted(int(qid) for qid in question_ids)
+    if entrance_ids is None:
+        from question_bank.services.question_skill_index import load_skill_inventory
+        entrance_ids = load_skill_inventory(conn, ids, include_nodes=False)['entrance_ids']
+    result: dict[int, str | None] = {}
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        marks = ','.join('?' for _ in batch)
+        for qid, grade, semester, version in conn.execute(
+                "SELECT q.id,p.grade,p.semester,p.textbook_version FROM questions q "
+                f"LEFT JOIN papers p ON p.id=q.paper_id WHERE q.id IN ({marks})", batch):
+            if int(qid) in entrance_ids:
+                result[int(qid)] = ENTRANCE_ANALYSIS_VOLUME
+            else:
+                volume = curriculum_volume(grade=grade, semester=semester,
+                                           textbook_version=version)
+                result[int(qid)] = volume['id'] if volume else None
+    return {qid: result.get(qid) for qid in ids}
+
+
+def load_inputs_by_volume(db_path: Path, data_root: Path, question_ids, *,
+                          load_failures: dict[int, str] | None = None,
+                          entrance_ids: set[int] | None = None) -> list[QuestionAnalysisInput]:
+    """按每题分析册别分组读取分析输入；题目顺序与册别无关。"""
+    ids = sorted({int(qid) for qid in question_ids})
+    if not ids:
+        return []
+    from question_bank.services.question_read_service import _read_connection
+    with _read_connection(db_path) as conn:
+        volumes = analysis_volumes(conn, ids, entrance_ids)
+    groups: dict[str, list[int]] = {}
+    for qid in ids:
+        groups.setdefault(volumes.get(qid) or '', []).append(qid)
+    loader = QuestionAnalysisInputLoader(db_path=db_path, data_root=data_root)
+    loaded = []
+    for volume_id, group in sorted(groups.items()):
+        loaded.extend(loader.load(group, curriculum_volume_id=volume_id,
+                                  load_failures=load_failures))
+    return loaded
 
 
 class QuestionAnalysisInputLoader:

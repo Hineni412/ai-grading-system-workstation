@@ -4144,3 +4144,22 @@ def get_taxonomy_governance() -> TaxonomyGovernance:
     """Return the process-wide controlled-taxonomy boundary."""
 
     return TaxonomyGovernance()
+
+
+_GOVERNANCE_BY_DB: dict[tuple[Path, Path], TaxonomyGovernance] = {}
+_GOVERNANCE_LOCK = threading.Lock()
+
+
+def governance_for_database(db_path: Path) -> TaxonomyGovernance:
+    """One long-lived governance per state file and question-bank database."""
+    current = get_taxonomy_governance()
+    db_path = Path(db_path).resolve()
+    if current.knowledge_graph_db_path.resolve() == db_path:
+        return current
+    state_path = current.state_path.resolve()
+    key = (state_path, db_path)
+    with _GOVERNANCE_LOCK:
+        if key not in _GOVERNANCE_BY_DB:
+            _GOVERNANCE_BY_DB[key] = TaxonomyGovernance(
+                state_path=state_path, knowledge_graph_db_path=db_path)
+        return _GOVERNANCE_BY_DB[key]

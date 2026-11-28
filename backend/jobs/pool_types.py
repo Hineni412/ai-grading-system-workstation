@@ -207,7 +207,8 @@ def _save_unassigned_reviews(db_path: Path, data_root: Path, organize_job_id: in
     """为未被发布的整理题写入 junior 复核结论，防止候选集变大后重复送检。"""
     if not question_ids:
         return
-    from backend.jobs.question_bank_repair import _with_type_contracts, load_inputs_by_volume
+    from backend.jobs.question_bank_repair import _with_type_contracts
+    from question_bank.training_criteria.adapters import load_inputs_by_volume
     from question_bank.database.schema import connect
     from question_bank.question_types import is_type_key, type_candidate_fingerprint
     from question_bank.solution_evidence.part_assessments import source_input_key

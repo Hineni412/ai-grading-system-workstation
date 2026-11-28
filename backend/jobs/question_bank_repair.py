@@ -25,9 +25,8 @@ from question_bank.services.question_read_service import (
     _taxonomy_generation_token,
 )
 from question_bank.solution_evidence.part_assessments import load_profiles
-from question_bank.taxonomy.curriculum_catalog import curriculum_volume
-from question_bank.taxonomy.governance import TaxonomyGovernance, get_taxonomy_governance
-from question_bank.training_criteria import QuestionAnalysisInputLoader
+from question_bank.taxonomy.governance import governance_for_database
+from question_bank.training_criteria.adapters import analysis_volumes, load_inputs_by_volume
 from question_bank.training_criteria.analysis import source_content_hash_reuse
 from question_bank.training_criteria.versioning import saved_analysis_states
 
@@ -40,57 +39,9 @@ _TYPE_CONTRACT_CACHE_LOCK = threading.Lock()
 # Snapshots are deeply immutable, so hits share the object directly.
 _TYPE_CONTRACT_CACHE: OrderedDict[tuple, tuple[Any, int]] = OrderedDict()
 
-# Entrance papers have no own volume; their analysis runs under the canonical
-# all-junior scope (the governance expands their candidates to every volume).
-# 保存结论的题面核对只依赖现行 source_content_hash，它不含册别参数；
-# 兼容集里带册别的旧版哈希不影响现行标记的有效性。
-ENTRANCE_ANALYSIS_VOLUME = 'bnu24-math-g9-lower'
-
-
-def analysis_volumes(conn, question_ids, entrance_ids) -> dict[int, str | None]:
-    """每题的分析册别：学期试卷题用其试卷册别，中考题固定用九下。
-
-    中考题无论传哪一册，题型候选与现行题面哈希都相同（治理层对中考卷
-    展开为全初中），统一用 ENTRANCE_ANALYSIS_VOLUME 使补齐分组稳定。
-    """
-    ids = sorted(int(qid) for qid in question_ids)
-    result: dict[int, str | None] = {}
-    for start in range(0, len(ids), 500):
-        batch = ids[start:start + 500]
-        marks = ','.join('?' for _ in batch)
-        for qid, grade, semester, version in conn.execute(
-                "SELECT q.id,p.grade,p.semester,p.textbook_version FROM questions q "
-                f"LEFT JOIN papers p ON p.id=q.paper_id WHERE q.id IN ({marks})", batch):
-            if int(qid) in entrance_ids:
-                result[int(qid)] = ENTRANCE_ANALYSIS_VOLUME
-            else:
-                volume = curriculum_volume(grade=grade, semester=semester,
-                                           textbook_version=version)
-                result[int(qid)] = volume['id'] if volume else None
-    return {qid: result.get(qid) for qid in ids}
-
-
-_GOVERNANCE_BY_DB: dict[tuple[str, str], TaxonomyGovernance] = {}
-_GOVERNANCE_LOCK = threading.Lock()
-
-
-def _governance_for(db_path: Path) -> TaxonomyGovernance:
-    """One long-lived governance per state file and question-bank database."""
-    current = get_taxonomy_governance()
-    state_path = current.state_path
-    if current.knowledge_graph_db_path.resolve() == Path(db_path).resolve():
-        return current
-    key = (str(state_path), str(db_path))
-    with _GOVERNANCE_LOCK:
-        if key not in _GOVERNANCE_BY_DB:
-            _GOVERNANCE_BY_DB[key] = TaxonomyGovernance(
-                state_path=state_path, knowledge_graph_db_path=db_path)
-        return _GOVERNANCE_BY_DB[key]
-
-
 def _with_type_contracts(questions, db_path: Path, governance=None,
                          junior_ids: set[int] | None = None):
-    governance = governance or _governance_for(db_path)
+    governance = governance or governance_for_database(db_path)
     taxonomy_token = _taxonomy_generation_token()
     qv_state = question_version_state(db_path)
     generation = (None if qv_state is not None
@@ -304,7 +255,7 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
                 from question_bank.services.intake_classification import complete_candidates, scope_proof
                 field_catalog_fingerprints = {field: scope_proof(field, rows, release_id='',
                     taxonomy_revision=None)['candidate_fingerprint'] for field, rows in
-                    complete_candidates(_governance_for(db)).items()}
+                    complete_candidates(governance_for_database(db)).items()}
                 if previous.get('field_catalog_fingerprints') != field_catalog_fingerprints:
                     previous = {}
             if (previous.get('rules') == REPAIR_ROW_RULES and previous.get('source') == source
@@ -459,7 +410,7 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
                 taxonomy_revision = CurrentKnowledgeResolver.from_connection(conn).taxonomy_revision
             except CurrentKnowledgeUnavailable:
                 taxonomy_revision = None
-            taxonomy, lookup = _governance_for(service.db_path).snapshot_and_identity_lookup(taxonomy_revision=taxonomy_revision)
+            taxonomy, lookup = governance_for_database(service.db_path).snapshot_and_identity_lookup(taxonomy_revision=taxonomy_revision)
     review_by_id = {row['id']: row for row in review}
     lanes = dict(previous['all']['todo_counts']) if previous is not None else dict.fromkeys(('ai', 'criteria', 'source', 'no_link', 'pool'), 0)
     steps = dict(previous['all']['repair_step_counts']) if previous is not None else dict.fromkeys(('analysis', 'types', 'types_junior', 'knowledge_points', 'skills', 'attributes'), 0)
@@ -619,29 +570,6 @@ def _preview_kind(preview: dict[str, Any], kind: str) -> dict[str, Any]:
             'criteria_review': preview.get('criteria_review', [])}
 
 
-def load_inputs_by_volume(db_path: Path, data_root: Path, question_ids, *,
-                          load_failures: dict[int, str] | None = None,
-                          entrance_ids: set[int] | None = None) -> list[Any]:
-    """按每题分析册别分组读取分析输入；题目顺序与册别无关。"""
-    ids = sorted({int(qid) for qid in question_ids})
-    if not ids:
-        return []
-    with _read_connection(db_path) as conn:
-        if entrance_ids is None:
-            from question_bank.services.question_skill_index import load_skill_inventory
-            entrance_ids = load_skill_inventory(conn)['entrance_ids']
-        volumes = analysis_volumes(conn, ids, entrance_ids)
-    groups: dict[str, list[int]] = {}
-    for qid in ids:
-        groups.setdefault(volumes.get(qid) or '', []).append(qid)
-    loader = QuestionAnalysisInputLoader(db_path=db_path, data_root=data_root)
-    loaded = []
-    for volume_id, group in sorted(groups.items()):
-        loaded.extend(loader.load(group, curriculum_volume_id=volume_id,
-                                  load_failures=load_failures))
-    return loaded
-
-
 def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                             question_ids) -> dict[str, Any]:
     if kind not in {'skills', 'analysis', 'all'}:
@@ -782,7 +710,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         # Contracts and inputs are shared across the whole preview; batching
         # them per 64 questions would rebuild the taxonomy catalogue each time.
         with source_content_hash_reuse():
-            governance = _governance_for(db)
+            governance = governance_for_database(db)
             from question_bank.services.intake_classification import complete_candidates, scope_proof
             intake_catalogues = complete_candidates(governance) if any(intake_marks.values()) else {}
             intake_fingerprints = {field: scope_proof(field, candidates, release_id=snapshot.get('release'),
@@ -1191,9 +1119,8 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
         return not stop_category
 
     if analysis_ids and may_dispatch():
-        from question_bank.services.question_skill_index import load_skill_inventory
         with _read_connection(question_bank_db_path) as conn:
-            volumes = analysis_volumes(conn, analysis_ids, load_skill_inventory(conn)['entrance_ids'])
+            volumes = analysis_volumes(conn, analysis_ids)
         groups: dict[str, list[int]] = {}
         for qid in analysis_ids:
             groups.setdefault(volumes.get(qid) or '', []).append(qid)
