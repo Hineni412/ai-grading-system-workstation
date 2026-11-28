@@ -2,7 +2,7 @@ import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 import { onRemoteApiDataWritten } from '../api/client'
-import { ApiError } from '../api/errors'
+import { ApiError, isCancelled } from '../api/errors'
 import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
 import { personalReportsApi, type PersonalReportState } from '../api/personal-reports'
 import {
@@ -42,16 +42,6 @@ export interface ResultsViewState {
   scrollLeft: number
   matrixScrollTop: number
   matrixScrollLeft: number
-}
-
-function isCancelled(error: unknown): boolean {
-  return (
-    (typeof error === 'object'
-      && error !== null
-      && 'name' in error
-      && error.name === 'AbortError')
-    || (error instanceof ApiError && error.kind === 'cancelled')
-  )
 }
 
 function retainExamRead<T>(

@@ -50,6 +50,13 @@ export class ApiError extends Error implements ApiErrorInit {
   }
 }
 
+export function isCancelled(error: unknown): boolean {
+  return (
+    (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError') ||
+    (error instanceof ApiError && error.kind === 'cancelled')
+  )
+}
+
 export function isAmbiguousWriteError(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === null
     && (error.kind === 'network' || error.kind === 'timeout' || error.kind === 'cancelled')

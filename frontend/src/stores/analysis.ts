@@ -10,7 +10,7 @@ import {
   type StudentAnalysisItem,
   type StudentAnalysisResponse,
 } from '../api/analysis'
-import { ApiError } from '../api/errors'
+import { isCancelled } from '../api/errors'
 import {
   fetchGraph,
   graphQueryForClass,
@@ -43,13 +43,6 @@ function fetchGraphForClass(
   signal: AbortSignal,
 ): Promise<GraphResponse> {
   return fetchGraph(graphQueryForClass(sessionId, className), signal)
-}
-
-function isCancelled(error: unknown): boolean {
-  return (
-    (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError') ||
-    (error instanceof ApiError && error.kind === 'cancelled')
-  )
 }
 
 export const useAnalysisStore = defineStore('analysis', () => {

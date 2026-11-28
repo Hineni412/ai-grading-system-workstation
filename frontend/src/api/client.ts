@@ -89,12 +89,8 @@ function generatedRequestId(): string {
   return globalThis.crypto.randomUUID()
 }
 
-function apiError(init: ConstructorParameters<typeof ApiError>[0]): ApiError {
-  return new ApiError(init)
-}
-
 function abortError(requestId: string, timedOut: boolean): ApiError {
-  return apiError({
+  return new ApiError({
     kind: timedOut ? 'timeout' : 'cancelled',
     status: null,
     code: timedOut ? 'request_timeout' : 'request_cancelled',
@@ -106,7 +102,7 @@ function abortError(requestId: string, timedOut: boolean): ApiError {
 }
 
 function networkError(requestId: string): ApiError {
-  return apiError({
+  return new ApiError({
     kind: 'network',
     status: null,
     code: 'network_error',
@@ -118,7 +114,7 @@ function networkError(requestId: string): ApiError {
 }
 
 function contractError(code: string, requestId: string, status: number | null): ApiError {
-  return apiError({
+  return new ApiError({
     kind: 'contract',
     status,
     code,

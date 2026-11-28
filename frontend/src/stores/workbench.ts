@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { ApiError } from '../api/errors'
+import { isCancelled } from '../api/errors'
 import {
   fetchSessionAnomalies,
   fetchWorkbenchOverview,
@@ -21,13 +21,6 @@ export type AnomalyLoader = (
   signal: AbortSignal,
   page?: number,
 ) => Promise<SessionAnomalyResponse>
-
-function isCancelled(error: unknown): boolean {
-  return (
-    (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError') ||
-    (error instanceof ApiError && error.kind === 'cancelled')
-  )
-}
 
 export const useWorkbenchStore = defineStore('workbench', () => {
   const sessionId = ref<number | null>(null)
