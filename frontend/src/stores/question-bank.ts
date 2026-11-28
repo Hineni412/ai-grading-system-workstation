@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, toRaw } from 'vue'
+import { computed, onScopeDispose, ref, toRaw, type Ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import {
@@ -143,22 +143,50 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   const chapterExamProfiles = ref(new Map<string, ChapterExamProfile>())
   const examReferenceProfiles = ref(new Map<string, ExamReferenceProfile>())
   const entranceProfiles = ref(new Map<string, EntranceProfileReport>())
-  const entranceProfileRequests = new Map<string, Promise<EntranceProfileReport>>()
-  const examReferenceRequests = new Map<string, Promise<ExamReferenceProfile>>()
   const readRevision = ref(0)
-  const skillIndexRequests = new Map<string, Promise<QuestionSkillIndex>>()
-  const chapterExamRequests = new Map<string, Promise<ChapterExamProfile>>()
+
+  function profileReader<T>(profiles: Ref<Map<string, T>>) {
+    const pending = new Map<string, Promise<T>>()
+
+    function read(key: string, fetch: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+      const cached = profiles.value.get(key)
+      if (cached) return waitForRead(Promise.resolve(cached), signal)
+
+      let request = pending.get(key)
+      if (!request) {
+        const revision = readRevision.value
+        const created = fetch().then(value => {
+          if (revision !== readRevision.value) throw new DOMException('Aborted', 'AbortError')
+          profiles.value.set(key, value)
+          return value
+        }).finally(() => {
+          if (pending.get(key) === created) pending.delete(key)
+        })
+        pending.set(key, created)
+        request = created
+      }
+      return waitForRead(request, signal)
+    }
+
+    function clear() {
+      profiles.value.clear()
+      pending.clear()
+    }
+
+    return { read, clear }
+  }
+
+  const skillReads = profileReader(skillIndexes)
+  const chapterReads = profileReader(chapterExamProfiles)
+  const examReferenceReads = profileReader(examReferenceProfiles)
+  const entranceReads = profileReader(entranceProfiles)
   const listSnapshots = new Map<string, QuestionBankListResponse>()
   function invalidateReadSnapshots(): void {
     readRevision.value += 1
-    skillIndexes.value.clear()
-    chapterExamProfiles.value.clear()
-    examReferenceProfiles.value.clear()
-    examReferenceRequests.clear()
-    entranceProfiles.value.clear()
-    entranceProfileRequests.clear()
-    skillIndexRequests.clear()
-    chapterExamRequests.clear()
+    skillReads.clear()
+    chapterReads.clear()
+    examReferenceReads.clear()
+    entranceReads.clear()
     papers.value = papers.value.map(paper => ({ ...paper, analysis_loaded: false }))
     paperAnalysisRequests.clear()
     listSnapshots.clear()
@@ -172,76 +200,19 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   onScopeDispose(() => window.removeEventListener('api-data-written', onDataWritten))
 
   function loadSkillIndex(volumeId: string, signal?: AbortSignal): Promise<QuestionSkillIndex> {
-    const cached = skillIndexes.value.get(volumeId)
-    if (cached) return waitForRead(Promise.resolve(cached), signal)
-    let request = skillIndexRequests.get(volumeId)
-    if (!request) {
-      const revision = readRevision.value
-      const created = questionBankApi.skillIndex(volumeId).then(value => {
-        if (readRevision.value !== revision) throw new DOMException('Aborted', 'AbortError')
-        skillIndexes.value.set(volumeId, value)
-        return value
-      }).finally(() => {
-        if (skillIndexRequests.get(volumeId) === created) skillIndexRequests.delete(volumeId)
-      })
-      skillIndexRequests.set(volumeId, created)
-      request = created
-    }
-    return waitForRead(request, signal)
+    return skillReads.read(volumeId, () => questionBankApi.skillIndex(volumeId), signal)
   }
 
   function loadExamReference(volumeId?: string, signal?: AbortSignal): Promise<ExamReferenceProfile> {
-    const key = volumeId ?? '*'
-    const cached = examReferenceProfiles.value.get(key)
-    if (cached) return waitForRead(Promise.resolve(cached), signal)
-    let pending = examReferenceRequests.get(key)
-    if (!pending) {
-      const revision = readRevision.value
-      const created = questionBankApi.examReference(volumeId, undefined).then(value => {
-        if (revision !== readRevision.value) throw new DOMException('Aborted', 'AbortError')
-        examReferenceProfiles.value.set(key, value)
-        return value
-      }).finally(() => { if (examReferenceRequests.get(key) === created) examReferenceRequests.delete(key) })
-      examReferenceRequests.set(key, created)
-      pending = created
-    }
-    return waitForRead(pending, signal)
+    return examReferenceReads.read(volumeId ?? '*', () => questionBankApi.examReference(volumeId, undefined), signal)
   }
 
   function loadEntranceProfile(volumeId: string, signal?: AbortSignal): Promise<EntranceProfileReport> {
-    const cached = entranceProfiles.value.get(volumeId)
-    if (cached) return waitForRead(Promise.resolve(cached), signal)
-    let pending = entranceProfileRequests.get(volumeId)
-    if (!pending) {
-      const revision = readRevision.value
-      const created = questionBankApi.entranceProfile(volumeId, signal).then(value => {
-        if (revision !== readRevision.value) throw new DOMException('Aborted', 'AbortError')
-        entranceProfiles.value.set(volumeId, value)
-        return value
-      }).finally(() => { if (entranceProfileRequests.get(volumeId) === created) entranceProfileRequests.delete(volumeId) })
-      entranceProfileRequests.set(volumeId, created)
-      pending = created
-    }
-    return waitForRead(pending, signal)
+    return entranceReads.read(volumeId, () => questionBankApi.entranceProfile(volumeId, signal), signal)
   }
 
   function loadChapterExamProfile(volumeId: string, signal?: AbortSignal): Promise<ChapterExamProfile> {
-    const cached = chapterExamProfiles.value.get(volumeId)
-    if (cached) return waitForRead(Promise.resolve(cached), signal)
-    let request = chapterExamRequests.get(volumeId)
-    if (!request) {
-      const revision = readRevision.value
-      const created = questionBankApi.chapterExamProfile(volumeId).then(value => {
-        if (readRevision.value !== revision) throw new DOMException('Aborted', 'AbortError')
-        chapterExamProfiles.value.set(volumeId, value)
-        return value
-      }).finally(() => {
-        if (chapterExamRequests.get(volumeId) === created) chapterExamRequests.delete(volumeId)
-      })
-      chapterExamRequests.set(volumeId, created)
-      request = created
-    }
-    return waitForRead(request, signal)
+    return chapterReads.read(volumeId, () => questionBankApi.chapterExamProfile(volumeId), signal)
   }
 
   const appliedFilters = ref<QuestionBankFilters>({})
