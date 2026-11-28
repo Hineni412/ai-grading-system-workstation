@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>成绩总览 · 这次值得留意（交互原型）</title>
+<link rel="icon" href="../results-center-tabs-prototype-20261110/brand-mark.svg">
+<link rel="stylesheet" href="../results-center-tabs-prototype-20261110/shell.css">
+<link rel="stylesheet" href="findings.css">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" aria-label="应用导航示意">
+    <div class="brand"><img src="../results-center-tabs-prototype-20261110/brand-mark.svg" alt=""><span><strong>阅知</strong><small>阅卷与教学</small></span></div>
+    <div class="exam-card"><span class="lb">当前考试</span><span class="nm">高一数学 · 阶段练习</span><span class="mt">秋季学期 · 已出分</span></div>
+    <div id="side" class="nav"></div>
+    <div class="side-foot"><span class="nav-link"><i data-icon="settings"></i>设置</span></div>
+  </aside>
+  <div class="page">
+    <header class="page-header"><div class="ph-lead"><h1>成绩中心</h1><span class="ph-meta">高一数学 · 阶段练习</span></div><div class="rail" id="rail" aria-label="成绩中心页面示意"></div></header>
+    <main>
+      <div class="body-wrap">
+        <div class="controls"><div><span class="scope-label">班级</span><div id="scope" class="app-segmented" aria-label="班级筛选"></div></div><span class="review-state"><i data-icon="circle-check"></i>复核已全部确认</span></div>
+        <div class="student-overview">
+        <section class="context" aria-labelledby="classes-title"><div class="context-head"><h2 id="classes-title">班级对比</h2><small>满分 100 分</small></div><table><thead><tr><th>班级</th><th>参考人数</th><th>平均分</th><th>中位数</th><th>及格率</th><th>优秀率</th></tr></thead><tbody id="stats"></tbody></table></section>
+        <section class="context crossing"><div class="context-head"><h2>及格线、优秀线进出</h2><small>对比上次练习</small></div><div id="cross-summary"></div></section>
+        <section class="context ranking"><div class="context-head"><h2>排名变化</h2><small>班内变化至少 5 名 · 各列前两位</small></div><div id="rank-summary"></div></section>
+        </div>
+        <section class="findings" aria-labelledby="section-title"><header class="section-head"><h2 id="section-title">这次值得留意</h2><span id="range"></span></header><div id="findings"></div></section>
+        <details class="context rates" id="all-rates" open><summary><b>题目得分率</b><span id="rate-count"></span><span class="table-toggle"></span></summary>
+          <div class="sort-row"><label>排序 <select id="sort-rate"></select></label></div>
+          <table><thead id="rate-head"></thead><tbody id="rates-body"></tbody></table>
+        </details>
+      </div>
+    </main>
+  </div>
+</div>
+<div id="switcher" aria-label="原型方案切换"><small>原型 · 模拟数据</small><span></span><button data-cycle="-1" aria-label="上一方案">‹</button><b id="variant-name"></b><button data-cycle="1" aria-label="下一方案">›</button></div>
+<dialog id="detail" aria-labelledby="detail-title"><div class="drawer-head"><div><small id="detail-loc"></small><h2 id="detail-title"></h2></div><button id="close" autofocus aria-label="返回成绩总览">返回总览 <span>×</span></button></div><div id="detail-body"></div></dialog>
+<script src="../results-center-tabs-prototype-20261110/icons.js"></script>
+<script src="sample.js"></script>
+<script src="question-sample.js"></script>
+<script src="overview.js"></script>
+<script src="question-overview.js"></script>
+<script>render()</script>
+</body></html>

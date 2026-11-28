@@ -11,6 +11,83 @@
 .cause-drawer__header h2 { margin: 0; font-size: var(--font-size-h2); font-weight: var(--font-weight-semibold); line-height: 1.5; }
 .cause-drawer__header p { margin: 5px 0 0; color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .cause-drawer__body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 20px 28px 36px; }
+[data-slot='sheet-content'].cause-drawer--manifestation {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / 224px minmax(0, 1fr);
+  width: min(1040px, calc(100vw - 40px));
+}
+.cause-drawer--manifestation .cause-drawer__header { grid-column: 1 / -1; }
+.cause-drawer--manifestation .cause-drawer__section:first-child { margin-top: 0; }
+.cause-drawer__finding {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+.cause-drawer__roster {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-inline-end: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-subtle);
+}
+.cause-drawer__roster-head { padding: var(--space-3); }
+.cause-drawer__roster-head h3 {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--font-size-dense);
+  font-weight: var(--font-weight-semibold);
+}
+.cause-drawer__roster-head h3 span, .cause-drawer__pager > span {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-regular);
+  font-variant-numeric: tabular-nums;
+}
+.cause-drawer__pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+.cause-drawer__roster-list {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-3);
+  list-style: none;
+}
+.cause-drawer__roster-student {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.cause-drawer__roster-student:hover { background: var(--color-bg-surface); }
+.cause-drawer__roster-student[aria-current='true'] {
+  border-color: var(--color-border-strong);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+.cause-drawer__roster-student small {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-regular);
+}
 .cause-drawer__summary { margin: 0 0 12px; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 .cause-drawer__muted { margin: 6px 0 12px; color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: 1.65; }
 .cause-drawer__section { margin-top: 24px; }
@@ -34,7 +111,8 @@
 .cause-drawer__score { margin: 14px 0; color: var(--color-text-secondary); }
 .cause-drawer__score strong { margin-left: 8px; color: var(--color-text-primary); font-size: var(--font-size-h2); font-weight: var(--font-weight-medium); }
 .cause-drawer__sources { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.cause-drawer__sources .app-button.app-button[aria-pressed='true'] { background: var(--color-accent-subtle); color: var(--color-accent); }
+.cause-drawer__sources .app-button.app-button[aria-pressed='true'],
+.cause-drawer__question-line .app-button.app-button[aria-pressed='true'] { background: var(--color-accent-subtle); color: var(--color-accent); }
 .cause-drawer__evidence { height: 460px; min-height: 300px; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); overflow: hidden; }
 .cause-drawer__reason { margin: 18px 0; line-height: 1.75; }
 .cause-drawer__reason > span { display: block; margin-bottom: 6px; color: var(--color-text-muted); font-size: var(--font-size-caption); }

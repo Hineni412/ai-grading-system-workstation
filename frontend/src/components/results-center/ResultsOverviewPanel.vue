@@ -329,6 +329,7 @@ const scopeAnalysisQuestions = computed(() => (
 
 interface QuestionRow {
   questionId: string
+  questionType: string | null
   maxScore: number
   combinedGroup: boolean
   rate: number | null
@@ -419,6 +420,7 @@ const questionsInOrder = computed<QuestionRow[]>(() => {
         ?? { full: 0, partial: 0, zero: 0, resolved: 0 }
     return {
       questionId: question.question_id,
+      questionType: analysisQuestion?.question_type ?? null,
       maxScore: question.max_score,
       combinedGroup: members !== undefined,
       rate: members !== undefined
@@ -912,46 +914,36 @@ async function locateRate(qid: string): Promise<void> {
         <span>对比：</span>
         <TSelect v-select-input class="app-select" :value="comparisonId ?? undefined" aria-label="对比考试" :popup-props="{ overlayClassName: 'overview-compare-popup' }" :options="comparisonOptions.map(option => ({ value: option.id, label: option.name }))" @change="value => comparisonId = typeof value === 'number' ? value : null" />
       </label>
+      <div class="overview__review">
+        <span v-if="isImportSession">成绩来自智学网导入（教师最终分）</span>
+        <template v-else-if="reviewPending > 0">
+          <span>
+            复核 · {{ reviewPending }} 题待处理<template v-if="reviewBreakdown">（{{ reviewBreakdown }}）</template>
+          </span>
+          <AppButton variant="secondary" size="small" @click="emit('open-review', 'teacher_pending')">去复核</AppButton>
+        </template>
+        <template v-else>
+          <span>
+            复核 · 已全部确认（教师确认 {{ results.summary.teacher_final_item_count }} · AI 评分 {{ results.summary.ai_ready_item_count }}）
+          </span>
+          <AppButton variant="secondary" size="small" @click="emit('open-review', 'all')">抽查复核</AppButton>
+        </template>
+      </div>
     </div>
 
-    <section class="overview__section overview__todo-section" aria-label="待办">
-      <div class="overview__todo">
-        <div class="overview__todo-item">
-          <span v-if="isImportSession" class="overview__todo-text">
-            成绩来自智学网导入（教师最终分）
-          </span>
-          <template v-else-if="reviewPending > 0">
-            <span class="overview__todo-text">
-              复核 · {{ reviewPending }} 题待处理<template v-if="reviewBreakdown">（{{ reviewBreakdown }}）</template>
-            </span>
-            <AppButton
-              variant="secondary"
-              @click="emit('open-review', 'teacher_pending')"
-            >去复核</AppButton>
-          </template>
-          <template v-else>
-            <span class="overview__todo-text">
-              复核 · 已全部确认（教师确认 {{ results.summary.teacher_final_item_count }} · AI 评分 {{ results.summary.ai_ready_item_count }}）
-            </span>
-            <AppButton
-              variant="secondary"
-              @click="emit('open-review', 'all')"
-            >抽查复核</AppButton>
-          </template>
-        </div>
-        <div
-          v-if="pendingReviewNotes.length > 0"
-          class="overview__todo-item overview__todo-item--end"
-        >
-          <span class="overview__todo-text">
-            报告提示 · {{ pendingReviewNotes.length }} 条待核对
-          </span>
-          <AppButton
-            variant="disclosure"
-            :aria-expanded="reviewNotesExpanded"
-            @click="reviewNotesExpanded = !reviewNotesExpanded"
-          >{{ reviewNotesExpanded ? '收起' : '查看明细' }}</AppButton>
-        </div>
+    <section
+      v-if="pendingReviewNotes.length || (reviewNotesExpanded && reviewNotes.length)"
+      class="overview__section overview__report-notes"
+      aria-label="报告提示"
+    >
+      <div v-if="pendingReviewNotes.length" class="overview__report-notes-line">
+        <span>报告提示 · {{ pendingReviewNotes.length }} 条待核对</span>
+        <AppButton
+          variant="disclosure"
+          size="small"
+          :aria-expanded="reviewNotesExpanded"
+          @click="reviewNotesExpanded = !reviewNotesExpanded"
+        >{{ reviewNotesExpanded ? '收起' : '查看明细' }}</AppButton>
       </div>
       <div
         v-if="reviewNotesExpanded && reviewNotes.length > 0"
@@ -1335,9 +1327,9 @@ async function locateRate(qid: string): Promise<void> {
     </div>
 
     <OverviewFindings
+      :key="JSON.stringify([sessionId, scope, revision])"
       :session-id="sessionId" :scope="scope" :revision="revision"
-      :rows="questionsInOrder" :students="studentsInScope"
-      @open-student="(sid, key, event) => emit('open-student', sid, key, event)"
+      :rows="questionsInOrder" :students="studentsInScope" :session-name="results.session_name"
       @locate="locateRate"
     />
 

@@ -1,10 +1,14 @@
-import type { CauseOverview, CauseTheme } from '../../api/cause-overview'
+import type { CauseOverview, CauseTheme, CauseThemeStudent } from '../../api/cause-overview'
 import type { ResultsCenterItem, ResultsCenterStudent } from '../../api/results-center'
+import { resolveReviewItem, type ReviewItemLike, type ReviewRubricSection } from '../../api/review'
+import { isRecord } from '../../api/validation'
 import { classRanksOf, isCompleteStudent, resolvedItemScore, type ScoreStructure } from './results-overview'
 
 export interface FindingsQuestion {
   questionId: string
+  combinedGroup: boolean
   primaryType: string | null
+  questionType: string | null
   rate: number | null
   structure: ScoreStructure
 }
@@ -14,18 +18,53 @@ export interface AnswerSample {
   item: ResultsCenterItem
 }
 
-export function frequentLosses(rows: FindingsQuestion[]) {
-  return rows.filter(q => q.rate !== null && q.structure.partial + q.structure.zero > 0)
-    .sort((a, b) => (b.structure.partial + b.structure.zero) - (a.structure.partial + a.structure.zero))
-    .slice(0, 2)
+export function reviewQuestions(rows: FindingsQuestion[]) {
+  return rows.filter(q => q.rate !== null && q.rate < .6 && q.structure.resolved > 0)
+    .sort((a, b) => a.rate! - b.rate!)
+}
+
+export function firstLossSteps(rubric: ReviewRubricSection, items: ReviewItemLike[], students: ResultsCenterStudent[]) {
+  const points = rubric.points
+  const steps = points.map(point => ({ point, members: [] as ResultsCenterStudent[] }))
+  const byId = new Map(students.map(student => [student.student_id, student]))
+  for (const raw of items) {
+    const item = resolveReviewItem(raw)
+    const student = byId.get(item.student_id)
+    if (!student || item.question_id !== rubric.question_id || item.score_awarded === null
+      || item.score_awarded <= 0 || item.score_awarded >= item.max_score
+      || item.score_status === 'ungraded' || item.score_status === 'failed') continue
+    const saved = item.metadata.teacher_review
+    const teacher = item.teacher_locked && isRecord(saved) && saved.revision === item.revision
+      && Array.isArray(saved.steps) && saved.steps.length > 0
+    if (!teacher && (item.metadata.answer_is_blank_or_no_valid_work
+      || item.metadata.step_assessments_error || item.metadata.score_contract_error
+      || (item.teacher_locked && item.metadata.ai_score_awarded !== item.score_awarded))) continue
+    const records = teacher ? saved.steps : item.metadata.step_assessments
+    if (!Array.isArray(records) || records.length !== points.length) continue
+    const ordered = points.map(p => {
+      const matches = records.filter(s => isRecord(s) && s.step_id === p.step_id && (!s.part_id || s.part_id === p.part_id))
+      return matches.length === 1 ? matches[0] : undefined
+    })
+    if (ordered.some((s, i) => !s || typeof s.score_awarded !== 'number'
+      || s.score_awarded < 0 || s.score_awarded > points[i]!.score)
+      || ordered.reduce((sum, s) => sum + s.score_awarded, 0) !== item.score_awarded) continue
+    for (const [index, s] of ordered.entries()) {
+      if (!teacher && !['full', 'equivalent', 'partial', 'none'].includes(s.achievement)) break
+      if (s.score_awarded < points[index]!.score) {
+        if (!s.carried_error_from) steps[index]!.members.push(student)
+        break
+      }
+    }
+  }
+  return steps
 }
 
 export function questionCauses(themes: CauseTheme[], qid: string, students: ResultsCenterStudent[]) {
-  const samples = new Map<number, AnswerSample>()
+  const scored = new Map<number, ResultsCenterStudent>()
   for (const student of students) {
     const item = student.items.find(entry => entry.question_id === qid)
     const score = resolvedItemScore(item)
-    if (item && score !== null && score < item.max_score) samples.set(student.student_id, { student, item })
+    if (item && score !== null && score < item.max_score) scored.set(student.student_id, student)
   }
   return themes.flatMap(theme => theme.manifestations.flatMap(m => {
     const q = m.questions.find(entry => entry.question_id === qid)
@@ -33,33 +72,41 @@ export function questionCauses(themes: CauseTheme[], qid: string, students: Resu
     // 兼容旧服务：同主题在本题只有这一种表现时，主题成员即为表现成员。
     const ids = q.student_ids ?? (theme.questions.find(t => t.question_id === qid)?.count === q.count
       ? theme.students.filter(s => s.question_ids.includes(qid)).map(s => s.student_id) : [])
-    const members = ids.flatMap(id => {
-      const sample = samples.get(id)
-      return sample ? [sample] : []
+    const members = [...new Set(ids)].flatMap(id => {
+      const student = scored.get(id)
+      return student ? [student] : []
     })
     if (!members.length) return []
-    return [{ reason: m.reason, count: members.length, sample: members[0]!, theme }]
-  })).sort((a, b) => b.count - a.count).slice(0, 2)
+    return [{ key: `${theme.key}:${m.reason}`, reason: m.reason, members }]
+  })).sort((a, b) => b.members.length - a.members.length).slice(0, 3)
 }
 
 export function repeatedThemes(overview: CauseOverview | null, ids: Set<number>) {
   const themes = overview?.categories.flatMap(category => category.themes) ?? []
-  const repeated = themes.map(theme => {
-    const people = theme.students.filter(s => ids.has(s.student_id))
-    return { theme, people,
-      within: people.filter(s => s.question_ids.length >= 2),
-      earlier: people.filter(s => s.earlier.length > 0),
-    }
-  })
-  const within = repeated.filter(t => t.within.length).sort((a,b) => b.within.length-a.within.length)[0]
-  const earlier = repeated.filter(t => t.earlier.length).sort((a,b) => b.earlier.length-a.earlier.length)[0]
-  return [
-    ...(within ? [{ theme: within.theme, members: within.within, label: '本场至少两题反复' }] : []),
-    ...(earlier ? [{ theme: earlier.theme, members: earlier.earlier, label: '以前考试也出现过' }] : []),
-  ]
+  function group(key: 'within' | 'earlier', label: string, matches: (s: CauseThemeStudent) => boolean) {
+    const ranked = themes.map(theme => ({
+      theme, members: theme.students.filter(s => ids.has(s.student_id) && matches(s)),
+    })).filter(entry => entry.members.length)
+      .sort((a, b) => b.members.length - a.members.length)
+    const entries = ranked.slice(0, 3).map(({ theme, members }) => {
+      const questionCounts = new Map<string, number>()
+      for (const student of members) {
+        for (const qid of new Set(student.question_ids)) questionCounts.set(qid, (questionCounts.get(qid) ?? 0) + 1)
+      }
+      const questions = [...questionCounts].sort((a, b) => b[1] - a[1]).map(([qid]) => qid)
+      const examples = questions.slice(0, 2).join('、')
+      const questionLabel = questions.length > 2 ? `${examples} 等 ${questions.length} 项` : examples
+      const sessions = new Map(members.flatMap(s => s.earlier.map(exam => [exam.session_id, exam.session_name] as const)))
+      const history = sessions.size === 1 ? [...sessions.values()][0] : `${sessions.size} 场以往考试`
+      return { theme, members, questionLabel, history: key === 'earlier' ? history : '' }
+    })
+    return { key, label, entries, total: ranked.length }
+  }
+  return [group('within', '本场跨题反复', s => s.question_ids.length >= 2),
+    group('earlier', '跨场反复', s => s.earlier.length > 0)].filter(g => g.total)
 }
 
-export function standoutAnswer(students: ResultsCenterStudent[], questions: FindingsQuestion[], frequent: FindingsQuestion[]) {
+export function standoutAnswers(students: ResultsCenterStudent[], questions: FindingsQuestion[], frequent: FindingsQuestion[]) {
   const classes = new Map<string, ResultsCenterStudent[]>()
   const allowed = new Set(questions.map(q => q.questionId))
   const priority = new Set(frequent.map(q => q.questionId))
@@ -68,7 +115,7 @@ export function standoutAnswer(students: ResultsCenterStudent[], questions: Find
     if (!classes.has(key)) classes.set(key, [])
     classes.get(key)!.push(s)
   }
-  let best: (AnswerSample & { reason: string; priority: number }) | null = null
+  const byQuestion = new Map<string, AnswerSample & { reason: string; priority: number }>()
   for (const peers of classes.values()) {
     const ranks = classRanksOf(peers)
     const stats = new Map<string, { full: number; scored: number }>()
@@ -89,11 +136,12 @@ export function standoutAnswer(students: ResultsCenterStudent[], questions: Find
       const rare = score >= item.max_score && rank && rank.rank > rank.size / 2 && counts.full / counts.scored <= .3
       if (!alternative && !rare) continue
       const weight = Number(priority.has(item.question_id)) * 2 + Number(Boolean(alternative))
-      if (best && best.priority >= weight) continue
-      best = { student, item, priority: weight, reason: alternative
-        ? '批改记录标记了参考答案以外的解法'
-        : `本次总分在班内后半区，本题同班 ${counts.scored} 名已给分学生中仅 ${counts.full} 人满分` }
+      const previous = byQuestion.get(item.question_id)
+      if (previous && previous.priority >= weight) continue
+      byQuestion.set(item.question_id, { student, item, priority: weight, reason: alternative
+        ? '批改标记了参考答案以外的解法'
+        : `本次总分在班内后半区，同班 ${counts.scored} 名已出完整成绩的学生中仅 ${counts.full} 人本题满分` })
     }
   }
-  return best
+  return [...byQuestion.values()].sort((a, b) => b.priority - a.priority).slice(0, 3)
 }
