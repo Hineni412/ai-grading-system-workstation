@@ -392,6 +392,20 @@ def render_review_docx(
     return tuple(formula_fallbacks)
 
 
+def _footer_qr_rect(width: float, height: float) -> fitz.Rect:
+    top = max(height - 72.0, 0.0)
+    return fitz.Rect(width - 70.0, top, width - 18.0, top + 52.0)
+
+
+def printed_qr_symbol_rect(payload: str, width: float, height: float) -> fitz.Rect:
+    """Bounds of the printed black symbol, excluding the QR image's white border, in PDF points."""
+    box = _footer_qr_rect(width, height)
+    matrix = _qr_matrix(payload)
+    x, y, w, h = cv2.boundingRect(cv2.bitwise_not(matrix))
+    dx, dy = box.width / matrix.shape[1], box.height / matrix.shape[0]
+    return fitz.Rect(box.x0 + x * dx, box.y0 + y * dy, box.x0 + (x+w) * dx, box.y0 + (y+h) * dy)
+
+
 def stamp_frozen_pdf(
     source_pdf: Path,
     output_pdf: Path,
@@ -427,7 +441,8 @@ def stamp_frozen_pdf(
             qr = _qr_png(identity)
             width = float(page.rect.width)
             height = float(page.rect.height)
-            footer_top = max(height - 72.0, 0.0)
+            qr_rect = _footer_qr_rect(width, height)
+            footer_top = qr_rect.y0
             page.draw_rect(
                 fitz.Rect(22.0, footer_top - 3.0, width - 18.0, height - 8.0),
                 color=(1, 1, 1),
@@ -472,7 +487,7 @@ def stamp_frozen_pdf(
                 overlay=True,
             )
             page.insert_image(
-                fitz.Rect(width - 70.0, footer_top, width - 18.0, footer_top + 52.0),
+                qr_rect,
                 stream=qr,
                 overlay=True,
             )
@@ -947,7 +962,7 @@ def _paragraph_bottom_border(paragraph, *, color: str, size: str) -> None:
     borders.append(bottom)
 
 
-def _qr_png(payload: str) -> bytes:
+def _qr_matrix(payload: str):
     params = cv2.QRCodeEncoder_Params()
     params.correction_level = cv2.QRCodeEncoder_CORRECT_LEVEL_M
     # A fixed, slightly roomier symbol avoids OpenCV's data-dependent AUTO
@@ -956,7 +971,7 @@ def _qr_png(payload: str) -> bytes:
     params.version = 6
     encoder = cv2.QRCodeEncoder_create(params)
     image = encoder.encode(payload)
-    image = cv2.copyMakeBorder(
+    return cv2.copyMakeBorder(
         image,
         4,
         4,
@@ -965,8 +980,11 @@ def _qr_png(payload: str) -> bytes:
         cv2.BORDER_CONSTANT,
         value=255,
     )
+
+
+def _qr_png(payload: str) -> bytes:
     image = cv2.resize(
-        image,
+        _qr_matrix(payload),
         None,
         fx=5,
         fy=5,

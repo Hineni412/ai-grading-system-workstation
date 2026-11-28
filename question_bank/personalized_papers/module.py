@@ -48,6 +48,7 @@ from question_bank.training_criteria import (
 )
 
 from .rendering import (
+    PAGE_IDENTITY_VERSION,
     DOCX_MEDIA_TYPE,
     LAYOUT_VERSION,
     PDF_MEDIA_TYPE,
@@ -1514,6 +1515,11 @@ class PersonalizedPaperModule:
         return path, media_type
 
     def verify_page_identity(self, value: str) -> dict[str, Any]:
+        identity, _ = self.verify_scan_page(value)
+        return identity
+
+    def verify_scan_page(self, value: str) -> tuple[dict[str, Any], tuple[float, float] | None]:
+        """Verify one frozen row; its size is usable only with the known QR stamp layout."""
         decoded = decode_page_identity(value)
         row = self._instance_row(decoded["paper_instance_id"])
         if (
@@ -1525,7 +1531,7 @@ class PersonalizedPaperModule:
         with connect(self.db_path) as connection:
             page = connection.execute(
                 """
-                SELECT page_identity, page_content_hash, pdf_sha256
+                SELECT page_identity, page_content_hash, pdf_sha256, layout_version, width_points, height_points
                 FROM personalized_paper_pages
                 WHERE paper_instance_id = ? AND page_number = ?
                 """,
@@ -1536,11 +1542,16 @@ class PersonalizedPaperModule:
             ).fetchone()
         if page is None or str(page["page_identity"]) != str(value):
             raise PaperInvalid("page identity is not registered")
+        size = None
+        if decoded["identity_version"] == PAGE_IDENTITY_VERSION and page["layout_version"] == LAYOUT_VERSION:
+            width, height = page["width_points"], page["height_points"]
+            if isinstance(width, (int, float)) and isinstance(height, (int, float)) and 0 < width < height < float("inf"):
+                size = (width, height)
         return {
             **decoded,
             "page_content_hash": str(page["page_content_hash"]),
             "pdf_sha256": str(page["pdf_sha256"]),
-        }
+        }, size
 
     def _prepare_items(
         self,
