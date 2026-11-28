@@ -62,6 +62,31 @@ def dependency_graphs() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
 
 
 
+def print_duplicate_functions() -> None:
+    """Report equal function bodies across the application packages for human review."""
+    occurrences: dict[tuple[str, ...], list[tuple[Path, int, str]]] = {}
+    for name, path in runtime_modules().items():
+        if name.split(".")[0] not in PACKAGES:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            body = node.body if ast.get_docstring(node, clean=False) is None else node.body[1:]
+            if sum(1 for statement in body for _ in ast.walk(statement)) < 32:
+                continue
+            signature = tuple(ast.dump(statement) for statement in body)
+            occurrences.setdefault(signature, []).append((path.relative_to(ROOT), node.lineno, node.name))
+
+    count = 0
+    for group in occurrences.values():
+        if len({path for path, _, _ in group}) < 2:
+            continue
+        count += 1
+        print(" | ".join(f"{path.as_posix()}:{line} {name}" for path, line, name in sorted(group)))
+    print(f"{count} groups of equal function bodies found in different files.")
+
+
 def check_shared_imports() -> bool:
     """Exercise package initializers and lazy exports in this fresh CLI process."""
     from unittest.mock import patch
@@ -96,9 +121,15 @@ def check_shared_imports() -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dot", choices=("top-level", "all"),
+    report = parser.add_mutually_exclusive_group()
+    report.add_argument("--duplicate-functions", action="store_true",
+                        help="list equal function bodies of at least 32 syntax nodes across package files")
+    report.add_argument("--dot", choices=("top-level", "all"),
                         help="print a Graphviz graph; all includes functions and conditional imports")
     args = parser.parse_args()
+    if args.duplicate_functions:
+        print_duplicate_functions()
+        return 0
     direct, full = dependency_graphs()
     if args.dot:
         print("digraph imports {")
