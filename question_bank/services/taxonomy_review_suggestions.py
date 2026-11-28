@@ -125,7 +125,7 @@ class TaxonomySuggestionService:
         expected_revision: int,
         request_token: str,
     ) -> dict[str, Any]:
-        token = _request_token(request_token)
+        token = normalize_review_request_token(request_token)
         selected = _unique_strings(proposal_ids)
         if not selected:
             raise TaxonomySuggestionInvalid(
@@ -1378,7 +1378,7 @@ def _short_chinese_reason(value: object, relation_kind: str) -> str:
     return f"{first_sentence[:47]}…"
 
 
-def _request_token(value: object) -> str:
+def normalize_review_request_token(value: object) -> str:
     token = str(value or "").strip().casefold()
     if re.fullmatch(r"[0-9a-f]{32}", token) is None:
         raise ValueError(
