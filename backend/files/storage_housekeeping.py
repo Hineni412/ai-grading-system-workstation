@@ -37,6 +37,9 @@ class ReclaimPass:
         self.deadlines[key] = min(deadline, self.deadlines.get(key, deadline))
 
 
+_RecycleUploads = Callable[..., list[dict[str, Any]]]
+
+
 # Services and jobs construct their own instances. Route writes to the running
 # app for their data root (files) or grading database (sessions and jobs).
 _active: dict[Path, _Housekeeping] = {}
@@ -56,7 +59,7 @@ def notify_storage_job_finished(
     owner = _active.get(db_path.absolute())
     if owner is None:
         return
-    if owner.include_scans_and_uploads:
+    if owner.recycle_import_uploads is not None:
         if job.job_type in _IMPORT_JOB_TYPES:
             owner.notify(None)
         raw_session_id = job.payload.get("session_id")
@@ -80,7 +83,7 @@ def notify_storage_job_finished(
 def notify_storage_job_cancelled(store: JobStore, job_id: int) -> None:
     # Queued/paused work can reach its terminal state before its worker runs.
     owner = _active.get(store.db_path.absolute())
-    if owner is None or not owner.include_scans_and_uploads:
+    if owner is None or owner.recycle_import_uploads is None:
         return
     try:
         job = store.get_job(job_id)
@@ -120,10 +123,12 @@ async def _finish_worker(function: Callable[[], _Result]) -> _Result:
 
 
 class _Housekeeping:
-    def __init__(self, paths: PathManager, manager: JobManager, include_scans_and_uploads: bool) -> None:
+    def __init__(
+        self, paths: PathManager, manager: JobManager, recycle_import_uploads: _RecycleUploads | None,
+    ) -> None:
         self.paths = paths
         self.manager = manager
-        self.include_scans_and_uploads = include_scans_and_uploads
+        self.recycle_import_uploads = recycle_import_uploads
         self.loop = asyncio.get_running_loop()
         self.notices: asyncio.Queue[_Notice] = asyncio.Queue()
         self.pending: dict[tuple[_Category, _Key | None], tuple[float, int]] = {}
@@ -140,7 +145,7 @@ class _Housekeeping:
             self.blocked_uploads.clear()
             return
         category, key, deadline = notice
-        if category in ("session_scans", "import_uploads") and not self.include_scans_and_uploads:
+        if category in ("session_scans", "import_uploads") and self.recycle_import_uploads is None:
             return
         entry = (category, key)
         if category == "session_scans":
@@ -185,11 +190,8 @@ class _Housekeeping:
             ):
                 LOGGER.info("session_scans_auto_released session_id=%s freed_bytes=%s",
                             item["session_id"], item["freed_bytes"])
-        elif category == "import_uploads":
-            from question_bank.services.question_write_service import QuestionBankWriteService
-
-            service = QuestionBankWriteService(paths.qb_db_path, data_root=paths.data_root)
-            for item in service.recycle_stale_import_uploads(
+        elif category == "import_uploads" and self.recycle_import_uploads is not None:
+            for item in self.recycle_import_uploads(
                 upload_ids=keys, plan=plan,
                 imports_active=lambda: self.manager.store.has_active_job_types(_IMPORT_JOB_TYPES),
             ):
@@ -211,7 +213,7 @@ class _Housekeeping:
     async def run(self) -> None:
         now = time.time()
         categories: tuple[_Category, ...] = ("downloads", "training_bundles")
-        if self.include_scans_and_uploads:
+        if self.recycle_import_uploads is not None:
             categories += ("session_scans", "import_uploads")
         self.pending.update({(category, None): (now, 0) for category in categories})
         await _finish_worker(lambda: _maintain_startup_files(self.paths))
@@ -252,9 +254,9 @@ class _Housekeeping:
 
 
 async def maintain_storage_housekeeping(
-    paths: PathManager, manager: JobManager, *, include_scans_and_uploads: bool,
+    paths: PathManager, manager: JobManager, *, recycle_import_uploads: _RecycleUploads | None,
 ) -> None:
-    owner = _Housekeeping(paths, manager, include_scans_and_uploads)
+    owner = _Housekeeping(paths, manager, recycle_import_uploads)
     keys = (paths.data_root.absolute(), paths.db_path.absolute())
     for key in keys:
         _active[key] = owner

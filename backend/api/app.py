@@ -138,10 +138,16 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             from integration.semester_mastery_updates import start_semester_mastery_updates
 
             mastery_updates = start_semester_mastery_updates(paths, manager)
+
+            recycle_import_uploads = None
+            if _storage_housekeeping_enabled():
+                from question_bank.services.question_write_service import QuestionBankWriteService
+
+                recycle_import_uploads = QuestionBankWriteService(
+                    paths.qb_db_path, data_root=paths.data_root,
+                ).recycle_stale_import_uploads
             housekeeping_task = asyncio.create_task(
-                maintain_storage_housekeeping(
-                    paths, manager, include_scans_and_uploads=_storage_housekeeping_enabled(),
-                )
+                maintain_storage_housekeeping(paths, manager, recycle_import_uploads=recycle_import_uploads)
             )
         if ops_service is not None:
             api.state.ops_write_service = ops_service
