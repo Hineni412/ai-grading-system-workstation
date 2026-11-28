@@ -21,17 +21,21 @@ import {useAssemblyAssistantStore} from '../../stores/assembly-assistant'
 import {useCurriculumScopeStore} from '../../stores/curriculum-scope'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import QuestionBasketDrawer from '../question-bank/QuestionBasketDrawer.vue'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet'
 import {assemblyBasketOpen} from '../../composables/assembly-basket'
 import '../../styles/class-assembly.css'
 const props=defineProps<{initialSkill?:string}>(), emit=defineEmits<{edit:[]}>()
 const assembly=useAssemblyStore(), assistant=useAssemblyAssistantStore(), curriculum=useCurriculumScopeStore()
 const pageController=new AbortController()
 const classes=ref<string[]>([]), rosterReady=ref(false), scopeMessage=ref(''), actionMessage=ref('')
-const showAllSkills=ref(false), originalExpanded=ref(false), similar=ref(new Map<number,AssemblyQuestion[]>())
+const showAllSkills=ref(false), similar=ref(new Map<number,AssemblyQuestion[]>())
 const needChapters=ref<string[]>([]), uncoveredOnly=ref(false), noskillOpen=ref(true), outOpen=ref(false)
-const relMoreOpen=ref(false), origCollapsed=ref(false)
+const relMoreOpen=ref(false)
 const relative=ref(''), quickBusy=ref(false), blocked=ref<Record<number,string>>({}), replacingId=ref<number|null>(null)
 const original=ref<AssemblyQuestion|null>(null), leftList=ref<HTMLElement|null>(null)
+const originalOpen = ref(false)
+const originalLoadState = ref<'ready' | 'loading' | 'error'>('ready')
+const originalReload = ref(0)
 const matchingBody=ref<HTMLElement|null>(null)
 const activeOriginalKey=ref(''), selectedNoSkillKey=ref(''), selectedOutSkillKey=ref('')
 const relativeQuestions=ref<AssemblyQuestion[]>([]), relativeLimit=ref(12), relativeLoading=ref(false)
@@ -86,7 +90,16 @@ const skillItems=computed<SkillItem[]>(()=>{
 const inSkills=computed(()=>skillItems.value.filter(i=>!i.outOfVolume))
 const outSkills=computed(()=>skillItems.value.filter(i=>i.outOfVolume))
 const extraSkillAll=computed<SkillItem[]>(()=>(assistant.result?.weaknesses??[]).filter(w=>isTargetKey(w.knowledge_key)&&w.weak_student_count>0&&!skillItems.value.some(i=>i.key===w.knowledge_key)).map(w=>({key:w.knowledge_key,name:leaf(w.knowledge_point),section:w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他',chapter:chapterOf(w.knowledge_point),related:[],minRate:null,weak:w.weak_student_count,strong:w.weak_tier_student_count??null,evidence:w.evidence_student_count,causes:null,reasonCounts:[],covered:assembly.orderedQuestions.filter(q=>questionSkills(q).includes(w.knowledge_key)).length,extra:true})))
-const chapterOptions=computed(()=>[...new Set([...inSkills.value,...extraSkillAll.value].map(i=>i.chapter))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true})))
+const chapterOptions = computed(() => {
+  const normalizeLabel = (label: string) => label.replace(/\s+/g, '')
+  const chapterOrder = new Map(curriculum.selectedVolume?.chapters.map(chapter => [normalizeLabel(chapter.label), chapter.order]))
+  const options = new Set([...inSkills.value, ...extraSkillAll.value].map(item => item.chapter))
+  const unlistedOrder = Number.MAX_SAFE_INTEGER
+  return [...options].sort((left, right) =>
+    (chapterOrder.get(normalizeLabel(left)) ?? unlistedOrder) - (chapterOrder.get(normalizeLabel(right)) ?? unlistedOrder)
+    || left.localeCompare(right, 'zh-CN', { numeric: true }),
+  )
+})
 // 章节 chips 只看卷内目标与「其他需关注」；未挂/往届组不受章节筛选影响
 const chapterHit=(i:SkillItem)=>!needChapters.value.length||needChapters.value.includes(i.chapter)
 const uncoveredHit=(i:SkillItem)=>!uncoveredOnly.value||!i.covered||i.key===selectedId.value
@@ -109,7 +122,15 @@ function toggleChapter(c:string){needChapters.value=needChapters.value.includes(
 const needFlat=computed(()=>needSections.value.flatMap(s=>s.items))
 const selectedNoSkill=computed(()=>examQs.value.find(q=>q.key===selectedNoSkillKey.value)??null)
 const currentOriginal=computed(()=>activeOriginalKey.value?examQs.value.find(q=>q.key===activeOriginalKey.value)??null:null)
+const originalLabel = computed(() => currentOriginal.value
+  ? `${examShortTitle(currentOriginal.value.session_id)} · ${questionLabel(currentOriginal.value.question_id)}`
+  : '')
+const originalBlocks = computed(() => original.value?.rich_content?.question_blocks)
+const originalStem = computed(() => original.value?.question_text || currentOriginal.value?.question_text || '')
+const originalText = computed(() => originalStem.value.replace(/\[\[IMAGE:[^\]]*\]\]/g, '').replace(/<u>\s*<\/u>/gi, '____').trim())
+const originalMissingImages = computed(() => !originalBlocks.value?.length && originalStem.value.includes('[[IMAGE:'))
 const originalReasonCounts=computed(()=>reasonCounts(currentOriginal.value?[currentOriginal.value]:[]))
+const originalCauseMessage = computed(() => currentOriginal.value ? causeAvailabilityMessage(currentOriginal.value) : '')
 const recentDoneNote=computed(()=>rules.value.recent_activity_count>0&&Boolean(currentOriginal.value?.bank_question_id))
 const activeItem=computed<SkillItem|null>(()=>{
  if(selectedNoSkill.value)return null
@@ -122,19 +143,21 @@ const activeItem=computed<SkillItem|null>(()=>{
  return{key,name:w?leaf(w.knowledge_point):leaf(q!.skills.find(s=>s.key===key)?.label??key),section:w?w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他':'其他',chapter:w?chapterOf(w.knowledge_point):'其他',related:q?[q]:[],minRate:q?.class_rate??null,weak:w?w.weak_student_count:null,strong:w?.weak_tier_student_count??null,evidence:w?w.evidence_student_count:null,causes:q?.cause_category_counts?[...q.cause_category_counts].filter(c=>c.count).sort((a,b)=>b.count-a.count).slice(0,2):null,reasonCounts:reasonCounts(q?[q]:[]),covered:assembly.orderedQuestions.filter(b=>questionSkills(b).includes(key)).length,
   outOfVolume:q?.skills.find(s=>s.key===key)?.in_volume===false||undefined}
 })
+const originalOtherSkills = computed(() => currentOriginal.value?.skills.filter(skill => skill.key !== activeItem.value?.key) ?? [])
 const activeOutOfVolume=computed(()=>activeItem.value?.outOfVolume===true)
 const showCandidates = computed(() => !selectedNoSkill.value && !activeOutOfVolume.value)
 const selectedId=computed(()=>selectedNoSkillKey.value||selectedOutSkillKey.value||assistant.selectedKey)
-watch([selectedId,activeOriginalKey],()=>{
+watch([selectedId, () => currentOriginal.value?.key],()=>{
+ originalOpen.value = false
  if(matchingBody.value)matchingBody.value.scrollTop=0
 })
 function itemId(item:NeedItem){return item.kind==='skill'?item.item.key:item.q.key}
-async function selectItem(item:NeedItem){relative.value='';originalExpanded.value=false;replacingId.value=null;relMoreOpen.value=false
+async function selectItem(item:NeedItem){relative.value='';replacingId.value=null;relMoreOpen.value=false
  if(item.kind==='question'){noskillOpen.value=true;selectedNoSkillKey.value=item.q.key;selectedOutSkillKey.value='';activeOriginalKey.value=item.q.key;return}
  selectedNoSkillKey.value='';activeOriginalKey.value=item.item.related[0]?.key??''
  if(item.item.outOfVolume){outOpen.value=true;selectedOutSkillKey.value=item.item.key;return}
  selectedOutSkillKey.value='';await assistant.selectSkill(item.item.key)}
-function selectRelated(q:AssemblyExamQuestion){activeOriginalKey.value=q.key;originalExpanded.value=false}
+function selectRelated(q:AssemblyExamQuestion){activeOriginalKey.value=q.key}
 function questionLabel(id:string){return id.replace(/^Q/,'').replace(/\(P(\d+)\)/g,'($1)')}
 function examShortTitle(id:number){return examTitle(id).replace(/学情反馈$/,'')}
 function targetTitle(item:SkillItem){return `${item.name}\n${item.section} · ${item.evidence===null?'—':item.evidence} 人有证据`}
@@ -243,7 +266,7 @@ function toggleClass(n:string){changeClasses(selectedClasses.value.includes(n)?s
 function selectAllClasses(checked:boolean){changeClasses(checked?classes.value:selectedClasses.value.slice(0,1))}
 watch([selectedClasses,()=>assistant.filters.curriculum_volume_id],()=>{
  selectedNoSkillKey.value='';selectedOutSkillKey.value='';activeOriginalKey.value=''
- replacingId.value=null;relative.value='';originalExpanded.value=false
+ replacingId.value=null;relative.value=''
 })
 watch([rosterReady,()=>assistant.examState,()=>assistant.examResult],([roster,state,evidence])=>{
  if(!roster||state!=='ready'||!evidence)return
@@ -262,16 +285,21 @@ watch([needFlat,()=>assistant.result,()=>assistant.state],()=>{
 })
 watch(()=>[rules.value.recent_activity_count,rules.value.difficulty_max,rules.value.purpose],()=>{Object.assign(assistant.filters,{recent_activity_count:rules.value.recent_activity_count,difficulty_max:rules.value.difficulty_max,purpose:rules.value.purpose});assistant.scheduleSearch()},{immediate:true})
 watch(()=>assistant.filters.question_type,()=>assistant.scheduleSearch())
-watch([()=>currentOriginal.value?.bank_question_id,()=>assistant.publication],async ([id],_previous,onCleanup)=>{
- original.value=null
- if(!id)return
- const controller=new AbortController()
- onCleanup(()=>controller.abort())
- try{
-  const items=await assistant.previewsFor([id],controller.signal)
-  if(!controller.signal.aborted)original.value=items[0]??null
- }catch{/* Keep the text from the exam evidence. */}
-},{immediate:true})
+watch([() => currentOriginal.value?.bank_question_id, () => assistant.publication, originalReload], async ([id], _previous, onCleanup) => {
+  original.value = null
+  originalLoadState.value = id ? 'loading' : 'ready'
+  if (!id) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const items = await assistant.previewsFor([id], controller.signal)
+    if (controller.signal.aborted) return
+    original.value = items[0] ?? null
+    originalLoadState.value = 'ready'
+  } catch {
+    if (!controller.signal.aborted) originalLoadState.value = 'error'
+  }
+}, { immediate: true })
 let appliedSkill=''
 watch(()=>assistant.result,r=>{if(props.initialSkill&&r&&appliedSkill!==props.initialSkill){appliedSkill=props.initialSkill;if(r.weaknesses.some(p=>p.knowledge_key===props.initialSkill)||skillItems.value.some(i=>i.key===props.initialSkill))void assistant.selectSkill(props.initialSkill);else actionMessage.value=targetLabel.value+'不在当前班级与章节结果中，当前选择已保留。'}})
 watch([rosterReady,()=>curriculum.selectedVolumeId],([ready,id])=>{
@@ -326,9 +354,17 @@ function switchSource(id:number){const source=sources.value[id]
   selectedOutSkillKey.value='';void assistant.selectSkill(key);replacingId.value=id}
 }
 function closePops(){relMoreOpen.value=false;document.querySelectorAll('.nf-more[open]').forEach(d=>{if(!(d instanceof HTMLElement))return;d.removeAttribute('open')})}
+function focusOriginalClose(event: Event) {
+  const closeButton = event.target instanceof HTMLElement
+    ? event.target.querySelector<HTMLButtonElement>(':scope > .app-icon-button')
+    : null
+  if (!closeButton) return
+  event.preventDefault()
+  closeButton.focus({ preventScroll: true })
+}
 function onDocPointer(e:Event){const t=e.target;if(!(t instanceof Element))return;if(!t.closest('.ca-rel-more'))relMoreOpen.value=false;if(!t.closest('.nf-more'))document.querySelectorAll('.nf-more[open]').forEach(d=>d.removeAttribute('open'))}
 async function keys(e:KeyboardEvent){
- if(e.target instanceof Element && e.target.closest('.question-answer-dialog, .question-image-dialog'))return
+ if(originalOpen.value || (e.target instanceof Element && e.target.closest('.ca-original-sheet, .question-answer-dialog, .question-image-dialog')))return
  if(e.key==='Escape'){closePops();return}if(e.ctrlKey||e.metaKey||e.altKey||(e.target instanceof Element&&e.target.closest('input,select,textarea,[contenteditable]')))return;if(e.key.toLowerCase()==='b'){basketOpen.value=!basketOpen.value;return}const d=e.key.toLowerCase()==='w'?-1:e.key.toLowerCase()==='s'?1:0;if(!d)return;e.preventDefault();const list=needFlat.value;const i=list.findIndex(item=>itemId(item)===selectedId.value);const item=list[Math.max(0,Math.min(list.length-1,i+d))];if(item)await selectItem(item);await nextTick();leftList.value?.querySelector('.is-selected')?.scrollIntoView?.({block:'nearest'})}
 onMounted(async()=>{
  window.addEventListener('keydown',keys)
@@ -396,7 +432,94 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <div v-if="activeItem.related.length" class="ca-rel-strip"><span class="ca-rel-label">相关失分题</span><span class="ca-rel-scroll"><button v-for="q in activeItem.related.slice(0,3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q)">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span><span v-if="activeItem.related.length>3" class="ca-rel-more"><button type="button" class="ca-rel-chip ca-rel-chip--more" @click.stop="relMoreOpen=!relMoreOpen">+{{activeItem.related.length-3}} 道</button><span v-if="relMoreOpen" class="ca-pop ca-rel-pop"><button v-for="q in activeItem.related.slice(3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q);relMoreOpen=false">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span></span></div>
     <p v-else class="ca-muted">本学期考试中无相关失分题</p></template>
     <template v-else-if="selectedNoSkill"><div class="ca-pt-head"><strong>{{examShortTitle(selectedNoSkill.session_id)}} · {{questionLabel(selectedNoSkill.question_id)}} · {{selectedNoSkill.question_type}}</strong><span class="ca-muted">未挂{{targetLabel}} · 只能加入原题</span></div></template>
-    <article v-if="currentOriginal" class="ca-original"><header class="ca-orig-head"><strong>{{examShortTitle(currentOriginal.session_id)}} · {{questionLabel(currentOriginal.question_id)}}</strong><span>{{currentOriginal.question_type}} · {{currentOriginal.full_score}} 分 · {{selectedClasses.length>1?'合计':'本班'}} {{percent(currentOriginal.class_rate)}}</span><span v-if="!origCollapsed && selectedClasses.length>1" class="ca-muted">{{currentOriginal.class_rates.map(c=>classLabel(c.class_id)+' '+percent(c.class_rate)+'（'+c.student_count+'人）').join(' · ')}}</span><AppButton :aria-expanded="!origCollapsed" variant="disclosure" size="small" class="ca-orig-fold" @click="origCollapsed=!origCollapsed">{{origCollapsed?'展开原题':'收起原题'}}</AppButton></header><template v-if="!origCollapsed"><div :class="{'ca-clamp':!originalExpanded}"><QuestionContentRenderer :blocks="originalExpanded?original?.rich_content?.question_blocks:undefined" :fallback="(original?.question_text||currentOriginal.question_text).replace(/\[\[IMAGE:.*?\]\]/g,'').replace(/<u>\s*<\/u>/gi,'____').replace(/<\/?u>/gi,'')||'题干含图片，展开查看完整原题。'" media-mode="list" :dense="!originalExpanded" typeset-text /></div><AppButton :aria-expanded="originalExpanded" variant="disclosure" size="small" @click="originalExpanded=!originalExpanded">{{originalExpanded?'收起题干':'展开题干'}}</AppButton><template v-if="currentOriginal.cause_category_counts"><div class="ca-stack"><i v-for="(c,i) in currentOriginal.cause_category_counts" :key="c.category" :style="{background:COLORS[i],flex:c.count||0.001}" /></div><div class="ca-legend"><span v-for="c in nzCauses" :key="c.category"><i :style="{background:COLORS[c.color]}" />{{c.category}} {{c.count}}</span></div><p v-if="causeHint" class="ca-hint">{{causeHint}}</p></template><p v-if="causeAvailabilityMessage(currentOriginal)" class="ca-muted ca-cause-availability">{{causeAvailabilityMessage(currentOriginal)}}</p><div v-if="originalReasonCounts.length||currentOriginal.skills.length||recentDoneNote" class="ca-orig-meta"><div v-if="originalReasonCounts.length" class="ca-causes ca-cause-reasons"><span v-for="entry in originalReasonCounts" :key="entry.reason" class="ca-cause-reason" :data-cause-reason="entry.reason">{{causeReasonLabel(entry)}}</span></div><div class="ca-tags"><span v-for="skill in currentOriginal.skills" :key="skill.key">{{leaf(skill.label)}}</span></div><span v-if="recentDoneNote" class="ca-orig-recent ca-muted" :title="`本班最近 ${rules.recent_activity_count} 次已做过的原题，按出卷设置不重复出`">近期已做，不重复出</span></div><template v-if="!recentDoneNote&&currentOriginal.bank_question_id"><AppButton v-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)&&addabilityOf(currentOriginal.bank_question_id)?.replace_question_id" variant="primary" :disabled="!canAct" :title="addabilityOf(currentOriginal.bank_question_id)!.message??''" @click="addByReplacing(currentOriginal.bank_question_id,addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!,examSource(currentOriginal))">替换第 {{assembly.draft.order_ids.indexOf(addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!)+1}} 题</AppButton><AppButton v-else :disabled="!canAct||assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)||Boolean(addabilityOf(currentOriginal.bank_question_id)?.code)||addabilityStale(currentOriginal.bank_question_id)" variant="secondary" :title="addabilityOf(currentOriginal.bank_question_id)?.message??''" @click="add(currentOriginal.bank_question_id,examSource(currentOriginal))">{{assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)?'原题已加入':'加入原题'}}</AppButton><span v-if="addabilityStale(currentOriginal.bank_question_id)&&!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)" class="ca-block-note">检查中…</span><span v-else-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)&&addabilityOf(currentOriginal.bank_question_id)?.code" class="ca-block-note" :title="addabilityOf(currentOriginal.bank_question_id)!.message??''">{{addShortLabel(addabilityOf(currentOriginal.bank_question_id)!)}}</span></template></template></article>
+    <article v-if="currentOriginal" class="ca-original">
+      <Sheet v-model:open="originalOpen" @update:open="value => { if (value) closePops() }">
+        <header class="ca-orig-head">
+          <div class="ca-orig-id">
+            <strong>{{ originalLabel }}</strong>
+            <span class="ca-muted">{{ currentOriginal.question_type }} · {{ currentOriginal.full_score }} 分</span>
+          </div>
+          <SheetTrigger as-child>
+            <AppButton variant="preview" size="small" class="ca-orig-preview">查看完整原题</AppButton>
+          </SheetTrigger>
+        </header>
+        <SheetContent class="ca-original-sheet" @open-auto-focus="focusOriginalClose">
+          <SheetHeader class="ca-original-sheet__head">
+            <SheetTitle as="h2">完整原题</SheetTitle>
+            <SheetDescription>{{ originalLabel }}</SheetDescription>
+          </SheetHeader>
+          <div class="ca-original-sheet__body" tabindex="0" role="region" aria-label="原题题面">
+            <StatePanel v-if="originalLoadState === 'loading'" kind="loading" compact title="正在读取完整原题…" />
+            <template v-else>
+              <StatePanel v-if="originalLoadState === 'error'" kind="error" compact title="题库原题暂时无法读取"
+                :description="originalText ? '下方显示已保存的考试题干。' : undefined" retry-label="重试" @retry="originalReload++" />
+              <p v-else-if="currentOriginal.bank_question_id && !original && originalText" class="ca-orig-reading-note">
+                题库原题未找到，下方显示已保存的考试题干。
+              </p>
+              <p v-if="originalMissingImages" class="ca-orig-reading-note">原题配图暂不可查看。</p>
+              <QuestionContentRenderer :blocks="originalBlocks" :fallback="originalText"
+                empty-label="暂无可显示的原题题面。" image-alt="原题配图" media-mode="detail" />
+            </template>
+          </div>
+        </SheetContent>
+      </Sheet>
+      <div class="ca-orig-summary">
+        <div class="ca-orig-rates">
+          <dl class="ca-orig-score">
+            <dt>{{ selectedClasses.length > 1 ? '合计得分率' : '本班得分率' }}</dt>
+            <dd>{{ percent(currentOriginal.class_rate) }}</dd>
+          </dl>
+          <dl v-if="selectedClasses.length > 1 && currentOriginal.class_rates.length" class="ca-orig-classes" aria-label="分班得分率">
+            <div v-for="entry in currentOriginal.class_rates" :key="entry.class_id">
+              <dt>{{ classLabel(entry.class_id) }}</dt>
+              <dd><b>{{ percent(entry.class_rate) }}</b><span title="有评分人数">{{ entry.student_count }} 人</span></dd>
+            </div>
+          </dl>
+          <span v-else class="ca-muted">{{ currentOriginal.student_count }} 人有评分</span>
+        </div>
+        <div v-if="nzCauses.length || originalReasonCounts.length || originalCauseMessage" class="ca-orig-causes">
+          <h3 v-if="nzCauses.length" class="ca-orig-cause-title">错因分布</h3>
+          <div v-if="nzCauses.length" class="ca-stack" aria-hidden="true">
+            <i v-for="cause in nzCauses" :key="cause.category" :style="{ background: COLORS[cause.color], flex: cause.count }" />
+          </div>
+          <ul v-if="nzCauses.length" class="ca-legend">
+            <li v-for="cause in nzCauses" :key="cause.category">
+              <i :style="{ background: COLORS[cause.color] }" aria-hidden="true" />{{ cause.category }} <b>{{ cause.count }}</b> 人
+            </li>
+          </ul>
+          <p v-if="originalCauseMessage" class="ca-muted ca-cause-availability">{{ originalCauseMessage }}</p>
+          <div v-if="originalReasonCounts.length" class="ca-causes ca-cause-reasons">
+            <span v-for="entry in originalReasonCounts" :key="entry.reason" class="ca-cause-reason" :data-cause-reason="entry.reason">
+              {{ causeReasonLabel(entry) }}
+            </span>
+          </div>
+        </div>
+      </div>
+      <footer v-if="causeHint || originalOtherSkills.length || currentOriginal.bank_question_id" class="ca-orig-footer">
+        <p v-if="causeHint" class="ca-hint">{{ causeHint }}</p>
+        <div v-if="originalOtherSkills.length" class="ca-tags">
+          <span v-for="skill in originalOtherSkills" :key="skill.key">{{ leaf(skill.label) }}</span>
+        </div>
+        <span v-if="recentDoneNote" class="ca-orig-recent ca-muted" :title="`本班最近 ${rules.recent_activity_count} 次已做过的原题，按出卷设置不重复出`">近期已做，不重复出</span>
+        <div v-else-if="currentOriginal.bank_question_id" class="ca-orig-actions">
+          <AppButton v-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) && addabilityOf(currentOriginal.bank_question_id)?.replace_question_id"
+            variant="primary" :disabled="!canAct" :title="addabilityOf(currentOriginal.bank_question_id)!.message ?? ''"
+            @click="addByReplacing(currentOriginal.bank_question_id, addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!, examSource(currentOriginal))">
+            替换第 {{ assembly.draft.order_ids.indexOf(addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!) + 1 }} 题
+          </AppButton>
+          <AppButton v-else variant="secondary" :title="addabilityOf(currentOriginal.bank_question_id)?.message ?? ''"
+            :disabled="!canAct || assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) || Boolean(addabilityOf(currentOriginal.bank_question_id)?.code) || addabilityStale(currentOriginal.bank_question_id)"
+            @click="add(currentOriginal.bank_question_id, examSource(currentOriginal))">
+            {{ assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) ? '原题已加入' : '加入原题' }}
+          </AppButton>
+          <span v-if="addabilityStale(currentOriginal.bank_question_id) && !assembly.draft.basket_ids.includes(currentOriginal.bank_question_id)" class="ca-block-note">检查中…</span>
+          <span v-else-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) && addabilityOf(currentOriginal.bank_question_id)?.code"
+            class="ca-block-note" :title="addabilityOf(currentOriginal.bank_question_id)!.message ?? ''">
+            {{ addShortLabel(addabilityOf(currentOriginal.bank_question_id)!) }}
+          </span>
+        </div>
+      </footer>
+    </article>
     <p v-if="selectedNoSkill" class="ca-muted">{{selectedNoSkill.bank_question_id?`该题未挂${targetLabel}，只能加入原题`:`该题未挂${targetLabel}也未关联题库，无法配题`}}</p>
     <p v-else-if="activeOutOfVolume" class="ca-muted">{{currentOriginal?.bank_question_id?`该${targetLabel}不属于本册，只能加入原题`:`该${targetLabel}不属于本册，原题也未关联题库，无法配题`}}</p>
     <p v-if="showCandidates && paperFull && !replacingId" class="ca-muted ca-cand-full">试卷已满 {{addabilityBase.length}}/{{rules.question_count}} 题：移出一道或到整理与出卷调高题数；同{{targetLabel}}的题可直接替换。</p>
@@ -431,11 +554,32 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <FeedbackBanner v-if="assistant.message" role="status" tone="info" :description="assistant.message" />
     <FeedbackBanner v-if="actionMessage" role="status" tone="info" :description="actionMessage" />
     <StatePanel v-if="candidateCountReady && !candidatePool.length" kind="empty" compact title="当前条件下没有直接考查这个目标的合适题目。可调整题型、出卷设置或所选目标。" />
-    <article v-for="(c,index) in candidates" :key="c.question_id" class="ca-candidate assistant-question" :class="{'is-in-basket':assembly.draft.basket_ids.includes(c.question_id),'is-entrance':isEntranceQuestion(c.question.exam_reference),'is-exam-preferred':c.question.exam_reference?.status==='matched'}"><header class="ca-cand-head"><strong>候选 {{index+1}} · {{c.question.question_type}} · 难度 {{c.difficulty??c.question.difficulty??'待定'}}<template v-if="originalDifficulty"> · {{difficultyRelation(c.difficulty)}}</template></strong><span class="ca-badge">{{c.match_level?c.match_level+'级 · ':''}}{{c.match_label}}</span><template v-if="assembly.draft.basket_ids.includes(c.question_id)"><AppButton disabled variant="secondary">已加入 ✓</AppButton><AppButton class="is-danger" variant="ghost" size="small" @click="assembly.removeQuestion(c.question_id)">移出</AppButton></template><template v-else-if="addabilityStale(c.question_id)"><AppButton variant="primary" disabled>加入</AppButton><span class="ca-block-note">检查中…</span></template><AppButton v-else-if="addabilityOf(c.question_id)?.replace_question_id" variant="primary" :disabled="!canAct" :title="addabilityOf(c.question_id)!.message??''" @click="addByReplacing(c.question_id,addabilityOf(c.question_id)!.replace_question_id!)">替换第 {{assembly.draft.order_ids.indexOf(addabilityOf(c.question_id)!.replace_question_id!)+1}} 题</AppButton><template v-else-if="addabilityOf(c.question_id)?.code"><AppButton variant="primary" disabled :title="addabilityOf(c.question_id)!.message??''">加入</AppButton><span class="ca-block-note" :title="addabilityOf(c.question_id)!.message??''">{{addShortLabel(addabilityOf(c.question_id)!)}}</span></template><AppButton v-else :disabled="!canAct" variant="primary" @click="add(c.question_id)">加入</AppButton></header><ExamReferenceBadge :assessment="c.question.exam_reference" />
+    <article v-for="(c,index) in candidates" :key="c.question_id" class="ca-candidate assistant-question" :class="{'is-in-basket':assembly.draft.basket_ids.includes(c.question_id),'is-entrance':isEntranceQuestion(c.question.exam_reference),'is-exam-preferred':c.question.exam_reference?.status==='matched'}">
+      <header class="ca-cand-head">
+        <strong>候选 {{index+1}} · {{c.question.question_type}} · 难度 {{c.difficulty??c.question.difficulty??'待定'}}<template v-if="originalDifficulty"> · {{difficultyRelation(c.difficulty)}}</template></strong>
+        <span class="ca-badge">{{c.match_level?c.match_level+'级 · ':''}}{{c.match_label}}</span>
+        <QuestionAnswerPreview :question="c.question" :title="`候选 ${index + 1} · ${c.question.question_type || '题目'}`" />
+        <template v-if="assembly.draft.basket_ids.includes(c.question_id)">
+          <AppButton disabled variant="secondary">已加入 ✓</AppButton>
+          <AppButton class="is-danger" variant="ghost" size="small" @click="assembly.removeQuestion(c.question_id)">移出</AppButton>
+        </template>
+        <template v-else-if="addabilityStale(c.question_id)">
+          <AppButton variant="primary" disabled>加入</AppButton>
+          <span class="ca-block-note">检查中…</span>
+        </template>
+        <AppButton v-else-if="addabilityOf(c.question_id)?.replace_question_id" variant="primary" :disabled="!canAct" :title="addabilityOf(c.question_id)!.message??''" @click="addByReplacing(c.question_id,addabilityOf(c.question_id)!.replace_question_id!)">
+          替换第 {{assembly.draft.order_ids.indexOf(addabilityOf(c.question_id)!.replace_question_id!)+1}} 题
+        </AppButton>
+        <template v-else-if="addabilityOf(c.question_id)?.code">
+          <AppButton variant="primary" disabled :title="addabilityOf(c.question_id)!.message??''">加入</AppButton>
+          <span class="ca-block-note" :title="addabilityOf(c.question_id)!.message??''">{{addShortLabel(addabilityOf(c.question_id)!)}}</span>
+        </template>
+        <AppButton v-else :disabled="!canAct" variant="primary" @click="add(c.question_id)">加入</AppButton>
+      </header>
+      <ExamReferenceBadge :assessment="c.question.exam_reference" />
       <div class="ca-clamp-3">
         <QuestionContentRenderer :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
       </div>
-      <QuestionAnswerPreview :question="c.question" :title="`候选 ${index + 1} · ${c.question.question_type || '题目'}`" />
       <div class="ca-candidate-foot"><span>{{fitText(c)}}</span><AppButton :aria-expanded="similar.has(c.question_id)" v-if="c.similar_question_ids?.length" variant="disclosure" size="small" class="ca-sim" @click="similar.has(c.question_id)?similar.delete(c.question_id):assistant.previewsFor(c.similar_question_ids).then(items=>similar.set(c.question_id,items))">相似 {{c.similar_question_ids.length}} 题 · {{similar.has(c.question_id)?'收起':'查看'}}</AppButton></div>
       <div v-if="similar.get(c.question_id)?.length" class="ca-similar">
         <article v-for="q in similar.get(c.question_id)" :key="q.id">

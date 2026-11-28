@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>班级组卷 · 原题卡原型</title>
+  <link rel="stylesheet" href="../../../frontend/src/styles/tokens.css">
+  <link rel="stylesheet" href="prototype.css">
+  <link rel="stylesheet" href="card.css">
+  <script src="examples.js" defer></script>
+  <script src="prototype.js" defer></script>
+</head>
+<body>
+  <!-- 三种题卡在同一个组卷页面示意中切换。只使用示例数据，未接入应用。 -->
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-assembly" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Zm-9 10 9 5 9-5M3 17l9 5 9-5"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7v14M4 4h4a4 4 0 0 1 4 4 4 4 0 0 1 4-4h4v15h-5a3 3 0 0 0-3 2 3 3 0 0 0-3-2H4z"/></symbol>
+    <symbol id="i-roster" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v4H9zM9 12h6m-6 4h6"/></symbol>
+    <symbol id="i-bars" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5m5 5V7m5 9V4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-document" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM9 12h6m-6 4h6"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+
+  <div class="workspace">
+    <aside class="rail" aria-hidden="true">
+      <img class="brand" src="../../../frontend/src/assets/brand-mark.svg" alt="">
+      <span class="rail-current"><svg><use href="#i-roster"/></svg><span>八上</span></span>
+      <span><svg><use href="#i-search"/></svg></span>
+      <span><svg><use href="#i-document"/></svg></span>
+      <span><svg><use href="#i-bars"/></svg></span>
+      <span><svg><use href="#i-book"/></svg></span>
+      <span class="rail-active"><svg><use href="#i-assembly"/></svg></span>
+    </aside>
+
+    <header class="workspace-head">
+      <div class="workspace-title">
+        <h1>组卷工作台</h1>
+        <span id="basket-count" aria-live="polite">当前试卷篮 0 题</span>
+      </div>
+      <div class="page-context" aria-label="组卷流程">
+        <span class="page-active">班级组卷</span><span>整理与出卷</span>
+        <span class="bank-context"><svg aria-hidden="true"><use href="#i-book"/></svg>去题库选题</span>
+      </div>
+    </header>
+
+    <main>
+      <div class="scope">
+        <div class="scope-classes" aria-label="示例班级">
+          <span>班级（可多选）</span>
+          <span class="check-label"><i aria-hidden="true"></i>全选</span>
+          <span class="check-label"><i aria-hidden="true"></i>9班</span>
+          <span class="check-label"><i aria-hidden="true"></i>10班</span>
+          <span class="muted">名册 90 人</span>
+        </div>
+        <span class="muted">八年级上册 · 全部考试（6 场）与已发布训练</span>
+      </div>
+
+      <div class="columns">
+        <aside class="panel needs" aria-label="要补的点">
+          <header class="panel-head"><h2>要补的点</h2></header>
+          <div class="needs-body">
+            <div class="filter-row">
+              <span>章节</span>
+              <div class="chapters">
+                <span class="selected">全部</span><span>第一章 勾股定理</span><span>第二章 实数</span>
+                <span>第三章 位置与坐标</span><span>第四章 一次函数</span>
+              </div>
+            </div>
+            <div class="filter-row">
+              <span>排序</span>
+              <div class="sort-context"><span>薄弱人数</span><span>原题得分率</span></div>
+            </div>
+            <p class="list-count muted">4 / 4 个题型</p>
+            <ul class="target-list">
+              <li><strong>根式化简与四则运算</strong><span class="target-number">24 人</span><small>需关注 31 人 · 失分题 5 道</small></li>
+              <li><strong>立体表面展开求最短路径</strong><span class="target-number">21 人</span><small>需关注 26 人 · 失分题 3 道</small></li>
+              <li><strong>作辅助线转化后勾股求边</strong><span class="target-number">19 人</span><small>需关注 25 人 · 失分题 4 道</small></li>
+              <li class="target-current" aria-current="true"><strong>一次函数与几何综合求点</strong><span class="target-number">12 人</span><small>需关注 15 人 · 失分题 4 道</small></li>
+            </ul>
+            <p class="needs-note muted">本地筛选 · 无模型费用</p>
+          </div>
+        </aside>
+
+        <section class="panel matching" aria-labelledby="matching-heading">
+          <header class="panel-head"><h2 id="matching-heading">配题</h2></header>
+          <div class="matching-body">
+            <div class="target-heading">
+              <h3>一次函数与几何综合求点</h3>
+              <span class="muted">第四章 一次函数 · 15 人需关注 / 47 人有证据</span>
+            </div>
+            <div class="related-line">
+              <span class="muted">相关失分题</span>
+              <div id="related-choices" class="related-choices" role="group" aria-label="选择相关失分题"></div>
+              <details class="related-more" id="related-more">
+                <summary>另 1 道<svg aria-hidden="true"><use href="#i-down"/></svg></summary>
+                <div id="related-extras"></div>
+              </details>
+            </div>
+            <div id="source-card"></div>
+
+            <section class="candidates" aria-labelledby="candidates-heading">
+              <header><h3 id="candidates-heading">候选题 <span>2</span></h3></header>
+              <article>
+                <div class="candidate-title">
+                  <strong>候选 1 · 选择题 · 难度 5.5 · 更基础</strong>
+                  <div class="candidate-actions">
+                    <span class="match-tag">1级 · 同题型</span>
+                    <button type="button" class="button secondary answer-button" data-answer="candidate-1" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-book"/></svg>查看答案与解析</button>
+                    <button type="button" class="button primary" data-add="candidate-1">加入</button>
+                  </div>
+                </div>
+                <p class="question-copy">直线 <i>y</i> = <i>kx</i> + 6 经过点 A(1, <i>a</i>)，与 <i>x</i> 轴交于点 B(2, 0)。点 C 在 <i>y</i> 轴上，则 △ABC 的周长最小值为（　　）</p>
+                <p class="answer-options">A. 3√2 + √10　　B. 3√3 + √10　　C. 5√2 + 3√5　　D. 3√5 + 2√10</p>
+              </article>
+              <article>
+                <div class="candidate-title">
+                  <strong>候选 2 · 解答题 · 难度 6.1 · 相当</strong>
+                  <div class="candidate-actions">
+                    <span class="match-tag">1级 · 同题型</span>
+                    <button type="button" class="button secondary answer-button" data-answer="candidate-2" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-book"/></svg>查看答案与解析</button>
+                    <button type="button" class="button primary" data-add="candidate-2">加入</button>
+                  </div>
+                </div>
+                <p class="question-copy">直线 <i>y</i> = −<i>x</i> + 8 分别与两坐标轴交于 A、B。在线段 AB 上找一点 P，使 △AOP 和 △BOP 的面积相等，求点 P 的坐标。</p>
+              </article>
+            </section>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="switcher" role="group" aria-label="切换原型方案">
+    <button type="button" id="previous-variant" aria-label="上一种方案"><svg aria-hidden="true"><use href="#i-left"/></svg></button>
+    <span class="switcher-label">题卡原型 · 示例数据</span><strong id="variant-name" aria-live="polite"></strong>
+    <button type="button" id="next-variant" aria-label="下一种方案"><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+  </div>
+
+  <dialog id="question-drawer" class="drawer" aria-labelledby="drawer-title">
+    <header class="drawer-head">
+      <div><h2 id="drawer-title">完整原题</h2><p id="drawer-source" class="muted"></p></div>
+      <form method="dialog"><button type="submit" class="button secondary" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg>关闭</button></form>
+    </header>
+    <div id="drawer-reader" class="drawer-reader" tabindex="0" role="region" aria-label="原题题面"></div>
+  </dialog>
+  <dialog id="answer-dialog" class="answer-dialog" aria-labelledby="answer-title">
+    <header class="drawer-head">
+      <div><h2 id="answer-title">答案与解析</h2><p id="answer-source" class="muted"></p></div>
+      <form method="dialog"><button type="submit" class="button secondary" autofocus><svg aria-hidden="true"><use href="#i-close"/></svg>关闭</button></form>
+    </header>
+    <div id="answer-copy" class="drawer-reader paper-text"></div>
+  </dialog>
+</body>
+</html>

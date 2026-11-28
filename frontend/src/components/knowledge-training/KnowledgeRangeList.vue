@@ -112,7 +112,8 @@ function selectLearned() {
 </script>
 <template>
   <div class="range-block" aria-label="训练范围">
-    <div class="paper-block-title"><span class="paper-block-no">2</span>训练范围
+    <div class="paper-block-title">
+      <h3>训练范围</h3>
       <AppHelpTooltip label="图例与口径"><p><span v-for="tier in tiers" :key="tier" class="range-legend-item"><i :class="`tier-${tier}`" />{{ labels[tier] }}</span></p><p>每人取本节最弱档位；没有作答观测的学生不计入四档条。未学章节也可勾选。</p></AppHelpTooltip>
       <span class="range-title-actions">
         <AppButton variant="ghost" size="small" :disabled="!learnedChapters.length" @click="selectLearned">全选已学</AppButton>
@@ -145,6 +146,7 @@ function selectLearned() {
   </div>
 </template>
 <style scoped>
+.paper-block-title h3{margin:0;font:inherit}
 .range-title-actions{margin-left:auto;display:flex;gap:var(--space-1)}
 .range-legend-item{display:inline-flex;align-items:center;gap:4px;margin-right:var(--space-3)}
 .range-legend-item i{width:9px;height:9px;border-radius:2px;flex:none}
