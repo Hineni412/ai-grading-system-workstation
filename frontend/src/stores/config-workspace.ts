@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 
+import { isPositiveInteger, requireSessionId } from '../api/validation'
 import { ApiError, isAmbiguousWriteError } from '../api/errors'
 import {
   fetchActiveConfigSource,
@@ -176,10 +177,6 @@ export interface ConfigWorkspaceHydrationDependencies {
 
 const phases = new Set<ConfigPhase>(['draft', 'source', 'generation', 'editor'])
 
-function positiveInteger(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) > 0
-}
-
 function validSourceId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
 }
@@ -268,11 +265,11 @@ function parsePersisted(raw: string | null): PersistedConfigWorkspace | null {
     ])
     if (!requiredKeys.every((key) => key in item)
       || Object.keys(item).some((key) => !allowedKeys.has(key))) return null
-    if (!positiveInteger(item.sessionId) || typeof item.phase !== 'string'
+    if (!isPositiveInteger(item.sessionId) || typeof item.phase !== 'string'
       || !phases.has(item.phase as ConfigPhase)
       || (item.sourceId !== null && !validSourceId(item.sourceId))
       || (item.sourceRevision !== null && !validRevision(item.sourceRevision))
-      || (item.jobId !== null && !positiveInteger(item.jobId))
+      || (item.jobId !== null && !isPositiveInteger(item.jobId))
       || !Array.isArray(item.decisions) || !item.decisions.every(validDecision)
       || ('assetDecisions' in item && (
         !Array.isArray(item.assetDecisions) || !item.assetDecisions.every(validAssetDecision)
@@ -289,7 +286,7 @@ function parsePersisted(raw: string | null): PersistedConfigWorkspace | null {
       || ('generationSummary' in item && !validGenerationSummary(item.generationSummary))) return null
     if (('pendingJobRequestToken' in item) !== ('pendingJobRequestKind' in item)) return null
     if ((item.sourceId === null) !== (item.sourceRevision === null)) return null
-    if ('expectedQuestionCount' in item && (!positiveInteger(item.expectedQuestionCount)
+    if ('expectedQuestionCount' in item && (!isPositiveInteger(item.expectedQuestionCount)
       || Number(item.expectedQuestionCount) > 500 || !item.sourceId)) return null
     if ('pendingGenerationMode' in item && item.pendingGenerationMode !== 'batched') {
       item.pendingGenerationMode = 'batched'
@@ -362,7 +359,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     && teacherCount.value?.revision === sourceRevision.value ? teacherCount.value?.count : undefined)
 
   function setExpectedQuestionCount(count: number): void {
-    teacherCount.value = sourceId.value && sourceRevision.value && positiveInteger(count) && count <= 500
+    teacherCount.value = sourceId.value && sourceRevision.value && isPositiveInteger(count) && count <= 500
       ? { sourceId: sourceId.value, revision: sourceRevision.value, count } : null
     generationContext += 1
     persistSafeIndex()
@@ -540,7 +537,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
 
   function selectSession(id: number | null, discardDirty = false): boolean {
     if (id === null) return clearWorkspace(discardDirty)
-    if (!positiveInteger(id)) throw new Error('Invalid session id')
+    requireSessionId(id)
     if (sessionId.value === id) return true
     if (hasPendingSubmission.value) return false
     if (editorDirty.value && !discardDirty) return false
@@ -795,7 +792,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     context: number,
     retainedSummary?: ConfigGenerationSummary,
   ): boolean {
-    if (!positiveInteger(id)) throw new Error('Invalid Job id')
+    if (!isPositiveInteger(id)) throw new Error('Invalid Job id')
     const attachesLegacyRefine = pendingJobRequestKind.value === 'refine'
     if (context !== generationContext || sessionId.value === null
       || (sourceId.value === null && !attachesLegacyRefine)) return false
@@ -940,7 +937,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     expectedSessionId: number,
     overrides: Partial<ConfigWorkspaceHydrationDependencies> = {},
   ): Promise<void> {
-    if (!positiveInteger(expectedSessionId) || sessionId.value !== expectedSessionId || hasPendingEditorSave.value) return
+    if (!isPositiveInteger(expectedSessionId) || sessionId.value !== expectedSessionId || hasPendingEditorSave.value) return
     const request = ++hydrationRequest
     const context = captureEditorContext()
     const loadActiveSource = overrides.loadActiveSource ?? fetchActiveConfigSource

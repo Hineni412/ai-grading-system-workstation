@@ -5,6 +5,7 @@ import {
   isNullableString,
   isPositiveInteger,
   isRecord,
+  requireSessionId,
 } from './validation'
 
 export type ResultsScoreStatus =
@@ -292,11 +293,6 @@ export function decodeResultsCenterResponse(value: unknown): ResultsCenterRespon
     throw new Error('Invalid results center response')
   }
   return value as unknown as ResultsCenterResponse
-}
-
-function requireSessionId(sessionId: number): number {
-  if (!isPositiveInteger(sessionId)) throw new Error('Invalid session id')
-  return sessionId
 }
 
 export function fetchResultsCenter(

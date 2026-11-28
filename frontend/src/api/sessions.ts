@@ -276,11 +276,6 @@ export async function fetchPendingSessionCleanups(): Promise<SessionPendingClean
   })
 }
 
-function requireSessionId(id: number): number {
-  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid session id')
-  return id
-}
-
 function requireSessionName(name: string): string {
   const normalized = name.trim()
   if (!normalized) throw new Error('考试名称不能为空')
@@ -421,4 +416,10 @@ export async function permanentlyDeleteSession(
   })
 }
 import { apiClient } from './client'
-import { hasExactKeys, isNullableString, isRecord, isRevision } from './validation'
+import {
+  hasExactKeys,
+  isNullableString,
+  isRecord,
+  isRevision,
+  requireSessionId,
+} from './validation'

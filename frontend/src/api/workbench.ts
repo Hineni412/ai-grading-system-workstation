@@ -8,6 +8,7 @@ import {
   isNullableString,
   isPositiveInteger,
   isRecord,
+  requireSessionId,
 } from './validation'
 
 export interface WorkbenchProgress {
@@ -222,11 +223,6 @@ export function decodeSessionAnomalyResponse(value: unknown): SessionAnomalyResp
     throw new Error('Invalid session anomalies')
   }
   return value as unknown as SessionAnomalyResponse
-}
-
-function requireSessionId(sessionId: number): number {
-  if (!isPositiveInteger(sessionId)) throw new Error('Invalid session id')
-  return sessionId
 }
 
 export function fetchWorkbenchOverview(

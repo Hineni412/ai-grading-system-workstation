@@ -3,7 +3,7 @@ import {
   decodeJobResponse,
   type JobResponse,
 } from './jobs'
-import { isNullableString, isRecord } from './validation'
+import { isNullableString, isRecord, requireSessionId } from './validation'
 
 export const REPORT_TYPES = [
   'score_excel',
@@ -284,7 +284,7 @@ export const exportsApi = {
     pageSize = 100,
     signal?: AbortSignal,
   ): Promise<ReportContext> {
-    const id = requirePositiveInteger(sessionId, 'session id')
+    const id = requireSessionId(sessionId)
     const safePage = requirePositiveInteger(page, 'page')
     const safePageSize = requirePositiveInteger(pageSize, 'page size')
     return apiClient.request(
@@ -304,7 +304,7 @@ export const exportsApi = {
     signal?: AbortSignal,
     personalOptions?: {student_ids: number[]; publish: boolean},
   ): Promise<JobResponse> {
-    const id = requirePositiveInteger(sessionId, 'session id')
+    const id = requireSessionId(sessionId)
     if (!REPORT_TYPES.some((type) => type === reportType)) {
       throw new Error('Invalid report type')
     }
@@ -355,7 +355,7 @@ export const exportsApi = {
     jobId: number,
     signal?: AbortSignal,
   ): Promise<ReportFileDeleteResult> {
-    const id = requirePositiveInteger(sessionId, 'session id')
+    const id = requireSessionId(sessionId)
     const reportJobId = requirePositiveInteger(jobId, 'job id')
     return apiClient.request(
       `/api/sessions/${id}/reports/${reportJobId}/file`,
@@ -373,7 +373,7 @@ export const exportsApi = {
     signal?: AbortSignal,
     studentIds?: number[],
   ): Promise<AnalysisPreflight> {
-    const id = requirePositiveInteger(sessionId, 'session id')
+    const id = requireSessionId(sessionId)
     if (!REPORT_TYPES.some((type) => type === reportType)) {
       throw new Error('Invalid report type')
     }
@@ -396,7 +396,7 @@ export const exportsApi = {
     sessionId: number,
     signal?: AbortSignal,
   ): Promise<AnalysisReviewNotes> {
-    const id = requirePositiveInteger(sessionId, 'session id')
+    const id = requireSessionId(sessionId)
     return apiClient.request(
       `/api/sessions/${id}/reports/analysis-review-notes`,
       {

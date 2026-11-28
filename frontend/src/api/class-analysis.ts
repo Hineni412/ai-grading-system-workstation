@@ -5,6 +5,7 @@ import {
   isNonnegativeInteger,
   isNullableString,
   isRecord,
+  requireSessionId,
 } from './validation'
 import type { QuestionBankRichContent } from './question-bank'
 import { isConfigRichContent } from './config-workspace'
@@ -595,13 +596,6 @@ export function decodeClassAnalysisSettings(value: unknown): ClassAnalysisSettin
     throw new Error('Invalid class analysis settings')
   }
   return { auto_generate: value.auto_generate }
-}
-
-function requireSessionId(sessionId: number): number {
-  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
-    throw new Error('Invalid session id')
-  }
-  return sessionId
 }
 
 export const classAnalysisApi = {

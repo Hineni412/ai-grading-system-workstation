@@ -1,5 +1,15 @@
 import { apiClient } from './client'
-import { isNullableString, isRecord } from './validation'
+import {
+  hasExactKeys,
+  isFiniteNumber,
+  isNonnegativeInteger,
+  isNullableString,
+  isPositiveInteger,
+  isRecord,
+  isRevision,
+  isStringArray,
+  normalizedQuestionIds,
+} from './validation'
 import { decodeJobResponse, type JobResponse } from './jobs'
 
 export const QUESTION_BANK_TAG_TYPES = [
@@ -111,12 +121,12 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
   if (!isRecord(value) || typeof value.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(value.fingerprint)
       || !Array.isArray(value.items) || !isRecord(value.counts) || value.model_calls !== 0
       || !['skills', 'analysis', 'all'].includes(String(value.kind))
-      || !Array.isArray(value.key_step_volume_ids) || !value.key_step_volume_ids.every(id => typeof id === 'string')
+      || !isStringArray(value.key_step_volume_ids)
       || !Array.isArray(value.criteria_review) || !value.criteria_review.every(row => isRecord(row)
         && Number.isSafeInteger(row.id) && typeof row.question_number === 'string' && typeof row.paper_title === 'string')
       || !['scanned_count', 'question_count', 'repairable_count'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)
       || !['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points'].every(key => Number.isSafeInteger((value.counts as Record<string, unknown>)[key]))
-      || !value.items.every(item => isRecord(item) && Number.isSafeInteger(item.id) && Number(item.id) > 0
+      || !value.items.every(item => isRecord(item) && isPositiveInteger(item.id)
         && typeof item.question_number === 'string' && typeof item.paper_title === 'string' && typeof item.blocked_reason === 'string'
         && (item.stem_preview === undefined || typeof item.stem_preview === 'string')
         && (item.type_pending_reason === undefined || typeof item.type_pending_reason === 'string')
@@ -128,7 +138,7 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
         && Array.isArray(item.missing) && item.missing.every(part => ['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points', 'attributes'].includes(String(part))))
       || (value.model_name !== undefined && value.model_name !== null && typeof value.model_name !== 'string')
       || (value.pool_review_job_id !== undefined && value.pool_review_job_id !== null
-        && !(Number.isSafeInteger(value.pool_review_job_id) && Number(value.pool_review_job_id) > 0))
+        && !isPositiveInteger(value.pool_review_job_id))
       || (value.pool_fingerprint !== undefined && typeof value.pool_fingerprint !== 'string')) {
     throw new Error('Invalid repair preview')
   }
@@ -775,13 +785,6 @@ const QUESTION_LIST_KEYS = [
   'rich_content',
 ] as const
 
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value)
-  return actual.length === keys.length && keys.every(
-    (key) => Object.prototype.hasOwnProperty.call(value, key),
-  )
-}
-
 function hasExactQuestionKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   const summary = value.essay_summary
   if (summary !== undefined && (!isRecord(summary) || typeof summary.title !== 'string'
@@ -799,32 +802,12 @@ function hasRequiredKeys(value: Record<string, unknown>, keys: readonly string[]
   return keys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
 }
 
-function isNonnegativeInteger(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) >= 0
-}
-
-function isPositiveInteger(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) > 0
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value)
-}
-
-function isRevision(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 256
-}
-
 function isHex(value: unknown, length: number): value is string {
   return typeof value === 'string' && new RegExp(`^[0-9a-f]{${length}}$`).test(value)
 }
 
 function isNullableInteger(value: unknown): value is number | null {
   return value === null || isPositiveInteger(value)
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
 function isQuestionBankTag(value: unknown): value is QuestionBankTag {
@@ -2003,22 +1986,6 @@ function questionFacetPath(filters: QuestionBankFilters): string {
   return `/api/question-bank/facets?${parameters.toString()}`
 }
 
-function normalizedQuestionIds(values: readonly number[]): number[] {
-  const result: number[] = []
-  const seen = new Set<number>()
-  for (const value of values) {
-    if (!isPositiveInteger(value)) throw new Error('Invalid question ids')
-    if (!seen.has(value)) {
-      seen.add(value)
-      result.push(value)
-    }
-  }
-  if (result.length === 0 || result.length > 500) {
-    throw new Error('Invalid question ids')
-  }
-  return result
-}
-
 export function questionJobFailures(result: Record<string, unknown>): QuestionJobFailure[] {
   if (!Array.isArray(result.failures)) return []
   const failures: QuestionJobFailure[] = []
@@ -2508,7 +2475,7 @@ function isGapRef(value: unknown): value is SkillCandidateGapRef {
 
 function isNewSkillShape(value: unknown): value is SkillCandidateNewSkill {
   return isRecord(value) && ['section_key', 'name', 'include', 'exclude'].every((key) => typeof (value as Record<string, unknown>)[key] === 'string')
-    && Array.isArray(value.examples) && value.examples.every((entry) => typeof entry === 'string')
+    && isStringArray(value.examples)
 }
 
 function decodeSkillGapPreview(value: unknown): SkillGapPreview {
@@ -2574,7 +2541,7 @@ function isApprovedSkill(value: unknown): value is SkillCandidateApprovedSkill {
   return isRecord(value) && typeof value.skill_id === 'string' && value.skill_id.startsWith('sk_')
     && typeof value.section_key === 'string' && typeof value.name === 'string'
     && typeof value.include === 'string' && typeof value.exclude === 'string'
-    && Array.isArray(value.examples) && value.examples.every((entry) => typeof entry === 'string')
+    && isStringArray(value.examples)
     && Array.isArray(value.gap_refs) && value.gap_refs.every(isGapRef)
     && typeof value.published === 'boolean'
 }

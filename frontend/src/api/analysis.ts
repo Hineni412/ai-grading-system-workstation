@@ -5,6 +5,7 @@ import {
   isInteger,
   isNullableString,
   isRecord,
+  requireSessionId,
 } from './validation'
 
 export type MetricStatus = 'ready' | 'missing_max_score' | 'no_attempts'
@@ -192,11 +193,6 @@ export function decodeStudentAnalysisResponse(
     throw new Error('Invalid student analysis')
   }
   return response
-}
-
-function requireSessionId(sessionId: number): number {
-  if (!isInteger(sessionId, 1)) throw new Error('Invalid session id')
-  return sessionId
 }
 
 export function fetchQuestionAnalysis(

@@ -4,6 +4,7 @@ import {
   isNonnegativeInteger,
   isNullableString,
   isRecord,
+  requireSessionId,
 } from './validation'
 
 export interface ReportPipelineCausesStatus {
@@ -91,13 +92,6 @@ function decodeStatus(value: unknown): ReportPipelineStatus {
     themes: value.themes as unknown as ReportPipelineThemesStatus,
     complete: value.complete,
   }
-}
-
-function requireSessionId(sessionId: number): number {
-  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
-    throw new Error('Invalid session id')
-  }
-  return sessionId
 }
 
 export function reportPipelineOutcome(result: JobResponse['result']): string {
