@@ -128,6 +128,7 @@ def main() -> int:
     for source, target in (
         ("question_bank.importers.mineru_parse", "question_bank.importers.batch_importer"),
         ("question_bank.importers.batch_importer", "backend.document_parsing.question_blocks"),
+        ("backend.document_parsing.question_blocks", "question_bank.importers.batch_importer"),
         ("backend.files.storage_housekeeping", "question_bank.services.question_write_service"),
         ("backend.repositories.review", "backend.review.service"),
     ):

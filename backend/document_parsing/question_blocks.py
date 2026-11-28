@@ -23,7 +23,7 @@ from question_bank.parsers.paper_numbering import (
     split_consecutive_inline_main_questions,
     split_inline_main_question_paragraphs,  # noqa: F401  (re-exported for document_parsing consumers)
 )
-from question_bank.parsers.paper_text import split_numbered_blocks
+from question_bank.parsers.paper_text import parse_paper_text, split_numbered_blocks
 from question_bank.parsers.type_detector import (
     detect_grading_question_type,
     question_section_type,
@@ -139,8 +139,6 @@ def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> 
 
     parsed_questions: list[Any] = []
     try:
-        from question_bank.importers.batch_importer import parse_paper_text
-
         parsed = parse_paper_text(
             normalized_doc_text,
             source_file="grading_config.docx",

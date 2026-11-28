@@ -23,7 +23,7 @@
 
 ## 模块与数据归属
 
-考试和题库共用 `question_bank/parsers/paper_numbering.py` 识别大题编号、答案区标题和答案表，并按编号拆分同一段落内的多题和图片。选择和填空的参考答案来源与冲突提示由 `question_bank/parsers/paper_answers.py` 处理，冻结 Word 段落的可见文字由 `paper_markup.py` 展开。纯文本按题号分块和原文噪声处理由 `question_bank/parsers/paper_text.py` 提供。考试 PDF 提取出文本和坐标后，分题直接使用这两处解析规则，题库批量入库由 `question_bank/importers/batch_importer.py` 负责。
+考试和题库共用 `question_bank/parsers/paper_numbering.py` 识别大题编号、答案区标题和答案表，并按编号拆分同一段落内的多题和图片。选择和填空的参考答案来源与冲突提示由 `question_bank/parsers/paper_answers.py` 处理，冻结 Word 段落的可见文字由 `paper_markup.py` 展开。整卷纯文本的分题、题型、参考答案关联与人工复核提示由 `question_bank/parsers/paper_text.py` 提供。考试 PDF 提取出文本和坐标后，分题直接使用这两处解析规则，题库批量入库由 `question_bank/importers/batch_importer.py` 负责。
 
 | 模块 | 拥有的数据与职责 | 跨模块协作 |
 |---|---|---|

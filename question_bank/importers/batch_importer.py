@@ -24,7 +24,6 @@ from question_bank.importers.docx_importer import import_docx
 from question_bank.importers.mineru_parse import normalize_ocr_blanks, parse_pdf_full
 from question_bank.importers.pdf_importer import embedded_text_usable, import_pdf
 from question_bank.importers.types import ExtractedDocument
-from question_bank.parsers.paper_answers import apply_answer_evidence
 from question_bank.parsers.paper_markup import rich_blocks_plain_text
 from question_bank.parsers.paper_numbering import (
     ANSWER_HEADING,
@@ -36,22 +35,21 @@ from question_bank.parsers.paper_numbering import (
     has_sequential_main_marker,
     main_marker_is_decimal,
     main_marker_starts_block,
-    split_answer_text,
     split_inline_main_question_paragraphs,
 )
 from question_bank.parsers.paper_text import (
     ANSWER_CONTENT_LABEL,
-    NumberedBlock,
+    ParsedPaperText,
+    ParsedQuestion,
+    document_title_hint,
     is_rich_noise_paragraph,
-    split_numbered_blocks,
+    parse_paper_text,
+    parse_question_range,
+    question_in_range,
 )
 from question_bank.parsers.type_detector import (
-    detect_essay_subtype,
-    detect_question_type,
     question_section_type,
     question_type_from_rubric,
-    split_legacy_question_type,
-    validate_section_numbering,
 )
 from question_bank.services.duplicate_analysis_copy_service import (
     answers_conflict,
@@ -277,33 +275,6 @@ def _normalize_mineru_formulas(text: str) -> str:
     return _wrap_bare_latex_lines(normalized)
 
 
-_CHOICE_BLANK_PAREN = re.compile(r"[（(]\s*_{2,}\s*[)）]?")
-
-
-@dataclass(frozen=True)
-class ParsedQuestion:
-    question_number: str
-    question_text: str
-    source_file: str
-    page_range: str
-    answer_text: str | None = None
-    question_type: str | None = None
-    # 解答题子类标签值（画图/计算/证明）；None 表示未标注。
-    essay_subtype: str | None = None
-    needs_review: bool = False
-    has_images: bool = False
-    needs_image_review: bool = False
-    image_paths: list[str] = field(default_factory=list)
-    review_without_missing_answer: bool = False
-
-
-@dataclass(frozen=True)
-class ParsedPaperText:
-    questions: list[ParsedQuestion]
-    answer_match_count: int
-    review_reasons: tuple[str, ...] = ()
-
-
 @dataclass(frozen=True)
 class ScannedPaper:
     source_file: str
@@ -498,144 +469,6 @@ def _near_duplicate_hint(
                 "reason": ("数字或运算条件不同，保留为不同题目" if changed_conditions else "题面相似，需核对条件、选项及图片") + ("；题型标注不同" if new_type and candidate_type != new_type else ""),
             }
     return best
-
-
-def parse_paper_text(
-    text: str,
-    *,
-    source_file: str,
-    page_range: str,
-    question_range: str | None = None,
-    has_images: bool = False,
-    needs_image_review: bool = False,
-    image_paths: list[str] | None = None,
-    type_overrides: Mapping[str, str] | None = None,
-    keep_image_markers: bool = False,
-    ocr_noise: bool = False,
-    located_blocks: list[dict[str, Any]] | None = None,
-    infer_question_types: bool = True,
-) -> ParsedPaperText:
-    # Document-level image flags stay in the signature for callers, but each
-    # question now uses only the images extracted for that numbered block.
-    _ = (has_images, image_paths)
-    question_text, answer_text = split_answer_text(text)
-    if located_blocks is None:
-        validate_section_numbering(question_text)
-    doc_title = _document_title_hint(str(text or "").splitlines())
-    answers = _answer_map(answer_text, source_file=source_file, doc_title=doc_title) if located_blocks is None else {}
-    range_filter = _parse_numeric_range(question_range)
-    questions: list[ParsedQuestion] = []
-    answer_match_count = 0
-    all_block_numbers: list[str] = []
-    merged_anomaly_count = 0
-
-    numbered = split_numbered_blocks(
-        question_text,
-        # Keep markers until the stem/answer boundary has assigned image roles.
-        keep_image_markers=True,
-        source_file=source_file,
-        doc_title=doc_title,
-        ocr_noise=ocr_noise,
-    ) if located_blocks is None else [
-        NumberedBlock(
-            number=str(block["question_id"]).removeprefix("Q"),
-            text=str(block.get("question_text") or "") + (
-                f"\n[[IMAGE:{block['question_image']}]]" if block.get("question_image") else ""
-            ) + (
-                "\n【答案】" + str(block.get("answer_text") or "")
-                + "\n【解析】" + str(block.get("analysis") or "")
-                if block.get("answer_text") or block.get("analysis") else ""
-            ),
-        ) for block in located_blocks
-    ]
-    answer_reviews = []
-    for block in numbered:
-        all_block_numbers.append(block.number)
-        if not _is_in_range(block.number, range_filter):
-            continue
-        stem_text, inline_answer = _split_inline_answer_text(block.text)
-        question_image_paths = [m.group("path").strip() for m in IMAGE_MARKER.finditer(stem_text)]
-        if not keep_image_markers:
-            stem_text = "\n".join(
-                line.strip() for line in IMAGE_MARKER.sub("", stem_text).splitlines() if line.strip()
-            )
-        if not stem_text and question_image_paths:
-            stem_text = "（图片题，需人工查看图像）"
-        # 对于小于6个字符的题目，自动排除不入库（忽略HTML标签和图片标记）
-        # 单元测试文件除外，防止测试用例被错误拦截
-        is_test_file = source_file and ("sample" in str(source_file).lower() or "temp" in str(source_file).lower() or "tmp" in str(source_file).lower() or "renamed" in str(source_file).lower())
-
-        clean_content = re.sub(r"<[^>]+>", "", stem_text)
-        clean_content = IMAGE_MARKER.sub("", clean_content)
-        if not is_test_file and len(clean_content.strip()) < 6 and not (located_blocks and question_image_paths):
-            LOGGER.info(
-                "Skipping question block %s because it contains less than 6 characters: %r",
-                block.number,
-                clean_content.strip(),
-            )
-            continue
-        answer = "\n".join(dict.fromkeys(filter(None, [inline_answer, answers.get(block.number)]))) or None
-        if answer:
-            answer_match_count += 1
-        # Teacher/LLM-governed types from the grading rubric win over the
-        # local heuristic when the session sync supplied them.
-        # 兼容输入：旧任务负载里的六值子类题型拆成归一大类 + 子类标签。
-        override_type, override_subtype = split_legacy_question_type(
-            (type_overrides or {}).get(block.number)
-        )
-        q_type = override_type
-        if not q_type and infer_question_types:
-            q_type = detect_question_type(
-                stem_text, section_type=question_section_type(block.section_hint) if block.section_hint else None,
-            )
-        question_text = stem_text
-        if ocr_noise and q_type == "选择题":
-            # 教辅括号里的红色答案字母被擦除后留下 "（____"，选择题恢复成空括号。
-            question_text = _CHOICE_BLANK_PAREN.sub("（　）", question_text)
-        essay_subtype = override_subtype
-        if infer_question_types and q_type == "解答题" and essay_subtype is None:
-            essay_subtype = detect_essay_subtype(stem_text)
-        question_has_images = bool(question_image_paths)
-        if block.merged_marker_count:
-            merged_anomaly_count += 1
-        evidence = {"question_id": f"Q{block.number}", "question_type":
-                    "choice" if q_type == "选择题" else "fill_blank" if q_type == "填空题" else "calculation"}
-        apply_answer_evidence(evidence, [{"kind": "numbered", "text": answer or ""}])
-        answer_reviews.extend(evidence.get("parse_warnings", []))
-        review_other_than_missing_answer = (
-            (needs_image_review and question_has_images)
-            or block.merged_marker_count > 0 or bool(evidence.get("parse_warnings"))
-        )
-        questions.append(
-            ParsedQuestion(
-                question_number=block.number,
-                question_text=question_text,
-                answer_text=answer,
-                source_file=source_file,
-                page_range=page_range,
-                question_type=q_type,
-                essay_subtype=essay_subtype,
-                needs_review=not bool(answer) or review_other_than_missing_answer,
-                has_images=question_has_images,
-                needs_image_review=needs_image_review and question_has_images,
-                image_paths=question_image_paths,
-                review_without_missing_answer=review_other_than_missing_answer,
-            )
-        )
-
-    review_reasons = _paper_review_reasons(
-        all_block_numbers,
-        [question.question_number for question in questions],
-        answers,
-        range_filter=range_filter,
-        merged_anomaly_count=merged_anomaly_count,
-    )
-    review_reasons.extend(answer_reviews)
-    return ParsedPaperText(
-        questions=questions,
-        answer_match_count=answer_match_count,
-        review_reasons=tuple(review_reasons),
-    )
 
 
 def scan_paper_folder(folder: str | Path) -> list[ScannedPaper]:
@@ -922,8 +755,8 @@ def _import_scanned_paper(
     rich_content = map_rich_content_by_number(
         getattr(extracted, "rich_paragraphs", []), source_file=source_value,
     )
-    requested_range = _parse_numeric_range(question_range)
-    missing = {n for n in answers if _is_in_range(n, requested_range)} - {
+    requested_range = parse_question_range(question_range)
+    missing = {n for n in answers if question_in_range(n, requested_range)} - {
         item.question_number for item in parsed.questions}
     if missing:
         raise ValueError(f"配套答案题号未匹配到入库题目：{', '.join(sorted(missing))}")
@@ -1642,30 +1475,6 @@ def _is_supported_paper(path: Path) -> bool:
     return path.suffix.lower() in SUPPORTED_PAPER_SUFFIXES and not path.name.startswith("~$")
 
 
-def _split_inline_answer_text(text: str) -> tuple[str, str]:
-    marker = ANSWER_CONTENT_LABEL.search(text)
-    if marker is None:
-        return text, ""
-    return text[:marker.start()].rstrip(), text[marker.start():].strip()
-
-
-def _answer_map(answer_text: str, source_file: str | None = None, doc_title: str | None = None) -> dict[str, str]:
-    answers: dict[str, str] = {}
-    for block in split_numbered_blocks(
-        answer_text,
-        keep_image_markers=True,
-        source_file=source_file,
-        anchor_answer_labels=True,
-        doc_title=doc_title,
-    ):
-        if block.text:
-            # 同一编号只保留第一次出现，避免后面的同号解析块顶掉正确答案。
-            answers.setdefault(block.number, block.text)
-    for number, value, _position in answer_table_entries(answer_text):
-        answers[number] = "\n".join(filter(None, [answers.get(number), f"【答案】{value}"]))
-    return answers
-
-
 # 教辅扫描件题干里的内嵌答案：`（D）` 出现在题干末尾或选项区起始之前。
 _INLINE_CHOICE_ANSWER = re.compile(r"[（(]\s*([A-D])\s*[)）]")
 # 行首“解:/答:/分析:/解答:”起及其后内容都属于答案区。
@@ -1725,7 +1534,7 @@ def map_rich_content_by_number(
         clean_title = re.sub(r'_[0-9a-f]{12,64}$', '', raw_title, flags=re.IGNORECASE)
         clean_title = re.sub(r'_\d{8}_\d{6}$', '', clean_title).strip()
 
-    doc_title = _document_title_hint([str(item.get("text") or "") for item in rich_paragraphs])
+    doc_title = document_title_hint([str(item.get("text") or "") for item in rich_paragraphs])
     sectioned_paragraphs = _section_rich_paragraphs(
         _move_image_only_paragraphs_to_following_question(_restore_word_boundary_material([
             {**paragraph, "source_paragraph": index + 1} for index, paragraph in enumerate(rich_paragraphs)
@@ -2273,59 +2082,6 @@ def _section_rich_paragraphs(
     return sectioned
 
 
-def _document_title_hint(lines: list[str]) -> str | None:
-    """从文档第一个有效行推断标题，用于过滤正文中重复出现的标题行。
-
-    源文件归档后会被改名（source_xxx.docx），靠文件名过滤标题会失效，
-    因此以文档首行作为兜底标题。首行像题目或太短/太长时放弃推断。
-    """
-    for raw in lines:
-        line = IMAGE_MARKER.sub("", str(raw or "")).strip()
-        if not line:
-            continue
-        if len(line) < 4 or len(line) > 60:
-            return None
-        if MAIN_QUESTION_MARKER.match(line) or PAREN_QUESTION_MARKER.match(line):
-            return None
-        if question_section_type(line) is not None:
-            return None
-        return line
-    return None
-
-
-def _paper_review_reasons(
-    all_block_numbers: list[str],
-    question_numbers: list[str],
-    answers: dict[str, str],
-    *,
-    range_filter: tuple[int, int] | None,
-    merged_anomaly_count: int,
-) -> list[str]:
-    """入库前体检：结构异常只标记不拦截，由教师复核决定。"""
-    reasons: list[str] = []
-    if merged_anomaly_count:
-        reasons.append(f"{merged_anomaly_count} 处倒序/重复编号已并入上一题，请人工复核")
-    numeric = sorted({int(number) for number in all_block_numbers if str(number).isdigit()})
-    if range_filter is None and numeric:
-        if numeric[0] != 1:
-            reasons.append(f"题号从 {numeric[0]} 开始，未从 1 开始")
-        present = set(numeric)
-        missing = [number for number in range(numeric[0], numeric[-1] + 1) if number not in present]
-        if missing:
-            shown = "、".join(str(number) for number in missing[:5])
-            suffix = " 等" if len(missing) > 5 else ""
-            reasons.append(f"题号不连续，缺 {shown}{suffix}")
-    unmatched = sorted(
-        {number for number in answers if number not in set(question_numbers)},
-        key=lambda value: (len(value), value),
-    )
-    if unmatched:
-        shown = "、".join(unmatched[:5])
-        suffix = " 等" if len(unmatched) > 5 else ""
-        reasons.append(f"答案区编号 {shown}{suffix} 无对应题目")
-    return reasons
-
-
 def _is_image_marker_only(text: str) -> bool:
     stripped = str(text or "").strip()
     if not stripped:
@@ -2347,26 +2103,6 @@ def _question_duplicate_signature(value: object) -> str:
     text = re.sub(r"[　\s]*\([^)]*从[^)]*选一个填空[^)]*\)[　\s]*", "", text)
     text = re.sub(r"^\s*(?:第\s*)?\d+\s*(?:[.．、]|题|[)）])\s*", "", text)
     return _DUPLICATE_NORMALIZE.sub("", text).lower()
-
-
-def _parse_numeric_range(question_range: str | None) -> tuple[int, int] | None:
-    value = str(question_range or "").strip()
-    if not value:
-        return None
-    match = re.fullmatch(r"(\d+)(?:\s*[-~～—]\s*(\d+))?", value)
-    if match is None:
-        return None
-    start = int(match.group(1))
-    end = int(match.group(2) or start)
-    return (min(start, end), max(start, end))
-
-
-def _is_in_range(question_number: str, range_filter: tuple[int, int] | None) -> bool:
-    if range_filter is None:
-        return True
-    if not str(question_number).isdigit():
-        return False
-    return range_filter[0] <= int(question_number) <= range_filter[1]
 
 
 def _clean_optional(value: object) -> str | None:
