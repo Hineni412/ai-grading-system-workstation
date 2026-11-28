@@ -67,6 +67,12 @@ analysis_outputs/
 /论文修订输出/
 # 本机教学视频工程包含真实学生素材和生成文件，保留本地。
 /designs/teaching-achievement-video-20261108/
+/designs/teaching-achievement-video-20261112/
+/designs/teaching-achievement-video-20261112-v2/
+/designs/teaching-achievement-video-20261112-v3/
+/designs/teaching-achievement-video-20261113-v4/
+/designs/teaching-achievement-audio-20261113/
+/designs/teaching-achievement-voice-20261113/
 
 # Local agent/tool session state
 .superpowers/
