@@ -20,6 +20,14 @@ from typing import Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = PROJECT_ROOT / "frontend"
+PROJECT_RUNNER = str(PROJECT_ROOT / "tools" / "run_project_module.py")
+# A worktree inside the project test directory already has a short, isolated
+# parent for uniquely named runs. Nesting it again can exceed Windows path limits.
+RUN_PARENT = (
+    PROJECT_ROOT.parent
+    if PROJECT_ROOT.parent.name == ".test-runs" and (PROJECT_ROOT / ".git").is_file()
+    else PROJECT_ROOT / ".test-runs"
+)
 TEST_FILE_LIMIT = 19
 TEST_FUNCTION_LIMIT = 95
 BACKEND_CASE_LIMIT = 85
@@ -161,7 +169,7 @@ def _run_command(
     print(f"[开始] {label}", flush=True)
     command = [str(part) for part in command]
     temporary_base = None
-    if command[1:3] == ["-m", "pytest"] and environment.get("TEMP"):
+    if command[1:3] == [PROJECT_RUNNER, "pytest"] and environment.get("TEMP"):
         # Short, unique paths avoid SQLite's Windows filename limit. Nested test
         # processes inherit TEMP, not this pytest instance's destructive basetemp.
         temporary_base = tempfile.TemporaryDirectory(
@@ -212,7 +220,7 @@ def _pytest_command(
 ) -> list[str]:
     command = [
         sys.executable,
-        "-m",
+        PROJECT_RUNNER,
         "pytest",
         "-q",
         "--strict-markers",
@@ -425,9 +433,8 @@ def _run_review_browser(*, environment: dict[str, str], files: Sequence[str] = (
         "test", "--config", "playwright.review.config.ts", *files]
     started = time.perf_counter()
     label = "真实 API 浏览器流程（批改、恢复、复核、题库）"
-    sandbox_parent = PROJECT_ROOT / ".test-runs"
-    sandbox_parent.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="web_", dir=sandbox_parent, ignore_cleanup_errors=True) as sandbox:
+    RUN_PARENT.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="web_", dir=RUN_PARENT, ignore_cleanup_errors=True) as sandbox:
         browser_environment.update(isolated_environment(Path(sandbox)))
         # Own both direct server processes. Windows browser teardown must not
         # depend on discovering/killing a shell's descendant process tree.
@@ -435,7 +442,7 @@ def _run_review_browser(*, environment: dict[str, str], files: Sequence[str] = (
         logs = []
         try:
             for name, args, cwd, url in (
-                ("api", [sys.executable, "-B", "-m", "tests.api_e2e.harness", "--port", str(api_port)],
+                ("api", [sys.executable, "-B", PROJECT_RUNNER, "tests.api_e2e.harness", "--port", str(api_port)],
                  PROJECT_ROOT, f"http://127.0.0.1:{api_port}/api/healthz"),
                 ("web", [node, "--input-type=module", "-e", vite], FRONTEND_ROOT, f"http://127.0.0.1:{web_port}"),
             ):
@@ -658,18 +665,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )))
     )
     started = time.perf_counter()
-    sandbox_parent = PROJECT_ROOT / ".test-runs"
-    sandbox_parent.mkdir(exist_ok=True)
+    RUN_PARENT.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="run_",
-        dir=sandbox_parent,
+        dir=RUN_PARENT,
         ignore_cleanup_errors=True,
     ) as sandbox_name:
         environment = isolated_environment(Path(sandbox_name))
         if args.inventory:
             collected = _run_command(
                 "收集全部后端用例",
-                [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+                [sys.executable, PROJECT_RUNNER, "pytest", "--collect-only", "-q"],
                 cwd=PROJECT_ROOT, environment=environment,
             )
             match = re.search(r"(\d+) tests? collected", collected.output)

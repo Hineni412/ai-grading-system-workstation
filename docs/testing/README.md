@@ -60,7 +60,7 @@
 单独运行这组检查：
 
 ~~~powershell
-& .\runtime\python\python.exe -m pytest -q tests/test_api_config_editor.py::test_put_saves_once_preserves_source_and_rejects_stale_revision
+& .\runtime\python\python.exe tools/run_project_module.py pytest -q tests/test_api_config_editor.py::test_put_saves_once_preserves_source_and_rejects_stale_revision
 ~~~
 
 ## 自动测试入口
@@ -187,6 +187,10 @@ $examNumber = Read-Host '输入考试编号'
 维护人员可在 [浏览器测量脚本](../../frontend/scripts/measure-pages.mjs) 增加进入页面、点击和等待目标内容的步骤，并在[报告名称](../../tools/performance/page_report.py)登记该操作。耗时、内存、请求和比较共用现有采集方式。保存、改分或提交模型任务的流程用合成环境的相应测试验证。
 
 ## 隔离规则
+
+主目录使用 `.\runtime\python\python.exe`。直接位于项目 `.test-runs/` 下的 worktree 可使用 `..\..\runtime\python\python.exe tools/run_test_suite.py browser`。在该 worktree 通过 npm 运行浏览器测试时，先在工作树根目录设置 `$env:AI_GRADING_REVIEW_PYTHON = (Resolve-Path ..\..\runtime\python\python.exe).Path`。
+
+统一入口通过当前检出的 `tools/run_project_module.py` 启动 pytest、浏览器测试 API、成绩表校验与合成诊断准备。在 Git worktree 共用主目录的便携 Python 时，子进程仍从本次 worktree 导入源码。位于项目 `.test-runs/` 下的 worktree 将各次合成运行放在该目录内独立命名，缩短 Windows 临时文件路径。
 
 - 统一入口移除模型密钥环境变量，把数据、配置、分类状态和运维状态指向本次 `.test-runs/` 临时目录。
 - 直接运行 pytest 也隔离路径管理器和临时目录；显式 `--basetemp` 由调用者负责选择。

@@ -712,6 +712,147 @@ def install_dependency_overrides(
     )
 
 
+def _seed_import_diagnosis(sid: int) -> list[str]:
+    import base64
+    import os
+    from PIL import Image
+    from backend.score_import.cards import attach_cards
+    from backend.repositories.grading_database import open_grading_repositories
+    from backend.score_import.diagnosis import diagnosis_source_revision, load_exam
+    from backend.score_import.diagnosis_repository import (
+        ImportDiagnosisRepository,
+        diagnosis_request_id,
+        diagnosis_response_path,
+        save_diagnosis_response,
+    )
+    from question_bank.solution_evidence.evidence_snapshot import (
+        SNAPSHOT_SCHEMA_VERSION,
+        snapshot_path,
+    )
+
+    root = Path(os.environ["AI_GRADING_WORKTREE_DATA_DIR"]).resolve() / "synthetic_data"
+    assert ".test-runs" in root.parts
+    repo = ImportDiagnosisRepository(root / "databases" / "grading_system.db")
+    with repo.factory.session(read_only=True) as s:
+        student = s.connection.execute(
+            "SELECT id FROM students WHERE student_code='SYN-001'"
+        ).fetchone()[0]
+    b = BytesIO()
+    Image.new("RGB", (300, 400), "white").save(b, format="PNG")
+    page = attach_cards(
+        root / "databases" / "grading_system.db",
+        root,
+        sid,
+        "TEST-card.png",
+        b.getvalue(),
+    )[0]
+    repo.update_page(
+        sid,
+        page["id"],
+        page["revision"],
+        student,
+        [dict(question_id="Q1", x=0, y=0, w=200, h=200)],
+    )
+    criteria = {
+        "evidence": {
+            "parts": [
+                {
+                    "part_id": "Q1",
+                    "evidence_points": [
+                        {
+                            "evidence_point_id": "P1",
+                            "target": "TEST visible step",
+                            "depends_on": [],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    criteria.update(usable=True, source_evidence_version_id="TEST-browser")
+    config_dir = root / "config" / "uploaded"
+    snapshot_path(config_dir, sid).write_text(
+        json.dumps(
+            {"schema_version": SNAPSHOT_SCHEMA_VERSION, "questions": {"Q1": criteria}}
+        ),
+        encoding="utf-8",
+    )
+    db = open_grading_repositories(root / "databases" / "grading_system.db")
+    rubric, answers, _ = load_exam(db, sid, root, config_dir)
+    question = next(q for q in rubric["questions"] if q["question_id"] == "Q1")
+    source = repo.page(sid, page["id"])
+    source_revision = diagnosis_source_revision(
+        [source], question, answers["Q1"], criteria
+    )
+    task = dict(
+        session_id=sid,
+        student_id=student,
+        question_id="Q1",
+        question_type=question["question_type"],
+        source_revision=source_revision,
+        sources=[source],
+        criteria=criteria,
+        expected_revision=None,
+    )
+    revision, _ = repo.claim(task, 9999)
+    request_id = diagnosis_request_id(sid, student, "Q1", source_revision, 9999)
+    body = dict(
+        answer_state="uncertain",
+        recognized_answer="TEST ambiguous writing",
+        points=[
+            dict(
+                evidence_point_id="P1",
+                state="uncertain",
+                error_kind="none",
+                depends_on=[],
+                evidence="",
+                page=1,
+                bbox=[10, 10, 80, 80],
+            )
+        ],
+    )
+    save_diagnosis_response(
+        diagnosis_response_path(root, sid, request_id),
+        request_id,
+        json.dumps(body),
+        "stop",
+        None,
+    )
+    repo.finish_request(
+        sid,
+        student,
+        "Q1",
+        source_revision,
+        revision,
+        9999,
+        state="response_saved",
+        reason="原返回已保存",
+    )
+    uploads = []
+    for shade in (250, 245, 240, 235):
+        b = BytesIO()
+        Image.new("RGB", (300, 400), (shade, shade, shade)).save(b, format="PNG")
+        uploads.append(base64.b64encode(b.getvalue()).decode())
+    return uploads
+
+
+def _inspect_score_export(path: Path) -> dict:
+    from openpyxl import load_workbook
+
+    book = load_workbook(path, read_only=True, data_only=True)
+    try:
+        rows = list(book["AI与人工分对比"].iter_rows(values_only=True))
+        headers = list(rows[2])
+        student_column = headers.index("学号")
+        return {
+            "total": ApiE2EHarness.xlsx_score(path.read_bytes(), "SYN-001"),
+            "columns": headers,
+            "rows": [dict(zip(headers, row)) for row in rows[3:] if row[student_column] == "SYN-001"],
+        }
+    finally:
+        book.close()
+
+
 def serve_browser_review() -> None:
     """Serve real application paths with only recognizer/model replies replaced."""
     import argparse
@@ -727,8 +868,16 @@ def serve_browser_review() -> None:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--prepare-only", action="store_true")
     modes.add_argument("--prepared", action="store_true")
+    modes.add_argument("--inspect-score-export", type=Path)
+    modes.add_argument("--seed-import-diagnosis", type=int)
     parser.add_argument("--request-metrics", action="store_true")
     args = parser.parse_args()
+    if args.inspect_score_export is not None:
+        print(json.dumps(_inspect_score_export(args.inspect_score_export), ensure_ascii=False))
+        return
+    if args.seed_import_diagnosis is not None:
+        print(json.dumps(_seed_import_diagnosis(args.seed_import_diagnosis)))
+        return
     if not args.prepare_only and args.port is None:
         parser.error("--port is required when serving")
     if args.request_metrics and not args.prepared:
