@@ -47,6 +47,8 @@ jobs:
         run: |
           npm ci
           npx playwright install chromium
+      - name: Check runtime Python import graph
+        run: python tools/check_architecture.py
       - name: Check repository data boundary
         run: python tools/check_tracked_user_data.py
       - name: Check documentation

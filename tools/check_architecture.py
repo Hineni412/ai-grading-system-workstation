@@ -1,0 +1,82 @@
+"""Check unconditional module-level imports and export the local Python dependency graph."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = ("backend", "question_bank", "integration", "update_tools", "agent_bridge", "handout_tools")
+
+
+def runtime_modules() -> dict[str, Path]:
+    modules = {"path_manager": ROOT / "path_manager.py"}
+    for package in PACKAGES:
+        for path in sorted((ROOT / package).rglob("*.py")):
+            parts = path.relative_to(ROOT).with_suffix("").parts
+            name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+            modules[name] = path
+    return modules
+
+
+def local_targets(node: ast.AST, package: str, modules: dict[str, Path]) -> set[str]:
+    if isinstance(node, ast.Import):
+        names = [alias.name for alias in node.names]
+    elif isinstance(node, ast.ImportFrom):
+        if node.level:
+            parts = package.split(".")
+            prefix = parts[:len(parts) - node.level + 1]
+        else:
+            prefix = []
+        base = ".".join(prefix + ([node.module] if node.module else []))
+        # A named submodule is the dependency in "from package import submodule".
+        names = []
+        for alias in node.names:
+            member = f"{base}.{alias.name}"
+            names.append(member if member in modules else base)
+    else:
+        return set()
+    return {name for name in names if name in modules}
+
+
+def dependency_graph(*, include_nested: bool) -> dict[str, set[str]]:
+    modules = runtime_modules()
+    graph = {}
+    for name, path in modules.items():
+        package = name if path.stem == "__init__" else name.rpartition(".")[0]
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        targets = set()
+        for node in ast.walk(tree) if include_nested else tree.body:
+            targets.update(local_targets(node, package, modules))
+        graph[name] = targets
+    return graph
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dot", choices=("top-level", "all"),
+                        help="print a Graphviz graph; all includes functions and conditional imports")
+    args = parser.parse_args()
+    graph = dependency_graph(include_nested=args.dot == "all")
+    if args.dot:
+        print("digraph imports {")
+        for source, targets in sorted(graph.items()):
+            print(f'  "{source}";')
+            for target in sorted(targets):
+                print(f'  "{source}" -> "{target}";')
+        print("}")
+        return 0
+
+    try:
+        tuple(TopologicalSorter(graph).static_order())
+    except CycleError as error:
+        print("Module-level import cycle:", " -> ".join(reversed(error.args[1])))
+        return 1
+    print(f"Checked {len(graph)} Python modules and {sum(map(len, graph.values()))} module-level import edges.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
