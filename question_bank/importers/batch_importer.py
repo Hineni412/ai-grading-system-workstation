@@ -2481,13 +2481,16 @@ def _restore_word_boundary_material(paragraphs):
                 cleaned[source_index] = _without_picture_paths(cleaned[source_index], {path})
                 inserts.setdefault(following, []).append({
                     "text": f"[[IMAGE:{path}]]", "images_in_text_order": True,
+                    "placement_note": f"配图挂在第 {number} 题段落上，已按第 {next_number} 题的图示引用归入本题。",
                 })
         table = str(current[-1].get("text") or "").lstrip()
         if (table.startswith("<table") and not answer_table_entries(table)
                 and _TABLE_REFERENCE.search(next_stem) and not _TABLE_REFERENCE.search(current_text)
                 and not any(str(p.get("text") or "").lstrip().startswith("<table") for p in next_blocks)):
             cleaned[following - 1] = None
-            inserts.setdefault(following, []).append(current[-1])
+            inserts.setdefault(following, []).append({
+                **current[-1], "placement_note": f"表格位于第 {number} 题之后，已按第 {next_number} 题的表格引用归入本题。",
+            })
     normalized = []
     for index, item in enumerate(cleaned):
         if item is not None and str(item.get("text") or "").strip():

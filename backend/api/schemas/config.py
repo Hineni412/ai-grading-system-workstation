@@ -83,6 +83,8 @@ class ConfigQuestionPreviewResponse(BaseModel):
     answer_present: bool
     needs_review: bool
     parse_warnings: list[str] = Field(default_factory=list, max_length=20)
+    word_material_refs: list[Literal["figure", "table"]] = Field(default_factory=list)
+    placement_notes: list[str] = Field(default_factory=list)
     local_answer_trusted: bool
     has_question_asset: bool
     has_answer_asset: bool

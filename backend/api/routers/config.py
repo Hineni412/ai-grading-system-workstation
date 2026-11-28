@@ -303,6 +303,20 @@ def get_config_source(
         raise _source_api_error(exc) from None
 
 
+@router.get("/sessions/{session_id}/config/sources/{source_id}/word-material-comparison",
+            responses=CONFIG_SOURCE_ERROR_RESPONSES)
+def compare_config_source_word_material(
+    session_id: int, source_id: str,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    source_service: ConfigSourceService = Depends(get_config_source_service),
+) -> dict[str, Any]:
+    _require_session(db.sessions, session_id)
+    try:
+        return source_service.compare_word_material(session_id=session_id, source_id=source_id)
+    except ConfigSourceError as exc:
+        raise _source_api_error(exc) from None
+
+
 @router.get(
     "/sessions/{session_id}/config/sources/{source_id}/questions/{question_id}/assets/{asset_kind}",
     responses=CONFIG_SOURCE_ERROR_RESPONSES,
@@ -1037,13 +1051,30 @@ def _prepare_analysis_request(request, record, source_service, *, material_previ
         raise ApiError(422, "config_curriculum_volume_required", "请先选择所属教学学期，再预估费用或开始分析并入库。")
     record.require_analysis_layout()
     record.require_question_count(request.expected_question_count)
+    requested_ids = request.regenerate_question_ids
+    excluded = {item.question_id for item in request.decisions if item.excluded}
+    required = [q.question_id for q in record.questions if q.question_id not in excluded
+                and (requested_ids is None or q.question_id in requested_ids)]
     prepared = source_service.prepare_generation_input(
         record, [QuestionDecision(**item.model_dump(exclude_defaults=True)) for item in request.decisions],
         request.generation_mode,
         [AmbiguousAssetDecision(**item.model_dump(exclude_defaults=True)) for item in request.asset_decisions],
+        required_question_ids=required,
     )
+    selected = tuple(b for b in prepared.confirmed_blocks
+                     if requested_ids is None or b["question_id"] in requested_ids)
+    missing = []
+    for block in selected:
+        qid = block["question_id"]
+        if prepared.question_images.get(qid, {}).get("question"):
+            continue
+        for reference in block.get("word_material_refs", ()):
+            missing.append(f"{qid} 的题面引用了配图，待发材料缺题图。" if reference == "figure"
+                           else f"{qid} 的题面引用了表格，待发材料缺表格。")
+    if missing:
+        raise ConfigSourceParseError("material_unconfirmed", " ".join(missing))
     try:
-        sources, _ = config_analysis_source_questions(prepared.confirmed_blocks, prepared.question_images,
+        sources, _ = config_analysis_source_questions(selected, prepared.question_images,
             curriculum_volume_id=str(request.curriculum_volume_id or ""), volume={})
     except ValueError as exc:
         raise ConfigSourceParseError("material_unconfirmed", str(exc)) from exc

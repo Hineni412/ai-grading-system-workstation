@@ -1906,10 +1906,15 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     title.add_run().add_picture(BytesIO(placeholder.getvalue()))
     illustrated.add_paragraph("1. 看图计算。")
     illustrated.add_picture(BytesIO(picture.getvalue()))
+    illustrated.add_paragraph("2. 如图，求三角形的周长。")
+    illustrated.add_paragraph("3. 如下表所示，求平均数。")
     illustrated.add_paragraph("参考答案")
     illustrated.add_paragraph("1. 【答案】2")
     illustrated.add_picture(BytesIO(picture.getvalue()))
     illustrated.add_paragraph("【解析】根据图形可得。")
+    illustrated.add_paragraph("2. 【答案】12")
+    illustrated.add_picture(BytesIO(picture.getvalue()))
+    illustrated.add_paragraph("3. 【答案】5")
     combined = BytesIO()
     illustrated.save(combined)
     shared_image = client.post(f"/api/sessions/{session_id}/config/sources",
@@ -1932,6 +1937,20 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     assert image_question["has_question_asset"] and image_question["has_answer_asset"]
     assert stem_image.status_code == answer_image.status_code == 200
     assert stem_image.content == answer_image.content == picture.getvalue()
+    missing_figure, missing_table = shared_image.json()["questions"][1:]
+    assert missing_figure["word_material_refs"] == ["figure"] and missing_figure["has_answer_asset"]
+    assert missing_table["word_material_refs"] == ["table"]
+    request = {key: shared_image.json()[key] for key in ("source_id", "source_revision")}
+    request.update(expected_question_count=3, sync_to_question_bank=True, curriculum_volume_id="bnu24-math-g8-upper")
+    with monkeypatch.context() as guarded:
+        guarded.setattr("backend.api.routers.config._submit_config_generation",
+                        lambda *a, **kw: pytest.fail("缺少题面图表时不能创建付费任务"))
+        blocked = client.post(f"{session_url}/config/generate-from-source", json=request)
+    assert blocked.status_code == 422, blocked.text
+    assert all(issue in blocked.json()["error"]["message"] for issue in ("Q2", "缺题图", "Q3", "缺表格"))
+    unchanged = client.get(f"{session_url}/config/sources/{request['source_id']}/word-material-comparison")
+    assert unchanged.status_code == 200 and unchanged.json()["moves"] == []
+    assert unchanged.json()["warnings"] == ["Q2 的原卷重拆题面仍缺题图。", "Q3 的原卷重拆题面仍缺表格。"]
 
 
 def _seed_linked_editor_evidence(client, db, tmp_path):

@@ -132,8 +132,7 @@ const inlineRegenerationJob = computed(() => inlineRegenerationJobId.value === n
   : jobStore.jobs[inlineRegenerationJobId.value] ?? null)
 const regenerationBusy = computed(() => regenerationSubmitting.value
   || editorLocked.value || reloadingLatestEditor.value)
-const canRegenerateBatched = computed(() => configStore.canGenerate
-  && blockingQualityQuestionIds.value.length > 0)
+const canRegenerateBatched = computed(() => configStore.canGenerateQuestions(blockingQualityQuestionIds.value))
 const generationMappingStatus = computed(() => {
   const job = generationJob.value
   return job && generationConfigSaved(job) ? configMappingStatus(job.result.mapping_status) : null
@@ -563,7 +562,7 @@ async function regenerateEditorQuestions(
   let request: ConfigGenerationRequest
   try {
     request = {
-      ...configStore.sourceRequest('batched', true, curriculumVolumeId),
+      ...configStore.sourceRequest('batched', true, curriculumVolumeId, targetedQuestionIds),
       client_request_token: requestToken,
     }
   } catch {

@@ -431,23 +431,22 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     })
     return maxima.some(value => value === null) ? null : maxima.reduce<number>((sum, value) => sum + (value ?? 0), 0)
   })
-  const canGenerate = computed(() => {
+  function canGenerateQuestions(targets?: readonly string[]): boolean {
     if (sessionId.value === null || source.value === null || sourceId.value === null
       || sourceRevision.value === null || source.value.questions.length === 0) return false
     const excluded = new Set(decisions.value.filter((item) => item.excluded)
       .map((item) => item.question_id))
     const resolvedCandidates = new Set(assetDecisions.value.map((item) => item.candidate_id))
-    const uncertainAssetIds = source.value.assets === undefined
-      ? (source.value.ambiguous_assets ?? []).map((item) => item.candidate_id)
-      : source.value.assets
-        .filter((item) => item.assignment_state === 'uncertain')
-        .map((item) => item.asset_id)
-    const hasUnresolvedAssets = uncertainAssetIds
-      .some((assetId) => !resolvedCandidates.has(assetId))
-    return !hasUnresolvedAssets && source.value.questions.some(
-      (question) => !excluded.has(question.question_id),
-    )
-  })
+    const selected = new Set((targets ?? source.value.questions.map(q => q.question_id)).filter(id => !excluded.has(id)))
+    const uncertain = source.value.assets === undefined
+      ? (source.value.ambiguous_assets ?? []).map(item => ({
+        asset_id: item.candidate_id, candidate_question_ids: [item.previous_question_id, item.next_question_id],
+      }))
+      : source.value.assets.filter(item => item.assignment_state === 'uncertain')
+    return selected.size > 0 && !uncertain.some(item => !resolvedCandidates.has(item.asset_id)
+      && item.candidate_question_ids.some(id => selected.has(id)))
+  }
+  const canGenerate = computed(() => canGenerateQuestions())
   function derivePhase(): ConfigPhase {
     if (editor.value?.configured) return 'editor'
     if (jobId.value !== null) return 'generation'
@@ -880,8 +879,9 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     mode: GenerationMode,
     syncToQuestionBank = false,
     curriculumVolumeId?: string,
+    targets?: readonly string[],
   ): ConfigGenerationRequest {
-    if (!canGenerate.value || sourceId.value === null || sourceRevision.value === null) {
+    if (!canGenerateQuestions(targets) || sourceId.value === null || sourceRevision.value === null) {
       throw new Error('Config source is not ready')
     }
     const request: ConfigGenerationRequest = {
@@ -1501,7 +1501,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     saveStatus, saveFailureReason, bankSaved, reconciledSave, mappingStatus, evidenceReceiptMissing, savedStructureQuestionIds,
     hasDirtyEditor, hasPendingSubmission, hasPendingEditorSave,
     effectiveEditorRows, effectiveTotalScore,
-    canGenerate, hydrateSafeIndex, persistSafeIndex, clearWorkspace,
+    canGenerate, canGenerateQuestions, hydrateSafeIndex, persistSafeIndex, clearWorkspace,
     selectSession, selectSource, discardEditorDraft, setSource, acceptUploadedSource,
     updateDecisions, updateAssetDecisions, loadSource,
     setEditor, captureGenerationContext, attachJob, detachJob, sourceRequest,

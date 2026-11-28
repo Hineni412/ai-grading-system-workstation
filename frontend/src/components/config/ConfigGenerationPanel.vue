@@ -101,7 +101,7 @@ const generationBlockReason = computed(() => {
     : source.assets.filter((item) => item.assignment_state === 'uncertain')
       .map((item) => item.asset_id)
   const unresolved = uncertainIds.filter((item) => !resolved.has(item)).length
-  if (unresolved > 0) return `还有 ${unresolved} 张黄色图片没有归属，请先拖到题目或答案区域。`
+  if (unresolved > 0 && !generationAvailable.value) return '所选题目仍有图片待核对，请先指定图片归属。'
   if (curriculumLoading.value) return '正在读取教材目录。'
   if (curriculumError.value) return curriculumError.value
   if (analysisVolumeId.value === null) return missingVolumeMessage

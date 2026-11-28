@@ -63,6 +63,8 @@ export interface ConfigQuestionPreview {
   answer_present: boolean
   needs_review: boolean
   parse_warnings?: string[]
+  word_material_refs?: ('figure' | 'table')[]
+  placement_notes?: string[]
   local_answer_trusted: boolean
   has_question_asset: boolean
   has_answer_asset: boolean
@@ -343,7 +345,7 @@ function isQuestionPreview(value: unknown): value is ConfigQuestionPreview {
   const allowedKeys = new Set([
     ...baseKeys,
     'rich_content',
-    'parse_warnings',
+    'parse_warnings', 'word_material_refs', 'placement_notes',
   ])
   if (baseKeys.some((key) => !(key in value))
     || Object.keys(value).some((key) => !allowedKeys.has(key))) return false
@@ -351,6 +353,9 @@ function isQuestionPreview(value: unknown): value is ConfigQuestionPreview {
     && typeof value.question_preview === 'string' && typeof value.answer_preview === 'string'
     && typeof value.answer_present === 'boolean' && typeof value.needs_review === 'boolean'
     && typeof value.local_answer_trusted === 'boolean'
+    && (value.word_material_refs === undefined || (Array.isArray(value.word_material_refs)
+      && value.word_material_refs.every(kind => kind === 'figure' || kind === 'table')))
+    && (value.placement_notes === undefined || isStringArray(value.placement_notes))
     && (value.parse_warnings === undefined
       || (Array.isArray(value.parse_warnings) && value.parse_warnings.every((warning) => typeof warning === 'string')))
     && typeof value.has_question_asset === 'boolean' && typeof value.has_answer_asset === 'boolean'
@@ -535,6 +540,26 @@ export async function fetchConfigSource(
   return apiClient.request(`/api/sessions/${id}/config/sources/${requireSourceId(sourceId)}`, {
     decode: decodeConfigSource, signal,
   })
+}
+
+export interface WordMaterialMove {
+  kind: 'figure' | 'table'
+  from_question_id: string
+  to_question_id: string
+  asset_index: number | null
+}
+
+export function compareWordMaterial(sessionId: number, sourceId: string, signal: AbortSignal) {
+  const url = `/api/sessions/${requireSessionId(sessionId)}/config/sources/${requireSourceId(sourceId)}/word-material-comparison`
+  return apiClient.request(url, { signal, timeoutMs: 120_000, decode(value): { moves: WordMaterialMove[]; warnings: string[] } {
+    if (!isRecord(value) || !Array.isArray(value.moves) || !isStringArray(value.warnings)
+      || !value.moves.every(m => isRecord(m) && typeof m.from_question_id === 'string'
+        && typeof m.to_question_id === 'string' && ((m.kind === 'table' && m.asset_index === null)
+          || (m.kind === 'figure' && Number.isSafeInteger(m.asset_index) && Number(m.asset_index) >= 0)))) {
+      throw new Error('无法读取原卷归属对照')
+    }
+    return { moves: value.moves, warnings: value.warnings }
+  } })
 }
 
 export async function fetchActiveConfigSource(sessionId: number): Promise<ConfigSource> {

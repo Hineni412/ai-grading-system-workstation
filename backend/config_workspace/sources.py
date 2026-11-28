@@ -593,6 +593,9 @@ class ConfigSourceService:
                 del answer_bytes
                 for block in blocks:
                     _strip_embedded_question_section_heading(block)
+                if suffix == ".docx" and not source_read_token:
+                    for block in blocks:
+                        block["word_material_refs"] = _word_material_refs(block)
                 questions = _question_previews(blocks, asset_files)
                 manifest_path = source_dir / "manifest.json"
                 registry.register(manifest_path, manifest_owned=True)
@@ -938,6 +941,63 @@ class ConfigSourceService:
         return metadata.public_snapshot(
             source_bytes=self._snapshot_source_bytes(metadata),
         )
+
+    def compare_word_material(self, *, session_id: int, source_id: str) -> dict[str, Any]:
+        metadata = self._load_metadata(session_id=session_id, source_id=source_id,
+                                       require_active=True, include_media=False)
+        if metadata.suffix != ".docx" or (metadata.private_blocks and metadata.private_blocks[0].get("whole_paper_read_token")):
+            raise ConfigSourceParseError("word_material", "原卷归属对照适用于本地拆题的 Word 试卷。")
+        source = self._files.read_bytes(metadata.source_path)
+        extracted_images: dict[str, bytes] = {}
+
+        def remember_image(path, content):
+            extracted_images[str(path)] = content
+
+        fresh = parse_docx_question_blocks(
+            source, temporary_root=metadata.source_path.parent, asset_root=metadata.source_path.parent,
+            write_created_file=remember_image, read_created_file=extracted_images.__getitem__, preserve_preview_xml=True,
+        )
+        if not fresh or any("question_blocks" not in block for block in fresh):
+            raise ConfigSourceParseError("word_material", "本次未能从原卷读到完整图文，无法比较归属。")
+        saved_images = {name: entry["sha256"] for name, entry in metadata.file_inventory.items()
+                        if entry["role"] == "question_asset" and entry["asset_kind"] == "question"}
+        before = _word_material_locations(metadata.private_blocks, lambda path: saved_images.get(Path(path).name),
+                                          legacy_assets=metadata.asset_files)
+        fresh_images = {p: hashlib.sha256(extracted_images[p]).hexdigest()
+                        for p in {p for block in fresh for p in _block_image_paths(block, "question")}}
+        after = _word_material_locations(fresh, fresh_images.get)
+        moves = []
+        warnings = []
+        for key in dict.fromkeys([*before, *after]):
+            old = before.get(key, {})
+            new = after.get(key, {})
+            # Cancel identical occurrences, including a diagram reused by multiple questions.
+            for place in old.keys() & new.keys():
+                old_count, new_count = len(old[place]), len(new[place])
+                old[place] = old[place][min(old_count, new_count):]
+                new[place] = new[place][min(old_count, new_count):]
+            old_items = [(qid, i) for qid, indexes in old.items() for i in indexes]
+            new_items = [(qid, i) for qid, indexes in new.items() for i in indexes]
+            if not old_items and not new_items:
+                continue
+            kind = key[0]
+            if len(old_items) == len(new_items) == 1:
+                moves.append({"kind": kind, "from_question_id": old_items[0][0],
+                              "to_question_id": new_items[0][0], "asset_index": old_items[0][1]})
+            else:
+                prior = "、".join(dict.fromkeys(q for q, _ in old_items)) or "未定位"
+                current = "、".join(dict.fromkeys(q for q, _ in new_items)) or "未定位"
+                noun = "配图" if kind == "figure" else "表格"
+                warnings.append(f"{noun}无法逐项对应。保存时：{prior}；本次重拆：{current}。")
+        for block in fresh:
+            if not _block_image_paths(block, "question"):
+                for reference in _word_material_refs(block):
+                    missing = "题图" if reference == "figure" else "表格"
+                    warnings.append(f"{block['question_id']} 的原卷重拆题面仍缺{missing}。")
+        for candidate in fresh[0].get("_ambiguous_assets", ()):
+            if candidate["source_section"] == "question":
+                warnings.append(f"原卷浮动图在 {candidate['previous_question_id']} 与 {candidate['next_question_id']} 之间，归属待核对。")
+        return {"moves": moves, "warnings": list(dict.fromkeys(warnings))}
 
     def load_active_public(self, *, session_id: int) -> dict[str, Any]:
         metadata = self._load_active_metadata(session_id, recheck_active=False)
@@ -1437,6 +1497,8 @@ class ConfigSourceService:
         decisions: Sequence[QuestionDecision],
         generation_mode: str,
         asset_decisions: Sequence[AmbiguousAssetDecision] = (),
+        *,
+        required_question_ids: Collection[str] = (),
     ) -> PreparedGenerationInput:
         mode = str(generation_mode or "").strip()
         if mode == "per_question":
@@ -1444,6 +1506,11 @@ class ConfigSourceService:
         if mode != "batched":
             raise ValueError("unsupported config generation mode")
         prepared = self.apply_teacher_decisions(record, decisions, asset_decisions)
+        included = {block["question_id"] for block in prepared.confirmed_blocks}
+        pending = [qid for qid in required_question_ids if qid not in included]
+        if pending:
+            raise ConfigSourceParseError("material_unconfirmed",
+                f"{'、'.join(pending)} 的配图归属待核对，请在拆题结果中指定图片位置。")
         if not prepared.confirmed_blocks:
             raise ValueError("at least one included question is required")
         return prepared
@@ -1881,7 +1948,10 @@ class ConfigSourceService:
             raise ConfigSourceInvalidError()
         # Enrich a legacy preview in memory. Its files, revision and saved teacher decisions stay intact.
         from backend.document_parsing.question_blocks import check_saved_material_order
+        private_blocks = copy.deepcopy(private_blocks)
         for block in private_blocks:
+            if suffix == ".docx" and not private_blocks[0].get("whole_paper_read_token") and "word_material_refs" not in block:
+                block["word_material_refs"] = _word_material_refs(block)
             if block.get("material_order_checked") != 2:
                 check_saved_material_order(block)
         # Stored previews may predate current preview rules. The immutable
@@ -1946,7 +2016,7 @@ class ConfigSourceService:
             source_path=source_path,
             owned_names=owned,
             file_inventory=file_inventory,
-            private_blocks=tuple(copy.deepcopy(private_blocks)),
+            private_blocks=tuple(private_blocks),
             private_document_text=document_text,
             asset_files=normalized_assets,
             whole_page_files=tuple(normalized_whole_pages),
@@ -2700,6 +2770,42 @@ def _replace_block_paths(
                     for key, path in paragraph["image_relationships"].items()}
 
 
+def _word_material_locations(blocks, image_identity, *, legacy_assets=None):
+    """Index the same visible question-side image or table across both splits."""
+    result = {}
+    for block in blocks:
+        qid = block["question_id"]
+        paths = _block_image_paths(block, "question")
+        legacy = (legacy_assets or {}).get(qid, {}).get("question")
+        if legacy and all(Path(path).name != legacy for path in paths):
+            paths.append(legacy)
+        for index, path in enumerate(paths):
+            identity = image_identity(path)
+            if identity:
+                result.setdefault(("figure", identity), {}).setdefault(qid, []).append(index)
+        for table in _RICH_TABLE_PATTERN.findall(str(block.get("question_html") or "")):
+            def cell_value(cell):
+                content = _IMAGE_PATH_MARKER.sub(lambda m: image_identity(m["path"]) or "[图]", cell)
+                return " ".join(html.unescape(_HTML_TAG.sub("", content)).split())
+            cells = tuple(tuple(cell_value(cell) for cell in _RICH_TABLE_CELL_PATTERN.findall(row))
+                          for row in _RICH_TABLE_ROW_PATTERN.findall(table))
+            if cells:
+                result.setdefault(("table", cells), {}).setdefault(qid, []).append(None)
+    return result
+
+
+def _word_material_refs(block):
+    """Materials still requiring a question-side image (a Word table can itself be an image)."""
+    markup = str(block.get("question_html") or block.get("question_text") or "")
+    stem = _HTML_TAG.sub("", _RICH_TABLE_PATTERN.sub("", _IMAGE_MARKER.sub("", markup)))
+    refs = []
+    if re.search(r"如[下左右]?图|见[下左右]?图|[下左右]图|图中阴影", stem):
+        refs.append("figure")
+    if not _RICH_TABLE_PATTERN.search(markup) and re.search(r"如下?表|见下?表|下表|表中所示", stem):
+        refs.append("table")
+    return refs
+
+
 def _public_questions_with_rich_content(
     questions: Sequence[ConfigQuestionPreview],
     private_blocks: Sequence[dict[str, Any]],
@@ -2776,6 +2882,11 @@ def _public_questions_with_rich_content(
         else:
             warnings.extend(parse_warnings)
         payload["parse_warnings"] = [str(value)[:200] for value in warnings][:20]
+        if block and "word_material_refs" in block:
+            if block["word_material_refs"] and not question.has_question_asset:
+                payload["needs_review"] = True
+            payload["word_material_refs"] = block["word_material_refs"]
+            payload["placement_notes"] = block.get("placement_notes", [])
         payload["rich_content"] = _config_rich_content(
             block,
             session_id=session_id,

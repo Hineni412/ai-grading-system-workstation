@@ -138,6 +138,7 @@ def parse_docx_question_blocks(
     write_created_file: Callable[[Path, bytes], None] | None = None,
     document_text_out: list[str] | None = None,
     preserve_preview_xml: bool = False,
+    read_created_file: Callable[[str], bytes] | None = None,
 ) -> list[dict[str, Any]]:
     rich_failed = False
     parsed_text: list[str] = []
@@ -150,6 +151,7 @@ def parse_docx_question_blocks(
             write_created_file=write_created_file,
             document_text_out=parsed_text,
             preserve_preview_xml=preserve_preview_xml,
+            read_created_file=read_created_file,
         )
     except (ControlledDocxWriteError, RepeatedQuestionNumberError):
         raise
@@ -198,6 +200,7 @@ def _extract_rich_question_blocks(
     write_created_file: Callable[[Path, bytes], None] | None = None,
     document_text_out: list[str] | None = None,
     preserve_preview_xml: bool = False,
+    read_created_file: Callable[[str], bytes] | None = None,
 ) -> list[dict[str, Any]] | None:
     from question_bank.importers.batch_importer import (
         map_rich_content_by_number,
@@ -267,6 +270,9 @@ def _extract_rich_question_blocks(
             source_only=True,
         )
         if block:
+            notes = [p["placement_note"] for p in question_map[number_key] if p.get("placement_note")]
+            if notes:
+                block["placement_notes"] = notes
             source_answers = answer_map.get(number_key, []) if isinstance(answer_map, dict) else []
             _check_word_material(block, "question", question_map[number_key])
             _check_word_material(block, "answer", source_answers)
@@ -300,7 +306,7 @@ def _extract_rich_question_blocks(
     # Unassigned pictures use the existing manual image review lane.
     assigned = {path for b in blocks for key in ("question_html", "answer_html", "analysis_html") for path in image_paths_from_rich_text(b.get(key, ""))}
     assigned.update(str(a["path"]) for a in ambiguous_assets)
-    missing = [p for p in extracted.image_paths if p not in assigned and _unassigned_image_has_content(p)]
+    missing = [p for p in extracted.image_paths if p not in assigned and _unassigned_image_has_content(p, read_created_file)]
     if blocks and missing:
         for path in missing:
             if len(blocks) == 1:
@@ -324,12 +330,13 @@ def _extract_rich_question_blocks(
     return blocks or None
 
 
-def _unassigned_image_has_content(path: str) -> bool:
+def _unassigned_image_has_content(path: str, read_created_file: Callable[[str], bytes] | None = None) -> bool:
     """Ignore white placeholders outside questions; keep uncertain formats."""
     from PIL import Image
 
     try:
-        with Image.open(path) as source:
+        image = io.BytesIO(read_created_file(path)) if read_created_file else path
+        with Image.open(image) as source:
             picture = source.convert("RGBA")
             visible = Image.new("RGB", picture.size, "white")
             visible.paste(picture, mask=picture.getchannel("A"))

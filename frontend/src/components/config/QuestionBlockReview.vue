@@ -8,6 +8,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   QUESTION_TYPES,
   previewConfigMaterials,
+  compareWordMaterial,
+  type WordMaterialMove,
   type ConfigMaterialPreview,
   type ConfigQuestionPreview,
   type ConfigAmbiguousAssetDecision,
@@ -178,7 +180,7 @@ function stateOf(questionId: string): 'pending' | 'running' | 'passed' | 'blocke
 }
 
 function answerStatus(question: ConfigQuestionPreview): string {
-  if (question.local_answer_trusted) return '答案已匹配'
+  if (question.local_answer_trusted) return '已找到本题答案'
   if (question.answer_present) return '识别到答案，完整预览'
   return '未识别到答案'
 }
@@ -271,9 +273,7 @@ function duplicateFor(questionId: string): ConfigSourceDuplicateItem | undefined
 }
 
 function questionFlags(question: ConfigQuestionPreview) {
-  const flags = [
-    ...configQuestionFlags(question, generationStateOf(question.question_id)),
-  ]
+  const flags = cardFlags(question)
   const dup = duplicateFor(question.question_id)
   if (dup && REVIEW_DUPLICATE_KINDS.has(dup.kind)
     && !duplicateDecisionRecorded(decisionFor(question.question_id))) {
@@ -283,7 +283,7 @@ function questionFlags(question: ConfigQuestionPreview) {
   return flags
 }
 
-/** Display tags: review-worthy duplicates merge into flags; informational tags prepended. */
+/** Show unresolved material and answer warnings before informational tags. */
 function questionTags(question: ConfigQuestionPreview): ConfigQuestionFlag[] {
   const dup = duplicateFor(question.question_id)
   const decision = decisionFor(question.question_id)
@@ -292,12 +292,16 @@ function questionTags(question: ConfigQuestionPreview): ConfigQuestionFlag[] {
     ? configSourceDuplicateTag(dup, decision)
     : null
   const flags = questionFlags(question)
-  return tag ? [tag, ...flags] : flags
+  if (question.placement_notes?.length) {
+    flags.push({ label: '已调整图表归属', title: question.placement_notes.join(' '), tone: 'info' })
+  }
+  return tag ? [...flags, tag] : flags
 }
 
 /** Card header flags: the duplicate line below carries its own tag. */
 function cardFlags(question: ConfigQuestionPreview): ConfigQuestionFlag[] {
-  return configQuestionFlags(question, generationStateOf(question.question_id))
+  return [...placementFlags(question), ...configQuestionFlags(question, generationStateOf(question.question_id))
+    .filter(flag => !flag.title.startsWith('浮动配图归属待核对：') || hasUnresolvedPicture(question.question_id))]
 }
 
 function isBankDuplicate(question: ConfigQuestionPreview): boolean {
@@ -491,9 +495,80 @@ const stemHtmlById = computed(() => new Map(props.source.questions.map(question 
   question.rich_content?.question_blocks.find(block => block.kind !== 'table' && block.text.trim() && block.html)?.html ?? '',
 ])))
 
-function assetCountFor(question: ConfigQuestionPreview): number {
-  return placedAssets(question.question_id, 'question').length
-    + placedAssets(question.question_id, 'answer').length
+const countsByQuestion = computed(() => {
+  const counts = new Map<string, { question: number; answer: number }>()
+  for (const asset of sourceAssets.value) {
+    const decision = assetDecision(asset.asset_id)
+    if (decision?.action === 'ignore') continue
+    const { questionId, assetKind } = configAssetPlacement(asset, decision)
+    if (!questionId || !assetKind) continue
+    const count = counts.get(questionId) ?? { question: 0, answer: 0 }
+    count[assetKind]++
+    counts.set(questionId, count)
+  }
+  return counts
+})
+
+const comparison = ref<Awaited<ReturnType<typeof compareWordMaterial>> | null>(null)
+const comparisonOpen = ref(false)
+const comparing = ref(false)
+const comparisonError = ref('')
+let comparisonRequest: AbortController | undefined
+function resetComparison() {
+  comparisonRequest?.abort()
+  comparisonOpen.value = false
+  comparing.value = false
+  comparisonError.value = ''
+  comparison.value = null
+}
+watch(() => props.source.source_revision, resetComparison)
+onBeforeUnmount(resetComparison)
+
+async function toggleComparison() {
+  comparisonOpen.value = !comparisonOpen.value
+  if (!comparisonOpen.value || comparison.value) return
+  comparisonRequest = new AbortController()
+  const { signal } = comparisonRequest
+  comparing.value = true
+  comparisonError.value = ''
+  try {
+    const result = await compareWordMaterial(props.source.session_id, props.source.source_id, signal)
+    if (!signal.aborted) comparison.value = result
+  } catch (error) {
+    if (!signal.aborted) comparisonError.value = error instanceof Error ? error.message : '原卷对照未完成'
+  } finally {
+    if (!signal.aborted) comparing.value = false
+  }
+}
+
+function moveLabel(move: WordMaterialMove) {
+  return `${move.kind === 'figure' ? '配图' : '表格'}：第 ${move.from_question_id.slice(1)} 题 → 第 ${move.to_question_id.slice(1)} 题`
+}
+
+function hasUnresolvedPicture(qid: string) {
+  return uncertainAssets.value.some(asset => asset.candidate_question_ids.includes(qid) && !assetDecision(asset.asset_id))
+}
+
+function placementFlags(question: ConfigQuestionPreview): ConfigQuestionFlag[] {
+  const flags: ConfigQuestionFlag[] = []
+  if (!countsByQuestion.value.get(question.question_id)?.question) {
+    for (const kind of question.word_material_refs ?? []) {
+      const label = kind === 'figure' ? '题面缺图' : '题面缺表'
+      flags.push({ label, title: kind === 'figure' ? '题面引用了配图，当前题面没有配图。' : '题面引用了表格，当前题面没有表格或表格图片。' })
+    }
+  }
+  for (const move of comparison.value?.moves ?? []) {
+    if (move.from_question_id === question.question_id || move.to_question_id === question.question_id) {
+      flags.push({ label: '原卷归属差异', title: moveLabel(move) })
+    }
+  }
+  return flags
+}
+
+async function showComparedQuestion(qid: string) {
+  activeFilter.value = 'all'
+  await nextTick()
+  selectQuestion(qid)
 }
 
 const materialRoles = ['question', 'answer'] as const
@@ -554,6 +629,10 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
       </span>
       <AppButton v-if="source.questions.length" variant="secondary" :disabled="materialBusy" :aria-expanded="!!materials"
         @click="toggleMaterialPreview">{{ materialBusy ? '正在预演…' : materials ? '收起材料对照' : '预演并对照待发材料' }}</AppButton>
+      <AppButton v-if="source.suffix === '.docx' && source.read_method !== 'whole_paper'"
+        variant="secondary" :disabled="comparing" :aria-expanded="comparisonOpen" @click="toggleComparison">
+        {{ comparing ? '正在对照…' : comparisonOpen ? '收起归属对照' : '用原卷核对图表归属' }}
+      </AppButton>
       <div class="question-review__filters" role="group" aria-label="按问题筛选">
         <button
           type="button"
@@ -613,6 +692,23 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
       </li>
     </ul>
 
+    <section v-if="comparisonOpen" class="question-review__comparison" aria-label="原卷归属对照" aria-live="polite">
+      <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
+      <template v-if="comparison">
+        <strong>{{ comparison.moves.length ? `题面图表有 ${comparison.moves.length} 处归属差异` : comparison.warnings.length ? '部分材料需要核对' : '已定位的题面图表未发现归属差异' }}</strong>
+        <span>只读对照，原考试数据未修改。</span>
+        <ul v-if="comparison.moves.length">
+          <li v-for="(move, index) in comparison.moves" :key="index">
+            <img v-if="move.kind === 'figure'" :src="assetUrl(move.from_question_id, 'question') + '/' + move.asset_index" alt="原题配图">
+            <strong>{{ moveLabel(move) }}</strong>
+            <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.from_question_id)">看原位置</AppButton>
+            <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.to_question_id)">看对应题</AppButton>
+          </li>
+        </ul>
+        <p v-for="warning in comparison.warnings" :key="warning">{{ warning }}</p>
+      </template>
+      <span v-if="comparing">正在本机重新拆题并比较归属…</span>
+    </section>
     <p v-if="materialError" class="question-review__type-check" role="alert">{{ materialError }}</p>
     <p v-if="source.questions.length === 0" class="question-review__empty" role="status">
       当前来源没有可核对的题目，请更换文件后重试。
@@ -658,7 +754,8 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
               :aria-selected="question.question_id === selectedQuestionId"
               @click="selectQuestion(question.question_id)"
             >
-              <span :class="`question-review__dot is-${stateOf(question.question_id) || 'idle'}`" aria-hidden="true">●</span>
+              <span class="question-review__dot" :class="placementFlags(question).length || hasUnresolvedPicture(question.question_id)
+                ? 'is-review' : `is-${stateOf(question.question_id) || 'idle'}`" aria-hidden="true">●</span>
               <strong class="question-review__id">{{ question.question_id }}</strong>
               <span class="question-review__type-chip">{{ questionTypeLabel(question) }}</span>
               <QuestionHtmlBlock class="question-review__stem" :title="stemLine(question)"
@@ -678,10 +775,9 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 :title="questionTags(question).slice(1).map((flag) => `${flag.label}：${flag.title}`).join('\n')"
               >+{{ questionTags(question).length - 1 }}</span>
               <span
-                v-if="assetCountFor(question) > 0"
+                v-if="countsByQuestion.has(question.question_id)"
                 class="question-review__asset-count"
-                :title="`${assetCountFor(question)} 张图片`"
-              >图{{ assetCountFor(question) }}</span>
+              >题面 {{ countsByQuestion.get(question.question_id)?.question }} 图 · 答案 {{ countsByQuestion.get(question.question_id)?.answer }} 图</span>
             </button>
           </li>
         </template>
@@ -760,8 +856,10 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
             <p v-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check" role="alert">
               <strong>本题入库未完成。</strong>分析结果已保留，具体原因见「分析结果」。
             </p>
+            <p v-for="flag in placementFlags(question)" :key="flag.title" class="question-review__type-check" role="status">{{ flag.title }}</p>
+            <p v-for="note in question.placement_notes" :key="note" class="question-review__placement-note">{{ note }}</p>
             <p
-              v-for="warning in question.parse_warnings ?? []"
+              v-for="warning in (question.parse_warnings ?? []).filter(w => !w.startsWith('浮动配图归属待核对：') || hasUnresolvedPicture(question.question_id))"
               :key="warning"
               class="question-review__type-check"
               role="status"
@@ -905,6 +1003,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 .question-review__material img { max-width: 100%; height: auto; }
 .question-review__bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
@@ -1020,6 +1119,19 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   border-block-end: var(--border-width) solid var(--color-border-subtle);
 }
 
+.question-review__comparison {
+  padding: 10px 16px;
+  border-block-end: var(--border-width) solid var(--color-border-default);
+}
+.question-review__comparison > span, .question-review__placement-note {
+  margin-inline-start: 8px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+.question-review__comparison ul { margin: 6px 0; padding: 0; max-height: 200px; overflow: auto; }
+.question-review__comparison li { display: flex; align-items: center; gap: 10px; padding-block: 4px; }
+.question-review__comparison img { width: 52px; height: 42px; object-fit: contain; }
+
 .question-review__row-button {
   display: grid;
   width: 100%;
@@ -1049,6 +1161,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 }
 
 .question-review__dot { font-size: var(--font-size-caption); }
+.question-review__dot.is-review { color: var(--color-warning); }
 .question-review__dot.is-passed { color: var(--color-success); }
 .question-review__dot.is-blocked,
 .question-review__dot.is-failed { color: var(--color-danger); }
@@ -1090,7 +1203,12 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 }
 
 .question-review__warn { color: var(--color-warning); font-size: var(--font-size-caption); }
-.question-review__asset-count { color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.question-review__asset-count {
+  grid-column: 2 / -1;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+  white-space: nowrap;
+}
 
 .question-review__flag {
   flex: 0 0 auto;
