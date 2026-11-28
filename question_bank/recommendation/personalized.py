@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
@@ -16,6 +15,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Literal
 
+from question_bank.canonical_hash import canonical_hash, canonical_json as _json
 from question_bank.current_knowledge import (
     CurrentKnowledgeResolver,
     CurrentKnowledgeUnavailable,
@@ -5291,29 +5291,16 @@ def _required_text(value: object, field: str) -> str:
     return text
 
 
-def _hash_json(encoded: str) -> str:
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _hash_payload(value: object, *, _memo: dict | None = None) -> str:
     """Optional memo is only for read-only inputs within one grouping call."""
     stored = _memo.get(id(value)) if _memo is not None else None
     if stored is not None and stored[0] is value:
         return stored[1]
-    fingerprint = _hash_json(_json(value))
+    fingerprint = canonical_hash(value)
     if _memo is not None:
         # Retention prevents an object's id from being reused during the call.
         _memo[id(value)] = (value, fingerprint)
     return fingerprint
-
-
-def _json(value: object) -> str:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
 
 
 __all__ = [

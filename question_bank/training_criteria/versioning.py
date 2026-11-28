@@ -1492,7 +1492,7 @@ def _version_from_profile(question: QuestionAnalysisInput, profile: Mapping[str,
         "source_kind": (str(profile.get("source_kind"))
             if profile.get("source_kind") in {"combined_model", "teacher_manual", "backfill"} else "backfill"),
         "source_reference": str(profile.get("source_reference") or "current-evidence"),
-        "criteria": criteria, "criteria_hash": _sha256(_canonical_json(criteria)),
+        "criteria": criteria, "criteria_hash": _hash_payload(criteria),
         "quality_status": "passed" if quality.passed else "failed", "quality_codes": list(quality.codes),
         "created_by": str(profile.get("created_by") or "system"),
         **{key: profile.get(key) for key in ("decision_by", "decision_note", "decided_at")},

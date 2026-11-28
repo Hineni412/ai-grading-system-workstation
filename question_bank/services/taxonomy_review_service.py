@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import re
 import sqlite3
@@ -10,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from question_bank.canonical_hash import canonical_hash
 from question_bank.atomic_files import write_json_atomic
 from question_bank.database.schema import connect
 from question_bank.services.question_projection import read_model_write_batch
@@ -165,7 +165,7 @@ class TaxonomyReviewService:
                     "reasons": reasons,
                 }
             )
-        policy_fingerprint = _fingerprint(
+        policy_fingerprint = canonical_hash(
             {
                 "run_id": run.get("run_id"),
                 "base_revision": base_revision,
@@ -210,7 +210,7 @@ class TaxonomyReviewService:
                 dict(item) for item in accepted_manual_decisions
             ],
         }
-        fingerprint = _fingerprint(command)
+        fingerprint = canonical_hash(command)
         with _STATE_LOCK:
             replay = self._receipt_replay(token, fingerprint)
             if replay is not None:
@@ -428,7 +428,7 @@ class TaxonomyReviewService:
             "target_term_ids": target_ids,
             "question_ids": selected_input,
         }
-        fingerprint = _fingerprint(command)
+        fingerprint = canonical_hash(command)
         replay = self._receipt_replay(token, fingerprint)
         if replay is not None:
             return replay
@@ -521,7 +521,7 @@ class TaxonomyReviewService:
             "application_token": source_token,
             "question_ids": selected,
         }
-        fingerprint = _fingerprint(command)
+        fingerprint = canonical_hash(command)
         replay = self._receipt_replay(retry_token, fingerprint)
         if replay is not None:
             return replay
@@ -1182,16 +1182,6 @@ def _application_status(
     if applied_count > 0:
         return "partial"
     return "failed"
-
-
-def _fingerprint(payload: Mapping[str, Any]) -> str:
-    serialized = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 

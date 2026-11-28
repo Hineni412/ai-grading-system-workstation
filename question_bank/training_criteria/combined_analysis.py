@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
@@ -11,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from backend.llm.errors import LLMRequestDeferred, classify_transport_error
+from question_bank.canonical_hash import canonical_hash
 from question_bank.models.tag_schema import TagAnalysis
 from question_bank.parsers.type_detector import question_type_from_rubric, split_legacy_question_type
 from question_bank.question_types import is_type_key
@@ -543,7 +543,7 @@ class DeferredCombinedAnalysisItem:
         if self.essay_tasks:
             payload["schema_version"] = "deferred-combined-analysis-item-v10"
             payload["essay_tasks"] = list(self.essay_tasks)
-        return {**payload, "content_hash": _hash_payload(payload)}
+        return {**payload, "content_hash": canonical_hash(payload)}
 
     def to_checkpoint_dict(self) -> Mapping[str, Any]:
         if self._checkpoint_data is None:
@@ -645,7 +645,7 @@ class DeferredCombinedAnalysisItem:
             raise ValueError("deferred analysis item version is invalid")
         submitted_hash = _sha256_text(payload.get("content_hash"), "content_hash")
         unhashed = {key: value for key, value in payload.items() if key != "content_hash"}
-        if not checked_checkpoint and _hash_payload(unhashed) != submitted_hash:
+        if not checked_checkpoint and canonical_hash(unhashed) != submitted_hash:
             raise ValueError("deferred analysis item content hash does not match")
         raw_evidence = payload.get("solution_evidence_payload")
         raw_tag = payload.get("tag_analysis")
@@ -765,7 +765,7 @@ def reused_analysis_item(
         curriculum_volume_id=str(
             source.question.tagging_context.curriculum_volume_id or ""
         ).strip(),
-        taxonomy_contract_hash=_hash_payload(
+        taxonomy_contract_hash=canonical_hash(
             dict(source.question.taxonomy_contract)
         ),
         knowledge_candidates=candidates,
@@ -987,7 +987,7 @@ class DeferredCombinedAnalysisBundle:
                 if set(request.source_question_refs).issubset(wanted)
             ),
             source_fingerprints=fingerprints,
-            input_fingerprint=_hash_payload(
+            input_fingerprint=canonical_hash(
                 {
                     "contract": "combined-v3-memory",
                     "curriculum_volume_id": self.curriculum_volume_id,
@@ -1151,7 +1151,7 @@ class DeferredCombinedAnalysisBundle:
             "failures": [item.to_dict() for item in self.failures],
             "requests": [item.to_dict() for item in self.requests],
         }
-        return {**payload, "content_hash": _hash_payload(payload)}
+        return {**payload, "content_hash": canonical_hash(payload)}
 
     def to_checkpoint_dict(self) -> dict[str, Any]:
         return self.to_dict()
@@ -1189,7 +1189,7 @@ class DeferredCombinedAnalysisBundle:
             raise ValueError("deferred analysis checkpoint version is invalid")
         submitted_hash = _sha256_text(payload.get("content_hash"), "content_hash")
         unhashed = {key: value for key, value in payload.items() if key != "content_hash"}
-        if _hash_payload(unhashed) != submitted_hash:
+        if canonical_hash(unhashed) != submitted_hash:
             raise ValueError("deferred analysis bundle content hash does not match")
         effective_resolver = resolver or UnmappedFineTermResolver()
         raw_items = payload.get("items")
@@ -1383,7 +1383,7 @@ class DeferredCombinedQuestionAnalysisModule:
             )
             for item in normalized
         )
-        input_fingerprint = _hash_payload(
+        input_fingerprint = canonical_hash(
             {
                 "contract": "combined-v3-memory",
                 "curriculum_volume_id": volume_id,
@@ -1668,7 +1668,7 @@ class DeferredCombinedQuestionAnalysisModule:
             )
             for item in normalized
         )
-        current_input_fingerprint = _hash_payload(
+        current_input_fingerprint = canonical_hash(
             {
                 "contract": "combined-v3-memory",
                 "curriculum_volume_id": volume_id,
@@ -1860,7 +1860,7 @@ class DeferredCombinedQuestionAnalysisModule:
             curriculum_volume_id=volume_id,
             selected_sources=selected,
             source_fingerprints=scoped_fingerprints,
-            input_fingerprint=_hash_payload(
+            input_fingerprint=canonical_hash(
                 {
                     "contract": "combined-v3-memory",
                     "curriculum_volume_id": volume_id,
@@ -1915,7 +1915,7 @@ class DeferredCombinedQuestionAnalysisModule:
             )
             for item in normalized
         )
-        current_input_fingerprint = _hash_payload(
+        current_input_fingerprint = canonical_hash(
             {
                 "contract": "combined-v3-memory",
                 "curriculum_volume_id": volume_id,
@@ -2209,7 +2209,7 @@ class DeferredCombinedQuestionAnalysisModule:
         prior_attempts = len({item.request_id for item in requests})
         planned_requests: list[_DeferredAnalysisRequest] = []
         for batch_index, batch in enumerate(batches, start=1):
-            request_id = _hash_payload(
+            request_id = canonical_hash(
                 {
                     "operation_id": operation_id,
                     "batch_hash": batch.batch_hash,
@@ -2221,7 +2221,7 @@ class DeferredCombinedQuestionAnalysisModule:
                 by_question_id[item].source_question_ref
                 for item in batch.question_ids
             )
-            request_fingerprint = _hash_payload(
+            request_fingerprint = canonical_hash(
                 {
                     "operation_id": operation_id,
                     "batch_hash": batch.batch_hash,
@@ -3228,16 +3228,6 @@ def _analysis_error_category(exc: BaseException) -> str:
 
 
 
-def _hash_payload(value: Mapping[str, Any]) -> str:
-    payload = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 def _sha256_text(value: object, field_name: str) -> str:
     text = str(value or "").strip().casefold()
     if len(text) != 64 or any(ch not in "0123456789abcdef" for ch in text):
@@ -3385,7 +3375,7 @@ def _local_quality_repair_failure(
         not issue["code"] or not issue["path"] for issue in normalized_issues
     ):
         raise ValueError("local quality repair issues are incomplete")
-    signature = _hash_payload(
+    signature = canonical_hash(
         {
             "source_question_ref": item.source_question_ref,
             "issues": normalized_issues,
@@ -3407,14 +3397,14 @@ def _local_quality_repair_failure(
     return DeferredAnalysisFailure(
         source_question_ref=item.source_question_ref,
         analysis_question_id=item.analysis_question_id,
-        request_id=_hash_payload(
+        request_id=canonical_hash(
             {
                 "operation_id": operation_id,
                 "source_question_ref": item.source_question_ref,
                 "repair_ticket": signature,
             }
         ),
-        batch_hash=_hash_payload(
+        batch_hash=canonical_hash(
             {
                 "source_question_ref": item.source_question_ref,
                 "source_content_hash": item.source_content_hash,

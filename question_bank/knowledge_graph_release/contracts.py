@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from question_bank.canonical_hash import canonical_hash, canonical_json
 from question_bank.stored_json import load_stored_json
 import threading
 from collections import OrderedDict
@@ -138,12 +139,7 @@ class KnowledgeGraphRelease:
         return copy.deepcopy(self.payload)
 
     def canonical_json(self) -> str:
-        return json.dumps(
-            self.payload,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        return canonical_json(self.payload)
 
 
 def compute_content_hash(payload: Mapping[str, Any]) -> str:
@@ -151,13 +147,7 @@ def compute_content_hash(payload: Mapping[str, Any]) -> str:
     # nested values, so copying the complete release tree is unnecessary.
     canonical = dict(payload)
     canonical.pop("content_hash", None)
-    encoded = json.dumps(
-        canonical,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return canonical_hash(canonical)
 
 
 def stable_record_hash(namespace: str, *parts: object) -> str:

@@ -5,11 +5,11 @@ are allowed; an explicit failed match is different from an absent model result.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
 
+from question_bank.canonical_hash import canonical_hash
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.contracts import requires_key_step
@@ -83,8 +83,7 @@ def scope_proof(field, candidates, *, release_id, taxonomy_revision):
     return {'kind': 'published_field_catalog', 'field': field,
         'graph_release_id': release_id, 'taxonomy_revision': taxonomy_revision,
         'candidate_count': len(rows),
-        'candidate_fingerprint': hashlib.sha256(json.dumps(rows, ensure_ascii=False,
-            sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+        'candidate_fingerprint': canonical_hash(rows),
         'volume_ids': sorted({row['volume_id'] for row in candidates if row.get('volume_id')})}
 
 

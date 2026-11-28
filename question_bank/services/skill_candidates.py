@@ -10,7 +10,6 @@ Approving ``link_existing`` writes links immediately; approving
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import logging
 import os
@@ -25,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from question_bank.canonical_hash import canonical_hash
 from question_bank.atomic_files import replace_with_retry
 from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.question_skill_index import (
@@ -186,7 +186,7 @@ class SkillCandidateService:
             "graph_release_id": str(release or ""),
             "gap_keys": sorted(str(item["gap_key"]) for item in items),
         }
-        return _sha256(payload)
+        return canonical_hash(payload)
 
     @staticmethod
     def _plan_batches(
@@ -463,7 +463,7 @@ class SkillCandidateService:
             "curriculum_volume_id": curriculum_volume_id,
             "fingerprint": str(fingerprint or ""),
         }
-        command_fingerprint = _sha256(command)
+        command_fingerprint = canonical_hash(command)
         snapshot = self._snapshot(curriculum_volume_id)
         items = self._gap_items(curriculum_volume_id, snapshot, volume)
         with _STATE_LOCK:
@@ -1841,16 +1841,6 @@ def _request_token(value: object) -> str:
             "request_token must contain 32 hexadecimal characters"
         )
     return token
-
-
-def _sha256(payload: Mapping[str, Any]) -> str:
-    serialized = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def _now() -> str:

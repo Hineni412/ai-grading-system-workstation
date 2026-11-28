@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from question_bank.canonical_hash import canonical_json
 from question_bank.models.tag_schema import TaggingContext
 
 
@@ -49,11 +50,9 @@ class QuestionTaxonomySnapshot(Mapping[str, Any]):
         if not isinstance(payload, Mapping):
             raise TypeError("taxonomy snapshot payload must be a mapping")
         try:
-            serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True,
-                                    separators=(",", ":"))
+            serialized = canonical_json(payload)
         except TypeError:
-            serialized = json.dumps(_thaw(payload), ensure_ascii=False, sort_keys=True,
-                                    separators=(",", ":"))
+            serialized = canonical_json(_thaw(payload))
         normalized = json.loads(serialized)
         revision = normalized.get("taxonomy_revision", 0)
         if isinstance(revision, bool):
@@ -68,8 +67,7 @@ class QuestionTaxonomySnapshot(Mapping[str, Any]):
             raise ValueError("taxonomy snapshot revision must not be negative")
         if "taxonomy_revision" in normalized and type(revision) is not int:
             normalized["taxonomy_revision"] = normalized_revision
-            serialized = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
-                                    separators=(",", ":"))
+            serialized = canonical_json(normalized)
         object.__setattr__(self, "question_id", question_id)
         frozen = _freeze(normalized)
         object.__setattr__(self, "_payload", frozen)
