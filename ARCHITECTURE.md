@@ -150,7 +150,7 @@ Word 导入共用 `question_bank/importers/docx_importer.py`。旧 MathType 公�
 | 样卷题框 | `backend/answer_regions/` |
 | 已有成绩与作答诊断 | `backend/score_import/`；原成绩、候选核对分和诊断分别保存 |
 | 考试与题库关联 | `integration/`、`backend/question_id_contract.py` |
-| 班级分析与关键步骤诊断 | `backend/analytics/service.py`、`backend/class_analysis.py`、`backend/step_diagnosis.py` |
+| 班级分析与关键步骤诊断 | `backend/analytics/service.py`、`backend/class_analysis.py`、`backend/step_diagnosis.py`。集成层按场次及版本复用错因，保存资料的解释、旧格式回退和学生归属由考试的 `class_analysis.py` 负责 |
 | 知识目录与发布 | `question_bank/taxonomy/curriculum_catalog.py`、`question_bank/knowledge_graph_release/loader.py` |
 | 题库读取与派生投影 | `question_bank/services/question_read_service.py`、`question_projection.py`、`question_skill_index.py` |
 | 分析接收与判定点 | `question_bank/training_criteria/`、`question_bank/solution_evidence/` |
