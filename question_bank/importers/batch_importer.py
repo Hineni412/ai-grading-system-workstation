@@ -24,6 +24,8 @@ from question_bank.importers.docx_importer import import_docx
 from question_bank.importers.mineru_parse import normalize_ocr_blanks, parse_pdf_full
 from question_bank.importers.pdf_importer import embedded_text_usable, import_pdf
 from question_bank.importers.types import ExtractedDocument
+from question_bank.parsers.paper_answers import apply_answer_evidence
+from question_bank.parsers.paper_markup import rich_blocks_plain_text
 from question_bank.parsers.paper_numbering import (
     ANSWER_HEADING,
     IMAGE_MARKER,
@@ -596,10 +598,9 @@ def parse_paper_text(
         question_has_images = bool(question_image_paths)
         if block.merged_marker_count:
             merged_anomaly_count += 1
-        from backend.document_parsing.question_blocks import _apply_answer_evidence
         evidence = {"question_id": f"Q{block.number}", "question_type":
                     "choice" if q_type == "选择题" else "fill_blank" if q_type == "填空题" else "calculation"}
-        _apply_answer_evidence(evidence, [{"kind": "numbered", "text": answer or ""}])
+        apply_answer_evidence(evidence, [{"kind": "numbered", "text": answer or ""}])
         answer_reviews.extend(evidence.get("parse_warnings", []))
         review_other_than_missing_answer = (
             (needs_image_review and question_has_images)
@@ -1426,8 +1427,6 @@ def _extract_with_colored_layers(
 def _has_import_answer_material(
     answer_text: str | None, blocks: list[dict[str, object]], question_number: str,
 ) -> bool:
-    from backend.document_parsing.question_blocks import rich_blocks_plain_text
-
     def visible_text(source: str) -> str:
         # Empty underlining and table cells emit formatting characters in plain text.
         text = ANSWER_CONTENT_LABEL.sub("", rich_blocks_plain_text([source]))

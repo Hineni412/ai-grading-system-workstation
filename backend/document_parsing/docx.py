@@ -16,9 +16,9 @@ from backend.document_parsing.question_blocks import (
     image_paths_from_rich_text,
     parse_plain_question_blocks,
     parse_rich_question_blocks,
-    rich_blocks_plain_text,
     source_subpart_starts,
 )
+from question_bank.parsers.paper_markup import rich_blocks_plain_text
 from question_bank.parsers.paper_numbering import split_answer_text, split_inline_main_question_paragraphs
 from question_bank.parsers.type_detector import (
     RepeatedQuestionNumberError,

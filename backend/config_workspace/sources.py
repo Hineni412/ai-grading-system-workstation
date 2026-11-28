@@ -240,7 +240,7 @@ class ConfigSourceRecord:
 
     def bank_source_material(self) -> dict[str, dict[str, Any]]:
         """Keep the confirmed source material and original solutions through bank import."""
-        from backend.document_parsing.question_blocks import rich_blocks_plain_text
+        from question_bank.parsers.paper_markup import rich_blocks_plain_text
         from question_bank.services.rich_content_service import strip_leading_question_number
         result = {}
         for block in self.private_blocks:

@@ -1639,7 +1639,7 @@ def _report_stem_html(info: QuestionInfo | None, fallback: str) -> str:
         return calculation_html(({"text": text},), render_text=_report_inline_math) or _report_paragraphs(text)
     from html.parser import HTMLParser
 
-    from backend.document_parsing.question_blocks import _INLINE_IMAGE_MARKER
+    from question_bank.parsers.paper_markup import INLINE_IMAGE_MARKER
 
     class StemMarkup(HTMLParser):
         tags = {"p", "div", "br", "table", "thead", "tbody", "tr", "td", "th", "sup", "sub", "b", "strong", "em", "span"}
@@ -1673,7 +1673,7 @@ def _report_stem_html(info: QuestionInfo | None, fallback: str) -> str:
                 self.parts.append(esc(value) if any(self.math_stack) else _report_inline_math(value))
 
     parser = StemMarkup()
-    parser.feed(_INLINE_IMAGE_MARKER.sub("", info.question_markup))
+    parser.feed(INLINE_IMAGE_MARKER.sub("", info.question_markup))
     rendered = "".join(parser.parts)
     arranged = reflow_calculation_markup(rendered)
     if arranged == rendered and "<table" not in rendered and "data-latex" not in info.question_markup:

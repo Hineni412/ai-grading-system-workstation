@@ -1,10 +1,16 @@
 from __future__ import annotations
 
-import html
 import re
 from typing import Any
 
 from backend.scan_grading.equivalence_engine import merge_equivalent_forms
+from question_bank.parsers.paper_answers import apply_answer_evidence, choice_answer_from_text, clean_local_answer_text
+from question_bank.parsers.paper_markup import (
+    INLINE_IMAGE_MARKER,
+    rich_block_text,
+    rich_blocks_plain_text as rich_blocks_plain_text,  # Public import path used by earlier document readers.
+    strip_inline_html,
+)
 from question_bank.parsers.paper_numbering import (
     MAIN_QUESTION_MARKER,
     answer_table_entries,
@@ -25,7 +31,6 @@ from question_bank.parsers.type_detector import (
     validate_section_numbering,
 )
 
-_INLINE_IMAGE_MARKER = re.compile(r"\[\[IMAGE:(?P<path>.+?)\]\]")
 # Only this closed set of labels starts an answer/analysis bucket; stems use
 # open-vocabulary labels like 【问题情境】, which must stay in the stem text.
 # 【小题N】 is not here: inside a 【答案】 line it marks a sub-answer, and a
@@ -61,7 +66,7 @@ def flag_material_order(block, role, preceding_lines, *, page=None, needs_new_so
     """Report the printed owner, including a subpart that started on an earlier page."""
     part = None
     for line in preceding_lines:
-        text = _INLINE_IMAGE_MARKER.sub("", line).strip()
+        text = INLINE_IMAGE_MARKER.sub("", line).strip()
         starts = source_subpart_starts([text])
         named = re.match(r"(?:【答案】\s*)?【小题\s*(\d+)\s*】", text)
         if starts:
@@ -88,8 +93,8 @@ def check_saved_material_order(block):
             continue
         lines = [p.get("text", "").strip() for p in paragraphs]
         for i, line in enumerate(lines):
-            if _INLINE_IMAGE_MARKER.search(line):
-                bare = _INLINE_IMAGE_MARKER.sub("§", line)
+            if INLINE_IMAGE_MARKER.search(line):
+                bare = INLINE_IMAGE_MARKER.sub("§", line)
                 if re.search(r"§\s*\$\\(?:frac|sqrt)\{", bare):
                     flag_material_order(block, role, lines[:i+1], needs_new_source=True,
                                         reason="无法确定公式图是否已包含旁边的数式")
@@ -97,7 +102,7 @@ def check_saved_material_order(block):
                         and i >= 2 and all(re.search(r"[=＝]", t) for t in lines[i-2:i])):
                     flag_material_order(block, role, lines[:i+1], needs_new_source=True,
                                         reason="无法确定多行公式的大括号包含哪些条件")
-            if not _INLINE_IMAGE_MARKER.fullmatch(line):
+            if not INLINE_IMAGE_MARKER.fullmatch(line):
                 continue
             # A result or score by itself beside a stand-alone graphic needs
             # the printed positions to distinguish an equation from two lines.
@@ -269,7 +274,7 @@ def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> 
             blocks.append(block)
     for block in blocks:
         number = str(block["question_id"]).removeprefix("Q")
-        _apply_answer_evidence(block, [{"kind": "numbered", "text": answer_blocks.get(number, block.get("answer_text", ""))}])
+        apply_answer_evidence(block, [{"kind": "numbered", "text": answer_blocks.get(number, block.get("answer_text", ""))}])
     return blocks
 
 
@@ -401,7 +406,7 @@ def _parse_inline_segment(
         block["printed_question_type"] = qtype
     first_answer = next((index for index, value in enumerate(segment_lines)
                          if _ANSWER_BLOCK_LABEL.search(value)), len(segment_lines))
-    _apply_answer_evidence(block, [{"kind": "inline", "line": first_answer + 1,
+    apply_answer_evidence(block, [{"kind": "inline", "line": first_answer + 1,
                                    "text": "\n".join(segment_lines[first_answer:])}])
     return block
 
@@ -538,68 +543,6 @@ def _local_answer_blocks(answer_section: str) -> dict[str, str]:
     return result
 
 
-def _choice_answer_from_text(value: str) -> str:
-    values = _choice_answer_values(value)
-    return values[0] if values else ""
-
-
-def _choice_answer_values(value: str) -> list[str]:
-    text = _strip_inline_html(str(value or "")).strip()
-    text = MAIN_QUESTION_MARKER.sub("", text)
-    values = re.findall(
-        r"(?:故\s*选|选择|选\s*[:：]|答\s*案\s*(?:是|为|选)?\s*[:：]?"
-        r"|答\s*[:：]|【答案】)\s*[:：]?\s*([A-Da-d]+)(?![A-Za-z])",
-        text,
-    )
-    bare = re.fullmatch(
-        r"\s*([A-Da-d]+)\s*[。．.；;]?\s*",
-        text,
-    )
-    if bare:
-        values.append(bare.group(1))
-    return list(dict.fromkeys(value.upper() for value in values))
-
-
-def _apply_answer_evidence(block: dict[str, Any], sources: list[dict[str, Any]]) -> None:
-    """Keep explicit answer locations, and never silently choose a conflicting result."""
-    kind = block.get("question_type")
-    if kind not in {"choice", "fill_blank"}:
-        return
-    evidence = []
-    for source in sources:
-        text = _strip_inline_html(_INLINE_IMAGE_MARKER.sub(" ", str(source.get("text") or ""))).strip()
-        if kind == "choice":
-            values = _choice_answer_values(text)
-        else:
-            values = [_clean_local_answer_text(value) for value in re.findall(
-                r"(?:【答案】|故答案为\s*[:：]?|答案(?:是|为)\s*[:：]?)\s*([^。\n；;【]+)", text
-            )]
-        for value in values:
-            if value:
-                evidence.append({**{key: value for key, value in source.items() if key != "text"}, "value": value})
-    values = list(dict.fromkeys(re.sub(r"\s+", "", e["value"]) for e in evidence))
-    block["answer_evidence"] = evidence
-    if len(values) > 1:
-        block.update(canonical_answer="", accepted_forms=[], local_answer_trusted=False, needs_review=True)
-        block.setdefault("parse_warnings", []).append(
-            f"{block['question_id']} 同题答案不一致（{'、'.join(values)}），请核对答案与解析。"
-        )
-    elif kind == "choice" and values:
-        canonical = values[0]
-        block["canonical_answer"] = canonical
-        block["accepted_forms"] = _local_accepted_forms(canonical, kind)
-        block["local_answer_trusted"] = bool(re.fullmatch(r"[A-D]", canonical))
-        block["needs_review"] = not block["local_answer_trusted"]
-        if not block.get("answer_text"):
-            block["answer_text"] = canonical
-    elif kind == "choice" and block.get("canonical_answer"):
-        block.update(local_answer_trusted=False, needs_review=True)
-        block["answer_evidence"] = [{"kind": "sequence", "value": block["canonical_answer"]}]
-        block.setdefault("parse_warnings", []).append("答案仅按出现顺序推测，未找到同题的明确题号或表格关系，请核对。")
-    if not block.get("canonical_answer") and not block.get("answer_text") and not block.get("analysis"):
-        block["needs_review"] = True
-
-
 def _extract_choice_answer_sequence(
     answer_section: str,
     *,
@@ -608,7 +551,7 @@ def _extract_choice_answer_sequence(
     section = str(answer_section or "")
     explicitly_numbered: dict[str, str] = {}
     for number, answer_text in _local_answer_blocks(section).items():
-        answer = _choice_answer_from_text(answer_text)
+        answer = choice_answer_from_text(answer_text)
         if answer:
             explicitly_numbered[str(int(number))] = answer
     if explicitly_numbered:
@@ -669,7 +612,7 @@ def _extract_canonical_answer_for_local_question(
     if qtype == "choice":
         # Same-question answers outrank a document-wide fallback sequence.
         if explicitly_mapped:
-            direct_answer = _choice_answer_from_text(str(answer_text or ""))
+            direct_answer = choice_answer_from_text(str(answer_text or ""))
             if direct_answer:
                 return direct_answer
         answer = (
@@ -700,15 +643,15 @@ def _extract_canonical_answer_for_local_question(
     for pattern in patterns:
         match = re.search(pattern, text)
         if match:
-            value = _clean_local_answer_text(match.group(1))
+            value = clean_local_answer_text(match.group(1))
             if value:
                 return value
     for value in re.findall(r"\u3000\s*([^\u3000\n]{1,40}?)\s*\u3000", text):
-        cleaned = _clean_local_answer_text(value)
+        cleaned = clean_local_answer_text(value)
         if cleaned:
             return cleaned
     if explicitly_mapped and _looks_like_bare_fill_answer(text):
-        return _clean_local_answer_text(text)
+        return clean_local_answer_text(text)
     return ""
 
 
@@ -720,17 +663,7 @@ def _looks_like_bare_fill_answer(value: Any) -> bool:
         return False
     if any(token in text for token in ("∵", "∴", "因为", "所以", "故而", "由此")):
         return False
-    return bool(_clean_local_answer_text(text))
-
-
-def _clean_local_answer_text(value: Any) -> str:
-    text = str(value or "").strip()
-    text = re.sub(r"^[：:，,、;\s]+|[。．，,、;\s]+$", "", text)
-    text = text.replace("°", "").strip() if re.fullmatch(r"[\d.]+°", text) else text
-    text = re.sub(r"\s+", " ", text).strip()
-    if not text or text in {"解", "如下", "见解析"}:
-        return ""
-    return text[:120]
+    return bool(clean_local_answer_text(text))
 
 
 def _local_accepted_forms(canonical: str, qtype: str) -> list[str]:
@@ -741,7 +674,7 @@ def _local_accepted_forms(canonical: str, qtype: str) -> list[str]:
         return [value.upper()]
     candidates = [value]
     for chunk in re.split(r"[；;、，,]|\s+或\s+|\bor\b", value):
-        cleaned = _clean_local_answer_text(chunk)
+        cleaned = clean_local_answer_text(chunk)
         if cleaned:
             candidates.append(cleaned)
     return merge_equivalent_forms([], *candidates, max_forms=16)
@@ -764,7 +697,7 @@ def _required_blank_group_count(text: str) -> int:
 
     def _underlined(match: re.Match[str]) -> str:
         nonlocal group_count
-        inner = _strip_inline_html(match.group("inner"))
+        inner = strip_inline_html(match.group("inner"))
         if _BLANK_CHAR.search(inner) and not _NON_BLANK_TEXT.search(inner):
             group_count += 1
             return ""
@@ -898,54 +831,15 @@ def flatten_answer_blocks(answer_map: Any) -> list[dict[str, Any]]:
     return result
 
 
-def _rich_block_text(block: Any) -> str:
-    return str(block.get("text") or "") if isinstance(block, dict) else str(block or "")
-
-
-def rich_blocks_plain_text(blocks: list[Any]) -> str:
-    return _strip_inline_html(
-        _INLINE_IMAGE_MARKER.sub("", "\n".join(_rich_block_text(b) for b in blocks))
-    )
-
-
 def rich_text_for_model(value: Any) -> str:
     """Preserve visible structure while removing private image paths and HTML."""
-    text = _INLINE_IMAGE_MARKER.sub("[图片]", str(value or ""))
-    return _strip_inline_html(text).strip()
-
-
-def _strip_inline_html(value: str) -> str:
-    text = str(value or "")
-    text = re.sub(
-        r"<sup\b[^>]*>(.*?)</sup>",
-        lambda match: f"^({match.group(1)})" if match.group(1).strip() else "",
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    text = re.sub(
-        r"<sub\b[^>]*>(.*?)</sub>",
-        lambda match: f"_({match.group(1)})" if match.group(1).strip() else "",
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    text = re.sub(
-        r"<u\b[^>]*>(.*?)</u>",
-        lambda match: f"____{match.group(1)}____",
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    text = re.sub(r"<br\b[^>]*>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"</(?:td|th)\s*>", " | ", text, flags=re.IGNORECASE)
-    text = re.sub(r"</tr\s*>", "\n", text, flags=re.IGNORECASE)
-    # Bare < and > are mathematical comparisons, not HTML. Removing everything
-    # between them can silently eat several lines, including question headings.
-    text = re.sub(r"</?(?:p|span|div|table|tbody|thead|tr|td|th|b|strong|i|em|img|sup|sub|u)\b[^>]*>", "", text, flags=re.I)
-    return html.unescape(text)
+    text = INLINE_IMAGE_MARKER.sub("[图片]", str(value or ""))
+    return strip_inline_html(text).strip()
 
 
 def image_paths_from_rich_text(value: str) -> list[str]:
     seen: list[str] = []
-    for match in _INLINE_IMAGE_MARKER.finditer(str(value or "")):
+    for match in INLINE_IMAGE_MARKER.finditer(str(value or "")):
         path = match.group("path").strip()
         if path and path not in seen:
             seen.append(path)
@@ -962,7 +856,7 @@ def _parse_answer_section_blocks(answer_blocks: list[Any]) -> tuple[str, str]:
     solution_lines: list[str] = []
     final_answer = ""
     for block in answer_blocks:
-        text = _rich_block_text(block)
+        text = rich_block_text(block)
         for raw in text.splitlines() if "\n" in text else [text]:
             line = str(raw or "").strip()
             if not line:
@@ -975,14 +869,14 @@ def _parse_answer_section_blocks(answer_blocks: list[Any]) -> tuple[str, str]:
                     awaiting_answer = False
                     in_solution = True
                 elif after:
-                    final_answer = _clean_local_answer_text(_strip_inline_html(after))
+                    final_answer = clean_local_answer_text(strip_inline_html(after))
                     awaiting_answer = False
                     in_solution = True
                 else:
                     awaiting_answer = True
                 continue
             if awaiting_answer:
-                final_answer = _clean_local_answer_text(_strip_inline_html(line))
+                final_answer = clean_local_answer_text(strip_inline_html(line))
                 awaiting_answer = False
                 in_solution = True
                 continue
@@ -1018,7 +912,7 @@ def _parse_answer_section_blocks(answer_blocks: list[Any]) -> tuple[str, str]:
             if in_solution:
                 solution_lines.append(line)
     solution_text = "\n".join(solution_lines).strip()
-    plain = _strip_inline_html(_INLINE_IMAGE_MARKER.sub("", solution_text))
+    plain = strip_inline_html(INLINE_IMAGE_MARKER.sub("", solution_text))
     if not final_answer:
         match = re.search(r"故\s*选\s*[:：]?\s*([A-Da-d]+)", plain)
         if match:
@@ -1039,7 +933,7 @@ def _merge_complete_rich_text(parts: list[str], additional: str) -> list[str]:
         return [extra]
 
     def signature(value: str) -> str:
-        visible = _strip_inline_html(str(value or ""))
+        visible = strip_inline_html(str(value or ""))
         return re.sub(r"\s+", "", visible).strip()
 
     current_signature = signature(current)
@@ -1096,7 +990,7 @@ def parse_rich_question_blocks(
     answer_sources = [
         {**(block.get("answer_source") or {"kind": "inline" if block.get("inline_answer") else "numbered",
                                            "paragraph": block.get("source_paragraph", index + 1)}),
-         "text": _rich_block_text(block)}
+         "text": rich_block_text(block)}
         for index, block in enumerate(answer_blocks or []) if isinstance(block, dict)
     ]
     # The mapper assigns inline answers their own stored/display role. Parse
@@ -1111,7 +1005,7 @@ def parse_rich_question_blocks(
     ]
     lines: list[str] = []
     for block in [*question_blocks, *inline_answers]:
-        text = _rich_block_text(block)
+        text = rich_block_text(block)
         lines.extend(text.splitlines() if "\n" in text else [text])
     bucket = "stem"
     stem_lines: list[str] = []
@@ -1139,7 +1033,7 @@ def parse_rich_question_blocks(
             analysis_lines.append(line)
 
     if answer_blocks and source_only:
-        answer_lines.extend(_rich_block_text(block) for block in answer_blocks)
+        answer_lines.extend(rich_block_text(block) for block in answer_blocks)
     elif answer_blocks:
         final, analysis = _parse_answer_section_blocks(answer_blocks)
         if final:
@@ -1153,11 +1047,11 @@ def parse_rich_question_blocks(
     answer_html = "\n".join(answer_lines).strip()
     analysis_html = "\n".join(analysis_lines).strip()
     image_paths = image_paths_from_rich_text(question_html)
-    question_text = _strip_leading_question_number(number, _strip_inline_html(
-        _INLINE_IMAGE_MARKER.sub("", question_html)
+    question_text = _strip_leading_question_number(number, strip_inline_html(
+        INLINE_IMAGE_MARKER.sub("", question_html)
     ).strip())
-    answer_text = _strip_inline_html(
-        _INLINE_IMAGE_MARKER.sub("", answer_html)
+    answer_text = strip_inline_html(
+        INLINE_IMAGE_MARKER.sub("", answer_html)
     ).strip()
     if not question_text and not answer_text and not analysis_html and not image_paths:
         return None
@@ -1187,7 +1081,7 @@ def parse_rich_question_blocks(
         "question_html": question_html,
         "answer_text": answer_text,
         "answer_html": answer_html,
-        "analysis": _strip_inline_html(analysis_html).strip(),
+        "analysis": strip_inline_html(analysis_html).strip(),
         "analysis_html": analysis_html,
         "image_paths": image_paths,
         "question_type": qtype,
@@ -1198,5 +1092,5 @@ def parse_rich_question_blocks(
     }
     if source_only:
         block["printed_question_type"] = qtype
-    _apply_answer_evidence(block, answer_sources)
+    apply_answer_evidence(block, answer_sources)
     return block

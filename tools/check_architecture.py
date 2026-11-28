@@ -125,9 +125,13 @@ def main() -> int:
         for source, target in sorted(violations):
             print(f"Question-bank dependency crosses the application boundary: {source} -> {target}")
         return 1
-    if "question_bank.importers.batch_importer" in full["question_bank.importers.mineru_parse"]:
-        print("MinerU document parsing imports the question-bank batch importer.")
-        return 1
+    for source, target in (
+        ("question_bank.importers.mineru_parse", "question_bank.importers.batch_importer"),
+        ("question_bank.importers.batch_importer", "backend.document_parsing.question_blocks"),
+    ):
+        if target in full[source]:
+            print(f"Unexpected module dependency: {source} -> {target}")
+            return 1
     if not check_shared_imports():
         return 1
     print(f"Checked {len(direct)} Python modules and {sum(map(len, direct.values()))} module-level import edges.")
