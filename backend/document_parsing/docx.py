@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from question_bank.parsers.paper_numbering import split_inline_main_question_paragraphs
 from backend.document_parsing.question_blocks import (
     _question_type_hints_from_section_headings,
     apply_printed_section_score,
@@ -18,7 +19,6 @@ from backend.document_parsing.question_blocks import (
     parse_rich_question_blocks,
     rich_blocks_plain_text,
     source_subpart_starts,
-    split_inline_main_question_paragraphs,
 )
 from question_bank.parsers.type_detector import (
     RepeatedQuestionNumberError,

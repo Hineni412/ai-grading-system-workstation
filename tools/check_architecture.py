@@ -72,6 +72,10 @@ def check_shared_imports() -> bool:
     RUN_PARENT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=RUN_PARENT, prefix="TEST-imports-") as directory:
         with patch.dict(os.environ, isolated_environment(Path(directory)), clear=True):
+            import_module("backend.document_parsing")
+            if "question_bank.importers.batch_importer" in sys.modules:
+                print("Importing exam document parsing loads the question-bank batch importer.")
+                return False
             for entry in ("backend.files.storage_ledger", "backend.files.storage_housekeeping",
                           "question_bank.services.repair_preview"):
                 import_module(entry)

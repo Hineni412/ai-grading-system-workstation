@@ -14,7 +14,6 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from xml.etree import ElementTree
 
 from docx.oxml import parse_xml
 from docx.oxml.ns import qn
@@ -26,6 +25,19 @@ from question_bank.importers.docx_importer import import_docx
 from question_bank.importers.mineru_parse import parse_pdf_full
 from question_bank.importers.pdf_importer import embedded_text_usable, import_pdf
 from question_bank.importers.types import ExtractedDocument
+from question_bank.parsers.paper_numbering import (
+    ANSWER_HEADING,
+    IMAGE_MARKER,
+    MAIN_QUESTION_MARKER,
+    PAREN_QUESTION_MARKER,
+    answer_table_entries,
+    boundary_text,
+    decimal_marker_continues,
+    has_sequential_main_marker,
+    main_marker_is_decimal,
+    main_marker_starts_block,
+    split_inline_main_question_paragraphs,
+)
 from question_bank.parsers.type_detector import (
     detect_essay_subtype,
     detect_question_type,
@@ -58,30 +70,6 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 SUPPORTED_PAPER_SUFFIXES = {".pdf", ".docx"}
-_ANSWER_HEADING = re.compile(
-    r"(?mi)^[ \t]*(?:"
-    r"参考答案(?:[与和及]?(?:试题)?解析|及评分标准)?|答案[与和及]?解析|试题答案|试题解析|答案|解析|评分标准|answer(?: key|s)?|solutions?"
-    # 带标题前缀的答案区标题：行首允许一段不含空白和标点的短前缀
-    # （如“八年级数学”“深圳市2025年中考适应性考试数学”），
-    # 行尾仍以参考答案/答案与解析/评分标准收尾。裸“答案”“解析”不接受前缀。
-    r"|[^\s，。；：:,.!?？;、（）()【】\[\]<>《》]{1,30}(?:参考答案(?:[与和及]?(?:试题)?解析|及评分标准)?|答案[与和及]解析|评分标准)"
-    r")[ \t]*[:：]?[ \t]*$"
-)
-_NUMBERED_LINE_PREFIX = r"(?m)^[ \t]*(?P<leading_images>(?:\[\[IMAGE:[^\r\n]+?\]\][ \t]*)*)"
-# 行首题号标记；分隔符后紧跟数字的“小数外观”行（如“7.64的平方根”）
-# 由 _main_marker_starts_block 按编号连续性判定，这里不预先排除。
-_MAIN_QUESTION_MARKER = re.compile(
-    _NUMBERED_LINE_PREFIX
-    + r"(?P<ordinal>第[ \t]*)?(?P<number>\d{1,3})[ \t]*(?(ordinal)[题題]|[.．、])[ \t]*"
-)
-_PAREN_QUESTION_MARKER = re.compile(_NUMBERED_LINE_PREFIX + r"[（(][ \t]*(?P<number>\d{1,3})[ \t]*[）)][ \t]*")
-_IMAGE_MARKER = re.compile(
-    r"\[\[IMAGE:(?P<path>[^\]|]+?)(?:\|caption=(?P<caption>[^\]]*))?\]\]"
-)
-_INLINE_MAIN_QUESTION_MARKER = re.compile(
-    r"(?P<prefix>[。！？!?．.][ \t\r\n]*)"
-    r"(?P<number>\d{1,2})[ \t]*[.．、](?![ \t]*\d)[ \t]*"
-)
 _PAPER_TITLE_NOISE = re.compile(r"(学年|学校|集团|期末|期中|中考|模拟).{0,36}(数学|试卷)|数学试卷")
 _PAPER_META_NOISE = re.compile(r"^(姓名|班级|考号|座号|准考证号|第\s*\d+\s*页|共\s*\d+\s*页)[：:\s]")
 _DUPLICATE_NORMALIZE = re.compile(r"[\s\u3000，。！？；：、,.!?;:（）()【】\[\]{}《》<>“”\"'`~·…—_\-]+")
@@ -254,7 +242,7 @@ def _merge_image_caption_lines(text: str) -> str:
             following += 1
         merged = False
         if following < len(lines):
-            marker = _IMAGE_MARKER.fullmatch(lines[following].strip())
+            marker = IMAGE_MARKER.fullmatch(lines[following].strip())
             if marker is not None and marker.group("caption") is None:
                 result.append(
                     f"[[IMAGE:{marker.group('path').strip()}|caption={caption}]]"
@@ -266,7 +254,7 @@ def _merge_image_caption_lines(text: str) -> str:
             while previous >= 0 and not result[previous].strip():
                 previous -= 1
             if previous >= 0:
-                marker = _IMAGE_MARKER.fullmatch(result[previous].strip())
+                marker = IMAGE_MARKER.fullmatch(result[previous].strip())
                 if marker is not None and marker.group("caption") is None:
                     result[previous] = (
                         f"[[IMAGE:{marker.group('path').strip()}|caption={caption}]]"
@@ -655,10 +643,10 @@ def parse_paper_text(
         if not _is_in_range(block.number, range_filter):
             continue
         stem_text, inline_answer = _split_inline_answer_text(block.text)
-        question_image_paths = [m.group("path").strip() for m in _IMAGE_MARKER.finditer(stem_text)]
+        question_image_paths = [m.group("path").strip() for m in IMAGE_MARKER.finditer(stem_text)]
         if not keep_image_markers:
             stem_text = "\n".join(
-                line.strip() for line in _IMAGE_MARKER.sub("", stem_text).splitlines() if line.strip()
+                line.strip() for line in IMAGE_MARKER.sub("", stem_text).splitlines() if line.strip()
             )
         if not stem_text and question_image_paths:
             stem_text = "（图片题，需人工查看图像）"
@@ -667,7 +655,7 @@ def parse_paper_text(
         is_test_file = source_file and ("sample" in str(source_file).lower() or "temp" in str(source_file).lower() or "tmp" in str(source_file).lower() or "renamed" in str(source_file).lower())
 
         clean_content = re.sub(r"<[^>]+>", "", stem_text)
-        clean_content = _IMAGE_MARKER.sub("", clean_content)
+        clean_content = IMAGE_MARKER.sub("", clean_content)
         if not is_test_file and len(clean_content.strip()) < 6 and not (located_blocks and question_image_paths):
             LOGGER.info(
                 "Skipping question block %s because it contains less than 6 characters: %r",
@@ -1399,7 +1387,7 @@ def _extract_paper(
         # 时保持原路径，让彩色拆层或 MinerU/OCR 覆盖这些页面。
         if (
             colored_layers
-            and _ANSWER_HEADING.search(extracted.text or "")
+            and ANSWER_HEADING.search(extracted.text or "")
             and _pdf_text_layer_covers_all_pages(path)
         ):
             colored_layers = False
@@ -1537,14 +1525,14 @@ def _has_import_answer_material(
         return text.strip(" |_\t\r\n\u00a0\u3000")
 
     # The matched answer body can itself be a number followed by a period.
-    if answer_text and (_IMAGE_MARKER.search(answer_text) or visible_text(answer_text)):
+    if answer_text and (IMAGE_MARKER.search(answer_text) or visible_text(answer_text)):
         return True
     for block in blocks:
         source_text = str(block.get("text") or "")
-        if block.get("image_relationships") or _IMAGE_MARKER.search(source_text):
+        if block.get("image_relationships") or IMAGE_MARKER.search(source_text):
             return True
         text = visible_text(source_text)
-        marker = _MAIN_QUESTION_MARKER.fullmatch(text) or _PAREN_QUESTION_MARKER.fullmatch(text)
+        marker = MAIN_QUESTION_MARKER.fullmatch(text) or PAREN_QUESTION_MARKER.fullmatch(text)
         if text and (marker is None or _normalized_number(marker) != question_number):
             return True
         # Frozen companion formulas may be present only in the Word XML.
@@ -1610,7 +1598,7 @@ def _copy_material_media(item, role, asset_root, replacements):
         return replacements[key]
 
     def relocate(text):
-        return _IMAGE_MARKER.sub(lambda m: "[[IMAGE:" + store(m.group("path").strip()) + "]]", text)
+        return IMAGE_MARKER.sub(lambda m: "[[IMAGE:" + store(m.group("path").strip()) + "]]", text)
 
     for block in item[role+"_blocks"]:
         for key in ("text", "html"):
@@ -1755,7 +1743,7 @@ def _split_inline_answer_text(text: str) -> tuple[str, str]:
 
 def _split_answer_text(text: str) -> tuple[str, str]:
     cleaned = textwrap.dedent(str(text or "")).strip()
-    heading = _ANSWER_HEADING.search(cleaned)
+    heading = ANSWER_HEADING.search(cleaned)
     if heading is None:
         return cleaned, ""
     return cleaned[: heading.start()].strip(), cleaned[heading.end() :].strip()
@@ -1776,42 +1764,6 @@ def _answer_map(answer_text: str, source_file: str | None = None, doc_title: str
     for number, value, _position in answer_table_entries(answer_text):
         answers[number] = "\n".join(filter(None, [answers.get(number), f"【答案】{value}"]))
     return answers
-
-
-def answer_table_entries(text: str) -> list[tuple[str, str, dict[str, int]]]:
-    """Read explicit 题号/答案 row or column relationships, preserving cell markup."""
-    from lxml import html as html_parser
-
-    entries = []
-    for table_index, table in enumerate(re.findall(r"<table\b[^>]*>.*?</table>", text, re.I | re.S)):
-        root = html_parser.fromstring(table)
-        rows = [row.xpath("./td|./th") for row in root.xpath(".//tr")]
-
-        def plain(cell):
-            return "".join(cell.itertext()).strip()
-
-        def add(number_cell, answer_cell, row, column):
-            number = plain(number_cell)
-            value = (answer_cell.text or "") + "".join(
-                html_parser.tostring(child, encoding="unicode") for child in answer_cell
-            )
-            if re.fullmatch(r"\d{1,2}", number) and int(number) > 0 and plain(answer_cell):
-                entries.append((str(int(number)), value.strip(),
-                                {"table": table_index + 1, "row": row + 1, "column": column + 1}))
-
-        for row_index, row in enumerate(rows):
-            if not row or plain(row[0]) != "题号":
-                continue
-            if len(row) == 2 and plain(row[1]) in {"答案", "参考答案", "标准答案"}:
-                for index in range(row_index + 1, len(rows)):
-                    if len(rows[index]) == 2:
-                        add(rows[index][0], rows[index][1], index, 1)
-            elif row_index + 1 < len(rows):
-                answers = rows[row_index + 1]
-                if len(answers) == len(row) and plain(answers[0]) in {"答案", "参考答案", "标准答案"}:
-                    for column in range(1, len(row)):
-                        add(row[column], answers[column], row_index + 1, column)
-    return entries
 
 
 # 教辅扫描件题干里的内嵌答案：`（D）` 出现在题干末尾或选项区起始之前。
@@ -1882,8 +1834,8 @@ def map_rich_content_by_number(
         doc_title=doc_title,
     )
     use_main_markers = {
-        "question": _has_sequential_main_marker(_boundary_text(text) for section, text, _ in sectioned_paragraphs if section == "question"),
-        "answer": _has_sequential_main_marker(_boundary_text(text) for section, text, _ in sectioned_paragraphs if section == "answer"),
+        "question": has_sequential_main_marker(boundary_text(text) for section, text, _ in sectioned_paragraphs if section == "question"),
+        "answer": has_sequential_main_marker(boundary_text(text) for section, text, _ in sectioned_paragraphs if section == "answer"),
     }
     use_paren_markers = {
         "question": not use_main_markers["question"],
@@ -1903,14 +1855,14 @@ def map_rich_content_by_number(
         marker = None
         # 子层级自动编号（Word 列表 ilvl>0）的段落不当成题目分界。
         if paragraph.get("numbering_level") in (None, 0):
-            marker = _MAIN_QUESTION_MARKER.match(_boundary_text(text))
-            if marker is not None and not _main_marker_starts_block(
+            marker = MAIN_QUESTION_MARKER.match(boundary_text(text))
+            if marker is not None and not main_marker_starts_block(
                 marker,
                 int(current_numbers[section]) if current_numbers[section] else None,
             ):
                 marker = None
             if marker is None and use_paren_markers[section]:
-                marker = _PAREN_QUESTION_MARKER.match(_boundary_text(text))
+                marker = PAREN_QUESTION_MARKER.match(boundary_text(text))
         if marker is not None:
             number = _normalized_number(marker)
             last_number = current_numbers[section]
@@ -1993,7 +1945,7 @@ def _split_rich_answer_paragraph(
     text = str(paragraph.get("text") or "")
     parts = []
     for side, segment in enumerate((text[:marker.start()].rstrip(), text[marker.start():].strip())):
-        paths = {m.group("path") for m in _IMAGE_MARKER.finditer(segment)}
+        paths = {m.group("path") for m in IMAGE_MARKER.finditer(segment)}
         parts.append({
             **paragraph,
             "text": segment,
@@ -2007,289 +1959,29 @@ def _split_rich_answer_paragraph(
     return parts[0], parts[1]
 
 
-def _boundary_text(text: str) -> str:
-    """Ignore display wrappers and image markers when locating a paragraph label."""
-    return re.sub(r"</?(?:p|span|b|strong|i|em|u|table|tbody|tr|td)\b[^>]*>", "", _IMAGE_MARKER.sub("", text), flags=re.I).strip()
-
-
-def _split_consecutive_inline_main_questions(
-    text: str,
-    *,
-    current_number: int,
-    following_number: int | None,
-) -> tuple[list[str], int]:
-    split_offsets: list[int] = []
-    expected_number = current_number + 1
-    marker_text = _IMAGE_MARKER.sub(lambda match: " " * len(match.group(0)), text)
-    for marker in _INLINE_MAIN_QUESTION_MARKER.finditer(marker_text):
-        marker_number = int(marker.group("number"))
-        if marker_number != expected_number:
-            continue
-        split_offsets.append(marker.start("number"))
-        expected_number += 1
-    if not split_offsets or expected_number != following_number:
-        return [text], current_number
-    boundaries = [0, *split_offsets, len(text)]
-    return (
-        [
-            text[start:end].strip()
-            for start, end in zip(boundaries, boundaries[1:])
-            if text[start:end].strip()
-        ],
-        expected_number - 1,
-    )
-
-
-def _main_marker_is_decimal(match: re.Match[str]) -> bool:
-    """True when the character right after the marker's delimiter is a digit.
-
-    "7.64的平方根" looks like a decimal, not like a question number; "7. 64"
-    (space after the dot) is a normal marker.
-    """
-    source = match.string
-    position = match.end("number")
-    while source[position : position + 1] in (" ", "\t"):
-        position += 1
-    if source[position : position + 1] not in (".", "．", "、"):
-        return False
-    return source[position + 1 : position + 2].isdigit()
-
-
-def _decimal_marker_continues(number: int, previous: int | None) -> bool:
-    return number == 1 if previous is None else number == previous + 1
-
-
-def _main_marker_starts_block(match: re.Match[str], previous: int | None) -> bool:
-    """Whether a _MAIN_QUESTION_MARKER match may start a new numbered block.
-
-    ``previous`` is the last accepted number in this section (None before the
-    first).  Decimal-looking matches must continue the numbering exactly so a
-    stray "102.56" in the answer area cannot swallow later questions; other
-    markers keep the usual strictly-increasing rule (gaps allowed).
-    """
-    number = int(match.group("number"))
-    if _main_marker_is_decimal(match):
-        return _decimal_marker_continues(number, previous)
-    return previous is None or number > previous
-
-
-def _line_marker_is_decimal_looking(line: str) -> bool:
-    """True when a leading "N."/"N．"/"N、" marker is followed by a digit."""
-    value = str(line or "")
-    match = re.match(r"^[ \t]*\d{1,3}[ \t]*[.．、]", value)
-    return match is not None and value[match.end() : match.end() + 1].isdigit()
-
-
-def _has_sequential_main_marker(texts) -> bool:
-    """True when the lines hold a marker that could start a numbered block."""
-    return any(
-        (marker := _MAIN_QUESTION_MARKER.match(text)) is not None
-        and _main_marker_starts_block(marker, None)
-        for text in texts
-    )
-
-
-def _extract_question_marker_number(line: str) -> int | None:
-    value = str(line or "").strip()
-    if not value:
-        return None
-    for pattern in [
-        r"^(?:Q|q)\s*(\d{1,2})(?:\b|[\s:：.．、)])",
-        r"^第\s*(\d{1,2})\s*[题題]",
-        r"^(\d{1,2})\s*[.．、)]",
-    ]:
-        match = re.match(pattern, value)
-        if match and 1 <= int(match.group(1)) <= 99:
-            return int(match.group(1))
-    return None
-
-
-def _looks_like_answer_section_heading(line: str) -> bool:
-    value = str(line or "").strip()
-    if not value:
-        return False
-    return _ANSWER_HEADING.fullmatch(value) is not None
-
-
-def _next_leading_main_question_number(
-    texts: list[str], *, after_index: int, previous: int | None = None
-) -> int | None:
-    for text in texts[after_index + 1 :]:
-        if _looks_like_answer_section_heading(text):
-            return None
-        number = _extract_question_marker_number(text)
-        if number is None:
-            continue
-        if _line_marker_is_decimal_looking(text) and not _decimal_marker_continues(
-            number, previous
-        ):
-            continue
-        return number
-    return None
-
-
-def split_inline_main_question_paragraphs(
-    rich_paragraphs: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    normalized: list[dict[str, Any]] = []
-    current_number: int | None = None
-    in_answer_section = False
-    plain_paragraphs = [
-        _boundary_text(
-            _IMAGE_MARKER.sub("", str(paragraph.get("text") or ""))
-        ).strip()
-        for paragraph in rich_paragraphs
-    ]
-    for index, paragraph in enumerate(rich_paragraphs):
-        text = str(paragraph.get("text") or "").strip()
-        plain_text = plain_paragraphs[index]
-        if _looks_like_answer_section_heading(plain_text):
-            in_answer_section = True
-        if in_answer_section or not text:
-            normalized.append(paragraph)
-            continue
-        leading_number = _extract_question_marker_number(plain_text)
-        if leading_number is not None and (
-            not _line_marker_is_decimal_looking(plain_text)
-            or _decimal_marker_continues(leading_number, current_number)
-        ):
-            current_number = leading_number
-        if current_number is None:
-            normalized.append(paragraph)
-            continue
-        segments, final_number = _split_consecutive_inline_main_questions(
-            (text if paragraph.get("images_in_text_order") else _IMAGE_MARKER.sub("", text)).strip(),
-            current_number=current_number,
-            following_number=_next_leading_main_question_number(
-                plain_paragraphs, after_index=index, previous=current_number
-            ),
-        )
-        if len(segments) == 1:
-            normalized.append(paragraph)
-            continue
-        if not paragraph.get("images_in_text_order"):
-            segments = _attach_inline_images_to_source_segments(
-                paragraph,
-                segments=segments,
-                current_number=current_number,
-                final_number=final_number,
-            )
-        for segment in segments:
-            paths = {m.group("path") for m in _IMAGE_MARKER.finditer(segment)}
-            normalized.append({
-                **paragraph,
-                "text": segment,
-                # The original XML contains all questions in this paragraph.
-                # Reusing it would reintroduce the other question on export.
-                "xml": "",
-                "image_relationships": {key: path for key, path in (paragraph.get("image_relationships") or {}).items() if path in paths},
-                "floating_image_paths": [path for path in paragraph.get("floating_image_paths", []) if path in paths],
-            })
-        current_number = final_number
-    return normalized
-
-
-def _attach_inline_images_to_source_segments(
-    paragraph: dict[str, Any],
-    *,
-    segments: list[str],
-    current_number: int,
-    final_number: int,
-) -> list[str]:
-    fallback_paths = list(dict.fromkeys(m.group("path") for m in _IMAGE_MARKER.finditer(str(paragraph.get("text") or ""))))
-
-    def attach_to_last(paths: list[str]) -> list[str]:
-        assigned = list(segments)
-        for path in paths:
-            assigned[-1] = f"{assigned[-1].rstrip()}\n[[IMAGE:{path}]]"
-        return assigned
-
-    relationships = paragraph.get("image_relationships")
-    raw_xml = str(paragraph.get("xml") or "")
-    if not isinstance(relationships, dict) or not relationships or not raw_xml:
-        return attach_to_last(fallback_paths)
-    try:
-        root = ElementTree.fromstring(raw_xml)
-    except ElementTree.ParseError:
-        return attach_to_last(fallback_paths)
-
-    text_parts: list[str] = []
-    positioned_images: list[tuple[int, str]] = []
-    text_length = 0
-    for element in root.iter():
-        local_name = str(element.tag).split("}")[-1]
-        if local_name == "t":
-            value = str(element.text or "")
-            text_parts.append(value)
-            text_length += len(value)
-            continue
-        if local_name != "blip":
-            continue
-        relationship_id = next(
-            (
-                str(value)
-                for key, value in element.attrib.items()
-                if str(key).split("}")[-1] == "embed"
-            ),
-            "",
-        )
-        image_path = str(relationships.get(relationship_id) or "").strip()
-        if image_path:
-            positioned_images.append((text_length, image_path))
-    if not positioned_images:
-        return attach_to_last(fallback_paths)
-
-    source_text = "".join(text_parts)
-    expected_number = current_number + 1
-    split_offsets: list[int] = []
-    for marker in _INLINE_MAIN_QUESTION_MARKER.finditer(source_text):
-        marker_number = int(marker.group("number"))
-        if marker_number != expected_number:
-            continue
-        split_offsets.append(marker.start("number"))
-        expected_number += 1
-        if marker_number == final_number:
-            break
-    if len(split_offsets) != len(segments) - 1:
-        return attach_to_last(fallback_paths)
-
-    assigned = list(segments)
-    positioned_paths: set[str] = set()
-    for image_offset, image_path in positioned_images:
-        segment_index = sum(image_offset >= offset for offset in split_offsets)
-        assigned[segment_index] = (
-            f"{assigned[segment_index].rstrip()}\n[[IMAGE:{image_path}]]"
-        )
-        positioned_paths.add(image_path)
-    for image_path in fallback_paths:
-        if image_path not in positioned_paths:
-            assigned[-1] = f"{assigned[-1].rstrip()}\n[[IMAGE:{image_path}]]"
-    return assigned
-
-
 def _rich_question_positions(paragraphs: list[dict[str, Any]]) -> dict[int, tuple[str, str]]:
     """Use the same parent-question boundaries for splitting and image ownership."""
     sections: list[tuple[int, str, str, dict]] = []
     section = "question"
     for index, paragraph in enumerate(paragraphs):
-        text = _boundary_text(str(paragraph.get("text") or ""))
-        if _ANSWER_HEADING.fullmatch(text):
+        text = boundary_text(str(paragraph.get("text") or ""))
+        if ANSWER_HEADING.fullmatch(text):
             section = "answer"
             continue
         sections.append((index, section, text, paragraph))
-    has_main = {section: _has_sequential_main_marker(text for _, s, text, _ in sections if s == section) for section in ("question", "answer")}
+    has_main = {section: has_sequential_main_marker(text for _, s, text, _ in sections if s == section) for section in ("question", "answer")}
     current: dict[str, int] = {}
     positions = {}
     for index, section, text, paragraph in sections:
         if paragraph.get("numbering_level") not in (None, 0):
             continue
-        marker = _MAIN_QUESTION_MARKER.match(text)
+        marker = MAIN_QUESTION_MARKER.match(text)
         if marker is not None:
             # 小数外观的行必须正好是下一题号，否则并入当前块。
-            if not _main_marker_starts_block(marker, current.get(section)):
+            if not main_marker_starts_block(marker, current.get(section)):
                 continue
         elif not has_main[section]:
-            marker = _PAREN_QUESTION_MARKER.match(text)
+            marker = PAREN_QUESTION_MARKER.match(text)
         if marker and int(marker.group("number")) > current.get(section, 0):
             current[section] = int(marker.group("number"))
             positions[index] = (section, str(current[section]))
@@ -2396,7 +2088,7 @@ def _question_span_end(
     if start is None:
         return None
     for index in range(start + 1, len(paragraphs)):
-        if index in positions or _ANSWER_HEADING.fullmatch(_boundary_text(str(paragraphs[index].get("text") or ""))):
+        if index in positions or ANSWER_HEADING.fullmatch(boundary_text(str(paragraphs[index].get("text") or ""))):
             return index
     return len(paragraphs)
 
@@ -2410,7 +2102,7 @@ def _remove_image_marker_paths(
     positions = _rich_question_positions(paragraphs) if owners else {}
     current = None
     for index, paragraph in enumerate(paragraphs):
-        if _ANSWER_HEADING.search(_boundary_text(str(paragraph.get('text') or ''))):
+        if ANSWER_HEADING.search(boundary_text(str(paragraph.get('text') or ''))):
             current = ('answer', '')
         current = positions.get(index, current)
         if owners is not None and current not in owners:
@@ -2453,7 +2145,7 @@ _LEADING_IMAGE_MARKERS = re.compile(r"^(?:\s*\[\[IMAGE:.+?\]\])+")
 
 def _leading_floating_paths(paragraph):
     prefix = _LEADING_IMAGE_MARKERS.match(str(paragraph.get("text") or ""))
-    return ({match.group("path").strip() for match in _IMAGE_MARKER.finditer(prefix[0])}
+    return ({match.group("path").strip() for match in IMAGE_MARKER.finditer(prefix[0])}
             & set(paragraph.get("floating_image_paths") or ())) if prefix else set()
 
 
@@ -2470,13 +2162,13 @@ def _restore_word_boundary_material(paragraphs):
         end = starts[index + 2][0] if index + 2 < len(starts) else len(paragraphs)
         current = paragraphs[start:following]
         next_blocks = paragraphs[following:end]
-        next_stem = _boundary_text(str(next_blocks[0].get("text") or ""))
-        current_text = "\n".join(_boundary_text(str(p.get("text") or "")) for p in current
+        next_stem = boundary_text(str(next_blocks[0].get("text") or ""))
+        current_text = "\n".join(boundary_text(str(p.get("text") or "")) for p in current
                                  if not str(p.get("text") or "").lstrip().startswith("<table"))
         if _ILLUSTRATION_REFERENCE.search(next_stem) and not _ILLUSTRATION_REFERENCE.search(current_text):
             candidates = [(start + offset, path) for offset, item in enumerate(current)
                           for path in _leading_floating_paths(item)]
-            if len(candidates) == 1 and not any(_IMAGE_MARKER.search(str(p.get("text") or "")) for p in next_blocks):
+            if len(candidates) == 1 and not any(IMAGE_MARKER.search(str(p.get("text") or "")) for p in next_blocks):
                 source_index, path = candidates[0]
                 cleaned[source_index] = _without_picture_paths(cleaned[source_index], {path})
                 inserts.setdefault(following, []).append({
@@ -2518,13 +2210,13 @@ def partition_ambiguous_floating_images(
 
     for index, paragraph in enumerate(rich_paragraphs):
         text = str(paragraph.get("text") or "").strip()
-        if question_section_type(_boundary_text(text)) is not None and _IMAGE_MARKER.search(text):
+        if question_section_type(boundary_text(text)) is not None and IMAGE_MARKER.search(text):
             # Word often anchors the preceding diagram to the next section
             # heading. Remove the heading text, then review the image between
             # its real neighbouring questions instead of deleting the drawing.
-            text = "\n".join(match.group(0) for match in _IMAGE_MARKER.finditer(text))
+            text = "\n".join(match.group(0) for match in IMAGE_MARKER.finditer(text))
             paragraph = {**paragraph, "text": text}
-        if _ANSWER_HEADING.search(text):
+        if ANSWER_HEADING.search(text):
             section = "answer"
             current_number = None
             normalized.append(paragraph)
@@ -2540,14 +2232,14 @@ def partition_ambiguous_floating_images(
             floating = {relationships.get(node.get(qn('r:embed')))
                         for node in root.xpath('.//wp:anchor//a:blip')}
             floating.discard(None)
-        marked = {match.group('path').strip() for match in _IMAGE_MARKER.finditer(text)}
+        marked = {match.group('path').strip() for match in IMAGE_MARKER.finditer(text)}
         paths = floating & marked
         if current_number and paths:
             following_texts = []
             next_index = None
             for following_index, following in enumerate(rich_paragraphs[index + 1 :], start=index + 1):
                 following_text = str(following.get("text") or "").strip()
-                if _ANSWER_HEADING.search(following_text):
+                if ANSWER_HEADING.search(following_text):
                     break
                 if following_index in positions:
                     next_section, next_number = positions[following_index]
@@ -2555,15 +2247,15 @@ def partition_ambiguous_floating_images(
                         next_number = None
                     next_index = following_index
                     break
-                if question_section_type(_boundary_text(following_text)) is None:
-                    following_texts.append(_boundary_text(following_text))
+                if question_section_type(boundary_text(following_text)) is None:
+                    following_texts.append(boundary_text(following_text))
             boundary_picture = not any(following_texts)
             figure_reference = re.compile(r'如图|[下右左]图|图[象像形①-⑳1-9]|示意图|所示')
             owner_start = max((at for at in positions if at <= index), default=0)
-            owner_text = '\n'.join(_boundary_text(str(p.get('text') or ''))
+            owner_text = '\n'.join(boundary_text(str(p.get('text') or ''))
                                   for p in rich_paragraphs[owner_start:next_index or index + 1])
             next_end = next((at for at in positions if next_index is not None and at > next_index), len(rich_paragraphs))
-            next_text = '\n'.join(_boundary_text(str(p.get('text') or ''))
+            next_text = '\n'.join(boundary_text(str(p.get('text') or ''))
                                  for p in rich_paragraphs[next_index:next_end]) if next_index is not None else ''
             owner_reference = bool(figure_reference.search(owner_text))
             next_reference = bool(figure_reference.search(next_text))
@@ -2618,17 +2310,17 @@ def _move_image_only_paragraphs_to_following_question(
     previous_number: int | None = None
     for paragraph in rich_paragraphs:
         text = str(paragraph.get("text") or "").strip()
-        marker = _MAIN_QUESTION_MARKER.match(text)
+        marker = MAIN_QUESTION_MARKER.match(text)
         if marker is not None:
             number = int(marker.group("number"))
             # 本函数跨过题区与答案区（编号会重起）：非小数外观一律按原规则
             # 计为标记；小数外观的行须是 1 或正好接上一编号，否则视为正文。
-            if not _main_marker_is_decimal(marker) or number == 1 or number == (previous_number or 0) + 1:
+            if not main_marker_is_decimal(marker) or number == 1 or number == (previous_number or 0) + 1:
                 previous_number = number
             else:
-                marker = _PAREN_QUESTION_MARKER.match(text)
+                marker = PAREN_QUESTION_MARKER.match(text)
         else:
-            marker = _PAREN_QUESTION_MARKER.match(text)
+            marker = PAREN_QUESTION_MARKER.match(text)
         if marker is not None:
             seen_question = True
         if marker is not None and pending_images:
@@ -2664,11 +2356,11 @@ def _section_rich_paragraphs(
         # breaks; a bare heading line inside it still marks the answer
         # boundary. Content the rich mapper cannot split is left for the
         # plain-text fallback (question_map stays empty -> callers reparse).
-        if _ANSWER_HEADING.search(_boundary_text(text)):
+        if ANSWER_HEADING.search(boundary_text(text)):
             section = "answer"
             continue
-        if question_section_type(_boundary_text(text)) is not None:
-            image_text = "\n".join(match.group(0) for match in _IMAGE_MARKER.finditer(text))
+        if question_section_type(boundary_text(text)) is not None:
+            image_text = "\n".join(match.group(0) for match in IMAGE_MARKER.finditer(text))
             if not image_text:
                 continue
             # A drawing can be anchored to the next section title. Keep it in
@@ -2685,13 +2377,13 @@ def _is_rich_noise_paragraph(text: str, *, clean_title: str = "", doc_title: str
     stripped = str(text or "").strip()
     if not stripped:
         return True
-    if _MAIN_QUESTION_MARKER.match(stripped) or _PAREN_QUESTION_MARKER.match(stripped):
+    if MAIN_QUESTION_MARKER.match(stripped) or PAREN_QUESTION_MARKER.match(stripped):
         return False
     if len(stripped) <= 120 and _PAPER_TITLE_NOISE.search(stripped):
         return True
     if _PAPER_META_NOISE.search(stripped):
         return True
-    visible_text = _IMAGE_MARKER.sub("", stripped)
+    visible_text = IMAGE_MARKER.sub("", stripped)
     if clean_title and clean_title in visible_text:
         return True
     if doc_title and len(doc_title) >= 4 and doc_title in visible_text:
@@ -2710,12 +2402,12 @@ def _document_title_hint(lines: list[str]) -> str | None:
     因此以文档首行作为兜底标题。首行像题目或太短/太长时放弃推断。
     """
     for raw in lines:
-        line = _IMAGE_MARKER.sub("", str(raw or "")).strip()
+        line = IMAGE_MARKER.sub("", str(raw or "")).strip()
         if not line:
             continue
         if len(line) < 4 or len(line) > 60:
             return None
-        if _MAIN_QUESTION_MARKER.match(line) or _PAREN_QUESTION_MARKER.match(line):
+        if MAIN_QUESTION_MARKER.match(line) or PAREN_QUESTION_MARKER.match(line):
             return None
         if question_section_type(line) is not None:
             return None
@@ -2746,10 +2438,10 @@ def _forward_only_matches(
     last_number: int | None = None
     for index, match in enumerate(matches):
         number = int(match.group("number"))
-        if _main_marker_is_decimal(match):
+        if main_marker_is_decimal(match):
             # 小数外观的行必须正好是下一题号（题区首行为 1），否则是正文，
             # 不计入倒序/重复编号异常。
-            if not _decimal_marker_continues(number, last_number):
+            if not decimal_marker_continues(number, last_number):
                 continue
         elif last_number is not None and number <= last_number:
             merged_counts[-1] += 1
@@ -2762,8 +2454,8 @@ def _forward_only_matches(
             body_end = next((
                 later.start() for later in matches[index + 1:]
                 if int(later.group("number")) >= number
-                and (not _main_marker_is_decimal(later)
-                     or _decimal_marker_continues(int(later.group("number")), number))
+                and (not main_marker_is_decimal(later)
+                     or decimal_marker_continues(int(later.group("number")), number))
             ), len(cleaned))
             if not _ANSWER_BLOCK_LABEL.search(cleaned[match.end():body_end]):
                 merged_counts[-1] += 1
@@ -2818,7 +2510,7 @@ def _split_numbered_blocks(
 ) -> list[_NumberedBlock]:
     cleaned = textwrap.dedent(str(text or ""))
     merged_counts: list[int] = []
-    matches = list(_MAIN_QUESTION_MARKER.finditer(cleaned))
+    matches = list(MAIN_QUESTION_MARKER.finditer(cleaned))
     if matches:
         matches, merged_counts = _forward_only_matches(
             matches,
@@ -2826,7 +2518,7 @@ def _split_numbered_blocks(
             anchor_answer_labels=anchor_answer_labels,
         )
     else:
-        paren_matches = list(_PAREN_QUESTION_MARKER.finditer(cleaned))
+        paren_matches = list(PAREN_QUESTION_MARKER.finditer(cleaned))
         valid_matches = []
         expected = 1
         for m in paren_matches:
@@ -2881,8 +2573,8 @@ def _clean_block(
     doc_title: str | None = None,
     ocr_noise: bool = False,
 ) -> tuple[str, list[str]]:
-    image_paths = [match.group("path").strip() for match in _IMAGE_MARKER.finditer(str(text or ""))]
-    text_without_images = _IMAGE_MARKER.sub("", str(text or ""))
+    image_paths = [match.group("path").strip() for match in IMAGE_MARKER.finditer(str(text or ""))]
+    text_without_images = IMAGE_MARKER.sub("", str(text or ""))
     lines = [line.strip() for line in str(text or "").strip().splitlines() if line.strip()]
     cleaned_lines = []
 
@@ -2899,7 +2591,7 @@ def _clean_block(
 
     last_line_index = len(lines) - 1
     for line_index, line in enumerate(lines):
-        line_clean = _IMAGE_MARKER.sub("", line).strip()
+        line_clean = IMAGE_MARKER.sub("", line).strip()
         if ocr_noise and _OCR_SECTION_NOISE.match(line_clean):
             # 【…】式栏目名出现在题干中间时是题内小标题，保留；
             # 题块首尾一律按节标题噪声删除。
@@ -2921,7 +2613,7 @@ def _clean_block(
             continue
         if _COPYRIGHT_META_NOISE.search(line_clean):
             continue
-        cleaned_lines.append((line if keep_image_markers else _IMAGE_MARKER.sub("", line)).strip())
+        cleaned_lines.append((line if keep_image_markers else IMAGE_MARKER.sub("", line)).strip())
 
     cleaned_text = "\n".join(line for line in cleaned_lines if line)
     if not cleaned_text and image_paths:
@@ -2933,7 +2625,7 @@ def _is_image_marker_only(text: str) -> bool:
     stripped = str(text or "").strip()
     if not stripped:
         return False
-    return not _IMAGE_MARKER.sub("", stripped).strip() and bool(_IMAGE_MARKER.search(stripped))
+    return not IMAGE_MARKER.sub("", stripped).strip() and bool(IMAGE_MARKER.search(stripped))
 
 
 def _is_floating_image_only_paragraph(paragraph: dict[str, object]) -> bool:
@@ -2945,7 +2637,7 @@ def _is_floating_image_only_paragraph(paragraph: dict[str, object]) -> bool:
 
 
 def _question_duplicate_signature(value: object) -> str:
-    text = _IMAGE_MARKER.sub("", str(value or ""))
+    text = IMAGE_MARKER.sub("", str(value or ""))
     text = re.split(r"【(?:分析|解答|点评|解析|答案)】|参考答案及评分标准", text)[0]
     text = re.sub(r"[　\s]*\([^)]*从[^)]*选一个填空[^)]*\)[　\s]*", "", text)
     text = re.sub(r"^\s*(?:第\s*)?\d+\s*(?:[.．、]|题|[)）])\s*", "", text)

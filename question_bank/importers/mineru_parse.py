@@ -197,9 +197,7 @@ def read_material_layout(path: Path) -> dict:
 
 
 def _collect_records(result: object) -> list[_Record]:
-    from question_bank.importers.batch_importer import (
-        _looks_like_answer_section_heading,
-    )
+    from question_bank.parsers.paper_numbering import looks_like_answer_section_heading
 
     records: list[_Record] = []
     order = 0
@@ -213,7 +211,7 @@ def _collect_records(result: object) -> list[_Record]:
                 # 答案标题判成 doc_title；它是答案区的边界与裁图锚点，不能丢。
                 if block_type == "doc_title":
                     title_text = _span_text(block).strip()
-                    if title_text and _looks_like_answer_section_heading(title_text):
+                    if title_text and looks_like_answer_section_heading(title_text):
                         records.append(
                             _Record(page_idx, order, "title", bbox, text=title_text)
                         )

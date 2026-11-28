@@ -5,15 +5,15 @@ import re
 from typing import Any
 
 from backend.scan_grading.equivalence_engine import merge_equivalent_forms
-from question_bank.importers.batch_importer import (
-    _MAIN_QUESTION_MARKER,
+from question_bank.parsers.paper_numbering import (
+    MAIN_QUESTION_MARKER,
     answer_table_entries,
-    _decimal_marker_continues,
-    _extract_question_marker_number,
-    _line_marker_is_decimal_looking,
-    _looks_like_answer_section_heading,
-    _next_leading_main_question_number,
-    _split_consecutive_inline_main_questions,
+    decimal_marker_continues,
+    extract_question_marker_number,
+    line_marker_is_decimal_looking,
+    looks_like_answer_section_heading,
+    next_leading_main_question_number,
+    split_consecutive_inline_main_questions,
     split_inline_main_question_paragraphs,  # noqa: F401  (re-exported for document_parsing consumers)
 )
 from question_bank.parsers.type_detector import (
@@ -281,15 +281,15 @@ def _parse_inline_answer_blocks(doc_text: str, *, source_only: bool = False) -> 
     markers: list[tuple[int, int]] = []
     last_number = 0
     for index, line in enumerate(lines):
-        number = _extract_question_marker_number(line)
+        number = extract_question_marker_number(line)
         if number is None:
             continue
         if not (1 <= number <= 99):
             continue
-        if _line_marker_is_decimal_looking(line):
+        if line_marker_is_decimal_looking(line):
             # A decimal-looking line is body text unless it is exactly the
             # next question number.
-            if not _decimal_marker_continues(number, last_number if markers else None):
+            if not decimal_marker_continues(number, last_number if markers else None):
                 continue
         elif markers and number <= last_number:
             break
@@ -413,7 +413,7 @@ def _split_local_question_answer_text(doc_text: str) -> tuple[str, str]:
         return str(question_text or ""), str(answer_text or "")
     except Exception:
         for index, line in enumerate(text.splitlines()):
-            if _looks_like_answer_section_heading(line):
+            if looks_like_answer_section_heading(line):
                 lines = text.splitlines()
                 return (
                     "\n".join(lines[:index]).strip(),
@@ -442,7 +442,7 @@ def printed_paper_question_count(document_text: str) -> int | None:
         if question_section_type(line) is not None:
             titles.append(line)
             started_questions = False
-        elif _MAIN_QUESTION_MARKER.match(line):
+        elif MAIN_QUESTION_MARKER.match(line):
             if not titles:
                 return None
             started_questions = True
@@ -467,7 +467,7 @@ def _question_type_hints_from_section_headings(
             current_type = heading_type
             current_score = ""
             in_heading = True
-        number = None if heading_type is not None else _extract_question_marker_number(value)
+        number = None if heading_type is not None else extract_question_marker_number(value)
         if number is None and in_heading:
             score = _EACH_QUESTION_SCORE.search(value)
             if score:
@@ -508,7 +508,7 @@ def _local_answer_section_text(doc_text: str) -> str:
         pass
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if _looks_like_answer_section_heading(line):
+        if looks_like_answer_section_heading(line):
             return "\n".join(lines[index + 1 :]).strip()
     return ""
 
@@ -540,11 +540,11 @@ def _local_answer_blocks(answer_section: str) -> dict[str, str]:
     for index, line in enumerate(lines):
         if "声明" in line or "菁优网" in line:
             break
-        number = _extract_question_marker_number(line)
+        number = extract_question_marker_number(line)
         if number is None:
             continue
-        if _line_marker_is_decimal_looking(line):
-            if not _decimal_marker_continues(number, last_number if markers else None):
+        if line_marker_is_decimal_looking(line):
+            if not decimal_marker_continues(number, last_number if markers else None):
                 continue
         elif markers and number <= last_number:
             break
@@ -568,7 +568,7 @@ def _choice_answer_from_text(value: str) -> str:
 
 def _choice_answer_values(value: str) -> list[str]:
     text = _strip_inline_html(str(value or "")).strip()
-    text = _MAIN_QUESTION_MARKER.sub("", text)
+    text = MAIN_QUESTION_MARKER.sub("", text)
     values = re.findall(
         r"(?:故\s*选|选择|选\s*[:：]|答\s*案\s*(?:是|为|选)?\s*[:：]?"
         r"|答\s*[:：]|【答案】)\s*[:：]?\s*([A-Da-d]+)(?![A-Za-z])",
@@ -854,13 +854,13 @@ def _split_doc_text_into_question_blocks(doc_text: str) -> list[dict[str, str]]:
     markers: list[tuple[int, str]] = []
     last_number = 0
     for index, line in enumerate(lines):
-        if _looks_like_answer_section_heading(line) and markers:
+        if looks_like_answer_section_heading(line) and markers:
             break
-        number = _extract_question_marker_number(line)
+        number = extract_question_marker_number(line)
         if number is None:
             continue
-        if _line_marker_is_decimal_looking(line):
-            if not _decimal_marker_continues(number, last_number if markers else None):
+        if line_marker_is_decimal_looking(line):
+            if not decimal_marker_continues(number, last_number if markers else None):
                 continue
         elif markers and number <= last_number:
             break
@@ -883,24 +883,24 @@ def _normalize_inline_main_question_lines(doc_text: str) -> list[str]:
     in_answer_section = False
     raw_lines = [line.rstrip() for line in str(doc_text or "").splitlines()]
     for index, line in enumerate(raw_lines):
-        if _looks_like_answer_section_heading(line) and current_number is not None:
+        if looks_like_answer_section_heading(line) and current_number is not None:
             in_answer_section = True
         if in_answer_section:
             lines.append(line)
             continue
-        leading_number = _extract_question_marker_number(line)
+        leading_number = extract_question_marker_number(line)
         if leading_number is not None and (
-            not _line_marker_is_decimal_looking(line)
-            or _decimal_marker_continues(leading_number, current_number)
+            not line_marker_is_decimal_looking(line)
+            or decimal_marker_continues(leading_number, current_number)
         ):
             current_number = leading_number
         if current_number is None:
             lines.append(line)
             continue
-        segments, current_number = _split_consecutive_inline_main_questions(
+        segments, current_number = split_consecutive_inline_main_questions(
             line,
             current_number=current_number,
-            following_number=_next_leading_main_question_number(
+            following_number=next_leading_main_question_number(
                 raw_lines, after_index=index, previous=current_number
             ),
         )

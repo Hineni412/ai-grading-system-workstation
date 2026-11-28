@@ -1303,9 +1303,9 @@ def _merge_student_records(
 
 def _docx_question_figures(document: Any, source: Any) -> dict[str, list[bytes]]:
     """兼容原题重复出现在解析页的 Word：只取题干之后、解析开始之前的图。"""
-    from backend.document_parsing.question_blocks import (
-        _extract_question_marker_number,
-        _looks_like_answer_section_heading,
+    from question_bank.parsers.paper_numbering import (
+        extract_question_marker_number,
+        looks_like_answer_section_heading,
     )
     stems = {
         str(item.get("question_id")): re.sub(r"\s+", "", str(item.get("question_text") or item.get("text") or ""))[:18]
@@ -1316,13 +1316,13 @@ def _docx_question_figures(document: Any, source: Any) -> dict[str, list[bytes]]
     current = None
     for paragraph in document.paragraphs:
         text = paragraph.text.strip()
-        number = _extract_question_marker_number(text)
+        number = extract_question_marker_number(text)
         if number is not None:
             qid = f"Q{number}"
             stem = stems.get(qid)
             # 已从前面的题干取得图时，不再重复补入解析页中的题干副本。
             current = qid if qid not in images and stem and stem in re.sub(r"\s+", "", text) else None
-        elif _looks_like_answer_section_heading(text) or re.match(
+        elif looks_like_answer_section_heading(text) or re.match(
             r"^(?:【|\[)?(?:分析|解答|解析|答案|点评|解：|证明：)", text,
         ):
             current = None
