@@ -226,14 +226,10 @@ function onInteractOutside(): void {
   interactedOutside.value = true
 }
 
-/* reka 缓存的 trigger 节点在模式切换（图标轨 ↔ 展开卡）后已脱离 DOM，
-   这里对非外部交互的关闭（Esc / 编程关闭）自行把焦点还给当前 trigger；
-   外部交互关闭保持焦点在用户点击处（reka 的默认语义） */
+/* Esc 和编程关闭把焦点还给触发按钮，点击外部关闭时保留用户点击的焦点。 */
 function onCloseAutoFocus(event: Event): void {
   if (!interactedOutside.value) {
     event.preventDefault()
-    /* Primitive as-child 会接管 trigger 的 ref，改为查询当前真实节点
-       （模式切换后 reka 缓存的节点可能已脱离 DOM） */
     rootRef.value
       ?.querySelector<HTMLElement>('.exam-switcher__card')
       ?.focus()
@@ -254,47 +250,46 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
 </script>
 
 <template>
-  <div ref="rootRef" class="exam-switcher" :class="{ 'exam-switcher--rail': isRail }">
+  <div ref="rootRef" class="exam-switcher">
     <PopoverRoot v-model:open="open">
       <PopoverTrigger as-child>
-        <!-- 单个持久按钮：模式切换只改内容与样式，元素不被替换，
-             否则 reka 缓存的 trigger 节点脱离 DOM，popover 锚点会漂移到 0,0。
-             图标轨由 CSS 把同一按钮缩成图标钮，手动展开侧栏后恢复整张卡片 -->
+        <!-- 两种外观共用同一个触发按钮，保持浮层锚点稳定。 -->
         <button
           class="exam-switcher__card"
-          :class="{ 'exam-switcher__card--rail': isRail }"
           type="button"
           :aria-label="isRail ? iconAriaLabel : undefined"
           :title="isRail ? iconAriaLabel : undefined"
         >
-          <template v-if="isRail">
-            <span class="exam-switcher__icon-box" aria-hidden="true">
+          <span class="exam-switcher__rail" aria-hidden="true">
+            <span class="exam-switcher__icon-box">
               <ClipboardList :size="18" :stroke-width="1.8" />
               <span v-if="currentSession" class="exam-switcher__icon-dot"></span>
             </span>
             <span v-if="railVolumeAbbrev" class="exam-switcher__term">{{ railVolumeAbbrev }}</span>
-          </template>
-          <span class="exam-switcher__label-row">
-            <span class="exam-switcher__label">当前考试</span>
-            <span
-              v-if="currentStatusLabel"
-              class="exam-switcher__status"
-              :data-tone="currentStatusTone"
-            >{{ currentStatusLabel }}</span>
           </span>
-          <span class="exam-switcher__name-row">
-            <span class="exam-switcher__name" :class="{ 'is-empty': !currentSession }">
-              {{ currentSession?.name ?? '未选择考试' }}
+          <span class="exam-switcher__details">
+            <span class="exam-switcher__label-row">
+              <span class="exam-switcher__label">当前考试</span>
+              <span
+                v-if="currentStatusLabel"
+                class="exam-switcher__status"
+                :data-tone="currentStatusTone"
+              >{{ currentStatusLabel }}</span>
             </span>
-            <span v-if="cardAttention" class="exam-switcher__attention" aria-hidden="true"></span>
-            <ChevronDown :size="14" :stroke-width="1.8" aria-hidden="true" class="exam-switcher__chevron" />
+            <span class="exam-switcher__name-row">
+              <span class="exam-switcher__name" :class="{ 'is-empty': !currentSession }">
+                {{ currentSession?.name ?? '未选择考试' }}
+              </span>
+              <span v-if="cardAttention" class="exam-switcher__attention" aria-hidden="true"></span>
+              <ChevronDown :size="14" :stroke-width="1.8" aria-hidden="true" class="exam-switcher__chevron" />
+            </span>
+            <span
+              v-if="currentMetaText"
+              class="exam-switcher__meta"
+              :class="{ 'is-attention': currentMetaAttention }"
+              :title="currentMetaText"
+            >{{ currentMetaText }}</span>
           </span>
-          <span
-            v-if="currentMetaText"
-            class="exam-switcher__meta"
-            :class="{ 'is-attention': currentMetaAttention }"
-            :title="currentMetaText"
-          >{{ currentMetaText }}</span>
         </button>
       </PopoverTrigger>
 

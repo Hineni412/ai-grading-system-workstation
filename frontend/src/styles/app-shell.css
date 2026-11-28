@@ -72,7 +72,7 @@
 }
 
 .app-sidebar {
-  --sidebar-icon-inset: 9px;
+  --sidebar-padding-inline: 10px;
   grid-area: sidebar;
   display: flex;
   width: var(--shell-navigation-width);
@@ -82,7 +82,7 @@
   min-height: 0;
   flex-direction: column;
   gap: var(--space-3);
-  padding: 14px 10px 12px;
+  padding: 14px var(--sidebar-padding-inline) 12px;
   overflow: hidden;
   border-inline-end: var(--border-width) solid var(--sidebar-border);
   background: var(--sidebar);
@@ -317,8 +317,7 @@
   display: grid;
   width: 100%;
   min-width: 0;
-  gap: var(--space-1);
-  padding: var(--space-3) 10px;
+  padding: 0;
   border: var(--border-width) solid var(--sidebar-card-border);
   border-radius: var(--radius-control);
   background: var(--sidebar-card-bg);
@@ -339,6 +338,17 @@
 .exam-switcher__card:focus-visible {
   outline: none;
   box-shadow: var(--sidebar-focus-ring);
+}
+
+.exam-switcher__details {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-1);
+  padding: var(--space-3) 10px;
+}
+
+.exam-switcher__rail {
+  display: none;
 }
 
 .exam-switcher__label-row {
@@ -415,31 +425,6 @@
 
 .exam-switcher__meta.is-attention {
   color: var(--sidebar-status-attention);
-}
-
-/* 图标轨使用固定图标钮，教学学期缩写置于图标下。 */
-.exam-switcher--rail {
-  display: flex;
-  justify-content: center;
-  min-height: 96px;
-}
-
-.app-shell--rail .exam-switcher__card--rail {
-  width: 36px;
-  /* 链接图标因 1px 描边内缩，中心线在 x=29；图标盒补 1px 对齐 */
-  margin-inline-start: 1px;
-  justify-items: center;
-  gap: 3px;
-  padding: 0;
-  border-width: 0;
-  background: transparent;
-  color: var(--sidebar-ink-2);
-}
-
-.app-shell--rail .exam-switcher__card--rail .exam-switcher__label-row,
-.app-shell--rail .exam-switcher__card--rail .exam-switcher__name-row,
-.app-shell--rail .exam-switcher__card--rail .exam-switcher__meta {
-  display: none;
 }
 
 .exam-switcher__icon-box {
@@ -859,11 +844,66 @@
   .app-sidebar {
     position: relative;
     z-index: calc(var(--shell-topbar-z-index) + 1);
-    transition: width var(--duration-drawer) var(--ease-out);
+    transition:
+      width var(--duration-drawer) var(--ease-out),
+      box-shadow var(--duration-drawer) var(--ease-out);
   }
 
   .app-shell--expanded .app-sidebar { width: var(--shell-navigation-width); }
   .app-shell--rail .app-sidebar { width: var(--shell-navigation-collapsed-width); }
+
+  .exam-switcher__card {
+    /* 侧栏内边距、侧栏右边框及卡片两侧边框。 */
+    --exam-card-inline-inset: calc(2 * var(--sidebar-padding-inline) + 3 * var(--border-width));
+    grid-template-columns: minmax(0, 1fr);
+    overflow: hidden;
+  }
+
+  .exam-switcher__details,
+  .exam-switcher__rail {
+    grid-area: 1 / 1;
+    transition:
+      opacity calc(var(--duration-fast) / 2) var(--ease-out),
+      visibility calc(var(--duration-fast) / 2);
+  }
+
+  /* 按展开时的宽度排版，侧栏收窄时只裁切，卡片高度不随宽度变化。 */
+  .exam-switcher__details {
+    width: calc(var(--shell-navigation-width) - var(--exam-card-inline-inset));
+  }
+
+  .exam-switcher__rail {
+    display: grid;
+    width: calc(var(--shell-navigation-collapsed-width) - var(--exam-card-inline-inset));
+    align-self: center;
+    justify-items: center;
+    gap: 3px;
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .app-shell--rail .exam-switcher__card {
+    border-color: transparent;
+    background: transparent;
+    color: var(--sidebar-ink-2);
+  }
+
+  .app-shell--rail .exam-switcher__details {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .app-shell--rail .exam-switcher__rail {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  /* 前一种外观淡出后再显示下一种，避免图标和字叠在一起。 */
+  .app-shell--expanded .exam-switcher__details,
+  .app-shell--rail .exam-switcher__rail {
+    transition-duration: var(--duration-fast);
+    transition-delay: calc(var(--duration-fast) / 2);
+  }
 }
 @media (max-width: 900px) {
   .app-shell {
@@ -976,6 +1016,8 @@
   .app-sidebar__settings-toggle,
   .app-sidebar__settings-chevron,
   .exam-switcher__card,
+  .exam-switcher__details,
+  .exam-switcher__rail,
   .exam-switcher__icon-box,
   .exam-switcher-popover__footer-link,
   .tp-workspace-tabs__pill,

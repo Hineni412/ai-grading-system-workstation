@@ -1,6 +1,5 @@
 .app-sidebar--tdesign {
   gap: 8px;
-  padding: 14px 10px 12px;
   border-inline-end-color: var(--sidebar-shell-border);
 }
 .app-sidebar--tdesign .app-sidebar__brand { flex: none; min-height: 60px; padding-block: 3px; }
@@ -28,18 +27,29 @@
 .app-sidebar--tdesign .app-sidebar__command kbd { margin-inline-start: auto; border-color: var(--sidebar-card-border-strong); color: var(--sidebar-ink-2); background: transparent; }
 .app-sidebar--tdesign .app-sidebar__settings { flex: none; gap: 4px; border-top-color: var(--sidebar-card-border); }
 .app-sidebar--tdesign .app-sidebar__settings-links { display: block; }
-.app-shell--rail .app-sidebar.app-sidebar--tdesign { width: var(--shell-navigation-collapsed-width); padding-inline: 10px; box-shadow: none; }
-.app-shell--rail .app-sidebar--tdesign .app-sidebar__brand { justify-content: center; padding-inline: 0; }
-.app-shell--rail .app-sidebar--tdesign .app-sidebar__brand-copy,
-.app-shell--rail .app-sidebar--tdesign .app-sidebar__command .t-button__text,
-.app-shell--rail .app-sidebar--tdesign .app-sidebar__collapse-toggle .t-button__text { display: none; }
-.app-shell--rail .app-sidebar--tdesign .app-sidebar__link.t-button { justify-content: center; width: 44px; padding-inline: 0; }
-/* 收起只隐藏文字，保留行高与分组位置，避免悬浮展开时菜单在鼠标下跳位。 */
-.app-shell--rail .app-sidebar--tdesign .t-menu-group__title { visibility: hidden; white-space: nowrap; }
-.app-shell--rail .app-sidebar--tdesign .t-menu__content { display: none; }
+
+@media (min-width: 901px) {
+  .app-sidebar--tdesign .app-sidebar__brand { padding-inline: var(--space-1); }
+  .app-sidebar--tdesign .app-sidebar__brand-copy { flex: none; }
+  .app-sidebar--tdesign :is(.t-menu-group__title, .t-menu__content) { white-space: nowrap; }
+
+  /* 文字保留行高，在侧栏宽度变化时淡入淡出。 */
+  .app-sidebar--tdesign :is(.app-sidebar__brand-copy, .t-button__text, .t-menu-group__title, .t-menu__content) {
+    transition:
+      opacity var(--duration-fast) var(--ease-out),
+      visibility var(--duration-fast);
+  }
+
+  .app-shell--rail .app-sidebar--tdesign :is(.app-sidebar__brand-copy, .t-button__text, .t-menu-group__title, .t-menu__content) {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .app-sidebar--tdesign .t-menu__item { transition: none; }
+  .app-sidebar--tdesign :is(.t-menu__item, .app-sidebar__brand-copy, .t-button__text, .t-menu-group__title, .t-menu__content) {
+    transition: none;
+  }
 }
 
 @media (max-width: 900px) {
