@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import io
-import stat
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from path_manager import is_reparse_point
 
 EXPORT_SIZE_WARNING_MB = 200.0
 
@@ -191,7 +192,7 @@ def ensure_controlled_path(path: Path, source_root: Path) -> None:
     current = candidate
     while True:
         if current.exists() or current.is_symlink():
-            if _is_reparse_point(current):
+            if is_reparse_point(current):
                 raise ValueError("export source contains a reparse point")
         if current.resolve(strict=False) == resolved_root:
             break
@@ -212,13 +213,3 @@ def validate_export_entry(entry: ExportEntry) -> None:
         raise ValueError("export source is not a regular file")
     if int(source.stat().st_size) != int(entry.size_bytes):
         raise ValueError("export source changed after manifest creation")
-
-
-def _is_reparse_point(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        attributes = getattr(path.lstat(), "st_file_attributes", 0)
-        return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
-    except OSError:
-        return False

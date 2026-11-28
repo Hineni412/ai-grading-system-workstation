@@ -265,7 +265,7 @@ class PathManager:
             resolved_workspace_root.relative_to(data_root)
         except ValueError as exc:
             raise ValueError("workspace root is outside the controlled data root") from exc
-        if workspace_root.exists() and _is_reparse_point(workspace_root):
+        if workspace_root.exists() and is_reparse_point(workspace_root):
             raise ValueError("workspace root cannot be a reparse point")
 
         candidate = workspace_root / clean_id
@@ -274,12 +274,12 @@ class PathManager:
             resolved_candidate.relative_to(resolved_workspace_root)
         except ValueError as exc:
             raise ValueError("workspace path is outside the controlled root") from exc
-        if candidate.exists() and _is_reparse_point(candidate):
+        if candidate.exists() and is_reparse_point(candidate):
             raise ValueError("workspace path cannot be a reparse point")
 
         if create:
             candidate.mkdir(parents=True, exist_ok=True)
-            if _is_reparse_point(workspace_root) or _is_reparse_point(candidate):
+            if is_reparse_point(workspace_root) or is_reparse_point(candidate):
                 raise ValueError("workspace path cannot be a reparse point")
             resolved_candidate = candidate.resolve(strict=True)
             try:
@@ -351,7 +351,8 @@ class PathManager:
 _instance: PathManager | None = None
 
 
-def _is_reparse_point(path: Path) -> bool:
+def is_reparse_point(path: Path) -> bool:
+    """Return whether the path is a link or reparse point when its metadata is readable."""
     try:
         if path.is_symlink():
             return True
