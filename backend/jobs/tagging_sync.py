@@ -42,6 +42,7 @@ from question_bank.training_criteria.repository import AnalysisResponseArchive
 
 from .cancellation_gateway import CancellationAwareGateway
 from .execution_locks import keyed_execution_locks
+from .question_selection import selected_question_ids
 from .manager import JobContext
 
 TaggingFactory = Callable[[], AITaggingService]
@@ -91,7 +92,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
     from question_bank.training_criteria.adapters import load_inputs_by_volume
 
     db = Path(question_bank_db_path)
-    ids = _normalize_question_ids(context.payload.get("question_ids"))
+    ids = selected_question_ids(context.payload.get("question_ids"))
     if not set(ids).issubset(source_job.payload.get('question_ids', ())):
         raise ValueError('恢复题目不属于原分析任务')
     with keyed_execution_locks([f"question-bank-analysis:{db.resolve(strict=False)}"],
@@ -232,7 +233,7 @@ def run_tagging_sync_job(
 ) -> dict[str, object]:
     if context.payload.get("retry_relation_question_ids"):
         raise ValueError("knowledge relation generation has been retired")
-    question_ids = _normalize_question_ids(context.payload.get("question_ids"))
+    question_ids = selected_question_ids(context.payload.get("question_ids"))
     retry_evidence_question_ids = _normalize_retry_evidence_question_ids(
         context.payload.get("retry_evidence_question_ids"),
         requested_ids=question_ids,
@@ -1288,28 +1289,6 @@ def _combined_public_category(category: str) -> str:
     return "unknown"
 
 
-def _normalize_question_ids(value: object) -> list[int]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-        raise ValueError("question_ids must be a list")
-    result: list[int] = []
-    seen: set[int] = set()
-    for raw in value:
-        try:
-            question_id = int(raw)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("question_ids must contain integers") from exc
-        if question_id <= 0:
-            raise ValueError("question_ids must contain positive integers")
-        if question_id not in seen:
-            seen.add(question_id)
-            result.append(question_id)
-    if not result:
-        raise ValueError("question_ids must not be empty")
-    if len(result) > 500:
-        raise ValueError("question_ids exceeds the batch limit")
-    return result
-
-
 def _normalize_retry_evidence_question_ids(
     value: object,
     *,
@@ -1324,7 +1303,7 @@ def _normalize_retry_evidence_question_ids(
         raise ValueError("retry_evidence_question_ids must be a list")
     if not value:
         return []
-    normalized = _normalize_question_ids(value)
+    normalized = selected_question_ids(value)
     requested = set(int(item) for item in requested_ids)
     if any(question_id not in requested for question_id in normalized):
         raise ValueError(

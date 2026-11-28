@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,7 @@ from question_bank.services.answer_draft_service import AnswerDraftService
 
 from .execution_locks import keyed_execution_locks
 from .manager import JobContext
+from .question_selection import selected_question_ids
 
 LOGGER = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ def run_answer_draft_job(
     data_root: Path | None,
     llm_client_factory: Callable[[], Any] | None = None,
 ) -> dict[str, object]:
-    question_ids = _normalize_question_ids(context.payload.get("question_ids"))
+    question_ids = selected_question_ids(context.payload.get("question_ids"))
     db_path = Path(question_bank_db_path)
     lock_keys = [
         f"answer-draft:{db_path.resolve(strict=False)}:{question_id}"
@@ -117,31 +118,6 @@ def _run_answer_draft_locked(
         "outcome": outcome,
         "retryable": bool(failed_ids),
     }
-
-
-def _normalize_question_ids(value: object) -> list[int]:
-    if not isinstance(value, Sequence) or isinstance(
-        value,
-        (str, bytes, bytearray),
-    ):
-        raise ValueError("question_ids must be a list")
-    result: list[int] = []
-    seen: set[int] = set()
-    for raw in value:
-        try:
-            question_id = int(raw)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("question_ids must contain integers") from exc
-        if question_id <= 0:
-            raise ValueError("question_ids must contain positive integers")
-        if question_id not in seen:
-            seen.add(question_id)
-            result.append(question_id)
-    if not result:
-        raise ValueError("question_ids must not be empty")
-    if len(result) > 500:
-        raise ValueError("question_ids exceeds the batch limit")
-    return result
 
 
 def _failure(question_id: int, category: str) -> dict[str, object]:
