@@ -81,12 +81,9 @@ const MAX_LIST_SNAPSHOTS = 12
 function waitForRead<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return request
   return new Promise<T>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'))
-      return
-    }
     const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
-    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
     request.then(
       value => { signal.removeEventListener('abort', onAbort); resolve(value) },
       error => { signal.removeEventListener('abort', onAbort); reject(error) },
@@ -264,9 +261,15 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     const key = kind
     const cached = repairPreviews.value.get(key)
     if (cached) return waitForRead(Promise.resolve(cached), signal)
-    let request = repairPreviewRequests.get(key)
+    const request = repairPreviewRequests.get(key)
     if (!request) {
       // 发起方的中止信号直接传给请求；加入在途请求的中止只结束自己的等待。
+      function clearIfCurrent() {
+        if (repairPreviewRequests.get(key) === created) {
+          repairPreviewRequests.delete(key)
+          repairPreviewLoading.value.delete(key)
+        }
+      }
       const created = questionBankApi.repairPreview(kind, signal)
         .then(value => {
           if (signal?.aborted || repairPreviewRequests.get(key) !== created) {
@@ -276,23 +279,13 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
           return value
         })
         .finally(() => {
-          if (repairPreviewRequests.get(key) === created) {
-            repairPreviewRequests.delete(key)
-            repairPreviewLoading.value.delete(key)
-          }
+          signal?.removeEventListener('abort', clearIfCurrent)
+          clearIfCurrent()
         })
-      request = created
-      repairPreviewRequests.set(key, request)
+      repairPreviewRequests.set(key, created)
       repairPreviewLoading.value.add(key)
-      if (signal) {
-        signal.addEventListener('abort', () => {
-          if (repairPreviewRequests.get(key) === request) {
-            repairPreviewRequests.delete(key)
-            repairPreviewLoading.value.delete(key)
-          }
-        }, { once: true })
-      }
-      return request
+      signal?.addEventListener('abort', clearIfCurrent, { once: true })
+      return created
     }
     return waitForRead(request, signal)
   }
