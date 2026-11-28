@@ -296,7 +296,6 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         :save-status="finishing ? '正在确认题框…' : draftSaveLabel"
         @update:model-value="store.updateEditor"
         @finish="finish"
-        @exit="router.push('/sessions')"
       />
       <div v-if="store.snapshotPending" class="template-regions-view__snapshot">
         <p>{{ store.hasUnsavedEdits

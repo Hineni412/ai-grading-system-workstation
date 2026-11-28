@@ -16,7 +16,6 @@
   grid-template-rows: auto minmax(0, 1fr);
 }
 .template-regions-view h1, .template-regions-view h2, .template-regions-view p { margin: 0; }
-.template-upload p { margin-block-start: var(--space-1); color: var(--color-text-secondary); }
 .template-regions-view__workspace { min-width: 0; }
 .template-regions-view.is-focus-layout .template-regions-view__header .config-stage-rail button {
   min-height: var(--control-height-small);
@@ -59,18 +58,7 @@
   padding: var(--space-5);
 }
 .template-upload__intro h2 { font-size: var(--font-size-title); }
-.template-upload__intro p { margin-block-start: var(--space-1); }
-.template-upload__thumbs { display: flex; gap: var(--space-2); }
-.template-upload__thumbs figure { margin: 0; text-align: center; }
-.template-upload__thumbs img {
-  display: block;
-  width: 56px;
-  height: 76px;
-  border: var(--border-width) solid var(--border);
-  object-fit: contain;
-  background: var(--card);
-}
-.template-upload__thumbs figcaption { font-size: var(--font-size-caption); }
+.template-upload__intro p { margin-block-start: var(--space-1); color: var(--color-text-secondary); }
 .template-upload--has-current {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -104,81 +92,91 @@
   min-height: var(--control-height-small);
   white-space: nowrap;
 }
-.template-upload__replacement {
-  position: relative;
-  min-width: 0;
-}
-.template-upload__replacement > summary {
+.template-upload__settings {
   display: flex;
-  min-height: var(--control-height-small);
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: end;
+  justify-self: end;
   gap: var(--space-2);
-  padding-inline: var(--space-2);
-  border: var(--border-width) solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--card);
-  color: var(--color-text-primary);
-  cursor: pointer;
-  font-size: var(--font-size-dense);
-  list-style: none;
-  white-space: nowrap;
 }
-.template-upload__replacement > summary::-webkit-details-marker { display: none; }
-.template-upload__replacement > summary::before {
-  color: var(--color-text-muted);
-  content: "▸";
-  transition: transform 140ms ease;
+.template-upload__section-title {
+  margin: 0;
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
 }
-.template-upload__replacement[open] > summary::before {
-  transform: rotate(90deg);
-}
-.template-upload__replacement[open] {
+.template-upload__preview {
   display: grid;
-  grid-column: 1 / -1;
-  width: 100%;
-  justify-items: end;
-}
-.template-upload__replacement > summary:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-.template-upload__replacement-panel {
-  display: grid;
-  width: 100%;
   gap: var(--space-3);
-  margin-block-start: var(--space-2);
-  padding: var(--space-4);
-  border: var(--border-width) solid var(--border);
-  border-radius: var(--radius);
-  background: var(--color-bg-subtle);
 }
-.template-upload__source-summary {
+.template-upload__previews {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.template-upload__previews figure { min-width: 0; margin: 0; }
+.template-upload__previews figcaption {
   display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-block-end: var(--space-1);
+  font-size: var(--font-size-dense);
+}
+.template-upload__previews figcaption span { color: var(--color-text-secondary); }
+.template-upload__previews img {
+  display: block;
+  width: 100%;
+  height: clamp(108px, 23dvh, 160px);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-bg-subtle);
+  object-fit: contain;
+}
+.template-upload__page-order {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  justify-content: space-between;
+  gap: var(--space-2);
 }
-.template-upload__source-summary p {
+.template-upload__hint {
+  margin: 0;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
+  font-size: var(--font-size-dense);
 }
-.template-upload__form { display: grid; grid-template-columns: minmax(0, max-content) max-content; align-items: end; gap: var(--space-3); justify-items: start; }
-.template-upload__replacement-panel .template-upload__form {
-  padding-block-start: var(--space-3);
+.template-upload__replace {
+  margin-block-start: var(--space-4);
+  padding-block-start: var(--space-4);
   border-block-start: var(--border-width) solid var(--color-border-subtle);
 }
-.template-upload__file, .template-upload__file input { min-width: 0; max-width: 100%; }
-.template-upload__file span, .template-upload__form legend { display: block; margin-block-end: var(--space-1); font-size: var(--font-size-dense); color: var(--color-text-secondary); }
-.template-upload__file input::file-selector-button {
-  min-height: var(--control-height-default);
-  margin-inline-end: var(--space-2);
-  padding-inline: var(--space-3);
-  border: var(--border-width) solid var(--input);
-  border-radius: var(--radius-control);
-  background: var(--card);
-  color: var(--color-text-primary);
+.template-upload__replace > .template-upload__hint { margin-block: var(--space-1) var(--space-3); }
+.template-upload__form {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  align-items: start;
+  gap: var(--space-3);
 }
+.template-upload__replace .template-upload__form { grid-template-columns: minmax(0, 1fr) auto; }
+.template-upload__form > button[type="submit"] { grid-column: 2; justify-self: end; }
+.template-upload__file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.template-upload__file-name {
+  flex: 1 1 11rem;
+  min-width: 0;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-dense);
+  overflow-wrap: anywhere;
+}
+.template-upload__form legend { display: block; margin-block-end: var(--space-1); font-size: var(--font-size-dense); color: var(--color-text-secondary); }
 .template-upload__form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .template-upload__page-role, .template-upload__error { grid-column: 1 / -1; width: fit-content; max-width: 100%; }
+.template-upload__replace .template-upload__page-role, .template-upload__replace .template-upload__error { width: 100%; }
 .template-upload__page-role-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
 .template-upload__page-role-heading a { color: var(--primary); text-decoration: underline; }
 .template-region-editor button { min-height: var(--control-height-default); padding-inline: var(--space-3); border: var(--border-width) solid var(--primary); border-radius: var(--radius-control); background: var(--primary); color: var(--card); }
@@ -214,6 +212,8 @@
 }
 
 .template-regions-view .tool-button[data-action="exit"],
+.template-regions-view .tool-button[data-action="exit"] + .toolbar-divider { display: none; }
+
 .template-regions-view .tool-button[data-action="create"],
 .template-regions-view .tool-button[data-action="delete"],
 .template-regions-view .tool-button[data-action="undo"],
@@ -224,7 +224,6 @@
   color: var(--color-text-secondary);
 }
 
-.template-regions-view .tool-button[data-action="exit"]:hover:not(:disabled),
 .template-regions-view .tool-button[data-action="create"]:hover:not(:disabled),
 .template-regions-view .tool-button[data-action="delete"]:hover:not(:disabled),
 .template-regions-view .tool-button[data-action="undo"]:hover:not(:disabled),
@@ -325,15 +324,8 @@
 }
 
 @media (max-width: 760px) {
-  .template-upload--has-current, .template-upload__form { grid-template-columns: minmax(0, 1fr); }
-  .template-upload__replacement {
-    grid-column: 1 / -1;
-    justify-self: end;
+  .template-upload--has-current, .template-upload__form, .template-upload__replace .template-upload__form {
+    grid-template-columns: minmax(0, 1fr);
   }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .template-upload__replacement > summary::before {
-    transition: none;
-  }
+  .template-upload__form > button[type="submit"] { grid-column: 1; }
 }
