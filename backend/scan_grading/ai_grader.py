@@ -14,18 +14,6 @@ from backend.question_id_contract import (
 )
 
 
-def _without_embedded_image_data(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: _without_embedded_image_data(item)
-            for key, item in value.items()
-            if not str(key).endswith("_base64")
-        }
-    if isinstance(value, list):
-        return [_without_embedded_image_data(item) for item in value]
-    return value
-
-
 _LEGACY_SEMANTIC_KEYS = {
     "knowledge_id",
     "knowledge_ids",
