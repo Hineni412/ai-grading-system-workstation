@@ -1296,10 +1296,10 @@ def _clean_confidence(value: Any) -> float | None:
     return confidence if math.isfinite(confidence) else None
 
 
-def _load_score_map(
+def _load_review_rubric(
     session: dict[str, Any],
     db: GradingRepositoryAccess,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     rubric_path = resolve_stored_file_path(
         session.get("rubric_path"),
         data_root=_data_root(db),
@@ -1311,11 +1311,17 @@ def _load_score_map(
     except (OSError, ValueError):
         return {}
     try:
-        rubric = canonicalize_question_document(rubric)
+        return canonicalize_question_document(rubric)
     except QuestionIdContractError:
-        # Match AIGrader's compatibility behavior: malformed historical
-        # question IDs remain readable without guessing a new identity.
-        pass
+        # Historical ambiguous question IDs retain their stored identity.
+        return rubric
+
+
+def _load_score_map(
+    session: dict[str, Any],
+    db: GradingRepositoryAccess,
+) -> dict[str, float]:
+    rubric = _load_review_rubric(session, db)
     questions = rubric.get("questions") if isinstance(rubric, dict) else []
     if not isinstance(questions, list):
         return {}
@@ -1359,25 +1365,11 @@ def _load_scoring_item_map(
     QuestionIdCatalog | None,
     dict[str, str],
     dict[str, str | None],
+    list[dict[str, Any]],
 ]:
     """Return rubric leaves only, so an ungraded item is never double-counted."""
 
-    rubric_path = resolve_stored_file_path(
-        session.get("rubric_path"),
-        data_root=_data_root(db),
-    )
-    if not rubric_path.exists():
-        return {}, None, {}, {}, []
-    try:
-        rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}, None, {}, {}, []
-    try:
-        rubric = canonicalize_question_document(rubric)
-    except QuestionIdContractError:
-        # AIGrader keeps the original document when canonicalization is
-        # ambiguous; Review must make the same choice.
-        pass
+    rubric = _load_review_rubric(session, db)
     questions = rubric.get("questions") if isinstance(rubric, dict) else []
     if not isinstance(questions, list):
         return {}, None, {}, {}, []
