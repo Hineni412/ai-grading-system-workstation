@@ -176,14 +176,14 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     # It is reconsidered only when the question or offered type definitions change.
     from dataclasses import replace
     from types import SimpleNamespace
-    from backend.jobs.question_bank_repair import _with_type_contracts, _current_type_review, repair_preview
+    from question_bank.services.repair_preview import with_type_contracts, _current_type_review, repair_preview
     from question_bank.taxonomy.governance import TaxonomyGovernance
     from question_bank.training_criteria.adapters import ExistingTagProjectionWriter, OpenAICombinedAnalysisGateway
     from question_bank.training_criteria import CombinedAnalysisRepository, CombinedQuestionAnalysisModule, QuestionAnalysisWorkItem
     governance = TaxonomyGovernance(state_path=service.data_root / 'taxonomy_state.json',
                                     knowledge_graph_db_path=service.db_path)
     scoped_question = replace(question, tagging_context=replace(question.tagging_context, curriculum_volume_id=volume['id']))
-    typed_question = _with_type_contracts([scoped_question], service.db_path, governance)[0]
+    typed_question = with_type_contracts([scoped_question], service.db_path, governance)[0]
     tag_writer = ExistingTagProjectionWriter(write_service=service, tagging_service=SimpleNamespace())
     no_match = {'primary_type_id': '', 'secondary_type_ids': [],
                 'reason': 'TEST-当前候选不覆盖本题核心任务'}
@@ -365,7 +365,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         gateway=OpenAICombinedAnalysisGateway(protocol_adapter=SimpleNamespace(responses=combined_reply),
             model_name='TEST-model', response_archive=archive, deferred_links=True,
             type_only_question_ids=[qid], repair_budget=1))
-    first_questions = _with_type_contracts(QuestionAnalysisInputLoader(db_path=service.db_path,
+    first_questions = with_type_contracts(QuestionAnalysisInputLoader(db_path=service.db_path,
         data_root=service.data_root).load(first_batch_ids, curriculum_volume_id=volume['id']), service.db_path, governance)
     stopped = module.analyze_work_items(operation_id='TEST-type-match-paused', work_items=[
         *[QuestionAnalysisWorkItem(question=member, analyze_tag=True, analyze_solution_evidence=True)
@@ -445,7 +445,7 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
     service, _, _ = write_seed
     install_current_knowledge(service.db_path, taxonomy_revision=11)
     from types import SimpleNamespace
-    from backend.jobs.question_bank_repair import _with_type_contracts, repair_preview
+    from question_bank.services.repair_preview import with_type_contracts, repair_preview
     from question_bank.taxonomy.governance import TaxonomyGovernance
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume_contract
     import contextlib
@@ -454,7 +454,7 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
     from tests.current_knowledge_support import install_current_knowledge
     from backend.jobs.manager import JobContext
     from backend.jobs.pool_types import run_pool_type_job, run_pool_type_publish_job
-    from backend.jobs.question_bank_repair import _with_type_contracts, repair_preview
+    from question_bank.services.repair_preview import with_type_contracts, repair_preview
     from question_bank.database.schema import connect
     from question_bank.knowledge_graph_release.repository import load_active_release
     from question_bank.question_types import is_type_key, type_candidate_fingerprint
@@ -526,7 +526,7 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
             conn.execute("INSERT OR REPLACE INTO question_scope_summary "
                          "(question_id, primary_section_id, direct_section_ids_json) VALUES (?, ?, '[]')",
                          (qid, section_id))
-        typed = _with_type_contracts([loaded], service.db_path, governance, junior_ids={qid})[0]
+        typed = with_type_contracts([loaded], service.db_path, governance, junior_ids={qid})[0]
         review = {'status': 'type_unclassified', 'review_source': 'model_result',
                   'operation_id': 'TEST-pool-seed',
                   'release_id': typed.taxonomy_snapshot.knowledge_graph_release_id,

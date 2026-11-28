@@ -1179,7 +1179,7 @@ def _verify_skill_snapshot(
 
 
 def _verify_repair_preview(bank_copy: Path, data_root: Path) -> dict[str, Any]:
-    from backend.jobs.question_bank_repair import repair_preview
+    from question_bank.services.repair_preview import repair_preview
     from question_bank.services.question_read_service import QuestionBankReadService
 
     service = QuestionBankReadService(bank_copy, data_root=data_root)

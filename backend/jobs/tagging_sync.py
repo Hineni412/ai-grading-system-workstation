@@ -9,11 +9,6 @@ from typing import Any
 
 from question_bank.current_knowledge import CurrentFineTermResolver
 from question_bank.database.schema import connect
-from question_bank.models.question import (
-    DERIVED_PENDING_STATUS,
-    analysis_ownership_satisfied,
-)
-from question_bank.models.tag_schema import TaggingContext
 from question_bank.services.ai_tagging_service import (
     AITaggingResult,
     AITaggingService,
@@ -26,7 +21,10 @@ from question_bank.solution_evidence import (
     SolutionEvidenceProjectionWriter,
     SolutionEvidenceRepository,
 )
-from question_bank.taxonomy.snapshot import QuestionTaxonomySnapshot
+from question_bank.taxonomy.snapshot import QuestionTaxonomySnapshot, plan_taxonomy
+from question_bank.training_criteria.adapters import (
+    INPUT_FAILURE_MESSAGES, INPUT_VALIDATION_MESSAGE, load_tagging_candidates,
+)
 from question_bank.training_criteria import (
     BankQuestionTypeSuggestionWriter,
     CombinedAnalysisRepository,
@@ -74,24 +72,13 @@ _PUBLIC_FAILURE_MESSAGES = {
     "network": "暂时连不上分析服务，已保存进度。",
     "service_config": "分析服务设置有误（密钥、权限或参数），请检查模型配置。",
     "parse": "模型返回无法解析，可稍后重试未完成题目。",
-    "validation": "这道题暂时无法完成分析。",
+    "validation": INPUT_VALIDATION_MESSAGE,
     "missing_image": "题目标记有图但没有抽出可用图片。",
     "quality": "分析结果未达到保存标准，需要补齐或审核。",
     "save": "完整标签未能保存。",
     "evidence": "解题证据未能保存。",
     "training_criteria": "训练判定点未能发布。",
     "unknown": "分析失败，已保存进度。",
-}
-_INPUT_FAILURE_MESSAGES = {
-    "question_not_found": "题目不存在或已删除，请重新选择题目。",
-    "question_text_unavailable": "题目正文为空，请先检查原题。",
-    "missing_question_image": "题干需要的图片无法读取，请先检查原题；答案图不能代替题干图。",
-    "rich_content_unreadable": "题目富文本文件无法读取，请先检查原题。",
-    "rich_content_invalid_json": "题目富文本文件损坏，请先检查原题。",
-    "rich_content_invalid_blocks": "题目富文本内容块损坏，请先检查原题。",
-    "rich_content_unknown_structure": "题目富文本结构无法识别，请先检查原题。",
-    "rich_content_invalid_xml": "题目公式或表格内容损坏，请先检查原题。",
-    "rich_content_question_mismatch": "题目富文本与题目编号不一致，请先检查原题。",
 }
 
 
@@ -100,7 +87,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
         taxonomy_governance: Any) -> dict[str, Any]:
     """Only adopt previously returned analysis; no model factory is involved."""
     from types import SimpleNamespace
-    from .question_bank_repair import _with_type_contracts, repair_preview
+    from question_bank.services.repair_preview import with_type_contracts, repair_preview
     from question_bank.training_criteria.adapters import load_inputs_by_volume
 
     db = Path(question_bank_db_path)
@@ -123,7 +110,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                               if contract.get('type_candidate_scope') == 'junior')
             type_pending.update(int(row['question_id']) for row in repository.operation_summary(operation)['items']
                                 if int(row['question_id']) in type_only and row['tag_status'] not in {'succeeded', 'not_requested'})
-        _, tagged, _ = _load_tagging_candidates(db, ids, require_difficulty=True)
+        _, tagged, _ = load_tagging_candidates(db, ids, require_difficulty=True)
         gaps = _load_analysis_gaps(db, ids, data_root=data_root)
         needed = {qid: (["tag"] if qid not in tagged or qid in type_pending else []) +
                   (["training_criteria"] if not gaps.get(qid, {}).get("evidence_ready") or
@@ -131,7 +118,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
         initial_pending = {qid for qid in ids if needed[qid]}
         failures: dict[int, str] = {}
         loaded = load_inputs_by_volume(db, data_root, [q for q in ids if needed[q]], load_failures=failures)
-        questions = _with_type_contracts(loaded, db, taxonomy_governance, junior_ids=junior) if loaded else []
+        questions = with_type_contracts(loaded, db, taxonomy_governance, junior_ids=junior) if loaded else []
         writer = QuestionBankWriteService(db, data_root=data_root)
         module = CombinedQuestionAnalysisModule(
             repository=repository, gateway=None,
@@ -159,13 +146,13 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                 if state.get('criteria_ready'):
                     derived_ids.add(qid)
                     needed[qid] = [part for part in needed[qid] if part != 'training_criteria']
-        reasons = {qid: _INPUT_FAILURE_MESSAGES.get(code, code) for qid, code in failures.items()}
+        reasons = {qid: INPUT_FAILURE_MESSAGES.get(code, code) for qid, code in failures.items()}
         for qid in source_job.result.get('not_sent_question_ids', ()):
             reasons.setdefault(qid, '原请求尚未发送；本地恢复没有调用模型。')
         recovered_parts = set(derived_ids)
 
         def replan_taxonomy(question: QuestionAnalysisInput) -> QuestionTaxonomySnapshot:
-            return _with_type_contracts([question], db, taxonomy_governance, junior_ids=junior)[0].taxonomy_snapshot
+            return with_type_contracts([question], db, taxonomy_governance, junior_ids=junior)[0].taxonomy_snapshot
 
         for operation in operations:
             context.raise_if_cancelled()
@@ -174,7 +161,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                 replan_taxonomy=replan_taxonomy)
             recovered_parts.update(result['recovered_question_ids'])
             reasons.update({int(row["question_id"]): str(row["reason"]) for row in result["remaining"]})
-        _, after_tags, _ = _load_tagging_candidates(db, ids, require_difficulty=True)
+        _, after_tags, _ = load_tagging_candidates(db, ids, require_difficulty=True)
         after = _load_analysis_gaps(db, ids, data_root=data_root)
         type_remaining = {int(row['question_id']) for operation in operations
                           for row in repository.operation_summary(operation)['items']
@@ -313,7 +300,7 @@ def _run_tagging_sync_job_locked(**kwargs: Any) -> dict[str, object]:
         return _run_distinct_tagging_sync_job_locked(**kwargs)
     gaps = _load_analysis_gaps(database, question_ids, data_root=root,
                                curriculum_volume_id=kwargs["curriculum_volume_id"])
-    _, complete_ids, _ = _load_tagging_candidates(database, question_ids,
+    _, complete_ids, _ = load_tagging_candidates(database, question_ids,
         curriculum_volume_id=kwargs["curriculum_volume_id"])
     complete = set(complete_ids)
     type_only_copies = set()
@@ -349,7 +336,7 @@ def _run_tagging_sync_job_locked(**kwargs: Any) -> dict[str, object]:
                                     target_question_id=target, data_root=root)
     # Verify persisted products; a failed reuse stays a visible gap without an
     # extra paid request being silently appended to this batch.
-    _, tagged_ids, _ = _load_tagging_candidates(database, list(copies),
+    _, tagged_ids, _ = load_tagging_candidates(database, list(copies),
         curriculum_volume_id=kwargs["curriculum_volume_id"])
     saved = _load_analysis_gaps(database, list(copies), data_root=root,
                                 curriculum_volume_id=kwargs["curriculum_volume_id"])
@@ -451,7 +438,7 @@ def _run_distinct_tagging_sync_job_locked(
         verify_tag_sources = (
             data_root is not None and taxonomy_governance is not None
         )
-        contexts, complete_ids, unavailable_ids = _load_tagging_candidates(
+        contexts, complete_ids, unavailable_ids = load_tagging_candidates(
             db_path,
             question_ids,
             curriculum_volume_id=curriculum_volume_id,
@@ -466,7 +453,7 @@ def _run_distinct_tagging_sync_job_locked(
                 for question_id in complete_ids
                 if question_id in contexts
             }
-            verification_contracts, _ = _plan_taxonomy(
+            verification_contracts, _ = plan_taxonomy(
                 None,
                 taxonomy_governance,
                 contexts=verification_contexts,
@@ -568,7 +555,7 @@ def _run_distinct_tagging_sync_job_locked(
     if ai_service is not None:
         if governance is None and isinstance(ai_service, AITaggingService):
             governance = ai_service.taxonomy_governance
-        taxonomy_contracts, taxonomy_revision = _plan_taxonomy(
+        taxonomy_contracts, taxonomy_revision = plan_taxonomy(
             ai_service,
             governance,
             contexts=contexts,
@@ -1140,7 +1127,7 @@ def _run_unified_tagging_analysis(
     # A process restart, an old child-operation row, or a projection writer
     # failure can leave it saying "succeeded" while the teacher-visible row is
     # absent.  Re-read all three projections before publishing terminal counts.
-    _, persisted_tag_ids, _ = _load_tagging_candidates(
+    _, persisted_tag_ids, _ = load_tagging_candidates(
         db_path,
         requested_ids,
         curriculum_volume_id="",
@@ -1346,113 +1333,6 @@ def _normalize_retry_evidence_question_ids(
     return normalized
 
 
-def _load_tagging_candidates(
-    db_path: Path,
-    question_ids: list[int],
-    *,
-    curriculum_volume_id: str = "",
-    force_question_ids: set[int] | None = None,
-    include_complete_contexts: bool = False,
-    require_difficulty: bool = False,
-) -> tuple[dict[int, TaggingContext], list[int], list[int]]:
-    placeholders = ",".join("?" for _ in question_ids)
-    with connect(db_path) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT q.id, q.question_text, q.answer_text, q.question_number, q.difficulty,
-                   q.question_type, q.has_images, q.is_deleted,
-                   p.grade, p.semester, p.textbook_version,
-                   p.exam_type, p.district
-            FROM questions q
-            LEFT JOIN papers p ON p.id = q.paper_id
-            WHERE q.id IN ({placeholders})
-            """,
-            question_ids,
-        ).fetchall()
-        tag_rows = conn.execute(
-            f"""
-            SELECT question_id, tag_type, tag_value FROM question_tags
-            WHERE question_id IN ({placeholders})
-              AND COALESCE(tag_value, '') <> ''
-            ORDER BY question_id ASC, id ASC
-            """,
-            question_ids,
-        ).fetchall()
-        # A reviewed empty ability (including legacy markers) belongs to its saved analysis.
-        from question_bank.services.intake_classification import markers
-        intake_marks = markers(conn, question_ids)
-        reviewed_abilities = {qid for qid, fields in intake_marks.items()
-            if (record := fields.get(('ability', ''))) and conn.execute(
-                """SELECT 1 FROM question_analysis_items
-                   WHERE question_id=:qid AND source_content_hash=:source AND tag_status='succeeded'
-                   UNION ALL
-                   SELECT 1 FROM question_solution_evidence_versions
-                   WHERE question_id=:qid AND source_content_hash=:source AND source_kind='combined_model'
-                     AND status IN ('proposed','approved')
-                     AND (source_reference LIKE 'deferred-linked:%' OR source_reference LIKE 'deferred:%')
-                   LIMIT 1""", {'qid': qid, 'source': record.get('source_hash')}).fetchone()}
-    rows_by_id = {int(row["id"]): row for row in rows}
-    tag_types: dict[int, set[str]] = {}
-    derived_pending: set[int] = set()
-    for row in tag_rows:
-        question_id = int(row["question_id"])
-        tag_type = str(row["tag_type"])
-        tag_types.setdefault(question_id, set()).add(tag_type)
-        if (
-            tag_type == "tag_status"
-            and str(row["tag_value"] or "").strip() == DERIVED_PENDING_STATUS
-        ):
-            derived_pending.add(question_id)
-    from question_bank.solution_evidence.repository import (
-        load_evidence_parts_for_tagging,
-    )
-
-    forced = force_question_ids or set()
-    ready = set()
-    for qid, row in rows_by_id.items():
-        if row['is_deleted']:
-            continue
-        try:
-            difficulty_ready = 1 <= float(row['difficulty'] or '') <= 10
-        except (TypeError, ValueError):
-            difficulty_ready = False
-        seen = tag_types.get(qid, set())
-        if (not require_difficulty or difficulty_ready) and ('ability' in seen or qid in reviewed_abilities) and analysis_ownership_satisfied(
-                seen, derived_pending=qid in derived_pending):
-            ready.add(qid)
-    context_ids = [qid for qid in question_ids if qid in rows_by_id and not rows_by_id[qid]['is_deleted']
-                   and (qid not in ready or qid in forced or include_complete_contexts)]
-    evidence_parts_by_question = load_evidence_parts_for_tagging(db_path, context_ids) if context_ids else {}
-    contexts: dict[int, TaggingContext] = {}
-    complete: list[int] = []
-    unavailable: list[int] = []
-    for question_id in question_ids:
-        row = rows_by_id.get(question_id)
-        if row is None or bool(row["is_deleted"]):
-            unavailable.append(question_id)
-            continue
-        # 新口径：能力标签在位 + 归属就绪（判定点关联派生或 derived_pending 标记）。
-        if question_id in ready:
-            complete.append(question_id)
-            if question_id not in forced and not include_complete_contexts:
-                continue
-        contexts[question_id] = TaggingContext(
-            question_text=str(row["question_text"] or ""),
-            answer_text=str(row["answer_text"] or ""),
-            question_number=str(row["question_number"] or ""),
-            question_type=str(row["question_type"] or ""),
-            grade=str(row["grade"] or ""),
-            semester=str(row["semester"] or ""),
-            textbook_version=str(row["textbook_version"] or ""),
-            curriculum_volume_id=curriculum_volume_id,
-            exam_type=str(row["exam_type"] or ""),
-            district=str(row["district"] or ""),
-            has_images=bool(row["has_images"]),
-            evidence_parts=evidence_parts_by_question.get(question_id, []),
-        )
-    return contexts, complete, unavailable
-
-
 def _load_tag_source_currentness(
     db_path: Path,
     *,
@@ -1626,53 +1506,6 @@ def _load_analysis_gaps(
     }
 
 
-def _plan_taxonomy(
-    ai_service: Any,
-    governance: Any | None,
-    *,
-    contexts: Mapping[int, TaggingContext],
-) -> tuple[dict[int, QuestionTaxonomySnapshot], int]:
-    if governance is None:
-        freeze = getattr(ai_service, "freeze_taxonomy", None)
-        if callable(freeze):
-            revision = max(0, int(freeze()))
-        else:
-            revision = max(
-                0,
-                int(getattr(ai_service, "taxonomy_revision", 0) or 0),
-            )
-        return {}, revision
-    prompt_contexts = {
-        question_id: context.to_dict()
-        for question_id, context in contexts.items()
-    }
-    planner = getattr(governance, "prompt_contracts", None)
-    if callable(planner):
-        planned = planner(prompt_contexts)
-        contracts = {
-            int(question_id): QuestionTaxonomySnapshot.capture(
-                int(question_id),
-                contract,
-            )
-            for question_id, contract in planned.items()
-            if question_id in contexts and isinstance(contract, Mapping)
-        }
-    else:
-        contracts = {
-            question_id: QuestionTaxonomySnapshot.capture(
-                question_id,
-                governance.prompt_contract(context.to_dict()),
-            )
-            for question_id, context in contexts.items()
-        }
-    revisions = {
-        _taxonomy_revision(contract) for contract in contracts.values()
-    }
-    if len(revisions) > 1:
-        raise ValueError("per-question taxonomy plans do not share one revision")
-    return contracts, next(iter(revisions), 0)
-
-
 def _planned_graph_release_id(
     contracts: Mapping[int, Mapping[str, Any]],
 ) -> str:
@@ -1795,18 +1628,6 @@ def _proposal_key(item: Mapping[str, Any]) -> str:
     return f"value:{dimension}:{name}"
 
 
-def _taxonomy_revision(contract: object) -> int:
-    if isinstance(contract, QuestionTaxonomySnapshot):
-        return contract.taxonomy_revision
-    if not isinstance(contract, Mapping):
-        return 0
-    raw = contract.get("taxonomy_revision", contract.get("revision", 0))
-    try:
-        return max(0, int(raw))
-    except (TypeError, ValueError):
-        return 0
-
-
 def _result_failure(question_id: int, result: AITaggingResult) -> dict[str, object]:
     if not result.ok and result.error:
         return _failure(
@@ -1835,7 +1656,7 @@ def _failure(
     safe_detail = str(detail or "").strip()
     if safe_detail:
         entry["detail"] = safe_detail
-    if reason_code in _INPUT_FAILURE_MESSAGES:
+    if reason_code in INPUT_FAILURE_MESSAGES:
         entry["reason_code"] = reason_code
-        entry["message"] = _INPUT_FAILURE_MESSAGES[reason_code]
+        entry["message"] = INPUT_FAILURE_MESSAGES[reason_code]
     return entry

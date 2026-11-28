@@ -41,17 +41,21 @@ def local_targets(node: ast.AST, package: str, modules: dict[str, Path]) -> set[
     return {name for name in names if name in modules}
 
 
-def dependency_graph(*, include_nested: bool) -> dict[str, set[str]]:
+def dependency_graphs() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     modules = runtime_modules()
-    graph = {}
+    direct = {}
+    full = {}
     for name, path in modules.items():
         package = name if path.stem == "__init__" else name.rpartition(".")[0]
         tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
-        targets = set()
-        for node in ast.walk(tree) if include_nested else tree.body:
-            targets.update(local_targets(node, package, modules))
-        graph[name] = targets
-    return graph
+        direct[name] = set()
+        full[name] = set()
+        for node in tree.body:
+            direct[name].update(local_targets(node, package, modules))
+            for nested in ast.walk(node):
+                full[name].update(local_targets(nested, package, modules))
+    return direct, full
+
 
 
 def main() -> int:
@@ -59,9 +63,10 @@ def main() -> int:
     parser.add_argument("--dot", choices=("top-level", "all"),
                         help="print a Graphviz graph; all includes functions and conditional imports")
     args = parser.parse_args()
-    graph = dependency_graph(include_nested=args.dot == "all")
+    direct, full = dependency_graphs()
     if args.dot:
         print("digraph imports {")
+        graph = full if args.dot == "all" else direct
         for source, targets in sorted(graph.items()):
             print(f'  "{source}";')
             for target in sorted(targets):
@@ -70,11 +75,21 @@ def main() -> int:
         return 0
 
     try:
-        tuple(TopologicalSorter(graph).static_order())
+        tuple(TopologicalSorter(direct).static_order())
     except CycleError as error:
         print("Module-level import cycle:", " -> ".join(reversed(error.args[1])))
         return 1
-    print(f"Checked {len(graph)} Python modules and {sum(map(len, graph.values()))} module-level import edges.")
+    violations = [
+        (source, target)
+        for source, targets in full.items() if source.split(".")[0] == "question_bank"
+        for target in targets
+        if ".".join(target.split(".")[:2]) in {"backend.jobs", "backend.api", "backend.repositories"}
+    ]
+    if violations:
+        for source, target in sorted(violations):
+            print(f"Question-bank dependency crosses the application boundary: {source} -> {target}")
+        return 1
+    print(f"Checked {len(direct)} Python modules and {sum(map(len, direct.values()))} module-level import edges.")
     return 0
 
 

@@ -100,7 +100,7 @@ from backend.file_access import (
 )
 from question_bank.atomic_files import write_json_atomic
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
-from backend.jobs.question_bank_repair import repair_preview, stored_repair_rows
+from question_bank.services.repair_preview import repair_preview, stored_repair_rows
 from backend.jobs.store import (
     JobRecord,
     QuestionRepairPlanConflictError,
@@ -1874,7 +1874,7 @@ def submit_question_repair(body: QuestionRepairJobRequest,
     if any(qid not in rows or rows[qid]['blocked_reason'] or rows[qid]['revision'] != revisions[str(qid)]
            for qid in ids):
         raise ApiError(409, 'repair_preview_changed', '题目或缺失部分已变化，请重新查看补齐清单')
-    from backend.jobs.question_bank_repair import repair_request_plan
+    from question_bank.services.repair_preview import repair_request_plan
     request_plan = repair_request_plan([rows[qid] for qid in ids],
         completion=body.request_plan is not None and 'classification_requests' in body.request_plan)
     if body.request_plan is not None and body.request_plan != request_plan:
@@ -2136,7 +2136,7 @@ def preview_tagging_job(body: QuestionTaggingJobRequest,
     plan = preview_chapter_type_plan(db_path=service.db_path, data_root=service.data_root or service.db_path.parent.parent,
         volume_id=body.curriculum_volume_id, question_ids=_tagging_type_scope(body.question_ids, body.chapter_type_scope_question_ids))
     count = len(_unique_positive_ids(body.question_ids))
-    from backend.jobs.question_bank_repair import intake_link_plan
+    from question_bank.services.repair_preview import intake_link_plan
     return {**plan, 'link_plan': intake_link_plan(count)}
 
 
@@ -2181,7 +2181,7 @@ def submit_tagging_sync_job(
     }
     if body.link_authorization is not None:
         count = len(question_ids)
-        from backend.jobs.question_bank_repair import intake_link_plan
+        from question_bank.services.repair_preview import intake_link_plan
         plan = {**intake_link_plan(count, completion='completion_version' in body.link_authorization), 'confirmed': True}
         if body.link_authorization != plan:
             raise ApiError(409, 'link_preview_changed', '补关联预估已变化，请重新确认费用')
@@ -2306,7 +2306,7 @@ def retry_tagging_sync_job(
         )
     payload["curriculum_volume_id"] = str(volume["id"])
     if body.link_authorization is not None:
-        from backend.jobs.question_bank_repair import intake_link_plan
+        from question_bank.services.repair_preview import intake_link_plan
         plan = {**intake_link_plan(len(selected), completion='completion_version' in body.link_authorization), 'confirmed': True}
         if body.link_authorization != plan:
             raise ApiError(409, 'link_preview_changed', '补关联预估已变化，请重新确认费用')

@@ -2268,7 +2268,7 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
         assert replay.json()["save_result"]["mapping_status"] == "reconfirm_required"
     assert SolutionEvidenceRepository(bank).latest(1)["evidence"] == bank_after_failure
     assert db.sessions.get_grading_session(session_id)["question_bank_sync_state"] == "ready"
-    from backend.jobs.question_bank_repair import repair_preview
+    from question_bank.services.repair_preview import repair_preview
     from question_bank.services.question_read_service import QuestionBankReadService
     pending = repair_preview(QuestionBankReadService(bank, data_root=tmp_path), "all")
     pending_item = next(item for item in pending["items"] if item["id"] == 1)
@@ -2505,7 +2505,7 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
 ) -> None:
     client, db, manager = api_config_generation_jobs__client(tmp_path)
     session_id = api_config_generation_jobs__session(db, tmp_path)
-    from backend.jobs.question_bank_repair import intake_link_plan
+    from question_bank.services.repair_preview import intake_link_plan
     confirmed_plan = {**intake_link_plan(2), "confirmed": True}
     source = manager.store.create_job(
         "config_generation",

@@ -1993,12 +1993,12 @@ def _run_exam_paper_intake(
             }
         )
         return classified
-    from backend.jobs.question_bank_repair import (
+    from question_bank.services.repair_preview import (
         intake_link_plan,
         missing_link_question_ids,
         repair_preview,
-        run_missing_link_requests,
     )
+    from backend.jobs.question_bank_repair import run_missing_link_requests
     from question_bank.services.question_read_service import QuestionBankReadService
     adoption_results = list(intake_result.get("adoption_results") or [])
     saved_ids = sorted({int(item['question_id']) for item in adoption_results

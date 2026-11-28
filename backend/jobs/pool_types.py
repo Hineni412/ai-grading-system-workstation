@@ -207,7 +207,7 @@ def _save_unassigned_reviews(db_path: Path, data_root: Path, organize_job_id: in
     """为未被发布的整理题写入 junior 复核结论，防止候选集变大后重复送检。"""
     if not question_ids:
         return
-    from backend.jobs.question_bank_repair import _with_type_contracts
+    from question_bank.services.repair_preview import with_type_contracts
     from question_bank.training_criteria.adapters import load_inputs_by_volume
     from question_bank.database.schema import connect
     from question_bank.question_types import is_type_key, type_candidate_fingerprint
@@ -215,7 +215,7 @@ def _save_unassigned_reviews(db_path: Path, data_root: Path, organize_job_id: in
     # 与补齐预演同一路径构造 junior 契约：默认 governance 带统一的 state_path；
     # 每题按其分析册别读取（全部试卷共用一个新题型储备）。
     loaded = load_inputs_by_volume(db_path, data_root, question_ids)
-    typed = _with_type_contracts(loaded, db_path, junior_ids=set(question_ids))
+    typed = with_type_contracts(loaded, db_path, junior_ids=set(question_ids))
     with connect(db_path, data_root=data_root) as conn:
         for question in typed:
             saved = snapshots.get(question.question_id)

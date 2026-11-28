@@ -517,7 +517,7 @@ def run_knowledge_link_job(**kwargs: Any) -> dict[str, object]:
                 summary['classification_completion'] = _complete_intake_classification(
                     **kwargs, prior_summary=summary)
         if context.payload.get('mode') == 'missing_links':
-            from .question_bank_repair import repair_preview
+            from question_bank.services.repair_preview import repair_preview
             from question_bank.services.question_read_service import QuestionBankReadService
             final = repair_preview(QuestionBankReadService(kwargs['question_bank_db_path'],
                 data_root=kwargs['data_root']), 'all', ids)

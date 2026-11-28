@@ -20,6 +20,7 @@ from backend.llm.json_repair import parse_json_object_locally
 from backend.llm.policy import policy_from_profile
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key, type_candidate_fingerprint
+from question_bank.models.question import DERIVED_PENDING_STATUS, analysis_ownership_satisfied
 from question_bank.models.tag_schema import (
     TagAnalysis,
     TaggingContext,
@@ -653,6 +654,124 @@ def parse_combined_response(output_text: str, *, compatibility: bool = True) -> 
     # Per-question normalization needs the requested identities. Both callers
     # perform it through receive_analysis_results, after this JSON-only step.
     return payload
+
+
+INPUT_VALIDATION_MESSAGE = "这道题暂时无法完成分析。"
+INPUT_FAILURE_MESSAGES = {
+    "question_not_found": "题目不存在或已删除，请重新选择题目。",
+    "question_text_unavailable": "题目正文为空，请先检查原题。",
+    "missing_question_image": "题干需要的图片无法读取，请先检查原题；答案图不能代替题干图。",
+    "rich_content_unreadable": "题目富文本文件无法读取，请先检查原题。",
+    "rich_content_invalid_json": "题目富文本文件损坏，请先检查原题。",
+    "rich_content_invalid_blocks": "题目富文本内容块损坏，请先检查原题。",
+    "rich_content_unknown_structure": "题目富文本结构无法识别，请先检查原题。",
+    "rich_content_invalid_xml": "题目公式或表格内容损坏，请先检查原题。",
+    "rich_content_question_mismatch": "题目富文本与题目编号不一致，请先检查原题。",
+}
+
+
+def load_tagging_candidates(
+    db_path: Path,
+    question_ids: list[int],
+    *,
+    curriculum_volume_id: str = "",
+    force_question_ids: set[int] | None = None,
+    include_complete_contexts: bool = False,
+    require_difficulty: bool = False,
+) -> tuple[dict[int, TaggingContext], list[int], list[int]]:
+    placeholders = ",".join("?" for _ in question_ids)
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT q.id, q.question_text, q.answer_text, q.question_number, q.difficulty,
+                   q.question_type, q.has_images, q.is_deleted,
+                   p.grade, p.semester, p.textbook_version,
+                   p.exam_type, p.district
+            FROM questions q
+            LEFT JOIN papers p ON p.id = q.paper_id
+            WHERE q.id IN ({placeholders})
+            """,
+            question_ids,
+        ).fetchall()
+        tag_rows = conn.execute(
+            f"""
+            SELECT question_id, tag_type, tag_value FROM question_tags
+            WHERE question_id IN ({placeholders})
+              AND COALESCE(tag_value, '') <> ''
+            ORDER BY question_id ASC, id ASC
+            """,
+            question_ids,
+        ).fetchall()
+        # A reviewed empty ability (including legacy markers) belongs to its saved analysis.
+        from question_bank.services.intake_classification import markers
+        intake_marks = markers(conn, question_ids)
+        reviewed_abilities = {qid for qid, fields in intake_marks.items()
+            if (record := fields.get(('ability', ''))) and conn.execute(
+                """SELECT 1 FROM question_analysis_items
+                   WHERE question_id=:qid AND source_content_hash=:source AND tag_status='succeeded'
+                   UNION ALL
+                   SELECT 1 FROM question_solution_evidence_versions
+                   WHERE question_id=:qid AND source_content_hash=:source AND source_kind='combined_model'
+                     AND status IN ('proposed','approved')
+                     AND (source_reference LIKE 'deferred-linked:%' OR source_reference LIKE 'deferred:%')
+                   LIMIT 1""", {'qid': qid, 'source': record.get('source_hash')}).fetchone()}
+    rows_by_id = {int(row["id"]): row for row in rows}
+    tag_types: dict[int, set[str]] = {}
+    derived_pending: set[int] = set()
+    for row in tag_rows:
+        question_id = int(row["question_id"])
+        tag_type = str(row["tag_type"])
+        tag_types.setdefault(question_id, set()).add(tag_type)
+        if (
+            tag_type == "tag_status"
+            and str(row["tag_value"] or "").strip() == DERIVED_PENDING_STATUS
+        ):
+            derived_pending.add(question_id)
+
+    forced = force_question_ids or set()
+    ready = set()
+    for qid, row in rows_by_id.items():
+        if row['is_deleted']:
+            continue
+        try:
+            difficulty_ready = 1 <= float(row['difficulty'] or '') <= 10
+        except (TypeError, ValueError):
+            difficulty_ready = False
+        seen = tag_types.get(qid, set())
+        if (not require_difficulty or difficulty_ready) and ('ability' in seen or qid in reviewed_abilities) and analysis_ownership_satisfied(
+                seen, derived_pending=qid in derived_pending):
+            ready.add(qid)
+    context_ids = [qid for qid in question_ids if qid in rows_by_id and not rows_by_id[qid]['is_deleted']
+                   and (qid not in ready or qid in forced or include_complete_contexts)]
+    evidence_parts_by_question = load_evidence_parts_for_tagging(db_path, context_ids) if context_ids else {}
+    contexts: dict[int, TaggingContext] = {}
+    complete: list[int] = []
+    unavailable: list[int] = []
+    for question_id in question_ids:
+        row = rows_by_id.get(question_id)
+        if row is None or bool(row["is_deleted"]):
+            unavailable.append(question_id)
+            continue
+        # 新口径：能力标签在位 + 归属就绪（判定点关联派生或 derived_pending 标记）。
+        if question_id in ready:
+            complete.append(question_id)
+            if question_id not in forced and not include_complete_contexts:
+                continue
+        contexts[question_id] = TaggingContext(
+            question_text=str(row["question_text"] or ""),
+            answer_text=str(row["answer_text"] or ""),
+            question_number=str(row["question_number"] or ""),
+            question_type=str(row["question_type"] or ""),
+            grade=str(row["grade"] or ""),
+            semester=str(row["semester"] or ""),
+            textbook_version=str(row["textbook_version"] or ""),
+            curriculum_volume_id=curriculum_volume_id,
+            exam_type=str(row["exam_type"] or ""),
+            district=str(row["district"] or ""),
+            has_images=bool(row["has_images"]),
+            evidence_parts=evidence_parts_by_question.get(question_id, []),
+        )
+    return contexts, complete, unavailable
 
 
 # Entrance papers have no own volume; their analysis runs under the canonical

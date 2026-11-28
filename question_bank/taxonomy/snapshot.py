@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from question_bank.models.tag_schema import TaggingContext
+
 
 def _freeze(value: object) -> object:
     # This receives json.loads output: only dict/list/scalar values remain.
@@ -131,4 +133,51 @@ class QuestionTaxonomySnapshot(Mapping[str, Any]):
         return _thaw(self._payload)
 
 
-__all__ = ["QuestionTaxonomySnapshot"]
+def plan_taxonomy(
+    ai_service: Any,
+    governance: Any | None,
+    *,
+    contexts: Mapping[int, TaggingContext],
+) -> tuple[dict[int, QuestionTaxonomySnapshot], int]:
+    if governance is None:
+        freeze = getattr(ai_service, "freeze_taxonomy", None)
+        if callable(freeze):
+            revision = max(0, int(freeze()))
+        else:
+            revision = max(
+                0,
+                int(getattr(ai_service, "taxonomy_revision", 0) or 0),
+            )
+        return {}, revision
+    prompt_contexts = {
+        question_id: context.to_dict()
+        for question_id, context in contexts.items()
+    }
+    planner = getattr(governance, "prompt_contracts", None)
+    if callable(planner):
+        planned = planner(prompt_contexts)
+        contracts = {
+            int(question_id): QuestionTaxonomySnapshot.capture(
+                int(question_id),
+                contract,
+            )
+            for question_id, contract in planned.items()
+            if question_id in contexts and isinstance(contract, Mapping)
+        }
+    else:
+        contracts = {
+            question_id: QuestionTaxonomySnapshot.capture(
+                question_id,
+                governance.prompt_contract(context.to_dict()),
+            )
+            for question_id, context in contexts.items()
+        }
+    revisions = {
+        contract.taxonomy_revision for contract in contracts.values()
+    }
+    if len(revisions) > 1:
+        raise ValueError("per-question taxonomy plans do not share one revision")
+    return contracts, next(iter(revisions), 0)
+
+
+__all__ = ["QuestionTaxonomySnapshot", "plan_taxonomy"]
