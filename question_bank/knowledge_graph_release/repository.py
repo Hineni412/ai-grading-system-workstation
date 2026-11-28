@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,7 @@ from question_bank.knowledge_graph_release.contracts import (
     KnowledgeGraphRelease,
     KnowledgeGraphReleaseError,
     cached_release_from_json,
+    release_objects,
     stable_record_hash,
 )
 from question_bank.knowledge_graph_release.loader import (
@@ -131,10 +132,10 @@ def preview_install(
     payload = candidate.payload
     core_names = {
         str(item["stable_key"]): str(item["display_name"])
-        for item in _objects(payload.get("core_nodes"))
+        for item in release_objects(payload.get("core_nodes"))
     }
     mapping_targets: dict[str, list[str]] = {}
-    for item in _objects(payload.get("mappings")):
+    for item in release_objects(payload.get("mappings")):
         target_name = core_names.get(str(item["stable_key"]), "")
         if target_name:
             mapping_targets.setdefault(
@@ -149,17 +150,17 @@ def preview_install(
                 mapping_targets.get(str(item["fine_term_id"]), ())
             ),
         )
-        for item in _objects(payload.get("fine_term_dispositions"))
+        for item in release_objects(payload.get("fine_term_dispositions"))
         if str(item.get("review_priority") or "") == "high_impact"
     )
     return InstallPreview(
         release_id=candidate.release_id,
         content_hash=candidate.content_hash,
         current_release_id=current_release_id,
-        node_count=len(_objects(payload.get("core_nodes"))),
-        fine_term_count=len(_objects(payload.get("fine_term_dispositions"))),
-        mapping_count=len(_objects(payload.get("mappings"))),
-        relation_count=len(_objects(payload.get("relations"))),
+        node_count=len(release_objects(payload.get("core_nodes"))),
+        fine_term_count=len(release_objects(payload.get("fine_term_dispositions"))),
+        mapping_count=len(release_objects(payload.get("mappings"))),
+        relation_count=len(release_objects(payload.get("relations"))),
         high_impact_count=len(high_impact_items),
         high_impact_items=high_impact_items,
         issues=tuple(issues),
@@ -594,7 +595,7 @@ def _database_conflicts(
 
     desired_mappings = {
         (str(item["fine_term_id"]), str(item["stable_key"]))
-        for item in _objects(release.payload.get("mappings"))
+        for item in release_objects(release.payload.get("mappings"))
     }
     teacher_mappings = connection.execute(
         """
@@ -645,7 +646,7 @@ def _database_conflicts(
             str(item["target_key"]),
             str(item["relation_type"]),
         )
-        for item in _objects(release.payload.get("relations"))
+        for item in release_objects(release.payload.get("relations"))
     }
     teacher_relations = connection.execute(
         """
@@ -704,7 +705,7 @@ def _ensure_identities(
     connection: sqlite3.Connection,
     payload: Mapping[str, Any],
 ) -> None:
-    for node in _objects(payload.get("core_nodes")):
+    for node in release_objects(payload.get("core_nodes")):
         key = str(node["stable_key"])
         display_name = str(node["display_name"])
         row = connection.execute(
@@ -732,7 +733,7 @@ def _insert_release_rows(
 ) -> None:
     payload = release.payload
     release_id = release.release_id
-    for item in _objects(payload.get("core_nodes")):
+    for item in release_objects(payload.get("core_nodes")):
         connection.execute(
             """
             INSERT INTO knowledge_graph_node_profiles (
@@ -755,7 +756,7 @@ def _insert_release_rows(
                 item["rationale"],
             ),
         )
-    for item in _objects(payload.get("fine_term_dispositions")):
+    for item in release_objects(payload.get("fine_term_dispositions")):
         connection.execute(
             """
             INSERT INTO knowledge_graph_fine_term_dispositions (
@@ -778,7 +779,7 @@ def _insert_release_rows(
                 item["review_priority"],
             ),
         )
-    for item in _objects(payload.get("mappings")):
+    for item in release_objects(payload.get("mappings")):
         connection.execute(
             """
             INSERT INTO knowledge_graph_release_mappings (
@@ -793,7 +794,7 @@ def _insert_release_rows(
                 item["rationale"],
             ),
         )
-    for item in _objects(payload.get("relations")):
+    for item in release_objects(payload.get("relations")):
         connection.execute(
             """
             INSERT INTO knowledge_graph_release_relations (
@@ -815,7 +816,7 @@ def _insert_release_rows(
                 item["source_locator"],
             ),
         )
-    for item in _objects(payload.get("replacements")):
+    for item in release_objects(payload.get("replacements")):
         connection.execute(
             """
             INSERT INTO knowledge_identity_replacements (
@@ -839,7 +840,7 @@ def _apply_identity_states(
 ) -> None:
     target_keys = {
         str(node["stable_key"])
-        for node in _objects(release.payload.get("core_nodes"))
+        for node in release_objects(release.payload.get("core_nodes"))
     }
     historical_release_keys = connection.execute(
         "SELECT DISTINCT stable_key FROM knowledge_graph_node_profiles"
@@ -859,7 +860,7 @@ def _apply_identity_states(
             """,
             (key,),
         )
-    for node in _objects(release.payload.get("core_nodes")):
+    for node in release_objects(release.payload.get("core_nodes")):
         retired = str(node["status"]) == "retired"
         connection.execute(
             """
@@ -914,7 +915,7 @@ def _apply_mappings(
 ) -> None:
     desired = {
         (str(item["fine_term_id"]), str(item["stable_key"])): item
-        for item in _objects(release.payload.get("mappings"))
+        for item in release_objects(release.payload.get("mappings"))
     }
     rows = connection.execute(
         """
@@ -951,7 +952,7 @@ def _apply_mappings(
 
     dispositions = {
         str(item["fine_term_id"]): str(item["disposition"])
-        for item in _objects(release.payload.get("fine_term_dispositions"))
+        for item in release_objects(release.payload.get("fine_term_dispositions"))
     }
     for pair, item in desired.items():
         fine_term_id, stable_key = pair
@@ -1051,7 +1052,7 @@ def _apply_relations(
             str(item["target_key"]),
             str(item["relation_type"]),
         ): item
-        for item in _objects(release.payload.get("relations"))
+        for item in release_objects(release.payload.get("relations"))
     }
     rows = connection.execute(
         """
@@ -1078,7 +1079,7 @@ def _apply_relations(
 
     source_refs = {
         str(item["source_id"]): str(item["reference"])
-        for item in _objects(release.payload.get("sources"))
+        for item in release_objects(release.payload.get("sources"))
     }
     for triple, item in desired.items():
         row = connection.execute(
@@ -1288,12 +1289,6 @@ def _active_release_id(connection: sqlite3.Connection) -> str | None:
         "SELECT release_id FROM knowledge_graph_releases WHERE status = 'active'"
     ).fetchone()
     return None if row is None else str(row["release_id"])
-
-
-def _objects(raw: object) -> list[Mapping[str, Any]]:
-    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
-        return []
-    return [item for item in raw if isinstance(item, Mapping)]
 
 
 def _required(value: object, label: str) -> str:

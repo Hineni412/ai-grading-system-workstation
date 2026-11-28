@@ -7,7 +7,7 @@ from question_bank.canonical_hash import canonical_hash, canonical_json
 from question_bank.stored_json import load_stored_json
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -140,6 +140,12 @@ class KnowledgeGraphRelease:
 
     def canonical_json(self) -> str:
         return canonical_json(self.payload)
+
+
+def release_objects(raw: object) -> list[Mapping[str, Any]]:
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return []
+    return [item for item in raw if isinstance(item, Mapping)]
 
 
 def compute_content_hash(payload: Mapping[str, Any]) -> str:
