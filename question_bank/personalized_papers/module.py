@@ -61,6 +61,7 @@ from .rendering import (
     pdf_page_count,
     prepare_identity_font,
     render_review_docx,
+    snapshot_records,
     stamp_frozen_pdf,
 )
 from .rendering import _file_sha256
@@ -1547,7 +1548,7 @@ class PersonalizedPaperModule:
         *,
         paper_instance_id: str,
     ) -> tuple[dict[str, Any], ...]:
-        recommendations = _mappings(student.get("items"))
+        recommendations = snapshot_records(student.get("items"))
         if len(recommendations) > MAX_QUESTIONS:
             raise PaperInvalid("paper exceeds the question limit")
         question_ids = tuple(
@@ -1824,7 +1825,7 @@ class PersonalizedPaperModule:
 
     def _snapshot_for_resume(self, row) -> dict[str, Any]:
         snapshot = load_stored_json(row["snapshot_json"])
-        if _mappings(snapshot.get("items")):
+        if snapshot_records(snapshot.get("items")):
             return snapshot
         draft = self._training_draft(str(row["draft_id"]), int(row["draft_revision"]))
         student = _student_from_draft(draft, str(row["student_id"]))
@@ -2453,14 +2454,14 @@ def _student_from_draft(
     draft: Mapping[str, Any],
     student_id: str,
 ) -> dict[str, Any]:
-    for student in _mappings(draft.get("students")):
+    for student in snapshot_records(draft.get("students")):
         if str(student.get("student_id")) == student_id:
             return student
     raise PaperInvalid("student is not part of the recommendation draft")
 
 
 def _snapshot_items(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
-    items = _mappings(snapshot.get("items"))
+    items = snapshot_records(snapshot.get("items"))
     if not items:
         raise PaperInvalid("paper snapshot has no items")
     return items
@@ -2601,12 +2602,6 @@ _json = canonical_json
 
 def _mapping(value: object) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _mappings(value: object) -> list[dict[str, Any]]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        return []
-    return [dict(item) for item in value if isinstance(item, Mapping)]
 
 
 def _safe_error_code(exc: Exception) -> str:
