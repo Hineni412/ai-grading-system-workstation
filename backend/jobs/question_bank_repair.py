@@ -217,7 +217,7 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准、本规则或实际已发布字段候选变化时重算补齐结论。
 # 词表观察变化不等于候选变化。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 13
+REPAIR_ROW_RULES = 14
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -883,6 +883,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                     and not entrance_item) else 'volume'
                 no_match: dict[str, str] = {}
                 gap_points = skill_gaps.get(qid, [])
+                gap_ids = {point['point_id'] for point in gap_points}
                 skill_point_reasons: dict[str, str] = {}
                 from question_bank.services.intake_classification import valid_marker
                 large_field_marks = {key: marker for key, marker in intake_marks.get(qid, {}).items()
@@ -899,12 +900,12 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                     if marker.get('state') == 'no_match' and marker.get('full_scope') and marker.get('reason')}
                 full_unmatched = {(field, pid): reason for (field, pid), reason in full_unmatched.items()
                     if (field == 'types' and 'types' in missing)
-                    or (field == 'skills' and any(p['point_id'] == pid for p in gap_points))
+                    or (field == 'skills' and pid in gap_ids)
                     or (field == 'knowledge' and (qid, profile.get('evidence_version_id'), pid) not in fine_points)}
                 if not missing and not full_unmatched:
                     continue
                 skill_point_reasons = {pid: reason for (field, pid), reason in full_unmatched.items()
-                    if field == 'skills' and any(p['point_id'] == pid for p in gap_points)}
+                    if field == 'skills'}
                 unexplained = [point for point in gap_points if point['point_id'] not in skill_point_reasons]
                 if 'types' in missing and ('types', '') in full_unmatched:
                     no_match['types'] = 'AI 已核对全初中候选题型：' + full_unmatched[('types', '')]
@@ -952,8 +953,9 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                             for value in type_reviews.get(qid, ())))
                 supplemental_receipt_pending = False
                 if not blocked:
-                    unavailable = [marker for marker in current_marks.values()
-                        if marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}]
+                    unavailable = [marker for (field, pid), marker in current_marks.items()
+                        if marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed'}
+                        and (field != 'skills' or pid in gap_ids)]
                     if unavailable:
                         supplemental_receipt_pending = True
                         blocked = '六册补打尚未可靠完成：' + '；'.join(str(m.get('reason') or m['state']) for m in unavailable)
@@ -969,6 +971,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                         'type_pending_reason': type_pending, 'no_match': no_match,
                         'type_scope': type_scope,
                         'curriculum_volume_id': volumes.get(qid),
+                        'evidence_version_id': profile.get('evidence_version_id'),
                         'skill_gap_points': skill_gaps.get(qid, []),
                         'skill_point_reasons': skill_point_reasons,
                         'knowledge_point_reasons': knowledge_reasons,

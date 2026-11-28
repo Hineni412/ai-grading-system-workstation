@@ -36,6 +36,7 @@ from question_bank.solution_evidence.knowledge_links import (
     reviewed_skill_points,
 )
 from question_bank.solution_evidence.part_assessments import load_profiles
+from question_bank.solution_evidence.contracts import requires_key_step
 from question_bank.taxonomy.governance import TaxonomyGovernance
 from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader, _prompt_rows
 
@@ -691,9 +692,13 @@ def _run_knowledge_link_job(
                         and marker.get('scope', {}).get('graph_release_id') == release_id
                         and marker.get('state') in {'sending', 'unknown', 'invalid', 'save_failed', 'no_match', 'matched'}):
                     classification_markers[(marker['field'], marker.get('point_id', ''))] = marker
+        required_skills = {point['evidence_point_id'] for part in version['evidence'].get('parts', [])
+                           if requires_key_step(part) for point in part.get('evidence_points', [])}
         completed_fields = {}
         classified = reconcile_marker_sends({version['question_id']: classification_markers}, data_root)
         for (field, point_id), marker in classified[version['question_id']].items():
+            if field == 'skills' and point_id not in required_skills:
+                continue
             if marker['state'] != 'not_sent':
                 completed_fields.setdefault(field, set()).add(point_id)
                 if unsettled_ids is not None and marker['state'] not in {'matched', 'no_match'}:
@@ -715,7 +720,7 @@ def _run_knowledge_link_job(
             points = []
             for point in part.get('evidence_points', []):
                 pid = str(point.get('evidence_point_id') or '')
-                needs_skill = (not entrance and not no_skills and part.get('response_mode') != 'exact_objective'
+                needs_skill = (not entrance and not no_skills and requires_key_step(part)
                     and pid not in reasons and pid not in skill_reviews.get(version['evidence_version_id'], {})
                     and not any(link.stable_key.startswith('sk_')
                     and link.resolution_status == 'resolved' and link.role in _VALID_ROLES for link in effective.get(pid, ())))
@@ -748,11 +753,8 @@ def _run_knowledge_link_job(
                 work_items.append({**version, 'parts': pending_parts, 'objective_parts': objective_parts})
             continue
         for part in version["evidence"].get("parts", []) or []:
-            # 客观题判定点只给最终结果，不挂关键步骤；missing_skills 视为已覆盖。
-            skip_objective = (
-                mode == "missing_skills"
-                and str(part.get("response_mode") or "") == "exact_objective"
-            )
+            if mode == "missing_skills" and not requires_key_step(part):
+                continue
             points = [
                 {
                     "evidence_point_id": str(point.get("evidence_point_id") or ""),
@@ -766,8 +768,7 @@ def _run_knowledge_link_job(
                     ],
                 }
                 for point in part.get("evidence_points", []) or []
-                if not skip_objective
-                and (
+                if (
                     mode == "regenerate"
                     or str(point.get("evidence_point_id") or "")
                     not in covered.get(version["evidence_version_id"], set())

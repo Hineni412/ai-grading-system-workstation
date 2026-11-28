@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from question_bank.knowledge_graph_release.repository import load_active_release
+from question_bank.solution_evidence.contracts import requires_key_step
 from question_bank.knowledge_graph_release.loader import load_taxonomy_catalog_for_release
 from question_bank.services.pool_type_service import load_pool_question_rows, pool_question_snapshot
 from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog, curriculum_volume_contract
@@ -47,7 +48,8 @@ def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
                 'paper_title': row['paper_title'], 'reason': reason,
                 'revision': row['revision'], 'volume_id': row.get('curriculum_volume_id'),
                 'proposal_id': None, 'proposed_name': '',
-                'point_ids': list(point_reasons)})
+                'point_ids': list(point_reasons), 'point_reasons': point_reasons,
+                'evidence_version_id': row.get('evidence_version_id')})
         for field, reason in (row.get('attribute_no_match') or {}).items():
             items.append({'key': f"{field}:{row['id']}", 'field': field,
                 'question_ids': [int(row['id'])], 'question_number': row['question_number'],
@@ -214,7 +216,7 @@ def _model_payload(base, field, rows, reserves):
             row = by_id[qid]
             if field in {'skills', 'knowledge'}:
                 for part in row['solution_evidence'].get('parts', []):
-                    if field == 'skills' and part.get('response_mode') == 'exact_objective':
+                    if field == 'skills' and not requires_key_step(part):
                         continue
                     for point in part.get('evidence_points', []):
                         pid = str(point.get('evidence_point_id') or '')

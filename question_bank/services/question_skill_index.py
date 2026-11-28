@@ -11,6 +11,7 @@ from typing import Any
 from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
 
 from question_bank.question_types import chapter_target_kinds, is_type_key
+from question_bank.solution_evidence.contracts import requires_key_step
 from question_bank.solution_evidence.knowledge_links import load_point_links, reviewed_skill_points
 from question_bank.solution_evidence.part_assessments import SourceHash, load_profiles
 from question_bank.taxonomy.curriculum_catalog import (
@@ -240,13 +241,14 @@ def _profile_parts(
         gaps: list[dict[str, Any]] = []
         knowledge: set[str] = set()
         coverage: set[str] = set()
-        nonobjective = 0
+        required_step_count = 0
         for part in profile["evidence"].get("parts", []):
             part_id = str(part.get("part_id") or "")
             objective = str(part.get("response_mode") or "") == "exact_objective"
+            step_required = requires_key_step(part)
             for point in part.get("evidence_points", []):
                 number += 1
-                nonobjective += 0 if objective else 1
+                required_step_count += int(step_required)
                 point_id = str(point["evidence_point_id"])
                 point_link_rows = point_links.get(point_id, ())
                 has_skill_link = False
@@ -274,7 +276,7 @@ def _profile_parts(
                         if hit not in skills.setdefault(link.stable_key, []):
                             skills[link.stable_key].append(hit)
                 reviewed = (skill_reviews or {}).get(str(profile['evidence_version_id']), {})
-                if not has_skill_link and not objective and point_id not in reviewed:
+                if step_required and not has_skill_link and point_id not in reviewed:
                     gaps.append({"point_id": point_id, "part_id": part_id, "number": number,
                                  "prerequisite_skill_linked": has_prerequisite_skill,
                                  "target": str(point.get("target") or ""),
@@ -290,7 +292,7 @@ def _profile_parts(
                         diagnostic_skills.setdefault(key, []).append({'point_id': point_id,
                             'point_label': f"判定点 {number}：{point.get('target', '')}"})
         parts[qid] = {"skills": skills, "diagnostic_skills": diagnostic_skills, "types": types, "point_count": number,
-                      "nonobjective_points": nonobjective,
+                      "nonobjective_points": required_step_count,
                       "gaps": gaps, "evidence_version_id": str(profile["evidence_version_id"]),
                       "knowledge": knowledge, "coverage": coverage}
     return parts
@@ -415,7 +417,7 @@ def _assemble_skill_snapshot(
             'diagnostic_skills_by_question': diagnostic_skills_by_question,
             "volumes": dict(volumes), "by_skill": dict(by_skill), "by_question": by_question,
             "point_counts": point_counts, "no_usable": set(questions) - set(usable),
-            # 只含最终结果的客观题判定点不挂关键步骤，纯客观题不算“缺关键步骤”。
+            # 只要求答案的题目不计入缺关键步骤。
             "unlinked": {qid for qid in questions if not by_question.get(qid)
                          and parts.get(qid, {}).get("nonobjective_points", 0) > 0},
             "evidence_versions": evidence_versions, "gap_points": gap_points,

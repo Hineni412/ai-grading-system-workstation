@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{
   imageAlt?: string
   dense?: boolean
   typesetText?: boolean
+  pairFigureCaptions?: boolean
   paperMediaFlow?: boolean
   /**
    * Mirrors the Word exporter's compact_standalone_images_with_text split:
@@ -51,6 +52,7 @@ interface RenderGroup {
   key: string
   kind: RenderGroupKind
   blocks: QuestionBankRichBlock[]
+  captions?: string[]
 }
 
 const OPTION_LABEL_ONLY = /^(?:[A-Da-d][.．、]?){3,4}$/
@@ -72,6 +74,17 @@ const renderGroups = computed<RenderGroup[]>(() => {
       })
       index += 1
       continue
+    }
+    const media = blocks[index]!
+    const next = blocks[index + 1]
+    if (props.pairFigureCaptions && !media.text.trim() && media.asset_urls.length > 1
+      && next && !next.html && !next.asset_urls.length && next.kind !== 'table') {
+      const captions = next.text.trim().split(/\s+/)
+      if (captions.length === media.asset_urls.length && captions.every(label => /^图\d+$/.test(label))) {
+        groups.push({ key: `figures:${index}`, kind: 'full', blocks: [media], captions })
+        index += 2
+        continue
+      }
     }
     const optionGrid = consumeOptionGrid(blocks, index)
     if (optionGrid !== null) {
@@ -406,6 +419,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
               'question-content__media--options': (
                 group.kind === 'option-grid' && block.asset_urls.length >= 3
               ),
+              'question-content__media--captioned': !!group.captions,
             }"
             :data-option-count="(
               group.kind === 'option-grid' && block.asset_urls.length >= 3
@@ -430,6 +444,7 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
                 图片暂时无法读取。
                 <AppButton type="button" variant="secondary" size="small" @click="retryImage(url)">重新加载</AppButton>
               </figcaption>
+              <figcaption v-if="group.captions" class="question-content__figure-label">{{ group.captions[imageIndex] }}</figcaption>
             </figure>
           </div>
         </div>
@@ -774,6 +789,11 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 .question-content__media--supplemental {
   margin-top: 14px;
 }
+
+.question-content__media--captioned figure { flex: 1 1 115px; text-align: center; }
+.question-content__media--captioned .question-content__image-button { margin-inline: auto; }
+.question-content__media--captioned figure img { max-height: 145px; max-width: 100%; }
+.question-content__figure-label { margin-top: 4px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 
 .question-content__media figure {
   margin: 0;

@@ -6,6 +6,9 @@ export type ClassificationField = 'types' | 'knowledge' | 'skills' | 'ability' |
 export interface ClassificationItem {
   key: string; field: ClassificationField; question_ids: number[]; question_number: string
   paper_title: string; reason: string; proposed_name: string
+  point_ids?: string[]
+  point_reasons?: Record<string, string>
+  evidence_version_id?: string | null
 }
 export interface ClassificationReviewJob {
   job_id: number; field: ClassificationField; label: string; question_count: number; proposal_count: number

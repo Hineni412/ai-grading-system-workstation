@@ -487,6 +487,11 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
     def seed_pool_question(qid: int, number: str) -> None:
         evidence = {'parts': [{'part_id': 'part-1', 'evidence_points': [
             {'evidence_point_id': f'{number}p1', 'target': 'TEST-储备题判定点'}]}]}
+        if qid == 10:
+            # The same question asks for a process and an independent final answer.
+            # Completing its classifications must not budget a skill request for the blank.
+            evidence['parts'].append({'part_id': 'part-2', 'response_mode': 'short_answer_points',
+                'evidence_points': [{'evidence_point_id': '10-result', 'target': 'TEST-填入一个解'}]})
         with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT INTO questions (id, paper_id, question_number, question_text, answer_text, difficulty) "
                          "VALUES (?, 1, ?, ?, 'TEST-参考答案', 5)", (qid, number, f'TEST-储备题{number}'))
@@ -508,6 +513,11 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
                 "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
                 "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
                 (version_id, qid, f'{number}p1', release_id, kp_node, kp_node))
+            if qid == 10:
+                conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
+                    "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
+                    "VALUES(?,?,'part-2','10-result',?,'direct',?,?,'resolved',1.0,'link_job')",
+                    (version_id, qid, release_id, kp_node, kp_node))
             conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
                 "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
                 "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
@@ -531,6 +541,9 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
     qids = [10, 11, 12, 13, 14, 15, 16, 17]
     for qid in qids:
         seed_pool_question(qid, str(qid))
+    from question_bank.services.intake_classification import build_completion_work
+    work, _ = build_completion_work(service.db_path, service.data_root, [10], governance)
+    assert [(unit['field'], unit['point_id']) for item in work for unit in item['units']] == [('types', '')]
     preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all')
     # 本题型的种子题在本测试库里走 type_pending（chapter 候选为空时 junior 不适用），
     # 关键语义是 junior 复核结论被识别且题型部分不再提交。

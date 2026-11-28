@@ -11,6 +11,7 @@ import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import QuestionAnnotationPanel from './QuestionAnnotationPanel.vue'
 import ClassificationReserveDialog from './ClassificationReserveDialog.vue'
+import ClassificationReserveComparison from './ClassificationReserveComparison.vue'
 import { isClassificationPendingKey, pendingClassificationFields, trackedClassificationRecovery } from './classification-reserve-submission'
 import PoolTypeDialog from './PoolTypeDialog.vue'
 import SkillCandidateReview from './SkillCandidateReview.vue'
@@ -89,9 +90,7 @@ const operationStatusLabels: Readonly<Record<string, string>> = {
 }
 const operationFailures = computed(() => activeOperationStatus.value === 'partial' ? operationResult.value?.application?.failures ?? [] : [])
 watch(reviewCount, n => { if (n && !manualCount.value) manualMode.value = 'classifications' })
-const activeField = ref<ClassificationField>('types')
 const reserveFields = computed(() => (overview.value?.fields ?? []).filter(field => field.question_count > 0))
-const reserveField = computed(() => reserveFields.value.find(field => field.key === activeField.value) ?? reserveFields.value[0])
 const activeStep = ref<RepairStepKey>('analysis')
 const aiSteps = computed(() => repairStepOrder.map(key => ({ key, meta: repairStepMeta[key],
   count: repairPreview.value?.repair_step_counts?.[key] ?? 0,
@@ -429,10 +428,9 @@ onBeforeUnmount(() => {
         <div v-else class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="缺少的资料"><button v-for="step in aiSteps" :key="step.key" :class="{ 'is-active': currentStep?.key === step.key }" @click="activeStep = step.key"><span>{{ step.meta.title }}</span><small>{{ step.count }} 题</small></button></nav><section v-if="currentStep" class="qb-focus-detail"><h3>{{ currentStep.meta.title }}</h3><p>{{ currentStep.meta.do }}。</p><p class="qb-focus-muted">如果未能补齐，{{ currentStep.meta.miss }}。</p><p v-if="pageLoading" role="status">正在读取本项题目…</p><p v-else-if="pageFailed" role="alert">题目清单暂时无法读取。<AppButton variant="secondary" size="small" @click="loadPage()">重试</AppButton></p><div class="qb-question-chips"><span v-for="item in currentStep.items.slice(0, 8)" :key="item.id">{{ item.paper_title }} · 第 {{ item.question_number }} 题<br><small>{{ item.attention_reason }}</small></span></div><AppButton variant="primary" @click="emit('repair', 'all')">查看 AI 整理清单 · {{ aiCount }} 题</AppButton></section></div>
       </template>
       <template v-else-if="mode === 'reserve'">
-        <p v-if="reserveFields.length" class="qb-reserve-intro">已分析，待匹配分类；无需重复打标。</p>
         <button v-if="hasClassificationReview" class="qb-link app-text-action" @click="setMode('manual'); manualMode = 'classifications'">{{ reviewCount ? '查看 ' + reviewCount + ' 组分类建议' : '查看分类审核记录' }}</button>
         <StatePanel v-if="overview && !reserveFields.length" kind="empty" title="当前没有分类储备" description="AI 没有找到合适词条的题目会先积累在这里。" />
-        <div v-if="reserveFields.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="分类字段"><button v-for="field in reserveFields" :key="field.key" :class="{ 'is-active': field.key === reserveField?.key }" @click="activeField = field.key"><span>{{ field.label }}</span><small>{{ field.question_count }} 题</small></button></nav><section v-if="reserveField" class="qb-focus-detail"><h3>{{ reserveField.label }}储备</h3><p class="qb-focus-muted">{{ reserveField.question_count }} 道不同题目 · {{ reserveField.item_count }} 项记录</p><p v-if="!reserveField.question_count">当前没有待归并的{{ reserveField.label }}。</p><template v-else><AppButton variant="primary" :disabled="reserveFailed || (reserveField.ready_question_count ?? reserveField.question_count) === 0" @click="organizeField(reserveField.key, reserveField.label)">{{ (reserveField.ready_question_count ?? reserveField.question_count) === 0 ? '已分析，等待新证据' : '查看范围并整理' }}</AppButton><p v-if="reserveField.question_count > 60" class="qb-focus-muted">每批最多整理 60 道未审题，其余留待下一批。</p><ul class="qb-evidence-list"><li v-for="item in reserveField.items.slice(0, 12)" :key="item.key"><div><b>{{ item.proposed_name || ('第 '+item.question_number+' 题') }}</b><small>{{ item.paper_title || ('涉及 '+item.question_ids.length+' 道题目') }}</small></div><span>{{ item.reason }}</span></li></ul></template></section></div>
+        <ClassificationReserveComparison v-if="overview && reserveFields.length" :overview="overview" :disabled="reserveFailed" @organize="organizeField" />
       </template>
       <template v-else>
         <p>题目和分析资料已保存。本册技能与前置技能都按正常关联保留。</p>

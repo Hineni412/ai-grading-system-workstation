@@ -113,7 +113,7 @@ export const repairStepMeta: Record<RepairStepKey, { title: string; do: string; 
   types: { title: '补题型缺项', do: '只在七上至九下六册已发布候选中补主题型', keep: '不改判定点与知识点', miss: '六册明确无匹配才进入分类储备' },
   types_junior: { title: '到全初中题型里找', do: '本册及以前册没有合适题型，从七上到九下已有题型中再选一次；选中后挂别册题型', keep: '不改判定点与知识点', miss: '转入「分类储备」' },
   knowledge_points: { title: '补知识点关联', do: '只补缺失的细项知识点；首轮无匹配后自动检查六册', keep: '不改判定点正文', miss: '六册明确无匹配才进入分类储备；漏回或无效返回需核对' },
-  skills: { title: '补关键步骤关联', do: '补尚未关联的解答判定点；首轮无匹配后自动检查六册', keep: '已有本册与前置关联保留', miss: '六册明确无匹配才进入分类储备；客观结果点无需关键步骤' },
+  skills: { title: '补关键步骤关联', do: '核对要求写过程、说明理由或作图的判定点', keep: '已有本册与前置关联保留', miss: '六册均无匹配时进入分类储备。只填结果的小问可留空' },
   attributes: { title: '补五维分类缺项', do: '为首轮明确无匹配的字段检查完整已发布词表', keep: '保留已有标签和允许为空的字段', miss: '完整词表明确无匹配才进入分类储备' },
 }
 export const repairStepParts: Record<RepairStepKey, QuestionRepairPart[]> = {

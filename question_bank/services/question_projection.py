@@ -30,7 +30,7 @@ from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 
 # Bump when the stored projection or its derivation changes.
-PROJECTION_RULES = 14
+PROJECTION_RULES = 15
 _BATCH = 500
 _LOCKS: dict[str, Any] = {}
 _LOCKS_GUARD = threading.Lock()

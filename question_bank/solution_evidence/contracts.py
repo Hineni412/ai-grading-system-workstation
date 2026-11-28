@@ -10,6 +10,13 @@ from question_bank.canonical_hash import canonical_hash
 
 FineTermRole = Literal["direct", "supporting_prerequisite"]
 CoreResolutionStatus = Literal["resolved", "ambiguous", "unmapped"]
+
+
+def requires_key_step(part: Mapping[str, Any]) -> bool:
+    """Only a task that asks for observable work needs a key-step classification."""
+    return part.get("response_mode") not in {"exact_objective", "short_answer_points"}
+
+
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{1,127}$")
 _CORE_KEY = re.compile(r"^(?:kp|ki|sk)_[a-z0-9_]+$")
 _BANNED_SCORE_KEYS = frozenset(

@@ -12,6 +12,7 @@ import sqlite3
 
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key
+from question_bank.solution_evidence.contracts import requires_key_step
 from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node, load_curriculum_catalog
 
 ATTRIBUTES = ('ability', 'method', 'thought', 'model', 'special_type')
@@ -239,7 +240,7 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
                         (curriculum_knowledge_node(link.stable_key) or {}).get('level') == 3
                         for link in existing_links if link.resolution_status == 'resolved'):
                     add('knowledge', pid, part['part_id'], point)
-                if (not entrance and part.get('response_mode') != 'exact_objective'
+                if (not entrance and requires_key_step(part)
                         and pid not in reviews.get(version, {})
                         and not any(link.stable_key.startswith('sk_') and link.resolution_status == 'resolved'
                                     for link in existing_links)):
