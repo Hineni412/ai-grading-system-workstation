@@ -2218,6 +2218,7 @@ def _paired_pdf_answers(content, blocks, layout_pages):
     )
     regions = locate_pdf_question_regions(content, layout_pages=layout_pages, whole_document_is_answer=True)
     table_numbers, positions = set(), {}
+    unassigned_image_pages = set()
     images = extract_pdf_question_images(content, blocks, question_regions=regions, include_answer=False,
         whole_document_is_answer=True, answer_table_numbers=table_numbers, crop_positions=positions,
         unassigned_image_pages=unassigned_image_pages)
@@ -2237,7 +2238,6 @@ def _paired_pdf_answers(content, blocks, layout_pages):
         block["pdf_boundaries_checked"] = PDF_BOUNDARY_REVISION
     add_pdf_layout_issues(blocks, issues)
     return images, table_numbers
-    unassigned_image_pages = set()
 
 
 def _positive_session_id(value: int) -> int:
