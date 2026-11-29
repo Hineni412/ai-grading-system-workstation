@@ -19,7 +19,8 @@ from backend.document_parsing.question_blocks import (
     source_subpart_starts,
 )
 from question_bank.parsers.paper_markup import rich_blocks_plain_text
-from question_bank.parsers.paper_numbering import split_answer_text, split_inline_main_question_paragraphs
+from question_bank.parsers.paper_numbering import IMAGE_MARKER, question_number_key, split_answer_text
+from question_bank.parsers.word_rich_content import split_word_question_paragraphs
 from question_bank.parsers.type_detector import (
     RepeatedQuestionNumberError,
     subq_mark_labels,
@@ -90,20 +91,29 @@ def _check_word_material(block, role, paragraphs, *, saved=False):
 def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_created_file):
     """Map a separate answer document through the existing rich-content parser."""
     from question_bank.importers.docx_importer import import_docx
-    from question_bank.parsers.word_rich_content import map_rich_content_by_number
+    from collections import Counter
+    from question_bank.parsers.word_rich_content import map_rich_content_by_number, partition_ambiguous_floating_images
+
     extracted = import_docx(io.BytesIO(file_bytes), source_name="answer.docx",
-        asset_root=asset_root, asset_root_is_output_dir=True, write_created_file=write_created_file)
-    mapped = map_rich_content_by_number(split_inline_main_question_paragraphs(extracted.rich_paragraphs), source_file="answer.docx")
-    answers = mapped.get("answer") or mapped.get("question") or {}
-    numbers = [str(b["question_id"]).lstrip("Qq") for b in paper_blocks]
+        asset_root=asset_root, asset_root_is_output_dir=True, answer_document=True, write_created_file=write_created_file)
+    paragraphs, candidates = partition_ambiguous_floating_images(split_word_question_paragraphs(extracted.rich_paragraphs))
+    answers = map_rich_content_by_number(paragraphs, source_file="answer.docx", answer_document=True)["answer"]
+    numbers = {question_number_key(str(b["question_id"]).lstrip("Qq")) for b in paper_blocks}
+    located_candidates = [{**c, "source_section": "answer"} for c in candidates
+                          if c["previous_question_id"][1:] in numbers and c["next_question_id"][1:] in numbers]
     result = []
     for block in paper_blocks:
         number = int(str(block["question_id"]).lstrip("Qq"))
         answer = parse_rich_question_blocks(number, [{"text": f"{number}. 题目", "html": f"{number}. 题目"}],
-            answers.get(str(number)) or answers.get(number), {},
+            answers.get(str(number)), {},
             section_type=str(block.get("printed_question_type") or ""), source_only=True)
         if answer:
-            answer["answer_blocks"] = answers.get(str(number)) or answers.get(number) or []
+            answer["answer_blocks"] = answers.get(str(number), [])
+            warnings = [w for p in answer["answer_blocks"] for w in p.get("parse_warnings", ())]
+            if warnings:
+                answer.setdefault("parse_warnings", []).extend(dict.fromkeys(warnings))
+                answer["needs_review"] = True
+                answer["local_answer_trusted"] = False
             _check_word_material(answer, "answer", answer["answer_blocks"])
             question_parts = subq_mark_labels(block.get("question_text", ""))
             answer_text = rich_blocks_plain_text(answer["answer_blocks"])
@@ -125,6 +135,22 @@ def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_c
             f"答案文件有题面未出现的题号：{'、'.join(unmatched)}；请核对原题与答案的对应关系。")
         result[0]["needs_review"] = True
         result[0]["local_answer_trusted"] = False
+    if result:
+        if located_candidates:
+            result[0]["_ambiguous_assets"] = located_candidates
+        # Count displayed occurrences, since an unnumbered picture can reuse a
+        # relationship also used in a numbered answer. The original answer
+        # document is archived with the source and retains every such picture.
+        original = Counter(m["path"] for p in extracted.rich_paragraphs for m in IMAGE_MARKER.finditer(p["text"]))
+        assigned = Counter(m["path"] for b in result for p in b["answer_blocks"] for m in IMAGE_MARKER.finditer(p["text"]))
+        assigned.update(c["path"] for c in located_candidates)
+        unlocated = sum((original - assigned).values())
+        if unlocated:
+            result[0]["unlocated_word_answer_pictures"] = unlocated
+            result[0].setdefault("parse_warnings", []).append(
+                f"答案原件中有 {unlocated} 处配图无法对应题号，已随原答案文件保留，请核对原件。")
+            result[0]["needs_review"] = True
+            result[0]["local_answer_trusted"] = False
     return result
 
 
@@ -234,7 +260,7 @@ def _extract_rich_question_blocks(
     question_text, _ = split_answer_text(extracted.text)
     validate_section_numbering(question_text)
     normalized_paragraphs, ambiguous_assets = partition_ambiguous_floating_images(
-        split_inline_main_question_paragraphs(extracted.rich_paragraphs)
+        split_word_question_paragraphs(extracted.rich_paragraphs)
     )
     content = map_rich_content_by_number(
         normalized_paragraphs,
@@ -269,6 +295,7 @@ def _extract_rich_question_blocks(
             source_only=True,
         )
         if block:
+            block["printed_question_number"] = number_key
             notes = [p["placement_note"] for p in question_map[number_key] if p.get("placement_note")]
             if notes:
                 block["placement_notes"] = notes
@@ -277,7 +304,7 @@ def _extract_rich_question_blocks(
             _check_word_material(block, "answer", source_answers)
             if preserve_preview_xml:
                 from question_bank.services.rich_content_service import strip_leading_question_number
-                block["question_blocks"] = strip_leading_question_number(question_map[number_key], str(number))
+                block["question_blocks"] = strip_leading_question_number(question_map[number_key], number_key)
                 block["answer_blocks"] = strip_leading_question_number(source_answers, str(number))
             apply_printed_section_score(block, section_scores.get(str(number), ""))
             warnings: list[str] = [str(warning) for p in [*(question_map.get(number_key) or []), *source_answers] for warning in p.get("parse_warnings", [])]

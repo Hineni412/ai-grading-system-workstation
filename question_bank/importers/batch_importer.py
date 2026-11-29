@@ -642,11 +642,13 @@ def _import_scanned_paper(
     fingerprint = _file_fingerprint(path)
     answers = _materialize_source_answers(source_answers or {}, asset_root)
     companion_identity = {
-        number: {key: value for key, value in entry.items() if key not in {"pdf_question", "source_question"}}
+        number: {key: value for key, value in entry.items() if key not in {"pdf_question", "source_question", "word_image_decisions"}}
         for number, entry in answers.items()
         if "answer_blocks" in entry and (not ({"pdf_question", "source_question"} & entry.keys())
                                          or (source_answers or {})[number].get("source_file"))
     }
+    if decisions := next((entry["word_image_decisions"] for entry in answers.values() if entry.get("word_image_decisions")), None):
+        companion_identity["word_image_decisions"] = decisions
     if companion_identity:
         # The same paper with a different supplied solution is a distinct input.
         identity = json.dumps(companion_identity, ensure_ascii=False, sort_keys=True)
@@ -1211,7 +1213,7 @@ def _extract_paper(
             add_scan_lines(path, layout)
         return replace(extracted, pdf_layout=layout)
     extracted = import_docx(path, asset_root=asset_root)
-    paragraphs = split_inline_main_question_paragraphs(extracted.rich_paragraphs)
+    paragraphs = split_word_question_paragraphs(extracted.rich_paragraphs)
     return replace(extracted, rich_paragraphs=paragraphs, text="\n".join(str(p["text"]) for p in paragraphs))
 
 
@@ -1536,11 +1538,9 @@ def apply_asset_overrides(
 ) -> ExtractedDocument:
     """Re-apply teacher image ownership decisions before parsing.
 
-    Overrides match extracted image files by content hash.  An ``ignore``
-    override drops the image marker from every paragraph; a ``bind``
-    override moves it to the end of the requested question span in the
-    requested section.  An override whose hash or target question cannot
-    be found leaves the document untouched.
+    Match the saved digest to the extracted bytes. A reviewed Word anchor
+    moves independently of inline uses of the same picture. A bind puts
+    the picture at the end of the selected question or answer span.
     """
     paragraphs = [dict(item) for item in getattr(extracted, "rich_paragraphs", [])]
     if not paragraphs:
@@ -1556,10 +1556,14 @@ def apply_asset_overrides(
             continue
         paths_by_sha256.setdefault(digest, []).append(str(raw_path))
 
+    applied = {}
     for override in overrides:
-        matched_paths = paths_by_sha256.get(
-            str(override.get("sha256") or "").strip().casefold()
-        ) or []
+        digest = str(override.get("sha256") or "").strip().casefold()
+        matched_paths = paths_by_sha256.get(digest) or []
+        if override.get("candidate_id"):
+            raise ValueError("本次图片决定需要对应的来源快照，请从保存的来源入库。")
+        if not matched_paths and Path(extracted.source_file).suffix.lower() == ".docx":
+            raise ValueError("原卷中找不到旧决定对应的图片，请在来源中确认图片位置。")
         if not matched_paths:
             LOGGER.warning("Asset override matched no extracted image; skipped")
             continue
@@ -1580,10 +1584,25 @@ def apply_asset_overrides(
                 target_number,
             )
             continue
-        uncertain = [item for item in partition_ambiguous_floating_images(paragraphs)[1]
-                     if item['path'] in matched_paths]
-        owners = {(item['source_section'], item['previous_question_id'].lstrip('Qq')) for item in uncertain}
-        paragraphs = _remove_image_marker_paths(paragraphs, matched_paths, owners=owners or None)
+        decision = (action, target_section, question_number_key(target_number))
+        if digest in applied:
+            if applied[digest] != decision:
+                raise ValueError("同一图片摘要有不同的绑定决定，请核对图片的原始位置。")
+            continue
+        applied[digest] = decision
+        if Path(extracted.source_file).suffix.lower() == ".docx":
+            occurrences = sum(m["path"] in matched_paths for p in paragraphs
+                              for m in IMAGE_MARKER.finditer(str(p.get("text") or "")))
+            if occurrences != 1:
+                raise ValueError("旧图片决定仅含摘要，无法唯一确定原图位置，请在来源中选择具体图片。")
+        cleaned, uncertain = partition_ambiguous_floating_images(paragraphs, only_paths=set(matched_paths))
+        if len(uncertain) > 1:
+            raise ValueError("同一图片摘要对应多处待核对的浮动图，请核对原卷中的绑定位置。")
+        if uncertain:
+            paragraphs = cleaned
+            matched_paths = [uncertain[0]["path"]]
+        else:
+            paragraphs = _remove_image_marker_paths(paragraphs, matched_paths)
         if action == "bind":
             insert_at = _question_span_end(
                 paragraphs,
@@ -1596,6 +1615,7 @@ def apply_asset_overrides(
                     insert_at,
                     {
                         "text": f"[[IMAGE:{path}]]",
+                        "teacher_bound_image": True,
                         "xml": "",
                         "image_relationships": {},
                     },
@@ -1625,6 +1645,7 @@ def _question_span_end(
     number: str,
 ) -> int | None:
     """Index just past the span of question ``number`` inside ``section``."""
+    number = question_number_key(number.removeprefix("Q").removeprefix("q"))
     positions = _rich_question_positions(paragraphs)
     start = next((index for index, value in positions.items() if value == (section, number)), None)
     if start is None:
@@ -1638,22 +1659,22 @@ def _question_span_end(
 def _remove_image_marker_paths(
     paragraphs: list[dict[str, Any]],
     paths: list[str],
-    *, owners: set[tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     cleaned: list[dict[str, Any]] = []
-    positions = _rich_question_positions(paragraphs) if owners else {}
-    current = None
-    for index, paragraph in enumerate(paragraphs):
-        if ANSWER_HEADING.search(boundary_text(str(paragraph.get('text') or ''))):
-            current = ('answer', '')
-        current = positions.get(index, current)
-        if owners is not None and current not in owners:
+    selected = set(paths)
+
+    def prior_binding(item):
+        return item.get("teacher_bound_image") and any(
+            m["path"] in selected for m in IMAGE_MARKER.finditer(str(item.get("text") or "")))
+
+    replay = any(prior_binding(item) for item in paragraphs)
+    for paragraph in paragraphs:
+        if prior_binding(paragraph):
+            continue
+        if not replay:
+            paragraph = _without_picture_paths(paragraph, selected)
+        if str(paragraph.get("text") or "").strip():
             cleaned.append(paragraph)
-            continue
-        paragraph = _without_picture_paths(paragraph, set(paths))
-        if not str(paragraph.get("text") or "").strip():
-            continue
-        cleaned.append(paragraph)
     return cleaned
 
 

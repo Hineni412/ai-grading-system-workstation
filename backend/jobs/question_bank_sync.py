@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -20,7 +21,7 @@ from backend.config_workspace.publish import (
     config_revision as current_config_revision,
     load_editor_config,
 )
-from backend.config_workspace.sources import ConfigSourceRecord, ConfigSourceService
+from backend.config_workspace.sources import ConfigSourceRecord, ConfigSourceService, WordImageDecisionError
 from backend.exam_intake import INTAKE_REQUIRED_KEY, intake_is_complete, session_intake_details
 from path_manager import resolve_stored_file_path
 from question_bank.current_knowledge import CurrentFineTermResolver, CurrentKnowledgeResolver
@@ -215,13 +216,18 @@ def run_session_question_bank_sync_job(
                 source_path=source_path,
                 source_sha256=source_sha256,
             )
-            source_answers = {}
+            record = None
             if deferred_artifact is not None and analysis_artifact_root is not None:
                 record = ConfigSourceService(Path(analysis_artifact_root)).load_for_generation(
                     session_id=session_id, source_id=deferred_artifact.source_id,
                     source_revision=deferred_artifact.source_revision,
                 )
-                source_answers = record.bank_source_material()
+            elif ref := next((o for o in asset_overrides if o.get("candidate_id")), None):
+                record = ConfigSourceService(upload_config_dir).load(
+                    session_id=session_id, source_id=ref["source_id"], require_active=False)
+            if record is not None and asset_overrides and record.sha256 != source_sha256:
+                raise ValueError("图片决定对应的试卷与本次入库原卷不同。")
+            source_answers, asset_overrides = _bank_import_material(record, asset_overrides, source_path.suffix)
             upload = write_service.stage_upload(
                 filename=source_filename,
                 content=source_bytes,
@@ -454,7 +460,7 @@ def run_session_question_bank_sync_job(
             result.update(outcome="stale", reason=result.get("reason") or _stale_reason(exc), retryable=False)
         else:
             result["outcome"] = _incomplete_sync_outcome(result)
-            result["retryable"] = True
+            result["retryable"] = not isinstance(exc, WordImageDecisionError)
             if isinstance(exc, JobCancellationRequested):
                 result["reason"] = "cancelled"
             else:
@@ -469,13 +475,16 @@ def run_session_question_bank_sync_job(
         if isinstance(exc, JobCancellationRequested) and result["outcome"] != "stale":
             raise JobCancellationRequested(str(exc), result=result) from exc
         if result["outcome"] == "failed":
-            context.store.finish(context.job_id, "failed", error=str(result["failure_code"]), result=result)
+            error = str(exc) if isinstance(exc, WordImageDecisionError) else str(result["failure_code"])
+            context.store.finish(context.job_id, "failed", error=error, result=result)
         else:
             context.report(1.0, "question_bank_sync", str(result["outcome"]))
         return result
 
 
 def _safe_sync_failure_code(exc: Exception) -> str:
+    if isinstance(exc, WordImageDecisionError):
+        return "word_image_decision_unresolved"
     if isinstance(exc, FileNotFoundError):
         return "local_source_file_missing"
     if isinstance(exc, PermissionError):
@@ -1480,6 +1489,8 @@ def run_deferred_question_bank_intake(
             import_result = None
             receipt.clear()
     if not import_result:
+        source_answers, validated_asset_overrides = _bank_import_material(
+            source_record, validated_asset_overrides, Path(clean_filename).suffix)
         write_service = QuestionBankWriteService(
             Path(question_bank_db_path),
             data_root=Path(data_root),
@@ -1510,7 +1521,7 @@ def run_deferred_question_bank_intake(
             question_bank_db_path=Path(question_bank_db_path),
             data_root=Path(data_root),
             write_service=write_service,
-            source_answers=source_record.bank_source_material() if source_record is not None else {},
+            source_answers=source_answers,
         )
         if import_result.get("outcome") == "complete" and _imported_paper_id(import_result):
             receipt["import"] = {key: import_result[key] for key in (
@@ -1752,6 +1763,16 @@ def _rubric_type_overrides(loaded: LoadedEditorConfig) -> dict[str, str]:
     return overrides
 
 
+def _bank_import_material(record, overrides, source_suffix):
+    if record is not None:
+        if overrides and (record.suffix == ".docx" or str(record.answer_safe_filename or "").lower().endswith(".docx")):
+            return record.bank_source_material(asset_overrides=overrides), []
+        return record.bank_source_material(), overrides
+    if overrides and (source_suffix.lower() == ".docx" or any(o.get("candidate_id") for o in overrides)):
+        raise WordImageDecisionError("图片决定缺少可核对的来源快照，请在来源中确认具体图片后重新入库。")
+    return {}, overrides
+
+
 def _asset_overrides(value: object) -> list[dict[str, Any]]:
     if value is None:
         return []
@@ -1793,6 +1814,12 @@ def _asset_overrides(value: object) -> list[dict[str, Any]]:
             )
         else:
             raise ValueError("asset override action is invalid")
+        if any(key in item for key in ("candidate_id", "source_id", "source_revision")):
+            cid, source = str(item.get("candidate_id", "")), str(item.get("source_id", ""))
+            if not re.fullmatch(r"[AP][1-9]\d*", cid) or not re.fullmatch(r"[0-9a-f]{32}", source):
+                raise ValueError("图片决定缺少有效的来源或图片编号。")
+            overrides[-1].update(candidate_id=cid, source_id=source,
+                                 source_revision=_sha256(item.get("source_revision"), "source revision"))
     return overrides
 
 

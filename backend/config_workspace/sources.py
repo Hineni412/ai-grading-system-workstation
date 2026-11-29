@@ -238,7 +238,7 @@ class ConfigSourceRecord:
             raise ConfigSourceParseError("question_count_unconfirmed",
                 f"全卷应有 {expected} 题，实际拆出 {actual} 题{detail}。请核对来源，尚未发送 AI。")
 
-    def bank_source_material(self) -> dict[str, dict[str, Any]]:
+    def bank_source_material(self, *, asset_overrides=()) -> dict[str, dict[str, Any]]:
         """Keep the confirmed source material and original solutions through bank import."""
         from question_bank.parsers.paper_markup import rich_blocks_plain_text
         from question_bank.services.rich_content_service import strip_leading_question_number
@@ -250,10 +250,17 @@ class ConfigSourceRecord:
                           for paragraph in block.get("answer_blocks") or []]
             number = qid.lstrip("Qq")
             material = result.setdefault(number, {})
-            if self.suffix == ".docx" and block.get("question_blocks"):
+            if self.suffix == ".docx" and (block.get("question_blocks") or asset_overrides):
+                stem = block.get("question_html") or block["question_text"]
+                stem_blocks = copy.deepcopy(block.get("question_blocks")) or [{"text": stem}]
+                if asset_overrides and qid in self.private_question_files and not block.get("question_blocks"):
+                    path = self.private_question_files[qid]
+                    if path not in stem:
+                        stem_blocks.append({"text": f"[[IMAGE:{path}]]"})
+                        stem += f"\n[[IMAGE:{path}]]"
                 material["source_question"] = {
-                    "question_id": qid, "question_text": block.get("question_html") or block["question_text"],
-                    "question_blocks": copy.deepcopy(block["question_blocks"]),
+                    "question_id": "Q" + str(block.get("printed_question_number") or number),
+                    "question_text": stem, "question_blocks": stem_blocks,
                 }
             elif self.suffix == ".pdf" and "pdf_regions" in block and qid in self.private_question_files:
                 question = {
@@ -288,6 +295,8 @@ class ConfigSourceRecord:
                     "answer_blocks": paragraphs,
                     "source_file": str(self.private_answer_source_path or ""),
                 })
+        if asset_overrides:
+            _apply_bank_image_decisions(self, result, asset_overrides)
         return result
 
     def public_snapshot(self) -> dict[str, Any]:
@@ -828,7 +837,8 @@ class ConfigSourceService:
                 answer_blocks = separate_docx_answer_blocks(content, blocks,
                     asset_root=parser_root, write_created_file=write_asset)
                 copied, answer_assets = _copy_docx_assets(answer_blocks, source_dir=source_dir,
-                    parser_root=parser_root, registry=registry, filesystem=self._files)
+                    parser_root=parser_root, registry=registry, filesystem=self._files,
+                    existing_candidates=sum(len(b.get("_ambiguous_assets", ())) for b in blocks))
                 by_id = {b["question_id"]: b for b in copied}
                 for block in blocks:
                     answer = by_id.get(block["question_id"], {})
@@ -839,6 +849,8 @@ class ConfigSourceService:
                     if answer.get("parse_warnings"):
                         block.setdefault("parse_warnings", []).extend(answer["parse_warnings"])
                         block["needs_review"] = True
+                    if answer.get("_ambiguous_assets"):
+                        block.setdefault("_ambiguous_assets", []).extend(answer["_ambiguous_assets"])
                     if answer.get("material_issues"):
                         block.setdefault("material_issues", []).extend(answer["material_issues"])
                     qid = str(block["question_id"])
@@ -846,7 +858,8 @@ class ConfigSourceService:
                         assets.setdefault(qid, {"question": None})["answer"] = answer_assets[qid]["answer"]
                     if not answer.get("answer_text") and not answer.get("answer_html"):
                         block["needs_review"] = True
-                if not any(b.get('answer_text') or b.get('answer_html') or b.get('canonical_answer') for b in copied):
+                if not any(b.get("answer_text") or b.get("answer_html") or b.get("canonical_answer")
+                           or b.get("_ambiguous_assets") or b.get("unlocated_word_answer_pictures") for b in copied):
                     raise ConfigSourceParseError('answer_unmatched')
             finally:
                 parser_registry.cleanup()
@@ -1430,8 +1443,8 @@ class ConfigSourceService:
     ) -> tuple[dict[str, Any], ...]:
         """Translate teacher asset decisions into import-time image overrides.
 
-        The question-bank sync re-parses the original document, so decisions
-        are keyed by image content (sha256) instead of by parse-specific ids.
+        Word decisions carry the selected asset ID and the revision that assigned it.
+        The digest remains available for older jobs and other source formats.
         Validation mirrors apply_teacher_decisions.
         """
         known = {question.question_id for question in record.questions}
@@ -1489,6 +1502,9 @@ class ConfigSourceService:
                         "asset_kind": str(decision.asset_kind),
                     }
                 )
+            if record.suffix == ".docx" or str(record.answer_safe_filename or "").lower().endswith(".docx"):
+                overrides[-1].update(candidate_id=candidate_id, source_id=record.source_id,
+                                     source_revision=record.source_revision)
         return tuple(overrides)
 
     def prepare_generation_input(
@@ -2430,6 +2446,7 @@ def _copy_docx_assets(
     parser_root: Path,
     registry: _OwnedFileRegistry,
     filesystem: SecureRootFilesystem,
+    existing_candidates: int = 0,
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, dict[str, str | None]],
@@ -2442,7 +2459,7 @@ def _copy_docx_assets(
         for block in private_blocks
         if isinstance(block, dict)
     }
-    ambiguous_index = 0
+    ambiguous_index = existing_candidates
     for block_index, block in enumerate(private_blocks, start=1):
         question_id = str(block.get("question_id") or "").strip()
         if not _QUESTION_ID.fullmatch(question_id):
@@ -2671,8 +2688,93 @@ def _public_source_assets(
     return assets
 
 
+class WordImageDecisionError(ValueError):
+    """The saved source cannot identify the occurrence a teacher selected."""
+
+
+def _apply_bank_image_decisions(record, material, overrides):
+    """Project the teacher's selected source assets onto the bank's upload copy."""
+    from question_bank.parsers.word_rich_content import picture_occurrences, without_picture_paths
+    from question_bank.parsers.paper_numbering import question_number_key
+
+    root = record.manifest_path.parent
+    catalog = {cid: (item["question_id"][1:], item["asset_kind"], str(root / item["filename"]))
+               for cid, item in _automatic_asset_bindings(record, include_filenames=True).items()}
+    for item in _ambiguous_assets_from_blocks(record.private_blocks):
+        catalog[item["candidate_id"]] = (None, item["source_section"], str(root / item["filename"]))
+
+    digests = {}
+    def image_digest(path):
+        if path not in digests:
+            digests[path] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        return digests[path]
+
+    def section(number, role):
+        entry = material[number]
+        if role == "answer":
+            return entry
+        return entry.get("source_question") or entry["pdf_question"]
+
+    placements = {}
+    for decision in overrides:
+        digest = decision["sha256"]
+        cid = decision.get("candidate_id")
+        if cid:
+            if (decision.get("source_revision") != record.source_revision or decision.get("source_id") != record.source_id
+                    or cid not in catalog or image_digest(catalog[cid][2]) != digest):
+                raise WordImageDecisionError("图片决定与保存的来源修订不一致，请重新打开对应来源。")
+        else:
+            matches = [key for key, (_, _, path) in catalog.items() if image_digest(path) == digest]
+            if len(matches) != 1:
+                raise WordImageDecisionError("旧图片决定仅含摘要，无法唯一确定原图位置，请在来源中选择具体图片。")
+            cid = matches[0]
+            number, role, path = catalog[cid]
+            if number is not None and sum(
+                picture_occurrences(p, path) for p in section(number, role).get(role + "_blocks", ())
+            ) > 1:
+                raise WordImageDecisionError("旧图片决定仅含摘要，无法唯一确定原图位置，请在来源中选择具体图片。")
+        target = None
+        if decision["action"] == "bind":
+            number = question_number_key(str(decision["question_number"]).lstrip("Qq"))
+            if number not in material or decision["asset_kind"] not in ("answer", "question"):
+                raise WordImageDecisionError("图片绑定的目标题号或用途不存在。")
+            target = (number, decision["asset_kind"])
+        if cid in placements and placements[cid] != target:
+            raise WordImageDecisionError("同一来源图片有不同的绑定决定，请核对。")
+        placements[cid] = target
+
+    changed = []
+    for cid, target in placements.items():
+        number, role, path = catalog[cid]
+        if target == (number, role):
+            continue
+        if number is not None:
+            part = section(number, role)
+            if part.get("question_image") == path:
+                part.pop("question_image")
+            blocks_key, text_key = role + "_blocks", role + "_text"
+            blocks = [without_picture_paths(p, {path}) for p in part.get(blocks_key, ())]
+            part[blocks_key] = [p for p in blocks if p["text"].strip() or p.get("xml")]
+            part[text_key] = _IMAGE_PATH_MARKER.sub(
+                lambda m: "" if m["path"] == path else m[0], str(part.get(text_key) or "")).strip()
+        if target:
+            part = section(*target)
+            blocks_key, text_key = target[1] + "_blocks", target[1] + "_text"
+            blocks = part.setdefault(blocks_key, [])
+            if crop := part.pop("question_image", None):
+                blocks.append({"text": f"[[IMAGE:{crop}]]"})
+            marker = f"[[IMAGE:{path}]]"
+            blocks.append({"text": marker})
+            part[text_key] = (str(part.get(text_key) or "") + "\n" + marker).strip()
+        changed.append((cid, image_digest(path), target))
+    if changed:
+        # Only images appended to the same destination depend on selection order.
+        changed.sort(key=lambda placement: placement[2] or ("", placement[0]))
+        next(iter(material.values()))["word_image_decisions"] = changed
+
+
 def _automatic_asset_bindings(
-    record: ConfigSourceRecord,
+    record: ConfigSourceRecord, *, include_filenames: bool = False,
 ) -> dict[str, dict[str, str]]:
     result: dict[str, dict[str, str]] = {}
     asset_index = 0
@@ -2681,7 +2783,15 @@ def _automatic_asset_bindings(
         for asset_kind in ("question", "answer"):
             raw = entry.get(asset_kind)
             values = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
-            for encoded in values:
+            if include_filenames and values:
+                qid = question.question_id
+                files = record.private_question_files if asset_kind == "question" else record.private_answer_files
+                legacy = {qid: {asset_kind: Path(files[qid]).name}} if qid in files else {}
+                names = _question_asset_filenames(source_dir=record.manifest_path.parent, blocks=record.private_blocks,
+                                                 asset_files=legacy, question_id=qid, asset_kind=asset_kind)
+                if len(names) != len(values):
+                    raise ConfigSourceInvalidError()
+            for index, encoded in enumerate(values):
                 if not isinstance(encoded, str) or not encoded:
                     raise ConfigSourceInvalidError()
                 asset_index += 1
@@ -2689,6 +2799,7 @@ def _automatic_asset_bindings(
                     "question_id": question.question_id,
                     "asset_kind": asset_kind,
                     "encoded": encoded,
+                    **({"filename": names[index]} if include_filenames else {}),
                 }
     return result
 

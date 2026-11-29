@@ -21,19 +21,22 @@ from question_bank.parsers.paper_numbering import (
     has_sequential_main_marker,
     main_marker_is_decimal,
     main_marker_starts_block,
+    question_number_key,
+    split_inline_main_question_paragraphs,
 )
 from question_bank.parsers.paper_text import (
     ANSWER_CONTENT_LABEL,
     document_title_hint,
     is_rich_noise_paragraph,
 )
-from question_bank.parsers.type_detector import question_section_type
+from question_bank.parsers.type_detector import RepeatedQuestionNumberError, question_section_type
 
 
 def map_rich_content_by_number(
     rich_paragraphs: list[dict[str, object]],
     *,
     source_file: str | None = None,
+    answer_document: bool = False,
 ) -> dict[str, dict[str, list[dict[str, object]]]]:
     content: dict[str, dict[str, list[dict[str, object]]]] = {"question": {}, "answer": {}}
 
@@ -44,12 +47,16 @@ def map_rich_content_by_number(
         clean_title = re.sub(r'_\d{8}_\d{6}$', '', clean_title).strip()
 
     doc_title = document_title_hint([str(item.get("text") or "") for item in rich_paragraphs])
+    paragraphs = _restore_word_boundary_material([
+        {**paragraph, "source_paragraph": index + 1} for index, paragraph in enumerate(rich_paragraphs)
+    ])
+    if not answer_document:
+        paragraphs = _move_image_only_paragraphs_to_following_question(paragraphs)
     sectioned_paragraphs = _section_rich_paragraphs(
-        _move_image_only_paragraphs_to_following_question(_restore_word_boundary_material([
-            {**paragraph, "source_paragraph": index + 1} for index, paragraph in enumerate(rich_paragraphs)
-        ])),
+        paragraphs,
         clean_title=clean_title,
         doc_title=doc_title,
+        initial_section="answer" if answer_document else "question",
     )
     use_main_markers = {
         "question": has_sequential_main_marker(boundary_text(text) for section, text, _ in sectioned_paragraphs if section == "question"),
@@ -61,10 +68,15 @@ def map_rich_content_by_number(
     }
     current_numbers: dict[str, str | None] = {"question": None, "answer": None}
 
+    seen_numbers: dict[str, dict[str, str]] = {"question": {}, "answer": {}}
+    table_numbers: set[str] = set()
     for section, text, paragraph in sectioned_paragraphs:
         table_answers = answer_table_entries(text)
         if table_answers:
             for number, value, position in table_answers:
+                if number in table_numbers:
+                    raise RepeatedQuestionNumberError(f"答案表中第 {number} 题出现多次，请核对题号。")
+                table_numbers.add(number)
                 content["answer"].setdefault(number, []).append({
                     "text": f"{number}. 【答案】{value}",
                     "answer_source": {"kind": "table", "paragraph": paragraph["source_paragraph"], **position},
@@ -74,6 +86,19 @@ def map_rich_content_by_number(
         # 子层级自动编号（Word 列表 ilvl>0）的段落不当成题目分界。
         if paragraph.get("numbering_level") in (None, 0):
             marker = MAIN_QUESTION_MARKER.match(boundary_text(text))
+            if marker is not None and not main_marker_is_decimal(marker):
+                printed = marker.group("number")
+                key = question_number_key(printed)
+                prior = seen_numbers[section].get(key)
+                if prior is not None:
+                    tail = marker.string[marker.end():].strip()
+                    explicit_answer = section == "answer" and (
+                        ANSWER_CONTENT_LABEL.match(tail) or re.fullmatch(r"[A-Da-d]+[。.]?", tail)
+                    )
+                    if prior != printed or marker.group("ordinal") or marker.group("qprefix") or explicit_answer:
+                        raise RepeatedQuestionNumberError(f"第 {prior} 题与 {printed} 重号，请核对原卷编号。")
+                    paragraph = {**paragraph, "parse_warnings": [*paragraph.get("parse_warnings", []),
+                                 f"第 {printed} 题编号重复，请核对原文题目与答案的边界。"]}
             if marker is not None and not main_marker_starts_block(
                 marker,
                 int(current_numbers[section]) if current_numbers[section] else None,
@@ -87,10 +112,17 @@ def map_rich_content_by_number(
             # 只接受递增编号；倒序/重复的编号段并入当前题，避免污染已有内容。
             if last_number is None or int(number) > int(last_number):
                 current_numbers[section] = number
+                seen_numbers[section][question_number_key(number)] = number
 
         current_number = current_numbers[section]
         if current_number:
-            content[section].setdefault(current_number, []).append(paragraph)
+            key = question_number_key(current_number) if section == "answer" else current_number
+            content[section].setdefault(key, []).append(paragraph)
+
+    # Match by numeric value while retaining the printed spelling as the bank key.
+    content["answer"] = {
+        seen_numbers["question"].get(key, key): paragraphs for key, paragraphs in content["answer"].items()
+    }
 
     for number, paragraphs in content["question"].items():
         stem_blocks: list[dict[str, object]] = []
@@ -174,6 +206,12 @@ def _split_rich_answer_paragraph(
             },
             "floating_image_paths": [path for path in paragraph.get("floating_image_paths", []) if path in paths],
         })
+    if paragraph.get("floating_image_paths"):
+        paths = [m["path"] for m in IMAGE_MARKER.finditer(text)]
+        indexes = _floating_indexes(paragraph, paths)
+        offset = 0
+        for part in parts:
+            offset += _slice_picture_placements(part, part["text"], offset, indexes)
     return parts[0], parts[1]
 
 
@@ -206,26 +244,103 @@ def rich_question_positions(paragraphs: list[dict[str, Any]]) -> dict[int, tuple
     return positions
 
 
-def without_picture_paths(paragraph, paths):
-    """Keep text and formulas while removing the same pictures from text and XML."""
+def _floating_indexes(paragraph, markers):
+    indexes = paragraph.get("floating_image_indexes")
+    if indexes is not None:
+        return set(indexes)
+    # Older records only store paths. Recover the placements when their XML
+    # accounts for the displayed markers in exactly the same order.
+    floating = set(paragraph.get("floating_image_paths") or ())
+    relationships = paragraph.get("image_relationships") or {}
+    if paragraph.get("xml") and relationships:
+        root = parse_xml(paragraph["xml"])
+        sites = [
+            (relationships[rid], _floating_container(node) is not None)
+            for node in root.xpath('.//*[local-name()="blip" or local-name()="imagedata"]')
+            if (rid := node.get(qn("r:embed")) or node.get(qn("r:id"))) in relationships
+        ]
+        if [p for p, _ in sites] == markers:
+            return {i for i, (_, is_float) in enumerate(sites) if is_float}
+    return {i for i, path in enumerate(markers) if path in floating and markers.count(path) == 1}
+
+
+def _floating_container(node):
+    return next((parent for parent in node.iterancestors()
+                 if parent.tag == qn("wp:anchor") or (
+                     parent.tag.endswith("}shape") and "position:absolute" in parent.get("style", "").replace(" ", "")
+                 )), None)
+
+
+def _slice_picture_placements(paragraph, segment, offset, indexes):
+    paths = [m["path"] for m in IMAGE_MARKER.finditer(segment)]
+    local = [i for i in range(len(paths)) if offset + i in indexes]
+    paragraph["floating_image_indexes"] = local
+    paragraph["floating_image_paths"] = list(dict.fromkeys(paths[i] for i in local))
+    return len(paths)
+
+
+def split_word_question_paragraphs(paragraphs):
+    """Carry drawing placement through a text-only split of a Word paragraph."""
+    sources = [dict(p, _word_index=i) for i, p in enumerate(paragraphs)]
+    result = split_inline_main_question_paragraphs(sources)
+    offsets = {}
+    for part in result:
+        i = part.pop("_word_index")
+        source = paragraphs[i]
+        if part["text"] != source["text"] and source.get("floating_image_paths"):
+            paths = [m["path"] for m in IMAGE_MARKER.finditer(source["text"])]
+            offset = offsets.get(i, 0)
+            offsets[i] = offset + _slice_picture_placements(part, part["text"], offset, _floating_indexes(source, paths))
+    return result
+
+
+def picture_occurrences(paragraph, path):
+    """Count visible markers, with XML for snapshots that stored drawings alone."""
+    marked = sum(m["path"] == path for m in IMAGE_MARKER.finditer(str(paragraph.get("text") or "")))
+    relationships = paragraph.get("image_relationships") or {}
+    if marked or path not in relationships.values() or not paragraph.get("xml"):
+        return marked
+    root = parse_xml(paragraph["xml"])
+    return sum(relationships.get(rid) == path for rid in root.xpath(".//@r:embed | .//@r:id"))
+
+
+def without_picture_paths(paragraph, paths, *, floating_only=False):
+    """Remove selected occurrences from both the display text and the Word XML."""
     item = dict(paragraph)
-    text = str(item.get('text') or '')
-    relationships = item.get('image_relationships') or {}
-    if not paths.intersection(relationships.values()) and not any(f'[[IMAGE:{path}]]' in text for path in paths):
+    text = str(item.get("text") or "")
+    markers = [m["path"] for m in IMAGE_MARKER.finditer(text)]
+    relationships = item.get("image_relationships") or {}
+    remove_xml = not floating_only and paths.intersection(relationships.values())
+    if not paths.intersection(markers) and not remove_xml:
         return item
-    for path in paths:
-        text = text.replace(f'[[IMAGE:{path}]]', '')
-    item['text'] = '\n'.join(line for line in text.splitlines() if line.strip())
-    if item.get('xml'):
-        root = parse_xml(item['xml'])
-        for drawing in list(root.xpath('.//w:drawing | .//w:pict')):
-            ids = [node.get(qn('r:embed')) or node.get(qn('r:id'))
-                   for node in drawing.xpath('.//*[local-name()="blip" or local-name()="imagedata"]')]
-            if any(relationships.get(rid) in paths for rid in ids):
-                drawing.getparent().remove(drawing)
-        item['xml'] = tostring(root, encoding='unicode')
-    item['image_relationships'] = {rid: path for rid, path in relationships.items() if path not in paths}
-    item['floating_image_paths'] = [path for path in item.get('floating_image_paths', []) if path not in paths]
+    indexes = _floating_indexes(item, markers)
+    remove = {i for i, path in enumerate(markers) if path in paths and (not floating_only or i in indexes)}
+    if not remove and not remove_xml:
+        return item
+    positions = iter(range(len(markers)))
+    text = IMAGE_MARKER.sub(lambda m: "" if next(positions) in remove else m[0], text)
+    item["text"] = "\n".join(line for line in text.splitlines() if line.strip())
+    remaining = [i for i in range(len(markers)) if i not in remove]
+    used = {markers[i] for i in remaining}
+    retained = {rid for rid, path in relationships.items() if path in used}
+    if item.get("xml"):
+        root = parse_xml(item["xml"])
+        for node in root.xpath('.//*[local-name()="blip" or local-name()="imagedata"]'):
+            rid = node.get(qn("r:embed")) or node.get(qn("r:id"))
+            if relationships.get(rid) not in paths:
+                continue
+            container = _floating_container(node) if floating_only else next(
+                (p for p in node.iterancestors() if p.tag in (qn("w:drawing"), qn("w:pict"))), None)
+            if container is not None and container.getparent() is not None:
+                parent = container.getparent()
+                parent.remove(container)
+                if parent.tag in (qn("w:drawing"), qn("w:pict")) and not len(parent):
+                    parent.getparent().remove(parent)
+        retained = set(root.xpath(".//@r:embed | .//@r:id"))
+        item["xml"] = tostring(root, encoding="unicode")
+    item["image_relationships"] = {rid: p for rid, p in relationships.items() if p not in paths or rid in retained}
+    item["floating_image_indexes"] = [j for j, i in enumerate(remaining) if i in indexes]
+    item["floating_image_paths"] = list(dict.fromkeys(markers[i] for i in remaining if i in indexes))
     return item
 
 
@@ -236,8 +351,11 @@ _LEADING_IMAGE_MARKERS = re.compile(r"^(?:\s*\[\[IMAGE:.+?\]\])+")
 
 def _leading_floating_paths(paragraph):
     prefix = _LEADING_IMAGE_MARKERS.match(str(paragraph.get("text") or ""))
-    return ({match.group("path").strip() for match in IMAGE_MARKER.finditer(prefix[0])}
-            & set(paragraph.get("floating_image_paths") or ())) if prefix else set()
+    if not prefix:
+        return []
+    paths = [m["path"] for m in IMAGE_MARKER.finditer(paragraph["text"])]
+    prefix_count = sum(1 for _ in IMAGE_MARKER.finditer(prefix[0]))
+    return [paths[i] for i in sorted(_floating_indexes(paragraph, paths)) if i < prefix_count]
 
 
 def _restore_word_boundary_material(paragraphs):
@@ -261,11 +379,15 @@ def _restore_word_boundary_material(paragraphs):
                           for path in _leading_floating_paths(item)]
             if len(candidates) == 1 and not any(IMAGE_MARKER.search(str(p.get("text") or "")) for p in next_blocks):
                 source_index, path = candidates[0]
-                cleaned[source_index] = without_picture_paths(cleaned[source_index], {path})
-                inserts.setdefault(following, []).append({
-                    "text": f"[[IMAGE:{path}]]", "images_in_text_order": True,
-                    "placement_note": f"配图挂在第 {number} 题段落上，已按第 {next_number} 题的图示引用归入本题。",
-                })
+                source = cleaned[source_index]
+                paths = [m["path"] for m in IMAGE_MARKER.finditer(source["text"])]
+                same_float_count = sum(paths[i] == path for i in _floating_indexes(source, paths))
+                if same_float_count == 1:
+                    cleaned[source_index] = without_picture_paths(source, {path}, floating_only=True)
+                    inserts.setdefault(following, []).append({
+                        "text": f"[[IMAGE:{path}]]", "images_in_text_order": True,
+                        "placement_note": f"配图挂在第 {number} 题段落上，已按第 {next_number} 题的图示引用归入本题。",
+                    })
         table = str(current[-1].get("text") or "").lstrip()
         if (table.startswith("<table") and not answer_table_entries(table)
                 and _TABLE_REFERENCE.search(next_stem) and not _TABLE_REFERENCE.search(current_text)
@@ -284,6 +406,7 @@ def _restore_word_boundary_material(paragraphs):
 
 def partition_ambiguous_floating_images(
     rich_paragraphs: list[dict[str, object]],
+    *, only_paths: set[str] | None = None,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """Separate uncertain floating pictures without discarding mixed paragraph text.
 
@@ -350,7 +473,7 @@ def partition_ambiguous_floating_images(
                                  for p in rich_paragraphs[next_index:next_end]) if next_index is not None else ''
             owner_reference = bool(figure_reference.search(owner_text))
             next_reference = bool(figure_reference.search(next_text))
-            if (next_index is not None and index in positions and paths == _leading_floating_paths(paragraph)
+            if (next_index is not None and index in positions and paths == set(_leading_floating_paths(paragraph))
                     and owner_reference and next_reference and _leading_floating_paths(rich_paragraphs[next_index])):
                 # Both numbered stems lead with their own floating figure.
                 normalized.append(paragraph)
@@ -359,7 +482,13 @@ def partition_ambiguous_floating_images(
             boundary_review = boundary_picture and (_is_floating_image_only_paragraph(paragraph)
                                                     or not owner_reference or next_reference)
             if next_number and next_number != current_number and (boundary_review or mismatched_reference):
-                for path in sorted(paths):
+                if only_paths is not None:
+                    paths &= only_paths
+                marker_paths = [m["path"] for m in IMAGE_MARKER.finditer(text)]
+                for i in sorted(_floating_indexes(paragraph, marker_paths)):
+                    path = marker_paths[i]
+                    if path not in paths:
+                        continue
                     candidates.append(
                         {
                             "path": path,
@@ -368,8 +497,9 @@ def partition_ambiguous_floating_images(
                             "source_section": section,
                         }
                     )
-                if not _is_floating_image_only_paragraph(paragraph):
-                    normalized.append(without_picture_paths(paragraph, paths))
+                remainder = without_picture_paths(paragraph, paths, floating_only=True)
+                if remainder["text"]:
+                    normalized.append(remainder)
                 continue
         normalized.append(paragraph)
     return normalized, candidates
@@ -435,9 +565,10 @@ def _section_rich_paragraphs(
     *,
     clean_title: str = "",
     doc_title: str | None = None,
+    initial_section: str = "question",
 ) -> list[tuple[str, str, dict[str, object]]]:
     sectioned: list[tuple[str, str, dict[str, object]]] = []
-    section = "question"
+    section = initial_section
 
     for paragraph in rich_paragraphs:
         text = str(paragraph.get("text") or "").strip()

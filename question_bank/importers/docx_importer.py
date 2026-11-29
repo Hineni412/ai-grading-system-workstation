@@ -19,12 +19,18 @@ from docx.text.run import Run
 from question_bank.database.paths import project_data_root
 from question_bank.importers.mathtype import read_equations, replace_equations
 from question_bank.importers.types import ExtractedDocument
+from question_bank.parsers.paper_numbering import MAIN_QUESTION_MARKER, PAREN_QUESTION_MARKER, boundary_text
 from question_bank.parsers.word_rich_content import warn_ambiguous_floating_images
 
 _IMAGE_REL_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
 _IMAGE_MARKER = re.compile(r"\[\[IMAGE:.+?\]\]")
-_NUMBERED_PARAGRAPH = re.compile(r"^[ \t]*(?:\d{1,3}[ \t]*[.．、]|[（(][ \t]*\d{1,3}[ \t]*[）)])")
 _PUBLISHER_FOOTER = re.compile(r"声明\s*[:：].*(?:试题解析著作权|著作权属)")
+
+
+def _has_printed_number(text: str) -> bool:
+    label = boundary_text(text)
+    return bool(MAIN_QUESTION_MARKER.match(label) or PAREN_QUESTION_MARKER.match(label))
+
 
 def _numbering_prefix(paragraph, document, state: dict) -> tuple[str, int | None]:
     """Resolve the visible Word list label, including cancellation and restarts."""
@@ -115,6 +121,7 @@ def import_docx(
     source_name: str | Path | None = None,
     asset_root: str | Path | None = None,
     asset_root_is_output_dir: bool = False,
+    answer_document: bool = False,
     register_created_file: Callable[[Path], None] | None = None,
     write_created_file: Callable[[Path, bytes], None] | None = None,
 ) -> ExtractedDocument:
@@ -144,7 +151,8 @@ def import_docx(
         )
         if record["text"]
     ]
-    rich_paragraphs = _move_floating_image_paragraphs_to_following_question(rich_paragraphs)
+    if not answer_document:
+        rich_paragraphs = _move_floating_image_paragraphs_to_following_question(rich_paragraphs)
     rich_paragraphs = warn_ambiguous_floating_images(rich_paragraphs)
     paragraphs = [str(record["text"]) for record in rich_paragraphs]
     image_paths = list(saved_images.values())
@@ -178,9 +186,12 @@ def _paragraph_record(
     display_paragraph = Paragraph(display_element, paragraph._parent)
     image_relationships: dict[str, str] = {}
     floating_paths: list[str] = []
+    floating_indexes: list[int] = []
+    image_count = 0
     warnings = replace_equations(display_element, (state or {}).get("mathtype", {}))
 
     def render_image(element) -> str:
+        nonlocal image_count
         relationship_id = _image_relationship_id(element)
         if not relationship_id:
             return ""
@@ -214,13 +225,15 @@ def _paragraph_record(
                             node.attrib.pop(key, None)
             if any(_local_name(parent) == "anchor" or (_local_name(parent) == "shape" and "position:absolute" in parent.get("style", "").replace(" ", "")) for parent in element.iterancestors()):
                 floating_paths.append(image_path)
+                floating_indexes.append(image_count)
+            image_count += 1
             return f"[[IMAGE:{image_path}]]"
         warnings.append("有一张配图无法读取或转换，请核对原文件中的图片格式。")
         return "[图片未能读取]"
 
     text = _get_paragraph_rich_text(display_paragraph, render_image=render_image).strip()
     prefix, numbering_level = _numbering_prefix(paragraph, document, state if state is not None else {}) if text else ("", None)
-    if prefix and not _NUMBERED_PARAGRAPH.match(_IMAGE_MARKER.sub("", text).strip()):
+    if prefix and not _has_printed_number(text):
         text = f"{prefix} {text}"
     return {
         "text": text,
@@ -228,6 +241,7 @@ def _paragraph_record(
         "image_relationships": image_relationships,
         "numbering_level": numbering_level,
         "floating_image_paths": list(dict.fromkeys(floating_paths)),
+        **({"floating_image_indexes": floating_indexes} if floating_indexes else {}),
         "images_in_text_order": True,
         "parse_warnings": warnings,
     }
@@ -575,7 +589,7 @@ def _move_floating_image_paragraphs_to_following_question(
     seen_question = False
     for record in rich_paragraphs:
         text = str(record.get("text") or "").strip()
-        is_question_marker = _NUMBERED_PARAGRAPH.match(text) is not None
+        is_question_marker = _has_printed_number(text)
         if is_question_marker:
             seen_question = True
         if is_question_marker and pending_images:

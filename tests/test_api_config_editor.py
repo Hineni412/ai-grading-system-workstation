@@ -1904,7 +1904,8 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     placeholder = BytesIO()
     Image.new("RGB", (36, 35), (255, 255, 254)).save(placeholder, format="PNG")
     title.add_run().add_picture(BytesIO(placeholder.getvalue()))
-    illustrated.add_paragraph("1. 看图计算。")
+    illustrated.add_paragraph("01. 看图计算。")
+    illustrated.add_paragraph("7.64 是图中标出的长度。")
     illustrated.add_picture(BytesIO(picture.getvalue()))
     illustrated.add_paragraph("2. 如图，求三角形的周长。")
     illustrated.add_paragraph("3. 如下表所示，求平均数。")
@@ -1912,7 +1913,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     illustrated.add_paragraph("1. 【答案】2")
     illustrated.add_picture(BytesIO(picture.getvalue()))
     illustrated.add_paragraph("【解析】根据图形可得。")
-    illustrated.add_paragraph("2. 【答案】12")
+    illustrated.add_paragraph("Q2: 【答案】12")
     illustrated.add_picture(BytesIO(picture.getvalue()))
     illustrated.add_paragraph("3. 【答案】5")
     combined = BytesIO()
@@ -1933,6 +1934,8 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     assert reopened_image.json() == shared_image.json()
     image_question = reopened_image.json()["questions"][0]
     assert reopened_image.json()["ambiguous_assets"] == []
+    assert "7.64" in image_question["question_preview"]
+    assert "12" in reopened_image.json()["questions"][1]["answer_preview"]
     assert not image_question["parse_warnings"]
     assert image_question["has_question_asset"] and image_question["has_answer_asset"]
     assert stem_image.status_code == answer_image.status_code == 200
