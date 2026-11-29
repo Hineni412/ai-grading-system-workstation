@@ -8,6 +8,7 @@ const actions = new Set(JSON.parse(actionNames || '[]'))
 const quietMs = 300
 const timeoutMs = 20_000
 const heapIntervalMs = 50
+const rubricPoint = '.rubric-unit-card button[aria-controls="rubric-detail"]'
 const pages = {
   workbench: {
     path: '/workbench',
@@ -20,7 +21,7 @@ const pages = {
   },
   config: {
     path: '/sessions',
-    ready: ['.rubric-part button[aria-label$="点击编辑"]:not(:disabled)'],
+    ready: [rubricPoint],
   },
   grading: {
     path: `/sessions/${sessionId}/grading-run`,
@@ -285,10 +286,11 @@ async function measureButtons(page, measure, open) {
       },
     })
     if (expand) {
-      const edit = part.locator('button[aria-label$="点击编辑"]').first()
-      await measure('config', 'config-expand', () => edit.click(), true, {
+      const point = part.locator(rubricPoint).first()
+      await measure('config', 'config-expand', () => point.click(), true, {
         path: '/sessions',
-        ready: ['.rubric-unit-card__editor:visible'],
+        ready: ['#rubric-detail .rubric-detail__goal'],
+        whenReady: () => expect(point).toHaveAttribute('aria-expanded', 'true', { timeout: timeoutMs }),
       })
     }
   }
@@ -298,8 +300,11 @@ async function measureButtons(page, measure, open) {
       path: '/grading',
       ready: ['[data-testid="review-answer-sheet"]'],
       whenReady: () => page.waitForFunction(() => {
-        const img = document.querySelector('[data-testid="answer-crop-0"]')
-        return !img || (img.complete && img.naturalWidth > 0)
+        const sheet = document.querySelector('[data-testid="review-answer-sheet"]')
+        const frame = sheet?.querySelector('.review-answer-sheet__image-frame')
+        if (frame?.querySelector('[role="status"]')) throw new Error('The first answer image failed to load')
+        const img = frame?.querySelector('[data-testid="answer-crop-0"]')
+        return (img?.complete && img.naturalWidth > 0) || Boolean(frame?.querySelector('p.review-answer-sheet__image-error'))
       }),
     })
   }

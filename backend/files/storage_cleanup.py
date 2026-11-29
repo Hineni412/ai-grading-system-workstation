@@ -6,7 +6,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from backend.files.session_originals import _file_entries, _is_under, storage_category
+from backend.files.session_originals import _file_entries, _is_under
+from backend.files.storage_ledger import storage_category, track_storage_paths
 from backend.ops.journal import OpsJournalError, OpsOperationJournal
 
 CLEANABLE = frozenset({"cache", "reports", "update_copies"})
@@ -100,7 +101,6 @@ def summarize_cleanup(paths: Any, category: str) -> dict:
 
 def clear_category(paths: Any, category: str, *, manager: Any) -> dict:
     from backend.ops.lock import OpsOperationLock
-    from backend.files.storage_ledger import track_storage_paths
     if category not in CLEANABLE:
         raise ValueError("这一分类不提供整类清理。")
     if Path(paths.data_root).is_symlink() or Path(paths.data_root).is_junction():

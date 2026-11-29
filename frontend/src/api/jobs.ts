@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import { isNullableString, isRecord } from './validation'
+import { isNullableString, isRecord, requireSessionId } from './validation'
 
 export const JOB_STATUSES = [
   'queued',
@@ -243,9 +243,7 @@ export async function findLatestJob(
   jobType: string,
   signal?: AbortSignal,
 ): Promise<JobResponse | null> {
-  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
-    throw new Error('Invalid session id')
-  }
+  requireSessionId(sessionId)
   const cleanJobType = jobType.trim()
   if (!cleanJobType) throw new Error('Invalid job type')
   const query = new URLSearchParams({

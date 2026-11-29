@@ -9,6 +9,7 @@ import {
   isPositiveInteger,
   isRecord,
   isStringArray,
+  requireSessionId,
 } from './validation'
 
 export const QUESTION_TYPES = [
@@ -482,11 +483,6 @@ function decodeStrictJob(value: unknown): JobResponse {
     'cancel_requested', 'created_at', 'started_at', 'updated_at', 'finished_at',
   ])) throw new Error('Invalid job response')
   return decodeJobResponse(value)
-}
-
-function requireSessionId(id: number): number {
-  if (!isPositiveInteger(id)) throw new Error('Invalid session id')
-  return id
 }
 
 function requireSourceId(id: string): string {

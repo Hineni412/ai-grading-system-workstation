@@ -1,3 +1,4 @@
+import { requireSessionId } from '../api/validation'
 import { ref } from 'vue'
 
 type ExamReadState = 'idle' | 'loading' | 'ready' | 'empty' | 'error' | 'stale-error'
@@ -42,7 +43,7 @@ export function createExamResourceRead<T>(options: {
     nextSessionId: number,
     request: (signal: AbortSignal) => Promise<T>,
   ): Promise<ExamReadOutcome> {
-    if (!Number.isSafeInteger(nextSessionId) || nextSessionId <= 0) throw new Error('Invalid session id')
+    requireSessionId(nextSessionId)
     controller?.abort()
     const next = new AbortController()
     controller = next

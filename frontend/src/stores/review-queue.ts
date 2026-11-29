@@ -2,7 +2,7 @@ import { computed, ref, watch, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { defineStore } from 'pinia'
 
-import { ApiError } from '../api/errors'
+import { isCancelled } from '../api/errors'
 import { entryQuery, positiveIntegerQuery, scopeQuery, stringQuery } from '../components/review/review-route'
 import type { useSessionStore } from './session'
 import {
@@ -84,16 +84,6 @@ function matchesScope(entry: ResolvedReviewItem, scope: ReviewScope): boolean {
       || entry.score_status === 'failed'
   }
   return entry.score_status === scope
-}
-
-function isCancelled(error: unknown): boolean {
-  return (
-    (typeof error === 'object'
-      && error !== null
-      && 'name' in error
-      && error.name === 'AbortError')
-    || (error instanceof ApiError && error.kind === 'cancelled')
-  )
 }
 
 function loadError(subject: '题目' | '队列', hasContent: boolean): string {

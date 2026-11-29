@@ -298,7 +298,7 @@ def initialize_file_statistics(data_root: Path, *, apply: bool = False) -> dict:
     from contextlib import closing
     from datetime import datetime
     from backend.files.storage_ledger import initialize_storage_ledger, ledger_path
-    from backend.files.session_originals import _overview_entries
+    from backend.files.storage_ledger import iter_storage_entries
     from backend.repositories.access import as_grading_repositories
     from backend.repositories.db_manager import DBManager
 
@@ -308,7 +308,7 @@ def initialize_file_statistics(data_root: Path, *, apply: bool = False) -> dict:
     def failed() -> None:
         nonlocal unreadable
         unreadable += 1
-    for parts, size in _overview_entries(str(root), on_unreadable=failed):
+    for parts, size in iter_storage_entries(str(root), on_unreadable=failed):
         count += 1
         total += size
         path_bytes += len("/".join(parts).encode("utf-8"))

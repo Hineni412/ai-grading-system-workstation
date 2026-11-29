@@ -220,7 +220,7 @@ def render_review_docx(
     document = Document()
     _configure_document(document)
     student = _mapping(snapshot.get("student"))
-    items = _mappings(snapshot.get("items"))
+    items = snapshot_records(snapshot.get("items"))
     paper_id = str(snapshot["paper_instance_id"])
     formula_fallbacks: list[dict[str, Any]] = []
     renderer = SharedWordQuestionRenderer(
@@ -280,7 +280,7 @@ def render_review_docx(
             document,
             strip_question_source_score_blocks(
                 strip_leading_question_number(
-                    _mappings(question.get("rich_question_blocks")),
+                    snapshot_records(question.get("rich_question_blocks")),
                     str(context.get("question_number") or ""),
                 ),
                 question_number=str(context.get("question_number") or ""),
@@ -299,10 +299,10 @@ def render_review_docx(
             _add_run(body, inline_prefix, size=11, bold=True, color=_INK)
             expressions = tuple(
                 math_expression_from_payload(value)
-                for value in _mappings(question.get("math_expressions"))
+                for value in snapshot_records(question.get("math_expressions"))
             )
             if not expressions:
-                images = _mappings(question.get("images"))
+                images = snapshot_records(question.get("images"))
                 fallback_asset = images[0].get("asset_path") if images else None
                 fallback_sha256 = images[0].get("sha256") if images else None
                 expressions = tuple(
@@ -392,6 +392,20 @@ def render_review_docx(
     return tuple(formula_fallbacks)
 
 
+def _footer_qr_rect(width: float, height: float) -> fitz.Rect:
+    top = max(height - 72.0, 0.0)
+    return fitz.Rect(width - 70.0, top, width - 18.0, top + 52.0)
+
+
+def printed_qr_symbol_rect(payload: str, width: float, height: float) -> fitz.Rect:
+    """Bounds of the printed black symbol, excluding the QR image's white border, in PDF points."""
+    box = _footer_qr_rect(width, height)
+    matrix = _qr_matrix(payload)
+    x, y, w, h = cv2.boundingRect(cv2.bitwise_not(matrix))
+    dx, dy = box.width / matrix.shape[1], box.height / matrix.shape[0]
+    return fitz.Rect(box.x0 + x * dx, box.y0 + y * dy, box.x0 + (x+w) * dx, box.y0 + (y+h) * dy)
+
+
 def stamp_frozen_pdf(
     source_pdf: Path,
     output_pdf: Path,
@@ -427,7 +441,8 @@ def stamp_frozen_pdf(
             qr = _qr_png(identity)
             width = float(page.rect.width)
             height = float(page.rect.height)
-            footer_top = max(height - 72.0, 0.0)
+            qr_rect = _footer_qr_rect(width, height)
+            footer_top = qr_rect.y0
             page.draw_rect(
                 fitz.Rect(22.0, footer_top - 3.0, width - 18.0, height - 8.0),
                 color=(1, 1, 1),
@@ -472,7 +487,7 @@ def stamp_frozen_pdf(
                 overlay=True,
             )
             page.insert_image(
-                fitz.Rect(width - 70.0, footer_top, width - 18.0, footer_top + 52.0),
+                qr_rect,
                 stream=qr,
                 overlay=True,
             )
@@ -660,7 +675,7 @@ def inspect_docx(
         rich_text = rich_block_text(
             strip_question_source_score_blocks(
                 strip_leading_question_number(
-                    _mappings(question.get("rich_question_blocks")),
+                    snapshot_records(question.get("rich_question_blocks")),
                     str(context.get("question_number") or ""),
                 ),
                 question_number=str(context.get("question_number") or ""),
@@ -840,7 +855,7 @@ def _add_question_images(
     skip_assets: set[str] | None = None,
 ) -> None:
     payloads: list[bytes] = []
-    for image in _mappings(question.get("images")):
+    for image in snapshot_records(question.get("images")):
         if image.get("role") != "question":
             continue
         resolved = _controlled_asset_path(data_root, str(image.get("asset_path") or ""))
@@ -947,7 +962,7 @@ def _paragraph_bottom_border(paragraph, *, color: str, size: str) -> None:
     borders.append(bottom)
 
 
-def _qr_png(payload: str) -> bytes:
+def _qr_matrix(payload: str):
     params = cv2.QRCodeEncoder_Params()
     params.correction_level = cv2.QRCodeEncoder_CORRECT_LEVEL_M
     # A fixed, slightly roomier symbol avoids OpenCV's data-dependent AUTO
@@ -956,7 +971,7 @@ def _qr_png(payload: str) -> bytes:
     params.version = 6
     encoder = cv2.QRCodeEncoder_create(params)
     image = encoder.encode(payload)
-    image = cv2.copyMakeBorder(
+    return cv2.copyMakeBorder(
         image,
         4,
         4,
@@ -965,8 +980,11 @@ def _qr_png(payload: str) -> bytes:
         cv2.BORDER_CONSTANT,
         value=255,
     )
+
+
+def _qr_png(payload: str) -> bytes:
     image = cv2.resize(
-        image,
+        _qr_matrix(payload),
         None,
         fx=5,
         fy=5,
@@ -1038,7 +1056,7 @@ def training_answer_lines(
     if lines == 0:
         return 0
     criteria = _mapping(_mapping(item.get("criterion_snapshot")).get("criteria"))
-    points = len(_mappings(criteria.get("points")))
+    points = len(snapshot_records(criteria.get("points")))
     return min(12, max(3, 2 * points + 1)) if points else lines
 
 
@@ -1056,7 +1074,8 @@ def _controlled_asset_path(data_root: Path, value: str) -> Path | None:
     return resolved if resolved.is_file() else None
 
 
-def _mappings(value: object) -> list[dict[str, Any]]:
+def snapshot_records(value: object) -> list[dict[str, Any]]:
+    """Read snapshot rows in order, with a shallow copy of each mapping."""
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return []
     return [dict(item) for item in value if isinstance(item, Mapping)]

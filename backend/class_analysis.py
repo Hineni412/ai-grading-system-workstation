@@ -1803,6 +1803,52 @@ def collect_student_error_index(store: Any, session_ids: Iterable[int], *, db: A
     return index
 
 
+def _map_session_error_records(
+    db: Any, state: dict, data: Any, *, sources: list[dict[str, Any]] | None,
+    question_ids: set[str] | None, include_skills: bool,
+) -> dict[int, dict[str, list[dict[str, Any]]]]:
+    prepared = _index_saved_error_records(state, data, sources, question_ids=question_ids)
+    out: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    for student in data.students:
+        mapped = student_error_map(state, student, sources, data, _prepared=prepared)
+        if mapped:
+            out[int(student.student_id)] = mapped
+    if include_skills:
+        _enrich_error_record_skills(data, out, db)
+    return out
+
+
+def diagnosis_session_error_records(
+    db: Any, session_id: int, reports_dir: Path, *, data_root: Path,
+) -> dict[int, dict[str, list[dict[str, Any]]]]:
+    """供诊断读取整场错因。记录不齐或首次读取失败时，用报告入口重新读取。"""
+    try:
+        state = ClassAnalysisStateStore(reports_dir).load(session_id)
+        envelopes = (state or {}).get("error_records") or {}
+        cause = (state or {}).get("cause_analysis") or {}
+        questions = (cause.get("questions") or {}) if isinstance(cause, dict) else None
+        question_ids = (
+            set(envelopes) | set(questions)
+            if isinstance(envelopes, dict) and isinstance(questions, dict) else ()
+        )
+        if question_ids and not state.get("read_error") and all(
+            isinstance(envelopes.get(question_id), dict)
+            and isinstance(envelopes[question_id].get("records"), list)
+            for question_id in question_ids
+        ):
+            from backend.session_analysis import assemble_session_analysis
+
+            data = assemble_session_analysis(
+                db, session_id, data_root=data_root, page_only=True, include_answer_evidence=False,
+            )
+            return _map_session_error_records(
+                db, state, data, sources=[], question_ids=None, include_skills=True,
+            )
+    except Exception:
+        pass
+    return session_error_records(db, session_id, reports_dir, data_root=data_root)
+
+
 def session_error_records(
     db: Any, session_id: int, reports_dir: Path,
     *, data_root: Path | None = None, student_ids: set[int] | None = None,
@@ -1848,15 +1894,9 @@ def session_error_records(
         if student_ids is not None:
             from dataclasses import replace
             data = replace(data, students=[student for student in data.students if student.student_id in student_ids])
-        prepared = _index_saved_error_records(state, data, question_ids=question_ids)
-        out: dict[int, dict[str, list[dict[str, Any]]]] = {}
-        for student in data.students:
-            mapped = student_error_map(state, student, None, data, _prepared=prepared)
-            if mapped:
-                out[int(student.student_id)] = mapped
-        if include_skills:
-            _enrich_error_record_skills(data, out, db)
-        return out
+        return _map_session_error_records(
+            db, state, data, sources=None, question_ids=question_ids, include_skills=include_skills,
+        )
     except Exception:
         LOGGER.warning("load session %s error records failed", session_id, exc_info=True)
         return {}

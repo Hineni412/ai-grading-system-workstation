@@ -27,7 +27,8 @@ def _require_windows() -> None:
         raise SecureFilesystemUnsupportedError()
 
 
-def _is_reparse(path: Path) -> bool:
+def is_reparse_path(path: Path) -> bool:
+    """Inspect a configuration path; propagate inspection errors except missing files."""
     try:
         metadata = os.lstat(path)
     except FileNotFoundError:
@@ -98,7 +99,7 @@ class SecureRootFilesystem:
                 continue
             except OSError:
                 raise SecureFilesystemError("trusted root inspection failed") from None
-            if stat.S_ISLNK(metadata.st_mode) or _is_reparse(component):
+            if stat.S_ISLNK(metadata.st_mode) or is_reparse_path(component):
                 raise SecureFilesystemError(
                     "trusted root contains a reparse point"
                 )
@@ -127,7 +128,7 @@ class SecureRootFilesystem:
                         raise SecureFilesystemError(
                             "trusted root ancestry changed"
                         ) from None
-                    if stat.S_ISLNK(metadata.st_mode) or _is_reparse(component):
+                    if stat.S_ISLNK(metadata.st_mode) or is_reparse_path(component):
                         raise SecureFilesystemError(
                             "trusted root contains a reparse point"
                         )
@@ -176,7 +177,7 @@ class SecureRootFilesystem:
                         raise SecureFilesystemError(
                             "trusted root creation could not be verified"
                         ) from None
-                    if stat.S_ISLNK(created.st_mode) or _is_reparse(component):
+                    if stat.S_ISLNK(created.st_mode) or is_reparse_path(component):
                         raise SecureFilesystemError(
                             "trusted root creation produced a reparse point"
                         )
@@ -237,7 +238,7 @@ class SecureRootFilesystem:
         current = self.root
         for part in relative.parts:
             child = current / part
-            if child.exists() or _is_reparse(child):
+            if child.exists() or is_reparse_path(child):
                 self._validate_static_component(child, directory=True)
                 current = child
                 continue
@@ -532,7 +533,7 @@ class SecureRootFilesystem:
                 if allow_missing_leaf and index == len(parts) - 1:
                     break
                 raise SecureFilesystemError("controlled path component is missing") from None
-            if stat.S_ISLNK(metadata.st_mode) or _is_reparse(current):
+            if stat.S_ISLNK(metadata.st_mode) or is_reparse_path(current):
                 raise SecureFilesystemError("controlled path contains a reparse point")
             if index < len(parts) - 1 and not stat.S_ISDIR(metadata.st_mode):
                 raise SecureFilesystemError("controlled ancestor is not a directory")
@@ -541,7 +542,7 @@ class SecureRootFilesystem:
 
     def _validate_static_component(self, path: Path, *, directory: bool) -> None:
         self._relative(Path(os.path.abspath(str(path))))
-        if _is_reparse(path):
+        if is_reparse_path(path):
             raise SecureFilesystemError("controlled path contains a reparse point")
         if directory and not path.is_dir():
             raise SecureFilesystemError("controlled component is not a directory")

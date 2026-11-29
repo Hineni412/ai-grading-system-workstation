@@ -1,6 +1,6 @@
 import { apiClient } from './client'
 import { JOB_STATUSES, decodeJobResponse, type JobResponse, type JobStatus } from './jobs'
-import { hasExactKeys, isRecord } from './validation'
+import { hasExactKeys, isRecord, requireSessionId } from './validation'
 
 export type UploadBatchState = 'draft' | 'frozen'
 export type GradingMode = 'ai' | 'manual' | 'full_paper' | 'hybrid_batch'
@@ -173,11 +173,6 @@ export interface ScanStudentMatchOption {
   class_name: string | null
   pinyin_initials: string
   pinyin_full: string
-}
-
-function positiveSessionId(value: number): number {
-  if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Invalid session id')
-  return value
 }
 
 function finiteInteger(value: unknown, minimum = 0): value is number {
@@ -433,7 +428,7 @@ export function decodeGradingPlan(value: unknown): GradingPlan {
 }
 
 export function fetchGradingWorkspace(sessionId: number, signal?: AbortSignal): Promise<GradingWorkspace> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading-workspace`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/grading-workspace`, {
     decode: decodeGradingWorkspace, signal,
   })
 }
@@ -442,7 +437,7 @@ export type ScanUploadMode = 'default' | 'replacement' | 'append'
 
 export async function uploadScan(sessionId: number, file: File, mode: ScanUploadMode, batchId: string): Promise<{ duplicate: boolean, file: ScanUploadFile }> {
   const suffix = mode === 'default' ? '' : `&${mode}=true`
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads?expected_batch_id=${encodeURIComponent(batchId)}${suffix}`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads?expected_batch_id=${encodeURIComponent(batchId)}${suffix}`, {
     method: 'POST', rawBody: file, timeoutMs: 120_000,
     headers: {
       'content-type': file.type,
@@ -458,7 +453,7 @@ export async function uploadScan(sessionId: number, file: File, mode: ScanUpload
 export function removeScan(sessionId: number, uploadId: string, batch: ScanUploadBatch, mode: ScanUploadMode): Promise<ScanUploadBatch> {
   const query = new URLSearchParams({ expected_revision: String(batch.revision), expected_batch_id: batch.batch_id })
   if (mode !== 'default') query.set(mode, 'true')
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads/${encodeURIComponent(uploadId)}?${query}`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads/${encodeURIComponent(uploadId)}?${query}`, {
     method: 'DELETE', decode: decodeUploadBatch,
   })
 }
@@ -466,31 +461,31 @@ export function removeScan(sessionId: number, uploadId: string, batch: ScanUploa
 export function clearScans(sessionId: number, batch: ScanUploadBatch, replacement: boolean): Promise<ScanUploadBatch> {
   const query = new URLSearchParams({ expected_revision: String(batch.revision), expected_batch_id: batch.batch_id })
   if (replacement) query.set('replacement', 'true')
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads?${query}`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads?${query}`, {
     method: 'DELETE', decode: decodeUploadBatch,
   })
 }
 
 export function freezeScans(sessionId: number, batch: ScanUploadBatch): Promise<ScanUploadBatch> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads/freeze`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads/freeze`, {
     method: 'POST', body: { expected_revision: batch.revision, expected_batch_id: batch.batch_id }, decode: decodeUploadBatch,
   })
 }
 
 export function startNewScanBatch(sessionId: number): Promise<ScanUploadBatch> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads/new-batch`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads/new-batch`, {
     method: 'POST', decode: decodeUploadBatch,
   })
 }
 
 export function beginScanReplacement(sessionId: number): Promise<ScanUploadBatch> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads/replacement`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads/replacement`, {
     method: 'POST', decode: decodeUploadBatch,
   })
 }
 
 export function cancelScanReplacement(sessionId: number, batchId: string): Promise<void> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads/replacement/cancel?expected_batch_id=${encodeURIComponent(batchId)}`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads/replacement/cancel?expected_batch_id=${encodeURIComponent(batchId)}`, {
     method: 'POST',
     decode(value) {
       if (!isRecord(value) || !hasExactKeys(value, ['cancelled']) || value.cancelled !== true) {
@@ -501,7 +496,7 @@ export function cancelScanReplacement(sessionId: number, batchId: string): Promi
 }
 
 export function commitScanReplacement(sessionId: number, batch: ScanUploadBatch, enhanceImages: boolean): Promise<ScanUploadBatch> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan-uploads/replacement/commit`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan-uploads/replacement/commit`, {
     method: 'POST', body: { expected_revision: batch.revision, expected_batch_id: batch.batch_id,
       enhance_images: enhanceImages }, decode: decodeUploadBatch,
     timeoutMs: 60_000,
@@ -509,17 +504,17 @@ export function commitScanReplacement(sessionId: number, batch: ScanUploadBatch,
 }
 
 export function startPreflight(sessionId: number, enhanceImages: boolean, batchId: string): Promise<JobResponse> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan/analyze`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan/analyze`, {
     method: 'POST', body: { enhance_images: enhanceImages, expected_batch_id: batchId }, decode: decodeJobResponse,
   })
 }
 
 export function fetchPreflight(sessionId: number): Promise<ScanPreflight> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan/preflight`, { decode: decodePreflight })
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan/preflight`, { decode: decodePreflight })
 }
 
 export function fetchScanStudentOptions(sessionId: number): Promise<ScanStudentMatchOption[]> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan/student-options`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan/student-options`, {
     decode(value) {
       if (!isRecord(value) || !hasExactKeys(value, ['items']) || !Array.isArray(value.items)) {
         throw new Error('Invalid scan student options')
@@ -542,7 +537,7 @@ export function fetchScanStudentOptions(sessionId: number): Promise<ScanStudentM
 }
 
 export function fetchGradingPlan(sessionId: number, mode: SelectableGradingMode, signal?: AbortSignal): Promise<GradingPlan> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading/plan`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/grading/plan`, {
     method: 'POST',
     body: { grading_mode: mode },
     signal,
@@ -551,7 +546,7 @@ export function fetchGradingPlan(sessionId: number, mode: SelectableGradingMode,
 }
 
 export function saveScanDecisions(sessionId: number, preflight: ScanPreflight, decisions: ScanDecision[], allowPartialMatches: boolean): Promise<ScanDecisionSaveResult> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/scan/preflight/decisions`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/scan/preflight/decisions`, {
     method: 'PUT', body: { expected_revision: preflight.revision, expected_batch_id: preflight.scan_batch_id,
       decisions, allow_partial_matches: allowPartialMatches },
     decode(value) {
@@ -566,7 +561,7 @@ export function saveScanDecisions(sessionId: number, preflight: ScanPreflight, d
 }
 
 export function startGrading(sessionId: number, plan: GradingPlan, confirmPendingIssues: boolean): Promise<JobResponse> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading/run`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/grading/run`, {
     method: 'POST',
     body: { grading_mode: plan.mode, upload_revision: plan.upload_revision, decision_revision: plan.decision_revision,
       expected_batch_id: plan.scan_batch_id,
@@ -577,23 +572,23 @@ export function startGrading(sessionId: number, plan: GradingPlan, confirmPendin
 
 export function controlGrading(sessionId: number, runId: number, action: 'pause' | 'resume' | 'retry-failed'): Promise<GradingRunSummary | JobResponse> {
   if (action === 'pause') {
-    return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading/runs/${runId}/pause`, {
+    return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/grading/runs/${runId}/pause`, {
       method: 'POST', decode: decodeRun,
     })
   }
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading/runs/${runId}/${action}`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/grading/runs/${runId}/${action}`, {
     method: 'POST', decode: decodeJobResponse,
   })
 }
 
 export function cancelGrading(sessionId: number, runId: number, jobId: number | null): Promise<GradingRunSummary> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading/runs/${runId}/cancel`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/grading/runs/${runId}/cancel`, {
     method: 'POST', body: { job_id: jobId }, decode: decodeRun,
   })
 }
 
 export function supplementGrading(sessionId: number, runId: number): Promise<JobResponse> {
-  return apiClient.request(`/api/sessions/${positiveSessionId(sessionId)}/grading/runs/${runId}/supplement-new-matches`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/grading/runs/${runId}/supplement-new-matches`, {
     method: 'POST', decode: decodeJobResponse,
   })
 }

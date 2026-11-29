@@ -1333,7 +1333,7 @@ def evaluate_intake_completion(
     and ``completeness_error``. Can be re-run on the same result after a
     link step wrote additional fields.
     """
-    from backend.jobs.question_bank_repair import repair_preview
+    from question_bank.services.repair_preview import repair_preview
     from question_bank.services.question_read_service import QuestionBankReadService
     saved_ids = sorted({int(item['question_id']) for item in adoption_results
         if item.get('tag_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}

@@ -53,25 +53,25 @@ def omml_parts(element: ElementTree.Element) -> tuple[str, str] | None:
     return latex, _tree_plain_text(tree)
 
 
-def _local_name(tag: object) -> str:
+def xml_local_name(tag: object) -> str:
     text = str(tag)
     return text.rsplit("}", 1)[-1] if "}" in text else text
 
 
-def _child(element: ElementTree.Element, name: str) -> ElementTree.Element | None:
+def xml_child(element: ElementTree.Element, name: str) -> ElementTree.Element | None:
     for child in element:
-        if _local_name(child.tag) == name:
+        if xml_local_name(child.tag) == name:
             return child
     return None
 
 
 def _children(element: ElementTree.Element, name: str) -> list[ElementTree.Element]:
-    return [child for child in element if _local_name(child.tag) == name]
+    return [child for child in element if xml_local_name(child.tag) == name]
 
 
-def _attribute_value(element: ElementTree.Element, name: str) -> str | None:
+def xml_attribute(element: ElementTree.Element, name: str) -> str | None:
     for key, value in element.attrib.items():
-        if _local_name(key) == name:
+        if xml_local_name(key) == name:
             return str(value)
     return None
 
@@ -90,7 +90,7 @@ def _omml_tree(
     budget[0] -= 1
     if budget[0] <= 0:
         return None
-    name = _local_name(element.tag)
+    name = xml_local_name(element.tag)
 
     if name in _PROPERTY_NAMES:
         return None
@@ -103,25 +103,25 @@ def _omml_tree(
         return _row([_omml_tree(child, depth + 1, budget) for child in element])
     if name == "sSup":
         return _script(
-            _omml_tree(_child(element, "e"), depth + 1, budget),
+            _omml_tree(xml_child(element, "e"), depth + 1, budget),
             None,
-            _omml_tree(_child(element, "sup"), depth + 1, budget),
+            _omml_tree(xml_child(element, "sup"), depth + 1, budget),
         )
     if name == "sSub":
         return _script(
-            _omml_tree(_child(element, "e"), depth + 1, budget),
-            _omml_tree(_child(element, "sub"), depth + 1, budget),
+            _omml_tree(xml_child(element, "e"), depth + 1, budget),
+            _omml_tree(xml_child(element, "sub"), depth + 1, budget),
             None,
         )
     if name == "sSubSup":
         return _script(
-            _omml_tree(_child(element, "e"), depth + 1, budget),
-            _omml_tree(_child(element, "sub"), depth + 1, budget),
-            _omml_tree(_child(element, "sup"), depth + 1, budget),
+            _omml_tree(xml_child(element, "e"), depth + 1, budget),
+            _omml_tree(xml_child(element, "sub"), depth + 1, budget),
+            _omml_tree(xml_child(element, "sup"), depth + 1, budget),
         )
     if name == "f":
-        numerator = _omml_tree(_child(element, "num"), depth + 1, budget)
-        denominator = _omml_tree(_child(element, "den"), depth + 1, budget)
+        numerator = _omml_tree(xml_child(element, "num"), depth + 1, budget)
+        denominator = _omml_tree(xml_child(element, "den"), depth + 1, budget)
         if numerator is None and denominator is None:
             return None
         return {
@@ -130,15 +130,15 @@ def _omml_tree(
             "denominator": denominator or _empty_row(),
         }
     if name == "rad":
-        degree = _omml_tree(_child(element, "deg"), depth + 1, budget)
-        radicand = _omml_tree(_child(element, "e"), depth + 1, budget)
+        degree = _omml_tree(xml_child(element, "deg"), depth + 1, budget)
+        radicand = _omml_tree(xml_child(element, "e"), depth + 1, budget)
         if radicand is None:
             return None
         if degree is not None and _tree_plain_text(degree).strip() in ("", "2", "²"):
             degree = None
         return {"kind": "radical", "degree": degree, "radicand": radicand}
     if name == "d":
-        dpr = _child(element, "dPr")
+        dpr = xml_child(element, "dPr")
         begin = _delimiter_character(dpr, "begChr", "(")
         end = _delimiter_character(dpr, "endChr", ")")
         separator = _delimiter_character(dpr, "sepChr", "")
@@ -178,21 +178,21 @@ def _omml_tree(
         ]
         return {"kind": "matrix", "rows": rows} if rows else None
     if name in ("limLow", "limUpp"):
-        base = _omml_tree(_child(element, "e"), depth + 1, budget)
-        limit = _omml_tree(_child(element, "lim"), depth + 1, budget)
+        base = _omml_tree(xml_child(element, "e"), depth + 1, budget)
+        limit = _omml_tree(xml_child(element, "lim"), depth + 1, budget)
         if name == "limLow":
             return _script(base, limit, None)
         return _script(base, None, limit)
     if name == "nary":
         symbol = "∑"
-        npr = _child(element, "naryPr")
+        npr = xml_child(element, "naryPr")
         if npr is not None:
-            chr_element = _child(npr, "chr")
+            chr_element = xml_child(npr, "chr")
             if chr_element is not None:
-                symbol = _attribute_value(chr_element, "val") or symbol
-        sub = _omml_tree(_child(element, "sub"), depth + 1, budget)
-        sup = _omml_tree(_child(element, "sup"), depth + 1, budget)
-        body = _omml_tree(_child(element, "e"), depth + 1, budget)
+                symbol = xml_attribute(chr_element, "val") or symbol
+        sub = _omml_tree(xml_child(element, "sub"), depth + 1, budget)
+        sup = _omml_tree(xml_child(element, "sup"), depth + 1, budget)
+        body = _omml_tree(xml_child(element, "e"), depth + 1, budget)
         return {
             "kind": "nary",
             "symbol": symbol,
@@ -205,7 +205,7 @@ def _omml_tree(
     fallback_text = "".join(
         node.text or ""
         for node in element.iter()
-        if _local_name(node.tag) == "t"
+        if xml_local_name(node.tag) == "t"
     )
     return {"kind": "text", "text": fallback_text} if fallback_text else None
 
@@ -255,10 +255,10 @@ def _delimiter_character(
 ) -> str:
     if dpr is None:
         return default
-    element = _child(dpr, name)
+    element = xml_child(dpr, name)
     if element is None:
         return default
-    value = _attribute_value(element, "val")
+    value = xml_attribute(element, "val")
     # An explicitly empty value (e.g. endChr="" on equation systems) is a
     # real "no delimiter" choice, not a missing one — mirror the importer.
     return default if value is None else value

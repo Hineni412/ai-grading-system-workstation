@@ -9,6 +9,12 @@ from itertools import groupby
 import fitz  # PyMuPDF — module-level so helper functions can reference it
 from PIL import Image
 
+from question_bank.parsers.paper_numbering import (
+    MAIN_QUESTION_MARKER,
+    line_marker_is_decimal_looking,
+    looks_like_answer_section_heading,
+)
+
 
 def convert_docx_to_pdf_images(docx_bytes: bytes) -> list[bytes]:
     """
@@ -294,8 +300,7 @@ def _native_lines(page, answer_page):
     # Character boxes preserve the actual horizontal starts even with proportional fonts.
     flags = fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES
     native = [line for block in page.get_text("rawdict", flags=flags)["blocks"] for line in block.get("lines", ())]
-    from question_bank.importers.batch_importer import _looks_like_answer_section_heading
-    heading_y = min((line["bbox"][1] for line in native if _looks_like_answer_section_heading(
+    heading_y = min((line["bbox"][1] for line in native if looks_like_answer_section_heading(
         "".join(c["c"] for span in line["spans"] for c in span["chars"]).strip())), default=math.inf)
     for line in native:
         chars = [char for span in line["spans"] for char in span["chars"]]
@@ -592,10 +597,6 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
                                 whole_document_is_answer: bool = False,
                                 original_pdf: bytes | None = None) -> dict:
     """Locate once; text ownership and pixel crops use these same page positions."""
-    from question_bank.importers.batch_importer import (
-        _MAIN_QUESTION_MARKER, _looks_like_answer_section_heading,
-        _line_marker_is_decimal_looking,
-    )
     from question_bank.parsers.type_detector import question_section_type, validate_section_numbering
 
     records, sizes = [], []
@@ -616,16 +617,16 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
                     records.append((pg, box, str(item.get("text") or "").strip()))
             else:
                 records.extend((pg, box, text) for box, text in _native_lines(page, answer_page))
-            answer_page = answer_page or any(_looks_like_answer_section_heading(value)
+            answer_page = answer_page or any(looks_like_answer_section_heading(value)
                                              for _, _, value in records[first_record:])
     footer_indices = _page_footers(records, sizes)
     footers = {pg: [records[i][1] for i in indices] for pg, indices in footer_indices.items()}
     excluded = {i for indices in footer_indices.values() for i in indices}
     records = [record for i, record in enumerate(records) if i not in excluded]
     raw = [(index, int(m.group("number"))) for index, (_, _, value) in enumerate(records)
-           if (m := _MAIN_QUESTION_MARKER.match(value)) and 1 <= int(m.group("number")) <= 99]
+           if (m := MAIN_QUESTION_MARKER.match(value)) and 1 <= int(m.group("number")) <= 99]
     heading = min(((pg, box[1]) for pg, box, text in records
-                   if _looks_like_answer_section_heading(text)), default=None)
+                   if looks_like_answer_section_heading(text)), default=None)
     rows = _answer_rows(records, raw, heading, whole_document_is_answer)
     row_indices = {i for row in rows for i in row}
     # A column requires numbered text on both sides and a visible gutter.
@@ -633,7 +634,7 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
     splits = {}
     for pg, (width, _height) in enumerate(sizes):
         boxes = [records[i][1] for i, _ in raw if records[i][0] == pg and i not in row_indices
-                 and _MAIN_QUESTION_MARKER.sub("", records[i][2]).strip()]
+                 and MAIN_QUESTION_MARKER.sub("", records[i][2]).strip()]
         left = [b for b in boxes if b[0] < width * .35]
         right = [b for b in boxes if b[0] > width * .45]
         if left and right:
@@ -674,7 +675,7 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
     candidates.sort(key=lambda mark: (*mark[0][:2], row_tops.get(mark[2], mark[0][2]),
                                       records[mark[2]][1][0]))
     headings = [position(pg, box) for pg, box, value in records
-                if _looks_like_answer_section_heading(value)]
+                if looks_like_answer_section_heading(value)]
     answer_start = min(headings) if headings and not whole_document_is_answer else None
     ordered = sorted(range(len(records)), key=lambda i: (*position(*records[i][:2]), records[i][1][0]))
     selected = {index for _pos, _qid, index in candidates}
@@ -690,7 +691,7 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
         number = int(qid[1:])
         if number <= previous:
             continue
-        if _line_marker_is_decimal_looking(records[index][2]) and number != previous + 1:
+        if line_marker_is_decimal_looking(records[index][2]) and number != previous + 1:
             continue
         target.append((pos, qid, index))
     end = (len(sizes)-1, int(len(sizes)-1 in splits), sizes[-1][1]) if sizes else (0, 0, 0)
@@ -746,7 +747,7 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
         pos = position(pg, box)
         in_answer = whole_document_is_answer or (answer_start is not None and pos > answer_start)
         used = {qid for _, qid, _ in (a_marks if in_answer and not whole_document_is_answer else q_marks)}
-        if f"Q{n}" not in used and not _line_marker_is_decimal_looking(value):
+        if f"Q{n}" not in used and not line_marker_is_decimal_looking(value):
             side = "答案" if in_answer else "试卷"
             issues.append(f"{side}第 {pg + 1} 页有疑似第 {n} 题的标记，尚未确定归属。")
     return {"records": records, "ordered": ordered, "splits": splits,
@@ -769,7 +770,6 @@ def parse_pdf_question_blocks(
         _ANSWER_BLOCK_LABEL, _ITEM_SCORE, _parse_inline_segment, _question_type_hints_from_section_headings,
         _local_answer_blocks, _local_answer_section_text,
     )
-    from question_bank.importers.batch_importer import _MAIN_QUESTION_MARKER
 
     records, splits = regions["records"], regions["splits"]
     def position(record):
@@ -815,7 +815,7 @@ def parse_pdf_question_blocks(
         if not lines:
             continue
         number = int(qid[1:])
-        lines[0] = f"{number}. " + _MAIN_QUESTION_MARKER.sub("", lines[0], count=1)
+        lines[0] = f"{number}. " + MAIN_QUESTION_MARKER.sub("", lines[0], count=1)
         if answers.get(qid):
             lines += ["【答案】", *answers[qid]]
         block = _parse_inline_segment(number, lines, {}, section_type=hints.get(str(number), ""),

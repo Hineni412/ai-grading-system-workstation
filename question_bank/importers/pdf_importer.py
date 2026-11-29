@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 def embedded_text_usable(text: str) -> bool:
     """A nonempty font map may still yield punctuation garbage instead of text."""
+    # 自定义字体映射产生的伪文字层通常约有 20% 的可读字符，正常中英文排版远高于此。
     chars = [char for char in text if not char.isspace()]
     return bool(chars) and sum(char.isalnum() for char in chars) / len(chars) >= 0.4
 

@@ -48,6 +48,7 @@ from question_bank.training_criteria import (
 )
 
 from .rendering import (
+    PAGE_IDENTITY_VERSION,
     DOCX_MEDIA_TYPE,
     LAYOUT_VERSION,
     PDF_MEDIA_TYPE,
@@ -61,6 +62,7 @@ from .rendering import (
     pdf_page_count,
     prepare_identity_font,
     render_review_docx,
+    snapshot_records,
     stamp_frozen_pdf,
 )
 from .rendering import _file_sha256
@@ -1513,6 +1515,11 @@ class PersonalizedPaperModule:
         return path, media_type
 
     def verify_page_identity(self, value: str) -> dict[str, Any]:
+        identity, _ = self.verify_scan_page(value)
+        return identity
+
+    def verify_scan_page(self, value: str) -> tuple[dict[str, Any], tuple[float, float] | None]:
+        """Verify one frozen row; its size is usable only with the known QR stamp layout."""
         decoded = decode_page_identity(value)
         row = self._instance_row(decoded["paper_instance_id"])
         if (
@@ -1524,7 +1531,7 @@ class PersonalizedPaperModule:
         with connect(self.db_path) as connection:
             page = connection.execute(
                 """
-                SELECT page_identity, page_content_hash, pdf_sha256
+                SELECT page_identity, page_content_hash, pdf_sha256, layout_version, width_points, height_points
                 FROM personalized_paper_pages
                 WHERE paper_instance_id = ? AND page_number = ?
                 """,
@@ -1535,11 +1542,16 @@ class PersonalizedPaperModule:
             ).fetchone()
         if page is None or str(page["page_identity"]) != str(value):
             raise PaperInvalid("page identity is not registered")
+        size = None
+        if decoded["identity_version"] == PAGE_IDENTITY_VERSION and page["layout_version"] == LAYOUT_VERSION:
+            width, height = page["width_points"], page["height_points"]
+            if isinstance(width, (int, float)) and isinstance(height, (int, float)) and 0 < width < height < float("inf"):
+                size = (width, height)
         return {
             **decoded,
             "page_content_hash": str(page["page_content_hash"]),
             "pdf_sha256": str(page["pdf_sha256"]),
-        }
+        }, size
 
     def _prepare_items(
         self,
@@ -1547,7 +1559,7 @@ class PersonalizedPaperModule:
         *,
         paper_instance_id: str,
     ) -> tuple[dict[str, Any], ...]:
-        recommendations = _mappings(student.get("items"))
+        recommendations = snapshot_records(student.get("items"))
         if len(recommendations) > MAX_QUESTIONS:
             raise PaperInvalid("paper exceeds the question limit")
         question_ids = tuple(
@@ -1824,7 +1836,7 @@ class PersonalizedPaperModule:
 
     def _snapshot_for_resume(self, row) -> dict[str, Any]:
         snapshot = load_stored_json(row["snapshot_json"])
-        if _mappings(snapshot.get("items")):
+        if snapshot_records(snapshot.get("items")):
             return snapshot
         draft = self._training_draft(str(row["draft_id"]), int(row["draft_revision"]))
         student = _student_from_draft(draft, str(row["student_id"]))
@@ -2453,14 +2465,14 @@ def _student_from_draft(
     draft: Mapping[str, Any],
     student_id: str,
 ) -> dict[str, Any]:
-    for student in _mappings(draft.get("students")):
+    for student in snapshot_records(draft.get("students")):
         if str(student.get("student_id")) == student_id:
             return student
     raise PaperInvalid("student is not part of the recommendation draft")
 
 
 def _snapshot_items(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
-    items = _mappings(snapshot.get("items"))
+    items = snapshot_records(snapshot.get("items"))
     if not items:
         raise PaperInvalid("paper snapshot has no items")
     return items
@@ -2601,12 +2613,6 @@ _json = canonical_json
 
 def _mapping(value: object) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _mappings(value: object) -> list[dict[str, Any]]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        return []
-    return [dict(item) for item in value if isinstance(item, Mapping)]
 
 
 def _safe_error_code(exc: Exception) -> str:

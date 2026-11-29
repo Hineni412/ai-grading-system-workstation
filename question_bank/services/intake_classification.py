@@ -5,11 +5,11 @@ are allowed; an explicit failed match is different from an absent model result.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
 
+from question_bank.canonical_hash import canonical_hash
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.contracts import requires_key_step
@@ -83,8 +83,7 @@ def scope_proof(field, candidates, *, release_id, taxonomy_revision):
     return {'kind': 'published_field_catalog', 'field': field,
         'graph_release_id': release_id, 'taxonomy_revision': taxonomy_revision,
         'candidate_count': len(rows),
-        'candidate_fingerprint': hashlib.sha256(json.dumps(rows, ensure_ascii=False,
-            sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+        'candidate_fingerprint': canonical_hash(rows),
         'volume_ids': sorted({row['volume_id'] for row in candidates if row.get('volume_id')})}
 
 
@@ -178,7 +177,7 @@ def initial_no_match(connection, question, field, reason, candidates, *, point_i
 
 
 def build_completion_work(db_path, data_root, ids, governance, *, material_images=None, source_materials=None):
-    from backend.jobs.question_bank_repair import load_inputs_by_volume
+    from question_bank.training_criteria.adapters import load_inputs_by_volume
     from question_bank.solution_evidence.part_assessments import load_profiles
     from question_bank.solution_evidence.knowledge_links import load_point_links, reviewed_skill_points
     from question_bank.knowledge_graph_release.repository import load_active_release
@@ -320,8 +319,8 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
     results = []
     qid, version, release = item['question_id'], item['evidence_version_id'], item['graph_release_id']
     if taxonomy_governance is None:
-        from backend.jobs.question_bank_repair import _governance_for
-        taxonomy_governance = _governance_for(db_path)
+        from question_bank.taxonomy.governance import governance_for_database
+        taxonomy_governance = governance_for_database(db_path)
     revision = taxonomy_governance.snapshot()['revision']
     scope_changed = False
     if any(unit['scope'].get('taxonomy_revision') != revision for unit in item['units']):

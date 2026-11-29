@@ -243,7 +243,7 @@ def _projection_store(path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def display_source(bank: sqlite3.Connection) -> str:
-    from backend.jobs.question_bank_repair import REPAIR_ROW_RULES
+    from question_bank.services.repair_preview import REPAIR_ROW_RULES
     from question_bank.services.question_read_service import _taxonomy_generation_token
     return json.dumps([_identity(bank), _data_version(bank, 'materials'), _data_version(bank, 'materials_global'),
                        _taxonomy_generation_token(), REPAIR_ROW_RULES], ensure_ascii=False)
@@ -258,7 +258,7 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
     """
     if _MAINTAINING.get() or active_write_batch(db_path) is not None:
         return
-    from backend.jobs.question_bank_repair import refresh_repair_rows, REPAIR_ROW_RULES
+    from question_bank.services.repair_preview import refresh_repair_rows, REPAIR_ROW_RULES
     from question_bank.services.similar_question_ranker import maintain_similarity
     from question_bank.services.question_read_service import (
         QuestionBankReadService, _ACTIVE_READ_SCOPE, _ActiveQuestionReadScope)

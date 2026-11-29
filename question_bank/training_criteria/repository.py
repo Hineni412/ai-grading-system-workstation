@@ -14,6 +14,7 @@ from typing import Any, Literal
 from weakref import WeakValueDictionary
 
 from backend.llm.usage import is_truncation_finish_reason, response_diagnostics
+from question_bank.canonical_hash import canonical_hash, canonical_json
 from question_bank.database.schema import connect
 from question_bank.atomic_files import write_bytes_atomic
 from question_bank.training_criteria.analysis import (
@@ -615,25 +616,9 @@ class CombinedAnalysisRepository:
             if projection == "tag"
             else "criteria_error_category"
         )
-        serialized = (
-            None
-            if payload is None
-            else json.dumps(
-                payload,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        )
-        stored_payload = (
-            None
-            if serialized is None
-            else (
-                hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-                if projection == "tag"
-                else serialized
-            )
-        )
+        stored_payload = None
+        if payload is not None:
+            stored_payload = canonical_hash(payload) if projection == "tag" else canonical_json(payload)
         owns_connection = connection is None
         with (connect(self.db_path) if owns_connection else nullcontext(connection)) as connection:
             if owns_connection:
@@ -666,8 +651,7 @@ class CombinedAnalysisRepository:
                 previous = load_stored_json(row["projection_payload"])
                 correction = previous.get("question_type_suggestion") if isinstance(previous, Mapping) else None
                 if isinstance(correction, Mapping) and correction.get("action") == "applied":
-                    stored_payload = json.dumps({**(payload or {}), "question_type_suggestion": correction},
-                                                ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                    stored_payload = canonical_json({**(payload or {}), "question_type_suggestion": correction})
             connection.execute(
                 f"""
                 UPDATE question_analysis_items

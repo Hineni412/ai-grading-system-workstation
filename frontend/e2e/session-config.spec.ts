@@ -96,17 +96,8 @@ test('saved configuration runs through upload, preflight, grading, teacher revie
   await downloadButton.click()
   const reportPath = testInfo.outputPath('graded-scores.xlsx')
   await (await downloading).saveAs(reportPath)
-  const verified = execFileSync(process.env.AI_GRADING_REVIEW_PYTHON!, ['-B', '-c',
-    `import sys,json
-from pathlib import Path
-from openpyxl import load_workbook
-from tests.api_e2e.harness import ApiE2EHarness
-book=load_workbook(sys.argv[1], read_only=True, data_only=True)
-rows=list(book['AI与人工分对比'].iter_rows(values_only=True))
-headers=list(rows[2])
-data=[dict(zip(headers,row)) for row in rows[3:] if row[headers.index('学号')]=='SYN-001']
-print(json.dumps({'total':ApiE2EHarness.xlsx_score(Path(sys.argv[1]).read_bytes(),'SYN-001'), 'columns':headers, 'rows':data},ensure_ascii=False))
-book.close()`, reportPath,
+  const verified = execFileSync(process.env.AI_GRADING_REVIEW_PYTHON!, [
+    '-B', 'tools/run_project_module.py', 'tests.api_e2e.harness', '--inspect-score-export', reportPath,
   ], { cwd: '..', encoding: 'utf-8', windowsHide: true })
   expect(JSON.parse(verified)).toEqual({ total: 89,
     columns: ['班级', '学号', '学生姓名', '题号', '满分', 'AI 得分', '人工得分', '最终得分'],

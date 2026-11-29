@@ -27,7 +27,7 @@ class ClassificationReserveInvalid(ValueError):
 
 
 def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
-    from backend.jobs.question_bank_repair import repair_preview
+    from question_bank.services.repair_preview import repair_preview
     from question_bank.database.schema import connect
     preview = repair_preview(read_service, 'all', response_mode='reserve')
     items: list[dict[str, Any]] = []

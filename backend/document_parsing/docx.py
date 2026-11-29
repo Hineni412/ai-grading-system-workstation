@@ -16,10 +16,10 @@ from backend.document_parsing.question_blocks import (
     image_paths_from_rich_text,
     parse_plain_question_blocks,
     parse_rich_question_blocks,
-    rich_blocks_plain_text,
     source_subpart_starts,
-    split_inline_main_question_paragraphs,
 )
+from question_bank.parsers.paper_markup import rich_blocks_plain_text
+from question_bank.parsers.paper_numbering import split_answer_text, split_inline_main_question_paragraphs
 from question_bank.parsers.type_detector import (
     RepeatedQuestionNumberError,
     subq_mark_labels,
@@ -90,7 +90,7 @@ def _check_word_material(block, role, paragraphs, *, saved=False):
 def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_created_file):
     """Map a separate answer document through the existing rich-content parser."""
     from question_bank.importers.docx_importer import import_docx
-    from question_bank.importers.batch_importer import map_rich_content_by_number
+    from question_bank.parsers.word_rich_content import map_rich_content_by_number
     extracted = import_docx(io.BytesIO(file_bytes), source_name="answer.docx",
         asset_root=asset_root, asset_root_is_output_dir=True, write_created_file=write_created_file)
     mapped = map_rich_content_by_number(split_inline_main_question_paragraphs(extracted.rich_paragraphs), source_file="answer.docx")
@@ -202,7 +202,7 @@ def _extract_rich_question_blocks(
     preserve_preview_xml: bool = False,
     read_created_file: Callable[[str], bytes] | None = None,
 ) -> list[dict[str, Any]] | None:
-    from question_bank.importers.batch_importer import (
+    from question_bank.parsers.word_rich_content import (
         map_rich_content_by_number,
         partition_ambiguous_floating_images,
     )
@@ -231,8 +231,7 @@ def _extract_rich_question_blocks(
     )
     if document_text_out is not None:
         document_text_out.append(rich_blocks_plain_text(extracted.rich_paragraphs))
-    from question_bank.importers.batch_importer import _split_answer_text
-    question_text, _ = _split_answer_text(extracted.text)
+    question_text, _ = split_answer_text(extracted.text)
     validate_section_numbering(question_text)
     normalized_paragraphs, ambiguous_assets = partition_ambiguous_floating_images(
         split_inline_main_question_paragraphs(extracted.rich_paragraphs)

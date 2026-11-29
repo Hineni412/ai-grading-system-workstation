@@ -25,6 +25,8 @@ from question_bank.personalized_papers import (
     PersonalizedPaperModule,
 )
 
+from question_bank.personalized_papers.rendering import printed_qr_symbol_rect
+
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_UPLOAD_PAGES = 100
 MAX_PAGE_PIXELS = 25_000_000
@@ -812,23 +814,34 @@ class TrainingSubmissionModule:
         upload_id: str,
         upload_page_number: int,
     ) -> dict[str, Any]:
-        oriented, identity, rotation = _read_page_identity(image)
+        oriented, identity, rotation, corners = _read_page_identity(image)
+        page_size = None
+        issue: str | None = None
+        verified: Mapping[str, Any] | None = None
+        if identity:
+            try:
+                verified, page_size = self.paper_module.verify_scan_page(identity)
+            except (PaperInvalid, ValueError):
+                issue = "invalid_identity"
+        else:
+            issue = "identity_unreadable"
+        height, width = oriented.shape[:2]
+        extra_turns = 0
+        if corners is not None and page_size is not None and identity is not None:
+            extra_turns = _landscape_footer_turns(corners, height, width, identity, page_size)
+        if extra_turns:
+            oriented = np.ascontiguousarray(np.rot90(oriented, extra_turns))
+            rotation = (rotation + 90 * extra_turns) % 360
+        elif _is_portrait_page(image.shape[1], image.shape[0]) and not _is_portrait_page(width, height):
+            # Preserve the original portrait fallback when the frozen stamp cannot prove a correction.
+            oriented, rotation = image, 0
+
         gray = cv2.cvtColor(oriented, cv2.COLOR_BGR2GRAY)
         blur = float(cv2.Laplacian(gray, cv2.CV_64F).var())
         brightness = float(gray.mean())
         contrast = float(gray.std())
         height, width = gray.shape
-        issue: str | None = None
-        verified: Mapping[str, Any] | None = None
-        if identity:
-            try:
-                verified = self.paper_module.verify_page_identity(identity)
-            except (PaperInvalid, ValueError):
-                issue = "invalid_identity"
-        else:
-            issue = "identity_unreadable"
-        ratio = width / max(height, 1)
-        if issue is None and not 0.62 <= ratio <= 0.80:
+        if issue is None and not _is_portrait_page(width, height):
             issue = "severe_crop"
         elif issue in {None, "identity_unreadable"} and (
             blur < 8.0 or contrast < 4.0
@@ -1213,13 +1226,14 @@ def _decode_upload(content: bytes, media_type: str) -> Iterator[np.ndarray]:
         raise InvalidSubmissionUpload("scan file is unreadable") from exc
 
 
-def _read_page_identity(image: np.ndarray) -> tuple[np.ndarray, str | None, int]:
+def _is_portrait_page(width: int, height: int) -> bool:
+    return 0.62 <= width / max(height, 1) <= 0.80
+
+
+def _read_page_identity(image: np.ndarray) -> tuple[np.ndarray, str | None, int, np.ndarray | None]:
     detector = cv2.QRCodeDetector()
     best: tuple[float, np.ndarray, str, int] | None = None
-    original_height, original_width = image.shape[:2]
-    original_is_portrait = (
-        0.62 <= original_width / max(original_height, 1) <= 0.80
-    )
+    best_full_page_read = None
     for turns, degrees in ((0, 0), (1, 90), (2, 180), (3, 270)):
         candidate = np.ascontiguousarray(np.rot90(image, turns))
         height, width = candidate.shape[:2]
@@ -1278,9 +1292,9 @@ def _read_page_identity(image: np.ndarray) -> tuple[np.ndarray, str | None, int]
                     break
             if not value:
                 continue
-            portrait = 0.62 <= width / max(height, 1) <= 0.80
+            portrait = _is_portrait_page(width, height)
             if portrait and position_score >= 2.5:
-                return candidate, str(value), degrees
+                return candidate, str(value), degrees, None
             score = position_score + (
                 10.0 if portrait else 0.0
             )
@@ -1293,16 +1307,45 @@ def _read_page_identity(image: np.ndarray) -> tuple[np.ndarray, str | None, int]
                 )
             if best is None or score > best[0]:
                 best = (score, candidate, str(value), degrees)
+                best_full_page_read = (points, attempt.shape[:2]) if position_score == 0 else None
             break
     if best is None:
-        return image, None, 0
-    best_height, best_width = best[1].shape[:2]
-    best_is_portrait = (
-        0.62 <= best_width / max(best_height, 1) <= 0.80
-    )
-    if original_is_portrait and not best_is_portrait:
-        return image, best[2], 0
-    return best[1], best[2], best[3]
+        return image, None, 0, None
+    _, candidate, identity, degrees = best
+    height, width = candidate.shape[:2]
+    corners = None
+    if best_full_page_read is not None and width > height:
+        points, (read_height, read_width) = best_full_page_read
+        if points is not None and points.size == 8:
+            # TL, TR, BR, BL are pixel centres in the possibly enlarged full-page attempt.
+            corners = (points.reshape(4, 2) + 0.5) * (width / read_width, height / read_height) - 0.5
+    return candidate, identity, degrees, corners
+
+
+def _landscape_footer_turns(
+    corners: np.ndarray, height: int, width: int, identity: str, page_size: tuple[float, float],
+) -> int:
+    """Match all four active-symbol corners against the frozen portrait page in raster pixels."""
+    if not _is_portrait_page(height, width):
+        return 0
+    page_width, page_height = page_size
+    # After a quarter turn, height is the upright raster width; allow raster rounding only.
+    scale = min(height / page_width, width / page_height)
+    if max(height - scale * page_width, width - scale * page_height) > 1:
+        return 0
+    rect = printed_qr_symbol_rect(identity, page_width, page_height)
+    expected = np.array(((rect.x0, rect.y0), (rect.x1, rect.y0),
+                         (rect.x1, rect.y1), (rect.x0, rect.y1)))
+    expected = expected * (height / page_width, width / page_height) - 0.5
+    x, y = corners.T
+    for turns, rotated in (
+        (1, np.column_stack((y, width - 1 - x))),
+        (3, np.column_stack((height - 1 - y, x))),
+    ):
+        # One native pixel covers boundary rasterization and QR corner localization.
+        if np.all(np.abs(rotated - expected) <= 1.0):
+            return turns
+    return 0
 
 
 def _difference_hash(gray: np.ndarray) -> str:

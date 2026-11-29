@@ -11,6 +11,8 @@ from collections.abc import AsyncIterable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from path_manager import is_reparse_point
+
 
 class OpsArchiveInvalid(ValueError):
     pass
@@ -132,7 +134,7 @@ def extract_validated_zip(
         allowed_roots=allowed_roots,
     )
     root = Path(destination)
-    if root.exists() and (_is_reparse_point(root) or not root.is_dir()):
+    if root.exists() and (is_reparse_point(root) or not root.is_dir()):
         raise OpsArchiveInvalid("unsafe_destination")
     root.mkdir(parents=True, exist_ok=True)
     resolved_root = root.resolve()
@@ -174,7 +176,7 @@ async def stage_zip_upload(
         if not _UPLOAD_ID_RE.fullmatch(upload_id):
             raise OpsArchiveInvalid("invalid_upload_id")
         root = Path(staging_root)
-        if root.exists() and (_is_reparse_point(root) or not root.is_dir()):
+        if root.exists() and (is_reparse_point(root) or not root.is_dir()):
             raise OpsArchiveInvalid("unsafe_upload_root")
         root.mkdir(parents=True, exist_ok=True)
         final_path = root / f"{upload_id}.zip"
@@ -245,23 +247,13 @@ def _reject_reparse_chain(path: Path, root: Path) -> None:
     root = root.resolve()
     current = Path(path)
     while True:
-        if _is_reparse_point(current):
+        if is_reparse_point(current):
             raise OpsArchiveInvalid("unsafe_destination")
         if current.resolve() == root:
             return
         if current.parent == current:
             raise OpsArchiveInvalid("unsafe_destination")
         current = current.parent
-
-
-def _is_reparse_point(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        attributes = getattr(path.lstat(), "st_file_attributes", 0)
-        return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
-    except OSError:
-        return False
 
 
 __all__ = [

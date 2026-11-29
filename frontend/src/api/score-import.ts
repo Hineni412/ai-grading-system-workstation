@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import { isRecord, isNullableString } from './validation'
+import { isRecord, isNullableString, requireSessionId } from './validation'
 
 export type ScoreImportSheetKind = 'scores' | 'options' | 'unrecognized'
 
@@ -507,13 +507,6 @@ function decodeState(value: unknown): ScoreImportState {
     receipt: value.receipt === null ? null : decodeReceipt(value.receipt),
     has_results: value.has_results,
   }
-}
-
-function requireSessionId(sessionId: number): number {
-  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
-    throw new Error('Invalid session id')
-  }
-  return sessionId
 }
 
 export function fetchScoreImportState(

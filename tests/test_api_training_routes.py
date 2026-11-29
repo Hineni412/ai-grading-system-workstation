@@ -781,7 +781,21 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         )
     )
 
-    shuffled = (pages[1], training_submissions__rotate_png(pages[0]))
+    # A proportional top/left crop keeps the A4 aspect and the entire footer QR.
+    first_page = cv2.imdecode(numpy.frombuffer(pages[0], numpy.uint8), cv2.IMREAD_COLOR)
+    height, width = first_page.shape[:2]
+    cropped = first_page[int(height * 0.24):, int(width * 0.24):]
+    scan = module._analyze_page(
+        cv2.rotate(cropped, cv2.ROTATE_90_CLOCKWISE),
+        batch_id=batch["batch_id"], upload_id="TEST-proportional-crop", upload_page_number=1,
+    )
+    assert scan["verified"]["page_number"] == 1
+    assert scan["issue_code"] == "severe_crop"
+
+    shuffled = (
+        training_submissions__rotate_png(pages[1], cv2.ROTATE_90_COUNTERCLOCKWISE),
+        training_submissions__rotate_png(pages[0], cv2.ROTATE_90_CLOCKWISE),
+    )
     for index, content in enumerate(shuffled, start=1):
         batch = module.ingest(
             str(batch["batch_id"]),
@@ -812,7 +826,18 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         )
     ] == [1, 2]
     assert all(page["state"] == "assigned" for page in batch["pages"])
-    assert any(page["rotation_degrees"] != 0 for page in batch["pages"])
+    def check_orientations(owner, received, expected_degrees):
+        # Stored angles count counterclockwise degrees from the uploaded pixels.
+        assert {p["page_number"]: p["rotation_degrees"] for p in received["pages"]} == expected_degrees
+        for page in received["pages"]:
+            saved = owner.page_artifact_path(page["scan_page_id"]).read_bytes()
+            original = pages[page["page_number"] - 1]
+            assert numpy.array_equal(
+                cv2.imdecode(numpy.frombuffer(saved, numpy.uint8), cv2.IMREAD_COLOR),
+                cv2.imdecode(numpy.frombuffer(original, numpy.uint8), cv2.IMREAD_COLOR),
+            )
+
+    check_orientations(module, batch, {1: 90, 2: 270})
     page_id = str(batch["pages"][0]["scan_page_id"])
     page_path = module.page_artifact_path(page_id)
     old_root = Path(data_root.anchor) / "TEST-former-installation" / "user_data"
@@ -991,8 +1016,9 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         batch["batch_id"],
     ]
 
-    # Manual judging: same submission data, no model call, points locked by hand.
-    for index, content in enumerate(shuffled, start=1):
+    # The reopened module receives the same work, with page one upside down.
+    manual_pages = (pages[1], training_submissions__rotate_png(pages[0], cv2.ROTATE_180))
+    for index, content in enumerate(manual_pages, start=1):
         another = restarted.ingest(
             str(another["batch_id"]),
             training_submissions__upload(
@@ -1002,6 +1028,7 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
             BytesIO(content),
         )
     assert another["status"] == "ready"
+    check_orientations(restarted, another, {1: 180, 2: 0})
     manual_submission = str(another["submissions"][0]["submission_id"])
     manual = assessment.start_manual(manual_submission, 1)
     assert gateway.calls == 1
@@ -1332,6 +1359,7 @@ def training_submissions__cancel_paper_batch(paper, draft, original, client, mon
 
 
 def training_submissions__freeze(paper, draft, client, monkeypatch, wrong_docx):
+    import hashlib
     import sqlite3
     from question_bank.personalized_papers import module as paper_module
 
@@ -1340,7 +1368,17 @@ def training_submissions__freeze(paper, draft, client, monkeypatch, wrong_docx):
     def stop_render(*args, **kwargs):
         raise OSError("synthetic layout interruption")
 
+    # This real QR pattern decodes only in a landscape full-page attempt on OpenCV 4.13.
+    fixed_instance_id = hashlib.sha256(b"severe-crop-389").hexdigest()
+    original_hash = paper_module._hash_payload
+
+    def fixture_hash(payload):
+        if payload.get("kind") == "personalized-paper-instance":
+            return fixed_instance_id
+        return original_hash(payload)
+
     with monkeypatch.context() as patch:
+        patch.setattr(paper_module, "_hash_payload", fixture_hash)
         patch.setattr(paper_module, "render_review_docx", stop_render)
         failed = client.post(prefix, json=body)
     assert failed.status_code == 503, failed.text
@@ -1352,6 +1390,7 @@ def training_submissions__freeze(paper, draft, client, monkeypatch, wrong_docx):
         ).fetchall()
     assert len(saved) == 1
     original_id = saved[0]["paper_instance_id"]
+    assert original_id == fixed_instance_id
     assert isinstance(saved[0]["snapshot_json"], bytes)
 
     reopened = PersonalizedPaperModule(
@@ -1468,9 +1507,9 @@ def training_submissions__upload(
     )
 
 
-def training_submissions__rotate_png(content: bytes) -> bytes:
+def training_submissions__rotate_png(content: bytes, rotation: int) -> bytes:
     image = cv2.imdecode(numpy.frombuffer(content, dtype=numpy.uint8), cv2.IMREAD_COLOR)
-    rotated = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+    rotated = cv2.rotate(image, rotation)
     success, encoded = cv2.imencode(".png", rotated)
     assert success
     return bytes(encoded)

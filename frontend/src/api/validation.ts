@@ -40,6 +40,11 @@ export function isRevision(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256
 }
 
+export function requireSessionId(id: number): number {
+  if (!isPositiveInteger(id)) throw new Error('Invalid session id')
+  return id
+}
+
 export function normalizedQuestionIds(values: readonly number[]): number[] {
   const result: number[] = []
   const seen = new Set<number>()

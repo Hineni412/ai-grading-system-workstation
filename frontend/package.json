@@ -13,7 +13,7 @@
     "build": "npm run typecheck && npm run build-only",
     "build-only": "vite build --configLoader runner && node scripts/check-js-bundle-budget.mjs",
     "preview": "vite preview --host 127.0.0.1",
-    "lint": "eslint .",
+    "lint": "eslint . && node scripts/check-import-graph.mjs",
     "typecheck": "vue-tsc --noEmit --incremental false -p tsconfig.node.json && vue-tsc --noEmit --incremental false -p tsconfig.app.json && vue-tsc --noEmit --incremental false -p tsconfig.vitest.json",
     "test": "vitest run --configLoader runner",
     "test:editor": "node --test ../components/answer_region_editor/editor_core.test.mjs",

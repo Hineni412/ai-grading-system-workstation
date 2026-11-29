@@ -4,6 +4,11 @@
 
 ## 选择验证范围
 
+- 改变 Python 模块依赖后运行 `python tools/check_architecture.py`。CI 检查应用、集成及更新工具运行模块中，模块体直接声明的本仓库导入是否成环。用 `--dot top-level` 导出该图，或用 `--dot all` 加入条件分支、函数体和类型注解专用导入。箭头从调用模块指向导入目标。CI 同时检查题库模块的全部静态导入，发现直接依赖后台任务、HTTP 路由层或阅卷存储时失败。同一检查覆盖函数内导入。考试 Word 入口、Word 段落读取与图文归属模块、MinerU 解析器都不能反向导入批量导入器，批量导入器与考试分题模块不能互相导入，整卷文本、答案和可见文字从题库解析层读取。后台维护调度不能反向导入题库写服务。复核仓储不能反向依赖复核服务。学期诊断通过考试错因读取入口取结果，不直接依赖考试内部的学生数据组装模块。动态导入与实际调用时序需单独核对。
+
+- 安装项目依赖后，同一命令在合成环境实际导入文件台账、空间维护调度和题库补齐预览，核对包初始化或按需导出是否提前加载后台任务、阅卷存储或 API。按场次汇总和实际处理任务时可以在函数内加载相应模块。同一合成进程还用仓内 PDF 样例和单独的参考答案完成考试分题，检查该入口能否独立于题库批量导入器运行。
+- 调查跨文件重复时运行 `python tools/check_architecture.py --duplicate-functions`。输出同一批运行包中至少 32 个语法节点的相同函数体及行号，供核对真实调用与语义。
+- 前端 `npm run lint` 同时检查应用 TypeScript 与 Vue 脚本之间的静态运行时导入环。在 `frontend/` 执行 `node scripts/check-import-graph.mjs --dot` 可导出依赖图。
 - 文档和设置只检查内容、格式与引用，入口为 `tools/check_documentation.py`。仓库文件链接使用相对路径，不依赖本机盘符或目录。提交云端前，在仅含 Git 已跟踪文件的隔离副本中复查同一入口，避免本机临时文件掩盖失效引用；历史记录可以写临时脚本名，不能把它当作随源码分发的链接。
 - 文案与布局检查相关页面和受影响操作，窗口尺寸按下文“界面验收范围”选择，不新增自动测试。
 - 功能修复先重现原操作，再运行覆盖实际故障的现有用例。新增条件见 `AGENTS.md` 收尾一节。
@@ -57,7 +62,7 @@
 单独运行这组检查：
 
 ~~~powershell
-& .\runtime\python\python.exe -m pytest -q tests/test_api_config_editor.py::test_put_saves_once_preserves_source_and_rejects_stale_revision
+& .\runtime\python\python.exe tools/run_project_module.py pytest -q tests/test_api_config_editor.py::test_put_saves_once_preserves_source_and_rejects_stale_revision
 ~~~
 
 ## 自动测试入口
@@ -130,7 +135,7 @@ Python 静态检查只启用 Ruff 的 `F821`，定位到使用未定义或未导
 
 | 指标 | 测量方式 |
 |---|---|
-| 内容就绪 | 从发出点击或导航指令开始，到页面可见的关键内容就绪并完成绘制。工作台看当前和最近考试，成绩中心看班级对比与题目得分率，考试配置看可编辑的评分依据，考试批改看复核摘要 |
+| 内容就绪 | 从发出点击或导航指令开始，到页面可见的关键内容就绪并完成绘制。工作台看当前和最近考试，成绩中心看班级对比与题目得分率，考试配置看可展开的评分点，考试批改看复核摘要 |
 | 请求稳定 | 记录内容就绪和本轮最后一个 API 请求结束中较晚的时间。任务通知长连接以收到响应头为连接就绪时间。连续 300 毫秒没有待完成请求后确认，观察窗口本身不计入耗时 |
 | 内存 | 后端读取 Windows 工作集和私有内存。浏览器读取页面脚本的 JS 堆。两端约每 50 毫秒采样，记录每项操作的起始、峰值和结束。短暂峰值可能落在两次采样之间，JS 堆也不包含浏览器的全部内存 |
 | 请求 | 使用浏览器网络计时，保留 API 的路径模板、状态、耗时和响应大小。任务通知长连接记录建立耗时，响应大小留空。取消时如缺少网络计时，用收到请求事件的时间估计 |
@@ -158,6 +163,8 @@ $examNumber = Read-Host '输入考试编号'
 & .\runtime\python\python.exe -B tools\run_performance.py measure --real-session $examNumber --label real-before --actions all --target-ms 500
 ```
 
+从隔离工作树启动时，测量前端、合成考试准备程序和两个测量服务都使用该工作树的源码。
+
 真实模式从只读连接备份阅卷库和题库，复制页面所需的评分依据、答卷、报告、题库文件及已保存的展示资料到 `.test-runs/`。报告资料包含保存的错因、个人报告、报告核对记录和旧版报告索引。采集、构建和准备副本都在页面计时之前完成。各轮从本次采集的同一份资料启动，使用独立端口和新的浏览器。测量服务只接收页面读取请求，数据库连接和文件写入限定在临时目录内。后台任务未注册，页面请求限定在本机测量地址。正式服务可以继续运行。
 
 真实测量的报告保存考试规模、资料修订摘要和请求路径模板。学生姓名、答卷正文和请求参数留在临时副本及测量进程中，测量结束后清理。优化后用同一考试编号和参数再次运行，比较命令会核对资料修订摘要。
@@ -166,7 +173,7 @@ $examNumber = Read-Host '输入考试编号'
 
 ### 测页内按钮
 
-`--actions` 在四页测量之后增加指定的点击操作。每个操作在对应页面就绪后开始计时，以表内的目标内容作为完成条件。需要顺带测全部已配置的按钮时，用 `--actions all`。场次内容不足时，选择该场有对应入口的操作。
+`--actions` 在四页测量之后增加指定的点击操作。每个操作在对应页面就绪后开始计时，以表内的目标内容作为完成条件。需要顺带测全部已配置的按钮时，用 `--actions all`。场次内容不足时，选择该场有对应入口的操作。例如“按关键步骤”需要有可汇总的关键步骤。每份报告记录配置页以可展开评分点为就绪条件。比较命令会区分以往等待编辑控件的报告，包含只测四页的运行。
 
 | 参数 | 点击 | 完成条件 |
 |---|---|---|
@@ -176,8 +183,8 @@ $examNumber = Read-Host '输入考试编号'
 | `results-details` | 成绩中心“成绩明细” | 首行学生成绩出现 |
 | `results-report` | 成绩中心“AI 整理” | 整理范围和用量预估读取完成 |
 | `config-jump` | 滚到大纲底部后，最靠后的可点击题目 | 目标题标题滚到可见范围 |
-| `config-expand` | 目标题的第一个评分点 | 对应编辑区出现 |
-| `grading-question` | 考试批改的第一张题号卡 | 单题复核首份答卷出现，图像可用时等图像载入 |
+| `config-expand` | 目标题的第一个评分点 | 所选评分点已展开，详情区显示该评分点 |
+| `grading-question` | 考试批改的第一张题号卡 | 单题复核首份答卷的图片加载完成，或页面已明确提示原卷已清理；图片加载失败会使该次测量失败 |
 
 ```powershell
 & .\runtime\python\python.exe -B tools\run_performance.py measure --real-session $examNumber --label real-diagnose --samples 1 --actions results-diagnosis config-expand grading-question --diagnose
@@ -186,6 +193,10 @@ $examNumber = Read-Host '输入考试编号'
 维护人员可在 [浏览器测量脚本](../../frontend/scripts/measure-pages.mjs) 增加进入页面、点击和等待目标内容的步骤，并在[报告名称](../../tools/performance/page_report.py)登记该操作。耗时、内存、请求和比较共用现有采集方式。保存、改分或提交模型任务的流程用合成环境的相应测试验证。
 
 ## 隔离规则
+
+主目录使用 `.\runtime\python\python.exe`。直接位于项目 `.test-runs/` 下的 worktree 可使用 `..\..\runtime\python\python.exe tools/run_test_suite.py browser`。在该 worktree 通过 npm 运行浏览器测试时，先在工作树根目录设置 `$env:AI_GRADING_REVIEW_PYTHON = (Resolve-Path ..\..\runtime\python\python.exe).Path`。
+
+统一入口通过当前检出的 `tools/run_project_module.py` 启动 pytest、浏览器测试 API、成绩表校验与合成诊断准备。在 Git worktree 共用主目录的便携 Python 时，子进程仍从本次 worktree 导入源码。位于项目 `.test-runs/` 下的 worktree 将各次合成运行放在该目录内独立命名，缩短 Windows 临时文件路径。
 
 - 统一入口移除模型密钥环境变量，把数据、配置、分类状态和运维状态指向本次 `.test-runs/` 临时目录。
 - 直接运行 pytest 也隔离路径管理器和临时目录；显式 `--basetemp` 由调用者负责选择。

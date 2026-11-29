@@ -1106,7 +1106,7 @@ def _config_type_plan(*, request, session_id, source_service, db_path, data_root
     count = len(prepared.confirmed_blocks)
     plan = preview_chapter_type_plan(db_path=db_path, data_root=data_root,
         volume_id=str(request.curriculum_volume_id or ''), pending_question_count=count)
-    from backend.jobs.question_bank_repair import intake_link_plan
+    from question_bank.services.repair_preview import intake_link_plan
     return {**plan, 'link_plan': intake_link_plan(count),
             'analysis_request_estimate': count,
             'source_id': request.source_id, 'source_revision': request.source_revision}
@@ -1187,7 +1187,7 @@ def generate_session_config_from_source(
         if request.chapter_type_authorization != expected:
             raise ApiError(409, 'chapter_type_preview_changed', '整理题型的预计范围已变化，请重新确认费用')
     if request.link_authorization is not None:
-        from backend.jobs.question_bank_repair import intake_link_plan
+        from question_bank.services.repair_preview import intake_link_plan
         expected = {**intake_link_plan(len(prepared.confirmed_blocks)), 'confirmed': True}
         if request.link_authorization.get('retry_uncertain_once') is True:
             expected['retry_uncertain_once'] = True
@@ -1481,7 +1481,7 @@ def retry_session_config_generation(
         payload["confirm_uncertain_retry"] = True
     if resume_saved_intake:
         if request.link_authorization is not None:
-            from backend.jobs.question_bank_repair import intake_link_plan
+            from question_bank.services.repair_preview import intake_link_plan
             uncertain = request.link_authorization.get("uncertain_question_ids")
             if uncertain is not None and (not uncertain or uncertain != source.result.get("intake_uncertain_link_question_ids")):
                 raise ApiError(409, "link_preview_changed", "结果未知的题目已变化，请重新核对题号")

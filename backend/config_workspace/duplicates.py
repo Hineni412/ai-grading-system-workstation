@@ -203,10 +203,10 @@ def source_duplicate_preview(
     # module's import graph.
     from backend.jobs.config_generation import config_analysis_source_questions
     from question_bank.importers.batch_importer import (
-        ParsedQuestion,
         _DuplicateIndex,
         _near_duplicate_hint,
     )
+    from question_bank.parsers.paper_text import ParsedQuestion
     from question_bank.services.duplicate_analysis_copy_service import (
         _final_choice_letters,
         analysis_source_exact_key,

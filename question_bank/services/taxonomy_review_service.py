@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
-import re
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from question_bank.canonical_hash import canonical_hash
 from question_bank.atomic_files import write_json_atomic
 from question_bank.database.schema import connect
 from question_bank.services.question_projection import read_model_write_batch
@@ -19,7 +18,10 @@ from question_bank.services.question_write_service import (
     QuestionBankWriteService,
     QuestionWriteNotFound,
 )
-from question_bank.services.taxonomy_review_suggestions import TaxonomySuggestionNotFound
+from question_bank.services.taxonomy_review_suggestions import (
+    TaxonomySuggestionNotFound,
+    normalize_review_request_token,
+)
 from question_bank.taxonomy.governance import (
     TaxonomyGovernance,
     TaxonomyProposalNotFound,
@@ -165,7 +167,7 @@ class TaxonomyReviewService:
                     "reasons": reasons,
                 }
             )
-        policy_fingerprint = _fingerprint(
+        policy_fingerprint = canonical_hash(
             {
                 "run_id": run.get("run_id"),
                 "base_revision": base_revision,
@@ -200,7 +202,7 @@ class TaxonomyReviewService:
         policy_version: str = "strict-exact-v1",
         load_saved_scope: Callable[[str], Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        token = _request_token(request_token)
+        token = normalize_review_request_token(request_token)
         command = {
             "kind": "suggestion_batch",
             "run_id": str(run.get("run_id") or ""),
@@ -210,7 +212,7 @@ class TaxonomyReviewService:
                 dict(item) for item in accepted_manual_decisions
             ],
         }
-        fingerprint = _fingerprint(command)
+        fingerprint = canonical_hash(command)
         with _STATE_LOCK:
             replay = self._receipt_replay(token, fingerprint)
             if replay is not None:
@@ -387,7 +389,7 @@ class TaxonomyReviewService:
         expected_revision: int,
         request_token: str,
     ) -> dict[str, Any]:
-        token = _request_token(request_token)
+        token = normalize_review_request_token(request_token)
         with _STATE_LOCK:
             receipt = self._find_operation(operation_id)
             if receipt["status"] == "undone":
@@ -411,7 +413,7 @@ class TaxonomyReviewService:
         target_term_ids: Sequence[str] = (),
         question_ids: Sequence[int] | None = None,
     ) -> dict[str, Any]:
-        token = _request_token(request_token)
+        token = normalize_review_request_token(request_token)
         proposal_id = str(proposal_id or "").strip()
         target_ids = _unique_strings(target_term_ids)
         selected_input = (
@@ -428,7 +430,7 @@ class TaxonomyReviewService:
             "target_term_ids": target_ids,
             "question_ids": selected_input,
         }
-        fingerprint = _fingerprint(command)
+        fingerprint = canonical_hash(command)
         replay = self._receipt_replay(token, fingerprint)
         if replay is not None:
             return replay
@@ -484,8 +486,8 @@ class TaxonomyReviewService:
         request_token: str,
         question_ids: Sequence[int] | None = None,
     ) -> dict[str, Any]:
-        source_token = _request_token(application_token)
-        retry_token = _request_token(request_token)
+        source_token = normalize_review_request_token(application_token)
+        retry_token = normalize_review_request_token(request_token)
         state = self._read_state()
         source = state["receipts"].get(source_token)
         if not isinstance(source, Mapping):
@@ -521,7 +523,7 @@ class TaxonomyReviewService:
             "application_token": source_token,
             "question_ids": selected,
         }
-        fingerprint = _fingerprint(command)
+        fingerprint = canonical_hash(command)
         replay = self._receipt_replay(retry_token, fingerprint)
         if replay is not None:
             return replay
@@ -1141,13 +1143,6 @@ def _tag_groups(receipt: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [group for group in receipt.get("outbox", []) if group.get("tags")]
 
 
-def _request_token(value: object) -> str:
-    token = str(value or "").strip().casefold()
-    if re.fullmatch(r"[0-9a-f]{32}", token) is None:
-        raise ValueError("request_token must contain 32 hexadecimal characters")
-    return token
-
-
 def _unique_strings(values: Sequence[object]) -> list[str]:
     result: list[str] = []
     for value in values:
@@ -1182,16 +1177,6 @@ def _application_status(
     if applied_count > 0:
         return "partial"
     return "failed"
-
-
-def _fingerprint(payload: Mapping[str, Any]) -> str:
-    serialized = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 

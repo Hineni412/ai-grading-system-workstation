@@ -1,3 +1,5 @@
+import { requireSessionId } from './validation'
+
 export interface GraphScope {
   mode: 'all' | 'student' | 'selected' | 'class'
   student_ids: string[]
@@ -49,11 +51,6 @@ export interface GraphCoverage {
   missing_items: Record<string, string>
 }
 
-function requirePositiveInteger(value: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`Invalid ${label}`)
-  return value
-}
-
 function requireText(value: string, label: string): string {
   const normalized = value.trim()
   if (!normalized) throw new Error(`Invalid ${label}`)
@@ -78,7 +75,7 @@ function normalizeOptionalRate(value: number | null | undefined, label: string):
 function normalizeSessionIds(values: number[]): number[] {
   const result: number[] = []
   for (const rawValue of values) {
-    const value = requirePositiveInteger(rawValue, 'session id')
+    const value = requireSessionId(rawValue)
     if (!result.includes(value)) result.push(value)
   }
   return result
@@ -150,7 +147,7 @@ export function graphQueryForClass(
     scope: { mode: 'class', class_id: requireText(className, 'class name') },
     exam_scope: {
       mode: 'current',
-      session_ids: [requirePositiveInteger(sessionId, 'session id')],
+      session_ids: [requireSessionId(sessionId)],
     },
   })
 }

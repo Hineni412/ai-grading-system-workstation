@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import logging
 
+from question_bank.canonical_hash import canonical_hash
 from question_bank.atomic_files import write_json_atomic
 
 import copy
-import hashlib
 import json
 import re
 from sqlite3 import OperationalError
@@ -125,7 +125,7 @@ class TaxonomySuggestionService:
         expected_revision: int,
         request_token: str,
     ) -> dict[str, Any]:
-        token = _request_token(request_token)
+        token = normalize_review_request_token(request_token)
         selected = _unique_strings(proposal_ids)
         if not selected:
             raise TaxonomySuggestionInvalid(
@@ -139,7 +139,7 @@ class TaxonomySuggestionService:
             "proposal_ids": sorted(selected),
             "expected_revision": int(expected_revision),
         }
-        fingerprint = _fingerprint(command)
+        fingerprint = canonical_hash(command)
 
         with _STATE_LOCK:
             state = self._read_state_unlocked()
@@ -1378,23 +1378,13 @@ def _short_chinese_reason(value: object, relation_kind: str) -> str:
     return f"{first_sentence[:47]}…"
 
 
-def _request_token(value: object) -> str:
+def normalize_review_request_token(value: object) -> str:
     token = str(value or "").strip().casefold()
     if re.fullmatch(r"[0-9a-f]{32}", token) is None:
         raise ValueError(
             "request_token must contain 32 hexadecimal characters"
         )
     return token
-
-
-def _fingerprint(payload: Mapping[str, Any]) -> str:
-    serialized = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def _now() -> str:

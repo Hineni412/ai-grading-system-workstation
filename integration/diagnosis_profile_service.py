@@ -1823,7 +1823,9 @@ class DiagnosisProfileService:
         """按场次复用已存归类；相关数据库提交或保存文件修改后刷新。"""
         changes = self._session_error_change_stamp(session_id)
         if changes is None:
-            return self._read_session_error_records(session_id, reports_dir)
+            from backend.class_analysis import diagnosis_session_error_records
+
+            return diagnosis_session_error_records(self.db, session_id, reports_dir, data_root=self.data_root)
         memo_key = (str(self.grading_db_path), str(self.data_root), session_id)
         with _SESSION_ERROR_LOCK:
             cached = _SESSION_ERROR_MEMO.get(memo_key)
@@ -1839,7 +1841,9 @@ class DiagnosisProfileService:
         pkey = ("session-error-records", session_id)
         records = store.get(pkey, changes)
         if not isinstance(records, dict):
-            records = self._read_session_error_records(session_id, reports_dir)
+            from backend.class_analysis import diagnosis_session_error_records
+
+            records = diagnosis_session_error_records(self.db, session_id, reports_dir, data_root=self.data_root)
             store.put(pkey, changes, records)
         with _SESSION_ERROR_LOCK:
             _SESSION_ERROR_MEMO[memo_key] = (changes, records)
@@ -1847,38 +1851,6 @@ class DiagnosisProfileService:
             while len(_SESSION_ERROR_MEMO) > _SESSION_ERROR_MAX_ENTRIES:
                 _SESSION_ERROR_MEMO.popitem(last=False)
         return records
-
-    def _read_session_error_records(self, session_id: int, reports_dir: Path) -> dict:
-        from backend import class_analysis
-        try:
-            state = class_analysis.ClassAnalysisStateStore(reports_dir).load(session_id)
-            envelopes = (state or {}).get("error_records") or {}
-            cause = (state or {}).get("cause_analysis") or {}
-            questions = (cause.get("questions") or {}) if isinstance(cause, dict) else None
-            question_ids = (set(envelopes) | set(questions)
-                            if isinstance(envelopes, dict) and isinstance(questions, dict) else ())
-            if question_ids and not state.get("read_error") and all(
-                isinstance(envelopes.get(question_id), dict)
-                and isinstance(envelopes[question_id].get("records"), list)
-                for question_id in question_ids
-            ):
-                from backend.session_analysis import assemble_session_analysis
-                data = assemble_session_analysis(self.db, session_id, data_root=self.data_root,
-                    page_only=True, include_answer_evidence=False)
-                sources = []
-                prepared = class_analysis._index_saved_error_records(state, data, sources)
-                out = {}
-                for student in data.students:
-                    mapped = class_analysis.student_error_map(state, student, sources, data, _prepared=prepared)
-                    if mapped:
-                        out[int(student.student_id)] = mapped
-                class_analysis._enrich_error_record_skills(data, out, self.db)
-                return out
-        except Exception:
-            pass
-        return class_analysis.session_error_records(
-            self.db, session_id, reports_dir, data_root=self.data_root,
-        )
 
     def _session_error_change_stamp(self, session_id: int) -> tuple | None:
         try:

@@ -10,6 +10,7 @@ from question_bank.knowledge_graph_release.contracts import (
     KnowledgeGraphRelease,
     ValidationIssue,
     ValidationReport,
+    release_objects,
 )
 from question_bank.relations.contracts import normalize_stable_key
 
@@ -81,7 +82,7 @@ def validate_release(
 
     taxonomy_terms = {
         _text(term.get("id")): term
-        for term in _objects(taxonomy_catalog.get("terms"))
+        for term in release_objects(taxonomy_catalog.get("terms"))
         if _text(term.get("dimension")) == "knowledge"
         and _text(term.get("status")) == "approved"
         and _text(term.get("id"))
@@ -148,7 +149,7 @@ def _validate_sources(
     issues: list[ValidationIssue],
 ) -> set[str]:
     source_ids: set[str] = set()
-    for index, source in enumerate(_objects(raw)):
+    for index, source in enumerate(release_objects(raw)):
         path = f"$.sources[{index}]"
         source_id = _required(source, "source_id", path, issues)
         for field in ("kind", "title", "reference"):
@@ -167,7 +168,7 @@ def _validate_nodes(
     issues: list[ValidationIssue],
 ) -> dict[str, Mapping[str, Any]]:
     nodes: dict[str, Mapping[str, Any]] = {}
-    for index, node in enumerate(_objects(raw)):
+    for index, node in enumerate(release_objects(raw)):
         path = f"$.core_nodes[{index}]"
         key = _required(node, "stable_key", path, issues)
         if key:
@@ -212,7 +213,7 @@ def _validate_dispositions(
     issues: list[ValidationIssue],
 ) -> dict[str, Mapping[str, Any]]:
     dispositions: dict[str, Mapping[str, Any]] = {}
-    for index, item in enumerate(_objects(raw)):
+    for index, item in enumerate(release_objects(raw)):
         path = f"$.fine_term_dispositions[{index}]"
         term_id = _required(item, "fine_term_id", path, issues)
         if term_id in dispositions:
@@ -286,7 +287,7 @@ def _validate_mappings(
 ) -> dict[str, list[Mapping[str, Any]]]:
     mappings: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     seen: set[tuple[str, str]] = set()
-    for index, item in enumerate(_objects(raw)):
+    for index, item in enumerate(release_objects(raw)):
         path = f"$.mappings[{index}]"
         term_id = _required(item, "fine_term_id", path, issues)
         key = _required(item, "stable_key", path, issues)
@@ -337,7 +338,7 @@ def _validate_replacements(
 ) -> dict[str, list[Mapping[str, Any]]]:
     result: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     seen: set[tuple[str, str]] = set()
-    for index, item in enumerate(_objects(raw)):
+    for index, item in enumerate(release_objects(raw)):
         path = f"$.replacements[{index}]"
         retired = _required(item, "retired_key", path, issues)
         replacement = _required(item, "replacement_key", path, issues)
@@ -391,7 +392,7 @@ def _validate_relations(
     seen_keys: set[str] = set()
     seen_pairs: set[frozenset[str]] = set()
     directed: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for index, item in enumerate(_objects(raw)):
+    for index, item in enumerate(release_objects(raw)):
         path = f"$.relations[{index}]"
         relation_key = _required(item, "relation_key", path, issues)
         source = _required(item, "source_key", path, issues)
@@ -498,12 +499,6 @@ def _validate_source_refs(
             f"{path}.evidence_source_ids",
             f"unknown source IDs: {', '.join(unknown[:5])}",
         )
-
-
-def _objects(raw: object) -> list[Mapping[str, Any]]:
-    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
-        return []
-    return [item for item in raw if isinstance(item, Mapping)]
 
 
 def _text_list(raw: object) -> tuple[str, ...]:

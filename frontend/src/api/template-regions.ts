@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import { isRecord } from './validation'
+import { isRecord, requireSessionId } from './validation'
 
 export type PageRole = 'front' | 'back'
 export type UploadPageRole = 'auto' | PageRole
@@ -153,13 +153,12 @@ function decodePageAssignment(value: unknown): TemplatePageAssignment {
     template: decodeTemplate(value.template),
   }
 }
-function sessionId(value: number): number { if (!positive(value)) throw new Error('Invalid session id'); return value }
 
 export function fetchRegionWorkspace(id: number, signal?: AbortSignal): Promise<RegionWorkspace> {
-  return apiClient.request(`/api/sessions/${sessionId(id)}/regions/workspace`, { decode: decodeWorkspace, signal })
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/workspace`, { decode: decodeWorkspace, signal })
 }
 export function fetchRegionAutoProposal(id: number, signal?: AbortSignal): Promise<RegionAutoProposal> {
-  return apiClient.request(`/api/sessions/${sessionId(id)}/regions/auto-proposal`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/auto-proposal`, {
     signal, timeoutMs: 5 * 60_000,
     decode(value) {
       if (!isRecord(value) || !exact(value, ['regions', 'missing_question_ids', 'template_fingerprint'])
@@ -172,7 +171,7 @@ export function fetchRegionAutoProposal(id: number, signal?: AbortSignal): Promi
   })
 }
 export function fetchRegionReadiness(id: number, signal?: AbortSignal): Promise<RegionReadiness> {
-  return apiClient.request(`/api/sessions/${sessionId(id)}/regions/readiness`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/readiness`, {
     signal,
     decode(value) {
       if (!isRecord(value) || !exact(value, ['session_id', 'scoring_configured', 'template_present', 'template_ready'])
@@ -185,7 +184,7 @@ export function fetchRegionReadiness(id: number, signal?: AbortSignal): Promise<
 }
 export async function uploadTemplate(id: number, file: File, firstPageRole: UploadPageRole): Promise<TemplateSummary> {
   if (!(file instanceof File) || file.type !== 'application/pdf' || !file.name.toLowerCase().endsWith('.pdf')) throw new Error('Invalid PDF')
-  return apiClient.request(`/api/sessions/${sessionId(id)}/template?first_page_role=${firstPageRole}`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/template?first_page_role=${firstPageRole}`, {
     method: 'POST', rawBody: file, timeoutMs: 10 * 60_000, decode: decodeTemplate,
     headers: { 'content-type': 'application/pdf', 'x-upload-filename': encodeURIComponent(file.name) },
   })
@@ -196,7 +195,7 @@ export function assignTemplatePageRole(
   expectedTemplateFingerprint: string,
 ): Promise<TemplatePageAssignment> {
   if (!revision(expectedTemplateFingerprint)) throw new Error('Invalid template fingerprint')
-  return apiClient.request(`/api/sessions/${sessionId(id)}/template/page-assignment`, {
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/template/page-assignment`, {
     method: 'PUT',
     body: {
       first_page_role: firstPageRole,
@@ -207,18 +206,18 @@ export function assignTemplatePageRole(
 }
 export function saveRegionDraft(id: number, request: { revision: number; regions: Region[];
   expected_template_fingerprint: string; expected_revision: number }): Promise<RegionDraftResponse> {
-  return apiClient.request(`/api/sessions/${sessionId(id)}/regions/draft`, { method: 'PUT', body: request, decode: decodeDraft })
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/draft`, { method: 'PUT', body: request, decode: decodeDraft })
 }
 export async function discardRegionDraft(id: number): Promise<void> {
-  await apiClient.request(`/api/sessions/${sessionId(id)}/regions/draft`, { method: 'DELETE',
+  await apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/draft`, { method: 'DELETE',
     decode(value) { if (!isRecord(value) || !exact(value, ['status']) || value.status !== 'discarded') throw new Error('Invalid discard response') } })
 }
 export function commitRegions(id: number, request: { regions: Region[]; image_sizes: Record<PageRole, [number, number]>;
   template_matches: boolean; expected_template_fingerprint: string; expected_draft_revision: number }): Promise<RegionCommitResponse> {
-  return apiClient.request(`/api/sessions/${sessionId(id)}/regions/commit`, { method: 'POST', body: request, decode: decodeCommit })
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/commit`, { method: 'POST', body: request, decode: decodeCommit })
 }
 export function retryRegionSnapshot(id: number, fingerprint: string): Promise<RegionCommitResponse> {
   if (!revision(fingerprint)) throw new Error('Invalid template fingerprint')
-  return apiClient.request(`/api/sessions/${sessionId(id)}/regions/snapshot/retry`, { method: 'POST',
+  return apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/snapshot/retry`, { method: 'POST',
     body: { expected_template_fingerprint: fingerprint }, decode: decodeCommit })
 }

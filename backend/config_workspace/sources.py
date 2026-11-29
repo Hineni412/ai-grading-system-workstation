@@ -9,7 +9,6 @@ import io
 import json
 import os
 import re
-import stat
 import tempfile
 import threading
 import uuid
@@ -32,6 +31,7 @@ from backend.config_workspace.locks import session_config_lock
 from backend.config_workspace.secure_fs import (
     SecureFilesystemError,
     SecureRootFilesystem,
+    is_reparse_path,
 )
 from backend.document_parsing import (
     extract_docx_text,  # noqa: F401  (kept: tests monkeypatch this seam)
@@ -240,7 +240,7 @@ class ConfigSourceRecord:
 
     def bank_source_material(self) -> dict[str, dict[str, Any]]:
         """Keep the confirmed source material and original solutions through bank import."""
-        from backend.document_parsing.question_blocks import rich_blocks_plain_text
+        from question_bank.parsers.paper_markup import rich_blocks_plain_text
         from question_bank.services.rich_content_service import strip_leading_question_number
         result = {}
         for block in self.private_blocks:
@@ -1553,7 +1553,7 @@ class ConfigSourceService:
                     or source_id == active_source_id
                     or source_id in referenced
                     or not source_dir.is_dir()
-                    or _is_reparse(source_dir)
+                    or is_reparse_path(source_dir)
                 ):
                     continue
                 manifest_path = source_dir / "manifest.json"
@@ -2144,7 +2144,7 @@ class ConfigSourceService:
         current = self.upload_config_dir
         for part in relative.parts:
             current = current / part
-            if _is_reparse(current):
+            if is_reparse_path(current):
                 raise ConfigSourceInvalidError()
             try:
                 resolved = current.resolve(strict=False)
@@ -2469,7 +2469,7 @@ def _copy_docx_assets(
                 path = Path(raw_path)
                 try:
                     resolved = path.resolve(strict=True)
-                    if not resolved.is_relative_to(parser_resolved) or _is_reparse(path):
+                    if not resolved.is_relative_to(parser_resolved) or is_reparse_path(path):
                         raise ConfigSourceInvalidError()
                     content = filesystem.read_bytes(path)
                     suffix, _media_type = _image_type(content)
@@ -2511,7 +2511,7 @@ def _copy_docx_assets(
                 path = Path(raw_path)
                 try:
                     resolved = path.resolve(strict=True)
-                    if not resolved.is_relative_to(parser_resolved) or _is_reparse(path):
+                    if not resolved.is_relative_to(parser_resolved) or is_reparse_path(path):
                         continue
                     content = filesystem.read_bytes(path)
                     suffix, _media_type = _image_type(content)
@@ -3329,18 +3329,6 @@ def _image_dimensions(content: bytes) -> tuple[int, int]:
     if image_format not in _IMAGE_FORMATS or width <= 0 or height <= 0:
         raise ConfigSourceInvalidError()
     return int(width), int(height)
-
-
-def _is_reparse(path: Path) -> bool:
-    try:
-        metadata = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    if stat.S_ISLNK(metadata.st_mode):
-        return True
-    attributes = int(getattr(metadata, "st_file_attributes", 0))
-    flag = int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
-    return bool(flag and attributes & flag)
 
 
 def _extended_length_path(path: Path) -> Path:

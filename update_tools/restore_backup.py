@@ -17,14 +17,11 @@ import sys
 from pathlib import Path
 
 # 确保项目根目录在 sys.path 中
-_SCRIPT_DIR = Path(__file__).resolve().parent
-_PROJECT_ROOT = _SCRIPT_DIR.parent
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
 
-from backup_core import _backup_root, list_backups, restore_backup
+from update_tools.backup_core import _backup_root, list_backups, restore_backup
 
 
 def _resolve_zip_path(name_or_path: str) -> Path:

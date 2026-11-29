@@ -1,3 +1,4 @@
+import { requireSessionId } from './validation'
 import { apiClient } from './client'
 import type { ConfigAmbiguousAssetDecision } from './config-workspace'
 import { decodeJobResponse, type JobResponse } from './jobs'
@@ -41,9 +42,7 @@ function isStatus(value: unknown): value is SessionQuestionBankAnalysisStatus {
 }
 
 function sessionPath(sessionId: number): string {
-  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
-    throw new Error('Invalid session id')
-  }
+  requireSessionId(sessionId)
   return `/api/sessions/${sessionId}/question-bank-sync`
 }
 
