@@ -10,6 +10,7 @@ import fitz  # PyMuPDF — module-level so helper functions can reference it
 from PIL import Image
 
 from question_bank.parsers.paper_numbering import (
+    ANSWER_HEADING,
     MAIN_QUESTION_MARKER,
     line_marker_is_decimal_looking,
     looks_like_answer_section_heading,
@@ -768,7 +769,7 @@ def parse_pdf_question_blocks(
     """Project question text from accepted anchors without re-detecting numbers."""
     from backend.document_parsing.question_blocks import (
         _ANSWER_BLOCK_LABEL, _ITEM_SCORE, _parse_inline_segment, _question_type_hints_from_section_headings,
-        _local_answer_blocks, _local_answer_section_text,
+        _local_answer_blocks,
     )
 
     records, splits = regions["records"], regions["splits"]
@@ -793,8 +794,9 @@ def parse_pdf_question_blocks(
         "\n".join(records[i][2] for i in regions["ordered"]), section_scores=section_scores)
     answers = {}
     if separate_answer_text:
+        answer_section = ANSWER_HEADING.split(separate_answer_text, maxsplit=1)[-1]
         answers = {f"Q{number}": [value] for number, value in
-                   _local_answer_blocks(_local_answer_section_text(separate_answer_text)).items()}
+                   _local_answer_blocks(answer_section).items()}
     for index, (pos, qid, marker) in enumerate(regions["answer_marks"]):
         stop = regions["answer_marks"][index+1][0] if index+1 < len(regions["answer_marks"]) else regions["end"]
         cell = regions["answer_cells"].get(marker)
@@ -850,6 +852,27 @@ def add_pdf_layout_issues(blocks, issues):
         first["needs_review"] = True
 
 
+def _has_answer_image_ink(page, region, covered=()):
+    """Check the visible part of each embedded image outside the known crops and headings."""
+    matrix = fitz.Matrix(2, 2)
+    for image in page.get_image_info():
+        rect = (fitz.Rect(image["bbox"]) * page.rotation_matrix) & region
+        if rect.is_empty or any(box.contains(rect) for box in covered):
+            continue
+        pix = page.get_pixmap(matrix=matrix, clip=rect, colorspace=fitz.csGRAY, alpha=False)
+        if not pix.width or not pix.height:
+            continue
+        remaining = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+        for box in covered:
+            overlap = (box * matrix).irect & pix.irect
+            if not overlap.is_empty:
+                remaining.paste(255, (overlap.x0 - pix.x, overlap.y0 - pix.y,
+                                      overlap.x1 - pix.x, overlap.y1 - pix.y))
+        if remaining.getextrema()[0] < 248:
+            return True
+    return False
+
+
 def extract_pdf_question_images(
     pdf_bytes: bytes, question_blocks: list, *, scale: float = 2.0,
     top_padding_pt: float = 6.0, bottom_padding_pt: float = 10.0,
@@ -859,6 +882,7 @@ def extract_pdf_question_images(
     answer_table_numbers: set[int] | None = None,
     question_regions: dict | None = None,
     crop_positions: dict | None = None,
+    unassigned_image_pages: set[int] | None = None,
 ) -> dict[str, dict[str, bytes | None]]:
     """Crop in page/column reading order, using embedded or existing OCR boxes.
 
@@ -874,7 +898,8 @@ def extract_pdf_question_images(
     an answer-region crop returned under ``"question"``. ``answer_table_numbers``
     is an optional out-channel filled with every question number found in a
     recognized 题号/答案 table row, so the caller can detect numbering
-    mismatches between paper and answer file.
+    mismatches between paper and answer file. For a separate answer PDF,
+    ``unassigned_image_pages`` collects one-based page numbers for review.
     """
     ids = {str(b.get("question_id") or "").lstrip("Qq"): str(b.get("question_id"))
            for b in question_blocks if b.get("question_id")}
@@ -900,7 +925,7 @@ def extract_pdf_question_images(
         def position(pg, box):
             return (pg, int(pg in splits and box[0] >= splits[pg]), box[1])
 
-        def crops(start, stop, qid, kind, marker=None):
+        def crops(start, stop, qid, kind, marker=None, *, uncertain_continuation=False):
             if marker in cells:
                 clip = fitz.Rect(cells[marker]) & regions["body_bounds"].get(start[0], doc[start[0]].rect)
                 remember(qid, kind, start[0], clip)
@@ -919,6 +944,9 @@ def extract_pdf_question_images(
                         continue
                     clip = fitz.Rect(bounds[col], y0, bounds[col+1], y1) & regions["body_bounds"].get(pg, page.rect)
                     if clip.is_empty:
+                        continue
+                    if pg > start[0] and uncertain_continuation and _has_answer_image_ink(page, clip):
+                        # With a missing answer number the next page's image can belong to either question.
                         continue
                     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
                     picture = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
@@ -952,6 +980,11 @@ def extract_pdf_question_images(
                    for i, (pos, qid, marker) in enumerate(a_marks)
                    if qid[1:] in ids} if include_answer else {}
         questions = {}
+        missing_numbers = set()
+        if whole_document_is_answer and unassigned_image_pages is not None:
+            located = {qid[1:] for _, qid, _ in q_marks}
+            located.update(str(n) for _, _, numbers in regions["answer_tables"] for n in numbers)
+            missing_numbers = {int(n) for n in ids.keys() - located if n.isdecimal()}
         from backend.document_parsing.question_blocks import _ANSWER_BLOCK_LABEL
         for index, (start, qid, marker) in enumerate(q_marks):
             if qid[1:] not in ids:
@@ -961,7 +994,9 @@ def extract_pdf_question_images(
             inline = [position(pg, box) for pg, box, value in records
                       if start < position(pg, box) < stop and _ANSWER_BLOCK_LABEL.match(value)]
             boundary = min(inline) if inline and not whole_document_is_answer else stop
-            questions[qid] = crops(start, boundary, qid, "question", marker)
+            next_number = int(q_marks[index+1][1][1:]) if index+1 < len(q_marks) else math.inf
+            gap = any(int(qid[1:]) < n < next_number for n in missing_numbers)
+            questions[qid] = crops(start, boundary, qid, "question", marker, uncertain_continuation=gap)
             if include_answer and boundary < stop:
                 numbered_parts = positions.setdefault(qid, {}).pop("answer", [])
                 content = crops(boundary, stop, qid, "answer")
@@ -987,5 +1022,16 @@ def extract_pdf_question_images(
                 if qid and target.get(qid) is None:
                     target[qid] = image
                     remember(qid, "question" if whole_document_is_answer else "answer", pg, clip)
+        if unassigned_image_pages is not None:
+            covered = defaultdict(list)
+            for entry in positions.values():
+                for part in entry.get("question", ()):
+                    covered[part["page"] - 1].append(fitz.Rect(part["bbox"]))
+            for pg, box, text in records:
+                if looks_like_answer_section_heading(text):
+                    covered[pg].append(fitz.Rect(box))
+            for pg, page in enumerate(doc):
+                if _has_answer_image_ink(page, regions["body_bounds"].get(pg, page.rect), covered[pg]):
+                    unassigned_image_pages.add(pg + 1)
         return {qid: {"question": content, "answer": answers.get(qid)}
                 for qid, content in questions.items() if content}

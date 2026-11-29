@@ -1701,8 +1701,8 @@ class ConfigSourceService:
 
             # Reuse the bank's local PDF extraction, including layout coordinates.
             # Temporary OCR assets never become persistent source references.
-            # The separately uploaded answer file is parsed inside the same
-            # temporary directory and never becomes a persisted source file.
+            # The separate answer PDF is parsed from a temporary copy. The
+            # uploaded original stays in the source inventory for review.
             from contextlib import ExitStack as _StorageExitStack
             from pathlib import Path as _StoragePath
             from backend.files.storage_ledger import track_storage_files
@@ -2219,21 +2219,25 @@ def _paired_pdf_answers(content, blocks, layout_pages):
     regions = locate_pdf_question_regions(content, layout_pages=layout_pages, whole_document_is_answer=True)
     table_numbers, positions = set(), {}
     images = extract_pdf_question_images(content, blocks, question_regions=regions, include_answer=False,
-        whole_document_is_answer=True, answer_table_numbers=table_numbers, crop_positions=positions)
+        whole_document_is_answer=True, answer_table_numbers=table_numbers, crop_positions=positions,
+        unassigned_image_pages=unassigned_image_pages)
     paper_ids = {block["question_id"] for block in blocks}
     if any(f"Q{n}" not in paper_ids for n in table_numbers):
         raise ConfigSourceParseError("answer_numbering_mismatch")
-    if not images:
+    unmatched_marks = [(pos, qid) for pos, qid, _ in regions["question_marks"] if qid not in paper_ids]
+    if not images and (unmatched_marks or not unassigned_image_pages):
         raise ConfigSourceParseError("answer_unmatched")
     issues = list(regions["issues"])
-    for pos, qid, _ in regions["question_marks"]:
-        if qid not in paper_ids:
-            issues.append(f"答案第 {pos[0]+1} 页有第 {qid[1:]} 题，试卷没有对应的题区。")
+    for page in sorted(unassigned_image_pages):
+        issues.append(f"答案第 {page} 页有图片无法确定所属题号，已保留答案 PDF 原页，请核对。")
+    for pos, qid in unmatched_marks:
+        issues.append(f"答案第 {pos[0]+1} 页有第 {qid[1:]} 题，试卷没有对应的题区。")
     for block in blocks:
         block.setdefault("pdf_regions", {})["answer"] = positions.get(block["question_id"], {}).get("question", [])
         block["pdf_boundaries_checked"] = PDF_BOUNDARY_REVISION
     add_pdf_layout_issues(blocks, issues)
     return images, table_numbers
+    unassigned_image_pages = set()
 
 
 def _positive_session_id(value: int) -> int:
