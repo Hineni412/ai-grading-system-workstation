@@ -938,7 +938,7 @@ class ReviewRepository:
             FROM session_results sr
             JOIN students s ON s.id = sr.student_id
             JOIN exam_papers ep ON ep.id = sr.paper_id
-            JOIN session_details sd ON sd.result_id = sr.id
+            LEFT JOIN session_details sd ON sd.result_id = sr.id
             WHERE {where}
             ORDER BY sr.id, sd.id
             """,
@@ -969,6 +969,10 @@ class ReviewRepository:
             item = dict(row)
             result_id = int(item.get("result_id") or 0)
             item["raw_json"] = parsed_raw_json.get(result_id, {})
+            if item["detail_id"] is None and not (
+                isinstance(item["raw_json"], dict) and item["raw_json"].get("combined_scores")
+            ):
+                continue
             result.append(item)
         return result
 

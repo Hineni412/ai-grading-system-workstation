@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,8 +28,10 @@ from integration.result_cache import (
 from backend.question_id_contract import (
     QuestionIdCatalog,
     QuestionIdContractError,
+    canonical_parent_id,
     canonicalize_question_document,
     question_id_coordinates,
+    resolve_known_question_id,
 )
 
 _LIST_ITEMS_CACHE = ResultCache(24, max_bytes=64 * 1024 * 1024)
@@ -187,7 +191,7 @@ class ReviewApplicationService:
         grading = grading_read_token(self.db)
         if grading is None:
             return None
-        # _load_scoring_item_map reads this file on every call.
+        # Review scores and combined groups both come from this rubric.
         rubric_value = session.get("rubric_path")
         rubric_state = (
             file_state(
@@ -215,18 +219,27 @@ class ReviewApplicationService:
         normalized_scope = str(scope or "").strip()
         if normalized_scope not in {"", "teacher_pending", "ungraded", "ai_review", "teacher_final", "all"}:
             raise ReviewValidationError("Unsupported review scope.")
-        (
-            score_map,
-            question_catalog,
-            current_id_by_resolved,
-            question_type_by_id,
-            combined_groups,
-        ) = (
-            _load_scoring_item_map(session, self.db)
-        )
+        rubric = _load_review_rubric(session, self.db)
+        score_map, question_catalog, current_id_by_resolved, question_type_by_id = _load_scoring_item_map(rubric)
+        combined_groups = combined_scoring_groups(rubric)
         raw_rows = self.db.reviews.get_session_review_rows(
             int(session_id), include_evidence=include_evidence, student_id=requested_student_id,
         )
+        locks = self.db.reviews.list_teacher_score_locks(
+            session_id, str(manual_context.get("scan_batch_id") or "").strip(), student_id=requested_student_id,
+        ) if manual_context is not None else []
+        group_items = []
+        requested_member = None
+        if combined_groups and score_map:
+            resolve_member = _review_group_resolver(rubric, question_catalog)
+            group_items = _combined_review_items(
+                session_id, raw_rows, combined_groups, resolve_member, manual_context, locks,
+            )
+            requested_member = resolve_member(requested_question_id)
+        grouped_members = {
+            (item.student_id, member)
+            for item in group_items for member in item.metadata["combined_group_members"]
+        }
         if manual_context is not None:
             items = self._list_unified_items(
                 int(session_id),
@@ -236,7 +249,8 @@ class ReviewApplicationService:
                 question_catalog,
                 current_id_by_resolved,
                 question_type_by_id,
-                combined_groups,
+                grouped_members,
+                locks,
                 requested_question_id=requested_question_id,
                 requested_student_id=requested_student_id,
                 include_evidence=include_evidence,
@@ -261,13 +275,14 @@ class ReviewApplicationService:
                 is not None
             ]
 
+        items.extend(group_items)
         filtered_items = [
             item
             for item in items
             if (
                 requested_question_id is None
                 or item.question_id == requested_question_id
-                or requested_question_id
+                or requested_member
                 in (item.metadata.get("combined_group_members") or ())
             )
             and _item_matches_scope(
@@ -364,7 +379,8 @@ class ReviewApplicationService:
         question_catalog: QuestionIdCatalog | None,
         current_id_by_resolved: dict[str, str],
         question_type_by_id: dict[str, str | None],
-        combined_groups: list[dict[str, Any]],
+        grouped_members: set[tuple[int, str]],
+        locks: list[dict[str, Any]],
         *,
         requested_question_id: str | None = None,
         requested_student_id: int | None = None,
@@ -379,11 +395,6 @@ class ReviewApplicationService:
             if isinstance(item, dict) and item.get("student_id") is not None
             and (requested_student_id is None or int(item["student_id"]) == requested_student_id)
         ]
-        locks = self.db.reviews.list_teacher_score_locks(
-            session_id,
-            scan_batch_id,
-            student_id=requested_student_id,
-        )
         lock_by_key = {
             (int(item["student_id"]), str(item["question_id"])): item
             for item in locks
@@ -392,7 +403,6 @@ class ReviewApplicationService:
             tuple[int, str],
             list[dict[str, Any]],
         ] = {}
-        combined_by_student: dict[int, dict[str, dict[str, Any]]] = {}
         result_id_by_student: dict[int, int] = {}
         for row in raw_rows:
             student_id = int(row.get("student_id") or 0)
@@ -400,11 +410,6 @@ class ReviewApplicationService:
                 result_id_by_student.setdefault(
                     student_id, int(row.get("result_id") or 0)
                 )
-                row_raw = row.get("raw_json")
-                if isinstance(row_raw, dict):
-                    row_combined = row_raw.get("combined_scores")
-                    if isinstance(row_combined, dict):
-                        combined_by_student[student_id] = row_combined
             current_question_id = _current_scoring_item_id(
                 row.get("question_id"),
                 score_map,
@@ -432,6 +437,7 @@ class ReviewApplicationService:
         needs_completeness_check = not ai_review_only and any(
             (int(paper["student_id"]), qid) not in ai_rows_by_key
             and (int(paper["student_id"]), qid) not in lock_by_key
+            and (int(paper["student_id"]), qid) not in grouped_members
             for paper in papers for qid in selected_scores
         )
         incomplete_keys: set[tuple[int, str]] = set()
@@ -460,92 +466,14 @@ class ReviewApplicationService:
         source_regions = {
             qid: _source_region_id(regions, qid) for qid in selected_scores
         }
-        member_group: dict[str, dict[str, Any]] = {
-            member: group
-            for group in combined_groups
-            for member in group["question_ids"]
-        }
         pending_only = ai_review_only or teacher_pending_only
         items: list[ReviewItem] = []
         for paper in papers:
             student_id = int(paper["student_id"])
             student = students.get(student_id, {})
-            student_combined = combined_by_student.get(student_id) or {}
-            emitted_groups: set[str] = set()
             for question_id, max_score in selected_scores.items():
-                group = member_group.get(question_id)
-                if group is not None:
-                    # 组内成员：中间分只记组总分，不出现成员明细行；
-                    # 满分/零分/可推算的学生成员明细照常显示。
-                    entry = student_combined.get(group["group_id"])
-                    if entry is not None:
-                        if pending_only or group["group_id"] in emitted_groups:
-                            continue
-                        emitted_groups.add(group["group_id"])
-                        metadata = {
-                            "scan_batch_id": scan_batch_id,
-                            "preflight_target_type": str(
-                                paper.get("target_type") or ""
-                            ),
-                            "preflight_target_id": str(
-                                paper.get("target_id") or ""
-                            ),
-                            "preflight_front_media_url": str(
-                                paper.get("front_media_url") or ""
-                            ),
-                            "preflight_back_media_url": (
-                                str(paper.get("back_media_url"))
-                                if paper.get("back_media_url")
-                                else None
-                            ),
-                            "combined_group_id": group["group_id"],
-                            "combined_group_label": group["label"],
-                            "combined_group_members": list(
-                                group["question_ids"]
-                            ),
-                        }
-                        items.append(
-                            ReviewItem(
-                                review_item_id=(
-                                    f"{scan_batch_id}:{student_id}:"
-                                    f"{group['group_id']}"
-                                ),
-                                revision=0,
-                                session_id=session_id,
-                                student_id=student_id,
-                                result_id=result_id_by_student.get(student_id),
-                                detail_id=None,
-                                question_id=str(group["label"]),
-                                student_code=_clean_optional_text(
-                                    student.get("student_code")
-                                ),
-                                student_name=str(
-                                    student.get("name")
-                                    or paper.get("student_name")
-                                    or ""
-                                ),
-                                class_name=_clean_optional_text(
-                                    student.get("class_name")
-                                ),
-                                score_awarded=float(entry["score"]),
-                                max_score=float(
-                                    entry.get("max_score")
-                                    or group["max_score"]
-                                ),
-                                deduction_reason=None,
-                                error_category="教师已确认",
-                                error_summary="合并给分",
-                                confidence_score=None,
-                                needs_review=False,
-                                score_status="teacher_final",
-                                score_source="teacher",
-                                teacher_locked=True,
-                                candidate_scores=[],
-                                metadata=metadata,
-                                question_type=None,
-                            )
-                        )
-                        continue
+                if (student_id, question_id) in grouped_members:
+                    continue
                 matching_rows = ai_rows_by_key.get(
                     (student_id, question_id),
                     [],
@@ -845,8 +773,8 @@ class ReviewApplicationService:
         normalized: list[dict[str, Any]] = []
         seen_detail_ids: set[int] = set()
         for item in items:
-            result_id = int(item.result_id)
-            detail_id = int(item.detail_id)
+            result_id = int(item.result_id or 0)
+            detail_id = int(item.detail_id or 0)
             if detail_id in seen_detail_ids:
                 raise ReviewValidationError(
                     f"Review confirmation contains duplicate detail_id {detail_id}."
@@ -1036,7 +964,7 @@ class ReviewApplicationService:
                 if raw.review_item_id
                 else by_legacy_identity.get((raw.result_id, raw.detail_id))
             )
-            if item is None:
+            if item is None or item.metadata.get("combined_group_id"):
                 raise ReviewDetailNotFoundError(
                     session_id=session_id,
                     question_id=requested_question_id,
@@ -1325,53 +1253,47 @@ def _load_score_map(
     if not isinstance(questions, list):
         return {}
 
-    scores: dict[str, float] = {}
-    for question in questions:
-        if not isinstance(question, dict):
+    return {
+        qid: score for question in questions if isinstance(question, dict)
+        for qid, score in _review_scoring_items(question, include_parent=True)
+    }
+
+
+def _review_scoring_items(question: dict, *, include_parent: bool) -> Iterator[tuple[str, float]]:
+    qid = str(question.get("question_id") or "").strip()
+    parts = question.get("parts")
+    parts = parts if isinstance(parts, list) else []
+    part_scores = [
+        (str(part["part_id"]).strip(), part.get("part_score", 0))
+        for part in parts if isinstance(part, dict) and str(part.get("part_id") or "").strip()
+    ]
+    sole_same = len(parts) == len(part_scores) == 1 and part_scores[0][0] == qid
+    entries = [(pid, score) for pid, score in part_scores if pid != qid]
+    if qid and (include_parent or not part_scores or sole_same):
+        maximum = question.get("max_score", 0)
+        if sole_same and question.get("max_score") is None:
+            maximum = part_scores[0][1]
+        entries.append((qid, maximum))
+    for item_id, maximum in entries:
+        try:
+            yield item_id, float(maximum)
+        except (TypeError, ValueError, OverflowError):
             continue
-        question_id = str(question.get("question_id") or "").strip()
-        if question_id:
-            try:
-                scores[question_id] = float(question.get("max_score", 0))
-            except (TypeError, ValueError):
-                pass
-        parts = question.get("parts")
-        if not isinstance(parts, list):
-            continue
-        for part in parts:
-            if not isinstance(part, dict):
-                continue
-            part_id = str(part.get("part_id") or "").strip()
-            if not part_id:
-                continue
-            if len(parts) == 1 and part_id == question_id:
-                # The sole detail is the parent itself. Keep the question
-                # maximum already stored above instead of replacing it with a
-                # missing legacy part_score.
-                continue
-            try:
-                scores[part_id] = float(part.get("part_score", 0))
-            except (TypeError, ValueError):
-                continue
-    return scores
 
 
 def _load_scoring_item_map(
-    session: dict[str, Any],
-    db: GradingRepositoryAccess,
+    rubric: dict[str, Any],
 ) -> tuple[
     dict[str, float],
     QuestionIdCatalog | None,
     dict[str, str],
     dict[str, str | None],
-    list[dict[str, Any]],
 ]:
     """Return rubric leaves only, so an ungraded item is never double-counted."""
 
-    rubric = _load_review_rubric(session, db)
     questions = rubric.get("questions") if isinstance(rubric, dict) else []
     if not isinstance(questions, list):
-        return {}, None, {}, {}, []
+        return {}, None, {}, {}
     try:
         question_catalog = QuestionIdCatalog.from_document(rubric)
     except QuestionIdContractError:
@@ -1385,44 +1307,9 @@ def _load_scoring_item_map(
         question_type = _clean_optional_text(question.get("question_type"))
         if question_type is not None:
             question_type = question_type.lower()
-        question_id = str(question.get("question_id") or "").strip()
-        parts = [
-            part
-            for part in question.get("parts", [])
-            if isinstance(part, dict)
-            and str(part.get("part_id") or "").strip()
-        ]
-        if parts:
-            if (
-                len(parts) == 1
-                and str(parts[0].get("part_id") or "").strip() == question_id
-            ):
-                try:
-                    scores[question_id] = float(
-                        question.get(
-                            "max_score",
-                            parts[0].get("part_score", 0),
-                        )
-                    )
-                    question_type_by_id[question_id] = question_type
-                except (TypeError, ValueError):
-                    pass
-                continue
-            for part in parts:
-                part_id = str(part["part_id"]).strip()
-                try:
-                    scores[part_id] = float(part.get("part_score", 0))
-                    question_type_by_id[part_id] = question_type
-                except (TypeError, ValueError):
-                    continue
-            continue
-        if not question_id:
-            continue
-        try:
-            scores[question_id] = float(question.get("max_score", 0))
+        for question_id, score in _review_scoring_items(question, include_parent=False):
+            scores[question_id] = score
             question_type_by_id[question_id] = question_type
-        except (TypeError, ValueError):
-            continue
     current_id_by_resolved: dict[str, str] = {}
     if question_catalog is not None:
         for question_id in scores:
@@ -1434,7 +1321,6 @@ def _load_scoring_item_map(
         question_catalog,
         current_id_by_resolved,
         question_type_by_id,
-        combined_scoring_groups(rubric),
     )
 
 
@@ -1470,6 +1356,119 @@ def _current_scoring_item_id(
     if current_part is None:
         return current_question_id if raw_part == 1 else None
     return current_question_id if raw_part == current_part else None
+
+
+def _review_group_resolver(rubric: dict, catalog: QuestionIdCatalog | None) -> Callable[[object], str | None]:
+    if catalog is not None:
+        return catalog.resolve_detail
+    # 旧配置可能只有一道题的编号冲突。其余父题独立核对，仍使用列表中的实际题号。
+    questions = [q for q in rubric.get("questions") or [] if isinstance(q, dict)]
+    counts = Counter(canonical_parent_id(q.get("question_id")) for q in questions)
+    known = []
+    for question in questions:
+        parent = canonical_parent_id(question.get("question_id"))
+        if parent is None or counts[parent] != 1:
+            continue
+        try:
+            QuestionIdCatalog.from_document({"questions": [question]})
+        except QuestionIdContractError:
+            continue
+        known.extend(qid for qid, _ in _review_scoring_items(question, include_parent=False))
+    return lambda raw: resolve_known_question_id(raw, known)
+
+
+def _unambiguous_review_groups(groups: list[dict], resolve_member: Callable[[object], str | None]) -> dict[str, dict]:
+    by_id: dict[str, dict] = {}
+    owners: dict[str, set[str]] = {}
+    conflicts: set[str] = set()
+    for group in groups:
+        gid = group["group_id"]
+        members = list(dict.fromkeys(resolve_member(qid) for qid in group["question_ids"]))
+        normalized = {**group, "question_ids": members}
+        previous = by_id.setdefault(gid, normalized)
+        if None in members or previous != normalized:
+            conflicts.add(gid)
+        for member in members:
+            if member is not None:
+                owners.setdefault(member, set()).add(gid)
+    for group_ids in owners.values():
+        if len(group_ids) > 1:
+            conflicts.update(group_ids)
+    return {gid: group for gid, group in by_id.items() if gid not in conflicts}
+
+
+def _combined_review_items(
+    session_id: int, rows: list[dict], groups: list[dict], resolve_member: Callable[[object], str | None],
+    manual_context: dict | None, locks: list[dict],
+) -> list[ReviewItem]:
+    """按当前评分项读取已保存的组总分；有歧义或已有成员分时保留逐题复核。"""
+    by_id = _unambiguous_review_groups(groups, resolve_member)
+    # 明细查询可能按题返回同一份整卷记录。只读取一次组总分。
+    result_rows = {}
+    individual = {(int(lock["student_id"]), resolve_member(lock["question_id"])) for lock in locks}
+    for row in rows:
+        result_rows.setdefault(int(row["result_id"]), row)
+        if row.get("question_id") and row.get("score_awarded") is not None:
+            individual.add((int(row["student_id"]), resolve_member(row["question_id"])))
+    papers = {
+        int(paper["student_id"]): paper for paper in (manual_context or {}).get("papers", [])
+        if isinstance(paper, dict) and paper.get("student_id") is not None
+    }
+    batch = str((manual_context or {}).get("scan_batch_id") or "").strip()
+    items: dict[tuple[int, str], ReviewItem | None] = {}
+    for result_id, row in result_rows.items():
+        student_id = int(row["student_id"])
+        if manual_context is not None and student_id not in papers:
+            continue
+        raw = row.get("raw_json")
+        saved = raw.get("combined_scores") if isinstance(raw, dict) else None
+        if not isinstance(saved, dict):
+            continue
+        for gid, entry in saved.items():
+            group = by_id.get(gid)
+            if group is None:
+                continue
+            key = (student_id, gid)
+            if key in items:
+                items[key] = None
+                continue
+            items[key] = None
+            members = group["question_ids"]
+            if not isinstance(entry, dict) or any((student_id, member) in individual for member in members):
+                continue
+            saved_members = entry.get("question_ids")
+            if saved_members is not None and (
+                not isinstance(saved_members, list)
+                or (saved_members and {resolve_member(qid) for qid in saved_members} != set(members))
+            ):
+                continue
+            try:
+                score = float(entry["score"])
+                maximum = float(group["max_score"] if entry.get("max_score") is None else entry["max_score"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if not (math.isfinite(score) and math.isfinite(maximum) and 0 <= score <= maximum):
+                continue
+            paper = papers.get(student_id, {})
+            items[key] = ReviewItem(
+                review_item_id=f"{batch or 'legacy'}:{student_id}:{gid}", revision=0,
+                session_id=session_id, student_id=student_id, result_id=result_id, detail_id=None,
+                question_id=group["label"], student_code=_clean_optional_text(row.get("student_code")),
+                student_name=str(row.get("student_name") or paper.get("student_name") or ""),
+                class_name=_clean_optional_text(row.get("class_name")), score_awarded=score,
+                max_score=maximum, deduction_reason=None, error_category="教师已确认",
+                error_summary="合并给分", confidence_score=None, needs_review=False,
+                score_status="teacher_final", score_source="teacher", teacher_locked=True,
+                candidate_scores=[], metadata={
+                    "scan_batch_id": batch, "preflight_target_type": str(paper.get("target_type") or ""),
+                    "preflight_target_id": str(paper.get("target_id") or ""),
+                    "preflight_front_media_url": str(paper.get("front_media_url") or ""),
+                    "preflight_back_media_url": paper.get("back_media_url") or None,
+                    "combined_group_id": gid, "combined_group_label": group["label"],
+                    "combined_group_members": members,
+                }, question_type=None,
+            )
+    return [item for item in items.values() if item is not None]
 
 
 def _compact_review_metadata(raw_json: Any, question_id: str) -> dict[str, bool]:

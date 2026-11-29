@@ -438,15 +438,16 @@ def _review_item_response(
         )
     else:
         result_id = int(values["result_id"])
-        detail_id = int(values["detail_id"])
         result_root = f"/api/sessions/{session_id}/results/{result_id}"
+        detail_id = values["detail_id"]
+        detail_root = f"{result_root}/details/{detail_id}" if detail_id is not None else None
         values["media"] = ReviewMediaLinksResponse(
-            crop_url=f"{result_root}/details/{detail_id}/crop",
+            crop_url=f"{detail_root}/crop" if detail_root else None,
             original_front_url=f"{result_root}/pages/front",
             original_back_url=f"{result_root}/pages/back",
             crop_layout_url=(
-                f"{result_root}/details/{detail_id}/crop-layout"
-                if _has_step_evidence_boxes(metadata)
+                f"{detail_root}/crop-layout"
+                if detail_root and _has_step_evidence_boxes(metadata)
                 else None
             ),
         )

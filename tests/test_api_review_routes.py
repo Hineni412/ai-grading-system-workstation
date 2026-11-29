@@ -780,6 +780,12 @@ def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(
     client, db, session_id, result_id, detail_id = _seed_review_db(
         tmp_path, result_count=2
     )
+    rubric_path = tmp_path / "rubric.json"
+    rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
+    q1 = rubric["questions"][0]
+    del q1["max_score"]
+    q1["parts"] = [{"part_id": "Q1", "part_score": 3}]
+    rubric_path.write_text(json.dumps(rubric), encoding="utf-8")
     _manager, submitted = _pipeline_job_recorder(client)
     reports_dir = tmp_path / "reports"
     reports_dir.mkdir(exist_ok=True)
@@ -798,12 +804,13 @@ def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(
                 {
                     "result_id": result_id,
                     "detail_id": detail_id,
-                    "score_awarded": 8,
+                    "score_awarded": 3,
                 }
             ]
         },
     )
     assert response.status_code == 200
+    assert dual_track_ai_scores__detail_by_question(db, result_id)["Q1"]["score_awarded"] == 3
     assert launched == []
     assert submitted == []
 
@@ -816,6 +823,14 @@ def test_confirm_already_final_item_does_not_trigger_pipeline(
     from backend.api.dependencies import get_reports_dir
 
     client, db, session_id, result_id, _detail_id = _seed_review_db(tmp_path)
+    rubric_path = tmp_path / "rubric.json"
+    rubric = json.loads(rubric_path.read_text(encoding="utf-8"))
+    members = ["Q10(P1)", "Q10(P2)"]
+    rubric["questions"].append({"question_id": "Q10", "max_score": 10,
+                                "parts": [{"part_id": qid, "part_score": 5} for qid in members]})
+    rubric["combined_scoring_groups"] = [{"group_id": "G", "label": "第10题合计", "max_score": 10,
+                                          "question_ids": ["Q10(1)", "Q10(P1)", "Q10(2)"]}]
+    rubric_path.write_text(json.dumps(rubric), encoding="utf-8")
     _manager, submitted = _pipeline_job_recorder(client)
     reports_dir = tmp_path / "reports"
     reports_dir.mkdir(exist_ok=True)
@@ -825,14 +840,22 @@ def test_confirm_already_final_item_does_not_trigger_pipeline(
     with sqlite3.connect(db.db_path) as conn:
         conn.execute(
             "UPDATE session_results SET raw_json=?",
-            (json.dumps({"grading_completeness": {"status": "complete"}}),),
+            (json.dumps({"grading_completeness": {"status": "complete"},
+                         "combined_scores": {"G": {"score": 7, "max_score": 10, "question_ids": members}}}),),
         )
         q2_detail_id = conn.execute(
             "SELECT id FROM session_details WHERE result_id=? AND question_id='Q2'",
             (result_id,),
         ).fetchone()[0]
+    review_url = f"/api/sessions/{session_id}/review/questions"
+    groups = client.get(review_url, params={"scope": "teacher_final"}).json()["items"]
+    assert [(group["question_id"], group["total_count"]) for group in groups] == [("第10题合计", 1)]
+    rows = client.get(f"{review_url}/Q10(P1)/items", params={"scope": "all"}).json()["items"]
+    (group,) = rows
+    assert (group["score_awarded"], group["max_score"]) == (7, 10)
+    assert group["metadata"]["combined_group_members"] == members
     response = client.post(
-        f"/api/sessions/{session_id}/review/questions/Q2/confirm",
+        f"{review_url}/Q2/confirm",
         json={
             "items": [
                 {
