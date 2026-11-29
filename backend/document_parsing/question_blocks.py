@@ -132,7 +132,7 @@ def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> 
             if answer := answers.get(number):
                 lines.extend(["【答案】", *answer.splitlines()])
             block = _parse_inline_segment(int(number), lines, {},
-                section_type=section_hints.get(number, ""), source_only=True)
+                section_type=question.get("section_type") or section_hints.get(number, ""), source_only=True)
             if block:
                 blocks.append(block)
         return blocks
@@ -192,14 +192,15 @@ def parse_plain_question_blocks(doc_text: str, *, source_only: bool = False) -> 
             number = str(getattr(item, "question_number", "") or "").strip()
             if not number.isdigit():
                 continue
-            qid = f"Q{int(number)}"
+            number = str(int(number))
+            qid = f"Q{number}"
             question_text = str(getattr(item, "question_text", "") or "").strip()
             answer_from_map = str(answer_blocks.get(number, "") or "").strip()
             parsed_answer = str(getattr(item, "answer_text", "") or "").strip()
             raw_answer = str(answer_from_map or parsed_answer).strip()
             qtype = detect_grading_question_type(
                 question_text,
-                section_type=section_hints.get(str(int(number)), ""),
+                section_type=section_hints.get(number, ""),
             )
             canonical = _extract_canonical_answer_for_local_question(
                 number=number,
@@ -750,10 +751,9 @@ def _strip_leading_question_number(number: int | str, text: str) -> str:
     value = str(text or "").lstrip()
     if not str(number).isdigit():
         return value.strip()
-    value = re.sub(
-        rf"^(?P<prefix>(?:\[\[IMAGE:[^\r\n]+?\]\]\s*)*)(?:第\s*{number}\s*[题題]|{number}\s*[.．、])\s*",
-        r"\g<prefix>", value, count=1,
-    )
+    marker = MAIN_QUESTION_MARKER.match(value)
+    if marker and int(marker.group("number")) == int(number):
+        value = marker.group("leading_images") + value[marker.end():]
     return value.strip()
 
 
@@ -782,6 +782,16 @@ def _split_doc_text_into_question_blocks(doc_text: str) -> list[dict[str, str]]:
         text = "\n".join(lines[start:end]).strip()
         if text:
             blocks.append({"question_id": qid, "text": text})
+    if not markers:
+        stem, _ = split_answer_text(doc_text)
+        for block in split_numbered_blocks(stem, keep_image_markers=True):
+            number = int(block.number)
+            if not 1 <= number <= 99:
+                continue
+            blocks.append({
+                "question_id": f"Q{number}", "text": f"{number}. {block.text}",
+                "section_type": question_section_type(block.section_hint or "") or "",
+            })
     return blocks
 
 

@@ -26,12 +26,12 @@ from question_bank.importers.pdf_importer import embedded_text_usable, import_pd
 from question_bank.importers.types import ExtractedDocument
 from question_bank.parsers.paper_markup import rich_blocks_plain_text
 from question_bank.parsers.paper_numbering import (
+    question_number_key,
     ANSWER_HEADING,
     IMAGE_MARKER,
     MAIN_QUESTION_MARKER,
     PAREN_QUESTION_MARKER,
     boundary_text,
-    split_inline_main_question_paragraphs,
 )
 from question_bank.parsers.paper_text import (
     ANSWER_CONTENT_LABEL,
@@ -46,6 +46,7 @@ from question_bank.parsers.word_rich_content import (
     map_rich_content_by_number,
     partition_ambiguous_floating_images,
     rich_question_positions as _rich_question_positions,
+    split_word_question_paragraphs,
     warn_ambiguous_floating_images,
     without_picture_paths as _without_picture_paths,
 )
@@ -732,6 +733,8 @@ def _import_scanned_paper(
         located_blocks=located_blocks if located_blocks and not extracted.ocr_applied else None,
         infer_question_types=not source_answers,
     )
+    if unassigned := (extracted.pdf_layout or {}).get("unassigned_answers"):
+        parsed = replace(parsed, review_reasons=(*parsed.review_reasons, *unassigned))
     if extracted.ocr_applied:
         # 教辅扫描件常把答案/解析印在题干里，入库前再切一次。
         parsed = _split_inline_teacher_answers(parsed)
@@ -753,6 +756,14 @@ def _import_scanned_paper(
     rich_content = map_rich_content_by_number(
         getattr(extracted, "rich_paragraphs", []), source_file=source_value,
     )
+    printed_numbers = {question_number_key(q.question_number): q.question_number for q in parsed.questions}
+    matched_answers = {}
+    for number, entry in answers.items():
+        printed = printed_numbers.get(question_number_key(number), number)
+        if printed in matched_answers and matched_answers[printed] != entry:
+            raise ValueError(f"第 {printed} 题有两份不同的配套答案，请核对。")
+        matched_answers[printed] = entry
+    answers = matched_answers
     requested_range = parse_question_range(question_range)
     missing = {n for n in answers if question_in_range(n, requested_range)} - {
         item.question_number for item in parsed.questions}

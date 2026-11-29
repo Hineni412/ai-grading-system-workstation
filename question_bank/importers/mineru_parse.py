@@ -13,6 +13,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from question_bank.parsers.paper_numbering import (
+    MAIN_QUESTION_MARKER, looks_like_answer_section_heading, main_marker_is_decimal, main_marker_starts_block,
+)
+
 LOGGER = logging.getLogger(__name__)
 
 MINERU_MODELS_DIR = (
@@ -104,7 +108,6 @@ def parse_pdf_full(path: Path, *, layout_out: dict | None = None) -> str | None:
 # 结构化渲染：用 MinerU 块的坐标与图注把图片归到正确的题、选项图配字母。
 # ---------------------------------------------------------------------------
 
-_QUESTION_START = re.compile(r"^\s*(\d{1,2})\s*[.．、]")
 _CAPTION_QUESTION_NO = re.compile(r"第\s*(\d+)\s*题")
 _FOOTER_CAPTION = re.compile(r"^(?:第\s*\d+\s*题\s*图?|图\s*\d+)$")
 _OPTION_LETTERS = ("A", "B", "C", "D")
@@ -196,9 +199,7 @@ def read_material_layout(path: Path) -> dict:
     return layout.get("material_pages", {})
 
 
-def _collect_records(result: object) -> list[_Record]:
-    from question_bank.parsers.paper_numbering import looks_like_answer_section_heading
-
+def _collect_records(result: object, *, header_boxes: dict | None = None) -> list[_Record]:
     records: list[_Record] = []
     order = 0
     for page in getattr(result, "pages", []) or []:
@@ -207,6 +208,8 @@ def _collect_records(result: object) -> list[_Record]:
             block_type = _block_type(block)
             bbox = _bbox(block)
             if block_type in _DROP_BLOCK_TYPES:
+                if header_boxes is not None and bbox and block_type in ("header", "page_number"):
+                    header_boxes.setdefault(page_idx, []).append(bbox)
                 # MinerU 有时把“八年级数学参考答案及评分标准”这类带前缀的
                 # 答案标题判成 doc_title；它是答案区的边界与裁图锚点，不能丢。
                 if block_type == "doc_title":
@@ -218,8 +221,7 @@ def _collect_records(result: object) -> list[_Record]:
                         order += 1
                 else:
                     LOGGER.debug(
-                        "MinerU block dropped: type=%s page=%s text=%.80s",
-                        block_type, page_idx, _span_text(block),
+                        "MinerU block dropped: type=%s page=%s", block_type, page_idx,
                     )
                 continue
             if block_type not in (
@@ -227,8 +229,7 @@ def _collect_records(result: object) -> list[_Record]:
                 "paragraph_title", "table", "footer",
             ) and block_type not in _VISUAL_TYPES:
                 LOGGER.debug(
-                    "MinerU block unhandled: type=%s page=%s text=%.80s",
-                    block_type, page_idx, _span_text(block),
+                    "MinerU block unhandled: type=%s page=%s", block_type, page_idx,
                 )
             if block_type == "footer":
                 text = re.sub(r"\s+", "", _span_text(block))
@@ -304,10 +305,14 @@ def _table_to_markdown(html: str) -> str:
     return "\n".join(lines)
 
 
-def _question_number(record: _Record) -> int | None:
-    first_line = record.text.strip().splitlines()[0] if record.text.strip() else ""
-    match = _QUESTION_START.match(first_line)
-    return int(match.group(1)) if match else None
+def _question_number(record: _Record, previous: int | None = None) -> int | None:
+    line = record.text.lstrip()
+    marker = MAIN_QUESTION_MARKER.match(line)
+    if marker is None or (marker.group("ordinal") and line[marker.end():].strip() == "图"):
+        return None
+    if main_marker_is_decimal(marker) and not main_marker_starts_block(marker, previous):
+        return None
+    return int(marker.group("number"))
 
 
 def _rescue_footer_captions(records: list[_Record]) -> None:
@@ -346,6 +351,7 @@ def _assign_images(
     records: list[_Record],
     questions: list[_Question],
     preamble: list[_Record],
+    starts: dict[int, _Question],
 ) -> None:
     by_number = {q.number: q for q in questions}
     # 每页有文字的题（按文档顺序），供几何归题找"上一题/下一题"。
@@ -359,13 +365,9 @@ def _assign_images(
                 bucket.append(question)
 
     current: _Question | None = None
-    ordered_questions: list[_Question] = []
     for record in records:
         if record.kind in ("text", "title", "table"):
-            number = _question_number(record)
-            if number is not None and number in by_number and by_number[number] not in ordered_questions:
-                current = by_number[number]
-                ordered_questions.append(current)
+            current = starts.get(record.order, current)
             if current is None:
                 preamble.append(record)
             else:
@@ -501,27 +503,25 @@ def _image_markdown(record: _Record) -> str:
     return f"![{caption}]({src})"
 
 
-def _analyze(result: object) -> tuple[list[_Record], list[_Question]]:
+def _analyze(result: object, *, header_boxes: dict | None = None) -> tuple[list[_Record], list[_Question]]:
     """收集记录并完成题号切分、图归题与选项图配对。"""
-    records = _collect_records(result)
+    records = _collect_records(result, header_boxes=header_boxes)
     _rescue_footer_captions(records)
 
     # 先按文本块找题号（两遍：先收集题号表，再归块），题号来源 text/title。
-    numbers = [
-        number
-        for record in records
-        if record.kind in ("text", "title")
-        for number in [_question_number(record)]
-        if number is not None
-    ]
     questions: list[_Question] = []
+    starts: dict[int, _Question] = {}
     seen: set[int] = set()
-    for number in numbers:
-        if number not in seen:
+    for record in records:
+        if record.kind not in ("text", "title"):
+            continue
+        number = _question_number(record, questions[-1].number if questions else None)
+        if number is not None and number not in seen:
             seen.add(number)
             questions.append(_Question(number))
+            starts[record.order] = questions[-1]
     preamble: list[_Record] = []
-    _assign_images(records, questions, preamble)
+    _assign_images(records, questions, preamble, starts)
 
     for question in questions:
         _pair_option_images(question)
@@ -585,53 +585,6 @@ _ANSWER_TYPE_BY_KIND = {
 }
 
 
-def _question_page_anchors(
-    questions: list[_Question],
-) -> tuple[dict[int, list[tuple[int, float]]], dict[int, int]]:
-    """每页的题锚点 [(题号, 该题页内首个文本块 y0)]（按 y 排序）与页内末题。"""
-    anchors: dict[int, list[tuple[int, float]]] = {}
-    last_on_page: dict[int, int] = {}
-    for question in questions:
-        per_page: dict[int, float] = {}
-        for item in question.items:
-            if item.bbox is None:
-                continue
-            page_y0 = per_page.setdefault(item.page_idx, item.bbox[1])
-            per_page[item.page_idx] = min(page_y0, item.bbox[1])
-        for page_idx, first_y0 in per_page.items():
-            anchors.setdefault(page_idx, []).append((question.number, first_y0))
-            last_on_page[page_idx] = question.number
-    for entries in anchors.values():
-        entries.sort(key=lambda entry: entry[1])
-    return anchors, last_on_page
-
-
-def _answer_block_target(
-    record: _Record,
-    *,
-    anchors: dict[int, list[tuple[int, float]]],
-    last_on_page: dict[int, int],
-    known_questions: set[int],
-) -> int | None:
-    if record.bbox is None:
-        return None
-    center_y = (record.bbox[1] + record.bbox[3]) / 2
-    entries = anchors.get(record.page_idx, [])
-    target = None
-    for number, first_y0 in entries:
-        if first_y0 <= center_y + 0.01:
-            target = number
-        else:
-            break
-    if target is not None:
-        return target
-    # 本页第一题之前 → 最近前页的末题。
-    for page_idx in sorted(last_on_page, reverse=True):
-        if page_idx < record.page_idx:
-            return last_on_page[page_idx]
-    return None
-
-
 def _piece_choice_letter(piece: str) -> str:
     """答案碎片中的选项字母：完整匹配优先，短碎片兜底提取首个唯一 A–D。"""
     squashed = re.sub(r"\s+", "", piece)
@@ -687,15 +640,20 @@ def _question_text_records(
         for item in question.items:
             if item.bbox is None or item.kind == "image":
                 continue
-            by_page.setdefault(item.page_idx, []).append(
-                (item.bbox, question.number, item.kind)
-            )
+            # 印成标题的大题号也是正文起点；普通分节标题不作为栏首依据。
+            kind = "text" if item is question.items[0] and item.kind == "title" else item.kind
+            by_page.setdefault(item.page_idx, []).append((item.bbox, question.number, kind))
             last_on_page[item.page_idx] = question.number
     return by_page, last_on_page
 
 
-def _x_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
-    return min(a[2], b[2]) - max(a[0], b[0])
+def _inside_header(box, headers) -> bool:
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in headers)
+
+
+def _in_answer_column(box, cx: float) -> bool:
+    return box[0] <= cx <= box[2] or ((box[0] + box[2]) / 2 < 0.5) == (cx < 0.5)
 
 
 def _region_target(
@@ -705,10 +663,29 @@ def _region_target(
     text_records: dict[int, list[tuple[tuple[float, float, float, float], int, str]]],
     last_on_page: dict[int, int],
 ) -> int | None:
-    """答案区域归题：优先同一视觉行（y 重叠且 x 重叠），再同列最近上方块，
-    再同列最近下方块，最后任意上方块；都没有 → 上一页末题。"""
+    """栏首按正文确认跨页接续；栏内依次取同视觉行、同列上下方、页内上方块。"""
     rx0, ry0, rx1, ry1 = bbox
     records = text_records.get(page_idx, [])
+    cx = (rx0 + rx1) / 2
+    body = [(box, q) for box, q, kind in records if kind == "text"]
+    column = [(box, q) for box, q in body if _in_answer_column(box, cx)]
+    if not column and not any(box[1] <= ry1 + 0.02 for box, _q in body):
+        return None
+    if column:
+        first, owner = min(column, key=lambda entry: entry[0][1])
+        if ry1 < first[1] - 0.02:
+            # 栏首空白只有在正文支持跨页接续时才归给前页末题。
+            previous = last_on_page.get(page_idx - 1)
+            preceding = {q for box, q in body if box[1] <= ry1 + 0.02}
+            left_owners = {q for box, q in body if box[2] < cx}
+            if previous is not None and preceding == {previous} and (
+                    owner == previous or left_owners == {previous}):
+                return previous
+            if (previous is not None and owner == previous and not preceding
+                    and min(first[2], rx1) > max(first[0], rx0)
+                    and first[1] - ry1 <= first[3] - first[1]):
+                return previous
+            return None
 
     def _col(rec_bbox: tuple[float, float, float, float]) -> float:
         return min(rec_bbox[2], rx1) - max(rec_bbox[0], rx0)
@@ -744,10 +721,7 @@ def _region_target(
     any_above = [(rec, q) for rec, q, _k in records if rec[3] <= ry0 + 0.01]
     if any_above:
         return max(any_above, key=lambda pair: pair[0][3])[1]
-    # 5) 本页所有题之前 → 最近前页末题。
-    for prev in sorted(last_on_page, reverse=True):
-        if prev < page_idx:
-            return last_on_page[prev]
+    # 没有能定位的文本，不凭页序猜测归属。
     return None
 
 
@@ -921,6 +895,8 @@ def _answers_from_regions(
     answers_pdf: Path,
     regions: list,
     questions: list[_Question],
+    header_boxes: dict[int, list] | None = None,
+    review: list[str] | None = None,
 ) -> tuple[dict[int, str], dict[int, str], dict[int, list]]:
     """按 PDF 层的答案区域几何归题，再逐区域 OCR 出答案文本。
 
@@ -929,24 +905,15 @@ def _answers_from_regions(
     """
     text_records, last_on_page = _question_text_records(questions)
 
-    # 页眉/节标题噪声：落在本栏第一题之前（留 0.02 容差）的区域剔除。
-    # first_top 只看 text 块：title 可能是节标题（"中档题""综合题"），
-    # 用它会把判定线下移，放跑位于其上方一点点的页眉。
-    first_top: dict[tuple[int, int], float] = {}
-    for page_idx, entries in text_records.items():
-        for bbox, _q, kind in entries:
-            if kind != "text":
-                continue
-            col = 0 if (bbox[0] + bbox[2]) / 2 < 0.5 else 1
-            key = (page_idx, col)
-            first_top[key] = min(first_top.get(key, 1.0), bbox[1])
-
     kept = []
+    seen = set()
     for region in regions:
-        cx = (region.bbox_norm[0] + region.bbox_norm[2]) / 2
-        col = 0 if cx < 0.5 else 1
-        top = first_top.get((region.page_idx, col))
-        if top is not None and region.bbox_norm[3] < top - 0.02:
+        box = tuple(region.bbox_norm)
+        key = (region.page_idx, box)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _inside_header(box, (header_boxes or {}).get(region.page_idx, ())):
             continue
         kept.append(region)
     if not kept:
@@ -977,22 +944,20 @@ def _answers_from_regions(
         LOGGER.warning("answer-crop dump failed for %s", answers_pdf, exc_info=True)
 
     texts = _ocr_answer_regions(answers_pdf, kept)
-
     inline_regions: dict[int, list] = {}
-    pieces_by_question: dict[int, list[tuple[int, float, float, str]]] = {}
-    for region, text, target in zip(kept, texts, targets):
+    pieces_by_question: dict[int, list[tuple[int, int, float, float, str]]] = {}
+    for region, target, text in zip(kept, targets, texts):
+        text = text.strip()
+        if _is_decorative_label(text):
+            continue
         if target is None:
-            LOGGER.warning(
-                "answer region on page %s could not be attributed: %r",
-                region.page_idx,
-                text[:40],
-            )
+            if review is not None:
+                _note_unassigned(review, region.page_idx)
             continue
         # 全部区域都记下：填空题的答案若独占一行（如换行后的 "13 cm"）会被
         # 判成 block，但同样对应题干里的一处空格线，由题型决定是否注入。
         inline_regions.setdefault(target, []).append(region)
-        text = text.strip()
-        if not text or _is_decorative_label(text):
+        if not text:
             continue
         # 双栏教辅：先按栏再按 y 排，否则左右栏的解答段会按 y 交错。
         column = 1 if region.bbox_norm[0] >= 0.48 else 0
@@ -1018,9 +983,8 @@ _BLANK_ATOM = (
     r"|_{2,}|\\_|□|☐|△|▲|~)"
 )
 _BLANK_RUN = rf"(?:{_BLANK_ATOM}|\s)+"
-_OCR_BLANK_BOX_RUN_STR = (
-    r"(?:\\[Bb]ox|\\square|[□☐])(?:\s*(?:\\[Bb]ox|\\square|[□☐]))*"
-)
+_BOX = r"(?:\\(?:[Bb]ox|square)(?![A-Za-z])|[□☐])"
+_OCR_BLANK_BOX_RUN_STR = rf"{_BOX}(?:\s*{_BOX})*"
 _BLANK_GROUP = re.compile(
     rf"(?:_|\^)\s*\{{\s*\\substack\s*\{{\s*{_BLANK_RUN}\}}\s*\}}"
     rf"|\\substack\s*\{{\s*{_BLANK_RUN}\}}"
@@ -1029,29 +993,79 @@ _BLANK_GROUP = re.compile(
 )
 
 
+_MATH_SPAN = r"(?P<delimiter>\${1,2})(?P<math>[^$]+)(?P=delimiter)"
+_FORMULA_OR_BOX = re.compile(rf"{_MATH_SPAN}|{_OCR_BLANK_BOX_RUN_STR}")
+_MATH_OPERATOR = re.compile(r"[=+*/×÷−±<>≤≥≈≠^-]|\\(?:times|div|pm|le|ge|ne)\b")
+
+
+_MATH_ENV = re.compile(r"\\(?:begin|end)\s*\{[^{}]*\}")
+
+
+def _box_is_operand(group: re.Match) -> bool:
+    if not re.search(_BOX, group.group()):
+        return False
+    before = _MATH_ENV.sub("", group.string[:group.start()]).strip()
+    after = _MATH_ENV.sub("", group.string[group.end():]).strip()
+    single = re.fullmatch(rf"(?:{_BOX}|[_^]\s*\{{\s*{_BOX}\s*\}})", group.group())
+    return bool(after or (before and single))
+
+
+def _protected_box_tokens(text: str):
+    """有数学操作数意义的方框保留；孤立占位串和式末成串空框沿用补线规则。"""
+    for token in _FORMULA_OR_BOX.finditer(text):
+        formula = token.group("math")
+        symbol = token.group() if formula is None else formula.strip()
+        if re.fullmatch(_OCR_BLANK_BOX_RUN_STR, symbol):
+            before = text[:token.start()].rstrip(" \t")
+            after = text[token.end():].lstrip(" \t")
+            if (_MATH_OPERATOR.match(after) or
+                    (re.fullmatch(_BOX, symbol) and _MATH_OPERATOR.fullmatch(before[-1:]))):
+                yield token
+            continue
+        if any(_box_is_operand(group) for group in _BLANK_GROUP.finditer(formula)):
+            yield token
+
+
 def normalize_ocr_blanks(text: str) -> str:
-    """把 OCR 对空格线的各种读法统一成 "____"，供题型判定与 Word 渲染。"""
-    normalized = str(text or "")
+    """归一明确的 OCR 空线，数学方框所在的表达式按原文返回。"""
+    text = str(text or "")
+    result = []
+    start = 0
+    for token in _protected_box_tokens(text):
+        result.append(_normalize_blank_fragment(text[start:token.start()]))
+        formula = token.group("math")
+        if formula and not re.fullmatch(_OCR_BLANK_BOX_RUN_STR, formula.strip()):
+            result.append(_split_blank_math(token))
+        else:
+            result.append(token.group())
+        start = token.end()
+    result.append(_normalize_blank_fragment(text[start:]))
+    return "".join(result)
 
-    # 先把公式内部的占位符折到公式外：$b = \Box\Box\Box$ → $b =$ ____，
-    # 否则 "____" 留在 $...$ 里会被渲染层当成空下标。
-    def _split_blank_math(match: re.Match) -> str:
-        inner = _BLANK_GROUP.sub("\x00", match.group(1))
-        if "\x00" not in inner:
-            return match.group(0)
-        # 占位符被 OCR 包进 aligned 环境壳时先剥壳，否则 ____ 仍困在公式里。
-        inner = re.sub(r"\\(?:begin|end)\s*\{[^{}]*\}", " ", inner)
-        parts = inner.split("\x00")
-        segments: list[str] = []
-        for index, part in enumerate(parts):
-            part = part.strip()
-            if part:
-                segments.append(f"${part}$")
-            if index < len(parts) - 1:
-                segments.append("____")
-        return " ".join(segments)
 
-    normalized = re.sub(r"\$([^$]+)\$", _split_blank_math, normalized)
+# 先把公式内部的占位符折到公式外：$b = \Box\Box\Box$ → $b =$ ____，
+# 否则 "____" 留在 $...$ 里会被渲染层当成空下标。
+def _split_blank_math(match: re.Match) -> str:
+    inner = _BLANK_GROUP.sub(lambda group: group.group() if _box_is_operand(group) else "\x00",
+                             match.group("math"))
+    if "\x00" not in inner:
+        return match.group(0)
+    # 占位符被 OCR 包进 aligned 环境壳时先剥壳，否则 ____ 仍困在公式里。
+    inner = _MATH_ENV.sub(" ", inner)
+    parts = inner.split("\x00")
+    segments: list[str] = []
+    for index, part in enumerate(parts):
+        part = part.strip()
+        if part:
+            segments.append(f"${part}$")
+        if index < len(parts) - 1:
+            segments.append("____")
+    return " ".join(segments)
+
+
+def _normalize_blank_fragment(normalized: str) -> str:
+
+    normalized = re.sub(_MATH_SPAN, _split_blank_math, normalized)
     # 没被包进 $...$ 的残余占位符垃圾组（下标组/\substack/\Box 串）同样归一。
     normalized = _BLANK_GROUP.sub("____", normalized)
 
@@ -1108,11 +1122,12 @@ def _inject_inline_blanks(
         for region in regions:
             rcy = (region.bbox_norm[1] + region.bbox_norm[3]) / 2
             rx0 = region.bbox_norm[0]
+            page_items = [item for item in items if item.page_idx == region.page_idx]
+            cx = (rx0 + region.bbox_norm[2]) / 2
+            same_column = [item for item in page_items if _in_answer_column(item.bbox, cx)]
             matched = [
-                item
-                for item in items
-                if item.page_idx == region.page_idx
-                and item.bbox[1] - 0.015 <= rcy <= item.bbox[3] + 0.015
+                item for item in same_column or page_items
+                if item.bbox[1] - 0.015 <= rcy <= item.bbox[3] + 0.015
             ]
             if matched:
 
@@ -1137,10 +1152,14 @@ def _inject_inline_blanks(
                 # 空格实际在该行文字续行上，附到区域上方最近文本块的末尾。
                 above = [
                     item
-                    for item in items
-                    if item.page_idx == region.page_idx and item.bbox[3] <= rcy + 0.01
+                    for item in same_column or page_items
+                    if item.bbox[3] <= rcy + 0.01
                 ]
                 if not above:
+                    if same_column and items[0].page_idx < region.page_idx:
+                        first = min(same_column, key=lambda entry: entry.bbox[1])
+                        if rcy < first.bbox[1] and "____" not in normalize_ocr_blanks(first.text):
+                            edits.setdefault(id(first), []).append((0, first))
                     continue
                 item = max(above, key=lambda i: i.bbox[3])
                 offset = len(item.text)
@@ -1161,20 +1180,25 @@ def _inject_inline_blanks(
                         break
                 if best is not None:
                     offset = best
-            prefix = re.match(r"\s*\d{1,2}\s*[.、．]\s*", item.text)
+            prefix = MAIN_QUESTION_MARKER.match(item.text)
             floor = prefix.end() if prefix else len(item.text) - len(item.text.lstrip())
             if offset <= floor:
                 continue
             # 占位符被 MinerU 读出（____/□/乱码公式组）时不再注入；
             # 垃圾公式组可能很长，看匹配区间是否覆盖插入点而不是小窗口。
-            window = item.text[max(0, offset - 10) : offset + 10]
+            # 数学方框不计作已读出的答案线，坐标仍以原文字符偏移计。
+            blank_text = item.text
+            for token in _protected_box_tokens(item.text):
+                left, right = token.span()
+                blank_text = blank_text[:left] + " " * (right - left) + blank_text[right:]
+            window = blank_text[max(0, offset - 10) : offset + 10]
             covered = any(
                 m.start() - 4 <= offset <= m.end() + 4
-                for m in _BLANK_GROUP.finditer(item.text)
+                for m in _BLANK_GROUP.finditer(blank_text)
             )
             if "____" in window or "□" in window or covered:
                 continue
-            for match in re.finditer(r"\$[^$]+\$", item.text):
+            for match in re.finditer(_MATH_SPAN, item.text):
                 if match.start() < offset < match.end():
                     offset = (
                         match.end()
@@ -1186,7 +1210,45 @@ def _inject_inline_blanks(
     for item_edits in edits.values():
         item = item_edits[0][1]
         for offset, _ in sorted(item_edits, key=lambda e: e[0], reverse=True):
-            item.text = item.text[:offset] + " ____" + item.text[offset:]
+            blank = "____ " if offset == 0 else " ____"
+            item.text = item.text[:offset] + blank + item.text[offset:]
+
+
+def _note_unassigned(review: list[str], page_idx: int) -> None:
+    source = f"第 {page_idx + 1} 页" if page_idx >= 0 else "答案层"
+    note = f"{source}有无法确定题号的答案，请核对原卷。"
+    if note not in review:
+        review.append(note)
+
+
+def _read_answer_lines(record: _Record, known: set[int], pieces: dict[int, list[str]],
+                       review: list[str], pending: int | None) -> int | None:
+    """无坐标时跟随明确题号；单独一行题号允许答案在同页下一块。"""
+    target = pending
+    for raw in record.text.splitlines():
+        line = re.sub(r"^#{1,6}\s+", "", raw.strip())
+        if not line:
+            continue
+        if looks_like_answer_section_heading(line):
+            target = pending = None
+            continue
+        marker = MAIN_QUESTION_MARKER.match(line)
+        if marker and not main_marker_is_decimal(marker):
+            number = int(marker.group("number"))
+            target = number if number in known else None
+            if target is not None:
+                line = line[marker.end():].lstrip("：: \t")
+                pending = target
+            else:
+                pending = None
+        if target is None:
+            _note_unassigned(review, record.page_idx)
+        elif line:
+            value = re.sub(r"^(?:【答案】|答案\s*[:：])\s*", "", line)
+            if value:
+                pieces.setdefault(target, []).append(value)
+                pending = None
+    return pending
 
 
 def parse_pdf_full_with_answers(
@@ -1198,15 +1260,20 @@ def parse_pdf_full_with_answers(
     返回 (学生版 Markdown, {题号: 答案}, {题号: 题型})；
     学生版解析失败返回 None，答案侧失败则返空答案。
     regions 为 pdf_importer.split_colored_answer_layers 返回的答案区域；
-    未提供时回退到对 answers.pdf 整页 MinerU 解析的坐标归题。
+    未提供时读取整页答案，缺少坐标时按明确题号归属。layout_out 的
+    unassigned_answers 为按页去重的提示列表，不含识别原文或坐标。
     """
+    review: list[str] = []
+    if layout_out is not None:
+        layout_out["unassigned_answers"] = review
     student_result = _run_mineru(student_pdf)
     if student_result is None:
         return None
+    header_boxes: dict[int, list] = {}
     if layout_out is not None:
         _copy_layout(student_result, layout_out)
     try:
-        preamble, questions = _analyze(student_result)
+        preamble, questions = _analyze(student_result, header_boxes=header_boxes)
     except Exception:
         LOGGER.warning(
             "MinerU structured render failed for %s; falling back to markdown",
@@ -1227,7 +1294,7 @@ def parse_pdf_full_with_answers(
         if regions and questions:
             try:
                 answers, types, inline_regions = _answers_from_regions(
-                    answers_pdf, regions, questions
+                    answers_pdf, regions, questions, header_boxes, review
                 )
                 _inject_inline_blanks(questions, inline_regions, types)
             except Exception:
@@ -1263,7 +1330,7 @@ def parse_pdf_full_with_answers(
         return None
 
     answers_result = _run_mineru(answers_pdf)
-    if answers_result is None or not questions:
+    if answers_result is None:
         return markdown, answers, types
     if layout_out is not None:
         answer_layout = {}
@@ -1275,28 +1342,45 @@ def parse_pdf_full_with_answers(
         for record in _collect_records(answers_result)
         if record.kind in ("text", "title") and record.text.strip()
     ]
-    anchors, last_on_page = _question_page_anchors(questions)
-    known = {question.number for question in questions}
-    pieces_by_question: dict[int, list[tuple[int, int, str]]] = {}
-    for order, record in enumerate(answer_records):
-        target = _answer_block_target(
-            record,
-            anchors=anchors,
-            last_on_page=last_on_page,
-            known_questions=known,
-        )
-        if target is None or target not in known:
-            LOGGER.warning(
-                "answer-layer block on page %s could not be attributed: %r",
-                record.page_idx,
-                record.text[:40],
-            )
+    known = {q.number for q in questions}
+    if not known:
+        previous = None
+        for line in markdown.splitlines():
+            line = re.sub(r"^#{1,6}\s+", "", line.strip())
+            if looks_like_answer_section_heading(line):
+                break
+            marker = MAIN_QUESTION_MARKER.match(line)
+            if marker and main_marker_starts_block(marker, previous):
+                previous = int(marker.group("number"))
+                known.add(previous)
+    if not answer_records and callable(getattr(answers_result, "markdown", None)):
+        try:
+            answer_records = [_Record(-1, 0, "text", None, str(answers_result.markdown() or ""))]
+        except Exception:
+            review.append("答案层原文读取失败，请核对原卷。")
+    text_records, last_on_page = _question_text_records(questions)
+    seen_answers = set()
+    pieces_by_question: dict[int, list[str]] = {}
+    pending = None
+    pending_page = None
+    for record in answer_records:
+        if record.bbox and _inside_header(record.bbox, header_boxes.get(record.page_idx, ())):
             continue
-        pieces_by_question.setdefault(target, []).append(
-            (record.page_idx, order, record.text.strip())
-        )
-    for number, entries in pieces_by_question.items():
-        pieces = [text for _page, _order, text in sorted(entries)]
+        if record.bbox:
+            key = (record.page_idx, record.bbox, record.text.strip())
+            if key in seen_answers:
+                continue
+            seen_answers.add(key)
+        target = _region_target(record.bbox, record.page_idx, text_records=text_records,
+                                last_on_page=last_on_page) if record.bbox else None
+        if target is None:
+            pending = _read_answer_lines(record, known, pieces_by_question, review,
+                                         pending if not record.bbox and pending_page == record.page_idx else None)
+            pending_page = record.page_idx
+            continue
+        pending = None
+        pieces_by_question.setdefault(target, []).append(record.text.strip())
+    for number, pieces in pieces_by_question.items():
         kind, answer_text = _classify_answer_pieces(pieces)
         answers[number] = answer_text
         types[number] = _ANSWER_TYPE_BY_KIND[kind]

@@ -22,7 +22,8 @@ _NUMBERED_LINE_PREFIX = r"(?m)^[ \t]*(?P<leading_images>(?:\[\[IMAGE:[^\r\n]+?\]
 # 由 main_marker_starts_block 按编号连续性判定，这里不预先排除。
 MAIN_QUESTION_MARKER = re.compile(
     _NUMBERED_LINE_PREFIX
-    + r"(?P<ordinal>第[ \t]*)?(?P<number>\d{1,3})[ \t]*(?(ordinal)[题題]|[.．、])[ \t]*"
+    + r"(?:(?P<ordinal>第)|(?P<qprefix>[Qq]))?[ \t]*(?P<number>\d{1,3})[ \t]*"
+    + r"(?(ordinal)[题題]|(?(qprefix)[:：.．、)]|[.．、]))[ \t]*"
 )
 PAREN_QUESTION_MARKER = re.compile(_NUMBERED_LINE_PREFIX + r"[（(][ \t]*(?P<number>\d{1,3})[ \t]*[）)][ \t]*")
 IMAGE_MARKER = re.compile(
@@ -32,6 +33,11 @@ _INLINE_MAIN_QUESTION_MARKER = re.compile(
     r"(?P<prefix>[。！？!?．.][ \t\r\n]*)"
     r"(?P<number>\d{1,2})[ \t]*[.．、](?![ \t]*\d)[ \t]*"
 )
+
+
+def question_number_key(printed_number: str) -> str:
+    """Match printed numeric labels such as 01 and 1 without renaming the source question."""
+    return str(int(printed_number)) if printed_number.isdecimal() else printed_number
 
 
 def answer_table_entries(text: str) -> list[tuple[str, str, dict[str, int]]]:

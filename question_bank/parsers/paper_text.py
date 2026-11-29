@@ -18,6 +18,7 @@ from question_bank.parsers.paper_numbering import (
     answer_table_entries,
     decimal_marker_continues,
     main_marker_is_decimal,
+    question_number_key,
     split_answer_text,
 )
 from question_bank.parsers.type_detector import (
@@ -105,6 +106,7 @@ def parse_paper_text(
         validate_section_numbering(question_text)
     doc_title = document_title_hint(str(text or "").splitlines())
     answers = _answer_map(answer_text, source_file=source_file, doc_title=doc_title) if located_blocks is None else {}
+    overrides = {question_number_key(n): value for n, value in (type_overrides or {}).items()}
     range_filter = parse_question_range(question_range)
     questions: list[ParsedQuestion] = []
     answer_match_count = 0
@@ -156,15 +158,14 @@ def parse_paper_text(
                 clean_content.strip(),
             )
             continue
-        answer = "\n".join(dict.fromkeys(filter(None, [inline_answer, answers.get(block.number)]))) or None
+        number_key = question_number_key(block.number)
+        answer = "\n".join(dict.fromkeys(filter(None, [inline_answer, answers.get(number_key)]))) or None
         if answer:
             answer_match_count += 1
         # Teacher/LLM-governed types from the grading rubric win over the
         # local heuristic when the session sync supplied them.
         # 兼容输入：旧任务负载里的六值子类题型拆成归一大类 + 子类标签。
-        override_type, override_subtype = split_legacy_question_type(
-            (type_overrides or {}).get(block.number)
-        )
+        override_type, override_subtype = split_legacy_question_type(overrides.get(number_key))
         q_type = override_type
         if not q_type and infer_question_types:
             q_type = detect_question_type(
@@ -238,7 +239,7 @@ def _answer_map(answer_text: str, source_file: str | None = None, doc_title: str
     ):
         if block.text:
             # 同一编号只保留第一次出现，避免后面的同号解析块顶掉正确答案。
-            answers.setdefault(block.number, block.text)
+            answers.setdefault(question_number_key(block.number), block.text)
     for number, value, _position in answer_table_entries(answer_text):
         answers[number] = "\n".join(filter(None, [answers.get(number), f"【答案】{value}"]))
     return answers
@@ -266,8 +267,9 @@ def _paper_review_reasons(
             shown = "、".join(str(number) for number in missing[:5])
             suffix = " 等" if len(missing) > 5 else ""
             reasons.append(f"题号不连续，缺 {shown}{suffix}")
+    question_keys = {question_number_key(number) for number in question_numbers}
     unmatched = sorted(
-        {number for number in answers if number not in set(question_numbers)},
+        answers.keys() - question_keys,
         key=lambda value: (len(value), value),
     )
     if unmatched:
@@ -335,7 +337,7 @@ def split_numbered_blocks(
             cleaned,
             anchor_answer_labels=anchor_answer_labels,
         )
-    else:
+    if not matches:
         paren_matches = list(PAREN_QUESTION_MARKER.finditer(cleaned))
         valid_matches = []
         expected = 1
@@ -403,7 +405,7 @@ def _forward_only_matches(
         elif last_number is not None and number <= last_number:
             merged_counts[-1] += 1
             continue
-        if use_labels and accepted:
+        if use_labels and accepted and not (match.group("ordinal") or match.group("qprefix")):
             # A main answer can begin with numbered material before its first
             # analysis label. Lower numbers belong to that material; an equal
             # number must still stop the search so a later real answer cannot
