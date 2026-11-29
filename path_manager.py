@@ -56,6 +56,19 @@ def _load_yaml_simple(path: Path) -> dict[str, Any]:
     return result
 
 
+def _resolve_data_root(project_root: Path, configured_data: str | None) -> Path:
+    worktree_data = os.getenv("AI_GRADING_WORKTREE_DATA_DIR")
+    if worktree_data:
+        return Path(worktree_data).expanduser().resolve()
+    if configured_data:
+        path = Path(configured_data)
+        return path if path.is_absolute() else (project_root / path).resolve()
+    legacy_data = os.getenv("AI_GRADING_DATA_DIR")
+    if legacy_data:
+        return Path(legacy_data).resolve()
+    return project_root / "user_data"
+
+
 # ---------------------------------------------------------------------------
 # PathManager
 # ---------------------------------------------------------------------------
@@ -67,20 +80,7 @@ class PathManager:
         self._project_root = Path(project_root).resolve() if project_root is not None else _PROJECT_ROOT
         self._cfg = _load_yaml_simple(self._project_root / "config" / "app_config.yaml")
 
-        # --- resolve data root ---
-        worktree_data_override = os.getenv("AI_GRADING_WORKTREE_DATA_DIR")
-        configured_data = self._cfg.get("DATA_DIR")
-        if worktree_data_override:
-            self._data_root = Path(worktree_data_override).expanduser().resolve()
-        elif configured_data:
-            p = Path(configured_data)
-            self._data_root = p if p.is_absolute() else (self._project_root / p).resolve()
-        else:
-            env = os.getenv("AI_GRADING_DATA_DIR")
-            if env:
-                self._data_root = Path(env).resolve()
-            else:
-                self._data_root = self._project_root / "user_data"
+        self._data_root = _resolve_data_root(self._project_root, self._cfg.get("DATA_DIR"))
 
         # --- resolve logs root ---
         configured_logs = self._cfg.get("LOGS_DIR")
@@ -362,6 +362,14 @@ def is_reparse_point(path: Path) -> bool:
         )
     except OSError:
         return False
+
+
+def current_data_root() -> Path:
+    """Return the application's data root without creating directories."""
+    if _instance is not None:
+        return _instance.data_root
+    config = _load_yaml_simple(_PROJECT_ROOT / "config" / "app_config.yaml")
+    return _resolve_data_root(_PROJECT_ROOT, config.get("DATA_DIR"))
 
 
 def get_path_manager() -> PathManager:

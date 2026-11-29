@@ -17,7 +17,7 @@
 | `frontend/src/api/`、`frontend/src/stores/` | 请求契约、读取状态与页面选择 |
 | `frontend/src/components/` | 业务组件与共享控件 |
 | `backend/api/app.py` | 生命周期、路由装配、错误处理、静态页面与维护调度；启用扫描件与上传回收时绑定本实例的题库回收方法 |
-| `path_manager.py` | 数据、配置、日志、输出与备份位置 |
+| `path_manager.py` | 数据、配置、日志、输出与备份位置。题库工具默认与项目页面共用活动资料目录，依次取工作树专用目录、项目配置 `DATA_DIR`、环境变量 `AI_GRADING_DATA_DIR`、项目下的 `user_data`。活动题库位于其中的 `databases/question_bank.db` |
 
 前端开发使用 `npm run dev`；正式构建使用 `npm run build`，仅构建与包体积检查使用 `npm run build-only`。开发代理目标由 `frontend/vite.config.ts` 和 `VITE_API_TARGET` 决定。共享 `frontend/dist` 与正式服务会影响其他任务；隔离验证方式见[测试文档](docs/testing/README.md)。
 
