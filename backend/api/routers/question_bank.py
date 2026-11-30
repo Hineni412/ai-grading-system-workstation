@@ -3136,6 +3136,8 @@ def list_questions(
     knowledge_point: str | None = None,
     knowledge_points: Annotated[list[str] | None, Query()] = None,
     type_keys: Annotated[list[str] | None, Query()] = None,
+    primary_type_only: bool = False,
+    excluded_question_ids: Annotated[list[int] | None, Query()] = None,
     missing_type: bool = False,
     missing_knowledge: bool = False,
     skill_keys: Annotated[list[str] | None, Query()] = None,
@@ -3201,6 +3203,8 @@ def list_questions(
         result = service.list_questions(
             QuestionReadFilters(
                 type_keys=tuple(type_keys or ()),
+                primary_type_only=primary_type_only,
+                excluded_question_ids=tuple(excluded_question_ids or ()),
                 missing_type=missing_type,
                 missing_knowledge=missing_knowledge,
                 skill_keys=tuple(skill_keys or ()),

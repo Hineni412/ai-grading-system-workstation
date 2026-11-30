@@ -456,6 +456,7 @@ export interface TrainingFeedback {
 }
 
 export interface TrainingEvidenceReference {
+  occurred_at?: string | null
   assessment?: Record<string, unknown>
   deduction_reason?: string
   error_summary?: string

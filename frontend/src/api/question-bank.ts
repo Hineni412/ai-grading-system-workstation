@@ -710,6 +710,8 @@ export type QuestionBankSort =
 
 export interface QuestionBankFilters {
   typeKeys?: string[]
+  primaryTypeOnly?: boolean
+  excludedQuestionIds?: number[]
   missingType?: boolean
   missingKnowledge?: boolean
   skillKeys?: string[]
@@ -1943,6 +1945,8 @@ function questionListPath(filters: QuestionBankFilters): string {
   if (filters.scopeMode) parameters.set('scope_mode', filters.scopeMode)
   appendTexts(parameters, 'knowledge_points', filters.knowledgePoints)
   appendTexts(parameters, 'type_keys', filters.typeKeys)
+  if (filters.primaryTypeOnly) parameters.set('primary_type_only', 'true')
+  appendIds(parameters, 'excluded_question_ids', filters.excludedQuestionIds)
   if (filters.missingType) parameters.set('missing_type', 'true')
   if (filters.missingKnowledge) parameters.set('missing_knowledge', 'true')
   appendTexts(parameters, 'skill_keys', filters.skillKeys)
@@ -3096,6 +3100,12 @@ export const questionBankApi = {
         decode: decodeQuestionDetailResponse,
       },
     )
+  },
+
+  async getAnswerPreview(id: number, signal: AbortSignal, detail?: QuestionBankDetail) {
+    const question = detail ?? await questionBankApi.getQuestion(id, signal)
+    if (question.answer_text?.trim() || question.rich_content.answer_blocks.length) return { question }
+    return { question, evidence: await questionBankApi.getSolutionEvidence(id, signal) }
   },
 
   getSolutionEvidence(

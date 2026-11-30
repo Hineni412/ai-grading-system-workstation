@@ -590,6 +590,8 @@ class QuestionReadFilters:
     skill_unlinked: bool = False
     exam_same_type: bool = False
     include_skills: bool = False
+    primary_type_only: bool = False
+    excluded_question_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1706,10 +1708,19 @@ class QuestionBankReadService:
             where.append("p.id IS NOT NULL")
         if filters.type_keys:
             marks = ','.join('?' for _ in filters.type_keys)
-            where.append("q.id IN (SELECT question_id FROM proj.question_projection_type "
-                         f"WHERE type_key IN ({marks}) UNION SELECT question_id FROM question_tags "
-                         f"WHERE tag_type='secondary_type' AND tag_value IN ({marks}))")
-            params.extend((*filters.type_keys, *filters.type_keys))
+            matched = f"SELECT question_id FROM proj.question_projection_type WHERE type_key IN ({marks})"
+            params.extend(filters.type_keys)
+            if not filters.primary_type_only:
+                matched += f" UNION SELECT question_id FROM question_tags WHERE tag_type='secondary_type' AND tag_value IN ({marks})"
+                params.extend(filters.type_keys)
+            where.append(f"q.id IN ({matched})")
+        if filters.excluded_question_ids:
+            from question_bank.services.question_identity import same_question_ids
+            with _read_connection(self.db_path) as conn:
+                originals = same_question_ids(conn, filters.excluded_question_ids, db_path=self.db_path,
+                                              data_root=self.data_root or self.db_path.parent.parent)
+            where.append("q.id NOT IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(sorted(set().union(*originals.values()))))
         if filters.missing_type:
             where.append("NOT EXISTS (SELECT 1 FROM proj.question_projection_type pt WHERE pt.question_id=q.id)")
         if filters.missing_knowledge:

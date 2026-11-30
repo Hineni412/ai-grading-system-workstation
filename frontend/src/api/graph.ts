@@ -133,6 +133,10 @@ export interface GraphEvidenceItem {
   detail_id?: number | null
   deduction_reason?: string
   evidence_url?: string | null
+  exam_score?: number | null
+  exam_full_score?: number | null
+  recorded_answer?: string
+  loss_points?: Array<{ goal: string; reason: string; carried: boolean }>
   tag_context: Record<string, string[]>
   actionable_reasons: string[]
   error_counts: Record<string, Record<string, number>>
@@ -390,6 +394,11 @@ function isEvidenceItem(value: unknown): value is GraphEvidenceItem {
       || value.source_kind === 'historical_exam')
     && (value.detail_id === undefined || value.detail_id === null || isInteger(value.detail_id, 1))
     && (value.deduction_reason === undefined || typeof value.deduction_reason === 'string')
+    && (value.exam_score == null || isFiniteNumber(value.exam_score))
+    && (value.exam_full_score == null || isFiniteNumber(value.exam_full_score))
+    && (value.recorded_answer === undefined || typeof value.recorded_answer === 'string')
+    && (value.loss_points === undefined || (Array.isArray(value.loss_points) && value.loss_points.every(
+      point => isRecord(point) && typeof point.goal === 'string' && typeof point.reason === 'string' && typeof point.carried === 'boolean')))
     && (value.evidence_url === undefined || value.evidence_url === null
       || (typeof value.evidence_url === 'string' && value.evidence_url.startsWith('/api/')))
     && isStringArrayMap(value.tag_context)
@@ -468,13 +477,14 @@ export function fetchGraphEvidence(
   signal?: AbortSignal,
   page = 1,
   onRefreshing?: (refreshing: boolean) => void,
+  examRecord?: { session_id: number; question_id: string },
 ): Promise<GraphEvidenceResponse> {
   const normalized = normalizeGraphQuery(query)
   const [key] = normalizeStableKeys([stableKey])
   const normalizedPage = Number.isSafeInteger(page) && page > 0 ? page : 1
   return apiClient.request('/api/graph/evidence', {
     method: 'POST', readOnly: true,
-    body: { ...normalized, stable_key: key, page: normalizedPage, page_size: 20 },
+    body: { ...normalized, stable_key: key, page: normalizedPage, page_size: 20, exam_record: examRecord },
     decode: (value) => decodeGraphEvidenceResponse(value, {
       query: normalized,
       stableKey: key!,

@@ -185,6 +185,7 @@ class CurrentKnowledgeGraphQueryService:
         stable_key: str,
         page: int,
         page_size: int,
+        exam_record: tuple[int, str] | None = None,
     ) -> dict[str, object]:
         key = str(stable_key or "").strip().casefold()
         normalized_page = int(page)
@@ -201,6 +202,8 @@ class CurrentKnowledgeGraphQueryService:
         seen: set[tuple[object, ...]] = set()
         for legacy_key in _profile_keys_for_target(profile, key, self.resolver):
             for item in build_question_tag_graph_evidence(profile, legacy_key):
+                if exam_record is not None and (item["session_id"], item["question_id"]) != exam_record:
+                    continue
                 identity = (
                     item.get("student_id"),
                     item.get("session_id"),

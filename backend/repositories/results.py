@@ -737,7 +737,7 @@ class ResultRepository:
             row["assessment_state"] = {
                 key: detail.get(key) for key in (
                     "need_review", "answer_is_blank_or_no_valid_work", "answer_discarded_by_smudge",
-                    "step_assessments",
+                    "step_assessments", "recognized_answer",
                 ) if key in detail
             } if isinstance(detail, dict) else {}
             teacher_reviews = teacher_reviews_by_result.get(row["result_id"], {})
@@ -1529,12 +1529,14 @@ class ResultRepositoryGateway:
         student_ids: list[str] | tuple[str, ...] = (),
         session_ids: list[int] | tuple[int, ...] = (),
         include_diagnostics: bool = True,
+        question_ids: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         normalized_students = [int(value) for value in student_ids]
         normalized_sessions = [int(value) for value in session_ids]
         rows = self.get_active_assessment_rows(
             student_ids=normalized_students,
             session_ids=normalized_sessions,
+            question_ids=question_ids,
             include_diagnostics=include_diagnostics,
         )
         if not include_diagnostics:
@@ -1544,13 +1546,15 @@ class ResultRepositoryGateway:
                 full_score = scores[int(row["session_id"])].get(str(row["question_id"]))
                 row["full_score"] = (_safe_float(full_score, 0.0) if full_score is not None
                                      else _safe_float(row.get("score_awarded"), 0.0))
-            from backend.score_import.evidence import attach_import_diagnoses
-            return attach_import_diagnoses(self._db_path, rows, session_ids=normalized_sessions, student_ids=normalized_students)
-        enriched = self._enrich_detail_rows(rows)
-        for row in enriched:
-            row["full_score"] = _safe_float(row.get("max_score"), 0.0)
+        else:
+            rows = self._enrich_detail_rows(rows)
+            for row in rows:
+                row["full_score"] = _safe_float(row.get("max_score"), 0.0)
         from backend.score_import.evidence import attach_import_diagnoses
-        return attach_import_diagnoses(self._db_path, enriched, session_ids=normalized_sessions, student_ids=normalized_students)
+        rows = attach_import_diagnoses(self._db_path, rows, session_ids=normalized_sessions, student_ids=normalized_students)
+        if question_ids is None:
+            return rows
+        return [row for row in rows if row["question_id"] in question_ids]
 
     def get_active_global_error_points(
         self,

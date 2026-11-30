@@ -42,12 +42,18 @@ class CurrentGraphQueryRequest(GraphQueryRequest):
         return normalized
 
 
+class GraphExamRecord(_GraphModel):
+    session_id: int = Field(gt=0)
+    question_id: str = Field(min_length=1)
+
+
 class CurrentGraphEvidenceRequest(GraphQueryRequest):
     stable_key: str = Field(
         pattern=r"^(?:kp_[a-z0-9_]+|sk_[a-z0-9_]+|ki_[0-9a-f]{32})$"
     )
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
+    exam_record: GraphExamRecord | None = None
 
 
 class CurrentGraphMastery(_GraphModel):

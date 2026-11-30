@@ -8,6 +8,7 @@ export type StepState = keyof typeof STEP_STATE_LABELS
 export const STEP_SOURCE_LABELS = {
   teacher: '教师逐步确认', ai: 'AI 步骤判断',
   teacher_confirmed_ai: '教师确认总分，步骤为 AI 判断',
+  import_diagnosis: '导入答卷诊断',
 } as const
 export type StepSource = keyof typeof STEP_SOURCE_LABELS
 export interface KeyStep { key: string; name: string }

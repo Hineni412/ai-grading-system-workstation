@@ -1,34 +1,54 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
-import { ChevronDown } from '@lucide/vue'
+import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
+import { ChevronDown, ChevronLeft } from '@lucide/vue'
 
 import { skillLeafLabel } from '../../api/question-bank'
-import { trainingTargetLabelForKey, trainingTargetNodeKinds, type TrainingReadDiagnosis, type TrainingReadStudent } from '../../api/training'
+import { trainingApi, trainingTargetLabelForKey, trainingTargetNodeKinds, type TrainingDiagnosis, type TrainingReadDiagnosis, type TrainingReadStudent } from '../../api/training'
 import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
+import { useSemesterPublication } from '../../features/evidence-scope/use-semester-publication'
+import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { formatPercent } from '../../lib/format'
 import { formatClassName } from '../../utils/class-label'
 import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import StudentTargetQuestions from './StudentTargetQuestions.vue'
 import { TIER_LABELS } from '../knowledge-overview/model'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 
-const props = defineProps<{ student: TrainingReadStudent | null; diagnosis: TrainingReadDiagnosis }>()
+type StudentIdentity = Omit<TrainingReadStudent, 'weak_points'>
+const props = defineProps<{
+  student: StudentIdentity | TrainingReadStudent | null
+  diagnosis?: TrainingReadDiagnosis
+  initialTarget?: string
+}>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ 'wrong-book': [studentId: string] }>()
 
 const tiers = ['weak', 'unsteady'] as const
 const previewCount = 4
 const expanded = ref({ weak: false, unsteady: false })
+const selectedKey = ref('')
+const rowButtons = new Map<string, HTMLButtonElement>()
+const curriculum = useCurriculumScopeStore()
+const detail = shallowRef<TrainingDiagnosis | null>(null)
+const readState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const pending = ref(false)
+const retry = ref(0)
+const basis = computed(() => detail.value ?? props.diagnosis)
+const personal = computed(() => detail.value?.students.find(s => s.student_id === props.student?.student_id))
+const facts = computed(() => new Map(personal.value?.weak_points.map(point => [point.knowledge_key, point])))
 const listId = useId()
 const title = ref<HTMLElement | null>(null)
 let opener: HTMLElement | null = null
 
 const groups = computed(() => {
-  const allowedKinds = trainingTargetNodeKinds(props.diagnosis.target_kind)
-  const keys = new Set((props.diagnosis.knowledge_catalog ?? [])
+  const allowedKinds = trainingTargetNodeKinds(basis.value?.target_kind)
+  const keys = new Set((basis.value?.knowledge_catalog ?? [])
     .filter(node => allowedKinds.includes(node.node_kind ?? ''))
     .map(node => node.knowledge_key))
   const points = new Map<string, TrainingReadStudent['weak_points'][number]>()
-  for (const point of props.student?.weak_points ?? []) {
+  const student = personal.value ?? (props.student && 'weak_points' in props.student ? props.student : null)
+  for (const point of student?.weak_points ?? []) {
     if (!keys.has(point.knowledge_key) || (point.tier !== 'weak' && point.tier !== 'unsteady')) continue
     // 同一目标同时出现在两档时，与名单一致，计入明显薄弱。
     if (point.tier === 'weak' || points.get(point.knowledge_key)?.tier !== 'weak') {
@@ -41,6 +61,8 @@ const groups = computed(() => {
     return { tier, items }
   })
 })
+const selected = computed(() => groups.value.flatMap(group => group.items).find(point => point.knowledge_key === selectedKey.value))
+function isType(key: string) { return trainingTargetLabelForKey(basis.value, key) === '题型' }
 
 const score = computed(() => {
   const student = props.student
@@ -48,9 +70,56 @@ const score = computed(() => {
     ? formatPercent(student.score_rate) : '无成绩'
 })
 
-watch([open, () => props.student?.student_id], () => {
+watch([open, () => props.student?.student_id, () => curriculum.selectedVolumeId], ([visible]) => {
   expanded.value = { weak: false, unsteady: false }
-})
+  selectedKey.value = visible ? props.initialTarget ?? '' : ''
+  detail.value = null
+  pending.value = false
+}, { immediate: true })
+
+watch([open, () => props.student?.student_id, () => curriculum.selectedVolumeId, retry], async ([visible, id, volume], _, onCleanup) => {
+  if (!visible || !id || !volume) { readState.value = 'idle'; return }
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  readState.value = 'loading'
+  try {
+    const result = await trainingApi.diagnose({
+      scope: { mode: 'selected', student_ids: [id], use_historical_fallback: false },
+      exam_scope: { mode: 'semester', curriculum_volume_id: volume, session_ids: [] },
+      include_student_detail: false,
+    }, controller.signal, value => { if (!controller.signal.aborted) pending.value = value })
+    if (controller.signal.aborted) return
+    detail.value = result
+    readState.value = 'ready'
+    const group = groups.value.find(g => g.items.findIndex(p => p.knowledge_key === selectedKey.value) >= previewCount)
+    if (group) expanded.value[group.tier] = true
+    if (!selected.value) selectedKey.value = ''
+  } catch {
+    if (!controller.signal.aborted) readState.value = 'error'
+  }
+}, { immediate: true })
+
+useSemesterPublication(() => open.value && pending.value ? curriculum.selectedVolumeId : null,
+  () => readState.value === 'loading', () => { retry.value++ })
+
+function closeTarget() {
+  const key = selectedKey.value
+  selectedKey.value = ''
+  void nextTick(() => (rowButtons.get(key) ?? title.value)?.focus({ preventScroll: true }))
+}
+function escape(event: KeyboardEvent) {
+  if (selectedKey.value) { event.preventDefault(); closeTarget() }
+}
+function rowRef(key: string, element: unknown) {
+  if (element instanceof HTMLButtonElement) rowButtons.set(key, element)
+  else rowButtons.delete(key)
+}
+function toggleGroup(tier: 'weak' | 'unsteady') {
+  if (expanded.value[tier] && groups.value.find(g => g.tier === tier)?.items.slice(previewCount).some(p => p.knowledge_key === selectedKey.value)) {
+    selectedKey.value = ''
+  }
+  expanded.value[tier] = !expanded.value[tier]
+}
 
 function focusTitle(event: Event) {
   event.preventDefault()
@@ -66,58 +135,77 @@ function returnToRoster(event: Event) {
 
 <template>
   <Sheet v-model:open="open">
-    <SheetContent class="practice-student-drawer" :aria-describedby="undefined"
-      @open-auto-focus="focusTitle" @close-auto-focus="returnToRoster">
-      <SheetHeader class="student-overview__header">
-        <SheetTitle as-child>
-          <h2 ref="title" tabindex="-1">{{ student?.student_name }}</h2>
-        </SheetTitle>
-        <p class="student-overview__identity">
-          <span>{{ formatClassName(student?.class_id) }}</span>
-          <span v-if="student?.student_code">学号 {{ student.student_code }}</span>
-        </p>
-        <p class="student-overview__score">
-          <span>本学期考试得分率</span><strong>{{ score }}</strong>
-        </p>
-      </SheetHeader>
+    <SheetContent class="practice-student-drawer" :class="{ 'has-target': selected }" :aria-describedby="undefined"
+      @escape-key-down="escape" @open-auto-focus="focusTitle" @close-auto-focus="returnToRoster">
+      <StudentTargetQuestions v-if="selected && student && curriculum.selectedVolumeId"
+        :key="student.student_id" :student-id="student.student_id" :volume-id="curriculum.selectedVolumeId"
+        :target-key="selected.knowledge_key" :label="skillLeafLabel(selected.knowledge_point)"
+        :point="facts.get(selected.knowledge_key)" :read-state="readState"
+        @close="closeTarget" @retry="retry++" />
+      <div class="student-overview__summary">
+        <SheetHeader class="student-overview__header">
+          <SheetTitle as-child>
+            <h2 ref="title" tabindex="-1">{{ student?.student_name }}</h2>
+          </SheetTitle>
+          <p class="student-overview__identity">
+            <span>{{ formatClassName(student?.class_id) }}</span>
+            <span v-if="student?.student_code">学号 {{ student.student_code }}</span>
+          </p>
+          <p class="student-overview__score">
+            <span>本学期考试得分率</span><strong>{{ score }}</strong>
+          </p>
+        </SheetHeader>
 
-      <div class="student-overview__body">
-        <section v-for="{ tier, items } in groups" :key="tier" class="student-overview__group"
-          :class="`is-${tier}`" :aria-labelledby="`${listId}-${tier}-title`">
-          <header class="student-overview__group-head">
-            <h3 :id="`${listId}-${tier}-title`">{{ TIER_LABELS[tier] }}</h3>
-            <span class="student-overview__count">{{ items.length }} {{ diagnosis.target_kind === 'type' ? '个题型' : '项' }}</span>
-            <span v-if="items.length" class="student-overview__column">掌握度</span>
-          </header>
-          <ul v-if="items.length" :id="`${listId}-${tier}`">
-            <li v-for="point in (expanded[tier] ? items : items.slice(0, previewCount))" :key="point.knowledge_key">
-              <span class="student-overview__name" :title="point.knowledge_point">
-                <small v-if="diagnosis.target_kind !== 'type'">{{ trainingTargetLabelForKey(diagnosis, point.knowledge_key) }}</small>
-                {{ skillLeafLabel(point.knowledge_point) }}
-              </span>
-              <span class="student-overview__mastery">{{ formatPercent(point.mastery) }}</span>
-            </li>
-          </ul>
-          <button v-if="items.length > previewCount" type="button" class="student-overview__toggle app-disclosure"
-            :aria-expanded="expanded[tier]" :aria-controls="`${listId}-${tier}`" @click="expanded[tier] = !expanded[tier]">
-            {{ expanded[tier] ? '收起' : `展开其余 ${items.length - previewCount} 项` }}
-            <ChevronDown :size="14" aria-hidden="true" />
-          </button>
-        </section>
+        <div class="student-overview__body">
+          <StatePanel v-if="readState === 'error'" kind="error" compact title="暂时无法读取该生考试作答" retry-label="重试" @retry="retry++" />
+          <p v-else-if="pending" class="student-overview__note" role="status">正在更新学情，当前为上次发布的记录。</p>
+          <StatePanel v-if="!basis && readState === 'loading'" kind="loading" compact title="正在读取学生概况…" />
+          <section v-for="{ tier, items } in (basis ? groups : [])" :key="tier" class="student-overview__group"
+            :class="`is-${tier}`" :aria-labelledby="`${listId}-${tier}-title`">
+            <header class="student-overview__group-head">
+              <h3 :id="`${listId}-${tier}-title`">{{ TIER_LABELS[tier] }}</h3>
+              <span class="student-overview__count">{{ items.length }} {{ basis?.target_kind === 'type' ? '个题型' : '项' }}</span>
+              <span v-if="items.length" class="student-overview__column">掌握度</span>
+            </header>
+            <ul v-if="items.length" :id="`${listId}-${tier}`">
+              <li v-for="point in (expanded[tier] ? items : items.slice(0, previewCount))" :key="point.knowledge_key">
+                <button v-if="isType(point.knowledge_key)" type="button" class="student-overview__target"
+                  :ref="el => rowRef(point.knowledge_key, el)" :aria-pressed="selectedKey === point.knowledge_key"
+                  @click="selectedKey = point.knowledge_key">
+                  <ChevronLeft :size="15" aria-hidden="true" />
+                  <span class="student-overview__name">{{ skillLeafLabel(point.knowledge_point) }}
+                    <small v-if="facts.has(point.knowledge_key)">{{ facts.get(point.knowledge_key)!.source_question_refs.length }} 条考试作答，{{ facts.get(point.knowledge_key)!.deduction_count }} 条失分</small>
+                  </span>
+                  <span class="student-overview__mastery">{{ formatPercent(point.mastery) }}</span>
+                </button>
+                <template v-else><span class="student-overview__name" :title="point.knowledge_point">
+                  <small>{{ trainingTargetLabelForKey(basis, point.knowledge_key) }}</small>
+                  {{ skillLeafLabel(point.knowledge_point) }}
+                </span>
+                <span class="student-overview__mastery">{{ formatPercent(point.mastery) }}</span></template>
+              </li>
+            </ul>
+            <button v-if="items.length > previewCount" type="button" class="student-overview__toggle app-disclosure"
+              :aria-expanded="expanded[tier]" :aria-controls="`${listId}-${tier}`" @click="toggleGroup(tier)">
+              {{ expanded[tier] ? '收起' : `展开其余 ${items.length - previewCount} 项` }}
+              <ChevronDown :size="14" aria-hidden="true" />
+            </button>
+          </section>
+        </div>
+
+        <footer v-if="student" class="student-overview__footer">
+          <AppButton @click="openStudentStuckChain(student.student_id)">看卡点链路</AppButton>
+          <AppButton v-if="diagnosis" variant="primary" @click="emit('wrong-book', student.student_id)">只给此人出错题本</AppButton>
+        </footer>
       </div>
-
-      <footer v-if="student" class="student-overview__footer">
-        <AppButton @click="openStudentStuckChain(student.student_id)">看卡点链路</AppButton>
-        <AppButton variant="primary" @click="emit('wrong-book', student.student_id)">只给此人出错题本</AppButton>
-      </footer>
     </SheetContent>
   </Sheet>
 </template>
 
 <style>
 [data-slot="sheet-content"].practice-student-drawer {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: min(440px, 100vw);
   max-width: 100%;
   gap: 0;
@@ -125,9 +213,15 @@ function returnToRoster(event: Event) {
   background: var(--color-bg-surface);
   color: var(--color-text-primary);
 }
+[data-slot="sheet-content"].practice-student-drawer.has-target {
+  width: min(1220px, 100vw);
+  grid-template-columns: minmax(0, 1fr) min(440px, 36vw);
+}
 </style>
 
 <style scoped>
+.student-overview__summary { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.student-overview__note { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .student-overview__header {
   flex: none;
   gap: 0;
@@ -213,6 +307,26 @@ function returnToRoster(event: Event) {
   line-height: var(--line-height-body);
 }
 .student-overview__name { overflow-wrap: anywhere; }
+.student-overview__group li:has(.student-overview__target) { display: block; padding: 0; }
+.student-overview__target {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.student-overview__target svg { color: var(--color-accent); }
+.student-overview__target .student-overview__name { color: var(--color-accent-active); }
+.student-overview__target:hover { background: var(--color-bg-subtle); }
+.student-overview__target[aria-pressed="true"] { background: var(--color-bg-selected); color: var(--color-accent-active); }
+.student-overview__target small { display: block; margin-top: 2px; }
 .student-overview__name small { margin-right: var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .student-overview__mastery { color: var(--color-text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .student-overview__toggle {

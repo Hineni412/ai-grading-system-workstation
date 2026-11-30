@@ -16,6 +16,7 @@ from backend.api.schemas.graph import (
     CurrentGraphEvidenceResponse,
     CurrentGraphQueryRequest,
     CurrentGraphResponse,
+    GraphExamRecord,
     GraphQueryRequest,
 )
 from integration.data_generation import commit_generation, data_version_token
@@ -180,8 +181,9 @@ def get_current_graph_evidence(
             stable_key=body.stable_key,
             page=body.page,
             page_size=body.page_size,
+            exam_record=(body.exam_record.session_id, body.exam_record.question_id) if body.exam_record else None,
         )
-        _attach_assessment_evidence(payload, diagnosis_service)
+        _attach_assessment_evidence(payload, diagnosis_service, exam_record=body.exam_record)
     except KeyError as exc:
         raise ApiError(
             404,
@@ -208,6 +210,7 @@ def get_current_graph_evidence(
 def _attach_assessment_evidence(
     payload: dict[str, Any],
     diagnosis_service: DiagnosisProfileService,
+    *, exam_record: GraphExamRecord | None = None,
 ) -> None:
     items = payload.get("items")
     if not isinstance(items, list) or not items:
@@ -235,7 +238,8 @@ def _attach_assessment_evidence(
     )
     if not session_ids or not student_ids:
         return
-    rows = fetch(student_ids=student_ids, session_ids=session_ids)
+    rows = fetch(student_ids=student_ids, session_ids=session_ids,
+                 **({"question_ids": (exam_record.question_id,)} if exam_record else {}))
     index: dict[tuple[int, int, str], dict[str, Any]] = {}
     for row in rows:
         key = (
@@ -255,12 +259,32 @@ def _attach_assessment_evidence(
         row = index.get(key)
         if row is None:
             continue
-        item["detail_id"] = row.get("detail_id")
+        item["detail_id"] = row.get("detail_id") or None
         item["deduction_reason"] = str(row.get("deduction_reason") or "")
-        item["evidence_url"] = (
-            f"/api/sessions/{key[0]}/results/{row.get('result_id')}"
-            f"/details/{row.get('detail_id')}/crop"
-        ) if originals_state(Path(diagnosis_service.db.db_path).parent.parent, key[0]) not in {"clearing", "cleared"} else None
+        image = row.get("diagnosis_evidence_url")
+        if not image and item["detail_id"] and row.get("result_id"):
+            image = f"/api/sessions/{key[0]}/results/{row['result_id']}/details/{row['detail_id']}/crop"
+        item["evidence_url"] = image if originals_state(Path(diagnosis_service.db.db_path).parent.parent, key[0]) not in {"clearing", "cleared"} else None
+        if exam_record:
+            item["exam_score"] = row.get("score_awarded")
+            max_score = row.get("teacher_final_max_score")
+            item["exam_full_score"] = row.get("full_score") if max_score is None else max_score
+            item["recorded_answer"] = str((row.get("assessment_state") or {}).get("recognized_answer") or "")
+            if row.get("import_diagnosis_usable"):
+                diagnosis = row["import_diagnosis"]
+                item["recorded_answer"] = str(diagnosis.get("recognized_answer") or item["recorded_answer"])
+                item["deduction_reason"] = item["deduction_reason"] or str(diagnosis.get("evidence") or "")
+                assessment = item.get("assessment") or {}
+                part_id = assessment.get("part_id")
+                names = {point["evidence_point_id"]: point.get("target") or point["evidence_point_id"]
+                         for part in (row.get("import_criteria") or {}).get("evidence", {}).get("parts", [])
+                         for point in part.get("evidence_points", [])}
+                item["loss_points"] = [
+                    {"goal": names.get(point["evidence_point_id"], point["evidence_point_id"]),
+                     "reason": point.get("evidence") or "", "carried": point.get("error_kind") == "carried"}
+                    for point in diagnosis.get("points", []) if point.get("state") == "not_met"
+                    and (not part_id or not point.get("part_id") or point["part_id"] == part_id)
+                ]
 
 
 def _build_profile_dicts(
