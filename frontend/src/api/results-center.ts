@@ -58,6 +58,7 @@ export interface ResultsCenterItem {
   review_reason: string | null
   result_id: number | null
   detail_id: number | null
+  ai_score_awarded?: number
   alternative_solution_detected?: boolean
   combined_group?: boolean
   combined_group_members?: string[]
@@ -221,6 +222,7 @@ function isQuestion(value: unknown): value is ResultsCenterQuestion {
 function isItem(value: unknown): value is ResultsCenterItem {
   if (!isRecord(value)) return false
   const optionalKeys = [
+    value.ai_score_awarded === undefined ? [] : ['ai_score_awarded'],
     value.alternative_solution_detected === undefined ? [] : ['alternative_solution_detected'],
     value.combined_group === undefined ? [] : ['combined_group'],
     value.combined_group_members === undefined ? [] : ['combined_group_members'],
@@ -240,6 +242,7 @@ function isItem(value: unknown): value is ResultsCenterItem {
     && isNullableString(value.review_reason)
     && isNullablePositiveInteger(value.result_id)
     && isNullablePositiveInteger(value.detail_id)
+    && (value.ai_score_awarded === undefined || isNonnegativeNumber(value.ai_score_awarded))
     && (value.alternative_solution_detected === undefined
       || typeof value.alternative_solution_detected === 'boolean')
     && (value.combined_group === undefined

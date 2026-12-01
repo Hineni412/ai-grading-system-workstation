@@ -32,6 +32,7 @@ class ResultsCenterItemResponse(BaseModel):
     review_reason: str | None = None
     result_id: int | None = None
     detail_id: int | None = None
+    ai_score_awarded: float | None = Field(default=None, exclude_if=lambda value: value is None)
     alternative_solution_detected: bool = Field(default=False, exclude_if=lambda value: not value)
     combined_group: bool = Field(default=False, exclude_if=lambda value: not value)
     combined_group_members: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)

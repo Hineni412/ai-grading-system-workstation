@@ -178,7 +178,7 @@ async function loadRoute(): Promise<void> {
   await store.load(id)
   if (request !== routeRequest) return
   restoringSession = null
-  const { scanReviewScrollTop, scanReviewQuestion } = router.options.history.state
+  const { scanReviewScrollTop, scanReviewQuestion, scanReviewSpotCheck } = router.options.history.state
   // 仅在进入时定位工作台点选的步骤，后续仍按教师切换和批改进度显示。
   if (typeof route.query.stage === 'string') {
     selectStage(route.query.stage)
@@ -194,6 +194,7 @@ async function loadRoute(): Promise<void> {
   reviewReturnPosition.value = {
     scrollTop: scanReviewScrollTop,
     questionId: typeof scanReviewQuestion === 'string' ? scanReviewQuestion : null,
+    spotCheck: scanReviewSpotCheck === true,
   }
 }
 

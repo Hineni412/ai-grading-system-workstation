@@ -45,6 +45,7 @@ export type InterventionState = 'idle' | 'loading' | 'ready' | 'error'
 export interface ReviewOverviewPosition {
   scrollTop: number
   questionId: string | null
+  spotCheck: boolean
 }
 
 export interface InterventionSummary {

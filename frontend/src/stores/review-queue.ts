@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 
 import { isCancelled } from '../api/errors'
 import { entryQuery, positiveIntegerQuery, scopeQuery, stringQuery } from '../components/review/review-route'
+import { filterSpotCheck, isSpotCheckScope, type SpotCheckScope } from '../components/review/spot-check'
 import type { useSessionStore } from './session'
 import { emptyStudentSearch, matchesStudent, type StudentSearchFilter } from '../utils/student-search'
 import {
@@ -19,7 +20,7 @@ import {
 } from '../api/review'
 
 export const REVIEW_PAGE_SIZE = 24
-export type ReviewScope = ApiReviewScope | 'needs_review'
+export type ReviewScope = ApiReviewScope | 'needs_review' | SpotCheckScope
 export type ReviewSort = 'risk' | 'student_code' | 'student_name'
 export type ReviewLoadState = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -121,7 +122,12 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
   let itemGeneration = 0
 
   const resolvedItems = computed(() => items.value.map(resolveReviewItem))
-  const scopedItems = computed(() => resolvedItems.value.filter(entry => matchesScope(entry, scope.value)))
+  const scopedItems = computed(() => {
+    const currentScope = scope.value
+    return isSpotCheckScope(currentScope)
+      ? filterSpotCheck(resolvedItems.value, selectedQuestionId.value, currentScope)
+      : resolvedItems.value.filter(entry => matchesScope(entry, currentScope))
+  })
   const searchStudents = computed(() => [...new Map(
     scopedItems.value.map(entry => [entry.student_id, entry]),
   ).values()])
@@ -293,6 +299,9 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
   }
 
   function selectQuestion(questionId: string | null): void {
+    if (selectedQuestionId.value !== null && questionId !== selectedQuestionId.value && isSpotCheckScope(scope.value)) {
+      setScope('all')
+    }
     selectedQuestionId.value = questionId
   }
 
@@ -496,15 +505,12 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
       || selectedQuestionId.value !== questionId
     ) return
 
+    const selectableItems = isSpotCheckScope(scope.value) ? scopedItems.value : resolvedItems.value
     const requestedItem = preferredReviewItemId === null
       ? null
-      : items.value
-        .map(resolveReviewItem)
-        .find((entry) => entry.review_item_id === preferredReviewItemId) ?? null
+      : selectableItems.find((entry) => entry.review_item_id === preferredReviewItemId) ?? null
     const legacyItem = requestedItem === null && legacyDetailId !== null
-      ? items.value
-        .map(resolveReviewItem)
-        .find((entry) => entry.detail_id === legacyDetailId) ?? null
+      ? selectableItems.find((entry) => entry.detail_id === legacyDetailId) ?? null
       : null
     const resolvedItem = requestedItem ?? legacyItem
     if (resolvedItem !== null) {
@@ -520,10 +526,11 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     const preferredQuestionId = stringQuery(routeRouter!.currentRoute.value.query.question)
     const preferredReviewItemId = stringQuery(routeRouter!.currentRoute.value.query.item)
     const legacyDetailId = positiveIntegerQuery(routeRouter!.currentRoute.value.query.detail)
-    const initialScope = scopeQuery(routeRouter!.currentRoute.value.query.scope)
+    const query = routeRouter!.currentRoute.value.query
+    const initialScope = scopeQuery(query.scope)
     const generation = ++contextGeneration.value
     routeItemGeneration += 1
-    reset(initialScope)
+    reset(isSpotCheckScope(initialScope) && positiveIntegerQuery(query.session) !== sessionId ? 'all' : initialScope)
     mode.value =
       preferredReviewItemId === null && legacyDetailId === null ? 'batch' : 'deep'
 
@@ -545,6 +552,7 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
       ? preferredQuestionId
       : (questions.value[0]?.question_id ?? null)
 
+    if (questionId !== preferredQuestionId && isSpotCheckScope(scope.value)) setScope('all')
     if (questionId === null) {
       syncValidatedQuery()
       return

@@ -10,6 +10,7 @@ import { useResultsCenterStore } from '../../stores/results-center'
 import { useReviewQueueStore } from '../../stores/review-queue'
 import { useSessionStore } from '../../stores/session'
 import { entryQuery, positiveIntegerQuery } from './review-route'
+import { isSpotCheckScope } from './spot-check'
 import type { StudentStripEntry } from './ReviewStudentStrip.vue'
 
 export interface StudentNavTarget {
@@ -161,14 +162,15 @@ export function useReviewStudentNav(options: {
 
   const studentSearchOptions = computed<ScanStudentMatchOption[]>(() => {
     const data = resultsStore.results
-    if (!data || data.session_id !== sessionStore.selectedSessionId) return []
-    return data.students.map((student) => ({
+    const students = isSpotCheckScope(reviewStore.scope) ? reviewStore.searchStudents
+      : data?.session_id === sessionStore.selectedSessionId ? data.students : []
+    return students.map((student) => ({
       id: student.student_id,
       name: student.student_name,
       student_code: student.student_code ?? '',
       class_name: student.class_name,
-      pinyin_initials: student.pinyin_initials,
-      pinyin_full: student.pinyin_full,
+      pinyin_initials: student.pinyin_initials ?? '',
+      pinyin_full: student.pinyin_full ?? '',
     }))
   })
   const studentSearchNotice = ref('')
@@ -181,9 +183,10 @@ export function useReviewStudentNav(options: {
     if (studentId === undefined) return
     const questionId = reviewStore.selectedQuestionId
     const data = resultsStore.results
-    const student = data?.students.find((entry) => entry.student_id === studentId)
-    const item = student?.items.find((entry) => entry.question_id === questionId)
-    if (!student || !item) {
+    const item = isSpotCheckScope(reviewStore.scope)
+      ? reviewStore.searchStudents.find(entry => entry.student_id === studentId)
+      : data?.students.find(entry => entry.student_id === studentId)?.items.find(entry => entry.question_id === questionId)
+    if (!item) {
       studentSearchNotice.value = '该生本题无作答记录'
       return
     }

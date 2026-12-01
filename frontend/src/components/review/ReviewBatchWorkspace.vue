@@ -30,6 +30,7 @@ import type { StudentSearchFilter, StudentSearchOption } from '../../utils/stude
 import ReviewShortcutGuide from './ReviewShortcutGuide.vue'
 import { loadReviewRubric } from './review-rubric-cache'
 import { pendingCount, questionStatus, reviewStatus } from './review-status'
+import { isSpotCheckScope, spotCheckLabel } from './spot-check'
 
 const props = defineProps<{
   questions: ReviewQuestionSummary[]
@@ -275,6 +276,7 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
       <label for="review-scope">
         <span class="sr-only">显示范围</span>
         <TSelect v-select-input class="app-select" id="review-scope" :value="scope" @change="onScope">
+          <TOption v-if="isSpotCheckScope(scope)" :value="scope" :label="spotCheckLabel(scope)" />
           <TOption value="all" label="全部答卷" />
           <TOption value="teacher_pending" label="教师待处理" />
           <TOption value="ungraded" label="仅未批" />

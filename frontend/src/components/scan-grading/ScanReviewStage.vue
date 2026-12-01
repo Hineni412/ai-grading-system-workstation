@@ -7,6 +7,7 @@ import type { ReviewQuestionSummary } from '../../api/review'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { useResultsCenterStore } from '../../stores/results-center'
+import { isSpotCheckScope, reviewSpotChecks, type SpotCheckScope } from '../review/spot-check'
 import type { InterventionState, InterventionSummary, ReviewOverviewPosition, ScanStageId } from './scan-stage'
 
 const props = defineProps<{
@@ -41,6 +42,10 @@ const resultsQuestions = computed(() => new Map<string, ResultsCenterQuestion>(
   (resultsStore.results?.questions ?? []).map((question) => [question.question_id, question]),
 ))
 const resultsSummary = computed(() => resultsStore.results?.summary ?? null)
+const spotChecks = computed(() => {
+  const results = resultsStore.results
+  return results?.session_id === props.sessionId ? reviewSpotChecks(props.questions, results.students) : []
+})
 const resultsLoading = computed(() => !resultsStore.results
   && (resultsStore.state === 'idle' || resultsStore.state === 'loading'))
 const resultsFailed = computed(() => !resultsStore.results
@@ -53,7 +58,10 @@ watchEffect(() => {
   const entry = position.questionId === null
     ? '[data-pending-review]'
     : `[data-question-tile="${CSS.escape(position.questionId)}"]`
-  const target = element.querySelector<HTMLElement>(entry)
+  const spotCheck = position.spotCheck && position.questionId !== null
+    ? element.querySelector<HTMLElement>(`[data-spot-check="${CSS.escape(position.questionId)}"]`)
+    : null
+  const target = spotCheck ?? element.querySelector<HTMLElement>(entry)
     ?? element.querySelector<HTMLElement>('.review-status__headline')
   element.closest('.main-workspace')?.scrollTo({ top: position.scrollTop, behavior: 'instant' })
   target?.focus({ preventScroll: true })
@@ -148,12 +156,13 @@ function retryResults(): void {
   if (props.sessionId > 0) void resultsStore.load(props.sessionId)
 }
 
-function openReview(scope: 'all' | 'teacher_pending', questionId: string | null): void {
+function openReview(scope: 'all' | 'teacher_pending' | SpotCheckScope, questionId: string | null): void {
   const history = router.options.history
   // 位置存在总览的历史条目上，浏览器后退也能恢复。
   history.replace(history.location, {
     scanReviewScrollTop: overview.value?.closest('.main-workspace')?.scrollTop ?? 0,
-    scanReviewQuestion: scope === 'all' ? questionId : null,
+    scanReviewQuestion: scope === 'teacher_pending' ? null : questionId,
+    scanReviewSpotCheck: isSpotCheckScope(scope),
   })
   void router.push({
     path: '/grading',
@@ -251,41 +260,52 @@ function selectStage(id: ScanStageId): void {
             </div>
           </div>
         </section>
-        <aside class="review-distribution" aria-label="成绩分布">
-          <div class="review-rates__head">
-            <h2>成绩分布</h2>
-          </div>
-          <template v-if="resultsLoading">
-            <i class="review-skeleton review-skeleton--line" aria-hidden="true" />
-            <div class="review-distribution__chart is-skeleton" aria-hidden="true">
-              <i v-for="index in 10" :key="index" class="review-skeleton" />
+        <div class="review-sidebar">
+          <aside class="review-distribution" aria-label="成绩分布">
+            <div class="review-rates__head">
+              <h2>成绩分布</h2>
             </div>
-          </template>
-          <template v-else-if="resultsFailed">
-            <p class="review-distribution__note">成绩暂时无法读取</p>
-            <AppButton variant="secondary" @click="retryResults">重试</AppButton>
-          </template>
-          <template v-else-if="resultsSummary">
-            <p class="review-distribution__summary">
-              各题都有分数 {{ resultsSummary.average_sample_count }} 人 · 均分 {{ formatScore(resultsSummary.average_score) }} · 最高 {{ formatScore(resultsSummary.highest_score) }} · 最低 {{ formatScore(resultsSummary.lowest_score) }}
-            </p>
-            <div class="review-distribution__chart" role="img" :aria-label="scoreDistributionLabel">
-              <i
-                v-for="(count, index) in scoreDistribution.bins" :key="index"
-                :data-score-bin="index"
-                :style="{ height: scoreDistribution.max > 0 ? `${(count / scoreDistribution.max) * 100}%` : '0%' }"
-                :title="`${index * 10}–${index * 10 + 10}%：${count} 人`"
-              ><b>{{ count }}</b></i>
-            </div>
-            <ol class="review-distribution__scale" aria-hidden="true">
-              <li v-for="index in 10" :key="index">{{ (index - 1) * 10 }}</li>
-            </ol>
-            <p v-if="scoreDistribution.incomplete > 0" class="review-distribution__note">
-              柱图计入 {{ scoreDistribution.complete }} 人，另有 {{ scoreDistribution.incomplete }} 人有待处理评分项。
-            </p>
-            <AppButton variant="ghost" @click="openResults">在成绩中心查看明细</AppButton>
-          </template>
-        </aside>
+            <template v-if="resultsLoading">
+              <i class="review-skeleton review-skeleton--line" aria-hidden="true" />
+              <div class="review-distribution__chart is-skeleton" aria-hidden="true">
+                <i v-for="index in 10" :key="index" class="review-skeleton" />
+              </div>
+            </template>
+            <template v-else-if="resultsFailed">
+              <p class="review-distribution__note">成绩暂时无法读取</p>
+              <AppButton variant="secondary" @click="retryResults">重试</AppButton>
+            </template>
+            <template v-else-if="resultsSummary">
+              <p class="review-distribution__summary">
+                各题都有分数 {{ resultsSummary.average_sample_count }} 人 · 均分 {{ formatScore(resultsSummary.average_score) }} · 最高 {{ formatScore(resultsSummary.highest_score) }} · 最低 {{ formatScore(resultsSummary.lowest_score) }}
+              </p>
+              <div class="review-distribution__chart" role="img" :aria-label="scoreDistributionLabel">
+                <i
+                  v-for="(count, index) in scoreDistribution.bins" :key="index"
+                  :data-score-bin="index"
+                  :style="{ height: scoreDistribution.max > 0 ? `${(count / scoreDistribution.max) * 100}%` : '0%' }"
+                  :title="`${index * 10}–${index * 10 + 10}%：${count} 人`"
+                ><b>{{ count }}</b></i>
+              </div>
+              <ol class="review-distribution__scale" aria-hidden="true">
+                <li v-for="index in 10" :key="index">{{ (index - 1) * 10 }}</li>
+              </ol>
+              <p v-if="scoreDistribution.incomplete > 0" class="review-distribution__note">
+                柱图计入 {{ scoreDistribution.complete }} 人，另有 {{ scoreDistribution.incomplete }} 人有待处理评分项。
+              </p>
+              <AppButton variant="ghost" @click="openResults">在成绩中心查看明细</AppButton>
+            </template>
+          </aside>
+          <section v-if="spotChecks.length" class="review-spot-checks" aria-label="建议抽查">
+            <div class="review-rates__head"><h2>建议抽查</h2></div>
+            <button v-for="row in spotChecks" :key="row.questionId" type="button"
+              class="review-spot-check" :data-spot-check="row.questionId" @click="openReview(row.scope, row.questionId)">
+              <strong>{{ row.questionId }}</strong>
+              <span class="review-spot-check__action">看答卷<span aria-hidden="true"> ›</span></span>
+              <span class="review-spot-check__reason">{{ row.reason }}</span>
+            </button>
+          </section>
+        </div>
       </div>
     </template>
     <StatePanel v-else-if="state === 'ready'" kind="empty" title="还没有评分结果">

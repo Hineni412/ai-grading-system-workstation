@@ -25,6 +25,7 @@ class ResultsCenterItem:
     alternative_solution_detected: bool = False
     combined_group: bool = False
     combined_group_members: list[str] = field(default_factory=list)
+    ai_score_awarded: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +173,8 @@ class ResultsCenterService:
 
 
 def _public_item(item: ReviewItem) -> ResultsCenterItem:
+    # The overview needs the saved original only where it differs from the effective score.
+    ai_score = item.metadata.get("ai_score_awarded")
     return ResultsCenterItem(
         review_item_id=item.review_item_id,
         question_id=item.question_id,
@@ -192,6 +195,7 @@ def _public_item(item: ReviewItem) -> ResultsCenterItem:
         review_reason=_review_reason(item),
         result_id=item.result_id,
         detail_id=item.detail_id,
+        ai_score_awarded=ai_score if ai_score != item.score_awarded else None,
         alternative_solution_detected=(
             item.question_type not in {"choice", "fill_blank"}
             and item.metadata.get("alternative_solution_detected") is True

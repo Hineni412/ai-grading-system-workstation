@@ -1,6 +1,7 @@
 import type { LocationQuery } from 'vue-router'
 
 import type { ReviewScope } from '../../stores/review-queue'
+import { isSpotCheckScope } from './spot-check'
 
 export function stringQuery(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
@@ -13,6 +14,7 @@ export function positiveIntegerQuery(value: unknown): number | null {
 }
 
 export function scopeQuery(value: unknown): ReviewScope {
+  if (isSpotCheckScope(value)) return value
   return value === 'teacher_pending'
     || value === 'ungraded'
     || value === 'ai_review'
