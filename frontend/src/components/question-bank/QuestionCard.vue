@@ -70,7 +70,7 @@ async function toggleDetails() {
   await bank.selectQuestion(props.question.id)
   await nextTick()
   if (!expanded.value || document.activeElement !== trigger) return
-  const target = detailArea.value?.querySelector('.qb-tagpanel .qb-section-heading') ?? detailArea.value
+  const target = detailArea.value?.querySelector('.qb-insight-detail h4, .qb-tagpanel .qb-section-heading') ?? detailArea.value
   scrollDetailIntoView(target)
 }
 async function basket() {
@@ -141,7 +141,7 @@ watch(expanded, async (value, wasExpanded) => {
           <span v-if="knowledgePoints.length > 2" class="qb-dim-tag is-kp" :title="`另有 ${knowledgePoints.length - 2} 个知识点`">+{{ knowledgePoints.length - 2 }}</span>
         </div>
       </div>
-      <QuestionInsights :key="expanded ? 'expanded' : 'summary'" :question="question" :expandable="expanded" />
+      <QuestionInsights :question="question" />
       <details v-if="question.duplicate_members?.length" class="qb-duplicate-members"><summary>另有 {{ question.duplicate_members.length }} 道相同题 ▸</summary><p v-for="member in question.duplicate_members" :key="member.id"><AppButton :to="{ path: '/question-bank', query: { tab: 'paper', paper: member.paper_id, question: member.id } }" variant="ghost" size="small" :as="RouterLink">第 {{ member.question_number }} 题 · {{ member.paper_title }}</AppButton></p></details>
       <div v-if="!compact" class="qb-inline-card__detail-bar">
         <AppButton

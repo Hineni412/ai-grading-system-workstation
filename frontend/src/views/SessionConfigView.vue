@@ -812,7 +812,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
       @retry="sessionStore.initialize()"
     />
     <template v-else>
-      <div id="config-intake-status-slot" />
+      <div id="config-intake-status-slot" class="config-notice-row" />
       <StatePanel v-if="sessionStore.sessions.length === 0 && !isImportSession" kind="empty" title="还没有考试" description="先创建草稿。" />
       <Transition :name="transitionName" mode="out-in" @after-enter="focusPendingStage">
         <section v-if="activePanel === 'source'" key="source" class="config-workspace__panel" aria-label="试卷准备">
@@ -830,14 +830,6 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
               />
             </div>
             <template v-if="sessionStore.currentSession">
-              <div v-if="configStore.source && configStore.source.printed_question_count == null" class="config-source__question-count">
-                <label for="config-expected-question-count">原卷总题数</label>
-                <input id="config-expected-question-count" class="app-input"
-                  type="number" min="1" max="500" step="1" :value="configStore.expectedQuestionCount"
-                  aria-describedby="config-expected-question-count-help"
-                  @input="configStore.setExpectedQuestionCount(($event.target as HTMLInputElement).valueAsNumber)" />
-                <span id="config-expected-question-count-help">按原卷或答题卡填写</span>
-              </div>
               <QuestionBlockReview
                 v-if="configStore.source"
                 :source="configStore.source"
@@ -925,8 +917,10 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 @retry="regenerateSelectedScoringQuestion"
                 @close="structureQuestion = ''"
               />
-              <p class="config-editor__refine-note">AI 只重试选中一题，完成后需重新确认赋分。</p>
-              <p v-if="regenerationError" class="config-editor__refine-error" role="alert">{{ regenerationError }}</p>
+              <div class="config-notice-row config-editor__refine-notices">
+                <p class="config-editor__refine-note app-notice">AI 只重试选中一题，完成后需重新确认赋分。</p>
+                <p v-if="regenerationError" class="config-editor__refine-error app-notice" role="alert">{{ regenerationError }}</p>
+              </div>
             </template>
           </RubricEditorTable>
 

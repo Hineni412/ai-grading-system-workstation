@@ -1495,7 +1495,7 @@
 
 .class-analysis {
   display: grid;
-  gap: var(--space-5);
+  gap: var(--space-3);
 }
 
 .class-analysis__dialog-heading,
@@ -1520,15 +1520,25 @@
 }
 
 .class-analysis__exam-meta {
-  flex: 1 1 24rem;
-  margin: 0;
-  color: var(--muted-foreground);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  color: var(--color-text-secondary);
   font-size: var(--font-size-dense);
 }
 
-.class-analysis__cause-status {
-  margin: 0;
-  color: var(--muted-foreground);
+.class-analysis__exam-meta > span {
+  white-space: nowrap;
+}
+
+.class-analysis__exam-meta b {
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.class-analysis__scope-note {
+  color: var(--color-warning);
   font-size: var(--font-size-caption);
 }
 
@@ -1785,21 +1795,74 @@
   color: var(--muted-foreground);
 }
 
+.class-analysis__question-main {
+  min-width: 0;
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-panel);
+  background: var(--color-bg-surface);
+}
+
+.class-analysis__question-header {
+  padding: var(--space-2) var(--space-4);
+  min-height: calc(var(--control-height-small) + 2 * var(--space-2));
+  border-block-end: var(--border-width) solid var(--color-border-subtle);
+}
+
+.class-analysis__question-header h2 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  font-size: var(--font-size-h3);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.class-analysis__question-header h2 span {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-dense);
+  font-weight: var(--font-weight-medium);
+}
+
+.class-analysis__question-header > span {
+  white-space: nowrap;
+}
+
+.class-analysis__question-header > span b {
+  color: var(--color-accent-active);
+  font-variant-numeric: tabular-nums;
+}
+
+.class-analysis__reference {
+  margin-inline-start: auto;
+}
+
+.class-analysis__reference:empty {
+  display: none;
+}
+
 .class-analysis__structure {
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 
+.class-analysis__structure h3 {
+  margin: 0;
+  font-size: var(--font-size-dense);
+}
+
 .class-analysis__structure .overview__structure {
-  width: 120px;
+  flex: 0 0 100%;
 }
 
 .class-analysis__structure-counts {
   color: var(--muted-foreground);
   font-size: var(--font-size-caption);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .class-analysis__detail-columns {
@@ -1824,19 +1887,11 @@
   gap: var(--space-4);
 }
 
-.class-analysis__original .review-answer-panel__scroll {
-  padding-block-start: var(--space-1);
-}
-
-.class-analysis__original .review-answer-panel__section h4,
-.class-analysis__original .review-answer-panel__muted {
-  margin-block-end: var(--space-1);
-}
-
 .class-analysis__cause-paper {
   display: grid;
   min-width: 0;
   gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
   font-size: var(--font-size-dense);
 }
 
@@ -1893,6 +1948,7 @@ button.class-analysis__score-chip:focus-visible {
 .class-analysis__privacy {
   flex: none;
   align-self: center;
+  margin-inline-start: auto;
   padding: 1px var(--space-2);
   border: var(--border-width) solid var(--color-warning);
   border-radius: var(--radius-tag);
@@ -2318,7 +2374,7 @@ button.class-analysis__cause-summary:hover {
 .class-analysis__field {
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: var(--space-2);
   margin: 0.7rem 0;
   font-size: var(--font-size-dense);
 }
@@ -2445,7 +2501,6 @@ button.class-analysis__cause-summary:hover {
 .key-step__counts { display: grid; grid-template-columns: 1fr auto; gap: var(--space-2); }
 .key-step__counts dd { margin: 0; }
 
-.class-analysis__step-scope { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .key-step__detail .class-analysis__note { color: var(--color-text-muted); }
 
 .overview__combined {

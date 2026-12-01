@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, FileSearch } from '@lucide/vue'
 import { useElementVisibility, useEventListener } from '@vueuse/core'
 import { getCauseOverview, type CauseOverview } from '../../api/cause-overview'
 import type { ResultsCenterStudent } from '../../api/results-center'
@@ -12,9 +12,9 @@ import AppSelect from '../design-system/AppSelect.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import CauseDetailDrawer, { type AnswerRoster, type CauseDetailTarget } from './CauseDetailDrawer.vue'
 import FindingsRoster from './FindingsRoster.vue'
-import { classDisplayLabel, formatRate, formatScore, resolvedItemScore } from './results-overview'
+import { classDisplayLabel, compareByRate, formatRate, formatScore, resolvedItemScore } from './results-overview'
 import {
-  reviewQuestions, firstLossSteps, questionCauses, repeatedThemes, standoutAnswers,
+  firstLossSteps, questionCauses, repeatedThemes, standoutAnswers,
   type AnswerSample, type FindingsQuestion,
 } from './overview-findings'
 
@@ -46,7 +46,8 @@ onBeforeUnmount(() => observer?.disconnect())
 const data = shallowRef<CauseOverview | null>(null)
 const failed = ref(false)
 const retry = ref(0)
-const forReview = computed(() => reviewQuestions(props.rows))
+const questionsByRate = computed(() => [...props.rows].sort(compareByRate))
+const forReview = computed(() => questionsByRate.value.filter(q => q.rate !== null && q.rate < .6 && q.structure.resolved > 0))
 const withLoss = computed(() => props.rows.filter(q => q.structure.partial + q.structure.zero > 0)
   .sort((a, b) => b.structure.partial + b.structure.zero - a.structure.partial - a.structure.zero))
 const themes = computed(() => data.value?.categories.flatMap(c => c.themes) ?? [])
@@ -56,14 +57,12 @@ const incidents = computed(() => forReview.value.map(row => ({
   row,
   causes: byQuestion.value.get(row.questionId) ?? [],
 })))
-const coverageOptions = computed(() => withLoss.value.filter(q => byQuestion.value.get(q.questionId)?.length)
-  .sort((a, b) => byQuestion.value.get(b.questionId)![0]!.members.length - byQuestion.value.get(a.questionId)![0]!.members.length))
+const coverageOptions = computed(() => questionsByRate.value.filter(q => byQuestion.value.get(q.questionId)?.length))
 const coverageId = ref('')
 const coverage = computed(() => coverageOptions.value.find(q => q.questionId === coverageId.value) ?? coverageOptions.value[0])
 const stepsId = ref('')
-const stepsOptions = computed(() => withLoss.value.filter(q => q.structure.partial > 0 && !q.combinedGroup
-  && !['choice', 'fill_blank', 'judgement', 'true_false'].includes(q.questionType ?? ''))
-  .sort((a, b) => b.structure.partial - a.structure.partial))
+const stepsOptions = computed(() => questionsByRate.value.filter(q => q.structure.partial > 0 && !q.combinedGroup
+  && !['choice', 'fill_blank', 'judgement', 'true_false'].includes(q.questionType ?? '')))
 const stepQuestion = computed(() => stepsOptions.value.find(q => q.questionId === stepsId.value) ?? stepsOptions.value[0])
 const stepsIndex = computed(() => stepsOptions.value.findIndex(q => q === stepQuestion.value))
 const coverageIndex = computed(() => coverageOptions.value.findIndex(q => q === coverage.value))
@@ -173,25 +172,29 @@ function currentPaper(questionIds: string[]) {
   return { sessionId: props.sessionId, sessionName: props.sessionName, questionIds }
 }
 function openRepeat(group: ReturnType<typeof repeatedThemes>[number], entry: typeof group.entries[number], id: number, event: MouseEvent) {
+  const order = new Map(questionsByRate.value.map((row, index) => [row.questionId, index]))
   const students = entry.members.map(s => ({ ...s, student_code: studentById.value.get(s.student_id)?.student_code,
-    papers: [currentPaper(s.question_ids),
+    papers: [currentPaper([...s.question_ids].sort((a, b) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size))),
       ...(group.key === 'earlier' ? s.earlier.map(p => ({ sessionId: p.session_id, sessionName: p.session_name, questionIds: p.question_ids })) : [])],
   }))
   openRoster(event, { title: group.label, reason: entry.theme.theme, students, initialId: id })
 }
 function openQuestionRoster(
-  event: MouseEvent, kind: '错因作答' | '首次失分', questionId: string, reason: string,
-  members: ResultsCenterStudent[], initialId: number, options: FindingsQuestion[],
+  event: MouseEvent, source: 'review' | 'steps' | 'coverage', questionId: string, reason: string,
+  members: ResultsCenterStudent[], initialId: number,
 ) {
-  const allowed = new Set(options.filter(q => !q.combinedGroup).map(q => q.questionId))
-  const ordered = props.rows.filter(q => allowed.has(q.questionId)).map(q => q.questionId)
+  const options = source === 'steps' ? stepsOptions.value : source === 'coverage' ? coverageOptions.value : forReview.value
+  const ordered = options.filter(q => !q.combinedGroup).map(q => q.questionId)
+  const paper = currentPaper(ordered)
   const students = members.map(student => {
+    if (source !== 'review') return { ...student, papers: [paper] }
     const eligible = new Set(student.items.filter(item => {
       const score = resolvedItemScore(item)
-      return score !== null && score < item.max_score && (kind !== '首次失分' || score > 0)
+      return score !== null && score < item.max_score
     }).map(item => item.question_id))
     return { ...student, papers: [currentPaper(ordered.filter(qid => qid === questionId || eligible.has(qid)))] }
   })
+  const kind = source === 'steps' ? '首次失分' : '错因作答'
   openRoster(event, { title: `${questionId} · ${kind}`, questionId, reason, students, initialId })
 }
 function openRoster(event: MouseEvent, roster: AnswerRoster) {
@@ -242,7 +245,7 @@ function restoreFocus() {
           <ul v-if="causes.length" class="findings__causes">
             <li v-for="cause in causes" :key="cause.key">
               <FindingsRoster :members="cause.members" :label="cause.reason"
-                @open="(id, event) => openQuestionRoster(event, '错因作答', row.questionId, cause.reason, cause.members, id, forReview)">
+                @open="(id, event) => openQuestionRoster(event, 'review', row.questionId, cause.reason, cause.members, id)">
                 <QuestionHtmlBlock class="findings__description" :text="cause.reason" inline typeset-text />
               </FindingsRoster>
             </li>
@@ -279,7 +282,7 @@ function restoreFocus() {
         <ol v-if="stepQuestion && stepRows.length" :key="stepQuestion.questionId" class="findings__entries">
           <li v-for="(step, i) in stepRows" :key="step.point.part_id + step.point.step_id">
             <FindingsRoster :members="step.members" :label="`第 ${i + 1} 步首次失分`"
-              @open="(id, event) => openQuestionRoster(event, '首次失分', stepQuestion!.questionId, step.point.core_goal, step.members, id, stepsOptions)">
+              @open="(id, event) => openQuestionRoster(event, 'steps', stepQuestion!.questionId, step.point.core_goal, step.members, id)">
               <span class="findings__ordinal">第 {{ i + 1 }} 步</span>
               <QuestionHtmlBlock :text="step.point.core_goal" inline typeset-text />
             </FindingsRoster>
@@ -304,7 +307,7 @@ function restoreFocus() {
         <ul v-if="coverage" :key="coverage.questionId" class="findings__entries">
           <li v-for="cause in byQuestion.get(coverage.questionId)" :key="cause.key">
             <FindingsRoster :members="cause.members" :label="cause.reason"
-              @open="(id, event) => openQuestionRoster(event, '错因作答', coverage!.questionId, cause.reason, cause.members, id, coverageOptions)">
+              @open="(id, event) => openQuestionRoster(event, 'coverage', coverage!.questionId, cause.reason, cause.members, id)">
               <strong class="findings__share">{{ formatRate(cause.members.length / (coverage.structure.partial + coverage.structure.zero)) }}</strong>
               <QuestionHtmlBlock :text="cause.reason" inline typeset-text />
             </FindingsRoster>
@@ -336,8 +339,10 @@ function restoreFocus() {
           <li v-for="sample in standouts" :key="sample.item.review_item_id">
             <div class="findings__entry-line">
               <span>{{ sample.item.question_id }} · {{ sample.student.student_name }}</span>
-              <AppButton variant="ghost" size="small" :aria-label="`看作答 ${sample.item.question_id} · ${sample.student.student_name}`"
-                aria-haspopup="dialog" @click="openSample(sample, $event)">看作答</AppButton>
+              <AppIconButton size="small" :label="`看作答 · ${sample.item.question_id} · ${sample.student.student_name}`" title="看作答"
+                aria-haspopup="dialog" @click="openSample(sample, $event)">
+                <FileSearch :size="16" :stroke-width="1.8" aria-hidden="true" />
+              </AppIconButton>
             </div>
             <p class="findings__meta">{{ formatScore(sample.item.score_awarded) }} / {{ formatScore(sample.item.max_score) }} 分 · {{ sample.reason }}</p>
           </li>
@@ -459,7 +464,7 @@ function restoreFocus() {
 .findings__entries { margin: 0; padding: 0 var(--space-3); list-style: none; }
 .findings__entries li { padding: var(--space-2) 0; }
 .findings__entries li + li { border-top: 1px solid var(--color-border-subtle); }
-.findings__entry-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: var(--space-1); }
+.findings__entry-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); }
 .findings__entry-line + p { overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .findings__followups, .findings__pair { grid-template-columns: minmax(0, 1fr); }

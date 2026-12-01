@@ -99,7 +99,7 @@ export function classRateGapOf(
 
 /* 排序保持传入顺序作平局次序：调用方按卷面题序传入。 */
 export function compareByRate(
-  left: SortableQuestionEntry, right: SortableQuestionEntry,
+  left: Pick<SortableQuestionEntry, 'rate'>, right: Pick<SortableQuestionEntry, 'rate'>,
 ): number {
   if (left.rate === null) return right.rate === null ? 0 : 1
   if (right.rate === null) return -1

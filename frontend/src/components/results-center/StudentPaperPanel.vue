@@ -1295,7 +1295,7 @@ watch(markByItem, () => {
 .paper-rubric-point__recheck {
   margin: 0;
 }
-.paper-rubric-point :deep(.review-step-record__note) { display: grid; gap: var(--space-1); font-size: var(--font-size-caption); }
+.paper-rubric-point :deep(.review-step-record__note) { display: grid; gap: var(--space-2); font-size: var(--font-size-caption); }
 .paper-rubric-point :deep(.review-step-record__text) { margin: var(--space-1) 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 
 .paper-list__total {

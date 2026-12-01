@@ -1,7 +1,8 @@
 """Read the display boundaries of a group of independent calculations.
 
-The caller supplies a display copy of the stem. Formula objects are indivisible
-and no result from this module is used as a scoring or storage input.
+The caller supplies a display copy of the stem. Native formula previews can
+expose confirmed subquestion labels while preserving each expression. No result
+from this module is used as a scoring or storage input.
 """
 
 from __future__ import annotations
@@ -22,7 +23,10 @@ _OBJECT = "\ufffc"
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 _LABEL = re.compile(r"[（(][ \u3000]*(\d{1,2})[ \u3000]*[）)]|([" + _CIRCLED + "])")
 _LEADING_NUMBER = re.compile(r"^\s*(?:第\s*)?\d{1,3}\s*(?:[.．、](?!\d)|题)\s*")
-_SCORE = re.compile(r"[（(]\s*(?:本小题|本题|满分|每题)?\s*\d+(?:\.\d+)?\s*分\s*[）)]")
+_SCORE = re.compile(
+    r"[（(]\s*(?:本小题|本题|满分|每(?:小)?题|每(?:小)?问|共)?\s*\d+(?:\.\d+)?\s*分"
+    r"(?:\s*[，,]\s*(?:共|总分)\s*\d+(?:\.\d+)?\s*分)?\s*[）)]"
+)
 _INSTRUCTION = re.compile(
     r"(?:请\s*)?(?:分别\s*)?(?:直接\s*)?(?:计算|化简(?:并求值)?|先化简[，,]\s*再求值"
     r"|求值|因式分解|分解因式|解(?:下列)?(?:方程|不等式)(?:组)?)"
@@ -35,6 +39,12 @@ _UNSUPPORTED = re.compile(r"\[\[IMAGE:|<(?:table|img)\b", re.IGNORECASE)
 _PLAIN_STYLE = re.compile(r"&lt;(/?(?:u|sup|sub))&gt;", re.IGNORECASE)
 _STYLE_CONTENT = re.compile(r"<(u|sup|sub)>[\s\S]*?</\1>", re.IGNORECASE)
 _INLINE_FORMULA = re.compile(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]")
+_FORMULA_LABEL_AFTER_SEPARATOR = re.compile(r"\s*" + _LABEL.pattern)
+_FORMULA_TOKEN = re.compile(r"\\(?:[A-Za-z]+|.)|[{}()（）\[\];；]")
+_FORMULA_NESTING = {
+    "(": 1, "（": 1, "[": 1, "{": 1, r"\left": 1, r"\begin": 1,
+    ")": -1, "）": -1, "]": -1, "}": -1, r"\right": -1, r"\end": -1,
+}
 _WORD_NO_CONTENT = frozenset(map(qn, ("w:pPr", "w:proofErr", "w:bookmarkStart", "w:bookmarkEnd")))
 _WORD_MATH = frozenset(map(qn, ("m:oMath", "m:oMathPara")))
 SHORT_CALCULATION_EM = 15
@@ -173,6 +183,47 @@ def _layout(
     return CalculationLayout(render(select(heading)) if heading.start < heading.stop else "", tuple(laid_out))
 
 
+def _numbered_formula_parts(value: str) -> list[tuple[str, str]]:
+    value = value.lstrip()
+    first = _LABEL.match(value)
+    if first is None:
+        return []
+    labels = [first]
+    depth = 0
+    for token in _FORMULA_TOKEN.finditer(value, first.end()):
+        depth += _FORMULA_NESTING.get(token[0], 0)
+        if depth == 0 and token[0] in (";", "；"):
+            label = _FORMULA_LABEL_AFTER_SEPARATOR.match(value, token.end())
+            if label is not None:
+                labels.append(label)
+    ends = [label.start() for label in labels[1:]] + [len(value)]
+    return [(re.sub(r"\s+", "", label[0]), value[label.end():end].strip())
+            for label, end in zip(labels, ends, strict=True)]
+
+
+def _expose_formula_labels(piece: _Piece) -> list[_Piece]:
+    node = piece.node
+    if node is None or len(node) or not (latex := node.get("data-latex")):
+        return [piece]
+    formulas = _numbered_formula_parts(latex)
+    if not formulas:
+        return [piece]
+    # Both representations must agree before moving a label out of the formula.
+    plain = _numbered_formula_parts(piece.formula_text)
+    if [label for label, _ in formulas] != [label for label, _ in plain]:
+        return [piece]
+    result = []
+    for (label, formula), (_, text) in zip(formulas, plain, strict=True):
+        if not formula.strip(";； ") or not text.strip(";； "):
+            return [piece]
+        span = etree.Element(node.tag, {**node.attrib, "data-latex": formula})
+        span.text = text
+        if result:
+            result.append(_Piece("\n"))
+        result.extend((_Piece(label), _Piece(_OBJECT, span, text)))
+    return result
+
+
 def calculation_html(
     blocks: Sequence[Mapping[str, object]], *,
     render_text: Callable[[str], str] = html.escape,
@@ -225,6 +276,11 @@ def calculation_html(
     except (ValueError, etree.ParserError):
         return ""
     layout = _layout(pieces, render, drop_heading_number=True)
+    expanded = [item for piece in pieces for item in _expose_formula_labels(piece)]
+    if len(expanded) > len(pieces):
+        with_labels = _layout(expanded, render, drop_heading_number=True)
+        if with_labels is not None and (layout is None or len(with_labels.parts) > len(layout.parts)):
+            layout = with_labels
     if layout is None:
         return ""
     return (

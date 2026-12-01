@@ -51,23 +51,34 @@ const sources = [
   { value: 'original_back', media: 'original_back_url', label: '原卷反面', key: '3' },
 ] as const
 
-function groupQuestions(papers: EvidencePaper[]): EvidenceQuestion[] {
-  return papers.flatMap((paper) => {
-    const groups = new Map<string, string[]>()
-    for (const qid of new Set(paper.questionIds)) {
-      const parentId = subQuestionOf(qid)?.parentId ?? qid
-      const group = groups.get(parentId) ?? []
-      group.push(qid)
-      groups.set(parentId, group)
-    }
-    return [...groups].map(([parentId, questionIds]) => ({
-      ...paper, parentId, questionIds, label: questionIds.length > 1 ? parentId : questionIds[0]!,
-    }))
-  })
+function groupQuestions(paper: EvidencePaper): EvidenceQuestion[] {
+  const groups = new Map<string, string[]>()
+  for (const qid of new Set(paper.questionIds)) {
+    const parentId = subQuestionOf(qid)?.parentId ?? qid
+    const group = groups.get(parentId) ?? []
+    group.push(qid)
+    groups.set(parentId, group)
+  }
+  return [...groups].map(([parentId, questionIds]) => ({
+    ...paper, parentId, questionIds, label: questionIds.length > 1 ? parentId : questionIds[0]!,
+  }))
 }
 
 function individualQuestion(paper: EvidencePaper, qid: string): EvidenceQuestion {
   return { ...paper, parentId: subQuestionOf(qid)?.parentId ?? qid, label: qid, questionIds: [qid] }
+}
+
+function rosterQuestions(paper: EvidencePaper): EvidenceQuestion[] {
+  const grouped = groupQuestions(paper).filter(question => question.questionIds.length > 1)
+  const groupByFirst = new Map(grouped.map(question => [question.questionIds[0]!, question]))
+  return [...new Set(paper.questionIds)].flatMap(qid => {
+    const question = individualQuestion(paper, qid)
+    const group = groupByFirst.get(qid)
+    if (!group) return [question]
+    // 合看按小问号读卷，单独的小问仍沿用传入的浏览顺序。
+    group.questionIds.sort((a, b) => (subQuestionOf(a)?.index ?? 0) - (subQuestionOf(b)?.index ?? 0))
+    return [group, question]
+  })
 }
 
 function partLabel(qid: string): string {
@@ -106,10 +117,10 @@ const studentThemes = computed(() => {
     const entry = theme.students.find(s => s.student_id === target.studentId)
     return entry ? [{
       theme, entry,
-      choices: groupQuestions([
+      choices: [
         { sessionId: props.sessionId, sessionName: props.sessionName, questionIds: entry.question_ids },
         ...entry.earlier.map(p => ({ sessionId: p.session_id, sessionName: p.session_name, questionIds: p.question_ids })),
-      ]),
+      ].flatMap(groupQuestions),
     }] : []
   }).sort((a, b) => Number(repeated(b.entry)) - Number(repeated(a.entry)))
 })
@@ -244,18 +255,16 @@ function selectRosterStudent(entry: RosterStudent, initialQuestion?: string): vo
   const fallback = initialQuestion ?? finding.questionId
   const papers = entry.papers?.filter(paper => paper.questionIds.length) ?? []
   const choices = finding.samples ? sampleQuestions.value
-    : groupQuestions(papers.length ? papers : [{
+    : (papers.length ? papers : [{
       sessionId: props.sessionId, sessionName: props.sessionName, questionIds: fallback ? [fallback] : [],
-    }]).flatMap(question => question.questionIds.length === 1
-      ? [question]
-      : [question, ...question.questionIds.map(qid => individualQuestion(question, qid))])
+    }]).flatMap(rosterQuestions)
   const forStudent = finding.samples ? choices.filter(q => q.sampleStudent?.student_id === entry.student_id) : choices
   const previous = activeQuestion.value
   const question = forStudent.find(q => initialQuestion && q.sessionId === props.sessionId && q.label === initialQuestion)
     ?? forStudent.find(q => q.sessionId === previous?.sessionId && q.label === previous.label)
     ?? forStudent.find(q => q.sessionId === previous?.sessionId && q.parentId === previous.parentId)
     ?? forStudent.find(q => q.sessionId === props.sessionId && q.label === finding.questionId)
-    ?? forStudent[0]
+    ?? forStudent.find(q => q.questionIds.length === 1)
   if (!question) return
   selectEvidence(question, choices, entry.student_id, entry.student_name)
 }
@@ -504,7 +513,8 @@ function togglePreview(event: Event): void {
                 </div>
               </div>
             </template>
-            <StatePanel v-else compact kind="empty" title="没有找到该生本题的作答记录" description="该主题的历史关联仍保留，当前无法展示对应作答。" />
+            <StatePanel v-else compact kind="empty" title="没有找到该生本题的作答记录"
+              :description="manifestation?.questionId ? undefined : '该主题的历史关联仍保留，当前无法展示对应作答。'" />
           </section>
           <details class="cause-drawer__preview" @toggle="togglePreview">
             <summary>查看这道题的题面与评分依据</summary>

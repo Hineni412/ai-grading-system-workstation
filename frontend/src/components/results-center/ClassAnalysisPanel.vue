@@ -36,6 +36,7 @@ import {
   combinedGroupMembers,
   groupStructureFor,
   scoreStructureFor,
+  subQuestionOf,
   subQuestionLabelFor,
 } from './results-overview'
 import {
@@ -86,6 +87,7 @@ const openDetails = ref(new Set<string>())
 const causeSelection = ref<{ key: string; studentId: number | null } | null>(null)
 const causePreviewHeader = ref<HTMLElement | null>(null)
 const questionHeader = ref<HTMLElement | null>(null)
+const referenceTarget = ref<HTMLElement | null>(null)
 let causeTrigger: HTMLElement | null = null
 const causePaperRetry = ref(0)
 const causePaper = ref<{
@@ -121,13 +123,15 @@ const generating = computed(() => {
 
 const data = computed(() => analysis.value?.data ?? null)
 const causeAnalysis = computed(() => analysis.value?.cause_analysis ?? null)
-const causeStatusText = computed(() => {
+const causeStatus = computed(() => {
   const state = causeAnalysis.value
-  if (generating.value) return 'AI 整理中…'
+  if (generating.value) return { label: 'AI 整理中…', description: '整理完成后会自动更新。' }
   const organizeTip = analysis.value?.auto_generate === false
     ? '点页面顶部「AI 整理」。'
     : '复核完成后自动整理，或点页面顶部「AI 整理」。'
-  if (!state || state.status === 'not_generated') return `当前按原始表述合并。${organizeTip}`
+  if (!state || state.status === 'not_generated') {
+    return { label: '错因待整理', description: `当前按原始表述合并。${organizeTip}` }
+  }
   const notes: string[] = []
   if (state.failed_update_question_ids.length) {
     notes.push(`${state.failed_update_question_ids.join('、')} 更新失败，仍显示已保存的错因。需要再更新时，请勾选「更新本场已保存结果」。`)
@@ -142,7 +146,11 @@ const causeStatusText = computed(() => {
   if (notes.length === 0 && state.status === 'partial') {
     notes.push(`${state.pending_questions} 道题仍显示原始理由。${organizeTip}`)
   }
-  return notes.join(' ')
+  if (notes.length === 0) return null
+  const label = state.failed_question_ids.length || state.failed_update_question_ids.length
+    ? '错因整理未完成'
+    : state.question_states.stale ? '有错因待更新' : '部分错因待整理'
+  return { label, description: notes.join(' ') }
 })
 const diagnosticQuestions = computed(() => {
   const questions = (data.value?.questions ?? []).map((question) => (
@@ -310,6 +318,7 @@ const selectedQuestionId = computed(() => {
 const selectedQuestion = computed(() => (
   sortedQuestions.value.find((question) => question.question_id === selectedQuestionId.value) ?? null
 ))
+const selectedSubQuestion = computed(() => subQuestionOf(selectedQuestionId.value ?? ''))
 
 function causeKey(cause: ClassCause): string {
   return `${cause.kind ?? 'legacy'}:${cause.reason}`
@@ -838,24 +847,34 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
       <template v-else>
         <div v-if="analysis" class="class-analysis__toolbar">
           <div class="class-analysis__scope-row">
-          <AppClassFilter :model-value="selectedClass" :classes="analysis.class_names ?? []" all-value=""
-            aria-label="查看班级" @update:model-value="onClassScopeChange" @change="load()" />
-          <p v-if="data" class="class-analysis__exam-meta">
-            满分 {{ formatScore(data.exam.full_score) }} 分 · 参考 {{ data.present }} 人<template
-              v-if="data.roster_absent.length"
-            > · 名册另有 {{ data.roster_absent.length }} 人{{ importSession ? '在成绩表中没有成绩' : '未检测到答卷' }}</template><template
-              v-if="data.exam.graded_at"
-            > · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template>
-          </p>
-          <AppHelpTooltip v-if="data" label="统计口径">
-            <p v-if="data?.step_diagnosis" data-testid="step-diagnosis-scope">有逐步记录 {{ data.step_diagnosis.students }} 人；教师确认总分沿用 AI 步骤 {{ data.step_diagnosis.confirmed_ai_rows }} 条；教师最终分无可用步骤未计入 {{ data.step_diagnosis.excluded_teacher_total_only }} 条。记录按学生与题计数。</p>
-            <p>错因人数按当前班级的学生去重：同一学生同类只计一次，不同类可重复出现。点错因可查看学生本题的作答与批语。</p>
-          </AppHelpTooltip>
-          <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
+            <AppClassFilter :model-value="selectedClass" :classes="analysis.class_names ?? []" all-value=""
+              aria-label="查看班级" @update:model-value="onClassScopeChange" @change="load()" />
+            <div class="class-analysis__exam-meta">
+              <template v-if="data">
+                <span>参考 <b>{{ data.present }} 人</b></span>
+                <span v-if="data.roster_absent.length">{{ importSession ? '名册无成绩' : '未检测到答卷' }} <b>{{ data.roster_absent.length }} 人</b></span>
+                <span v-if="data.step_diagnosis?.excluded_teacher_total_only" class="class-analysis__scope-note" data-testid="step-diagnosis-excluded">
+                  未计入关键步骤统计 <b>{{ data.step_diagnosis.excluded_teacher_total_only }} 条</b>
+                </span>
+              </template>
+              <span v-if="analysis.small_sample" class="class-analysis__scope-note" data-testid="small-sample-note">参考人数较少</span>
+              <span v-if="loadState === 'refreshing'" role="status">正在刷新诊断…</span>
+              <span v-else-if="data && loadState === 'ready' && causeStatus" class="class-analysis__scope-note" data-testid="cause-analysis-status">
+                {{ causeStatus.label }}
+              </span>
+              <AppHelpTooltip v-if="data || analysis.small_sample" label="统计口径">
+                <template v-if="data">
+                  <p>试卷满分 {{ formatScore(data.exam.full_score) }} 分<template v-if="data.exam.graded_at"> · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template></p>
+                  <p v-if="data.roster_absent.length">名册内另有 {{ data.roster_absent.length }} 人{{ importSession ? '在成绩表中没有成绩' : '未检测到答卷' }}。</p>
+                  <p v-if="data.step_diagnosis" data-testid="step-diagnosis-scope">有逐步记录 {{ data.step_diagnosis.students }} 人。{{ data.step_diagnosis.confirmed_ai_rows }} 条记录为教师确认总分，步骤沿用 AI 判断。{{ data.step_diagnosis.excluded_teacher_total_only }} 条记录只有教师最终分，未计入关键步骤统计。记录按学生与题计数。</p>
+                  <p>错因人数按当前班级的学生去重。同一学生同类只计一次，不同类可重复出现。点错因可查看学生本题的作答与批语。</p>
+                  <p v-if="causeStatus">{{ causeStatus.description }}</p>
+                </template>
+                <p v-if="analysis.small_sample">当前范围参考人数较少，比率指标解读需谨慎。</p>
+              </AppHelpTooltip>
+            </div>
+            <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>
           </div>
-          <p v-if="data?.step_diagnosis?.excluded_teacher_total_only" class="class-analysis__step-scope" data-testid="step-diagnosis-excluded">
-            {{ data?.step_diagnosis?.excluded_teacher_total_only }} 条教师最终分没有步骤记录，未计入关键步骤统计。
-          </p>
           <StatePanel
             v-if="loadState === 'ready' && errorMessage"
             kind="error"
@@ -864,12 +883,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
             retry-label="重新加载"
             @retry="load(true)"
           />
-          <p v-else-if="loadState === 'refreshing'" class="class-analysis__cause-status" role="status">正在读取最新的试题诊断…</p>
-          <p v-else-if="loadState === 'ready' && causeStatusText" class="class-analysis__cause-status" data-testid="cause-analysis-status">{{ causeStatusText }}</p>
         </div>
-        <p v-if="analysis?.small_sample" class="class-analysis__note" data-testid="small-sample-note">
-          当前范围参考人数较少，比率指标解读需谨慎。
-        </p>
         <StatePanel
           v-if="loadState === 'loading'"
           kind="loading"
@@ -1062,73 +1076,78 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               </div>
             </div>
             <div v-else-if="selectedQuestion" class="class-analysis__detail" :data-question-id="selectedQuestion.question_id">
-              <header ref="questionHeader" class="class-analysis__detail-header">
-                <strong>{{ selectedQuestion.question_id }}</strong>
-                <span>满分 {{ formatScore(selectedQuestion.max_score) }} 分</span>
-                <span>得分率 {{ formatPercent(selectedQuestion.class_rate) }}</span>
-                <span v-if="selectedStructure" class="class-analysis__structure">
-                  <span
-                    class="overview__structure"
-                    role="img"
-                    :aria-label="`满分 ${selectedStructure.full} 人，部分得分 ${selectedStructure.partial} 人，0 分 ${selectedStructure.zero} 人`"
-                  >
-                    <i class="is-full" :style="{ width: structureWidth(selectedStructure.full, selectedStructure.resolved) }" :title="`满分 ${selectedStructure.full} 人`"></i>
-                    <i class="is-partial" :style="{ width: structureWidth(selectedStructure.partial, selectedStructure.resolved) }" :title="`部分得分 ${selectedStructure.partial} 人`"></i>
-                    <i class="is-zero" :style="{ width: structureWidth(selectedStructure.zero, selectedStructure.resolved) }" :title="`0 分 ${selectedStructure.zero} 人`"></i>
-                  </span>
-                  <span class="class-analysis__structure-counts">
-                    满分 {{ selectedStructure.full }} · 部分 {{ selectedStructure.partial }} · 0 分 {{ selectedStructure.zero }}
-                  </span>
-                </span>
-              </header>
               <div class="class-analysis__detail-columns">
-                <Transition name="fx-disclosure">
-                  <div v-if="props.sessionId !== null" v-show="!activeCause" class="class-analysis__original">
+                <div class="class-analysis__question-main">
+                  <header ref="questionHeader" class="class-analysis__detail-header class-analysis__question-header">
+                    <h2 :title="selectedQuestion.question_id">
+                      {{ selectedSubQuestion?.parentId ?? selectedQuestion.question_id }}
+                      <span v-if="selectedSubQuestion">第 {{ selectedSubQuestion.index }} 小问</span>
+                    </h2>
+                    <span>满分 {{ formatScore(selectedQuestion.max_score) }} 分</span>
+                    <span>得分率 <b>{{ formatPercent(selectedQuestion.class_rate) }}</b></span>
+                    <div v-show="!activeCause" ref="referenceTarget" class="class-analysis__reference" />
+                  </header>
+                  <Transition name="fx-disclosure">
                     <ReviewAnswerPanel
+                      v-if="props.sessionId !== null"
+                      v-show="!activeCause"
                       :key="selectedQuestion.question_id"
                       :session-id="props.sessionId"
                       :question-id="selectedQuestion.question_id"
                       embedded
+                      diagnosis
+                      :reference-target="referenceTarget"
                       :import-session="importSession"
                       :step-stats="selectedQuestion.key_steps"
                       :available-step-keys="hotspots.map(hotspot => hotspot.key)"
                       @select-key-step="selectKeyStep"
                     />
-                  </div>
-                </Transition>
-                <section v-if="activeCause" class="class-analysis__cause-paper" aria-label="学生本题作答">
-                  <header ref="causePreviewHeader" class="class-analysis__cause-paper-head">
-                    <div>
-                      <h3>{{ causeStudent ? `${causeStudent.student_name} · ${selectedQuestion.question_id}` : '作答记录' }}</h3>
-                      <p v-if="causeStudent" class="class-analysis__cause-paper-meta">
-                        <template v-if="causeStudent.class_name">{{ causeStudent.class_name }} · </template>
-                        {{ causeStudent.score === null ? '未记分' : `得分 ${formatScore(causeStudent.score)} / ${formatScore(selectedQuestion.max_score)} 分` }}
-                      </p>
+                  </Transition>
+                  <section v-if="activeCause" class="class-analysis__cause-paper" aria-label="学生本题作答">
+                    <header ref="causePreviewHeader" class="class-analysis__cause-paper-head">
+                      <div>
+                        <h3>{{ causeStudent ? `${causeStudent.student_name} · ${selectedQuestion.question_id}` : '作答记录' }}</h3>
+                        <p v-if="causeStudent" class="class-analysis__cause-paper-meta">
+                          <template v-if="causeStudent.class_name">{{ causeStudent.class_name }} · </template>
+                          {{ causeStudent.score === null ? '未记分' : `得分 ${formatScore(causeStudent.score)} / ${formatScore(selectedQuestion.max_score)} 分` }}
+                        </p>
+                      </div>
+                      <AppButton variant="ghost" size="small" @click="returnToQuestion">
+                        <template #leading><ArrowLeft :size="14" aria-hidden="true" /></template>
+                        回到题目
+                      </AppButton>
+                    </header>
+                    <StatePanel v-if="causePaper.state === 'loading'" compact kind="loading" title="正在读取答卷…" />
+                    <StatePanel v-else-if="causePaper.state === 'error'" compact kind="error" title="答卷暂时无法读取"
+                      retry-label="重试" @retry="causePaperRetry += 1" />
+                    <PaperQuestionFocus v-else-if="causePaper.item" :key="causePaper.item.review_item_id"
+                      :item="causePaper.item" :step-marks="causeMarks" :scale="1" cause />
+                    <p v-else class="class-analysis__cause-paper-meta">{{ causeStudent ? '没有可查看的答卷图片' : '这条错因没有关联到具体学生' }}</p>
+                    <div v-for="(observation, index) in causeObservations" :key="index" class="class-analysis__cause-manifestation">
+                      <p v-if="observation.description" class="class-analysis__cause-observation"><strong>本题表现</strong><QuestionHtmlBlock :text="observation.description" inline typeset-text /></p>
+                      <p v-if="observation.sourceQuestionId" class="class-analysis__cause-paper-meta">延续自 {{ observation.sourceQuestionId }}</p>
+                      <div v-for="row in observation.rows" :key="row.key" class="class-analysis__cause-evidence">
+                        <p v-if="row.answer"><strong>作答记录</strong><QuestionHtmlBlock :text="row.answer" inline typeset-text /></p>
+                        <p v-if="row.stepText"><strong>步骤记录</strong><QuestionHtmlBlock :text="row.stepText" inline typeset-text /></p>
+                        <p v-if="row.comment"><strong>原始批语</strong><QuestionHtmlBlock :text="row.comment" inline typeset-text /></p>
+                        <p v-for="previous in row.previousAnswers" :key="previous.question_id"><strong>{{ previous.question_id }} 作答</strong><QuestionHtmlBlock :text="previous.student_answer || '未记录作答文字'" inline typeset-text /></p>
+                      </div>
                     </div>
-                    <AppButton variant="ghost" size="small" @click="returnToQuestion">
-                      <template #leading><ArrowLeft :size="14" aria-hidden="true" /></template>
-                      回到题目
-                    </AppButton>
-                  </header>
-                  <StatePanel v-if="causePaper.state === 'loading'" compact kind="loading" title="正在读取答卷…" />
-                  <StatePanel v-else-if="causePaper.state === 'error'" compact kind="error" title="答卷暂时无法读取"
-                    retry-label="重试" @retry="causePaperRetry += 1" />
-                  <PaperQuestionFocus v-else-if="causePaper.item" :key="causePaper.item.review_item_id"
-                    :item="causePaper.item" :step-marks="causeMarks" :scale="1" cause />
-                  <p v-else class="class-analysis__cause-paper-meta">{{ causeStudent ? '没有可查看的答卷图片' : '这条错因没有关联到具体学生' }}</p>
-                  <div v-for="(observation, index) in causeObservations" :key="index" class="class-analysis__cause-manifestation">
-                    <p v-if="observation.description" class="class-analysis__cause-observation"><strong>本题表现</strong><QuestionHtmlBlock :text="observation.description" inline typeset-text /></p>
-                    <p v-if="observation.sourceQuestionId" class="class-analysis__cause-paper-meta">延续自 {{ observation.sourceQuestionId }}</p>
-                    <div v-for="row in observation.rows" :key="row.key" class="class-analysis__cause-evidence">
-                      <p v-if="row.answer"><strong>作答记录</strong><QuestionHtmlBlock :text="row.answer" inline typeset-text /></p>
-                      <p v-if="row.stepText"><strong>步骤记录</strong><QuestionHtmlBlock :text="row.stepText" inline typeset-text /></p>
-                      <p v-if="row.comment"><strong>原始批语</strong><QuestionHtmlBlock :text="row.comment" inline typeset-text /></p>
-                      <p v-for="previous in row.previousAnswers" :key="previous.question_id"><strong>{{ previous.question_id }} 作答</strong><QuestionHtmlBlock :text="previous.student_answer || '未记录作答文字'" inline typeset-text /></p>
-                    </div>
-                  </div>
-                  <p v-if="extraCauseComment" class="class-analysis__cause-observation"><strong>原始批语</strong><QuestionHtmlBlock :text="extraCauseComment" inline typeset-text /></p>
-                </section>
+                    <p v-if="extraCauseComment" class="class-analysis__cause-observation"><strong>原始批语</strong><QuestionHtmlBlock :text="extraCauseComment" inline typeset-text /></p>
+                  </section>
+                </div>
                 <div class="class-analysis__outcome">
+                  <section v-if="selectedStructure" class="class-analysis__structure" aria-label="得分分布">
+                    <h3>得分分布</h3>
+                    <span class="class-analysis__structure-counts">
+                      满分 {{ selectedStructure.full }} 人 · 部分得分 {{ selectedStructure.partial }} 人 · 0 分 {{ selectedStructure.zero }} 人
+                    </span>
+                    <span class="overview__structure" aria-hidden="true">
+                      <i class="is-full" :style="{ width: structureWidth(selectedStructure.full, selectedStructure.resolved) }" :title="`满分 ${selectedStructure.full} 人`"></i>
+                      <i class="is-partial" :style="{ width: structureWidth(selectedStructure.partial, selectedStructure.resolved) }" :title="`部分得分 ${selectedStructure.partial} 人`"></i>
+                      <i class="is-zero" :style="{ width: structureWidth(selectedStructure.zero, selectedStructure.resolved) }" :title="`0 分 ${selectedStructure.zero} 人`"></i>
+                    </span>
+                  </section>
                   <section class="class-analysis__outcome-section" aria-label="失分情况">
                     <h3>失分情况</h3>
                     <div

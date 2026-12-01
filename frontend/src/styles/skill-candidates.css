@@ -65,7 +65,7 @@
 .sc-card__fields { margin-left: 22px; }
 .sc-card__choices > .app-select { margin-left: 22px; }
 .sc-card__fields { display: grid; gap: 6px; }
-.sc-card__fields label { display: grid; gap: 3px; color: var(--color-text-secondary); }
+.sc-card__fields label { display: grid; gap: var(--space-2); color: var(--color-text-secondary); }
 .sc-card__fields .app-input { font-size: var(--font-size-caption); }
 .sc-card__explain { color: var(--color-text-muted); margin: 6px 0 0; }
 .sc-card__meta { margin: 0; display: grid; gap: 4px; }

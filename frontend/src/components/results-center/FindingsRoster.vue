@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { FileSearch } from '@lucide/vue'
 import { ref, useId } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import type { RosterStudent } from './CauseDetailDrawer.vue'
 
 defineProps<{ members: RosterStudent[]; label: string }>()
@@ -16,8 +18,10 @@ const listId = useId()
       <div v-if="members.length" class="finding-roster__actions">
         <AppButton variant="disclosure" size="small" :aria-label="`${label}，${members.length} 人名单`"
           :aria-controls="listId" :aria-expanded="expanded" @click="expanded = !expanded">{{ members.length }} 人</AppButton>
-        <AppButton variant="ghost" size="small" :aria-label="`${members.length} 人作答 · ${label}`"
-          aria-haspopup="dialog" @click="emit('open', members[0]!.student_id, $event)">看作答</AppButton>
+        <AppIconButton size="small" :label="`看作答 · ${label}，${members.length} 人`" title="看作答"
+          aria-haspopup="dialog" @click="emit('open', members[0]!.student_id, $event)">
+          <FileSearch :size="16" :stroke-width="1.8" aria-hidden="true" />
+        </AppIconButton>
       </div>
       <span v-else class="finding-roster__zero">0 人</span>
     </div>

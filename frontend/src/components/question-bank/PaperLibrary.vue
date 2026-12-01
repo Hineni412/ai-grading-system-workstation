@@ -1478,7 +1478,7 @@ async function confirmPermanentDelete(): Promise<void> {
   display: grid;
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
-  gap: 5px;
+  gap: var(--space-2);
 }
 
 .paper-library__filters input {

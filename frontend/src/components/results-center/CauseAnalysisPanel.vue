@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
@@ -38,7 +38,6 @@ let controller: AbortController | null = null
 
 const themes = computed(() => (overview.value?.categories ?? []).flatMap((c) => c.themes))
 const themesByKey = computed(() => new Map(themes.value.map((t) => [t.key, t])))
-const maxThemeCount = computed(() => Math.max(1, ...themes.value.map((t) => t.student_count)))
 
 const isRepeated = (s: { question_ids: string[]; earlier: unknown[] }) => s.question_ids.length >= 2 || s.earlier.length > 0
 
@@ -47,16 +46,30 @@ const rail = computed(() => (overview.value?.repeat_students ?? [])
   .map((s) => ({ ...s, repeated: s.themes.filter(isRepeated) }))
   .filter((s) => s.repeated.length))
 
-const cards = computed(() => {
+const summaryHighlights = computed(() => {
   const h = overview.value?.highlights
   if (!h) return []
-  const list: { label: string; theme: CauseTheme }[] = []
-  for (const [label, key] of [['最普遍', h.most_common], ['最多人反复', h.most_repeated], ['跨场仍在犯', h.cross_exam]] as const) {
+  const list: { label: string; theme: CauseTheme; count: number }[] = []
+  for (const [label, key, countField] of [
+    ['最普遍', h.most_common, 'student_count'],
+    ['最多人反复', h.most_repeated, 'repeat_count'],
+    ['跨场仍在犯', h.cross_exam, 'earlier_count'],
+  ] as const) {
     const theme = key ? themesByKey.value.get(key) : undefined
-    if (theme) list.push({ label, theme })
+    if (theme) list.push({ label, theme, count: theme[countField] })
   }
   return list
 })
+
+async function openSummaryTheme(theme: CauseTheme): Promise<void> {
+  const buttonId = `cause-topic-${theme.key}`
+  if (!document.getElementById(buttonId)) expandedCategories.value.add(theme.category)
+  openTheme.value = theme.key
+  await nextTick()
+  const button = document.getElementById(buttonId)
+  button?.focus({ preventScroll: true })
+  button?.scrollIntoView({ block: 'nearest' })
+}
 
 function toggleIn(values: Set<string>, key: string): void {
   if (values.has(key)) values.delete(key)
@@ -150,10 +163,12 @@ async function saveThemeEdit(): Promise<void> {
           <p>只含数学与单位错误、过程与表达缺项；不把失分归给错法。</p>
           <p>点主题展开具体表现，点题号或学生在侧边栏查看详情。</p>
         </AppHelpTooltip>
+        <span v-if="overview?.categories.length" class="cause-overview__scope-count">
+          有错因 {{ overview.students_with_errors }} 人
+        </span>
       </div>
       <span class="cause-overview__warn">含学生姓名，请勿直接外发</span>
     </div>
-    <p class="cause-overview__caption">按涉及人数排序</p>
     <StatePanel
       v-if="errorText"
       kind="error"
@@ -171,42 +186,65 @@ async function saveThemeEdit(): Promise<void> {
       <p v-if="!errorText && !loading && overview.themes_state.unmapped_patterns > 0" class="cause-overview__banner app-notice" data-testid="cause-unmapped">
         本场有 {{ overview.themes_state.unmapped_patterns }} 条错法尚未归成主题，暂按原名称显示；点页面顶部「AI 整理」可归类（约 1 次小请求）。
       </p>
-      <div class="cause-overview__cards">
-        <div v-for="card in cards" :key="card.label" class="cause-card">
-          <div class="cause-card__k">{{ card.label }}</div>
-          <h3>{{ card.theme.theme }} <span class="badge cat">{{ card.theme.category }}</span></h3>
-          <div class="cause-card__n">
-            {{ card.label === '跨场仍在犯' ? `以前也错 ${card.theme.earlier_count}` : card.theme.student_count }}<small> 人 / {{ overview.students_with_errors }} 人有错因</small>
-          </div>
-          <div>
-            <button v-for="q in card.theme.questions.slice(0, 4)" :key="q.question_id" type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
-            <AppButton :aria-expanded="openTheme === card.theme.key" v-if="card.theme.questions.length > 4" variant="disclosure" size="small" @click="expandedCategories.add(card.theme.category); openTheme = card.theme.key">另 {{ card.theme.questions.length - 4 }} 题</AppButton>
-            <span class="badge repeat">反复 {{ card.theme.repeat_count }} 人</span>
-          </div>
-          <p>代表表现：<QuestionHtmlBlock :text="card.theme.manifestations[0]?.reason ?? card.theme.theme" inline wrap /></p>
-        </div>
+      <div v-if="summaryHighlights.length" class="cause-highlights" role="group" aria-label="错因摘要">
+        <button
+          v-for="highlight in summaryHighlights" :key="highlight.label" type="button"
+          class="cause-highlight" @click="openSummaryTheme(highlight.theme)"
+        >
+          <span class="cause-highlight__meta">
+            <span>{{ highlight.label }}</span>
+            <span class="cause-highlight__count">{{ highlight.count }} 人</span>
+          </span>
+          <span class="cause-highlight__theme">
+            <span>{{ highlight.theme.theme }}</span><ChevronRight :size="15" aria-hidden="true" />
+          </span>
+        </button>
       </div>
       <div class="cause-overview__layout">
-        <section class="panel cause-overview__main">
-          <header class="cause-overview__section-head"><h2 class="cause-overview__exam">按错因查看</h2><span>每类先显示前 3 个主题</span></header>
+        <section class="panel cause-overview__main" aria-labelledby="cause-themes-title">
+          <header class="cause-overview__section-head">
+            <h2 id="cause-themes-title">按错因查看</h2><span>按涉及人数排序</span>
+          </header>
+          <div class="cause-theme__row cause-theme__columns" aria-hidden="true">
+            <div class="cause-theme__fields">
+              <span class="cause-theme__column-name">错法主题</span>
+              <span class="cause-theme__number">涉及人数</span>
+              <span class="cause-theme__number">反复人数</span>
+            </div>
+            <span>题号</span>
+          </div>
           <div v-for="cat in overview.categories" :key="cat.category" class="cause-cat">
-            <div class="cause-cat__head"><h3>{{ cat.category }}</h3>
+            <div class="cause-cat__head">
+              <h3>{{ cat.category }}</h3>
               <small>{{ cat.themes.length }} 主题 · {{ cat.student_count }} 人</small>
             </div>
             <TransitionGroup name="fx-disclosure">
               <div v-for="t in expandedCategories.has(cat.category) ? cat.themes : cat.themes.slice(0, 3)" :key="t.key" class="cause-theme" :class="{ 'is-open': openTheme === t.key }">
                 <div class="cause-theme__row">
-                  <button type="button" class="cause-theme__top app-disclosure app-disclosure--row" :aria-expanded="openTheme === t.key" :aria-controls="`cause-theme-${t.key}`" @click="openTheme = openTheme === t.key ? null : t.key">
-                    <component :is="openTheme === t.key ? ChevronDown : ChevronRight" :size="15" aria-hidden="true" />
-                    <span class="name">{{ t.theme }}</span>
-                    <span class="cause-theme__count">{{ t.student_count }} 人</span>
-                    <span class="bar" aria-hidden="true"><i :style="{ width: `${Math.round(t.student_count / maxThemeCount * 100)}%` }"></i></span>
-                    <span v-if="t.repeat_count" class="badge repeat">反复 {{ t.repeat_count }} 人</span>
-                    <span v-if="t.earlier_count" class="cause-theme__history">以前也错</span>
+                  <button
+                    :id="`cause-topic-${t.key}`" type="button"
+                    class="cause-theme__fields cause-theme__top app-disclosure app-disclosure--row"
+                    :aria-expanded="openTheme === t.key" :aria-controls="`cause-theme-${t.key}`"
+                    @click="openTheme = openTheme === t.key ? null : t.key"
+                  >
+                    <span class="cause-theme__label">
+                      <component :is="openTheme === t.key ? ChevronDown : ChevronRight" :size="15" aria-hidden="true" />
+                      <span class="cause-theme__name">
+                        {{ t.theme }}<span v-if="t.earlier_count" class="cause-theme__history">以前也错</span>
+                      </span>
+                    </span>
+                    <span class="cause-theme__number"><span class="sr-only">涉及</span>{{ t.student_count }} 人</span>
+                    <span v-if="t.repeat_count" class="cause-theme__number cause-theme__repeat">
+                      <span class="sr-only">反复</span>{{ t.repeat_count }} 人
+                    </span>
                   </button>
-                  <div class="cause-theme__questions" aria-label="涉及题目">
+                  <div class="cause-theme__questions" role="group" aria-label="涉及题目">
                     <button v-for="q in t.questions.slice(0, 3)" :key="q.question_id" type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
-                    <AppButton v-if="t.questions.length > 3" variant="disclosure" size="small" :aria-expanded="openTheme === t.key" @click="openTheme = openTheme === t.key ? null : t.key">+{{ t.questions.length - 3 }} 题</AppButton>
+                    <button
+                      v-if="t.questions.length > 3" type="button" class="qchip qchip--more"
+                      :aria-expanded="openTheme === t.key" :aria-controls="`cause-theme-${t.key}`"
+                      @click="openTheme = openTheme === t.key ? null : t.key"
+                    >+{{ t.questions.length - 3 }} 题</button>
                   </div>
                 </div>
                 <Transition name="fx-disclosure">
@@ -214,14 +252,13 @@ async function saveThemeEdit(): Promise<void> {
                     <p class="cause-overview__note">
                       反复 {{ t.repeat_count }} 人（本场多题 {{ t.within_count }} · 以前也错 {{ t.earlier_count }}，可重叠）<template v-if="t.earlier_only_count">；另有 {{ t.earlier_only_count }} 人以前错过、本场未再错</template>
                     </p>
+                    <h4 v-if="t.manifestations.length" class="cause-theme__detail-title">具体表现</h4>
                     <div v-for="m in t.manifestations" :key="m.reason" class="cause-mani">
-                      <span class="cause-mani__reason">
-                        <span class="cause-mani__label">具体表现</span><QuestionHtmlBlock :text="m.reason" inline wrap />
-                      </span>
+                      <QuestionHtmlBlock class="cause-mani__reason" :text="m.reason" inline wrap />
                       <small>{{ m.questions.map(q => `${q.question_id} · ${q.count} 人`).join('，') }}</small>
                       <AppButton type="button" variant="ghost" size="small" @click="openThemeEdit(m.reason, t.category)">改主题</AppButton>
                     </div>
-                    <div v-if="t.questions.length > 3" class="cause-theme__all-questions"><span>涉及题目</span><button v-for="q in t.questions" :key="q.question_id" type="button" class="qchip" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button></div>
+                    <div v-if="t.questions.length > 3" class="cause-theme__all-questions"><span>其余题目</span><button v-for="q in t.questions.slice(3)" :key="q.question_id" type="button" class="qchip" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button></div>
                     <div class="cause-overview__note">涉及学生 · {{ t.students.length }} 人（反复的在前）</div>
                     <TransitionGroup name="fx-disclosure" tag="div" class="stu-line">
                       <button
@@ -242,13 +279,27 @@ async function saveThemeEdit(): Promise<void> {
             <AppButton v-if="cat.themes.length > 3" class="cause-cat__more" variant="disclosure" size="small" :aria-expanded="expandedCategories.has(cat.category)" @click="toggleIn(expandedCategories, cat.category)">{{ expandedCategories.has(cat.category) ? '收起主题' : `展开其余 ${cat.themes.length - 3} 个主题` }}</AppButton>
           </div>
         </section>
-        <aside class="panel cause-overview__rail">
-          <h3>反复犯错的学生 <span>{{ rail.length }} 人</span></h3>
-          <p class="cause-overview__note">跨场反复的在前 · 点姓名查看记录</p>
+        <aside class="panel cause-overview__rail" aria-labelledby="cause-learner-title">
+          <header class="cause-overview__section-head">
+            <h2 id="cause-learner-title">反复犯错的学生</h2><span>{{ rail.length }} 人</span>
+          </header>
+          <p v-if="rail.length" class="cause-overview__note">跨场反复的在前</p>
           <TransitionGroup name="fx-disclosure">
-            <button v-for="r in showAllRepeatStudents ? rail : rail.slice(0, 6)" :key="r.student_id" type="button" class="stu" @click="showDetail({ kind: 'student', studentId: r.student_id }, $event)">
-              <b class="app-action-label">{{ r.student_name }}</b><small> · {{ classLabel(r.class_name) }} · {{ r.repeated.length }} 个主题反复{{ r.cross_count ? `（${r.cross_count} 个跨场）` : '' }}</small>
-              <span class="th"><span v-for="t in r.repeated.slice(0, 2)" :key="t.key">{{ t.theme }}{{ t.earlier.length ? ' · 以前也错' : '' }}</span><span v-if="r.repeated.length > 2">另 {{ r.repeated.length - 2 }} 个主题</span></span>
+            <button
+              v-for="r in showAllRepeatStudents ? rail : rail.slice(0, 6)" :key="r.student_id"
+              type="button" class="cause-learner" @click="showDetail({ kind: 'student', studentId: r.student_id }, $event)"
+            >
+              <span class="cause-learner__meta">
+                <b class="app-action-label">{{ r.student_name }}</b>
+                <span>{{ classLabel(r.class_name) }}</span>
+                <span class="cause-learner__count">{{ r.repeated.length }} 个主题<template v-if="r.cross_count"> · {{ r.cross_count }} 个跨场</template></span>
+              </span>
+              <span class="cause-learner__themes">
+                <template v-for="(t, index) in r.repeated.slice(0, 2)" :key="t.key">
+                  <template v-if="index"> · </template>{{ t.theme }}<template v-if="t.earlier.length">（以前也错）</template>
+                </template>
+                <template v-if="r.repeated.length > 2"> · 另 {{ r.repeated.length - 2 }} 个主题</template>
+              </span>
             </button>
           </TransitionGroup>
           <p v-if="!rail.length" class="cause-overview__note">当前范围没有反复犯错的学生。</p>

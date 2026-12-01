@@ -281,17 +281,15 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
             <AppButton v-else variant="primary" size="small" @click="openPointsEditor">修改判定点</AppButton>
           </div>
         </div>
-        <template v-if="!inlineDetails">
-          <QuestionInsights :question="question" expandable />
-          <div class="qb-expanded-stem">
-            <QuestionContentRenderer :blocks="store.detail.rich_content.question_blocks" :fallback="store.detail.question_text" image-alt="题目配图" />
-            <QuestionAnswerPreview :title="`第 ${store.detail.question_number || store.detail.id} 题`"
-              :question="store.detail" :evidence="evidence" />
-            <div v-if="task" class="qb-expanded-links">
-              <template v-for="preview in store.detail.previews" :key="preview.preview_type"><AppButton v-if="preview.url" :as="'a'" variant="preview" size="small" :href="preview.url" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<span v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</span></AppButton></template>
-            </div>
+        <div v-if="!inlineDetails" class="qb-expanded-stem">
+          <QuestionContentRenderer :blocks="store.detail.rich_content.question_blocks" :fallback="store.detail.question_text" image-alt="题目配图" />
+          <QuestionAnswerPreview :title="`第 ${store.detail.question_number || store.detail.id} 题`"
+            :question="store.detail" :evidence="evidence" />
+          <div v-if="task" class="qb-expanded-links">
+            <template v-for="preview in store.detail.previews" :key="preview.preview_type"><AppButton v-if="preview.url" :as="'a'" variant="preview" size="small" :href="preview.url" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<span v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</span></AppButton></template>
           </div>
-        </template>
+        </div>
+        <QuestionInsights :question="question" :mode="inlineDetails ? 'detail' : 'full'" />
         <div class="qb-expanded-columns">
           <div class="qb-expanded-main">
             <section ref="pointsSection" class="qb-evidence-summary">

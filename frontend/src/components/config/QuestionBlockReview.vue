@@ -2,6 +2,8 @@
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
+import { ChevronDown } from '@lucide/vue'
+import { onClickOutside } from '@vueuse/core'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
@@ -575,6 +577,17 @@ const materialRoles = ['question', 'answer'] as const
 const materials = ref<Record<string, ConfigMaterialPreview> | null>(null)
 const materialError = ref('')
 const materialBusy = ref(false)
+const moreActions = ref<HTMLDetailsElement | null>(null)
+
+function closeMoreActions(restoreFocus = false): void {
+  const menu = moreActions.value
+  if (!menu?.open) return
+  menu.open = false
+  if (restoreFocus) menu.querySelector('summary')?.focus()
+}
+
+onClickOutside(moreActions, () => closeMoreActions())
+
 let materialRevision = 0
 watch(() => [props.source.source_revision, props.expectedQuestionCount, props.decisions, props.assetDecisions], () => {
   materialRevision += 1
@@ -583,6 +596,7 @@ watch(() => [props.source.source_revision, props.expectedQuestionCount, props.de
   materialBusy.value = false
 }, { deep: true })
 async function toggleMaterialPreview(): Promise<void> {
+  closeMoreActions(true)
   if (materials.value) {
     materials.value = null
     return
@@ -627,12 +641,22 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
       <span v-if="source.questions.length" class="question-review__count">
         {{ source.questions.length }} 题
       </span>
-      <AppButton v-if="source.questions.length" variant="secondary" :disabled="materialBusy" :aria-expanded="!!materials"
-        @click="toggleMaterialPreview">{{ materialBusy ? '正在预演…' : materials ? '收起材料对照' : '预演并对照待发材料' }}</AppButton>
       <AppButton v-if="source.suffix === '.docx' && source.read_method !== 'whole_paper'"
         variant="secondary" :disabled="comparing" :aria-expanded="comparisonOpen" @click="toggleComparison">
         {{ comparing ? '正在对照…' : comparisonOpen ? '收起归属对照' : '用原卷核对图表归属' }}
       </AppButton>
+      <details v-if="source.questions.length" ref="moreActions" class="question-review__more fx-disclosure-popover"
+        @keydown.esc="closeMoreActions(true)">
+        <summary>
+          {{ materialBusy ? '正在预演…' : '更多操作' }}
+          <ChevronDown :size="14" aria-hidden="true" />
+        </summary>
+        <div class="question-review__more-options">
+          <AppButton variant="ghost" :disabled="materialBusy" :aria-expanded="!!materials" @click="toggleMaterialPreview">
+            {{ materials ? '收起材料对照' : '预演并对照待发材料' }}
+          </AppButton>
+        </div>
+      </details>
       <div class="question-review__filters" role="group" aria-label="按问题筛选">
         <button
           type="button"
@@ -694,26 +718,34 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
       </ul>
     </Transition>
 
-    <Transition name="fx-disclosure">
-      <section v-if="comparisonOpen" class="question-review__comparison" aria-label="原卷归属对照" aria-live="polite">
-        <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
-        <template v-if="comparison">
-          <strong>{{ comparison.moves.length ? `题面图表有 ${comparison.moves.length} 处归属差异` : comparison.warnings.length ? '部分材料需要核对' : '已定位的题面图表未发现归属差异' }}</strong>
-          <span>只读对照，原考试数据未修改。</span>
-          <ul v-if="comparison.moves.length">
-            <li v-for="(move, index) in comparison.moves" :key="index">
-              <img v-if="move.kind === 'figure'" :src="assetUrl(move.from_question_id, 'question') + '/' + move.asset_index" alt="原题配图">
-              <strong>{{ moveLabel(move) }}</strong>
-              <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.from_question_id)">看原位置</AppButton>
-              <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.to_question_id)">看对应题</AppButton>
-            </li>
-          </ul>
-          <p v-for="warning in comparison.warnings" :key="warning">{{ warning }}</p>
-        </template>
-        <span v-if="comparing">正在本机重新拆题并比较归属…</span>
-      </section>
-    </Transition>
-    <p v-if="materialError" class="question-review__type-check app-notice" role="alert">{{ materialError }}</p>
+    <div class="question-review__notices config-notice-row">
+      <Transition name="fx-disclosure">
+        <section
+          v-if="comparisonOpen"
+          class="question-review__comparison app-notice"
+          :class="{ 'question-review__comparison--details': comparison && (comparison.moves.length > 0 || comparison.warnings.length > 0) }"
+          aria-label="原卷归属对照"
+          aria-live="polite"
+        >
+          <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
+          <template v-if="comparison">
+            <strong>{{ comparison.moves.length ? `题面图表有 ${comparison.moves.length} 处归属差异` : comparison.warnings.length ? '部分材料需要核对' : '已定位的题面图表未发现归属差异' }}</strong>
+            <span>只读对照，原考试数据未修改。</span>
+            <ul v-if="comparison.moves.length">
+              <li v-for="(move, index) in comparison.moves" :key="index">
+                <img v-if="move.kind === 'figure'" :src="assetUrl(move.from_question_id, 'question') + '/' + move.asset_index" alt="原题配图">
+                <strong>{{ moveLabel(move) }}</strong>
+                <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.from_question_id)">看原位置</AppButton>
+                <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.to_question_id)">看对应题</AppButton>
+              </li>
+            </ul>
+            <p v-for="warning in comparison.warnings" :key="warning">{{ warning }}</p>
+          </template>
+          <span v-if="comparing">正在本机重新拆题并比较归属…</span>
+        </section>
+      </Transition>
+      <p v-if="materialError" class="question-review__type-check app-notice" role="alert">{{ materialError }}</p>
+    </div>
     <p v-if="source.questions.length === 0" class="question-review__empty app-notice" role="status">
       当前来源没有可核对的题目，请更换文件后重试。
     </p>
@@ -732,7 +764,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
             class="question-review__asset-between"
           >
             <img :src="candidate.asset_url" :alt="`${candidate.asset_id} 待归属图片`" draggable="true" @dragstart="startAssetDrag(candidate.asset_id, $event)">
-            <div><strong>疑难图片 · {{ candidate.candidate_question_ids.join(' / ') }}</strong><small>待归属</small></div>
+            <div><strong>待归属图片</strong><small>原卷 {{ candidate.candidate_question_ids.join(' 与 ') }} 之间</small></div>
             <AppIconButton
               type="button"
               class="question-review__ignore-button"
@@ -795,7 +827,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
             class="question-review__asset-between question-review__asset-between--stream"
           >
             <img :src="candidate.asset_url" :alt="`${candidate.asset_id} 待归属图片`" draggable="true" @dragstart="startAssetDrag(candidate.asset_id, $event)">
-            <div><strong>疑难图片 · {{ candidate.candidate_question_ids.join(' / ') }}</strong><small>待归属</small></div>
+            <div><strong>待归属 · 原卷 {{ candidate.candidate_question_ids.join(' 与 ') }} 之间</strong><small>拖到对应题目的题面或答案区</small></div>
             <AppIconButton
               type="button"
               class="question-review__ignore-button"
@@ -837,6 +869,19 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 class="question-review__flag-more"
                 :title="cardFlags(question).slice(1).map((flag) => `${flag.label}：${flag.title}`).join('\n')"
               >+{{ cardFlags(question).length - 1 }}</span>
+              <p v-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check app-notice" role="alert">
+                <strong>本题入库未完成。</strong>分析结果已保留，具体原因见「分析结果」。
+              </p>
+              <p v-for="flag in placementFlags(question)" :key="flag.title" class="question-review__type-check app-notice" role="status">{{ flag.title }}</p>
+              <p v-for="note in question.placement_notes" :key="note" class="question-review__placement-note app-notice" title="自动拆题时的图表归属">{{ note }}</p>
+              <p
+                v-for="warning in (question.parse_warnings ?? []).filter(w => !w.startsWith('浮动配图归属待核对：') || hasUnresolvedPicture(question.question_id))"
+                :key="warning"
+                class="question-review__type-check app-notice"
+                role="status"
+              >
+                <strong>来源需核对：</strong>{{ warning }}
+              </p>
             </header>
             <div
               v-if="duplicateFor(question.question_id)"
@@ -857,19 +902,6 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 @click="openDuplicateCompare(question.question_id)"
               >对照</AppButton>
             </div>
-            <p v-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check app-notice" role="alert">
-              <strong>本题入库未完成。</strong>分析结果已保留，具体原因见「分析结果」。
-            </p>
-            <p v-for="flag in placementFlags(question)" :key="flag.title" class="question-review__type-check app-notice" role="status">{{ flag.title }}</p>
-            <p v-for="note in question.placement_notes" :key="note" class="question-review__placement-note">{{ note }}</p>
-            <p
-              v-for="warning in (question.parse_warnings ?? []).filter(w => !w.startsWith('浮动配图归属待核对：') || hasUnresolvedPicture(question.question_id))"
-              :key="warning"
-              class="question-review__type-check app-notice"
-              role="status"
-            >
-              <span><strong>来源需核对：</strong>{{ warning }}</span>
-            </p>
 
             <template v-if="materials?.[question.question_id] && question.question_id === selectedQuestionId">
               <div v-for="role in materialRoles" :key="role" class="question-review__pair question-review__material">
@@ -894,7 +926,12 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 @dragover.prevent
                 @drop.prevent="dropCandidate(question.question_id, 'question', $event)"
               >
-                <header><strong>题目</strong></header>
+                <header>
+                  <strong>题目</strong>
+                  <span v-if="question.question_id === selectedQuestionId && source.suffix === '.docx' && placedAssets(question.question_id, 'question').length">
+                    拖到对应题目可改配图归属
+                  </span>
+                </header>
                 <div :data-question-content="question.question_id">
                   <QuestionContentRenderer
                     :blocks="textBlocks(question, 'question')"
@@ -916,6 +953,12 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                       :data-asset-id="asset.asset_id"
                       @dragstart="startAssetDrag(asset.asset_id, $event)"
                     >
+                    <small v-if="asset.candidate_question_ids.length" class="question-review__asset-location">
+                      原卷 {{ asset.candidate_question_ids.join(' 与 ') }} 之间 · 当前归 {{ question.question_id }}
+                    </small>
+                    <small v-else-if="asset.question_id && asset.question_id !== question.question_id" class="question-review__asset-location">
+                      拆题时归 {{ asset.question_id }} · 当前归 {{ question.question_id }}
+                    </small>
                     <AppIconButton
                       type="button"
                       class="question-review__ignore-button"
@@ -1016,6 +1059,33 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   margin: 0;
   font-size: var(--font-size-h3);
   line-height: var(--line-height-tight);
+}
+
+.question-review__more { position: relative; }
+.question-review__more > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-height-default);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--color-text-secondary);
+  list-style: none;
+}
+.question-review__more > summary::-webkit-details-marker { display: none; }
+.question-review__more > summary:hover,
+.question-review__more[open] > summary { background: var(--color-bg-subtle); }
+.question-review__more-options {
+  position: absolute;
+  z-index: 8;
+  inset-block-start: calc(100% + var(--space-1));
+  inset-inline-start: 0;
+  inline-size: max-content;
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-panel);
+  background: var(--color-bg-surface);
+  box-shadow: var(--shadow-overlay);
 }
 
 .question-review__filters {
@@ -1120,15 +1190,21 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   border-block-end: var(--border-width) solid var(--color-border-subtle);
 }
 
-.question-review__comparison {
-  padding: 10px 16px;
+.question-review__notices {
+  padding: var(--space-2) var(--space-4);
   border-block-end: var(--border-width) solid var(--color-border-default);
 }
-.question-review__comparison > span, .question-review__placement-note {
-  margin-inline-start: 8px;
+.question-review__comparison > p[role="alert"] { margin: 0; }
+.question-review__comparison--details { flex-basis: 100%; }
+.question-review__comparison > span { margin-inline-start: var(--space-2); }
+.question-review__placement-note { margin: 0; }
+.question-review__comparison > span,
+.question-review__placement-note,
+.question-review__asset-location {
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }
+.question-review__asset-location { overflow-wrap: anywhere; }
 .question-review__comparison ul { margin: 6px 0; padding: 0; max-height: 200px; overflow: auto; }
 .question-review__comparison li { display: flex; align-items: center; gap: 10px; padding-block: 4px; }
 .question-review__comparison img { width: 52px; height: 42px; object-fit: contain; }
@@ -1326,8 +1402,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 .question-review__row.is-exception .question-review__row-button {
   background: color-mix(in srgb, var(--color-danger-subtle) 45%, var(--color-bg-surface));
 }
-.question-review__type-check { margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning); background: var(--color-warning-subtle); }
-.question-review__type-check > span { display: grid; gap: 2px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.question-review__type-check { margin: 0; padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning); background: var(--color-warning-subtle); }
 .question-review__type-check strong { color: var(--color-warning); }
 .question-review__pair {
   display: grid;
@@ -1505,7 +1580,6 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 }
 
 @media (max-width: 900px) {
-  .question-review__type-check { grid-template-columns: minmax(0, 1fr); }
   .question-review__pair { grid-template-columns: minmax(0, 1fr); }
 }
 

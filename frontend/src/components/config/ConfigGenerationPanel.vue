@@ -838,19 +838,16 @@ watch(
 
     <div v-if="!importLayout || importDetailsVisible" class="config-generation__body" :class="{ 'import-details-panel': importLayout }">
       <h2 v-if="importLayout" class="import-details-panel__title">分析结果</h2>
-    <p
-      v-if="job === null && publishedConfigPresent"
-      class="config-generation__candidate-note"
-      role="status"
-    >
-      {{ sourceDiffersFromPublishedConfig ? '当前上传的是新的候选试卷。' : '当前正式评分依据仍然有效。' }}
-      <template v-if="importLayout">新的判定依据完整成功后才替换正式版，之后继续导入已有成绩。</template>
-      <template v-else>新评分依据完整成功后才替换正式版；替换后需重新确认样卷题框和扫描预检。</template>
-    </p>
-
-    <div v-if="!importLayout && job === null" class="config-generation__flow" role="note">
-      <strong>先分析并完整入库，再为本场赋分。</strong>
-      <span>系统会按题分析标签和详细判定点并写入题库。只有全部题目入库成功后，才会给本场考试挂分。入库失败时会留下失败类别和题号。</span>
+    <div v-if="job === null" class="config-notice-row config-generation__prep-notices">
+      <p v-if="publishedConfigPresent" class="app-notice" role="status">
+        {{ sourceDiffersFromPublishedConfig ? '当前上传的是新的候选试卷。' : '当前正式评分依据仍然有效。' }}
+        <template v-if="importLayout">新的判定依据完整成功后才替换正式版，之后继续导入已有成绩。</template>
+        <template v-else>完整生成新评分依据后才替换正式版。替换后需重新确认样卷题框和扫描预检。</template>
+      </p>
+      <p v-if="!importLayout" class="config-generation__flow app-notice" role="note">
+        <strong>先分析并完整入库，再为本场赋分。</strong>
+        系统会按题分析标签和详细判定点并写入题库。入库失败时会留下失败类别和题号。
+      </p>
     </div>
 
     <Teleport v-if="!importLayout" :to="consoleTeleportTarget ?? 'body'" :disabled="consoleTeleportTarget === null">
@@ -863,6 +860,8 @@ watch(
           {{ curriculumError }}
           <AppButton variant="secondary" @click="loadCurriculum">重试读取教材</AppButton>
         </span>
+        <span v-if="job === null && generationBlockReason && generationBlockReason !== curriculumError"
+          class="config-generation__blocking-reason app-notice" role="status">{{ generationBlockReason }}</span>
         <span class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理<template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template></span>
         <span
           v-if="job === null && reusablePreviewCount > 0"
@@ -894,15 +893,7 @@ watch(
       {{ questionBankSyncCopy }}
     </p>
 
-    <template v-if="job === null">
-      <p
-        v-if="generationBlockReason && !importLayout"
-        class="config-generation__blocking-reason"
-        role="status"
-      >{{ generationBlockReason }}</p>
-    </template>
-
-    <div v-else class="config-generation__job" :class="{ 'config-generation__job--success': completeSuccess, 'config-generation__job--blocked': intakeBlocked }" aria-live="polite">
+    <div v-if="job !== null" class="config-generation__job" :class="{ 'config-generation__job--success': completeSuccess, 'config-generation__job--blocked': intakeBlocked }" aria-live="polite">
       <div class="config-generation__work">
       <template v-if="!importLayout">
       <div v-if="completeSuccess" class="config-generation__success" role="status">
@@ -945,14 +936,6 @@ watch(
       <p v-if="waitingForCancel" class="config-generation__stage-detail">已收到取消请求，正在等待已发出的请求返回；当前任务尚未取消。</p>
       <p v-else-if="safeDetail" class="config-generation__stage-detail">{{ safeDetail }}</p>
       </template>
-      <details v-if="chapterTypeSummary?.chapters.length" class="config-generation__retained app-notice">
-        <summary>{{ chapterTypeSummary.note }}</summary>
-        <div v-for="chapter in chapterTypeSummary.chapters" :key="chapter.label">
-          <p>{{ chapter.label }}已整理题型 · 新增 {{ chapter.newTypeCount }} 类 · 本次处理 {{ chapter.questionCount }} 题 · 待归类 {{ chapter.unclassifiedCount }} 题</p>
-          <p v-for="type in chapter.types" :key="type.name">{{ type.name }} · {{ type.questionCount }} 题</p>
-        </div>
-      </details>
-      <p v-else-if="chapterTypeSummary" class="config-generation__retained app-notice" role="status">{{ chapterTypeSummary.note }}</p>
       <Teleport :to="intakeTeleportTarget ?? 'body'" :disabled="importLayout || intakeTeleportTarget === null">
       <div v-if="supplementalNotes.length" class="config-generation__retained app-notice" role="status">
         <p>以下题目可稍后在题库补判，不影响导入成绩。</p>
@@ -998,26 +981,31 @@ watch(
         </template>
       </div>
       </Teleport>
-      <p v-if="completeSuccess && templateNotice && !importLayout" class="config-generation__mapping" role="status">{{ templateNotice }}</p>
-      <p v-if="localJsonRepairs.length > 0" class="config-generation__retained app-notice" role="status">
-        本地程序已修复 {{ localJsonRepairs.length }} 个批次的 JSON（{{ localJsonRepairs.map((item) => item.batch_id).join('、') }}），未产生额外模型请求。
-      </p>
-      <p v-if="localStructureRepairs.length > 0" class="config-generation__retained app-notice" role="status">
-        模型已返回；本地程序已统一 {{ localStructureRepairs.length }} 个批次的题号、小问号或步骤号（{{ localStructureRepairs.map((item) => item.batch_id).join('、') }}），无需重试，也未产生额外模型请求。
-      </p>
-      <p v-if="retainedSummary" class="config-generation__retained app-notice">
-        <strong>上一轮已成功 {{ retainedSummary.succeededQuestions }} 题</strong>
-        / 共 {{ retainedSummary.totalQuestions }} 题；
-        当前恢复任务：{{ statusCopy(job) }}。
-      </p>
-
-      <p
-        v-if="terminal && outcome === 'complete' && taxonomyReviewCount > 0"
-        class="config-generation__retained app-notice"
-        role="status"
-      >
-        其中 {{ taxonomyReviewCount }} 道题的知识标签需要稍后重试或人工归并；评分依据不受影响，未知词尚未写入正式标签。
-      </p>
+      <div class="config-notice-row config-generation__notes">
+        <details v-if="chapterTypeSummary?.chapters.length" class="config-generation__retained app-notice">
+          <summary>{{ chapterTypeSummary.note }}</summary>
+          <div v-for="chapter in chapterTypeSummary.chapters" :key="chapter.label">
+            <p>{{ chapter.label }}已整理题型 · 新增 {{ chapter.newTypeCount }} 类 · 本次处理 {{ chapter.questionCount }} 题 · 待归类 {{ chapter.unclassifiedCount }} 题</p>
+            <p v-for="type in chapter.types" :key="type.name">{{ type.name }} · {{ type.questionCount }} 题</p>
+          </div>
+        </details>
+        <p v-else-if="chapterTypeSummary" class="config-generation__retained app-notice" role="status">{{ chapterTypeSummary.note }}</p>
+        <p v-if="completeSuccess && templateNotice && !importLayout" class="app-notice" role="status">{{ templateNotice }}</p>
+        <p v-if="localJsonRepairs.length > 0" class="config-generation__retained app-notice" role="status">
+          本地程序已修复 {{ localJsonRepairs.length }} 个批次的 JSON（{{ localJsonRepairs.map((item) => item.batch_id).join('、') }}），未产生额外模型请求。
+        </p>
+        <p v-if="localStructureRepairs.length > 0" class="config-generation__retained app-notice" role="status">
+          模型已返回；本地程序已统一 {{ localStructureRepairs.length }} 个批次的题号、小问号或步骤号（{{ localStructureRepairs.map((item) => item.batch_id).join('、') }}），无需重试，也未产生额外模型请求。
+        </p>
+        <p v-if="retainedSummary" class="config-generation__retained app-notice">
+          <strong>上一轮已成功 {{ retainedSummary.succeededQuestions }} 题</strong>
+          / 共 {{ retainedSummary.totalQuestions }} 题；
+          当前恢复任务：{{ statusCopy(job) }}。
+        </p>
+        <p v-if="terminal && outcome === 'complete' && taxonomyReviewCount > 0" class="config-generation__retained app-notice" role="status">
+          其中 {{ taxonomyReviewCount }} 道题的知识标签需要稍后重试或人工归并；评分依据不受影响，未知词尚未写入正式标签。
+        </p>
+      </div>
       <div
         v-if="terminal && outcome === 'partial' && uncertainQuestionIds.length > 0"
         class="config-generation__partial config-generation__uncertain"
@@ -1138,23 +1126,25 @@ watch(
       </div>
     </div>
 
-    <div v-if="syncError" class="config-generation__warning app-notice" role="alert">
-      <span>任务状态暂时无法更新，已保留上次进度。</span>
-      <AppButton name="重新同步" variant="secondary" @click="configStore.jobId !== null && jobStore.refresh(configStore.jobId)">重新同步</AppButton>
-    </div>
-    <div v-if="editorLoadError" class="config-generation__warning app-notice" role="alert">
-      <span>评分依据已保存，暂时无法读取。</span>
-      <AppButton name="重新读取评分依据" variant="secondary" @click="emit('reloadEditor')">重新读取评分依据</AppButton>
-    </div>
-    <div v-if="requestError || submissionUnknown" class="config-generation__error app-notice" role="alert">
-      <span>{{ requestError || '有一次生成类请求的结果尚未确认。' }}</span>
-      <AppButton
-        v-if="submissionUnknown"
-        name="重新核对生成任务"
-        variant="secondary"
-        :disabled="submitting"
-        @click="reconcileUnknownSubmission"
-      >重新核对</AppButton>
+    <div class="config-notice-row config-generation__alerts">
+      <div v-if="syncError" class="config-generation__warning app-notice" role="alert">
+        <span>任务状态暂时无法更新，已保留上次进度。</span>
+        <AppButton name="重新同步" variant="secondary" @click="configStore.jobId !== null && jobStore.refresh(configStore.jobId)">重新同步</AppButton>
+      </div>
+      <div v-if="editorLoadError" class="config-generation__warning app-notice" role="alert">
+        <span>评分依据已保存，暂时无法读取。</span>
+        <AppButton name="重新读取评分依据" variant="secondary" @click="emit('reloadEditor')">重新读取评分依据</AppButton>
+      </div>
+      <div v-if="requestError || submissionUnknown" class="config-generation__error app-notice" role="alert">
+        <span>{{ requestError || '有一次生成类请求的结果尚未确认。' }}</span>
+        <AppButton
+          v-if="submissionUnknown"
+          name="重新核对生成任务"
+          variant="secondary"
+          :disabled="submitting"
+          @click="reconcileUnknownSubmission"
+        >重新核对</AppButton>
+      </div>
     </div>
     </div>
 
@@ -1266,16 +1256,16 @@ watch(
 .config-generation__header { display: flex; align-items: center; gap: var(--space-3); }
 .config-generation__header h2 { margin: 0; font-size: var(--font-size-h3); line-height: var(--line-height-tight); }
 .config-generation__scope { margin-inline-start: auto; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.config-generation__flow { display: grid; gap: 2px; margin: var(--space-2) 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.config-generation__prep-notices { margin-block-start: var(--space-2); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.config-generation__prep-notices > p { margin: 0; }
 .config-generation__flow strong { color: var(--color-text-primary); font-weight: var(--font-weight-medium); }
-.config-generation__blocking-reason { margin: var(--space-2) 0 0; color: var(--color-warning); font-size: var(--font-size-caption); }
+.config-generation__blocking-reason { color: var(--color-warning); font-size: var(--font-size-caption); }
 .config-generation__metadata { margin: 0 0 var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--card); }
 .config-generation__metadata { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 0.65fr) auto; align-items: end; gap: var(--space-3); }
 .config-generation__metadata p { margin: var(--space-1) 0 0; color: var(--color-text-secondary); }
 .config-generation__metadata label { display: grid; gap: var(--space-1); }
 .config-generation__metadata .app-select { --app-control-height: var(--control-height-default); }
 .config-generation__link { min-height: auto; padding: 0; border: 0; background: transparent; color: var(--color-accent); }
-.config-generation__candidate-note { margin: var(--space-2) 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__failure-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .config-generation__partial button:not(.app-button),
 .config-generation__warning button:not(.app-button) { min-height: var(--control-height-default); padding-inline: var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--card); color: var(--color-text-primary); }
@@ -1305,6 +1295,9 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__console-reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
 .config-generation__job p { margin: 0 0 var(--space-3); color: var(--color-text-secondary); }
 .config-generation__job .config-generation__retained { padding: var(--space-3); border-radius: var(--radius-control); background: var(--color-success-subtle); color: var(--color-text-primary); }
+.config-generation__notes { margin-block-end: var(--space-3); }
+.config-generation__job .config-generation__notes > p { margin: 0; }
+.config-generation__notes > details[open] { flex-basis: 100%; }
 .config-generation__partial { padding-block: var(--space-3); border-block-start: var(--border-width) solid var(--color-border-subtle); }
 .config-generation__intake-alert { margin-block-start: var(--space-4); padding: 0; border: 0; color: var(--color-text-primary); }
 .config-generation__intake-alert p { margin: 0 0 var(--space-3); line-height: 1.6; }
@@ -1357,6 +1350,8 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__warning,
 .config-generation__error { margin: var(--space-3) 0 0; padding: var(--space-3) var(--space-4); }
 .config-generation__warning { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); border-radius: var(--radius-control); background: var(--color-warning-subtle); }
+.config-generation__alerts { margin-block-start: var(--space-3); }
+.config-generation__alerts > .app-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
 .config-generation__error { border-radius: var(--radius-control); background: var(--color-danger-subtle); }
 .config-generation__error,
 .config-generation__job .config-generation__error { color: var(--color-danger); }

@@ -215,7 +215,7 @@ defineExpose({ focusPending })
   </section>
 </template>
 <style scoped>
-.point-impact{display:flex;align-items:center;gap:var(--space-1);font-size:var(--font-size-caption);flex-wrap:wrap}.ledger-point:has(.point-impact){flex-wrap:wrap}.point-impact :deep(select){font-size:var(--font-size-caption)}
+.point-impact{display:flex;align-items:center;gap:var(--space-2);font-size:var(--font-size-caption);flex-wrap:wrap}.ledger-point:has(.point-impact){flex-wrap:wrap}.point-impact :deep(select){font-size:var(--font-size-caption)}
 .ledger-stem{margin-top:var(--space-2);font-size:var(--font-size-caption)}.ledger-sheet-link{flex:none;font-size:var(--font-size-caption)}
 .return-ledger{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--color-border-default);border-radius:var(--radius-panel);background:var(--color-bg-surface);font-size:var(--font-size-dense)}
 .return-ledger__header{flex:none;padding:var(--space-3);border-bottom:1px solid var(--color-border-subtle)}

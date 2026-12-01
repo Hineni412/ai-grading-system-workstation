@@ -19,6 +19,15 @@
   scroll-margin-block-start: calc(var(--config-page-header-height, 0px) + var(--space-3));
 }
 
+.config-notice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.config-notice-row:empty { display: none; }
+
 .config-source,
 .question-review,
 .config-editor {
@@ -61,7 +70,7 @@
 
 .session-draft-panel__field {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-width: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
@@ -1099,7 +1108,7 @@
 .scoring-unit-editor .scoring-evidence__fields > label {
   display: grid;
   align-content: start;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-width: 0;
 }
 
@@ -1181,11 +1190,10 @@
   margin-block-start: var(--space-3);
 }
 
+.config-editor__refine-notices { padding: 0 var(--space-4) var(--space-4); }
+
 .config-editor__refine-note,
-.config-editor__refine-error {
-  margin: 0;
-  padding: 0 var(--space-4) var(--space-4);
-}
+.config-editor__refine-error { margin: 0; }
 
 .config-editor__refine-note {
   color: var(--color-text-secondary);
@@ -1377,17 +1385,13 @@
   font-weight: var(--font-weight-medium);
 }
 
-.config-source__current {
+.config-source__notices {
   margin-block-start: var(--space-2);
 }
 
-.config-source :is(.config-source__feedback, .config-source__progress, .config-source__empty) {
-  margin-block-start: var(--space-2);
-}
-
-.config-source .config-source__progress {
-  inline-size: fit-content;
-  max-inline-size: 100%;
+.config-source__notices > .feedback-banner {
+  flex: 1 1 50%;
+  max-inline-size: max-content;
 }
 
 .question-review__actions button {
@@ -1456,7 +1460,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin-block-start: var(--space-2);
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--border-width) solid var(--color-border-default);
   font-size: var(--font-size-dense);
 }
 

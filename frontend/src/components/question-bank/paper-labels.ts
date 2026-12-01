@@ -53,7 +53,10 @@ export function paperShortName(paper: PaperLabelSource): string {
   name = stripLeadingPlace(name, city)
   name = name
     .replace(/[七八九]年级\s*[（(]?\s*[上下]?\s*(?:学期|册)?\s*[)）]?/g, '')
-    .replace(/(中考|期中|期末)(考试|测试|检测|质量检测|调研)?/g, '')
+    .replace(
+      /(中考|期中|期末)(?:考试|测试|检测|质量检测|调研)?/g,
+      (_, keyword: string) => keyword === '中考' ? '' : keyword,
+    )
     .replace(/数学/g, '')
     .replace(/试卷|试题/g, '')
     .trim()

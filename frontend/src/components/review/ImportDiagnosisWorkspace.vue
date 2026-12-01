@@ -182,6 +182,7 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
 <style scoped>
 .import-diagnosis { margin: var(--space-4); }
 .diagnosis-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin-block: var(--space-3); }
+.diagnosis-toolbar > label:has(> .app-select) { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap; }
 .diagnosis-layout { display: grid; grid-template-columns: minmax(12rem, 19rem) minmax(0, 1fr); gap: var(--space-4); }
 .diagnosis-nav { max-height: 70vh; overflow: auto; }
 .diagnosis-nav button { display: block; width: 100%; padding: var(--space-3); text-align: left; border-bottom: 1px solid var(--color-border-default); }
@@ -192,7 +193,7 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
 .diagnosis-image-canvas { position: relative; }
 .diagnosis-image img { display: block; width: 100%; height: auto; }
 .diagnosis-image svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.diagnosis-editor label { display: grid; gap: var(--space-1); margin-block: var(--space-2); }
+.diagnosis-editor label { display: grid; gap: var(--space-2); margin-block: var(--space-2); }
 .diagnosis-point { border-block-end: 1px solid var(--color-border-default); padding-block: var(--space-3); }
 .diagnosis-check { border: 1px solid var(--color-border-default); padding: var(--space-3); margin-block: var(--space-3); }
 @media (max-width: 1000px) { .diagnosis-columns { grid-template-columns: 1fr; } }

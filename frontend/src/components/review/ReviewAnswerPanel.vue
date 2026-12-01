@@ -4,7 +4,7 @@ import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import { ChevronRight, GripVertical } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { KeyStepStats } from '../../api/step-diagnosis'
+import { STEP_STATE_LABELS, type KeyStepStats } from '../../api/step-diagnosis'
 
 import {
   classAnalysisApi,
@@ -30,6 +30,8 @@ const props = defineProps<{
   sessionId: number
   questionId: string
   embedded?: boolean
+  diagnosis?: boolean
+  referenceTarget?: HTMLElement | null
   importSession?: boolean
   stepStats?: KeyStepStats[]
   availableStepKeys?: string[]
@@ -129,20 +131,37 @@ const rubricState = ref<'loading' | 'ready' | 'error'>('loading')
 let rubricGeneration = 0
 
 const subIndex = computed(() => subQuestionOf(props.questionId)?.index ?? null)
+const stepCountStates = ['independent', 'carried', 'blank', 'uncertain'] as const
+
+interface AnswerStep {
+  point: ReviewRubricPoint
+  stats?: KeyStepStats
+  counts: { state: typeof stepCountStates[number]; count: number }[]
+  noRecords: boolean
+}
 
 const rubricParts = computed(() => {
-  const parts = new Map<string, { partId: string; label: string; reference: ReviewRubricPoint; points: ReviewRubricPoint[] }>()
+  const parts = new Map<string, { partId: string; label: string; reference: ReviewRubricPoint; steps: AnswerStep[] }>()
   for (const point of rubric.value?.points ?? []) {
+    const stats = props.stepStats?.find(step => step.step_id === point.step_id && step.part_id === point.part_id)
+    const counts = stepCountStates.map(state => ({ state, count: stats?.counts[state] ?? 0 })).filter(({ count }) => count > 0)
+    const step = { point, stats, counts, noRecords: Boolean(stats && !Object.values(stats.counts).some(Boolean)) }
     const part = parts.get(point.part_id)
-    if (part) part.points.push(point)
-    else parts.set(point.part_id, { partId: point.part_id, label: point.part_label, reference: point, points: [point] })
+    if (part) part.steps.push(step)
+    else parts.set(point.part_id, { partId: point.part_id, label: point.part_label, reference: point, steps: [step] })
   }
   return [...parts.values()]
 })
 
-function statsFor(point: ReviewRubricPoint): KeyStepStats | undefined {
-  return props.stepStats?.find((step) => step.step_id === point.step_id && step.part_id === point.part_id)
-}
+const referenceGroups = computed(() => {
+  const parts = rubricParts.value
+  if (props.diagnosis && parts.length) return [{ id: props.questionId, title: props.questionId, parts }]
+  return parts.map(part => ({
+    id: part.partId,
+    title: [props.questionId, part.label || part.partId].filter(Boolean).join(' · '),
+    parts: [part],
+  }))
+})
 
 function canOpenKeyStep(key: string): boolean {
   return props.availableStepKeys?.includes(key) ?? true
@@ -209,7 +228,7 @@ watch(
     v-bind="$attrs"
     ref="panel"
     class="review-answer-panel"
-    :class="{ 'review-answer-panel--embedded': props.embedded === true, 'review-answer-panel--floating': props.embedded !== true, 'is-dragging': dragging }"
+    :class="{ 'review-answer-panel--embedded': embedded, 'review-answer-panel--floating': !embedded, 'review-answer-panel--diagnosis': diagnosis, 'is-dragging': dragging }"
     :style="floatingStyle"
     data-testid="review-answer-panel"
     :role="props.embedded === true ? undefined : 'dialog'"
@@ -228,9 +247,10 @@ watch(
     </header>
 
     <div class="review-answer-panel__scroll">
-      <section class="review-answer-panel__section" aria-labelledby="review-answer-question-title">
-        <h4 id="review-answer-question-title">原题</h4>
-        <p v-if="subIndex !== null" class="review-answer-panel__muted">
+      <section class="review-answer-panel__section review-answer-panel__stem"
+        :aria-labelledby="diagnosis ? undefined : 'review-answer-question-title'" :aria-label="diagnosis ? '原题' : undefined">
+        <h4 v-if="!diagnosis" id="review-answer-question-title">原题</h4>
+        <p v-if="!diagnosis && subIndex !== null" class="review-answer-panel__muted">
           本题为第 {{ subIndex }} 小问
         </p>
         <div
@@ -256,7 +276,7 @@ watch(
         </template>
       </section>
 
-      <section class="review-answer-panel__section"
+      <section class="review-answer-panel__section review-answer-panel__rubric"
         :aria-labelledby="embedded ? undefined : 'review-answer-rubric-title'"
         :aria-label="embedded ? '参考答案与给分要点' : undefined"
       >
@@ -274,79 +294,87 @@ watch(
         <p v-else-if="!rubric" class="review-answer-panel__muted">
           当前题没有可展示的评分标准。
         </p>
-        <section v-for="part in rubricParts" :key="part.partId" class="review-answer-panel__part">
-          <h5 v-if="rubricParts.length > 1">{{ part.label || part.partId }}</h5>
-          <QuestionAnswerPreview label="参考解答与小问规则" :title="[questionId, part.label || part.partId].filter(Boolean).join(' · ')"
-            :question="preview ? { question_text: preview.text, rich_content: preview.rich_content } : null">
-            <dl class="review-answer-panel__details">
-              <template v-if="part.reference.standard_answer">
-                <dt>{{ part.points.some(point => point.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</dt>
-                <dd><QuestionHtmlBlock :text="part.reference.standard_answer" :inline="false" typeset-text /></dd>
+        <section v-for="group in referenceGroups" :key="group.id" class="review-answer-panel__part">
+          <h5 v-if="!diagnosis && rubricParts.length > 1">{{ group.parts[0]?.label || group.id }}</h5>
+          <Teleport :to="referenceTarget ?? 'body'" :disabled="!referenceTarget">
+            <QuestionAnswerPreview label="参考解答与小问规则" :title="group.title"
+              :question="preview ? { question_text: preview.text, rich_content: preview.rich_content } : null">
+              <template v-for="part in group.parts" :key="part.partId">
+                <h3 v-if="group.parts.length > 1" class="review-answer-panel__reference-title">{{ part.label || part.partId }}</h3>
+                <dl class="review-answer-panel__details">
+                  <template v-if="part.reference.standard_answer">
+                    <dt>{{ part.steps.some(({ point }) => point.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</dt>
+                    <dd><QuestionHtmlBlock :text="part.reference.standard_answer" :inline="false" typeset-text /></dd>
+                  </template>
+                  <template v-if="dedupedAnswers(part.reference).length">
+                    <dt>等价答案</dt>
+                    <dd><QuestionHtmlBlock :text="dedupedAnswers(part.reference).join('；')" typeset-text /></dd>
+                  </template>
+                  <template v-if="part.reference.answer_only_max_score !== null">
+                    <dt>仅写答案</dt>
+                    <dd>最高 {{ formatScore(part.reference.answer_only_max_score) }} 分</dd>
+                  </template>
+                  <template v-if="part.reference.require_final_answer !== null">
+                    <dt>最终答案要求</dt>
+                    <dd><QuestionHtmlBlock :text="finalAnswerText(part.reference)" typeset-text /></dd>
+                  </template>
+                </dl>
               </template>
-              <template v-if="dedupedAnswers(part.reference).length">
-                <dt>等价答案</dt>
-                <dd><QuestionHtmlBlock :text="dedupedAnswers(part.reference).join('；')" typeset-text /></dd>
-              </template>
-              <template v-if="part.reference.answer_only_max_score !== null">
-                <dt>仅写答案</dt>
-                <dd>最高 {{ formatScore(part.reference.answer_only_max_score) }} 分</dd>
-              </template>
-              <template v-if="part.reference.require_final_answer !== null">
-                <dt>最终答案要求</dt>
-                <dd><QuestionHtmlBlock :text="finalAnswerText(part.reference)" typeset-text /></dd>
-              </template>
-            </dl>
-          </QuestionAnswerPreview>
-          <details
-            v-for="point in part.points"
-            :key="`${point.part_id}:${point.step_id}`"
-            class="review-answer-panel__point"
-          >
-            <summary class="review-answer-panel__point-header">
-              <ChevronRight v-if="embedded" class="review-answer-panel__point-chevron" :size="14" aria-hidden="true" />
-              <span class="review-answer-panel__point-identity">{{ point.step_id }}</span>
-              <QuestionHtmlBlock
-                class="review-answer-panel__point-goal fx-disclosure-clamp"
-                :text="point.core_goal || point.part_label"
-                inline
-                typeset-text
-              />
-              <span v-if="!importSession" class="review-answer-panel__point-score">{{ formatScore(point.score) }} 分</span>
-              <span v-if="statsFor(point)" class="review-answer-panel__step-stats">
-                <span class="review-answer-panel__step-targets">
-                  <button v-for="target in statsFor(point)?.key_steps" :key="target.key" type="button"
-                    class="review-answer-panel__key-step"
-                    :disabled="!canOpenKeyStep(target.key)"
-                    :title="canOpenKeyStep(target.key) ? '查看本关键步骤的诊断' : '本场没有该关键步骤的可汇总记录'"
-                    @click.stop.prevent="emit('selectKeyStep', target.key)">{{ target.name }}</button>
-                  <span v-if="!statsFor(point)?.key_steps.length">未挂关键步骤</span>
+            </QuestionAnswerPreview>
+          </Teleport>
+          <template v-for="part in group.parts" :key="part.partId">
+            <h3 v-if="diagnosis && group.parts.length > 1" class="review-answer-panel__part-title">{{ part.label || part.partId }}</h3>
+            <details
+              v-for="{ point, stats, counts, noRecords } in part.steps"
+              :key="`${point.part_id}:${point.step_id}`"
+              class="review-answer-panel__point"
+            >
+              <summary class="review-answer-panel__point-header">
+                <ChevronRight v-if="embedded" class="review-answer-panel__point-chevron" :size="14" aria-hidden="true" />
+                <span class="review-answer-panel__point-identity">{{ point.step_id }}</span>
+                <QuestionHtmlBlock
+                  class="review-answer-panel__point-goal fx-disclosure-clamp"
+                  :text="point.core_goal || point.part_label"
+                  inline
+                  typeset-text
+                />
+                <span v-if="!importSession" class="review-answer-panel__point-score">{{ formatScore(point.score) }} 分</span>
+                <span v-if="counts.length || stats?.key_steps.length || noRecords" class="review-answer-panel__step-stats">
+                  <span v-if="noRecords">无逐步记录</span>
+                  <span v-else-if="counts.length" class="review-answer-panel__step-counts">
+                    <span v-for="entry in counts" :key="entry.state">
+                      {{ STEP_STATE_LABELS[entry.state] }} <b>{{ entry.count }} 人</b>
+                    </span>
+                  </span>
+                  <span v-if="stats?.key_steps.length" class="review-answer-panel__step-targets">
+                    <button v-for="target in stats.key_steps" :key="target.key" type="button"
+                      class="review-answer-panel__key-step app-text-action"
+                      :disabled="!canOpenKeyStep(target.key)"
+                      :title="canOpenKeyStep(target.key) ? '查看本关键步骤的诊断' : '本场没有该关键步骤的可汇总记录'"
+                      @click.stop.prevent="emit('selectKeyStep', target.key)">
+                      {{ target.name }}
+                      <ChevronRight v-if="canOpenKeyStep(target.key)" :size="12" aria-hidden="true" />
+                    </button>
+                  </span>
                 </span>
-                <span v-if="!Object.values(statsFor(point)?.counts ?? {}).some(Boolean)">
-                  暂无逐步记录
-                </span>
-                <span v-else class="review-answer-panel__step-counts">
-                  <span><span>独立失分</span><b>{{ statsFor(point)?.counts.independent ?? 0 }} 人</b></span>
-                  <span><span>受前一步影响</span><b>{{ statsFor(point)?.counts.carried ?? 0 }} 人</b></span>
-                  <span><span>整题未作答</span><b>{{ statsFor(point)?.counts.blank ?? 0 }} 人</b></span>
-                  <span v-if="statsFor(point)?.counts.uncertain"><span>AI 判不准</span><b>{{ statsFor(point)?.counts.uncertain }} 人</b></span>
-                </span>
-                <span v-if="statsFor(point)?.counts.independent_confirmed_ai">其中 {{ statsFor(point)?.counts.independent_confirmed_ai }} 人为教师确认总分，步骤为 AI 判断</span>
-              </span>
-            </summary>
-            <p v-if="point.answer_kind === 'conditions'" class="review-answer-panel__answer-kind">
-              按条件判对，参考答案只是示例。满足全部条件即可得分。
-            </p>
-            <dl class="review-answer-panel__details">
-              <template v-if="point.required_elements.length">
+              </summary>
+              <p v-if="point.answer_kind === 'conditions'" class="review-answer-panel__answer-kind">
+                按条件判对，参考答案只是示例。满足全部条件即可得分。
+              </p>
+              <dl v-if="point.required_elements.length" class="review-answer-panel__details">
                 <dt>{{ point.answer_kind === 'conditions' ? '判对条件' : '得分条件' }}</dt>
                 <dd><QuestionHtmlBlock :text="point.required_elements.join('；')" typeset-text /></dd>
-              </template>
-            </dl>
-            <details v-if="point.deduction_rules.length" class="review-answer-panel__exceptions">
-              <summary>扣分例外</summary>
-              <QuestionHtmlBlock :text="point.deduction_rules.join('；')" typeset-text />
+              </dl>
+              <details v-if="point.deduction_rules.length" class="review-answer-panel__exceptions">
+                <summary>扣分例外</summary>
+                <QuestionHtmlBlock :text="point.deduction_rules.join('；')" typeset-text />
+              </details>
+              <p v-if="stats?.counts.independent_confirmed_ai" class="review-answer-panel__step-note">
+                独立失分中有 {{ stats.counts.independent_confirmed_ai }} 人由教师确认总分，步骤沿用 AI 判断。
+              </p>
+              <p v-if="stats && !stats.key_steps.length" class="review-answer-panel__step-note">未挂关键步骤</p>
             </details>
-          </details>
+          </template>
         </section>
       </section>
     </div>

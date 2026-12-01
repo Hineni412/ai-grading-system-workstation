@@ -71,7 +71,9 @@ const sourcePaper = computed(() => sourcePapers.value.find(paper => String(paper
 const sourceSummary = computed(() => {
   const paper = sourcePaper.value
   if (!paper) return '指定试卷…'
-  return [paperExamYear(paper), paperKind(paper)?.label, paperShortName(paper)].filter(Boolean).join(' ')
+  const name = paperShortName(paper)
+  const kind = paperKind(paper)?.label
+  return [paperExamYear(paper), kind && !name.includes(kind) ? kind : null, name].filter(Boolean).join(' ')
 })
 const singleType = computed(() => selection.value.typeKeys.length === 1 ? props.index?.types?.find(type => type.value === selection.value.typeKeys[0]) : undefined)
 function tagLabel(key: TagDimensionKey, value: string): string {

@@ -86,7 +86,7 @@
 /* 已有考试后的紧凑草稿行 */
 .import-draft__form--compact { display: block; }
 .import-draft__row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto auto; gap: var(--space-4); align-items: end; }
-.import-draft__field { display: grid; gap: var(--space-1); min-width: 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.import-draft__field { display: grid; gap: var(--space-2); min-width: 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .import-draft__row .import-draft__field :is(.app-input, .app-select) { width: 100%; max-width: none; }
 .import-draft__field--date strong { line-height: normal; }
 .import-draft__field > span { font-size: var(--font-size-caption); }

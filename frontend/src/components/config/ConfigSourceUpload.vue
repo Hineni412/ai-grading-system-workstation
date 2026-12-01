@@ -221,6 +221,17 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
       <AppButton :variant="importLayout ? 'ghost' : 'secondary'" :disabled="fileControlsLocked" @click="replacing = true">
         更换文件
       </AppButton>
+      <div v-if="source.printed_question_count == null" class="config-source__question-count app-notice">
+        <label for="config-expected-question-count">原卷总题数</label>
+        <input id="config-expected-question-count" class="app-input"
+          type="number" min="1" max="500" step="1" :value="configStore.expectedQuestionCount"
+          aria-describedby="config-expected-question-count-help"
+          @input="configStore.setExpectedQuestionCount(($event.target as HTMLInputElement).valueAsNumber)" />
+        <span id="config-expected-question-count-help">按原卷或答题卡填写</span>
+      </div>
+      <p v-if="source.questions.length === 0" class="config-source__empty app-notice" role="status">
+        未识别到题目。当前来源已接收，可以选择更换文件。
+      </p>
     </div>
 
     <form v-else @submit.prevent="submit('local')">
@@ -236,10 +247,9 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
           <component v-if="importLayout" :is="selectedFiles.length ? FileText : Upload" aria-hidden="true" />
           <div class="config-source__selection">
             <div aria-live="polite">
-              <template v-if="selectedFiles.length === 0">
-                <p>试卷与答案可合成 1 个文件，或分成 2 个文件。</p>
-                <p>可拖入 DOCX 或 PDF，合计最多 200 MiB。</p>
-              </template>
+              <p v-if="selectedFiles.length === 0">
+                试卷与答案可合成 1 个文件，或分成 2 个文件。可拖入 DOCX 或 PDF，合计最多 200 MiB。
+              </p>
               <p v-else-if="selectedFiles.length > 2">已选择 {{ selectedFiles.length }} 个文件</p>
               <template v-else>
                 <p v-for="(file, index) in selectedFiles" :key="index" class="config-source__file">
@@ -265,16 +275,14 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
         </div>
       </div>
 
-      <p v-if="source" class="config-source__current">当前来源 {{ sourceFileNames }}</p>
-      <FeedbackBanner v-if="errorMessage" class="config-source__feedback" tone="error" :description="errorMessage" />
+      <div class="config-notice-row config-source__notices">
+        <p v-if="source" class="config-source__current app-notice">当前来源 {{ sourceFileNames }}</p>
+        <FeedbackBanner v-if="errorMessage" tone="error" :description="errorMessage" />
+        <div v-if="uploading" class="config-source__progress app-notice" role="status" aria-live="polite">
+          <progress v-if="!importLayout" aria-label="上传并拆题进度" />
+          <span>{{ uploadMethod === 'whole_paper' ? '正在处理整卷识读，请保持页面打开…' : '正在上传并拆题，请保持页面打开…' }}</span>
+        </div>
+      </div>
     </form>
-
-    <div v-if="uploading" class="config-source__progress" role="status" aria-live="polite">
-      <progress v-if="!importLayout" aria-label="上传并拆题进度" />
-      <span>{{ uploadMethod === 'whole_paper' ? '正在处理整卷识读，请保持页面打开…' : '正在上传并拆题，请保持页面打开…' }}</span>
-    </div>
-    <p v-if="source && source.questions.length === 0" class="config-source__empty app-notice" role="status">
-      未识别到题目。当前来源已接收，可以选择更换文件。
-    </p>
   </section>
 </template>

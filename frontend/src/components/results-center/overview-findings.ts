@@ -18,11 +18,6 @@ export interface AnswerSample {
   item: ResultsCenterItem
 }
 
-export function reviewQuestions(rows: FindingsQuestion[]) {
-  return rows.filter(q => q.rate !== null && q.rate < .6 && q.structure.resolved > 0)
-    .sort((a, b) => a.rate! - b.rate!)
-}
-
 export function firstLossSteps(rubric: ReviewRubricSection, items: ReviewItemLike[], students: ResultsCenterStudent[]) {
   const points = rubric.points
   const steps = points.map(point => ({ point, members: [] as ResultsCenterStudent[] }))
