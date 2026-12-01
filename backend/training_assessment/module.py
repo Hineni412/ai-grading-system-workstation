@@ -1055,6 +1055,7 @@ class TrainingAssessmentModule:
                 latency_ms=payload["latency_ms"],
                 status=payload.get("status", ""),
                 finish_reason=payload.get("finish_reason", ""),
+                strict_output_error=payload.get("strict_output_error", ""),
             )
         except (KeyError, TypeError, ValueError):
             raise AssessmentResponseInvalid("invalid_response") from None
@@ -2511,6 +2512,8 @@ def _assessment_request_id(run_id: str, attempt_id: str) -> str:
 
 
 def _parse_assessment_response(raw: AssessmentRawResponse) -> AssessmentGatewayResponse:
+    if raw.strict_output_error:
+        raise AssessmentResponseInvalid(raw.strict_output_error)
     if (
         raw.status not in {"", "completed"}
         or raw.finish_reason in {"content_filter", "unknown"}

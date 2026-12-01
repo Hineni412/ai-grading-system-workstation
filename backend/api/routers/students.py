@@ -21,6 +21,7 @@ from backend.api.schemas.students import (
     StudentImportCommitResponse,
     StudentImportPreviewResponse,
     StudentKeyStepRepeatsResponse,
+    StudentListItemResponse,
     StudentListResponse,
     StudentMutationResponse,
     StudentResponse,
@@ -31,6 +32,7 @@ from backend.api.schemas.students import (
     WrongQuestionBookPreviewRequest,
     WrongQuestionBookSubmitRequest,
 )
+from backend.name_pinyin import student_name_initials, student_name_pinyin
 from backend.repositories.access import GradingRepositoryAccess
 from backend.repositories.students import StudentRecord, StudentRepositoryGateway
 from backend.students import (
@@ -90,7 +92,14 @@ def _student_response(row: dict) -> StudentResponse:
 def list_students(
     students: StudentRepositoryGateway = Depends(get_student_repository),
 ) -> StudentListResponse:
-    items = [_student_response(row) for row in students.list_students()]
+    items = [
+        StudentListItemResponse(
+            **_student_response(row).model_dump(),
+            pinyin_initials=student_name_initials(row["name"]),
+            pinyin_full=student_name_pinyin(row["name"]),
+        )
+        for row in students.list_students()
+    ]
     return StudentListResponse(items=items, total=len(items))
 
 
@@ -100,6 +109,7 @@ def list_students(
 )
 def get_student_workspace(
     search: str = Query(default="", max_length=200),
+    student_id: int | None = Query(default=None, ge=1),
     class_name: str = Query(default="", max_length=200),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=100, ge=1, le=200),
@@ -107,6 +117,7 @@ def get_student_workspace(
 ) -> StudentWorkspaceResponse:
     workspace = roster.workspace(
         search=search,
+        student_id=student_id,
         class_name=class_name,
         page=page,
         page_size=page_size,

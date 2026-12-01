@@ -672,45 +672,49 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
         >已忽略 {{ ignoredAssets.length }} 张</button>
       </div>
     </header>
-    <ul
-      v-if="ignoredAssets.length && ignoredExpanded"
-      class="question-review__ignored-list"
-    >
-      <li
-        v-for="asset in ignoredAssets"
-        :key="asset.asset_id"
-        class="question-review__ignored-item"
+    <Transition name="fx-disclosure">
+      <ul
+        v-if="ignoredAssets.length && ignoredExpanded"
+        class="question-review__ignored-list"
       >
-        <img :src="asset.asset_url" :alt="`${asset.asset_id} 已忽略图片`">
-        <div><strong>疑难图片 · {{ asset.candidate_question_ids.join(' / ') }}</strong><small>已忽略，不会发送给AI</small></div>
-        <AppButton
-          variant="secondary"
-          class="question-review__restore-button"
-          :aria-label="`恢复疑难图片 ${asset.candidate_question_ids.join(' / ')} 到待归属提醒区`"
-          @click="restoreAsset(asset.asset_id)"
-        >恢复</AppButton>
-      </li>
-    </ul>
+        <li
+          v-for="asset in ignoredAssets"
+          :key="asset.asset_id"
+          class="question-review__ignored-item"
+        >
+          <img :src="asset.asset_url" :alt="`${asset.asset_id} 已忽略图片`">
+          <div><strong>疑难图片 · {{ asset.candidate_question_ids.join(' / ') }}</strong><small>已忽略，不会发送给AI</small></div>
+          <AppButton
+            variant="secondary"
+            class="question-review__restore-button"
+            :aria-label="`恢复疑难图片 ${asset.candidate_question_ids.join(' / ')} 到待归属提醒区`"
+            @click="restoreAsset(asset.asset_id)"
+          >恢复</AppButton>
+        </li>
+      </ul>
+    </Transition>
 
-    <section v-if="comparisonOpen" class="question-review__comparison" aria-label="原卷归属对照" aria-live="polite">
-      <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
-      <template v-if="comparison">
-        <strong>{{ comparison.moves.length ? `题面图表有 ${comparison.moves.length} 处归属差异` : comparison.warnings.length ? '部分材料需要核对' : '已定位的题面图表未发现归属差异' }}</strong>
-        <span>只读对照，原考试数据未修改。</span>
-        <ul v-if="comparison.moves.length">
-          <li v-for="(move, index) in comparison.moves" :key="index">
-            <img v-if="move.kind === 'figure'" :src="assetUrl(move.from_question_id, 'question') + '/' + move.asset_index" alt="原题配图">
-            <strong>{{ moveLabel(move) }}</strong>
-            <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.from_question_id)">看原位置</AppButton>
-            <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.to_question_id)">看对应题</AppButton>
-          </li>
-        </ul>
-        <p v-for="warning in comparison.warnings" :key="warning">{{ warning }}</p>
-      </template>
-      <span v-if="comparing">正在本机重新拆题并比较归属…</span>
-    </section>
-    <p v-if="materialError" class="question-review__type-check" role="alert">{{ materialError }}</p>
-    <p v-if="source.questions.length === 0" class="question-review__empty" role="status">
+    <Transition name="fx-disclosure">
+      <section v-if="comparisonOpen" class="question-review__comparison" aria-label="原卷归属对照" aria-live="polite">
+        <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
+        <template v-if="comparison">
+          <strong>{{ comparison.moves.length ? `题面图表有 ${comparison.moves.length} 处归属差异` : comparison.warnings.length ? '部分材料需要核对' : '已定位的题面图表未发现归属差异' }}</strong>
+          <span>只读对照，原考试数据未修改。</span>
+          <ul v-if="comparison.moves.length">
+            <li v-for="(move, index) in comparison.moves" :key="index">
+              <img v-if="move.kind === 'figure'" :src="assetUrl(move.from_question_id, 'question') + '/' + move.asset_index" alt="原题配图">
+              <strong>{{ moveLabel(move) }}</strong>
+              <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.from_question_id)">看原位置</AppButton>
+              <AppButton size="small" variant="secondary" @click="showComparedQuestion(move.to_question_id)">看对应题</AppButton>
+            </li>
+          </ul>
+          <p v-for="warning in comparison.warnings" :key="warning">{{ warning }}</p>
+        </template>
+        <span v-if="comparing">正在本机重新拆题并比较归属…</span>
+      </section>
+    </Transition>
+    <p v-if="materialError" class="question-review__type-check app-notice" role="alert">{{ materialError }}</p>
+    <p v-if="source.questions.length === 0" class="question-review__empty app-notice" role="status">
       当前来源没有可核对的题目，请更换文件后重试。
     </p>
     <div v-else class="question-review__split">
@@ -853,15 +857,15 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 @click="openDuplicateCompare(question.question_id)"
               >对照</AppButton>
             </div>
-            <p v-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check" role="alert">
+            <p v-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check app-notice" role="alert">
               <strong>本题入库未完成。</strong>分析结果已保留，具体原因见「分析结果」。
             </p>
-            <p v-for="flag in placementFlags(question)" :key="flag.title" class="question-review__type-check" role="status">{{ flag.title }}</p>
+            <p v-for="flag in placementFlags(question)" :key="flag.title" class="question-review__type-check app-notice" role="status">{{ flag.title }}</p>
             <p v-for="note in question.placement_notes" :key="note" class="question-review__placement-note">{{ note }}</p>
             <p
               v-for="warning in (question.parse_warnings ?? []).filter(w => !w.startsWith('浮动配图归属待核对：') || hasUnresolvedPicture(question.question_id))"
               :key="warning"
-              class="question-review__type-check"
+              class="question-review__type-check app-notice"
               role="status"
             >
               <span><strong>来源需核对：</strong>{{ warning }}</span>
@@ -1049,7 +1053,6 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   align-items: baseline;
   justify-self: start;
   gap: var(--space-2);
-  padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-text-primary);
@@ -1323,7 +1326,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 .question-review__row.is-exception .question-review__row-button {
   background: color-mix(in srgb, var(--color-danger-subtle) 45%, var(--color-bg-surface));
 }
-.question-review__type-check { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 240px); align-items: center; gap: var(--space-3); margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning); background: var(--color-warning-subtle); }
+.question-review__type-check { margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning); background: var(--color-warning-subtle); }
 .question-review__type-check > span { display: grid; gap: 2px; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .question-review__type-check strong { color: var(--color-warning); }
 .question-review__pair {

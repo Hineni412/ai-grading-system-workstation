@@ -18,6 +18,7 @@ cryptography==49.0.0
 distro==1.9.0
 et_xmlfile==2.0.0
 execnet==2.1.2
+fastjsonschema==2.21.2
 fastapi==0.139.0
 flatbuffers==25.12.19
 h11==0.16.0

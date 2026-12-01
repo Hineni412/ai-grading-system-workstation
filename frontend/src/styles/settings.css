@@ -127,8 +127,7 @@ body:has(.settings-drawer[data-state=open]) [data-slot=sheet-overlay] { backgrou
 .settings-free-card .settings-note { margin: 4px 0 8px; }
 .settings-free-card__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: var(--font-size-dense); }
 .settings-free-card__head > span { color: var(--color-text-muted); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.settings-outcome { display: flex; align-items: center; gap: 10px; padding: 9px 12px; background: var(--color-warning-subtle); border: 1px solid color-mix(in srgb, var(--color-warning) 32%, transparent); border-radius: 9px; font-size: var(--font-size-caption); color: var(--color-warning); margin-bottom: 14px; }
-.settings-outcome .app-button { margin-left: auto; }
+.settings-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 12px; background: var(--color-warning-subtle); border: 1px solid color-mix(in srgb, var(--color-warning) 32%, transparent); border-radius: 9px; font-size: var(--font-size-caption); color: var(--color-warning); margin-bottom: 14px; }
 .settings-progress { width: 160px; max-width: 260px; height: 4px; accent-color: var(--color-accent); }
 .settings-keep-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 10px 0; }
 .settings-keep-columns > div { border: 1px solid var(--color-border-subtle); border-radius: 9px; padding: 9px 12px; background: var(--color-bg-app); font-size: var(--font-size-caption); }

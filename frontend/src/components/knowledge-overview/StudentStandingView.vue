@@ -21,6 +21,8 @@ import { saveEvidenceScope, semesterEvidenceQuery } from '../../features/evidenc
 import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useMasteryOverviewStore } from '../../stores/mastery-overview'
+import StudentSearchInput from '../students/StudentSearchInput.vue'
+import { emptyStudentSearch, matchesStudent, withRosterPinyin, type StudentSearchFilter } from '../../utils/student-search'
 
 const SWING_BIG = 0.3
 const TREND_STEP = 0.15
@@ -43,7 +45,7 @@ const store = useMasteryOverviewStore()
 const win = ref<'semester' | 'recent'>('semester')
 const tierFilter = ref(new Set<string>())
 const conds = ref(new Set<string>())
-const search = ref('')
+const search = ref<StudentSearchFilter<string>>(emptyStudentSearch)
 const sortKey = ref<'avg' | 'trend' | 'weak' | 'stuck'>('avg')
 const sortDir = ref(-1)
 const checked = ref(new Set<string>())
@@ -177,16 +179,15 @@ function passConds(student: TrainingOverviewStudent): boolean {
   return true
 }
 
-const filtered = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  return props.overview.students.filter(s => {
+const scopedStudents = computed(() =>
+  withRosterPinyin(props.overview.students, store.students).filter(s => {
     const st = standingOf(s)
     if (tierFilter.value.size && !tierFilter.value.has(st?.tier ?? '__none__')) return false
     if (!passConds(s)) return false
-    if (q && !s.student_name.toLowerCase().includes(q) && !s.student_code.toLowerCase().includes(q)) return false
     return true
   })
-})
+)
+const filtered = computed(() => scopedStudents.value.filter(student => matchesStudent(student, search.value)))
 
 const rows = computed(() => filtered.value.slice().sort((a, b) =>
   (sortValue(a) - sortValue(b)) * sortDir.value
@@ -270,7 +271,7 @@ watch(() => route.query.student, (id) => {
   if (!student) return
   tierFilter.value = new Set()
   conds.value = new Set()
-  search.value = student.student_name
+  search.value = { text: student.student_name, studentId: student.student_id }
   expanded.value = new Set([id])
 }, { immediate: true })
 </script>
@@ -296,7 +297,7 @@ watch(() => route.query.student, (id) => {
           :options="conditionOptions" multiple clearable class="app-select standing-condition-select" aria-label="学生筛选条件"
           placeholder="全部条件" panel-bottom-content="多选时须同时满足。" @change="conds = filterValues($event)" />
       </div>
-      <input v-model="search" class="app-input standing-search" type="search" placeholder="姓名或学号" aria-label="姓名或学号" />
+      <StudentSearchInput v-model="search" class="standing-search" label="搜索学情学生" :students="scopedStudents" />
       <span class="standing-result-count">显示 {{ rows.length }} 人</span>
     </div>
 
@@ -363,26 +364,30 @@ watch(() => route.query.student, (id) => {
                     <b v-else class="weaknum" :class="{ zero: !stuckCountOf(item.student) }">{{ stuckCountOf(item.student) }}</b>
                   </button></td>
               </tr>
-              <tr v-if="expanded.has(item.student.student_id)" class="standing-detail-row"><td colspan="9">
-                <div class="detail-grid">
-                  <div class="chart-box"><h4>各场位置（当前考试范围）</h4><span v-html="standingDetailChart(pointsOf(item.student))"></span></div>
-                  <div class="weak-box">
-                    <div v-for="tier in detailTiers" :key="tier">
-                      <h4 v-if="tier === 'weak' || targetsOf(item.student)[tier].length">{{ tier === 'weak' ? '明显薄弱' : '还不稳' }} {{ targetsOf(item.student)[tier].length }}</h4>
-                      <div v-for="group in weakGroups(item.student, tier)" :key="group.key">
-                        <div class="chap-label">{{ group.name }} · {{ group.total }} / {{ group.evidence }} 项</div>
-                        <button v-for="w in group.items" :key="w.node.knowledge_key" type="button" class="mchip"
-                          :title="`掌握度 ${Math.round(w.mastery * 100)}% · ${w.node.kind === 'type' ? '查看该生错题和同题型题目' : '查看学情详情'}`"
-                          :style="tier === 'unsteady' ? { background: 'var(--color-warning-subtle)', color: 'var(--color-warning)' } : { background: `rgba(179,64,42,${(Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7))).toFixed(2)})`, color: Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7)) > 0.5 ? '#fff' : 'var(--color-danger)' }"
-                          @click.stop="openTarget(item.student, w.node)">{{ shortNodeName(w.node) }}</button>
-                        <button :aria-expanded="group.open" v-if="group.total > WEAK_GROUP_PREVIEW" type="button" class="link-btn2 app-disclosure app-disclosure--caret"
-                          @click.stop="toggle(weakExpanded, group.key)">{{ group.open ? '收起' : `还有 ${group.total - WEAK_GROUP_PREVIEW} 项` }}</button>
+              <Transition name="fx-disclosure">
+                <tr v-if="expanded.has(item.student.student_id)" class="standing-detail-row fx-disclosure-row"><td colspan="9">
+                  <div class="detail-grid fx-disclosure-cell">
+                    <div class="chart-box"><h4>各场位置（当前考试范围）</h4><span v-html="standingDetailChart(pointsOf(item.student))"></span></div>
+                    <div class="weak-box">
+                      <div v-for="tier in detailTiers" :key="tier">
+                        <h4 v-if="tier === 'weak' || targetsOf(item.student)[tier].length">{{ tier === 'weak' ? '明显薄弱' : '还不稳' }} {{ targetsOf(item.student)[tier].length }}</h4>
+                        <div v-for="group in weakGroups(item.student, tier)" :key="group.key">
+                          <div class="chap-label">{{ group.name }} · {{ group.total }} / {{ group.evidence }} 项</div>
+                          <TransitionGroup name="fx-disclosure">
+                            <button v-for="w in group.items" :key="w.node.knowledge_key" type="button" class="mchip"
+                              :title="`掌握度 ${Math.round(w.mastery * 100)}% · ${w.node.kind === 'type' ? '查看该生错题和同题型题目' : '查看学情详情'}`"
+                              :style="tier === 'unsteady' ? { background: 'var(--color-warning-subtle)', color: 'var(--color-warning)' } : { background: `rgba(179,64,42,${(Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7))).toFixed(2)})`, color: Math.min(0.88, Math.max(0.2, 0.2 + (0.5 - w.mastery) / 0.5 * 0.7)) > 0.5 ? '#fff' : 'var(--color-danger)' }"
+                              @click.stop="openTarget(item.student, w.node)">{{ shortNodeName(w.node) }}</button>
+                          </TransitionGroup>
+                          <button :aria-expanded="group.open" v-if="group.total > WEAK_GROUP_PREVIEW" type="button" class="link-btn2 app-disclosure app-disclosure--caret"
+                            @click.stop="toggle(weakExpanded, group.key)">{{ group.open ? '收起' : `还有 ${group.total - WEAK_GROUP_PREVIEW} 项` }}</button>
+                        </div>
                       </div>
+                      <button type="button" class="link-btn2 app-text-action" @click.stop="openStuckChain(item.student)">看卡点链路</button>
                     </div>
-                    <button type="button" class="link-btn2 app-text-action" @click.stop="openStuckChain(item.student)">看卡点链路</button>
                   </div>
-                </div>
-              </td></tr>
+                </td></tr>
+              </Transition>
             </template>
           </template>
 
@@ -414,7 +419,6 @@ watch(() => route.query.student, (id) => {
   text-align: left;
 }
 .standing-stuck {
-  padding: 0;
   border: 0;
   background: transparent;
   color: inherit;

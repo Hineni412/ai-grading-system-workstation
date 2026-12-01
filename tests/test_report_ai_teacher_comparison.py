@@ -367,7 +367,8 @@ def test_personal_report_export_reuses_pipeline_content_without_model_calls(
 
         def json_from_text(self, *_args, **_kwargs):
             self.calls += 1
-            return analysis_report_PERSONAL_NARRATIVE if self.calls == 1 else None
+            return (analysis_report_PERSONAL_NARRATIVE if self.calls == 1 else
+                    {**analysis_report_PERSONAL_NARRATIVE, "question_analyses": []})
 
         json_from_images_once = json_from_text
 
@@ -640,9 +641,12 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
                     return {"assignments": []}
                 return self.json_from_images_once(prompt, [])
 
-            def json_from_images_once(self, _prompt, _images, **_options):
+            def json_from_images_once(self, prompt, _images, **_options):
                 calls.append("personal")
-                return analysis_report_PERSONAL_NARRATIVE
+                questions = json.loads(prompt.split("输入 JSON：\n", 1)[1])["questions"]
+                return {**analysis_report_PERSONAL_NARRATIVE, "question_analyses": [
+                    {"question_id": row["question_id"], "feedback": "TEST-本题反馈"}
+                    for row in questions if row["lost"]]}
 
         def organize(job):
             return run_report_pipeline(job, db_path=db.db_path, reports_dir=reports,

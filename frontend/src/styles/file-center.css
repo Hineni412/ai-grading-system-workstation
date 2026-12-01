@@ -99,7 +99,6 @@
 }
 
 .file-report-table__history td {
-  padding: var(--space-1) var(--space-4) var(--space-3);
   background: var(--color-bg-subtle);
 }
 
@@ -109,6 +108,8 @@
   padding: 0;
   list-style: none;
 }
+
+.file-report-table__history .fx-disclosure-cell { padding: var(--space-1) var(--space-4) var(--space-3); }
 
 .file-report-table__history-list li {
   display: flex;
@@ -265,7 +266,6 @@
   border-radius: var(--radius-control);
   font: inherit;
   cursor: pointer;
-  padding: 0 var(--space-2);
   border: 0;
   background: transparent;
   color: var(--color-accent);
@@ -326,8 +326,9 @@
 
 .file-center__warning {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--space-2);
   background: var(--color-warning-subtle);
   color: var(--color-warning);
 }

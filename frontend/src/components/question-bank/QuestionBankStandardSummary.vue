@@ -99,7 +99,7 @@ defineExpose({ refresh })
         · 已批准待发布 {{ candidate.approved_unpublished_skill_count }} 项关键步骤
         · 无需独立关键步骤 {{ candidate.counts.dismissed }} 个判定点 · 未定位小节 {{ candidate.counts.unlocated }} 个判定点
       </p>
-      <p v-if="hint" class="qb-standard-hint">{{ hint }}</p>
+      <p v-if="hint" class="qb-standard-hint app-notice">{{ hint }}</p>
     </template>
     <p v-if="failed" role="alert" class="qb-standard-error">
       部分标准信息暂时无法读取，请重试。

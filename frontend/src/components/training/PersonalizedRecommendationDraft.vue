@@ -83,6 +83,7 @@ type RequestState = 'idle' | 'loading' | 'ready' | 'error' | 'editing'
 const difficultyMax = ref(props.difficultyMax ?? 8)
 const selectedTargets = ref<string[]>([])
 const editReason = ref('教师根据课堂安排调整推荐草稿')
+const fallbackEditReason = '教师调整推荐草稿'
 const state = ref<RequestState>('idle')
 const draft = ref<PersonalizedRecommendationDraft | null>(null)
 const draftSourceSummary = computed(() => questionSourceSummary(draft.value?.config ?? {}))
@@ -965,7 +966,7 @@ async function editItem(
         action,
         student_id: studentId,
         item_id: item.item_id,
-        reason: editReason.value.trim() || '教师调整推荐草稿',
+        reason: editReason.value.trim() || fallbackEditReason,
       },
     )
     if (!componentActive || draft.value?.draft_id !== current.draft_id) return
@@ -999,10 +1000,10 @@ async function editItem(
       <label class="personalized-edit-reason">难度上限<input v-model.number="difficultyMax" class="app-input" type="number" min="1" max="10"></label>
       <fieldset v-if="targetOptions.length && targetKeys === undefined" class="personalized-targets"><legend>本次训练目标</legend><TCheckbox v-for="target in targetOptions" :key="target.key" :checked="selectedTargets.includes(target.key)" @change="checked => selectedTargets = checked ? [...selectedTargets, target.key] : selectedTargets.filter(value => value !== target.key)" :value="target.key">{{ trainingTargetLabelForKey(diagnosis, target.key) }} · {{ target.label }}</TCheckbox><p v-if="!selectedTargets.length">请勾选至少一个{{ typeMode ? '题型' : '知识点' }}。</p></fieldset>
       <fieldset v-else-if="targetOptions.length" class="personalized-targets"><legend>已选目标</legend><span v-for="(target, index) in selectedTargetLabels" :key="target">{{ trainingTargetLabelForKey(diagnosis, selectedTargets[index] ?? '') }} · {{ knowledgeLeafLabel(target) }}</span><p v-if="!selectedTargets.length">请在知识结构中选择目标。</p></fieldset>
-      <p v-else class="training-empty is-compact">当前范围暂无可用掌握证据。</p>
+      <p v-else class="training-empty is-compact app-notice">当前范围暂无可用掌握证据。</p>
       <AppButton variant="primary" data-testid="generate-personalized-draft" :disabled="!canGenerate" @click="generate">{{ state === 'loading' ? '正在生成并核对…' : '生成个性化草稿' }}</AppButton>
     </section></details>
-    <p v-if="errorMessage" class="training-feedback is-warning" role="alert">{{ errorMessage }}</p>
+    <p v-if="errorMessage" class="training-feedback is-warning app-notice" role="alert">{{ errorMessage }}</p>
 
     <template v-if="draft">
 
@@ -1021,7 +1022,6 @@ async function editItem(
           </template>
           <AppButton variant="primary" :disabled="!eligiblePaperCount || Boolean(paperBusy) || discardingDraft" @click="viewStep = 'print'">{{ isHandout ? '去导出讲义' : hasPrintablePapers ? '查看打印试卷' : '审核完成，去出卷' }}</AppButton>
         </div>
-        <details v-if="effectivePaperMode !== 'shared'" class="draft-edit-settings"><summary>调整原因</summary><label class="personalized-edit-reason">调整原因<input v-model="editReason" class="app-input" maxlength="500"></label></details>
         <div class="personalized-workbench" :class="{ 'is-shared': effectivePaperMode === 'shared' }">
           <nav class="personalized-student-list" :aria-label="effectivePaperMode === 'shared' ? '同卷学生列表' : '一人一卷学生列表'"><header>{{ effectivePaperMode === 'shared' ? '共同练习学生' : '学生草稿' }} <span>{{ draft.students.length }} 人</span></header><button v-for="student in draft.students" :key="student.student_id" type="button" :class="{ 'is-selected': selectedDraftStudent?.student_id === student.student_id }" :aria-pressed="selectedDraftStudent?.student_id === student.student_id" @click="selectedDraftStudentId = student.student_id"><strong>{{ student.student_name || student.student_code || student.student_id }}</strong><small>{{ student.class_id }} · {{ student.student_code || '' }}</small><span>{{ instancesForStudent(student.student_id)[0]?.status === 'frozen' ? '已出卷' : instancesForStudent(student.student_id).length ? '待审核' : `${student.items.length} 题草稿` }}</span></button></nav>
           <template v-for="student in draft.students" :key="student.student_id"><article v-if="selectedDraftStudent?.student_id === student.student_id" class="personalized-student">
@@ -1030,6 +1030,10 @@ async function editItem(
             <div v-if="student.coverage" class="draft-coverage"><strong>覆盖 {{ student.coverage.covered_count }}/{{ student.coverage.loss_target_count }} 个失分{{ targetLabel }}</strong><details v-if="student.coverage.uncovered.length"><summary>{{ student.coverage.uncovered.length }} 个没放进</summary><p v-if="uncoveredNames(student, 'capacity')">这次没放进：{{ uncoveredNames(student, 'capacity') }}</p><p v-if="uncoveredNames(student, 'no_candidate')">题库暂无合适的题：{{ uncoveredNames(student, 'no_candidate') }}</p></details></div>
             <p v-if="draft.config.assembly_source" class="personalized-shared-note">班级组卷 · 全班：{{ (draft.config.assembly_source as {title?:string}).title }}。换题请返回班级组卷调整后重新生成。</p>
             <p v-else-if="effectivePaperMode === 'shared'" class="personalized-shared-note">换题需调整设置后重新生成。</p>
+            <label v-if="effectivePaperMode !== 'shared' && student.items.length" class="personalized-action-reason">
+              <span>调整原因</span>
+              <input v-model.trim="editReason" class="app-input" :placeholder="fallbackEditReason" maxlength="500">
+            </label>
             <ol class="personalized-match-list">
               <template v-for="(item, index) in student.items" :key="item.item_id">
               <li v-if="isHandout && item.knowledge_section && (index === 0 || student.items[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)" class="personalized-section-heading">{{ item.knowledge_section.title }}</li>
@@ -1097,13 +1101,11 @@ async function editItem(
 .personalized-draft h3,.personalized-draft p{margin:0}
 .personalized-draft-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-bottom:var(--space-4);font-size:var(--font-size-dense)}
 .personalized-draft-toolbar>button:first-of-type{margin-left:auto}
-.draft-data-notes,.draft-edit-settings{font-size:var(--font-size-dense);color:var(--color-text-secondary)}
-.draft-edit-settings summary{cursor:pointer}
+.draft-data-notes{font-size:var(--font-size-dense);color:var(--color-text-secondary)}
 .personalized-draft-toolbar .draft-data-notes{max-width:100%}
-.draft-edit-settings{margin-bottom:var(--space-3)}
 .personalized-edit-reason{display:grid;grid-template-columns:80px minmax(0,1fr);gap:var(--space-3);align-items:center;margin:var(--space-3) 0;font-size:var(--font-size-dense)}
 .personalized-workbench{display:grid;grid-template-columns:200px minmax(0,1fr);align-items:start;gap:var(--space-5)}
-.personalized-student-list{position:sticky;top:var(--space-4);min-width:0;border:1px solid var(--color-border-default);border-radius:var(--radius-control);overflow:hidden}
+.personalized-student-list{position:sticky;top:calc(var(--training-page-header-height, 0px) + var(--space-4));min-width:0;border:1px solid var(--color-border-default);border-radius:var(--radius-control);overflow:hidden}
 .personalized-student-list header{display:flex;justify-content:space-between;gap:var(--space-2);padding:var(--space-3);background:var(--color-bg-subtle);font-size:var(--font-size-dense)}
 .personalized-student-list header span{color:var(--color-text-muted)}
 .personalized-student-list button{display:grid;gap:var(--space-1);width:100%;padding:var(--space-3);border:0;border-top:1px solid var(--color-border-subtle);background:var(--color-bg-surface);text-align:left;color:var(--color-text-primary);font:inherit;font-size:var(--font-size-dense);cursor:pointer}
@@ -1114,6 +1116,19 @@ async function editItem(
 .personalized-student>header>div{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-3)}
 .personalized-student>header span{font-size:var(--font-size-dense);color:var(--color-text-secondary)}
 .personalized-shared-note{font-size:var(--font-size-caption);color:var(--color-text-muted);margin-bottom:var(--space-3)!important}
+.personalized-action-reason {
+  position: sticky;
+  inset-block-start: var(--training-page-header-height, 0px);
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  background: var(--color-bg-surface);
+  font-size: var(--font-size-dense);
+}
+.personalized-action-reason .app-input { min-width: 0; }
 .personalized-match-list{list-style:none;padding:0;margin:0}
 .personalized-match{padding:var(--space-4) 0;border-top:1px solid var(--color-border-default)}
 .personalized-match__head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);font-size:var(--font-size-dense)}

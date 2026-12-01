@@ -18,7 +18,7 @@ import { examTargetKind, examTargetName, type ChapterExamTypicalCard } from './c
 
 const props = defineProps<{
   cards: ChapterExamTypicalCard[]
-  openKey: string | null
+  start: { cardKey: string; tier: ChapterExamCellColumn }
   items: ReadonlyMap<number, QuestionBankListItem>
 }>()
 
@@ -28,8 +28,9 @@ const TIER_ORDER: ChapterExamCellColumn[] = ['basic', 'mid', 'hard']
 const TIER_LABELS: Record<ChapterExamCellColumn, string> = { basic: '基础', mid: '中档', hard: '提高' }
 
 const assembly = useAssemblyStore()
-const index = ref(0)
-const pickIndex = ref(0)
+const initialIndex = props.cards.findIndex(row => row.cardKey === props.start.cardKey)
+const index = ref(initialIndex)
+const pickIndex = ref(Math.max(0, props.cards[initialIndex]?.row.typical.findIndex(row => row.tier === props.start.tier) ?? 0))
 const answerPreview = ref<InstanceType<typeof QuestionAnswerPreview> | null>(null)
 const detail = ref<QuestionBankDetail | null>(null)
 const detailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
@@ -37,19 +38,12 @@ const detailCache = new Map<number, QuestionBankDetail>()
 let requestToken = 0
 
 const card = computed(() => props.cards[index.value] ?? null)
-const openCard = computed(() => props.cards.find(row => row.cardKey === props.openKey) ?? null)
 const pick = computed<ChapterExamTypicalPick | null>(
   () => card.value?.row.typical[Math.min(pickIndex.value, (card.value?.row.typical.length ?? 1) - 1)] ?? null,
 )
 const summaryItem = computed(() => (pick.value ? props.items.get(pick.value.question_id) ?? null : null))
 const question = computed(() => (detail.value?.id === pick.value?.question_id ? detail.value : summaryItem.value))
 const inBasket = computed(() => (pick.value ? assembly.draft.basket_ids.includes(pick.value.question_id) : false))
-
-watch(() => props.openKey, key => {
-  if (!key) return
-  const found = props.cards.findIndex(row => row.cardKey === key)
-  if (found >= 0) index.value = found
-}, { immediate: true })
 
 watch(() => pick.value?.question_id, () => { void loadDetail() }, { immediate: true })
 
@@ -125,25 +119,23 @@ function toggleFirstFigure(): void {
 
 // 快捷键在对话框内捕获；输入控件与嵌套浮层（相似题等）不触发。
 function onKeydown(event: KeyboardEvent): void {
-  if (event.defaultPrevented) return
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
   const target = event.target as HTMLElement | null
-  if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
-  if (event.key === 'ArrowLeft') {
+  if (target?.closest('input, textarea, select, [contenteditable]')) return
+  const key = event.key.toLowerCase()
+  if (key === 'a' || key === 'd') {
     event.preventDefault()
-    step(-1)
-  } else if (event.key === 'ArrowRight') {
+    step(key === 'a' ? -1 : 1)
+  } else if (['1', '2', '3'].includes(key)) {
     event.preventDefault()
-    step(1)
-  } else if (['1', '2', '3'].includes(event.key)) {
-    event.preventDefault()
-    selectTier(TIER_ORDER[Number(event.key) - 1]!)
-  } else if (event.key === 'a' || event.key === 'A') {
+    selectTier(TIER_ORDER[Number(key) - 1]!)
+  } else if (key === 'r') {
     event.preventDefault()
     answerPreview.value?.show()
-  } else if (event.key === 'f' || event.key === 'F') {
+  } else if (key === 'f') {
     event.preventDefault()
     toggleFirstFigure()
-  } else if (event.key === 'b' || event.key === 'B') {
+  } else if (key === 'b') {
     event.preventDefault()
     void toggleBasket()
   }
@@ -156,58 +148,64 @@ function onOpenChange(open: boolean): void {
 
 <template>
   <AppDialog
-    :open="Boolean(openCard)"
+    :open="Boolean(card)"
     :title="card ? examTargetName(card.row) : '典型题'"
     width="wide"
     class="cep-tv-dialog"
+    aria-keyshortcuts="A D 1 2 3 R B F Escape"
     @update:open="onOpenChange"
+    @close-auto-focus.prevent
     @keydown="onKeydown"
   >
     <template v-if="card" #header-extra>
       <div class="cep-tv-head">
-        <small class="cep-tv-meta">{{ card.sectionLabel }} · 本节第{{ card.rank }}常考 · 共 {{ card.row.total }} 题 · 出现在 {{ card.row.group_count }} 个卷组 · 第 {{ index + 1 }} / {{ cards.length }} 个{{ examTargetKind(card.row) }}</small>
-        <div v-if="pick" class="cep-tv-tiers" role="tablist" :aria-label="`${examTargetName(card.row)}难度档`">
+        <small class="cep-tv-meta">{{ card.sectionLabel }} · 本节第{{ card.rank }}常考 · {{ card.row.total }} 题 · {{ card.row.group_count }} 卷组</small>
+        <small class="cep-tv-progress" :aria-label="`第 ${index + 1} 个${examTargetKind(card.row)}，共 ${cards.length} 个`">{{ index + 1 }} / {{ cards.length }}</small>
+        <div v-if="pick" class="app-segmented cep-tier-tabs" role="group" :aria-label="`${examTargetName(card.row)}难度档`">
           <button
             v-for="(row, rowIndex) in card.row.typical"
             :key="row.question_id"
             type="button"
-            role="tab"
-            class="cep-tier-tab"
-            :class="[`is-${row.tier}`, { 'is-on': pick === row }]"
-            :aria-selected="pick === row"
+            :class="`is-${row.tier}`"
+            :aria-pressed="pick === row"
             @click="pickIndex = rowIndex"
           >{{ TIER_LABELS[row.tier] }}</button>
         </div>
       </div>
     </template>
-    <div v-if="card && pick" class="cep-tv">
-      <div
-        ref="bodyEl"
-        class="cep-tv-body"
-        @click.capture="onFigureClick"
-      >
-        <StatePanel v-if="detailState === 'loading' && !question" kind="loading" title="正在读取题目…" />
-        <StatePanel v-else-if="detailState === 'error' && !question" kind="error" title="题目暂时无法读取。" retry-label="重试" @retry="retry" />
-        <template v-else>
-          <QuestionContentRenderer
-            :key="`stem-${pick.question_id}`"
-            :blocks="detail?.id === pick.question_id ? detail.rich_content.question_blocks : summaryItem?.rich_content?.question_blocks"
-            :fallback="question?.question_text ?? ''"
-            image-alt="题目配图"
-          />
-          <QuestionAnswerPreview v-if="detail?.id === pick.question_id" ref="answerPreview" :key="pick.question_id"
-            :title="`典型题 · 第 ${detail.question_number || detail.id} 题`" :question="detail" />
-          <StatePanel v-else-if="detailState === 'error' && question" kind="error" title="答案暂时无法读取" retry-label="重试" @retry="retry" />
-          <p v-else-if="question && detailState === 'loading'" role="status">正在读取答案…</p>
-        </template>
-      </div>
+    <div v-if="pick" ref="bodyEl" class="cep-tv-body" @click.capture="onFigureClick">
+      <StatePanel v-if="detailState === 'loading' && !question" kind="loading" title="正在读取题目…" />
+      <StatePanel v-else-if="detailState === 'error' && !question" kind="error" title="题目暂时无法读取。" retry-label="重试" @retry="retry" />
+      <QuestionContentRenderer
+        v-else
+        :key="pick.question_id"
+        :blocks="detail?.id === pick.question_id ? detail.rich_content.question_blocks : summaryItem?.rich_content?.question_blocks"
+        :fallback="question?.question_text ?? ''"
+        image-alt="题目配图"
+      />
     </div>
-    <template v-if="card" #footer>
-      <span class="cep-tv-source">{{ question?.paper_title || '未命名试卷' }} · 第 {{ question?.question_number || question?.id || '—' }} 题</span>
-      <AppButton type="button" variant="secondary" @click="toggleBasket">{{ inBasket ? '移出试卷篮' : '加入试卷篮' }}</AppButton>
-      <AppButton type="button" variant="secondary" :disabled="index <= 0" @click="step(-1)">‹ 上一{{ examTargetKind(card.row) }}</AppButton>
-      <AppButton type="button" variant="secondary" :disabled="index >= cards.length - 1" @click="step(1)">下一{{ examTargetKind(card.row) }} ›</AppButton>
-      <small class="cep-tv-hint">← → 切换{{ examTargetKind(card.row) }} · 1 2 3 难度档 · A 答案 · B 试卷篮 · F 放大图 · Esc 关闭</small>
+    <template v-if="card && pick" #footer>
+      <span v-if="question" class="cep-tv-source">{{ question.paper_title || '未命名试卷' }} · 第 {{ question.question_number || question.id }} 题</span>
+      <div class="cep-tv-actions">
+        <QuestionAnswerPreview
+          v-if="detail?.id === pick.question_id"
+          ref="answerPreview"
+          :key="pick.question_id"
+          :title="`典型题 · 第 ${detail.question_number || detail.id} 题`"
+          :question="detail"
+        />
+        <AppButton v-else-if="question && detailState === 'error'" size="small" variant="ghost" @click="retry">重试读取答案</AppButton>
+        <span v-else-if="question && detailState === 'loading'" role="status">正在读取答案…</span>
+        <AppButton type="button" size="small" variant="secondary" @click="toggleBasket">{{ inBasket ? '移出试卷篮' : '加入试卷篮' }}</AppButton>
+      </div>
+      <div class="cep-key-hints cep-tv-hint">
+        <span><kbd>A</kbd> <kbd>D</kbd> 切换{{ examTargetKind(card.row) }}</span>
+        <span><kbd>1–3</kbd> 切换难度</span>
+        <span><kbd>R</kbd> 答案</span>
+        <span><kbd>B</kbd> 试卷篮</span>
+        <span><kbd>F</kbd> 缩放配图</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+      </div>
     </template>
   </AppDialog>
 </template>

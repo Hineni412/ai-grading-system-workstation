@@ -11,7 +11,6 @@ import {
   reportDisplayStatus,
   reportFilename,
   reportLiveDetail,
-  reviewNoteCount,
   statusLabel,
   statusTone,
   type ReportRow,
@@ -31,7 +30,6 @@ const emit = defineEmits<{
   'download': [job: ReportHistoryJob]
   'delete-report': [job: ReportHistoryJob]
   'open-excel-settings': []
-  'open-review-notes': []
   'toggle-history': [type: ReportType]
 }>()
 
@@ -65,18 +63,6 @@ const fileCenter = useFileCenterStore()
           {{ formatShortTime(row.latest.finished_at ?? row.latest.created_at) }}
         </span>
       </div>
-      <p
-        v-if="row.latest !== null && reviewNoteCount(row.latest) > 0"
-        class="file-center__row-notes"
-      >
-        发现 {{ reviewNoteCount(row.latest) }} 条建议核对，
-        <button
-          type="button"
-          class="file-link-button app-text-action"
-          data-testid="open-review-notes"
-          @click="emit('open-review-notes')"
-        >在成绩中心查看</button>
-      </p>
       <p v-if="row.type === 'personal_analysis_html'" class="file-center__row-notes">{{ personalSummary }}</p>
       <p v-if="row.type === 'annotated_original_pdf' && originalsAvailable === false" class="file-center__row-notes">原卷已清理，不能再导出批注原卷。</p>
       <div class="file-center__row-actions">
@@ -141,41 +127,43 @@ const fileCenter = useFileCenterStore()
           历史 {{ row.history.length }} 份
         </button>
       </div>
-      <ul v-if="row.history.length && historyOpen.has(row.type)" class="file-report-table__history-list">
-        <li v-for="job in row.history" :key="job.id">
-          <span class="file-report-table__history-name">
-            {{ reportFilename(job) }}
-            <small>{{ formatTime(job.created_at) }} · 任务 #{{ job.id }}</small>
-          </span>
-          <span class="file-status" :class="`file-status--${statusTone(reportDisplayStatus(job))}`">
-            {{ fileStatusLabel(reportDisplayStatus(job)) }}
-          </span>
-          <AppButton variant="secondary"
-            v-if="reportDisplayStatus(job) === 'available'"
-            :data-testid="`download-report-${job.id}`"
-            @click="emit('download', job)"
-          >
-            下载
-          </AppButton>
-          <AppButton class="is-danger" variant="ghost"
-            v-if="reportDisplayStatus(job) === 'available' && isRetainedReport(job)"
-            :data-testid="`delete-report-${job.id}`"
-            @click="emit('delete-report', job)"
-          >
-            删除
-          </AppButton>
-          <AppButton variant="secondary"
-            v-else-if="
-              row.type !== 'personal_analysis_html' && (reportDisplayStatus(job) === 'expired'
-              || reportDisplayStatus(job) === 'unavailable')
-            "
-            :disabled="row.type === 'annotated_original_pdf' && originalsAvailable === false"
-            @click="emit('generate', job.payload.report_type as ReportType, true)"
-          >
-            重新生成
-          </AppButton>
-        </li>
-      </ul>
+      <Transition name="fx-disclosure">
+        <ul v-if="row.history.length && historyOpen.has(row.type)" class="file-report-table__history-list">
+          <li v-for="job in row.history" :key="job.id">
+            <span class="file-report-table__history-name">
+              {{ reportFilename(job) }}
+              <small>{{ formatTime(job.created_at) }} · 任务 #{{ job.id }}</small>
+            </span>
+            <span class="file-status" :class="`file-status--${statusTone(reportDisplayStatus(job))}`">
+              {{ fileStatusLabel(reportDisplayStatus(job)) }}
+            </span>
+            <AppButton variant="secondary"
+              v-if="reportDisplayStatus(job) === 'available'"
+              :data-testid="`download-report-${job.id}`"
+              @click="emit('download', job)"
+            >
+              下载
+            </AppButton>
+            <AppButton class="is-danger" variant="ghost"
+              v-if="reportDisplayStatus(job) === 'available' && isRetainedReport(job)"
+              :data-testid="`delete-report-${job.id}`"
+              @click="emit('delete-report', job)"
+            >
+              删除
+            </AppButton>
+            <AppButton variant="secondary"
+              v-else-if="
+                row.type !== 'personal_analysis_html' && (reportDisplayStatus(job) === 'expired'
+                || reportDisplayStatus(job) === 'unavailable')
+              "
+              :disabled="row.type === 'annotated_original_pdf' && originalsAvailable === false"
+              @click="emit('generate', job.payload.report_type as ReportType, true)"
+            >
+              重新生成
+            </AppButton>
+          </li>
+        </ul>
+      </Transition>
     </li>
   </ul>
   <table v-else class="app-table file-report-table">
@@ -194,18 +182,6 @@ const fileCenter = useFileCenterStore()
             {{ row.title }}<span class="file-report-table__kind">{{ row.kind }}</span>
             <span v-if="row.latest" class="file-report-table__filename">{{ reportFilename(row.latest) }}</span>
             <p v-if="row.type === 'annotated_original_pdf' && originalsAvailable === false" class="file-report-table__notes">原卷已清理，不能再导出批注原卷。</p>
-            <p
-              v-if="row.latest !== null && reviewNoteCount(row.latest) > 0"
-              class="file-report-table__notes"
-            >
-              发现 {{ reviewNoteCount(row.latest) }} 条建议核对，
-              <button
-                type="button"
-                class="file-link-button app-text-action"
-                data-testid="open-review-notes"
-                @click="emit('open-review-notes')"
-              >在成绩中心查看</button>
-            </p>
           </th>
           <td>
             <template v-if="row.liveJob">
@@ -291,45 +267,47 @@ const fileCenter = useFileCenterStore()
             </button>
           </td>
         </tr>
-        <tr v-if="row.history.length && historyOpen.has(row.type)" class="file-report-table__history">
-          <td colspan="4">
-            <ul class="file-report-table__history-list">
-              <li v-for="job in row.history" :key="job.id">
-                <span class="file-report-table__history-name">
-                  {{ reportFilename(job) }}
-                  <small>{{ formatTime(job.created_at) }} · 任务 #{{ job.id }}</small>
-                </span>
-                <span class="file-status" :class="`file-status--${statusTone(reportDisplayStatus(job))}`">
-                  {{ fileStatusLabel(reportDisplayStatus(job)) }}
-                </span>
-                <AppButton variant="secondary"
-                  v-if="reportDisplayStatus(job) === 'available'"
-                  :data-testid="`download-report-${job.id}`"
-                  @click="emit('download', job)"
-                >
-                  下载
-                </AppButton>
-                <AppButton class="is-danger" variant="ghost"
-                  v-if="reportDisplayStatus(job) === 'available' && isRetainedReport(job)"
-                  :data-testid="`delete-report-${job.id}`"
-                  @click="emit('delete-report', job)"
-                >
-                  删除
-                </AppButton>
-                <AppButton variant="secondary"
-                  v-else-if="
-                    row.type !== 'personal_analysis_html' && (reportDisplayStatus(job) === 'expired'
-                    || reportDisplayStatus(job) === 'unavailable')
-                  "
-                  :disabled="row.type === 'annotated_original_pdf' && originalsAvailable === false"
-                  @click="emit('generate', job.payload.report_type as ReportType, true)"
-                >
-                  重新生成
-                </AppButton>
-              </li>
-            </ul>
-          </td>
-        </tr>
+        <Transition name="fx-disclosure">
+          <tr v-if="row.history.length && historyOpen.has(row.type)" class="file-report-table__history fx-disclosure-row">
+            <td colspan="4">
+              <ul class="file-report-table__history-list fx-disclosure-cell">
+                <li v-for="job in row.history" :key="job.id">
+                  <span class="file-report-table__history-name">
+                    {{ reportFilename(job) }}
+                    <small>{{ formatTime(job.created_at) }} · 任务 #{{ job.id }}</small>
+                  </span>
+                  <span class="file-status" :class="`file-status--${statusTone(reportDisplayStatus(job))}`">
+                    {{ fileStatusLabel(reportDisplayStatus(job)) }}
+                  </span>
+                  <AppButton variant="secondary"
+                    v-if="reportDisplayStatus(job) === 'available'"
+                    :data-testid="`download-report-${job.id}`"
+                    @click="emit('download', job)"
+                  >
+                    下载
+                  </AppButton>
+                  <AppButton class="is-danger" variant="ghost"
+                    v-if="reportDisplayStatus(job) === 'available' && isRetainedReport(job)"
+                    :data-testid="`delete-report-${job.id}`"
+                    @click="emit('delete-report', job)"
+                  >
+                    删除
+                  </AppButton>
+                  <AppButton variant="secondary"
+                    v-else-if="
+                      row.type !== 'personal_analysis_html' && (reportDisplayStatus(job) === 'expired'
+                      || reportDisplayStatus(job) === 'unavailable')
+                    "
+                    :disabled="row.type === 'annotated_original_pdf' && originalsAvailable === false"
+                    @click="emit('generate', job.payload.report_type as ReportType, true)"
+                  >
+                    重新生成
+                  </AppButton>
+                </li>
+              </ul>
+            </td>
+          </tr>
+        </Transition>
       </template>
     </tbody>
   </table>

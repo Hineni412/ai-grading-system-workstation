@@ -151,10 +151,14 @@ class StudentRepository:
         class_name: str,
         page: int,
         page_size: int,
+        student_id: int | None = None,
     ) -> dict[str, Any]:
         clauses: list[str] = []
         parameters: list[Any] = []
-        if search:
+        if student_id is not None:
+            clauses.append("id = ?")
+            parameters.append(student_id)
+        elif search:
             escaped = (
                 search.replace("\\", "\\\\")
                 .replace("%", "\\%")
@@ -398,6 +402,7 @@ class StudentRepositoryGateway:
         class_name: str,
         page: int,
         page_size: int,
+        student_id: int | None = None,
     ) -> dict[str, Any]:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
@@ -405,6 +410,7 @@ class StudentRepositoryGateway:
                 revision = student_roster_revision(session.connection)
                 snapshot = repository.student_workspace_snapshot(
                     search=search,
+                    student_id=student_id,
                     class_name=class_name,
                     page=page,
                     page_size=page_size,

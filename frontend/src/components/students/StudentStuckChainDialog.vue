@@ -202,29 +202,33 @@ onBeforeUnmount(() => controller?.abort())
         <button :aria-expanded="singlesOpen" type="button" class="key-step-card__toggle app-disclosure app-disclosure--caret" @click="singlesOpen = !singlesOpen">
           只失分 1 次的关键步骤（{{ singleRows.length }}）证据不足
         </button>
-        <template v-if="singlesOpen">
-          <div
-            v-for="entry in singleRows"
-            :key="entry.key"
-            class="key-step-card__row is-single"
-            :class="{ 'is-highlighted': highlightKey === entry.key }"
-          >
-            <button :aria-expanded="openSingleKey === entry.key" type="button" class="key-step-card__single-head app-disclosure app-disclosure--row" @click="toggleSingle(entry.key)">
-              <span class="key-step-card__name">{{ entry.name }}</span>
-              <span class="key-step-card__stat">独立失分 1 次 {{ openSingleKey === entry.key ? '▾' : '▸' }}</span>
-            </button>
-            <div v-if="openSingleKey === entry.key" class="key-step-card__evidence-list">
-              <StuckChainEvidenceBlock
-                v-for="item in entry.items"
-                :key="itemKey(item)"
-                :item="item"
-                :student-name="student?.name ?? ''"
-                @preview="preview = $event"
-                @question="questionId = $event"
-              />
+        <Transition name="fx-disclosure">
+          <div v-if="singlesOpen">
+            <div
+              v-for="entry in singleRows"
+              :key="entry.key"
+              class="key-step-card__row is-single"
+              :class="{ 'is-highlighted': highlightKey === entry.key }"
+            >
+              <button :aria-expanded="openSingleKey === entry.key" type="button" class="key-step-card__single-head app-disclosure app-disclosure--row" @click="toggleSingle(entry.key)">
+                <span class="key-step-card__name">{{ entry.name }}</span>
+                <span class="key-step-card__stat">独立失分 1 次 {{ openSingleKey === entry.key ? '▾' : '▸' }}</span>
+              </button>
+              <Transition name="fx-disclosure">
+                <div v-if="openSingleKey === entry.key" class="key-step-card__evidence-list">
+                  <StuckChainEvidenceBlock
+                    v-for="item in entry.items"
+                    :key="itemKey(item)"
+                    :item="item"
+                    :student-name="student?.name ?? ''"
+                    @preview="preview = $event"
+                    @question="questionId = $event"
+                  />
+                </div>
+              </Transition>
             </div>
           </div>
-        </template>
+        </Transition>
       </div>
     </section>
     <template v-if="route.name !== 'training'" #footer>

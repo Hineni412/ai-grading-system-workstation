@@ -102,7 +102,7 @@ function toggleConditions(term: string) {
 </script>
 
 <template>
-  <details ref="popover" class="qb-label-popover qb-essay-task-filter" @toggle="togglePopover">
+  <details ref="popover" class="qb-label-popover qb-essay-task-filter fx-disclosure-popover" @toggle="togglePopover">
     <summary :class="{ 'is-active': terms.length > 0 }" :aria-disabled="!enabled || undefined"
       :aria-label="terms.length ? `解答任务，已选 ${terms.length} 项` : '解答任务'"
       :tabindex="enabled ? undefined : -1" :title="enabled ? undefined : '选中「解答」后可用'" @click="checkEnabled">
@@ -141,26 +141,28 @@ function toggleConditions(term: string) {
               <button v-if="withConditions.has(term)" type="button" class="qb-essay-task-link"
                 :aria-expanded="conditionBase === term" @click="toggleConditions(term)">{{ term === '几何作图' ? '工具与条件' : '限定条件' }}</button>
             </div>
-            <div v-if="conditionBase === term && withConditions.has(term)" class="qb-essay-task-conditions">
-              <template v-if="term === '几何作图'">
-                <div v-if="drawingTools.length" class="qb-essay-task-tools" role="group" aria-label="作图工具">
-                  <button v-for="tool in ['', ...drawingTools]" :key="tool" type="button" class="qb-filter-chip"
-                    :class="{ 'is-active': drawingTool === tool }" :aria-pressed="drawingTool === tool" @click="drawingTool = tool">{{ tool || '不限工具' }}</button>
-                </div>
-                <label v-if="counts.has('几何作图|格点')" class="qb-essay-task-grid">
-                  <input type="checkbox" v-model="drawingGrid">格点
-                </label>
-                <button v-if="drawingTools.length || counts.has('几何作图|格点')" type="button" class="qb-essay-task-choice"
-                  :disabled="drawingTerm === term" :aria-disabled="!canToggleTerm(drawingTerm) || undefined" @click="toggleTerm(drawingTerm)">
-                  {{ terms.includes(drawingTerm) ? '取消条件' : '应用条件' }}<small v-if="drawingTerm !== term">{{ countLabel(drawingTerm) }}</small>
+            <Transition name="fx-disclosure">
+              <div v-if="conditionBase === term && withConditions.has(term)" class="qb-essay-task-conditions">
+                <template v-if="term === '几何作图'">
+                  <div v-if="drawingTools.length" class="qb-essay-task-tools" role="group" aria-label="作图工具">
+                    <button v-for="tool in ['', ...drawingTools]" :key="tool" type="button" class="qb-filter-chip"
+                      :class="{ 'is-active': drawingTool === tool }" :aria-pressed="drawingTool === tool" @click="drawingTool = tool">{{ tool || '不限工具' }}</button>
+                  </div>
+                  <label v-if="counts.has('几何作图|格点')" class="qb-essay-task-grid">
+                    <input type="checkbox" v-model="drawingGrid">格点
+                  </label>
+                  <button v-if="drawingTools.length || counts.has('几何作图|格点')" type="button" class="qb-essay-task-choice"
+                    :disabled="drawingTerm === term" :aria-disabled="!canToggleTerm(drawingTerm) || undefined" @click="toggleTerm(drawingTerm)">
+                    {{ terms.includes(drawingTerm) ? '取消条件' : '应用条件' }}<small v-if="drawingTerm !== term">{{ countLabel(drawingTerm) }}</small>
+                  </button>
+                </template>
+                <button v-for="item in term === '几何作图' ? otherDrawingConditions : conditions" :key="item.value" type="button"
+                  class="qb-essay-task-choice" :aria-pressed="terms.includes(item.value)"
+                  :aria-disabled="!canToggleTerm(item.value) || undefined" @click="toggleTerm(item.value)">
+                  {{ conditionLabel(item.value) }}<small>{{ countLabel(item.value) }}</small>
                 </button>
-              </template>
-              <button v-for="item in term === '几何作图' ? otherDrawingConditions : conditions" :key="item.value" type="button"
-                class="qb-essay-task-choice" :aria-pressed="terms.includes(item.value)"
-                :aria-disabled="!canToggleTerm(item.value) || undefined" @click="toggleTerm(item.value)">
-                {{ conditionLabel(item.value) }}<small>{{ countLabel(item.value) }}</small>
-              </button>
-            </div>
+              </div>
+            </Transition>
           </template>
         </div>
       </div>

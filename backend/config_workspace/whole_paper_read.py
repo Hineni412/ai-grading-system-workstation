@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 import fitz
 from PIL import Image
@@ -170,39 +169,33 @@ def request_read(
                 if input_bytes > max_image_bytes * 4 // 3:
                     raise ConfigSourceParseError("whole_paper_read", "试卷与答案的图片超过单次发送范围。请缩小文件后重新选择。")
             parts.append((kind, part))
+    from backend.llm.structured_output import response_contract_error
+
     schema = _WholePaper.model_json_schema()
     base_url = settings.config_base_url or settings.base_url
-    transport = LLMProtocolAdapter(settings.config_api_key or settings.api_key, base_url, settings.policy_profile)
+    transport = LLMProtocolAdapter(
+        settings.config_api_key or settings.api_key, base_url, settings.policy_profile,
+        reasoning_effort=settings.config_reasoning_effort,
+    )
     request = dict(request_kind=LLMRequestKind.CONFIG_GENERATION, model=settings.config_model,
                    request_id=token, operation_id=token, allow_retry=False, timeout_override_seconds=480.0,
                    _record_attempt=record_attempt)
     try:
-        if urlsplit(base_url).hostname == "api.openai.com":
-            content = [{"type": "input_text", "text": part} if kind == "text" else
-                       {"type": "input_image", "image_url": part, "detail": "high"}
-                       for kind, part in parts]
-            response = transport.responses(**request, kwargs={
-                "input": [{"role": "user", "content": content}], "store": False,
-                "max_output_tokens": 32000,
-                "text": {"format": {"type": "json_schema", "name": "whole_math_paper_read",
-                                    "strict": True, "schema": schema}},
-            })
-        else:
-            content = [{"type": "text", "text": part} if kind == "text" else
-                       {"type": "image_url", "image_url": {"url": part, "detail": "high"}}
-                       for kind, part in parts]
-            content[0]["text"] += "\nJSON 字段结构\n" + json.dumps(schema, ensure_ascii=False)
-            response = transport.chat_completions(**request, kwargs={
-                "messages": [{"role": "user", "content": content}],
-                "max_tokens": 32000, "response_format": {"type": "json_object"},
-            })
+        content = [{"type": "input_text", "text": part} if kind == "text" else
+                   {"type": "input_image", "image_url": part, "detail": "high"}
+                   for kind, part in parts]
+        response = transport.responses(**request, receive_raw=True, kwargs={
+            "input": [{"role": "user", "content": content}], "store": False,
+            "text": {"format": {"type": "json_schema", "name": "whole_math_paper_read",
+                                "strict": True, "schema": schema}},
+        })
     except ConfigSourceError:
         raise
     except Exception:
         raise ConfigSourceParseError("whole_paper_read", "未收到整卷识读结果。请在调用记录核对这次请求。") from None
     status = response.get("status") if isinstance(response, dict) else getattr(response, "status", None)
     details = response_diagnostics(response)
-    return {"raw": response_text(response), "status": status,
+    return {"raw": response_text(response), "status": status, "strict_output_error": response_contract_error(response),
             "finish_reason": details["finish_reason"], "truncated": details["output_truncated"]}
 
 
@@ -227,6 +220,8 @@ def materialize_read(
     separate_answer: bool,
     max_image_pixels: int,
 ) -> tuple[list[dict], str, dict[str, dict[str, str | None]], list[str]]:
+    if receipt.get("strict_output_error"):
+        raise ConfigSourceParseError("whole_paper_read", receipt["strict_output_error"])
     if (receipt.get("truncated") or receipt.get("status") not in (None, "completed")
             or receipt.get("finish_reason") not in ("", "stop", "completed")):
         raise ConfigSourceParseError("whole_paper_read", "模型返回不完整，原返回已保存。请在调用记录查看。")

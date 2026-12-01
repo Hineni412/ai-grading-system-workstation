@@ -17,9 +17,20 @@ export type ModelTaskKey =
   | 'content_generation'
   | 'grading'
 
+export const REASONING_EFFORT_LABELS = {
+  none: '关闭（none）',
+  low: '低（low）',
+  medium: '中（medium）',
+  high: '高（high）',
+  xhigh: '更高（xhigh）',
+  max: '最高（max）',
+} as const
+export type ReasoningEffort = keyof typeof REASONING_EFFORT_LABELS
+
 export interface ModelTaskBinding {
   profile_name: string | null
   model: string
+  reasoning_effort: ReasoningEffort | null
 }
 
 export type ModelTaskBindings = Record<ModelTaskKey, ModelTaskBinding>
@@ -55,6 +66,7 @@ export interface ModelProfilesState {
   active_profile_name: string | null
   active_profile: ModelProfile | null
   task_bindings: ModelTaskBindings
+  openai_reasoning_efforts: Record<string, ReasoningEffort[]>
 }
 
 export type ModelExecutionLimitingReason =
@@ -232,11 +244,13 @@ export function decodeModelProfilesState(value: unknown): ModelProfilesState {
       'active_profile_name',
       'active_profile',
       'task_bindings',
+      'openai_reasoning_efforts',
     ])
     || !Array.isArray(value.profiles)
     || !value.profiles.every(isModelProfile)
     || !(value.active_profile === null || isModelProfile(value.active_profile))
     || !isModelTaskBindings(value.task_bindings)
+    || !isReasoningEffortMap(value.openai_reasoning_efforts)
     || !(
       value.active_profile_name === null
       || isBoundedText(
@@ -274,7 +288,18 @@ export function decodeModelProfilesState(value: unknown): ModelProfilesState {
     active_profile_name: activeProfileName,
     active_profile: activeProfile === null ? null : { ...activeProfile },
     task_bindings: copyModelTaskBindings(value.task_bindings as ModelTaskBindings),
+    openai_reasoning_efforts: value.openai_reasoning_efforts,
   }
+}
+
+function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(REASONING_EFFORT_LABELS, value)
+}
+
+function isReasoningEffortMap(value: unknown): value is Record<string, ReasoningEffort[]> {
+  return isRecord(value) && Object.values(value).every(
+    levels => Array.isArray(levels) && levels.every(isReasoningEffort),
+  )
 }
 
 function isModelTaskBindings(value: unknown): value is ModelTaskBindings {
@@ -283,9 +308,10 @@ function isModelTaskBindings(value: unknown): value is ModelTaskBindings {
   ])) return false
   return Object.values(value).every((binding) => (
     isRecord(binding)
-    && hasExactKeys(binding, ['profile_name', 'model'])
+    && hasExactKeys(binding, ['profile_name', 'model', 'reasoning_effort'])
     && (binding.profile_name === null || isBoundedText(binding.profile_name, 1, MODEL_PROFILE_LIMITS.name))
     && isBoundedText(binding.model, 0, MODEL_PROFILE_LIMITS.model)
+    && (binding.reasoning_effort === null || isReasoningEffort(binding.reasoning_effort))
   ))
 }
 

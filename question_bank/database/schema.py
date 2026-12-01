@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Literal
@@ -23,6 +23,7 @@ def connect(
     data_root: Path | None = None,
     update_read_models: bool = True,
     projection_write_kind: Literal['materials', 'exam_links', 'manual_tags'] | None = None,
+    projection_paper_display: Callable[[], tuple[int, str | None] | None] | None = None,
 ) -> Iterator[sqlite3.Connection]:
     if external_connection is not None:
         yield external_connection
@@ -44,7 +45,8 @@ def connect(
         starting_source = None
         question_ids: set[int] = set()
         generation = None
-        capture = batch is not None or (maintains and projection_write_kind is not None)
+        capture = batch is not None or (maintains and
+                   (projection_write_kind is not None or projection_paper_display is not None))
         has_projection = (maintains or capture) and projection.is_file()
         if capture and has_projection:
             generation = conn.execute('PRAGMA data_version').fetchone()[0]
@@ -73,8 +75,10 @@ def connect(
                         and conn.execute('PRAGMA data_version').fetchone()[0] == generation):
                     # The version interval contains only this connection's writes.
                     # Rolled-back question IDs are harmless extra candidates.
-                    write = ProjectionWrite(starting_source[0], current[0], question_ids,
-                                            projection_write_kind or 'materials')
+                    paper_display = projection_paper_display() if projection_paper_display else None
+                    if projection_write_kind is not None or batch is not None or paper_display is not None:
+                        write = ProjectionWrite(starting_source[0], current[0], question_ids,
+                                                projection_write_kind or 'materials', paper_display)
                 if batch is not None:
                     if write is not None:
                         batch.append(write)

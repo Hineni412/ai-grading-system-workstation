@@ -5,6 +5,7 @@ import { defineStore } from 'pinia'
 import { isCancelled } from '../api/errors'
 import { entryQuery, positiveIntegerQuery, scopeQuery, stringQuery } from '../components/review/review-route'
 import type { useSessionStore } from './session'
+import { emptyStudentSearch, matchesStudent, type StudentSearchFilter } from '../utils/student-search'
 import {
   fetchReviewItems,
   fetchReviewQuestions,
@@ -39,8 +40,6 @@ export interface ConfirmedReviewPatch {
   deductionReason: string
 }
 
-const text = (value: string | null) =>
-  (value ?? '').trim().toLocaleLowerCase('zh-CN')
 const identityKey = (entry: ResolvedReviewItem) => [
   entry.class_name ?? '',
   entry.student_code ?? '',
@@ -99,7 +98,7 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
   const selectedQuestionId = ref<string | null>(null)
   const selectedReviewItemId = ref<string | null>(null)
   const selectedDetailId = ref<number | null>(null)
-  const search = ref('')
+  const search = ref<StudentSearchFilter>(emptyStudentSearch)
   const scope = ref<ReviewScope>('all')
   const sort = ref<ReviewSort>('risk')
   const page = ref(1)
@@ -122,17 +121,12 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
   let itemGeneration = 0
 
   const resolvedItems = computed(() => items.value.map(resolveReviewItem))
+  const scopedItems = computed(() => resolvedItems.value.filter(entry => matchesScope(entry, scope.value)))
+  const searchStudents = computed(() => [...new Map(
+    scopedItems.value.map(entry => [entry.student_id, entry]),
+  ).values()])
   const filteredItems = computed(() => {
-    const query = text(search.value)
-    const visible = resolvedItems.value.filter((entry) => {
-      if (!matchesScope(entry, scope.value)) return false
-      if (!query) return true
-      return [entry.student_name, entry.student_code, entry.class_name]
-        .map((value) => text(value))
-        .some((value) => value.includes(query))
-    })
-
-    return [...visible].sort((left, right) => {
+    return scopedItems.value.filter(entry => matchesStudent(entry, search.value)).sort((left, right) => {
       if (sort.value === 'student_code') {
         return compareTuple(identityKey(left), identityKey(right))
       }
@@ -317,7 +311,7 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     selectItem(detailId)
   }
 
-  function setSearch(value: string): void {
+  function setSearch(value: StudentSearchFilter): void {
     search.value = value
     reconcileSelection()
   }
@@ -758,7 +752,7 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     selectedQuestionId.value = null
     selectedReviewItemId.value = null
     selectedDetailId.value = null
-    search.value = ''
+    search.value = emptyStudentSearch
     scope.value = nextScope
     sort.value = 'risk'
     page.value = 1
@@ -786,6 +780,7 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     selectedReviewItemId,
     selectedDetailId,
     search,
+    searchStudents,
     scope,
     sort,
     page,

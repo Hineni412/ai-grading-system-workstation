@@ -229,7 +229,7 @@ onBeforeUnmount(() => { controller?.abort() })
         </header>
         <DialogDescription>把挂不上关键步骤的判定点整理成候选，供你逐一审核。</DialogDescription>
         <p v-if="state === 'loading'" role="status">正在统计关键步骤缺口，此步骤不调用模型…</p>
-        <p v-if="message" role="alert" class="qb-feedback is-error">{{ message }}</p>
+        <p v-if="message" role="alert" class="qb-feedback is-error app-notice">{{ message }}</p>
 
         <template v-if="state === 'ambiguous' && run && !preview">
           <footer>
@@ -245,7 +245,7 @@ onBeforeUnmount(() => { controller?.abort() })
             <template v-else>整理结束<template v-if="failedBatches.length">，{{ failedBatches.length }} 个章节失败</template>。</template>
           </p>
           <progress v-if="running" :value="progress.processed" :max="Math.max(progress.total, 1)" />
-          <p v-if="run.stale" class="qb-feedback is-warning">标准已更新，本次结果仅供查看。</p>
+          <p v-if="run.stale" class="qb-feedback is-warning app-notice">标准已更新，本次结果仅供查看。</p>
           <ul v-if="failedBatches.length" class="qb-skill-run-failed">
             <li v-for="batch in failedBatches" :key="batch.batch_id">第 {{ batch.chapter_key }} 章：{{ batch.error?.message || '整理未完成' }}</li>
           </ul>

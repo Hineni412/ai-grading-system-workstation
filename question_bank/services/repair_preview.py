@@ -205,6 +205,66 @@ def _repair_row_tokens(conn, question_ids=None) -> dict[int, str]:
     return tokens
 
 
+def refresh_paper_display_rows(bank, store, question_ids, title, materials, display_source) -> None:
+    """Update names carried by the existing repair rows inside the display transaction."""
+    tokens = _repair_row_tokens(bank, question_ids)
+    basis = json.loads(store.execute('SELECT basis FROM repair_row_basis WHERE id=1').fetchone()[0])
+    if title is None:
+        store.executemany('UPDATE question_repair_row SET version=? WHERE question_id=?',
+                          [(version, qid) for qid, version in tokens.items()])
+    else:
+        renamed_items = False
+        for qid, raw in store.execute('SELECT question_id,item FROM question_repair_row '
+                                     'WHERE question_id IN (SELECT value FROM json_each(?))',
+                                     (json.dumps(sorted(tokens)),)).fetchall():
+            value = json.loads(raw)
+            item = value.get('item')
+            if item is not None:
+                item['paper_title'] = title
+                renamed_items = True
+            if value.get('review'):
+                value['review']['paper_title'] = title
+            store.execute('UPDATE question_repair_row SET version=?,item=?,canonical_item=? WHERE question_id=?',
+                          (tokens[qid], json.dumps(value, ensure_ascii=False),
+                           json.dumps(item, sort_keys=True, ensure_ascii=False) if item is not None else None, qid))
+        fingerprints = _stored_repair_fingerprints(store) if renamed_items else {}
+        for kind in ('all', 'skills', 'analysis'):
+            preview = basis['previews'][kind]
+            for entry in preview['criteria_review']:
+                if entry['id'] in tokens:
+                    entry['paper_title'] = title
+            if kind in fingerprints:
+                preview['fingerprint'] = fingerprints[kind]
+    basis['source'][1] = materials
+    basis['display_source'] = display_source
+    store.execute('UPDATE repair_row_basis SET basis=? WHERE id=1', (json.dumps(basis, ensure_ascii=False),))
+
+
+def _stored_repair_fingerprints(store):
+    # Preserve the paid-preview fingerprint without re-parsing saved question bodies.
+    digests = {kind: sha256((json.dumps([kind], ensure_ascii=False)[:-1] + ', [').encode())
+               for kind in ('all', 'skills', 'analysis')}
+    populated: set[str] = set()
+    for canonical, has_skills, has_analysis in store.execute('''
+        SELECT canonical_item,
+            EXISTS (SELECT 1 FROM json_each(summary,'$.item.missing') WHERE value='skills'),
+            EXISTS (SELECT 1 FROM json_each(summary,'$.item.missing') WHERE value IN ('tags','evidence','criteria'))
+                OR json_extract(summary,'$.completion.basic') IN ('incomplete','source_review')
+        FROM question_repair_row WHERE canonical_item IS NOT NULL ORDER BY question_id
+    '''):
+        encoded = canonical.encode()
+        for kind, include in (('all', True), ('skills', has_skills), ('analysis', has_analysis)):
+            if include:
+                digest = digests[kind]
+                if kind in populated:
+                    digest.update(b', ')
+                digest.update(encoded)
+                populated.add(kind)
+    for digest in digests.values():
+        digest.update(b']]')
+    return {kind: digest.hexdigest() for kind, digest in digests.items()}
+
+
 def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[int] | None = None,
                         display_source: str | None = None) -> Path:
     """Maintain repair rows after source writes; ordinary reads never call this."""
@@ -444,6 +504,7 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
     full = {**_preview('all', list(rows.values()), int(scanned), key_step_volume_ids=key_steps,
                        junior_type_candidate_count=type_count, completion_by_question=completion),
             'criteria_review': review}
+    fingerprints = _stored_repair_fingerprints(store)
     metadata = {}
     for kind in ('all', 'skills', 'analysis'):
         preview = dict(_preview_kind(full, kind))
@@ -469,21 +530,7 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
         preview['request_plan']['link_requests'] = 2 * sum((count + 7) // 8 for count in groups.values())
         preview['request_plan']['request_limit'] = (2 * preview['request_plan']['analysis_requests']
             + preview['request_plan']['link_requests'] + preview['request_plan']['classification_requests'])
-        # Preserve the paid-preview fingerprint exactly, without parsing every
-        # saved question body again just to serialize the same canonical bytes.
-        digest = sha256((json.dumps([kind], ensure_ascii=False)[:-1] + ', [').encode())
-        separator = b''
-        condition = '' if kind == 'all' else (
-            " AND (EXISTS (SELECT 1 FROM json_each(summary,'$.item.missing') WHERE value IN " +
-            ("('skills')" if kind == 'skills' else "('tags','evidence','criteria')") + ')' +
-            (" OR json_extract(summary,'$.completion.basic') IN ('incomplete','source_review')" if kind == 'analysis' else '') + ')')
-        for (canonical,) in store.execute('SELECT canonical_item FROM question_repair_row '
-                'WHERE canonical_item IS NOT NULL' + condition + ' ORDER BY question_id'):
-            digest.update(separator)
-            digest.update(canonical.encode())
-            separator = b', '
-        digest.update(b']]')
-        preview['fingerprint'] = digest.hexdigest()
+        preview['fingerprint'] = fingerprints[kind]
         preview.pop('items')
         preview.pop('completion_by_question')
         preview.update(todo_counts=lanes, repair_step_counts=steps, criteria_review_count=len(review))

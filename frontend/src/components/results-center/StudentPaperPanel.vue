@@ -772,169 +772,171 @@ watch(markByItem, () => {
             class="paper-list__tag is-muted"
           >卷面未框选</span>
         </button>
-        <div
-          v-if="selectedItemKey === item.review_item_id"
-          class="paper-list__detail"
-        >
-          <p>{{ deductionText }}</p>
-          <p v-if="reviewContext.state !== 'ready'" class="paper-list__muted">
-            正在读取评分标准…
-          </p>
-          <template v-else>
-            <p v-if="reviewContext.rubricFailed" class="paper-list__warning">
-              评分标准暂时无法读取
+        <Transition name="fx-disclosure">
+          <div
+            v-if="selectedItemKey === item.review_item_id"
+            class="paper-list__detail"
+          >
+            <p>{{ deductionText }}</p>
+            <p v-if="reviewContext.state !== 'ready'" class="paper-list__muted">
+              正在读取评分标准…
             </p>
-            <template v-else-if="reviewContext.rubric && rubricParts.length">
-              <section
-                v-for="part in rubricParts"
-                :key="part.partId"
-                class="paper-rubric-part"
-              >
-                <h4 v-if="rubricParts.length > 1" class="paper-rubric-part__label">
-                  {{ part.label || part.partId }}
-                </h4>
-                <QuestionAnswerPreview v-if="part.reference.standard_answer || dedupedAnswers(part.reference).length"
-                  label="参考解答" :title="`${item.question_id} · 参考解答`">
-                  <dl class="paper-rubric-fields">
-                    <template v-if="part.reference.standard_answer">
-                      <dt>{{ part.points.some((entry) => entry.point.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</dt>
-                      <dd>
-                        <QuestionHtmlBlock :text="part.reference.standard_answer" typeset-text />
-                      </dd>
-                    </template>
-                    <template v-if="dedupedAnswers(part.reference).length">
-                      <dt>等价答案</dt>
-                      <dd>
-                        <QuestionHtmlBlock :text="dedupedAnswers(part.reference).join('；')" typeset-text />
-                      </dd>
-                    </template>
-                  </dl>
-                </QuestionAnswerPreview>
-                <div
-                  v-for="entry in part.points"
-                  :key="`${entry.point.part_id}:${entry.point.step_id}`"
-                  class="paper-rubric-point"
+            <template v-else>
+              <p v-if="reviewContext.rubricFailed" class="paper-list__warning">
+                评分标准暂时无法读取
+              </p>
+              <template v-else-if="reviewContext.rubric && rubricParts.length">
+                <section
+                  v-for="part in rubricParts"
+                  :key="part.partId"
+                  class="paper-rubric-part"
                 >
-                  <div class="paper-rubric-point__row">
-                    <span class="paper-rubric-point__goal">
-                      {{ stepNumber(entry.index) }}
-                      <QuestionHtmlBlock
-                        :text="entry.point.core_goal || entry.point.part_label"
-                        inline
-                        typeset-text
-                      />
-                      <i v-if="pointTag(entry.point).red" class="paper-list__red-tag">{{ pointTag(entry.point).label }}</i>
-                    </span>
-                    <span
-                      v-if="currentDraft?.stepScores && pointStep(entry.point)"
-                      class="paper-rubric-point__input"
-                    >
-                      <input
-                        :value="pointStep(entry.point)!.scoreText"
-                        type="text"
-                        inputmode="numeric"
-                        :aria-label="`第${entry.index + 1}步给分，满分${formatScore(entry.point.score)}`"
-                        :disabled="submitting"
-                        @input="updatePointScore(entry.point, $event)"
-                        @keydown.enter.prevent="submitReviewContext"
-                        @focus="selectScore"
-                        @click="selectScore"
-                      >
-                      <i>/ {{ formatScore(entry.point.score) }}</i>
-                    </span>
-                    <span v-else-if="!imported" class="paper-rubric-point__max">{{ formatScore(entry.point.score) }} 分</span>
-                  </div>
-                  <p
-                    v-if="pointStep(entry.point)?.recheck"
-                    class="paper-list__warning paper-rubric-point__recheck"
-                  >{{ pointStep(entry.point)!.recheck }}</p>
-                  <ReviewStepRecord v-if="currentDraft?.stepScores && reviewContext.item && pointStep(entry.point)"
-                    :item="reviewContext.item" :draft="currentDraft" :index="entry.index" :disabled="submitting" impact-only
-                    :process-required="entry.point.process_required === true" />
-                  <details
-                    v-if="entry.point.required_elements.length || entry.point.deduction_rules.length"
-                    class="paper-rubric-details"
-                  >
-                    <summary>{{ imported ? '判定要点' : '评分要点' }}</summary>
+                  <h4 v-if="rubricParts.length > 1" class="paper-rubric-part__label">
+                    {{ part.label || part.partId }}
+                  </h4>
+                  <QuestionAnswerPreview v-if="part.reference.standard_answer || dedupedAnswers(part.reference).length"
+                    label="参考解答" :title="`${item.question_id} · 参考解答`">
                     <dl class="paper-rubric-fields">
-                      <template v-if="entry.point.required_elements.length">
-                        <dt>{{ entry.point.answer_kind === 'conditions' ? '判对条件' : '得分条件' }}</dt>
+                      <template v-if="part.reference.standard_answer">
+                        <dt>{{ part.points.some((entry) => entry.point.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</dt>
                         <dd>
-                          <QuestionHtmlBlock :text="entry.point.required_elements.join('；')" typeset-text />
+                          <QuestionHtmlBlock :text="part.reference.standard_answer" typeset-text />
                         </dd>
                       </template>
-                      <template v-if="entry.point.deduction_rules.length">
-                        <dt>扣分例外</dt>
+                      <template v-if="dedupedAnswers(part.reference).length">
+                        <dt>等价答案</dt>
                         <dd>
-                          <QuestionHtmlBlock :text="entry.point.deduction_rules.join('；')" typeset-text />
+                          <QuestionHtmlBlock :text="dedupedAnswers(part.reference).join('；')" typeset-text />
                         </dd>
                       </template>
                     </dl>
-                  </details>
-                </div>
-              </section>
+                  </QuestionAnswerPreview>
+                  <div
+                    v-for="entry in part.points"
+                    :key="`${entry.point.part_id}:${entry.point.step_id}`"
+                    class="paper-rubric-point"
+                  >
+                    <div class="paper-rubric-point__row">
+                      <span class="paper-rubric-point__goal">
+                        {{ stepNumber(entry.index) }}
+                        <QuestionHtmlBlock
+                          :text="entry.point.core_goal || entry.point.part_label"
+                          inline
+                          typeset-text
+                        />
+                        <i v-if="pointTag(entry.point).red" class="paper-list__red-tag">{{ pointTag(entry.point).label }}</i>
+                      </span>
+                      <span
+                        v-if="currentDraft?.stepScores && pointStep(entry.point)"
+                        class="paper-rubric-point__input"
+                      >
+                        <input
+                          :value="pointStep(entry.point)!.scoreText"
+                          type="text"
+                          inputmode="numeric"
+                          :aria-label="`第${entry.index + 1}步给分，满分${formatScore(entry.point.score)}`"
+                          :disabled="submitting"
+                          @input="updatePointScore(entry.point, $event)"
+                          @keydown.enter.prevent="submitReviewContext"
+                          @focus="selectScore"
+                          @click="selectScore"
+                        >
+                        <i>/ {{ formatScore(entry.point.score) }}</i>
+                      </span>
+                      <span v-else-if="!imported" class="paper-rubric-point__max">{{ formatScore(entry.point.score) }} 分</span>
+                    </div>
+                    <p
+                      v-if="pointStep(entry.point)?.recheck"
+                      class="paper-list__warning paper-rubric-point__recheck"
+                    >{{ pointStep(entry.point)!.recheck }}</p>
+                    <ReviewStepRecord v-if="currentDraft?.stepScores && reviewContext.item && pointStep(entry.point)"
+                      :item="reviewContext.item" :draft="currentDraft" :index="entry.index" :disabled="submitting" impact-only
+                      :process-required="entry.point.process_required === true" />
+                    <details
+                      v-if="entry.point.required_elements.length || entry.point.deduction_rules.length"
+                      class="paper-rubric-details"
+                    >
+                      <summary>{{ imported ? '判定要点' : '评分要点' }}</summary>
+                      <dl class="paper-rubric-fields">
+                        <template v-if="entry.point.required_elements.length">
+                          <dt>{{ entry.point.answer_kind === 'conditions' ? '判对条件' : '得分条件' }}</dt>
+                          <dd>
+                            <QuestionHtmlBlock :text="entry.point.required_elements.join('；')" typeset-text />
+                          </dd>
+                        </template>
+                        <template v-if="entry.point.deduction_rules.length">
+                          <dt>扣分例外</dt>
+                          <dd>
+                            <QuestionHtmlBlock :text="entry.point.deduction_rules.join('；')" typeset-text />
+                          </dd>
+                        </template>
+                      </dl>
+                    </details>
+                  </div>
+                </section>
+              </template>
+              <p
+                v-else-if="!reviewContext.rubric"
+                class="paper-list__muted"
+              >当前题没有可展示的评分标准</p>
             </template>
-            <p
-              v-else-if="!reviewContext.rubric"
-              class="paper-list__muted"
-            >当前题没有可展示的评分标准</p>
-          </template>
-          <template v-if="currentDraft">
-            <p v-if="currentDraft.stepNotice" class="paper-list__warning">{{ currentDraft.stepNotice }}</p>
-            <p v-if="currentDraft.stepScores" class="paper-list__total">
-              合计 {{ currentDraft.scoreText || '—' }} / {{ formatScore(item.max_score) }}
-            </p>
-            <p v-else class="paper-list__total">
-              <input
-                :value="currentDraft.scoreText"
-                type="text"
-                inputmode="numeric"
-                aria-label="教师最终分"
-                :aria-invalid="draftIssue !== null ? 'true' : 'false'"
-                :disabled="submitting"
-                @input="updateTotalScore"
-                @keydown.enter.prevent="submitReviewContext"
-                @focus="selectScore"
-                @click="selectScore"
-              >
-              <span>/ {{ formatScore(item.max_score) }} 分</span>
-            </p>
-            <p v-if="draftIssue" class="paper-list__warning">{{ draftIssue }}</p>
-            <p v-if="submitFailed === 'conflict'" class="paper-list__warning" role="alert">
-              这道题已在别处更新，草稿已保留。
-            </p>
-            <p v-else-if="submitFailed === 'error'" class="paper-list__warning" role="alert">
-              保存失败，草稿已保留，请重试。
-            </p>
-            <div class="paper-list__actions">
-              <AppButton
-                v-if="saveVisible"
-                variant="primary"
-                size="small"
-                :disabled="saveDisabled"
-                @click="submitReviewContext"
-              >{{ submitting ? '正在保存…' : currentDraft.dirty ? '保存' : '确认原分' }}</AppButton>
-              <AppButton
-                v-if="currentDraft.dirty"
-                variant="ghost"
-                size="small"
-                :disabled="submitting"
-                @click="resetDraft"
-              >撤销修改</AppButton>
-              <AppButton class="is-danger"
-                v-if="submitFailed === 'conflict'"
-                variant="ghost"
-                size="small"
-                @click="discardDraft"
-              >放弃草稿并重新读取</AppButton>
-            </div>
-          </template>
-          <AppButton
-            variant="secondary"
-            size="small"
-            @click="emit('review', item)"
-          >去复核页细看</AppButton>
-        </div>
+            <template v-if="currentDraft">
+              <p v-if="currentDraft.stepNotice" class="paper-list__warning">{{ currentDraft.stepNotice }}</p>
+              <p v-if="currentDraft.stepScores" class="paper-list__total">
+                合计 {{ currentDraft.scoreText || '—' }} / {{ formatScore(item.max_score) }}
+              </p>
+              <p v-else class="paper-list__total">
+                <input
+                  :value="currentDraft.scoreText"
+                  type="text"
+                  inputmode="numeric"
+                  aria-label="教师最终分"
+                  :aria-invalid="draftIssue !== null ? 'true' : 'false'"
+                  :disabled="submitting"
+                  @input="updateTotalScore"
+                  @keydown.enter.prevent="submitReviewContext"
+                  @focus="selectScore"
+                  @click="selectScore"
+                >
+                <span>/ {{ formatScore(item.max_score) }} 分</span>
+              </p>
+              <p v-if="draftIssue" class="paper-list__warning">{{ draftIssue }}</p>
+              <p v-if="submitFailed === 'conflict'" class="paper-list__warning" role="alert">
+                这道题已在别处更新，草稿已保留。
+              </p>
+              <p v-else-if="submitFailed === 'error'" class="paper-list__warning" role="alert">
+                保存失败，草稿已保留，请重试。
+              </p>
+              <div class="paper-list__actions">
+                <AppButton
+                  v-if="saveVisible"
+                  variant="primary"
+                  size="small"
+                  :disabled="saveDisabled"
+                  @click="submitReviewContext"
+                >{{ submitting ? '正在保存…' : currentDraft.dirty ? '保存' : '确认原分' }}</AppButton>
+                <AppButton
+                  v-if="currentDraft.dirty"
+                  variant="ghost"
+                  size="small"
+                  :disabled="submitting"
+                  @click="resetDraft"
+                >撤销修改</AppButton>
+                <AppButton class="is-danger"
+                  v-if="submitFailed === 'conflict'"
+                  variant="ghost"
+                  size="small"
+                  @click="discardDraft"
+                >放弃草稿并重新读取</AppButton>
+              </div>
+            </template>
+            <AppButton
+              variant="secondary"
+              size="small"
+              @click="emit('review', item)"
+            >去复核页细看</AppButton>
+          </div>
+        </Transition>
       </li>
     </ol>
   </div>

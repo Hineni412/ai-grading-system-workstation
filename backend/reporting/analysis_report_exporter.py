@@ -24,6 +24,7 @@ from typing import Any
 from PIL import Image
 
 from backend.reporting.analysis_report_prompts import (
+    PERSONAL_RESPONSE_FORMAT,
     PERSONAL_STUDENT_ALIAS,
     PERSONAL_SYSTEM_PROMPT,
     personal_output_token_limit,
@@ -32,7 +33,6 @@ from backend.answer_regions.answer_region_geometry import (
     answer_regions_with_template_source_sizes,
     scaled_region_bbox,
 )
-from backend.analysis_review_notes import load_session_notes, merge_session_notes
 from backend.error_causes import display_error_category
 from backend.files.storage_ledger import track_storage_paths
 from backend.model_profiles.content_generation import (
@@ -133,87 +133,178 @@ def _question_display_label(question_id: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _personal_work_status(record: StudentQuestionRecord) -> str:
+    """只用明确的作答记录分组；零分以及“空白或无有效过程”均可能有笔迹。"""
+    blank_values = {"blank", "empty", "unanswered", "空白", "未作答", "未答", "本题未作答", "本小问未作答"}
+    unreadable = {"unclear", "uncertain", "unknown", "无法辨认", "无法识别", "不清楚", "无法判断", "无有效作答"}
+    observations = [s.strip(" 。.").lower() for s in re.split("[；;]", record.student_answer) if s.strip(" 。.")]
+    explicit_blank = bool(observations) and all(s in blank_values for s in observations)
+    if record.score == 0 and _real_teacher_comment(record).strip(" 。.").lower() in blank_values:
+        return "blank"
+    if record.answer_state in {"uncertain", "discarded_only"}:
+        return "unknown"
+    if record.answer_state == "blank":
+        return "blank" if record.score == 0 and (not observations or explicit_blank) else "unknown"
+    if explicit_blank:
+        return "blank" if record.score == 0 and record.answer_state != "clear" else "unknown"
+    if record.answer_state == "blank_or_no_valid_work" or any(s in unreadable for s in observations):
+        return "unknown"
+    if observations:
+        return "attempted"
+    if record.score == 0 and record.error_summary.strip().lower() in blank_values and record.answer_state != "clear":
+        return "blank"
+    if any(step.get("achievement") in {"full", "equivalent", "partial"} for step in record.scoring_steps):
+        return "attempted"
+    return "unknown"
+
+
+def _personal_class_comparison(data: SessionAnalysisData) -> dict[str, Any]:
+    # 班级人数用可对账的完整成绩数，出勤表还可能包含无可用成绩的学生。
+    expected = {q.question_id: q.max_score for q in data.questions if q.max_score > 0}
+    if not data.class_name or not expected or not math.isclose(sum(expected.values()), data.full_score):
+        return {}
+    scores = [
+        s.student_score for s in data.students if s.class_name == data.class_name
+        and {r.question_id: r.max_score for r in s.records if r.max_score > 0} == expected
+        and math.isclose(sum(r.score for r in s.records if r.max_score > 0), s.student_score, abs_tol=1e-6)
+    ]
+    return {"n": len(scores), "avg": round(statistics.mean(scores), 2),
+            "median": statistics.median(scores)} if scores else {}
+
+
+def _personal_step_evidence(record: StudentQuestionRecord) -> list[dict[str, Any]]:
+    result = []
+    for step in record.scoring_steps:
+        row = {k: step[k] for k in ("step_id", "part_id", "achievement", "score_awarded",
+                                    "core_goal", "max_score", "carried_error_from", "learning_impact")
+               if step.get(k) is not None}
+        if step.get("deduction_source") == "teacher":
+            if step.get("teacher_note"):
+                row["teacher_note"] = step["teacher_note"]
+        elif step.get("deduction_source") != "none":
+            row.update({k: step[k] for k in ("reason", "student_evidence", "missing_or_error")
+                        if step.get(k)})
+        result.append(row)
+    return result
+
+
 def build_personal_payload(
     data: SessionAnalysisData,
     student: StudentReportData,
+    *,
+    class_comparison: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     info_by_qid = {info.question_id: info for info in data.questions}
     questions: list[dict[str, Any]] = []
+    total: dict[str, Any] = {}
+    by_type: dict[str, dict] = {}
+    by_rate: dict[str, dict] = {}
+    lost_by_status: dict[str, dict] = {}
+    tagged_losses: dict[str, float] = {}
     for record in student.records:
-        info = info_by_qid.get(record.question_id)
-        class_rate = info.class_rate if info is not None else None
-        direct_knowledge = data.knowledge_backfill.get(
-            record.question_id,
-            data.knowledge_backfill.get(parent_question_id(record.question_id), []),
-        )
-        item: dict[str, Any] = {
-            "question_id": record.question_id,
-            "display_label": _question_display_label(record.question_id),
-            "type": record_type_label(record, info),
-            "max_score": record.max_score,
-            "score": record.score,
-            "class_rate": round(class_rate, 4) if class_rate is not None else None,
-            "lost": record.lost,
-            "direct_knowledge": direct_knowledge,
-            "part_assessment": data.question_assessments.get(record.question_id),
-        }
+        if record.max_score <= 0:
+            continue
+        qid = record.question_id
+        info = info_by_qid.get(qid)
+        kind = record_type_label(record, info) or "unknown"
+        rate = info.class_rate if info and data.class_name == student.class_name else None
+        band = "无数据"
+        if rate is not None:
+            band = "低于50%" if rate < 0.5 else "至少50%"
+        groups = [total, by_type.setdefault(kind, {}), by_rate.setdefault(band, {})]
         if record.lost:
-            focus: dict[str, list[str]] = {"topics": [], "skills": []}
-            for entry in direct_knowledge:
-                label = str(entry.get("label") or entry.get("path") or "")
-                label = label.replace("|", "｜").split("｜")[-1].strip()
-                is_skill = label.startswith("技能·") or str(
-                    entry.get("stable_key") or ""
-                ).startswith("sk_")
-                label = label.removeprefix("技能·")
-                labels = focus["skills" if is_skill else "topics"]
-                if label and has_cjk(label) and label not in labels:
-                    labels.append(label)
+            state = _personal_work_status(record)
+            groups.append(lost_by_status.setdefault(state, {}))
+        for group in groups:
+            group["count"] = group.get("count", 0) + 1
+            group["score"] = group.get("score", 0) + record.score
+            group["full_score"] = group.get("full_score", 0) + record.max_score
+            group["lost_points"] = group.get("lost_points", 0) + record.lost_points
+
+        focus = []
+        seen_tags = set()
+        for tag in data.knowledge_backfill.get(qid, []):
+            label = str(tag.get("label") or tag.get("path") or "").replace("|", "｜").split("｜")[-1].strip()
+            if not label or not has_cjk(label):
+                continue
+            if label not in focus:
+                focus.append(label)
+            path = tag.get("path") or label
+            if record.lost and path not in seen_tags:
+                tagged_losses[path] = tagged_losses.get(path, 0) + record.lost_points
+                seen_tags.add(path)
+        item = {"question_id": qid, "display_label": _question_display_label(qid), "type": kind,
+                "score": record.score, "max_score": record.max_score, "lost": record.lost}
+        if focus:
             item["knowledge_focus"] = focus
-            item["stem_summary"] = (
-                info.stem_summary if info is not None and info.stem_summary else record.question_id
-            )
-            item["canonical_answer"] = (
-                info.canonical_answer if info is not None else ""
-            )
-            item["student_answer"] = record.student_answer or None
-            item["question_text"] = info.question_text if info is not None else ""
-            item["reference_analysis"] = info.reference_analysis if info is not None else ""
-            item["grading_record"] = {
-                "deduction_reason": record.deduction_reason or None,
-                "error_category": display_error_category(record.error_category) or None,
-                "error_summary": record.error_summary or None,
-                "secondary_errors": record.secondary_errors,
-                "evidence_steps": record.evidence_steps,
-                "missing_steps": record.missing_steps,
-                "teacher_confirmed": record.teacher_confirmed,
-                "teacher_comment": record.teacher_comment or None,
-            }
+        if record.lost:
+            item["work_status"] = state
+            if rate is not None:
+                item["class_rate"] = round(rate, 4)
+                item["class_attempts"] = info.attempts
+            if info:
+                item["stem"] = info.question_text or info.stem_summary
+                if info.canonical_answer and len(info.canonical_answer) <= 160:
+                    item["canonical_answer"] = info.canonical_answer
+            assessment = data.question_assessments.get(qid) or {}
+            if assessment.get("part_difficulty") is not None and assessment.get("difficulty_source") not in (None, "", "unknown"):
+                item["difficulty"] = {k: assessment[k] for k in ("part_difficulty", "difficulty_source")}
+            if record.student_answer.strip(" ；;"):
+                item["student_answer"] = record.student_answer
+            if comment := _real_teacher_comment(record):
+                item["teacher_comment"] = comment
+            if steps := _personal_step_evidence(record):
+                item["step_source"] = "教师逐步确认" if record.teacher_confirmed else "批改记录"
+                item["scoring_steps"] = steps
+            elif not record.teacher_confirmed:
+                item["grading_record"] = {k: value for k, value in (
+                    ("deduction_reason", record.deduction_reason), ("error_summary", record.error_summary),
+                    ("evidence_steps", record.evidence_steps), ("missing_steps", record.missing_steps),
+                ) if value}
         questions.append(item)
+    reconciled = math.isclose(total.get("score", 0), student.student_score, abs_tol=1e-6) and math.isclose(
+        total.get("full_score", 0), data.full_score, abs_tol=1e-6)
+    profile = {"record_totals": total, "matches_official_total": reconciled, "by_type": by_type,
+               "by_class_rate": by_rate, "lost_by_work_status": lost_by_status,
+               "overlapping_tag_losses": tagged_losses}
+    if reconciled and data.class_name and data.class_name == student.class_name:
+        comparison = _personal_class_comparison(data) if class_comparison is None else class_comparison
+        if comparison and {r.question_id: r.max_score for r in student.records if r.max_score > 0} == {
+            q.question_id: q.max_score for q in data.questions if q.max_score > 0
+        }:
+            profile["class_comparison"] = {
+                **comparison,
+                "difference_from_avg": round(student.student_score - comparison["avg"], 2),
+                "difference_from_median": round(student.student_score - comparison["median"], 2),
+            }
     return {
-        "exam": {
-            "title": data.session_name,
-            "class_name": data.class_name,
-            "subject": data.subject,
-            "full_score": data.full_score,
-            "graded_at": student.graded_at,
-        },
-        "student": {
-            "alias": PERSONAL_STUDENT_ALIAS,
-            "total_score": student.student_score,
-            "class_stats": {
-                "n": data.present,
-                "avg": data.stats["avg"],
-                "median": data.stats["median"],
-                "max": data.stats["max"],
-                "min": data.stats["min"],
-                "rank": student.rank,
-            },
-            "small_sample": data.small_sample,
-        },
+        "exam": {"title": data.session_name, "subject": data.subject, "full_score": data.full_score},
+        "student": {"alias": PERSONAL_STUDENT_ALIAS, "total_score": student.student_score},
+        "score_profile": profile,
         "questions": questions,
-        "knowledge_statistics_note": "知识点按可匹配的小问直接考查范围统计；小问难度是公式难度，得分率是本次考试表现，均不能直接当作当前掌握度。综合小问的失分不能推断为其中每个知识点或步骤都不会。",
     }
+
+
+def _validate_personal_question_ids(narrative: dict[str, Any], lost_ids: set[str]) -> None:
+    analyses = narrative.get("question_analyses")
+    if not isinstance(analyses, list):
+        raise ValueError("个人报告缺少逐题分析清单")
+    seen = set()
+    for item in analyses:
+        qid = item.get("question_id") if isinstance(item, dict) else None
+        if not isinstance(qid, str) or qid not in lost_ids:
+            raise ValueError("逐题分析引用了本次失分记录以外的题号")
+        if qid in seen:
+            raise ValueError(f"逐题分析重复返回题号 {qid}")
+        seen.add(qid)
+    if missing := lost_ids - seen:
+        raise ValueError("逐题分析缺少失分题号 " + "、".join(sorted(missing)))
+    problems = narrative.get("problems")
+    for problem in problems if isinstance(problems, list) else ():
+        if isinstance(problem, dict) and "question_ids" in problem:
+            refs = problem["question_ids"]
+            if not isinstance(refs, list) or any(not isinstance(qid, str) or qid not in lost_ids for qid in refs):
+                raise ValueError("总体问题引用了无效的失分题号")
 
 
 def record_type_label(
@@ -708,6 +799,16 @@ def _personal_image_inputs(
         })
 
     lost = [record for record in student.records if record.lost]
+    # 两面概览先占位，较大的独立作答图按失分优先顺序保留。
+    for page, label in (("front", "正面"), ("back", "反面")):
+        raw_path = (paper_context or {}).get(f"{page}_image")
+        blob = _crop_region_jpeg(_resolve_page_image(raw_path, data_root), None, max_width=1200) if raw_path else None
+        if blob:
+            append(blob, kind="student_overview", label=f"学生答卷{label}概览",
+                   question_ids=[r.question_id for r in student.records])
+        else:
+            student.material_notes.append(f"缺少答卷{label}概览。")
+
     for key, shot in shots.items():
         parent = shot.get("parent_question_id") or key
         region_id = shot.get("region_question_id") or parent
@@ -726,34 +827,27 @@ def _personal_image_inputs(
             kind="student_work", label=f"{_question_display_label(region_id)}学生作答原图",
             question_ids=question_ids,
         )
+    photographed = {qid for entry in image_map if entry["kind"] == "student_work" for qid in entry["question_ids"]}
+    missing = [record.question_id for record in lost if record.question_id not in photographed]
+    if missing:
+        student.material_notes.append("缺少可定位到题位的作答详图：" + "、".join(missing))
     info_by_qid = {info.question_id: info for info in data.questions}
     for record in lost:
         info = info_by_qid.get(record.question_id)
         if info is None:
             continue
-        for role, blob in info.reference_images:
-            append(
-                blob, kind=f"reference_{role}",
-                label=f"{_question_display_label(parent_question_id(record.question_id))}{'原题及题图' if role == 'question' else '参考答案解析'}",
-                question_ids=[record.question_id],
-            )
-    # The overview supplies distribution context, not a record of working time.
-    for page, label in (("front", "正面"), ("back", "反面")):
-        raw_path = str((paper_context or {}).get(f"{page}_image") or "")
-        if not raw_path:
+        stem = info.question_text.strip()
+        needs_figure = not stem or re.search(
+            r"\[图(?:片)?\]|如图|下[列面]?图|图[中示象像形]|图\s*[①②③1-9]|所示|见图", stem)
+        if not needs_figure:
             continue
-        uri = _crop_region_data_uri(
-            _resolve_page_image(raw_path, data_root), None,
-            max_width=1200,
-        )
-        if uri is not None:
-            append(
-                base64.b64decode(uri.split(",", 1)[1]), kind="student_overview",
-                label=f"学生答卷{label}概览，仅用于观察全卷作答分布",
-                question_ids=[record.question_id for record in student.records],
-            )
-    if not any(item["kind"].startswith("student_") for item in image_map):
-        student.material_notes.append("未取得该生可读取的答卷图片；缺少作答文字不代表空白，不能推断未作答原因。")
+        figures = [blob for role, blob in info.reference_images if role == "question"]
+        for blob in figures:
+            append(blob, kind="reference_question",
+                   label=f"{_question_display_label(record.question_id)}题图",
+                   question_ids=[record.question_id])
+        if not figures:
+            student.material_notes.append(f"{record.question_id}缺少题图或完整文字，只依据已有作答反馈。")
     return images, image_map
 
 
@@ -835,6 +929,8 @@ border:1px solid var(--line);border-radius:10px;padding:8px 10px;text-align:cent
 text-align:center;cursor:pointer;position:relative;font-family:inherit}
 .qcell .qn{display:block;font-size:13px;font-weight:700}
 .qcell .qs{display:block;font-size:11px;color:var(--muted)}
+.teacher-score-change{font-size:11px;font-weight:600;color:var(--accent)}
+.qcell .teacher-score-change{display:block;font-size:10px}
 .qcell .sym{position:absolute;left:4px;top:3px;font-size:11px;line-height:1}
 .qcell .hard{position:absolute;right:3px;top:2px;font-size:9px;color:var(--warn);line-height:1}
 .qcell.full{border-color:#bfe3d2;background:var(--good-soft)} .qcell.full .sym{color:var(--good)}
@@ -938,8 +1034,6 @@ padding:0 5px;border-radius:4px 4px 4px 0;color:#fff}
 .feedback,.solution,.revision{margin:10px 0}
 .solution{border-left:3px solid #b8cde9;padding:2px 12px}
 .solution ol{margin:4px 0;padding-left:22px}
-.review-note{background:#fff7e8;border-left:3px solid #e9972d;padding:8px 12px;margin:10px 0}
-.review-note b{color:#a45b00}
 .compact-analysis details{margin:8px 0;color:#475569}
 .compact-analysis summary{cursor:pointer;color:var(--accent)}
 .aidraft{margin-top:10px;background:var(--warn-soft);border:1px dashed #f5d08c;border-radius:8px;
@@ -987,6 +1081,28 @@ padding:4px 12px;border:0;background:var(--gray-soft);color:var(--ink);cursor:po
 padding:14px 16px;color:var(--good);font-size:14px}
 /* F 附录 */
 details.appendix summary{cursor:pointer;font-size:13px;color:var(--accent)}
+@media screen and (prefers-reduced-motion:no-preference){
+ @supports (interpolate-size:allow-keywords) and selector(details::details-content){
+  details::details-content{display:flow-root;block-size:0;overflow:clip;interpolate-size:allow-keywords;
+  transition:block-size 100ms ease-in-out,content-visibility 100ms allow-discrete,overflow 100ms step-start allow-discrete}
+  details:not([open])::details-content{interactivity:inert}
+  details[open]::details-content{block-size:auto;overflow:visible;
+  transition-duration:160ms;transition-timing-function:ease-in-out,ease,step-end}
+ }
+ @supports (transition-behavior:allow-discrete){
+  .psheet,.psheet-backdrop{--report-disclosure-duration:160ms;
+  transition:display var(--report-disclosure-duration) allow-discrete,
+  opacity var(--report-disclosure-duration) ease-in-out,translate var(--report-disclosure-duration) ease-in-out}
+  .psheet{--report-sheet-offset:100% 0;translate:0 0}
+  .psheet[hidden],.psheet-backdrop[hidden]{--report-disclosure-duration:100ms;opacity:0;interactivity:inert}
+  .psheet[hidden]{translate:var(--report-sheet-offset)}
+  @starting-style{
+   .psheet:not([hidden]),.psheet-backdrop:not([hidden]){opacity:0}
+   .psheet:not([hidden]){translate:var(--report-sheet-offset)}
+  }
+  @media (max-width:560px){.psheet{--report-sheet-offset:0 100%}}
+ }
+}
 .qcard{border:1px solid var(--line);border-left:4px solid var(--bad);border-radius:10px;
 padding:14px 16px;margin:12px 0}
 .qcard .head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;
@@ -1239,39 +1355,61 @@ def _narrative_text(value: object) -> str:
     return str(value or "").strip()
 
 
-def _collect_review_notes(
-    narrative: dict[str, Any] | None,
-    student: StudentReportData,
-    info_by_qid: dict[str, QuestionInfo],
-    lock_revisions: dict[tuple[int, str], int],
-) -> list[dict[str, Any]]:
-    """从一条个人叙述中收集"建议核对"条目，附带生成时的教师复核锁修订号。"""
-    items: list[dict[str, Any]] = []
-    for item in _narrative_items(narrative, "question_analyses"):
-        if not isinstance(item, dict):
+_REPORT_SCORE_DISPUTE = re.compile(
+    r"(?:请[与和]?|待|需(?:要)?|须|建议|交由|由|找|联系)\s*(?:任课)?(?:教师|老师)"
+    r"\s*(?:先|进一步|重新|再(?:次)?|人工)?\s*(?:核对|复核|核查|核实|确认)"
+    r"|(?:教师|老师)\s*(?:仍|还)?需(?:要)?\s*(?:进一步|重新|再)?(?:核对|复核|核查|核实|确认)"
+    r"|(?:AI|模型|系统|阅卷)\s*(?:有|可能|疑似)?\s*(?:误判|错判|误扣)"
+    r"|(?:教师|老师)(?:已|经)?复核(?:改分|调整分数)"
+    r"|(?:评分|判分|批改|扣分|给分)(?:理由|依据|记录|结果)?(?:存疑|有误|有疑点|有争议)"
+    r"|(?:评分|判分|批改|扣分|给分)(?:理由|依据|记录|结果)?(?:与|和)(?:原卷|卷面|实际作答)"
+    r".{0,8}(?:冲突|矛盾|不符|不一致)",
+    re.IGNORECASE,
+)
+_REPORT_PENDING_CHECK = re.compile(
+    r"(?:待|有待)(?:进一步|人工)?(?:核对|复核|核查|核实|确认)"
+    r"|(?:请|仍?需(?:要)?|须|建议)(?:先|再|进一步)?(?:口述|当面|结合原卷)(?:核对|核实|确认)"
+    r"|(?:请|仍?需(?:要)?|须|建议)(?:先|再|进一步)?(?:核对|复核|核实)(?:原卷|得分|扣分|成绩|未作答原因)"
+    r"|(?:原因|情况|依据)(?:尚|还|仍)?(?:不明|不详|无法确认|需确认)"
+)
+_REPORT_BLANK_REASON = re.compile(
+    r"(未作答|未完成|空白|漏答)(?:的)?原因(?:还|仍)?"
+    r"(?:待(?:进一步|人工)?(?:核对|核查|核实|确认)|不明|不详|无法确认)"
+)
+
+
+def _personal_report_text(text: str) -> str:
+    """兼容旧 AI 文案，保留可读的作答事实，略去待办和评分争议。"""
+    if not (_REPORT_SCORE_DISPUTE.search(text) or _REPORT_PENDING_CHECK.search(text)):
+        return text
+    parts = re.split(r"([。！？；\n])", text)
+    kept = []
+    for index in range(0, len(parts), 2):
+        sentence = parts[index]
+        if _REPORT_SCORE_DISPUTE.search(sentence):
             continue
-        note = _narrative_text(item.get("review_note"))
-        if not note:
-            continue
-        raw = _narrative_text(item.get("question_id"))
-        question_id = resolve_known_question_id(raw, info_by_qid) or raw
-        if not question_id:
-            continue
-        items.append(
-            {
-                "student_id": int(student.student_id),
-                "student_code": student.student_code,
-                "student_name": student.student_name,
-                "class_name": student.class_name,
-                "question_id": question_id,
-                "display_label": _question_display_label(question_id),
-                "note": note,
-                "lock_revision": lock_revisions.get(
-                    (int(student.student_id), question_id), 0
-                ),
-            }
-        )
-    return items
+        sentence = _REPORT_BLANK_REASON.sub(r"\1", sentence)
+        sentence = "，".join(
+            clause for clause in sentence.split("，") if not _REPORT_PENDING_CHECK.search(clause)
+        ).strip(" ，：:、")
+        if sentence:
+            punctuation = parts[index + 1] if index + 1 < len(parts) else ""
+            kept.append(sentence + punctuation)
+    return "".join(kept)
+
+
+def personal_report_narrative(narrative: dict[str, Any]) -> dict[str, Any]:
+    """返回学生报告使用的内容，不改写已保存的旧报告。"""
+    def clean(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: clean(item) for key, item in value.items() if key != "review_note"}
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, str):
+            return _personal_report_text(value)
+        return value
+
+    return clean(narrative)
 
 
 def _knowledge_rows(
@@ -1604,10 +1742,7 @@ def _question_analysis_html(item: dict[str, Any] | None, *, include_feedback: bo
         text for key in ("observation", "possible_cause", "analysis")
         if (text := _narrative_text(item.get(key)))
     ))) if include_feedback else ""
-    review = _narrative_text(item.get("review_note"))
     body = f'<div class="feedback"><b>本题反馈</b>{_report_paragraphs(feedback)}</div>' if feedback else ""
-    if review:
-        body += f'<div class="review-note"><b>报告分析提示 · 建议核对</b>{_report_paragraphs(review)}</div>'
     steps = _narrative_items(item, "solution_steps")
     if steps:
         label = "参考解法" if item.get("solution_source") == "reference" else "AI 参考解法"
@@ -2312,6 +2447,7 @@ def _objective_answers_html(record: StudentQuestionRecord, info: QuestionInfo | 
 _TEACHER_COMMENT_PLACEHOLDERS = frozenset(
     {REVIEW_CONFIRMED_REASON, "教师已确认", "教师已确认最终分", "已复核"}
 )
+_TEACHER_SCORE_CHANGE = '<span class="teacher-score-change">教师复核改分</span>'
 
 
 def _real_teacher_comment(record: StudentQuestionRecord) -> str:
@@ -2389,7 +2525,7 @@ def _stem_block_html(info: QuestionInfo | None, fallback: str, title: str) -> st
 
 def _wrong_way_text(row: dict[str, Any]) -> str:
     """单行错因的报告用词：错法名，无错法名时用错误大类。"""
-    return str(row.get("pattern") or row.get("category") or "").strip()
+    return _personal_report_text(str(row.get("pattern") or row.get("category") or "")).strip()
 
 
 _STEP_REASON_BOILERPLATE_RE = re.compile(r"^按.{0,8}(?:有效)?步骤给分[。.]?$")
@@ -2438,7 +2574,8 @@ def _question_detail_template(
     if avg is not None:
         head_parts.append(f"全班平均 {fmt_num(round(avg, 1))}")
     head = " · ".join(head_parts)
-    body = [f'<div class="qdetail-box"><div class="qd-head">{esc(head)}</div>']
+    change = f' · {_TEACHER_SCORE_CHANGE}' if record.teacher_score_changed else ""
+    body = [f'<div class="qdetail-box"><div class="qd-head">{esc(head)}{change}</div>']
     if review_links:
         body.append(_personal_review_link(record.question_id))
     errline_parts = []
@@ -2456,6 +2593,7 @@ def _question_detail_template(
     objective = _objective_question(info)
     if objective:
         body.append(_objective_answers_html(record, info))
+    analysis = analysis if record.lost else None
     feedback = _narrative_text((analysis or {}).get("feedback"))
     top_feedback = bool(record.lost and feedback)
     if top_feedback:
@@ -2512,22 +2650,22 @@ def _step_list_html(
     for index, step in enumerate(steps):
         state = str(step.get("state") or "")
         met = state == "met"
+        if state == "uncertain":
+            continue
         goal = _report_inline_math(str(step.get("goal") or ""))
         max_score = step.get("max_score")
         score_text = f"（{fmt_num(max_score)}分）" if max_score is not None else ""
         note = ""
         if not met:
             parts = []
-            brief = str(step.get("brief") or "").strip()
-            reason = str(step.get("reason") or "").strip()
+            brief = _personal_report_text(str(step.get("brief") or "")).strip()
+            reason = _personal_report_text(str(step.get("reason") or "")).strip()
             if brief:
                 parts.append(brief)
             elif reason and not _STEP_REASON_BOILERPLATE_RE.match(reason):
                 parts.append(reason)
             if state == "carried":
                 parts.append("受前一步影响")
-            elif state == "uncertain":
-                parts.append("AI 判不准")
             if not step.get("box"):
                 parts.append("（卷面未找到这一步）")
             note = "；".join(part for part in parts if part)
@@ -2538,7 +2676,7 @@ def _step_list_html(
             f'{number} <span class="goal">{goal}</span> <span class="score">{esc(score_text)}</span>'
             f'{note_html}</div>'
         )
-    return f'<dt>{esc(title)}</dt><dd><div class="steplist">{"".join(rows)}</div></dd>'
+    return f'<dt>{esc(title)}</dt><dd><div class="steplist">{"".join(rows)}</div></dd>' if rows else ""
 
 
 def _lost_appendix_html(
@@ -2968,12 +3106,17 @@ def _personal_report_opening(
         sym = {"full": "✓", "part": "△", "zero": "✗", "blank": "—"}[status]
         hard = info is not None and info.class_rate is not None and info.class_rate < 0.5
         any_hard = any_hard or hard
+        change = (
+            '<span class="teacher-score-change" title="教师复核改分">教师改分</span>'
+            if record.teacher_score_changed else ""
+        )
         cells.append(
             f'<button type="button" class="qcell {status}" data-q="{esc(record.question_id)}" '
             f'aria-expanded="false"><span class="sym">{sym}</span>'
             f'{"<span class=hard>▲</span>" if hard else ""}'
             f'<span class="qn">{esc(_question_cell_label(record.question_id))}</span>'
-            f'<span class="qs">{fmt_num(record.score)}/{fmt_num(record.max_score)}</span></button>'
+            f'<span class="qs">{fmt_num(record.score)}/{fmt_num(record.max_score)}</span>'
+            f'{change}</button>'
         )
     legend_html = " · ".join(
         f'<span class="psw {cls}"><i></i>{esc(label)} {counts[key]}</span>'
@@ -3263,7 +3406,7 @@ def _personal_report_details(
 {card_portrait}
 {card_f}
 <footer>
-<p>标“{esc(AI_DISCLAIMER)}”的内容由 AI 辅助生成，有疑问请联系任课老师；班级对比只用匿名统计。{time_label}：{esc(generated_at)}。</p>
+<p>标“{esc(AI_DISCLAIMER)}”的内容由 AI 辅助生成。班级对比只用匿名统计。{time_label}：{esc(generated_at)}。</p>
 </footer>
 </div>
 {_shot_sources_html(remaining_sources)}
@@ -3284,12 +3427,12 @@ def _personal_report_details(
 
 def render_saved_narrative(narrative: dict[str, Any], *, title: str, owner: str,
                            session_name: str, generated_at: str | None = None) -> str:
-    """没有当前成绩时展示保存的正文，保留旧正文中全部字段。"""
+    """没有当前成绩时展示适用于学生的保存正文。"""
     labels = {'strengths': '已掌握的内容', 'problems': '需要关注', 'suggestions': '训练建议',
               'question_analyses': '逐题分析', 'key_findings': '主要发现', 'common_issues': '共性问题',
               'student_notes': '学生情况', 'grouping_advice': '分组建议', 'summary': '分析说明',
               'title': '主题', 'detail': '说明', 'feedback': '作答分析', 'question_id': '题号',
-              'review_note': '建议核对', 'parent_summary': '学习情况', 'first_action': '先做什么',
+              'parent_summary': '学习情况', 'first_action': '先做什么',
               'completion_check': '完成要求', 'full_solution': '完整解答', 'solution_steps': '解题步骤',
               'parent_help': '家长协助', 'timeframe': '时间安排'}
     def content(value):
@@ -3337,7 +3480,6 @@ class AnalysisReportGenerator:
         self._llm_client_resolved = False
         self._input_sampled_at: str | None = None
         # 最近一次个人报告导出写入集中提示清单后的条目总数（无 reports_dir 时为 0）。
-        self.last_review_note_count = 0
         self.last_personal_summary = dict(generated=0, failed=0, skipped=0)
         self.last_personal_files = {}
         self.last_personal_missing = []
@@ -3383,7 +3525,7 @@ class AnalysisReportGenerator:
         self,
         *,
         prompt: str,
-        max_tokens: int,
+        max_output_tokens: int,
         image_blobs: list[bytes] | None = None,
     ) -> dict[str, Any] | None:
         """恰好调用 1 次模型；写回 PersonalReportStore 由调用方在主线程完成。"""
@@ -3391,20 +3533,20 @@ class AnalysisReportGenerator:
         if client is None:
             return None
         try:
-            options = {"temperature": 0.3, "max_tokens": max_tokens}
+            options = {"max_output_tokens": max_output_tokens}
             if image_blobs:
                 narrative = client.json_from_images_once(
                     prompt, image_blobs,
                     use_config_client=True,
-                    extra_kwargs=options,
+                    extra_kwargs=options, response_format=PERSONAL_RESPONSE_FORMAT,
                 )
             else:
-                narrative = client.json_from_text(prompt, extra_kwargs=options)
+                narrative = client.json_from_text(prompt, extra_kwargs=options, response_format=PERSONAL_RESPONSE_FORMAT)
         except Exception as exc:
             logging.getLogger(__name__).warning(
                 "optional operation unavailable: _narrative (%s)", type(exc).__name__,
             )
-            # 模型超时/解析失败：本地修复仍失败则降级，不暗中重发（已确认偏差）。
+            # 超时或返回不符合报告结构时，交给报告流程处理本次失败。
             return None
         return narrative if isinstance(narrative, dict) else None
 
@@ -3505,9 +3647,11 @@ class AnalysisReportGenerator:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         used_names: set[str] = set()
         report_files: list[Path] = []
+        groups = split_session_analysis_by_class(data)
+        class_comparisons = {name: _personal_class_comparison(group) for name, group in groups.items()}
         scoped_students = [
             (group, student)
-            for group in split_session_analysis_by_class(data).values()
+            for group in groups.values()
             for student in group.students
             if student_ids is None or student.student_id in student_ids
         ]
@@ -3560,23 +3704,6 @@ class AnalysisReportGenerator:
         histories = _load_student_histories(
             self.repositories, session_data, self.data_root
         )
-        # "建议核对"提示集中存档：与教师复核锁的修订号对账，导出后可在
-        # 成绩中心集中查看并跳转复核。
-        note_info_by_qid = {info.question_id: info for info in session_data.questions}
-        lock_revisions: dict[tuple[int, str], int] = {}
-        if self.reports_dir is not None:
-            for lock in self.repositories.reviews.list_teacher_score_locks(
-                session_data.session_id
-            ):
-                key = (
-                    int(lock.get("student_id") or 0),
-                    str(lock.get("question_id") or ""),
-                )
-                lock_revisions[key] = max(
-                    lock_revisions.get(key, 0), int(lock.get("revision") or 0)
-                )
-        review_note_items: list[dict[str, Any]] = []
-        updated_student_ids: set[int] = set()
         # 错因整理产物：本场学生×题记录 + 历次同类/同错法场次索引。
         # 未整理的题不返回记录，报告相应位置不显示错误类型。
         error_state: dict[str, Any] = {}
@@ -3616,13 +3743,13 @@ class AnalysisReportGenerator:
             images, image_map = ([], []) if cached is not None else _personal_image_inputs(
                 data, student, shots, paper_context, self.data_root,
             )
-            payload = build_personal_payload(data, student)
+            payload = build_personal_payload(data, student, class_comparison=class_comparisons[student.class_name])
             payload["image_map"] = image_map
             payload["material_notes"] = student.material_notes
             future = executor.submit(lambda value=cached: value) if cached is not None else executor.submit(
                 self._narrative,
                 prompt=build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload),
-                max_tokens=personal_output_token_limit(sum(record.lost for record in student.records)),
+                max_output_tokens=personal_output_token_limit(),
                 image_blobs=images,
             )
             filename = (
@@ -3660,12 +3787,26 @@ class AnalysisReportGenerator:
                     history_index = history_error_index.get(student.student_id)
                     error_history = history_index or None
                     narrative = future.result()
+                    if narrative is not None and not from_store:
+                        lost_ids = {record.question_id for record in student.records if record.lost}
+                        try:
+                            _validate_personal_question_ids(narrative, lost_ids)
+                            for item in narrative["question_analyses"]:
+                                for field in ("solution_steps", "solution_source", "full_solution"):
+                                    item.pop(field, None)
+                        except ValueError as error:
+                            self.last_personal_missing.append(dict(student_id=student.student_id,
+                                student_name=student.student_name, student_code=student.student_code,
+                                class_name=student.class_name, reason=str(error)))
+                            narrative = None
                     attempt_failed = narrative is None and not from_store
                     stored_entry = previous_by_student.get(student.student_id)
                     if cancel_check is not None:
                         cancel_check()
                     if attempt_failed:
                         narrative = (stored_entry or {}).get("narrative")
+                    if isinstance(narrative, dict):
+                        narrative = personal_report_narrative(narrative)
                     if (
                         personal_store is not None
                         and narrative_mode == "generate"
@@ -3686,19 +3827,10 @@ class AnalysisReportGenerator:
                                 "could not save generated personal report", exc_info=True)
                             attempt_failed = True
                             narrative = (stored_entry or {}).get("narrative")
+                            if isinstance(narrative, dict):
+                                narrative = personal_report_narrative(narrative)
                     outcome = "failed" if attempt_failed else ("skipped" if from_store else "generated")
                     self.last_personal_summary[outcome] += 1
-                    if (self.reports_dir is not None and narrative_mode == "generate"
-                            and not attempt_failed and not from_store and narrative is not None):
-                        updated_student_ids.add(student.student_id)
-                        review_note_items.extend(
-                            _collect_review_notes(
-                                narrative,
-                                student,
-                                note_info_by_qid,
-                                lock_revisions,
-                            )
-                        )
                     from backend.files.session_originals import originals_state
                     try:
                         display_assets: dict = {}
@@ -3735,13 +3867,6 @@ class AnalysisReportGenerator:
                         cancel_check()
 
         data = session_data
-
-        if self.reports_dir is not None and narrative_mode == 'generate':
-            if updated_student_ids:
-                self.last_review_note_count = merge_session_notes(self.reports_dir, data.session_id,
-                    items=review_note_items, scoped_student_ids=updated_student_ids)
-            else:
-                self.last_review_note_count = len((load_session_notes(self.reports_dir, data.session_id) or {}).get('items') or [])
 
         if html_only:
             return staging_subdir
@@ -3928,17 +4053,19 @@ def build_analysis_preflight(
         # 预估只统计文字提示词。题图和公式预览在实际报告渲染时读取。
         enrich_personal_questions(repositories, data, None, include_images=False, include_markup=False)
     personal_store = PersonalReportStore(reports_dir)
+    groups = split_session_analysis_by_class(data)
+    class_comparisons = {name: _personal_class_comparison(group) for name, group in groups.items()}
     entries = [
         (
             student.student_id,
             build_report_prompt(
                 PERSONAL_SYSTEM_PROMPT,
-                build_personal_payload(data, student),
+                build_personal_payload(group, student, class_comparison=class_comparisons[name]),
             ),
-            personal_output_token_limit(sum(record.lost for record in student.records)),
+            personal_output_token_limit(),
         )
-        for data in split_session_analysis_by_class(data).values()
-        for student in data.students
+        for name, group in groups.items()
+        for student in group.students
         if student_ids is None or student.student_id in student_ids
     ]
 

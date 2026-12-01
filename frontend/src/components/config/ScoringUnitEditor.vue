@@ -219,7 +219,7 @@ watch(
       </div>
     </header>
 
-    <p v-if="scoreReviewRequired" class="scoring-unit-editor__review" role="alert">
+    <p v-if="scoreReviewRequired" class="scoring-unit-editor__review app-notice" role="alert">
       AI 已只重试本题。请逐项确认步骤并重新赋分，保存本题结构后才能完成确认。
     </p>
 
@@ -281,8 +281,10 @@ watch(
           <button v-if="step.evidence" type="button" class="scoring-unit-editor__inspect app-disclosure app-disclosure--caret" :disabled="disabled"
             :aria-expanded="expandedStep === `${part.part_id}/${step.step_id}`"
             @click="expandedStep = expandedStep === `${part.part_id}/${step.step_id}` ? '' : `${part.part_id}/${step.step_id}`">核对判定点{{ evidenceError(step.evidence) ? ' · 待补全或选择' : '' }}</button>
-          <ScoringEvidenceEditor v-if="step.evidence && expandedStep === `${part.part_id}/${step.step_id}`"
-            v-model="step.evidence" :disabled="disabled" :dependencies="dependencies(part, stepIndex)" />
+          <Transition name="fx-disclosure">
+            <ScoringEvidenceEditor v-if="step.evidence && expandedStep === `${part.part_id}/${step.step_id}`"
+              v-model="step.evidence" :disabled="disabled" :dependencies="dependencies(part, stepIndex)" />
+          </Transition>
           </div>
           <button type="button" class="scoring-unit-editor__add-step" :disabled="disabled" @click="addStep(partIndex)">
             ＋ 添加步骤点

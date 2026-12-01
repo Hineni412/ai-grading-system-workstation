@@ -77,8 +77,13 @@ class StudentResponse(BaseModel):
     created_at: str | None = None
 
 
+class StudentListItemResponse(StudentResponse):
+    pinyin_initials: str
+    pinyin_full: str
+
+
 class StudentListResponse(BaseModel):
-    items: list[StudentResponse]
+    items: list[StudentListItemResponse]
     total: int
 
 

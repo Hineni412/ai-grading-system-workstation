@@ -1,4 +1,5 @@
 """One explicitly authorized pass over imported originals, with no score writes."""
+from collections.abc import Mapping
 from pathlib import Path
 
 from backend.files.page_archive import resolve_original_page_path
@@ -64,6 +65,7 @@ def _diagnose_question(context, repository, task, data_root, rubric, client_fact
     returned = False
     saved = False
     finish_reason = ''
+    response_status = None
     not_sent_reason = '本机请求准备失败'
 
     def record_attempt(attempt):
@@ -79,7 +81,8 @@ def _diagnose_question(context, repository, task, data_root, rubric, client_fact
         return withdraw
 
     def save_response(completion, _kwargs):
-        nonlocal returned, saved, finish_reason
+        from backend.llm.structured_output import response_contract_error
+        nonlocal returned, saved, finish_reason, response_status
         returned = True
         raw = response_text(completion)
         if not raw:
@@ -88,7 +91,9 @@ def _diagnose_question(context, repository, task, data_root, rubric, client_fact
             except ValueError:
                 raw = ''
         finish_reason = response_diagnostics(completion)['finish_reason']
-        save_diagnosis_response(response_path, request_id, raw, finish_reason, maximum)
+        response_status = completion.get('status') if isinstance(completion, Mapping) else getattr(completion, 'status', None)
+        save_diagnosis_response(response_path, request_id, raw, finish_reason, maximum, response_status,
+                                strict_output_error=response_contract_error(completion))
         saved = True
 
     try:
@@ -100,7 +105,7 @@ def _diagnose_question(context, repository, task, data_root, rubric, client_fact
                                     should_stop=context.is_cancel_requested, save_response=save_response)
         if not saved:
             raise OSError('模型返回未可靠保存')
-        require_complete_response(finish_reason)
+        require_complete_response(finish_reason, response_status)
         candidate = validate_diagnosis(payload, task, check_maximum=maximum)
     except Exception as exc:
         if not sent and (isinstance(exc, LLMRequestDeferred) or context.is_cancel_requested()):

@@ -1,16 +1,10 @@
-<script lang="ts">
-import type { AnalysisReviewNoteItem } from '../../api/exports'
-
-// 报告提示按考试保留最近一次清单：同次会话内重进总览先展示缓存，再静默刷新。
-const reviewNotesCache = new Map<number, AnalysisReviewNoteItem[]>()
-</script>
-
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
-import { useRouter } from 'vue-router'
+import StudentSearchInput from '../students/StudentSearchInput.vue'
+import { emptyStudentSearch, matchesStudent, type StudentSearchFilter } from '../../utils/student-search'
 
 import {
   classAnalysisApi,
@@ -19,8 +13,6 @@ import {
 import type {
   ResultsCenterResponse,
 } from '../../api/results-center'
-import { exportsApi } from '../../api/exports'
-import { useJobStore } from '../../stores/jobs'
 import { useSessionStore } from '../../stores/session'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
@@ -80,9 +72,7 @@ const emit = defineEmits<{
   'update:scope': [scope: string | null]
 }>()
 
-const router = useRouter()
 const sessionStore = useSessionStore()
-const jobStore = useJobStore()
 
 const classKeys = computed(() => classKeysOf(props.results.students))
 
@@ -103,33 +93,6 @@ let loadGeneration = 0
 let shownAnalysisKey: string | null = null
 let scopeController: AbortController | null = null
 let mergedController: AbortController | null = null
-let notesController: AbortController | null = null
-
-const reviewNotes = ref<AnalysisReviewNoteItem[]>([])
-const reviewNotesExpanded = ref(false)
-const pendingReviewNotes = computed(() =>
-  reviewNotes.value.filter((item) => item.status === 'pending'))
-
-async function loadReviewNotes(sessionId: number): Promise<void> {
-  notesController?.abort()
-  const controller = new AbortController()
-  notesController = controller
-  const cached = reviewNotesCache.get(sessionId)
-  if (cached) reviewNotes.value = cached
-  try {
-    const result = await exportsApi.getAnalysisReviewNotes(
-      sessionId,
-      controller.signal,
-    )
-    if (controller.signal.aborted || props.sessionId !== sessionId) return
-    reviewNotes.value = result.items
-    reviewNotesCache.set(sessionId, result.items)
-  } catch {
-    if (!controller.signal.aborted && props.sessionId === sessionId) {
-      reviewNotes.value = cached ?? []
-    }
-  }
-}
 
 watch(
   [scope, () => props.sessionId, () => props.revision],
@@ -138,28 +101,12 @@ watch(
       mergedController?.abort()
       mergedController = null
       mergedAnalysis.value = cachedClassAnalysis(sessionId, '', 'results_overview')
-      void loadReviewNotes(sessionId)
     }
     void loadScope(scopeKey, sessionId)
     if (scopeKey !== null) void ensureMerged(sessionId)
   },
   { immediate: true },
 )
-
-// 个人报告导出完成后提示清单会重写；跟踪中的导出任务结束时刷新一次。
-const succeededReportJobs = computed(() => Object.values(jobStore.jobs)
-  .filter((job) => job.job_type === 'report_export'
-    && job.status === 'succeeded'
-    && Number(job.result.session_id ?? job.payload.session_id ?? 0)
-      === props.sessionId)
-  .map((job) => job.id)
-  .sort((left, right) => left - right)
-  .join(','))
-
-watch(succeededReportJobs, (value, previous) => {
-  if (previous === undefined || value === previous) return
-  void loadReviewNotes(props.sessionId)
-})
 
 async function loadScope(
   scopeKey: string | null,
@@ -240,7 +187,6 @@ onBeforeUnmount(() => {
   scopeController?.abort()
   mergedController?.abort()
   comparisonController?.abort()
-  notesController?.abort()
 })
 
 const studentsInScope = computed(() => (scope.value === null
@@ -637,7 +583,8 @@ const scatterTicks = computed(() => {
   }))
 })
 
-const scatterQuery = ref('')
+const scatterQuery = ref<StudentSearchFilter>(emptyStudentSearch)
+const scatterStudents = computed(() => crossings.value.points.map(entry => entry.student))
 const scatterCellKey = ref<string | null>(null)
 const scatterHotId = ref<number | null>(null)
 
@@ -646,13 +593,8 @@ function toggleScatterCell(key: string): void {
 }
 
 const scatterSearch = computed(() => {
-  const query = scatterQuery.value.trim().toLowerCase()
-  if (!query) return null
-  return crossings.value.points.filter((entry) => [
-    entry.student.student_name,
-    entry.student.pinyin_initials,
-    entry.student.pinyin_full,
-  ].some((value) => value.toLowerCase().includes(query)))
+  if (!scatterQuery.value.text.trim()) return null
+  return crossings.value.points.filter(entry => matchesStudent(entry.student, scatterQuery.value))
 })
 
 const scatterMatchIds = computed(() => (
@@ -705,7 +647,7 @@ const scatterRows = computed(() => {
 const scatterListHeader = computed(() => {
   const count = scatterRows.value.length
   if (scatterSearch.value !== null) {
-    return `搜索：${scatterQuery.value.trim()} · ${count} 人`
+    return `搜索：${scatterQuery.value.text.trim()} · ${count} 人`
   }
   if (selectedScatterCell.value !== null) {
     const { prev, curr } = selectedScatterCell.value
@@ -879,30 +821,18 @@ function openQuestion(questionId: string): void {
   emit('open-question', questionId, scope.value)
 }
 
-// 与成绩明细的复核跳转一致：定位到该学生该题的复核条目。
-function openReviewNote(note: AnalysisReviewNoteItem): void {
-  void router.push({
-    path: '/grading',
-    query: {
-      session: String(props.sessionId),
-      scope: 'all',
-      question: note.question_id,
-      ...(note.review_item_id ? { item: note.review_item_id } : {}),
-      student: String(note.student_id),
-      entry: 'results',
-    },
-  })
-}
-
 const isImportSession = computed(() => sessionStore.currentSession?.kind === 'zhixue_import')
 const rateList = ref<HTMLOListElement | null>(null)
+const rateDisclosure = ref<HTMLElement | null>(null)
 const ratesExpanded = ref(true)
 async function locateRate(qid: string): Promise<void> {
   ratesExpanded.value = true
   await nextTick()
+  await Promise.allSettled(rateDisclosure.value?.getAnimations().map(animation => animation.finished) ?? [])
+  if (!ratesExpanded.value) return
   const row = rateList.value?.querySelector<HTMLElement>(`[data-question-id="${CSS.escape(qid)}"]`)
   row?.focus({ preventScroll: true })
-  row?.scrollIntoView({ block: 'center' })
+  row?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
 }
 </script>
 
@@ -930,55 +860,6 @@ async function locateRate(qid: string): Promise<void> {
         </template>
       </div>
     </div>
-
-    <section
-      v-if="pendingReviewNotes.length || (reviewNotesExpanded && reviewNotes.length)"
-      class="overview__section overview__report-notes"
-      aria-label="报告提示"
-    >
-      <div v-if="pendingReviewNotes.length" class="overview__report-notes-line">
-        <span>报告提示 · {{ pendingReviewNotes.length }} 条待核对</span>
-        <AppButton
-          variant="disclosure"
-          size="small"
-          :aria-expanded="reviewNotesExpanded"
-          @click="reviewNotesExpanded = !reviewNotesExpanded"
-        >{{ reviewNotesExpanded ? '收起' : '查看明细' }}</AppButton>
-      </div>
-      <div
-        v-if="reviewNotesExpanded && reviewNotes.length > 0"
-        class="overview__notes"
-        data-testid="report-review-notes"
-      >
-        <ul class="overview__notes-list">
-          <li
-            v-for="(note, index) in reviewNotes"
-            :key="`${note.student_id}:${note.question_id}:${index}`"
-            class="overview__notes-item"
-            :class="{ 'is-confirmed': note.status === 'confirmed' }"
-          >
-            <span class="overview__notes-student">
-              {{ note.student_name }}<small v-if="note.class_name">
-                {{ classDisplayLabel(note.class_name) }}
-              </small>
-            </span>
-            <span class="overview__notes-question">{{ note.display_label }}</span>
-            <span class="overview__notes-text">{{ note.note }}</span>
-            <span
-              v-if="note.status === 'confirmed'"
-              class="overview__notes-status"
-            >已核对</span>
-            <AppButton
-              v-else
-              variant="secondary"
-              size="small"
-              class="overview__notes-action"
-              @click="openReviewNote(note)"
-            >去核对</AppButton>
-          </li>
-        </ul>
-      </div>
-    </section>
 
     <div class="overview__duo">
     <section class="overview__section overview__classes-card" aria-labelledby="overview-classes-title">
@@ -1068,14 +949,13 @@ async function locateRate(qid: string): Promise<void> {
     >
       <div class="overview__section-head">
         <h2 id="overview-cross-title" class="overview__title">及格线、优秀线进出<AppHelpTooltip label="跨线图说明"><p>虚线为两次持平。同一人跨过两条线时，两份名单都会列出。</p></AppHelpTooltip></h2>
-        <input
+        <StudentSearchInput
           v-if="previousState === 'ready'"
           v-model="scatterQuery"
-          type="search"
           class="overview__scatter-search"
-          placeholder="搜姓名"
-          aria-label="在散点图中搜索学生"
-        >
+          label="在散点图中搜索学生"
+          :students="scatterStudents"
+        />
       </div>
       <p v-if="!comparisonOptions.length" class="overview__tile-sub">
         没有可对比的上一场考试
@@ -1333,10 +1213,10 @@ async function locateRate(qid: string): Promise<void> {
       @locate="locateRate"
     />
 
-    <section class="overview__section" aria-labelledby="overview-questions-title">
-      <div class="overview__section-head">
+    <section ref="rateDisclosure" class="overview__section overview__rates"
+      :class="{ 'is-collapsed': !ratesExpanded }" aria-labelledby="overview-questions-title">
+      <div class="overview__section-head overview__rates-head">
         <h2 id="overview-questions-title" class="overview__title">题目得分率</h2>
-        <AppButton size="small" variant="disclosure" :aria-expanded="ratesExpanded" aria-controls="overview-rate-list" @click="ratesExpanded = !ratesExpanded">{{ ratesExpanded ? '收起全表' : '展开全表' }}</AppButton>
         <div v-if="ratesExpanded" class="overview__sort" role="group" aria-label="题目排序">
           <button
             v-for="option in sortOptions"
@@ -1347,8 +1227,9 @@ async function locateRate(qid: string): Promise<void> {
             @click="sortBy = option.id"
           >{{ option.label }}</button>
         </div>
+        <AppButton size="small" variant="disclosure" :aria-expanded="ratesExpanded" aria-controls="overview-rate-list" @click="ratesExpanded = !ratesExpanded">{{ ratesExpanded ? '收起全表' : '展开全表' }}</AppButton>
       </div>
-      <ol v-show="ratesExpanded" id="overview-rate-list" ref="rateList" class="overview__questions">
+      <ol id="overview-rate-list" ref="rateList" class="overview__questions" :inert="!ratesExpanded">
         <li v-for="row in questionRows" :key="row.questionId">
           <button
             type="button"
@@ -1425,3 +1306,28 @@ async function locateRate(qid: string): Promise<void> {
 
   </div>
 </template>
+
+<style scoped>
+.overview__rates-head { justify-content: flex-end; }
+.overview__rates-head .overview__title { margin-inline-end: auto; }
+.overview__rates {
+  --rate-disclosure-duration: var(--duration-base);
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-content: start;
+  transition: grid-template-rows var(--rate-disclosure-duration) ease-in-out;
+}
+.overview__rates.is-collapsed { --rate-disclosure-duration: var(--duration-fast); grid-template-rows: auto 0fr; }
+/* 清除收起时的滚动锚点，重新展开时从当前位置继续看。 */
+:global(.main-workspace:has(.overview__rates.is-collapsed)) { overflow-anchor: none; }
+.overview__rates > .overview__questions {
+  min-height: 0;
+  overflow: clip;
+  transition: opacity var(--rate-disclosure-duration) ease-in-out;
+}
+.overview__rates > .overview__questions[inert] { opacity: 0; }
+.overview__rates .overview__question:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
+}
+</style>

@@ -8,9 +8,9 @@
 .student-ledger__name { min-width: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
 .student-ledger__edit-icon { flex: none; margin-left: auto; color: var(--color-text-muted); opacity: .65; }
 .student-ledger__entry:hover .student-ledger__edit-icon, .student-ledger__entry:focus-visible .student-ledger__edit-icon { color: var(--color-accent); opacity: 1; }
-@container (max-width: 520px) { .student-ledger__toolbar > input { flex: 1; min-width: 0; } }
+@container (max-width: 520px) { .student-ledger__search { flex: 1; min-width: 0; } }
 .student-ledger__toolbar { display: flex; align-items: center; gap: 8px; padding: 9px 15px; border-bottom: 1px solid var(--color-border-subtle); flex-wrap: wrap; }
-.student-ledger__toolbar > input { width: 240px; }
+.student-ledger__search { width: 240px; }
 .student-import-trigger { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .student-pagination { display: flex; justify-content: flex-end; align-items: center; gap: 8px; border-top: 1px solid var(--color-border-subtle); padding: 6px 12px; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .student-danger { border-top: 1px solid var(--color-border-subtle); padding-top: 14px; margin-top: 5px; display: grid; gap: 10px; justify-items: start; }

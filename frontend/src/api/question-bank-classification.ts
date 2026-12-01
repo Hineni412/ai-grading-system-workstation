@@ -94,6 +94,14 @@ export const classificationApi = {
     return apiClient.request('/api/question-bank/classification-jobs', { method: 'POST', decode: decodeJobResponse,
       body: { field: prepared.field, item_keys: prepared.item_keys, input_fingerprint: prepared.input_fingerprint, client_request_token: token } })
   },
+  savedReturnAvailable(jobId: number, signal: AbortSignal): Promise<boolean> {
+    return apiClient.request(`/api/question-bank/classification-jobs/${jobId}/saved-return`, {
+      signal, decode(value) {
+        if (!isRecord(value) || typeof value.available !== 'boolean') throw new Error('Invalid saved return status')
+        return value.available
+      },
+    })
+  },
   recover(request: ClassificationRequest): Promise<JobResponse> {
     return apiClient.request('/api/question-bank/classification-jobs', {
       method: 'POST', decode: decodeJobResponse, body: { ...request, recover_only: true },

@@ -98,10 +98,10 @@ watch(() => report.value?.id, closeEvidence)
       <AppButton v-else :variant="report ? 'secondary' : 'primary'" :loading="preparing"
         :disabled="loading || running || years.length < 2" @click="prepare">{{ report ? '更新分析' : '生成分析' }}</AppButton>
     </nav>
-    <div v-if="error" class="trend-message trend-message--error" role="alert">{{ error }} <AppButton v-if="!workspace" size="small" @click="load">重新读取</AppButton></div>
-    <div v-if="running" class="trend-message" role="status"><strong>正在生成补充报告</strong><span>{{ job?.detail || '任务在后台运行，可以返回原页面继续工作。' }}</span></div>
-    <div v-else-if="failure" class="trend-message trend-message--warning" role="status">{{ failure }}</div>
-    <div v-if="workspace?.stale" class="trend-message trend-message--warning" role="status">题库资料已更新。下方保留上次报告与统计，点击“更新分析”可重新确认生成范围。</div>
+    <div v-if="error" class="trend-message trend-message--error app-notice" role="alert">{{ error }} <AppButton v-if="!workspace" size="small" @click="load">重新读取</AppButton></div>
+    <div v-if="running" class="trend-message app-notice" role="status"><strong>正在生成补充报告</strong><span>{{ job?.detail || '任务在后台运行，可以返回原页面继续工作。' }}</span></div>
+    <div v-else-if="failure" class="trend-message trend-message--warning app-notice" role="status">{{ failure }}</div>
+    <div v-if="workspace?.stale" class="trend-message trend-message--warning app-notice" role="status">题库资料已更新。下方保留上次报告与统计，点击“更新分析”可重新确认生成范围。</div>
     <header class="trend-intro">
       <h2 id="entrance-trend-report-title" ref="titleElement" tabindex="-1">{{ years.length === 3 ? '三年' : '近年' }}中考变化，如何落到教学</h2>
       <p class="trend-source-line" :title="createdAt ? `保存于 ${createdAt}` : undefined">{{ years.join('—') }} · 深圳数学 · {{ papers.length }} 套参照卷 · {{ questionCount }} 道题 <span v-if="recallYears" class="trend-recall">{{ recallYears }} 为回忆版</span><span>仅 {{ years.length }} 年样本</span></p>

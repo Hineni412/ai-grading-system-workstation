@@ -11,7 +11,7 @@ import type {
   ResultsScoreStatus,
   ResultsStudentStatus,
 } from '../api/results-center'
-import { personalReportStatusText, matchesReportStudent } from '../api/personal-reports'
+import { personalReportStatusText } from '../api/personal-reports'
 import { useJobStore } from '../stores/jobs'
 import PersonalReportReader from '../components/results-center/PersonalReportReader.vue'
 import ReportPipelineButton from '../components/results-center/ReportPipelineButton.vue'
@@ -33,7 +33,8 @@ import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import AppIconButton from '../components/design-system/AppIconButton.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
-import { Input } from '../components/ui/input'
+import StudentSearchInput from '../components/students/StudentSearchInput.vue'
+import { emptyStudentSearch, matchesStudent, type StudentSearchFilter } from '../utils/student-search'
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { useResultsCenterStore, type ResultsViewState } from '../stores/results-center'
 import type { ReviewTarget } from '../stores/review-drafts'
@@ -54,7 +55,7 @@ const route = useRoute()
 const router = useRouter()
 const sessionStore = useSessionStore()
 const resultsStore = useResultsCenterStore()
-const searchQuery = ref('')
+const search = ref<StudentSearchFilter>(emptyStudentSearch)
 const selectedClass = ref<string | null>(null)
 const resultsPage = ref<HTMLElement | null>(null)
 const matrixScroller = ref<HTMLElement | null>(null)
@@ -191,14 +192,8 @@ const studentsInClass = computed(() => (results.value?.students ?? []).filter(
   (student) => selectedClass.value === null || (student.class_name ?? '') === selectedClass.value,
 ))
 
-const visibleStudents = computed(() => {
-  const query = searchQuery.value.trim().toLocaleLowerCase()
-  return studentsInClass.value.filter((student) => {
-    if (!matchesFilter(student, activeFilter.value)) return false
-    if (!query) return true
-    return matchesReportStudent(student, query)
-  })
-})
+const searchableStudents = computed(() => studentsInClass.value.filter(student => matchesFilter(student, activeFilter.value)))
+const visibleStudents = computed(() => searchableStudents.value.filter(student => matchesStudent(student, search.value)))
 
 const classRanks = computed(() => classRanksOf(results.value?.students ?? []))
 
@@ -437,7 +432,7 @@ watch(
     finishViewRestoration()
     const saved = resultsStore.viewState
     pendingRestoration = saved?.sessionId === sessionId && saved.fullPath === route.fullPath ? saved : null
-    searchQuery.value = pendingRestoration?.searchQuery ?? ''
+    search.value = { text: pendingRestoration?.searchQuery ?? '', studentId: pendingRestoration?.searchStudentId ?? null }
     selectedClass.value = pendingRestoration?.selectedClass ?? null
     matrixSort.value = pendingRestoration
       ? { ...pendingRestoration.matrixSort }
@@ -459,7 +454,8 @@ function rememberView(): void {
     sessionId,
     fullPath: route.fullPath,
     tabLabel: tabs.find(tab => tab.id === activeTab.value)?.label ?? '成绩中心',
-    searchQuery: searchQuery.value,
+    searchQuery: search.value.text,
+    searchStudentId: search.value.studentId,
     selectedClass: selectedClass.value,
     matrixSort: { ...matrixSort.value },
     scrollTop: scroller?.scrollTop ?? 0,
@@ -1081,67 +1077,69 @@ function closeStudentDrawer(restoreFocus = true): void {
           aria-labelledby="score-matrix-title"
         >
           <div class="results-panel__head">
-            <div class="results-matrix-collapsible">
-              <h2 id="score-matrix-title" class="results-panel__title">学生 × 题号</h2>
-              <div class="results-conclusion__line" aria-label="成绩概况">
-              <button
-                type="button"
-                class="results-chip"
-                :aria-pressed="activeFilter === 'complete'"
-                @click="selectDetailFilter('complete')"
-              >
-                成绩完整 {{ summary?.complete_student_count }}/{{ summary?.student_count }} 人
-              </button>
-              <span class="results-conclusion__stats">
-                平均 {{ formatScore(summary?.average_score ?? null) }} ·
-                最高 {{ formatScore(summary?.highest_score ?? null) }} ·
-                最低 {{ formatScore(summary?.lowest_score ?? null) }}
-              </span>
-              <template
-                v-if="(summary?.needs_review_item_count ?? 0)
-                  + (summary?.ungraded_item_count ?? 0)
-                  + (summary?.failed_item_count ?? 0) > 0"
-              >
+            <Transition name="fx-disclosure">
+              <div v-show="!matrixCollapsed" class="results-matrix-collapsible">
+                <h2 id="score-matrix-title" class="results-panel__title">学生 × 题号</h2>
+                <div class="results-conclusion__line" aria-label="成绩概况">
                 <button
-                  v-if="(summary?.needs_review_item_count ?? 0) > 0"
                   type="button"
-                  class="results-chip results-chip--warning"
-                  :aria-pressed="activeFilter === 'needs_review'"
-                  @click="selectDetailFilter('needs_review')"
+                  class="results-chip"
+                  :aria-pressed="activeFilter === 'complete'"
+                  @click="selectDetailFilter('complete')"
                 >
-                  待复核 {{ summary?.needs_review_item_count }} 题
+                  成绩完整 {{ summary?.complete_student_count }}/{{ summary?.student_count }} 人
                 </button>
-                <button
-                  v-if="(summary?.ungraded_item_count ?? 0) > 0"
-                  type="button"
-                  class="results-chip results-chip--info"
-                  :aria-pressed="activeFilter === 'incomplete'"
-                  @click="selectDetailFilter('incomplete')"
+                <span class="results-conclusion__stats">
+                  平均 {{ formatScore(summary?.average_score ?? null) }} ·
+                  最高 {{ formatScore(summary?.highest_score ?? null) }} ·
+                  最低 {{ formatScore(summary?.lowest_score ?? null) }}
+                </span>
+                <template
+                  v-if="(summary?.needs_review_item_count ?? 0)
+                    + (summary?.ungraded_item_count ?? 0)
+                    + (summary?.failed_item_count ?? 0) > 0"
                 >
-                  未评分 {{ summary?.ungraded_item_count }} 题
-                </button>
-                <button
-                  v-if="(summary?.failed_item_count ?? 0) > 0"
-                  type="button"
-                  class="results-chip results-chip--danger"
-                  :aria-pressed="activeFilter === 'failed'"
-                  @click="selectDetailFilter('failed')"
-                >
-                  处理失败 {{ summary?.failed_item_count }} 题
-                </button>
-              </template>
-              <span v-else class="results-conclusion__done">阅卷已全部完成</span>
+                  <button
+                    v-if="(summary?.needs_review_item_count ?? 0) > 0"
+                    type="button"
+                    class="results-chip results-chip--warning"
+                    :aria-pressed="activeFilter === 'needs_review'"
+                    @click="selectDetailFilter('needs_review')"
+                  >
+                    待复核 {{ summary?.needs_review_item_count }} 题
+                  </button>
+                  <button
+                    v-if="(summary?.ungraded_item_count ?? 0) > 0"
+                    type="button"
+                    class="results-chip results-chip--info"
+                    :aria-pressed="activeFilter === 'incomplete'"
+                    @click="selectDetailFilter('incomplete')"
+                  >
+                    未评分 {{ summary?.ungraded_item_count }} 题
+                  </button>
+                  <button
+                    v-if="(summary?.failed_item_count ?? 0) > 0"
+                    type="button"
+                    class="results-chip results-chip--danger"
+                    :aria-pressed="activeFilter === 'failed'"
+                    @click="selectDetailFilter('failed')"
+                  >
+                    处理失败 {{ summary?.failed_item_count }} 题
+                  </button>
+                </template>
+                <span v-else class="results-conclusion__done">阅卷已全部完成</span>
+                </div>
               </div>
-            </div>
+            </Transition>
 
             <div class="results-filter-bar" aria-label="学生成绩筛选">
               <AppClassFilter v-model="selectedClass" :classes="classOptions" aria-label="成绩明细班级" />
-              <Input
-                v-model="searchQuery"
-                type="search"
+              <StudentSearchInput
+                v-model="search"
                 class="results-filter-bar__search"
-                aria-label="搜索学生"
-                placeholder="姓名、学号、班级或拼音首字母"
+                label="搜索学生"
+                placeholder="姓名、学号或拼音"
+                :students="searchableStudents"
               />
               <button
                 type="button"
@@ -1151,6 +1149,10 @@ function closeStudentDrawer(restoreFocus = true): void {
               >
                 只看待处理学生
               </button>
+              <button type="button" class="results-filter-chip" :aria-pressed="activeFilter === 'reports'"
+                :class="{'is-active': activeFilter === 'reports'}" @click="selectDetailFilter('reports')">
+                报告未生成或可更新（{{ reportsNeedGeneration }}）
+              </button>
               <button
                 v-if="activeFilter !== 'all'"
                 type="button"
@@ -1158,13 +1160,9 @@ function closeStudentDrawer(restoreFocus = true): void {
                 :aria-label="`清除筛选：${DETAIL_FILTER_LABELS[activeFilter]}`"
                 @click="selectDetailFilter('all')"
               >
-                已筛选：{{ DETAIL_FILTER_LABELS[activeFilter] }} ×
+                {{ activeFilter === 'reports' ? '清除筛选' : DETAIL_FILTER_LABELS[activeFilter] }} ×
               </button>
-              <button type="button" class="results-filter-chip" :aria-pressed="activeFilter === 'reports'"
-                :class="{'is-active': activeFilter === 'reports'}" @click="selectDetailFilter('reports')">
-                报告未生成或可更新（{{ reportsNeedGeneration }}）
-              </button>
-              <span>显示 {{ visibleStudents.length }} / {{ studentsInClass.length }} 人</span>
+              <span>显示 {{ visibleStudents.length }}/{{ studentsInClass.length }} 人</span>
             </div>
           </div>
 

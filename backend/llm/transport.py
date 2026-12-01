@@ -86,6 +86,8 @@ class LLMProtocolAdapter:
         usage_sink_factory=_default_usage_sink,
         trace_sink_factory=_default_trace_sink,
         diagnostic_sink_factory=_default_diagnostic_sink,
+        *,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.client = (
             client
@@ -99,32 +101,7 @@ class LLMProtocolAdapter:
             trace_sink=trace_sink_factory(),
             diagnostic_sink=diagnostic_sink_factory(),
             endpoint_host=safe_endpoint_host(base_url),
-        )
-
-    def chat_completions(
-        self,
-        *,
-        request_kind: LLMRequestKind,
-        model: str,
-        kwargs: Mapping[str, object],
-        request_id: object | None = None,
-        operation_id: object | None = None,
-        allow_retry: bool = True,
-        timeout_override_seconds: float | None = None,
-        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
-        should_stop: Callable[[], bool] | None = None,
-    ) -> object:
-        return self.gateway.chat_completions(
-            request_kind=request_kind,
-            client=self.client,
-            model=model,
-            kwargs=dict(kwargs),
-            request_id=request_id,
-            operation_id=operation_id,
-            allow_retry=allow_retry,
-            timeout_override_seconds=timeout_override_seconds,
-            **({"_record_attempt": _record_attempt} if _record_attempt is not None else {}),
-            **({"should_stop": should_stop} if should_stop is not None else {}),
+            reasoning_effort=reasoning_effort,
         )
 
     def responses(
@@ -136,6 +113,7 @@ class LLMProtocolAdapter:
         request_id: object | None = None,
         operation_id: object | None = None,
         allow_retry: bool = True,
+        receive_raw: bool = False,
         timeout_override_seconds: float | None = None,
         _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
@@ -148,6 +126,7 @@ class LLMProtocolAdapter:
             request_id=request_id,
             operation_id=operation_id,
             allow_retry=allow_retry,
+            receive_raw=receive_raw,
             timeout_override_seconds=timeout_override_seconds,
             **({"_record_attempt": _record_attempt} if _record_attempt is not None else {}),
             **({"should_stop": should_stop} if should_stop is not None else {}),

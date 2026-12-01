@@ -2,7 +2,9 @@
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { computed, nextTick, ref } from 'vue'
 import type { PaperReview, PaperItem, PaperGroup } from '../../api/paper-review'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
+import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import { displayRate, dots, pct, quadrantNames } from './display'
 const props = defineProps<{ review: PaperReview; cls: string }>()
 type Filter = 'all' | 'suspect' | 'harder' | 'typical'
@@ -72,19 +74,36 @@ defineExpose({go})
     <nav class="pr-filters" aria-label="逐题筛选"><button v-for="tab in tabs" :key="tab.id" :class="{on:filter===tab.id}" :aria-pressed="filter===tab.id" @click="filter=tab.id;expanded=null">{{ tab.label }} <small>{{ tabCount(tab.id) }}</small></button></nav>
     <div class="pr-table-scroll"><table>
       <colgroup><col class="pr-col-id" /><col class="pr-col-type" /><col class="pr-col-rate" /><col class="pr-col-disc" /><col class="pr-col-category" /><col class="pr-col-prediction" /><col /></colgroup>
-      <thead><tr><th>题号</th><th>题型</th><th>得分率 <small>附各班刻度</small></th><th>区分度</th><th>类别</th><th>预估</th><th>错法</th></tr></thead>
-      <tbody><template v-for="row in rows" :key="row.value.id">
-        <tr :id="`pr-row-${row.value.id}`" :class="{'pr-group-row':row.kind==='group','pr-part-row':row.kind==='item' && row.value.id!==row.value.parent_id}" tabindex="0" :aria-expanded="row.kind==='group' ? openGroups.has(row.value.id) : expanded===row.value.id" @click="toggle(row)" @keydown.enter="toggle(row)">
-          <td><span v-if="row.kind==='group'" class="pr-question-id">{{ openGroups.has(row.value.id) ? '▾' : '▸' }} <b>{{ row.value.id }}</b><small>{{ row.value.parts.length }}小问</small><i v-if="row.value.flagged" class="pr-red-dot" title="有小问需要注意"></i></span><span v-else>{{ row.value.id }}</span></td>
-          <td class="pr-question-type">{{ row.value.type_names.join('、') || '暂无题型' }}</td>
-          <td><div class="pr-rate"><span class="pr-bar"><i :style="{width:`${(displayRate(row.value,cls)??0)*100}%`}"></i><b v-for="(rate,name) in row.value.class_rates" v-show="rate!=null" :key="name" :style="{left:`${(rate??0)*100}%`}" :title="`${name}：${pct(rate)}`"></b></span><span>{{ pct(displayRate(row.value,cls)) }}</span></div></td>
-          <td><span class="pr-dots" :title="row.value.r_rest==null ? '数据不足' : String(row.value.r_rest)"><i v-for="n in 4" :key="n" :class="{filled:n<=dots(row.value.r_rest)}"></i></span><small>{{ row.value.r_rest?.toFixed(2) ?? '数据不足' }}</small></td>
-          <td><span class="pr-quad" :class="row.value.quadrant">{{ quadrantNames[row.value.quadrant] }}</span></td>
-          <td :title="row.kind==='item' ? row.value.predicted_source : '整题难度'"><span v-if="row.value.pred_flag==='harder'" class="red">↑ 比预估难</span><span v-else-if="row.value.pred_flag==='easier'" class="amber">↓ 比预估容易</span><small v-else-if="row.value.pred_flag==='fit'">{{ row.value.predicted_difficulty?.toFixed(1) }}</small></td>
-          <td class="pr-err-cell"><span v-if="errorFor(row)" class="red pr-err-text" :title="`⚠ ${errorFor(row)?.count}人 ${errorText(row)}`">⚠ {{ errorFor(row)?.count }}人 {{ errorText(row) }}</span><span v-else class="pr-hint">—</span></td>
+      <thead><tr>
+        <th scope="col">题号</th>
+        <th scope="col"><span class="pr-method-trigger">题型
+          <AppHelpTooltip label="题型口径"><p>整题显示题库中的主题型，小问沿用所属整题的题型。</p></AppHelpTooltip>
+        </span></th>
+        <th scope="col"><span class="pr-method-trigger">得分率
+          <AppHelpTooltip label="得分率口径"><p>大题得分率按小问分值加权。条上的刻度标出各班得分率。</p></AppHelpTooltip>
+        </span></th>
+        <th scope="col">区分度</th>
+        <th scope="col">类别</th>
+        <th scope="col"><span class="pr-method-trigger">预估
+          <AppHelpTooltip label="预估难度口径">
+            <p>整题用题库整题难度。小问优先用已关联的题库小问，无关联时按小问顺序对应。</p>
+            <p>没有小问难度时沿用整题难度。</p>
+          </AppHelpTooltip>
+        </span></th>
+        <th scope="col">错法</th>
+      </tr></thead>
+      <TransitionGroup tag="tbody" name="fx-disclosure"><template v-for="row in rows" :key="row.value.id">
+        <tr class="fx-disclosure-row" :id="`pr-row-${row.value.id}`" :class="{'pr-group-row':row.kind==='group','pr-part-row':row.kind==='item' && row.value.id!==row.value.parent_id}" tabindex="0" :aria-expanded="row.kind==='group' ? openGroups.has(row.value.id) : expanded===row.value.id" @click="toggle(row)" @keydown.enter="toggle(row)">
+          <td><div class="fx-disclosure-cell"><span v-if="row.kind==='group'" class="pr-question-id">{{ openGroups.has(row.value.id) ? '▾' : '▸' }} <b>{{ row.value.id }}</b><small>{{ row.value.parts.length }}小问</small><i v-if="row.value.flagged" class="pr-red-dot" title="有小问需要注意"></i></span><span v-else>{{ row.value.id }}</span></div></td>
+          <td class="pr-question-type"><div class="fx-disclosure-cell">{{ row.value.type_names.join('、') || '暂无题型' }}</div></td>
+          <td><div class="fx-disclosure-cell"><div class="pr-rate"><span class="pr-bar"><i :style="{width:`${(displayRate(row.value,cls)??0)*100}%`}"></i><b v-for="(rate,name) in row.value.class_rates" v-show="rate!=null" :key="name" :style="{left:`${(rate??0)*100}%`}" :title="`${name}：${pct(rate)}`"></b></span><span>{{ pct(displayRate(row.value,cls)) }}</span></div></div></td>
+          <td><div class="fx-disclosure-cell"><span v-if="row.value.r_rest != null" class="pr-dots" :title="String(row.value.r_rest)"><i v-for="n in 4" :key="n" :class="{filled:n<=dots(row.value.r_rest)}"></i></span><small>{{ row.value.r_rest?.toFixed(2) ?? '数据不足' }}</small></div></td>
+          <td><div class="fx-disclosure-cell"><span class="pr-quad" :class="row.value.quadrant">{{ quadrantNames[row.value.quadrant] }}</span></div></td>
+          <td :title="row.kind==='item' ? row.value.predicted_source : '整题难度'"><div class="fx-disclosure-cell"><span v-if="row.value.pred_flag==='harder'" class="red">↑ 比预估难</span><span v-else-if="row.value.pred_flag==='easier'" class="amber">↓ 比预估容易</span><small v-else-if="row.value.pred_flag==='fit'">{{ row.value.predicted_difficulty?.toFixed(1) }}</small></div></td>
+          <td class="pr-err-cell"><div class="fx-disclosure-cell"><span v-if="errorFor(row)" class="red pr-err-text" :title="`⚠ ${errorFor(row)?.count}人 ${errorText(row)}`">⚠ {{ errorFor(row)?.count }}人 <QuestionHtmlBlock :text="errorText(row)" inline wrap /></span><span v-else class="pr-hint">—</span></div></td>
         </tr>
-        <tr v-if="row.kind==='item' && expanded===row.value.id" class="pr-detail-row"><td colspan="7"><div class="pr-item-detail"><div><h3>{{ row.value.id }} · 题干</h3><QuestionContentRenderer :fallback="row.value.stem" typeset-text /><QuestionAnswerPreview v-if="row.value.answer" :title="`${row.value.id} · 逐题评价`" :question="{ question_text: row.value.stem, answer_text: row.value.answer }" /><p class="pr-hint">预估难度 {{ row.value.predicted_difficulty?.toFixed(1) ?? '暂无' }} · {{ row.value.predicted_source }}</p></div><div class="pr-detail-errors"><h3>已保存错法（前 5 条）</h3><template v-if="row.value.errors.length"><section class="pr-err-group" v-for="group in errorGroups(row.value.errors)" :key="group.name"><h4><span class="pr-chip pr-cat">{{ group.name }}</span><span class="pr-err-total">共 {{ group.total }} 人次</span></h4><ol><li v-for="(error,i) in group.errors" :key="i"><b>{{ error.count }}人</b> {{ error.reason }}</li></ol></section></template><p v-else class="pr-hint">本项没有已保存的错法。</p><template v-if="row.value.distractors"><h3>选项分布</h3><p v-for="(n,key) in row.value.distractors.counts" :key="key">{{ key }}：{{ n }}人</p><p>{{ row.value.distractors.note }}</p></template></div></div></td></tr>
-      </template><tr v-if="!rows.length"><td colspan="7" class="pr-empty">没有符合条件的评分项。</td></tr></tbody>
+        <tr v-if="row.kind==='item' && expanded===row.value.id" class="pr-detail-row fx-disclosure-row"><td colspan="7"><div class="fx-disclosure-cell"><div class="pr-item-detail"><div><h3>{{ row.value.id }} · 题干</h3><QuestionContentRenderer :fallback="row.value.stem" typeset-text /><QuestionAnswerPreview v-if="row.value.answer" :title="`${row.value.id} · 逐题评价`" :question="{ question_text: row.value.stem, answer_text: row.value.answer }" /><p class="pr-hint">预估难度 {{ row.value.predicted_difficulty?.toFixed(1) ?? '暂无' }} · {{ row.value.predicted_source }}</p></div><div class="pr-detail-errors"><h3>已保存错法（前 5 条）</h3><template v-if="row.value.errors.length"><section class="pr-err-group" v-for="group in errorGroups(row.value.errors)" :key="group.name"><h4><span class="pr-chip pr-cat">{{ group.name }}</span><span class="pr-err-total">共 {{ group.total }} 人次</span></h4><ol><li v-for="(error,i) in group.errors" :key="i"><b>{{ error.count }}人</b> <QuestionHtmlBlock :text="error.reason" inline wrap /></li></ol></section></template><p v-else class="pr-hint">本项没有已保存的错法。</p><template v-if="row.value.distractors"><h3>选项分布</h3><p v-for="(n,key) in row.value.distractors.counts" :key="key">{{ key }}：{{ n }}人</p><p>{{ row.value.distractors.note }}</p></template></div></div></div></td></tr>
+      </template><tr key="empty" v-if="!rows.length"><td colspan="7" class="pr-empty">没有符合条件的评分项。</td></tr></TransitionGroup>
     </table></div>
   </section>
 </template>

@@ -10,7 +10,7 @@ onMounted(() => { void roster.load({ page: 1, page_size: 200 }) })
 </script>
 <template>
   <section aria-label="学生名单">
-    <FeedbackBanner v-if="roster.errorMessage && !roster.selectedStudent" role="alert" tone="error" :description="roster.errorMessage" />
+    <FeedbackBanner v-if="roster.errorMessage && roster.loadState !== 'error' && !roster.selectedStudent" role="alert" tone="error" :description="roster.errorMessage" />
     <FeedbackBanner v-if="roster.noticeMessage" role="status" tone="success" :description="roster.noticeMessage" />
     <StudentRosterTable />
     <StudentInspector />

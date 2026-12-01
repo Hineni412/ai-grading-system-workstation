@@ -2,6 +2,7 @@
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref } from 'vue'
 import type { PaperReview, PaperPoint, Quadrant } from '../../api/paper-review'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import { pct, quadrantColors, quadrantNames } from './display'
 const props = defineProps<{ review: PaperReview; cls: string }>()
 defineEmits<{ go: [id: string] }>()
@@ -39,7 +40,16 @@ const labeled = computed(() => {
 </script>
 <template>
   <section class="pr-card">
-    <header><h2>难度与区分度</h2><TCheckbox class="pr-hint" v-model="parts"> 按小问显示</TCheckbox></header>
+    <header>
+      <div class="pr-method-trigger">
+        <h2>难度与区分度</h2>
+        <AppHelpTooltip label="得分率与区分度口径">
+          <p>横轴为本场得分率，反映这批学生的作答情况。</p>
+          <p>区分度衡量本项得分与其余题总分的相关程度。按小问查看时，其余题总分也排除同一大题的所有小问。</p>
+        </AppHelpTooltip>
+      </div>
+      <TCheckbox class="pr-hint" v-model="parts"> 按小问显示</TCheckbox>
+    </header>
     <div class="pr-scatter-body">
       <svg viewBox="0 0 900 344" class="pr-scatter" role="img" :aria-label="`难度与区分度散点图，${present.length} 个点`">
         <rect x="633.2" y="40" width="250.8" height="156" fill="rgba(47,125,92,.06)" /><rect x="48" y="196" width="585.2" height="104" fill="rgba(179,64,42,.05)" />

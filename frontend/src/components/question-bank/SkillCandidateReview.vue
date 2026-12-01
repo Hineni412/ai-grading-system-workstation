@@ -184,8 +184,8 @@ onBeforeUnmount(() => controller?.abort())
           <button type="button" :class="{ 'is-active': tab === 'handled' }" @click="tab = 'handled'">已处理</button>
         </nav>
         <p v-if="loading" role="status">正在读取关键步骤候选…</p>
-        <p v-if="globalNotice" role="status" class="sc-review__note">{{ globalNotice }}</p>
-        <p v-if="error" role="alert" class="qb-feedback is-error">{{ error }} <AppButton variant="secondary" size="small" class="qb-link" @click="load">重试</AppButton></p>
+        <p v-if="globalNotice" role="status" class="sc-review__note app-notice">{{ globalNotice }}</p>
+        <p v-if="error" role="alert" class="qb-feedback is-error app-notice">{{ error }} <AppButton variant="secondary" size="small" class="qb-link" @click="load">重试</AppButton></p>
         <div v-if="data" class="sc-review__body">
           <template v-if="tab === 'pending'">
             <p v-if="!pending.length" class="sc-review__empty">当前没有待审核的关键步骤候选。</p>
@@ -197,7 +197,7 @@ onBeforeUnmount(() => controller?.abort())
               @open-question="emit('openQuestion', $event)" />
           </template>
           <template v-else-if="tab === 'approved'">
-            <p v-if="unpublished.length" class="sc-review__note">这些新关键步骤会在学期标准修订时统一发布。</p>
+            <p v-if="unpublished.length" class="sc-review__note app-notice">这些新关键步骤会在学期标准修订时统一发布。</p>
             <p v-if="!unpublished.length" class="sc-review__empty">没有等待发布的关键步骤。</p>
             <article v-for="skill in unpublished" :key="skill.skill_id" class="sc-card">
               <header class="sc-card__head"><strong>{{ skill.name }}</strong>
@@ -211,7 +211,7 @@ onBeforeUnmount(() => controller?.abort())
                   <label>不包括（排除）<textarea v-model="approvedDraft(skill).exclude" class="app-input" rows="2" /></label>
                   <label>典型表现（每行一条，最多 3 条）<textarea v-model="approvedDraft(skill).examplesText" class="app-input" rows="3" /></label>
                 </div>
-                <p v-if="approvedDraft(skill).notice" role="alert" class="qb-feedback is-error">{{ approvedDraft(skill).notice }}</p>
+                <p v-if="approvedDraft(skill).notice" role="alert" class="qb-feedback is-error app-notice">{{ approvedDraft(skill).notice }}</p>
                 <footer class="sc-card__actions">
                   <AppButton variant="secondary" @click="approvedDraft(skill).editing = false">取消</AppButton>
                   <AppButton variant="primary" @click="saveApproved(skill)">保存</AppButton>
@@ -236,7 +236,7 @@ onBeforeUnmount(() => controller?.abort())
                 <span class="sc-badge is-done">{{ outcomeOf(suggestion) }}</span>
               </header>
               <p class="sc-card__reason">{{ suggestion.reason }}</p>
-              <p v-if="notices[suggestion.suggestion_id]" role="alert" class="qb-feedback is-error">{{ notices[suggestion.suggestion_id] }}</p>
+              <p v-if="notices[suggestion.suggestion_id]" role="alert" class="qb-feedback is-error app-notice">{{ notices[suggestion.suggestion_id] }}</p>
               <footer v-if="canRetract(suggestion)" class="sc-card__actions">
                 <AppButton v-if="pendingBodies[suggestion.suggestion_id]" variant="secondary" @click="resubmit(suggestion)">重新提交</AppButton>
                 <AppButton v-else variant="secondary" :disabled="busyIds.has(suggestion.suggestion_id)" @click="reopen(suggestion)">撤回</AppButton>

@@ -176,11 +176,9 @@
 }
 
 .review-deep-workspace__body {
-  display: grid;
   min-width: 0;
   min-height: 0;
   grid-row: 3;
-  grid-template-columns: minmax(0, 1.35fr) minmax(380px, 0.65fr);
 }
 
 .review-deep-workspace__evidence,
@@ -189,8 +187,32 @@
   min-height: 0;
 }
 
-.review-deep-workspace__evidence {
-  border-inline-end: var(--border-width) solid var(--color-border-default);
+.review-deep-workspace__divider {
+  display: grid;
+  flex: 0 0 var(--space-2);
+  place-items: center;
+  border-inline: var(--border-width) solid var(--color-border-default);
+  color: var(--color-border-strong);
+  background: var(--color-bg-subtle);
+  cursor: col-resize;
+}
+
+.review-deep-workspace__divider::before {
+  width: var(--space-1);
+  height: var(--space-6);
+  border-radius: var(--radius-control);
+  background: currentColor;
+  content: '';
+}
+
+.review-deep-workspace__divider:is(:hover, :focus-visible, [data-state='drag']) {
+  color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+
+.review-deep-workspace__divider:focus-visible {
+  outline: var(--border-width) solid var(--color-accent);
+  outline-offset: calc(-1 * var(--border-width));
 }
 
 .review-deep-workspace--switching .review-deep-workspace__evidence,
@@ -222,12 +244,18 @@
   }
 
   .review-deep-workspace__body {
+    /* 覆盖分栏组件的行内样式，沿用小窗口的单栏布局。 */
+    display: grid !important;
+    height: auto !important;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .review-deep-workspace__divider {
+    display: none;
   }
 
   .review-deep-workspace__evidence {
     min-height: 560px;
-    border-inline-end: 0;
     border-block-end: var(--border-width) solid var(--color-border-default);
   }
 }

@@ -847,7 +847,7 @@ onBeforeUnmount(() => {
 
               <div
                 v-if="store.proposalErrors[proposal.id]"
-                class="taxonomy-candidate__review-error"
+                class="taxonomy-candidate__review-error app-notice"
                 role="alert"
               >
                 <strong>本次审核未保存</strong>
@@ -919,7 +919,7 @@ onBeforeUnmount(() => {
                   store.suggestionFor(proposal.id)?.status === 'failed'
                   && store.suggestionFor(proposal.id)?.error
                 "
-                class="taxonomy-candidate__suggestion-error"
+                class="taxonomy-candidate__suggestion-error app-notice"
                 role="status"
               >
                 <strong>本项 AI 建议未完成</strong>

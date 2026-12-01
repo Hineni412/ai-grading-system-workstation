@@ -35,12 +35,14 @@ function toggle(): void {
         <span class="file-tree-folder__name">{{ name }}</span>
       </slot>
     </button>
-    <div v-if="expanded" class="file-tree-folder__children">
-      <span class="file-tree-folder__indicator" aria-hidden="true" />
-      <div class="file-tree-folder__items">
-        <slot />
+    <Transition name="fx-disclosure">
+      <div v-if="expanded" class="file-tree-folder__children">
+        <span class="file-tree-folder__indicator" aria-hidden="true" />
+        <div class="file-tree-folder__items">
+          <slot />
+        </div>
       </div>
-    </div>
+    </Transition>
   </div>
 </template>
 

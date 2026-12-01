@@ -5,7 +5,7 @@ withDefaults(defineProps<{ mode?: 'batch' | 'deep' }>(), { mode: 'batch' })
 </script>
 
 <template>
-  <details class="review-shortcut-guide" :class="`review-shortcut-guide--${mode}`">
+  <details class="review-shortcut-guide fx-disclosure-popover" :class="`review-shortcut-guide--${mode}`">
     <summary><Keyboard :size="14" aria-hidden="true" />快捷键</summary>
     <dl class="review-shortcut-guide__list">
       <template v-if="mode === 'batch'">

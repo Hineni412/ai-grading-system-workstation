@@ -15,7 +15,12 @@ import QuestionAnnotationPanel from './QuestionAnnotationPanel.vue'
 import QuestionInsights from './QuestionInsights.vue'
 import ExamReferenceBadge from './ExamReferenceBadge.vue'
 
-const props = defineProps<{ question: QuestionBankListItem; paperMode?: boolean; badgeLabel?: string }>()
+const props = defineProps<{
+  question: QuestionBankListItem
+  paperMode?: boolean
+  badgeLabel?: string
+  compact?: boolean
+}>()
 const emit = defineEmits<{ similar: [question: QuestionBankListItem] }>()
 const bank = useQuestionBankStore()
 const assembly = useAssemblyStore()
@@ -23,7 +28,7 @@ const { confirm } = useConfirm()
 const detailToggle = ref<InstanceType<typeof AppButton> | null>(null)
 const detailArea = ref<HTMLElement | null>(null)
 const detailsId = `qb-annotation-${useId()}`
-const expanded = computed(() => bank.selectedQuestionId === props.question.id)
+const expanded = computed(() => !props.compact && bank.selectedQuestionId === props.question.id)
 const inBasket = computed(() => assembly.draft.basket_ids.includes(props.question.id))
 const knowledgePoints = computed(() => props.question.labels
   ? props.question.labels.knowledge_points
@@ -48,6 +53,13 @@ function closeDetails() {
   void bank.selectQuestion(null)
 }
 
+function scrollDetailIntoView(target: Element | null | undefined) {
+  target?.scrollIntoView({
+    block: 'nearest', inline: 'nearest',
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+  })
+}
+
 async function toggleDetails() {
   if (expanded.value) {
     closeDetails()
@@ -59,7 +71,7 @@ async function toggleDetails() {
   await nextTick()
   if (!expanded.value || document.activeElement !== trigger) return
   const target = detailArea.value?.querySelector('.qb-tagpanel .qb-section-heading') ?? detailArea.value
-  target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  scrollDetailIntoView(target)
 }
 async function basket() {
   if (assembly.loadState === 'idle') await assembly.load()
@@ -80,7 +92,7 @@ watch(expanded, async (value, wasExpanded) => {
   await nextTick()
   if (bank.selectedQuestionId !== null) return
   const trigger: HTMLElement | undefined = detailToggle.value?.$el
-  trigger?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  scrollDetailIntoView(trigger)
   trigger?.focus({ preventScroll: true })
 })
 </script>
@@ -97,9 +109,16 @@ watch(expanded, async (value, wasExpanded) => {
       <div class="qb-inline-card__heading-actions">
         <TCheckbox class="qb-inline-card__select" :aria-label="`选择第 ${question.question_number || question.id} 题`" :checked="bank.selectedQuestionIds.includes(question.id)" :disabled="bank.selectionIsFull && !bank.selectedQuestionIds.includes(question.id)" @change="checked => bank.toggleQuestionSelection(question.id, checked)">选入</TCheckbox>
         <AppButton variant="ghost" size="small" @click="emit('similar', question)">相似题</AppButton>
+        <QuestionAnswerPreview
+          v-if="compact"
+          :key="question.id"
+          label="答案"
+          :title="`第 ${question.question_number || question.id} 题`"
+          :load-question="loadAnswer"
+        />
         <AppButton variant="secondary" size="small" :aria-pressed="inBasket" @click="basket">{{ inBasket ? '已在试卷篮' : '加入试卷篮' }}</AppButton>
-        <div class="qb-inline-card__more">
-          <details v-if="expanded && bank.detail?.id === question.id" class="qb-card-menu">
+        <div v-if="!compact" class="qb-inline-card__more">
+          <details v-if="expanded && bank.detail?.id === question.id" class="qb-card-menu fx-disclosure-popover">
             <summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="题目更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
             <div>
               <a v-for="preview in previews" :key="preview.preview_type" :href="preview.url!" target="_blank" rel="noopener">{{ preview.preview_type === 'question' ? '打开原卷' : '打开答案原卷' }}<template v-if="preview.page_number"> · 第 {{ preview.page_number }} 页</template></a>
@@ -124,7 +143,7 @@ watch(expanded, async (value, wasExpanded) => {
       </div>
       <QuestionInsights :key="expanded ? 'expanded' : 'summary'" :question="question" :expandable="expanded" />
       <details v-if="question.duplicate_members?.length" class="qb-duplicate-members"><summary>另有 {{ question.duplicate_members.length }} 道相同题 ▸</summary><p v-for="member in question.duplicate_members" :key="member.id"><AppButton :to="{ path: '/question-bank', query: { tab: 'paper', paper: member.paper_id, question: member.id } }" variant="ghost" size="small" :as="RouterLink">第 {{ member.question_number }} 题 · {{ member.paper_title }}</AppButton></p></details>
-      <div class="qb-inline-card__detail-bar">
+      <div v-if="!compact" class="qb-inline-card__detail-bar">
         <AppButton
           ref="detailToggle"
           type="button"
@@ -144,11 +163,15 @@ watch(expanded, async (value, wasExpanded) => {
         />
         <small>判定点 {{ question.evidence_point_count ?? '待核对' }}<template v-if="question.criteria_needs_review"> · 判定点待审核</template></small>
       </div>
-      <div :id="detailsId" ref="detailArea" class="qb-inline-card__details" :hidden="!expanded">
-        <QuestionAnnotationPanel v-if="expanded" :question="question" inline-details @saved="bank.loadQuestions(bank.appliedFilters)" />
-        <div v-if="expanded && bank.detail?.id === question.id" class="qb-inline-card__detail-end">
-          <AppButton type="button" variant="disclosure" size="small" :aria-expanded="true" :aria-controls="detailsId" @click="closeDetails">收起详情</AppButton>
-        </div>
+      <div v-if="!compact" :id="detailsId" ref="detailArea">
+        <Transition name="fx-disclosure">
+          <div v-if="expanded" class="qb-inline-card__details">
+            <QuestionAnnotationPanel :question="question" inline-details />
+            <div v-if="bank.detail?.id === question.id" class="qb-inline-card__detail-end">
+              <AppButton type="button" variant="disclosure" size="small" :aria-expanded="true" :aria-controls="detailsId" @click="closeDetails">收起详情</AppButton>
+            </div>
+          </div>
+        </Transition>
       </div>
     </div>
   </Card>

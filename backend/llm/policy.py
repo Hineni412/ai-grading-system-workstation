@@ -5,11 +5,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
+from typing import Literal
 
 from .execution import (
     execution_scope_key,
     execution_snapshot_from_profile,
 )
+
+
+DEFAULT_MAX_OUTPUT_TOKENS = 64_000
 
 
 class LLMPolicyError(ValueError):
@@ -26,8 +30,52 @@ class LLMRequestKind(str, Enum):
 
 
 class LLMProtocol(str, Enum):
-    CHAT_COMPLETIONS = "chat_completions"
     RESPONSES = "responses"
+
+
+ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
+_REASONING_LEVELS: tuple[ReasoningEffort, ...] = (
+    "low", "medium", "high", "xhigh", "max",
+)
+OPENAI_REASONING_EFFORTS = MappingProxyType({
+    "gpt-6.2-astra": _REASONING_LEVELS,
+    "gpt-6.2-sol": _REASONING_LEVELS,
+    "gpt-6.1-sol": _REASONING_LEVELS,
+    "gpt-6.1-terra": ("none", *_REASONING_LEVELS),
+    "gpt-6-astra": _REASONING_LEVELS,
+    "gpt-6-sol": ("none", *_REASONING_LEVELS),
+    "gpt-6-luna": ("none", *_REASONING_LEVELS),
+})
+
+
+def supported_reasoning_efforts(host: str, model: str) -> tuple[ReasoningEffort, ...]:
+    if host == "api.openai.com":
+        return OPENAI_REASONING_EFFORTS.get(model.strip(), ())
+    return ()
+
+
+def apply_reasoning_parameters(
+    payload: dict[str, object], *,
+    host: str, model: str, effort: str | None,
+) -> None:
+    """Apply the documented parameter contract before recording or sending."""
+    supported = supported_reasoning_efforts(host, model)
+    if not supported:
+        return
+    if effort and effort not in supported:
+        raise LLMPolicyError("当前模型不支持所选思考强度")
+    existing = payload.get("reasoning")
+    reasoning = dict(existing) if isinstance(existing, Mapping) else {}
+    if effort:
+        reasoning["effort"] = effort
+        payload["reasoning"] = reasoning
+    if reasoning.get("effort") == "none":
+        return
+    for key in ("temperature", "top_p", "top_logprobs"):
+        payload.pop(key, None)
+    include = payload.get("include")
+    if isinstance(include, (list, tuple)):
+        payload["include"] = [field for field in include if field != "message.output_text.logprobs"]
 
 
 @dataclass(frozen=True, slots=True)

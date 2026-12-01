@@ -51,7 +51,7 @@ const markerClass = computed(() =>
     class="state-panel fx-enter min-w-0"
     :class="kind === 'empty'
       ? cn('flex flex-col items-center text-center', compact ? 'p-4' : 'px-6 py-10')
-      : 'grid grid-cols-[var(--space-1)_minmax(0,1fr)] gap-4 rounded-(--radius-panel) border border-border bg-card p-5 shadow-[var(--shadow-raised)]'"
+      : cn('grid grid-cols-[var(--space-1)_minmax(0,1fr)] gap-4 rounded-(--radius-panel) border border-border bg-card p-5 shadow-[var(--shadow-raised)]', kind === 'error' && 'app-notice')"
     data-testid="state-panel"
     :data-kind="kind"
     :role="kind === 'error' ? 'alert' : 'status'"
@@ -63,7 +63,7 @@ const markerClass = computed(() =>
         <component
           v-if="kind !== 'empty'"
           :is="kindIcons[kind]"
-          :class="cn('state-panel__icon size-5', iconClasses[kind], kind === 'loading' && 'animate-spin')"
+          :class="cn('state-panel__icon size-5 shrink-0', iconClasses[kind], kind === 'loading' && 'animate-spin')"
           aria-hidden="true"
         />
         <h3
@@ -89,7 +89,7 @@ const markerClass = computed(() =>
       >
         {{ retryLabel }}
       </AppButton>
-      <div v-if="$slots.actions" class="state-panel__actions flex gap-2" :class="{ 'justify-center': kind === 'empty' }">
+      <div v-if="$slots.actions" class="state-panel__actions flex flex-wrap gap-2" :class="{ 'justify-center': kind === 'empty' }">
         <slot name="actions" />
       </div>
     </div>

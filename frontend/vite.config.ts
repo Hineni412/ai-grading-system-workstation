@@ -49,6 +49,12 @@ export default defineConfig({
               priority: 2,
               includeDependenciesRecursively: false,
             },
+            {
+              name: 'sortable',
+              test: /node_modules[\\/]sortablejs[\\/]/,
+              priority: 2,
+              includeDependenciesRecursively: false,
+            },
           ],
         },
       },

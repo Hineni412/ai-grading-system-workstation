@@ -205,7 +205,6 @@ watch(
 </script>
 
 <template>
-  <Teleport to="body" :disabled="props.embedded === true">
   <aside
     v-bind="$attrs"
     ref="panel"
@@ -307,7 +306,7 @@ watch(
               <ChevronRight v-if="embedded" class="review-answer-panel__point-chevron" :size="14" aria-hidden="true" />
               <span class="review-answer-panel__point-identity">{{ point.step_id }}</span>
               <QuestionHtmlBlock
-                class="review-answer-panel__point-goal"
+                class="review-answer-panel__point-goal fx-disclosure-clamp"
                 :text="point.core_goal || point.part_label"
                 inline
                 typeset-text
@@ -352,5 +351,4 @@ watch(
       </section>
     </div>
   </aside>
-  </Teleport>
 </template>

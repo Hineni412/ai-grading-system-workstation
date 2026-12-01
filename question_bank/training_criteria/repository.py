@@ -55,7 +55,7 @@ class AnalysisResponseArchive:
 
     @staticmethod
     def incomplete(record: Mapping[str, Any]) -> bool:
-        return bool(record.get("output_incomplete") or record.get("output_truncated"))
+        return bool(record.get("output_incomplete") or record.get("output_truncated") or record.get("strict_output_error"))
 
     def __init__(self, data_root: Path) -> None:
         self.root = Path(data_root) / "question_bank" / "analysis_responses"
@@ -312,6 +312,9 @@ class AnalysisResponseArchive:
                 provider_response: object | None = None) -> dict[str, Any]:
         returned = dict(raw_response=raw_text, model_name=model_name, usage=dict(usage), latency_ms=latency_ms)
         if provider_response is not None:
+            from backend.llm.structured_output import response_contract_error
+            if error := response_contract_error(provider_response):
+                returned["strict_output_error"] = error
             reason = str(response_diagnostics(provider_response)["finish_reason"])
             status = (provider_response.get("status") if isinstance(provider_response, Mapping)
                       else getattr(provider_response, "status", None))

@@ -220,6 +220,7 @@ class StudentRosterModule:
         self,
         *,
         search: str = "",
+        student_id: int | None = None,
         class_name: str = "",
         page: int = 1,
         page_size: int = 100,
@@ -228,6 +229,7 @@ class StudentRosterModule:
             raise StudentRosterError("学生名单分页参数无效")
         snapshot = self._students.student_workspace_snapshot(
             search=_clean_text(search),
+            student_id=student_id,
             class_name=_clean_text(class_name),
             page=int(page),
             page_size=int(page_size),

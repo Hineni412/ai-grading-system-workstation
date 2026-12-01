@@ -77,14 +77,14 @@ function optionalQuestionLimit(event: Event): number | null {
     </header>
     <div class="paper-sheet-body">
       <div class="paper-selected-students">
-        <div class="app-selected-strip paper-name-chips">
+        <TransitionGroup name="fx-disclosure" tag="div" class="app-selected-strip paper-name-chips">
           <span v-for="student in shownStudents" :key="student.id" class="paper-name-chip">
             {{ student.name }}
             <AppIconButton size="compact" type="button" :label="`移除${student.name}`" @click="emit('remove-student', student.id)">
               <X :size="16" aria-hidden="true" />
             </AppIconButton>
           </span>
-        </div>
+        </TransitionGroup>
         <AppButton v-if="selectedStudents.length > namePreviewCount" size="small" variant="ghost"
           :aria-expanded="namesExpanded" @click="namesExpanded = !namesExpanded">
           {{ namesExpanded ? '收起名单' : `另有 ${hiddenCount} 人` }}
@@ -161,67 +161,75 @@ function optionalQuestionLimit(event: Event): number | null {
             </p>
           </section>
 
-          <details class="paper-settings-more">
-            <summary>
-              <span>选题细则</span>
-              <span class="paper-disclosure-value paper-rule-summary">解答题 ≤ {{ maxWrittenQuestions }} 道</span>
-              <ChevronDown :size="16" aria-hidden="true" />
-            </summary>
-            <div class="paper-number-rows">
-              <label v-if="purpose === 'training'">
-                <span>同一{{ targetLabel }}最多</span>
-                <input v-model.number="maxQuestionsPerSkill" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number" min="1" :max="questionCount" step="1">
-                <span class="paper-unit">道</span>
-              </label>
-              <label>
-                <span>解答题最多</span>
-                <input v-model.number="maxWrittenQuestions" class="app-input" aria-label="解答题最多" type="number" min="0" :max="questionCount" step="1">
-                <span class="paper-unit">道</span>
-              </label>
-              <label>
-                <span>近期原题排除次数</span>
-                <input v-model.number="recentActivityCount" class="app-input" aria-label="近期原题排除次数" :aria-describedby="`${hintId}-recent`" type="number" min="0" step="1">
-                <span class="paper-unit">次</span>
-              </label>
-            </div>
-            <p :id="`${hintId}-recent`" class="paper-note">{{ purpose === 'handout'
-              ? '只排除考试原题，可复用历史训练题。填 0 不排除。'
-              : '排除近期考试与训练原题。填 0 不排除。' }}</p>
-          </details>
+          <div class="paper-disclosures">
+            <details class="paper-disclosure">
+              <summary>
+                <span>选题细则</span>
+                <span class="paper-disclosure-value">解答题 ≤ {{ maxWrittenQuestions }} 道</span>
+                <ChevronDown :size="16" aria-hidden="true" />
+              </summary>
+              <div class="paper-disclosure-content">
+                <div class="paper-number-rows">
+                  <label v-if="purpose === 'training'">
+                    <span>同一{{ targetLabel }}最多</span>
+                    <input v-model.number="maxQuestionsPerSkill" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number" min="1" :max="questionCount" step="1">
+                    <span class="paper-unit">道</span>
+                  </label>
+                  <label>
+                    <span>解答题最多</span>
+                    <input v-model.number="maxWrittenQuestions" class="app-input" aria-label="解答题最多" type="number" min="0" :max="questionCount" step="1">
+                    <span class="paper-unit">道</span>
+                  </label>
+                  <label>
+                    <span>近期原题排除次数</span>
+                    <input v-model.number="recentActivityCount" class="app-input" aria-label="近期原题排除次数" :aria-describedby="`${hintId}-recent`" type="number" min="0" step="1">
+                    <span class="paper-unit">次</span>
+                  </label>
+                </div>
+                <p :id="`${hintId}-recent`" class="paper-note">{{ purpose === 'handout'
+                  ? '只排除考试原题，可复用历史训练题。填 0 不排除。'
+                  : '排除近期考试与训练原题。填 0 不排除。' }}</p>
+              </div>
+            </details>
 
-          <details class="paper-source-filters" @toggle="onSourceToggle">
-            <summary>
-              <span>题目来源</span>
-              <span class="paper-disclosure-value" :class="{ 'is-filtered': sourceSummary }">{{ sourceSummary || '不限' }}</span>
-              <ChevronDown :size="16" aria-hidden="true" />
-            </summary>
-            <p class="paper-note">同一项可多选，留空表示不限。不同项的条件同时生效。</p>
-            <AppButton v-if="sourceSummary" size="small" variant="ghost" @click="sourceFilters = { ...EMPTY_SOURCE_FILTERS }">清除来源筛选</AppButton>
-            <p v-if="bank.papersState === 'loading'" class="paper-note" role="status">正在读取题库试卷…</p>
-            <p v-else-if="bank.papersState === 'error'" class="paper-note" role="status">题库试卷暂时无法读取。<AppButton size="small" variant="ghost" @click="bank.loadPapers()">重试</AppButton></p>
-            <template v-else-if="bank.papersState === 'ready'">
-              <fieldset v-if="sourceYears.length">
-                <legend>题库登记年份</legend>
-                <div class="paper-source-options">
-                  <label v-for="year in sourceYears" :key="year"><input type="checkbox" :checked="sourceFilters.source_years.includes(year)" @change="toggleSource('source_years', year)">{{ year }}</label>
+            <details class="paper-disclosure" @toggle="onSourceToggle">
+              <summary>
+                <span>题目来源</span>
+                <span class="paper-disclosure-value" :class="{ 'is-filtered': sourceSummary }">{{ sourceSummary || '不限' }}</span>
+                <ChevronDown :size="16" aria-hidden="true" />
+              </summary>
+              <div class="paper-disclosure-content paper-source-fields">
+                <div class="paper-source-tools">
+                  <p class="paper-note">每项可多选，留空为不限。已选的各项条件须由同一份试卷同时满足。</p>
+                  <AppButton v-if="sourceSummary" size="small" variant="ghost" @click="sourceFilters = { ...EMPTY_SOURCE_FILTERS }">清除来源筛选</AppButton>
                 </div>
-              </fieldset>
-              <fieldset v-if="sourceTypes.length">
-                <legend>试卷类型</legend>
-                <div class="paper-source-options">
-                  <label v-for="kind in sourceTypes" :key="kind"><input type="checkbox" :checked="sourceFilters.source_exam_types.includes(kind)" @change="toggleSource('source_exam_types', kind)">{{ kind }}</label>
-                </div>
-              </fieldset>
-              <fieldset>
-                <legend>指定试卷</legend>
-                <label class="paper-source-search">搜索试卷名称<input v-model="sourceSearch" type="search" class="app-input"></label>
-                <div v-if="visibleSources.length" class="paper-source-list">
-                  <label v-for="paper in visibleSources" :key="paper.id"><input type="checkbox" :checked="sourceFilters.source_paper_ids.includes(paper.id)" @change="toggleSource('source_paper_ids', paper.id)"><span>{{ paperFullTitle(paper) }}</span></label>
-                </div>
-                <p v-else class="paper-note">没有符合条件的试卷。</p>
-              </fieldset>
-            </template>
-          </details>
+                <p v-if="bank.papersState === 'loading'" class="paper-note" role="status">正在读取题库试卷…</p>
+                <p v-else-if="bank.papersState === 'error'" class="paper-note" role="status">题库试卷暂时无法读取。<AppButton size="small" variant="ghost" @click="bank.loadPapers()">重试</AppButton></p>
+                <template v-else-if="bank.papersState === 'ready'">
+                  <fieldset v-if="sourceYears.length">
+                    <legend>题库登记年份</legend>
+                    <div class="paper-source-options">
+                      <label v-for="year in sourceYears" :key="year"><input type="checkbox" :checked="sourceFilters.source_years.includes(year)" @change="toggleSource('source_years', year)">{{ year }}</label>
+                    </div>
+                  </fieldset>
+                  <fieldset v-if="sourceTypes.length">
+                    <legend>试卷类型</legend>
+                    <div class="paper-source-options">
+                      <label v-for="kind in sourceTypes" :key="kind"><input type="checkbox" :checked="sourceFilters.source_exam_types.includes(kind)" @change="toggleSource('source_exam_types', kind)">{{ kind }}</label>
+                    </div>
+                  </fieldset>
+                  <fieldset>
+                    <legend>指定试卷</legend>
+                    <label class="paper-source-search">搜索试卷名称<input v-model="sourceSearch" type="search" class="app-input"></label>
+                    <div v-if="visibleSources.length" class="paper-source-list">
+                      <label v-for="paper in visibleSources" :key="paper.id"><input type="checkbox" :checked="sourceFilters.source_paper_ids.includes(paper.id)" @change="toggleSource('source_paper_ids', paper.id)"><span>{{ paperFullTitle(paper) }}</span></label>
+                    </div>
+                    <p v-else class="paper-note">没有符合条件的试卷。</p>
+                  </fieldset>
+                </template>
+              </div>
+            </details>
+          </div>
         </template>
       </div>
     </div>
@@ -363,31 +371,29 @@ function optionalQuestionLimit(event: Event): number | null {
   gap: var(--space-2);
   font-size: var(--font-size-dense);
 }
-.paper-settings-more,
-.paper-source-filters {
-  border-top: 1px solid var(--color-border-subtle);
+.paper-disclosures,
+.paper-disclosure + .paper-disclosure {
+  border-block-start: 1px solid var(--color-border-subtle);
 }
-.paper-settings-more + .paper-source-filters { margin-top: calc(-1 * var(--space-2)); }
-.paper-options summary {
-  display: flex;
+.paper-disclosure > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-2);
   min-height: var(--control-height-default);
   border-radius: var(--radius-control);
-  padding-block: var(--space-1);
+  padding: var(--space-1) var(--space-2);
   list-style: none;
   cursor: pointer;
   font-size: var(--font-size-dense);
   font-weight: var(--font-weight-semibold);
 }
-.paper-options summary::-webkit-details-marker { display: none; }
-.paper-options summary > span:first-child,
-.paper-options summary > svg { flex: none; }
-.paper-options summary > svg { color: var(--color-text-secondary); }
-.paper-options summary:hover { background: var(--color-bg-subtle); }
-.paper-options details[open] > summary > svg { transform: rotate(180deg); }
+.paper-disclosure > summary::-webkit-details-marker { display: none; }
+.paper-disclosure > summary > svg { color: var(--color-text-secondary); }
+.paper-disclosure > summary:hover { background: var(--color-bg-subtle); }
+.paper-disclosure[open] > summary { background: var(--color-bg-subtle); }
+.paper-disclosure[open] > summary > svg { transform: rotate(180deg); }
 .paper-disclosure-value {
-  flex: 1;
   text-align: end;
   overflow-wrap: anywhere;
   color: var(--color-text-secondary);
@@ -395,17 +401,26 @@ function optionalQuestionLimit(event: Event): number | null {
   font-weight: var(--font-weight-regular);
 }
 .paper-disclosure-value.is-filtered { color: var(--color-accent); }
-.paper-settings-more[open] .paper-rule-summary { visibility: hidden; }
-.paper-settings-more .paper-note { margin-block: var(--space-2); }
+.paper-disclosure-content {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-3);
+}
+.paper-source-tools {
+  display: flex;
+  align-items: start;
+  gap: var(--space-2);
+}
+.paper-source-tools > .app-button { flex: none; }
 
-.paper-source-filters fieldset {
+.paper-source-fields fieldset {
   border: 0;
-  margin: var(--space-3) 0 0;
+  margin: 0;
   padding: 0;
   min-width: 0;
   font-size: var(--font-size-dense);
 }
-.paper-source-filters legend { padding: 0; font-weight: var(--font-weight-semibold); }
+.paper-source-fields legend { padding: 0; font-weight: var(--font-weight-semibold); }
 .paper-source-options { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
 .paper-source-options label,
 .paper-source-list label {
@@ -415,7 +430,7 @@ function optionalQuestionLimit(event: Event): number | null {
   padding-block: var(--space-2);
   cursor: pointer;
 }
-.paper-source-filters input[type="checkbox"] { flex: none; accent-color: var(--color-accent); }
+.paper-source-fields input[type="checkbox"] { flex: none; accent-color: var(--color-accent); }
 .paper-source-search {
   display: grid;
   gap: var(--space-1);

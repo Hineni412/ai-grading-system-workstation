@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from backend.llm.structured_output import STRING, array_of, object_schema, strict_format
+
 import json
 import logging
 import re
@@ -214,7 +216,7 @@ def classify_cause_themes(*, store: Any, repositories: Any, session_id: int,
     try:
         raw = client.json_from_text(
             CAUSE_THEME_PROMPT + "\n" + json.dumps(payload, ensure_ascii=False),
-            extra_kwargs={"temperature": 0.1, "max_tokens": 6000})
+            response_format=strict_format("cause_themes", assignments=array_of(object_schema(reason=STRING, theme=STRING))))
         assignments = raw.get("assignments") if isinstance(raw, dict) else None
         if not isinstance(assignments, list):
             raise ValueError("cause theme response has no assignments list")

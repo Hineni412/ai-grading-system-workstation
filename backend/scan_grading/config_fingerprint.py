@@ -11,15 +11,6 @@ from backend.scan_grading.grading_run_identity import grading_config_fingerprint
 from path_manager import resolve_stored_file_path
 
 
-def active_grading_model() -> str:
-    profile = resolve_profile_for_task(get_api_profile_store(), "grading")
-    return str(
-        profile.get("grading_model")
-        or os.getenv("LLM_GRADING_MODEL")
-        or "gpt-4o"
-    )
-
-
 def session_grading_config_fingerprint(
     *,
     db: GradingRepositoryAccess,
@@ -47,6 +38,8 @@ def session_grading_config_fingerprint(
         int(session_id),
         data_root=Path(data_root),
     )
+    profile = resolve_profile_for_task(get_api_profile_store(), "grading")
+    model = grading_model or profile.get("grading_model") or os.getenv("LLM_GRADING_MODEL") or "gpt-4o"
     return grading_config_fingerprint(
         rubric=rubric,
         answer_key=answer_key,
@@ -56,7 +49,8 @@ def session_grading_config_fingerprint(
             if grading_mode in {"ai", "hybrid_batch", "full_paper"}
             else "ai"
         ),
-        grading_model=grading_model or active_grading_model(),
+        grading_model=model,
+        reasoning_effort=profile.get("reasoning_effort"),
     )
 
 

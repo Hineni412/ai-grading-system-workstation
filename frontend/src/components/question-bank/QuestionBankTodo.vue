@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Sparkles, Layers, ClipboardCheck, CircleHelp } from '@lucide/vue'
+import { PopoverClose, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { questionBankApi, type QuestionRepairKind, type QuestionRepairPreview, type QuestionSkillIndex } from '../../api/question-bank'
 import { classificationApi, type ClassificationOverview, type ClassificationField, type ClassificationReviewJob, type TaxonomyReviewOperationSummary, type TypeReviewJob } from '../../api/question-bank-classification'
 import { questionBankTaxonomyApi, type TaxonomyReviewOperation } from '../../api/question-bank-taxonomy'
@@ -317,39 +318,50 @@ onBeforeUnmount(() => {
     <header class="qb-workflow-heading">
       <h2>题目处理结果 · 全部试卷</h2>
       <span class="qb-focus-muted">{{ repairPreview?.completion_summary?.question_count ?? repairPreview?.scanned_count ?? '—' }} 道去重题<template v-if="reviewCount"> · {{ reviewCount }} 组分类建议可确认</template></span>
-      <details v-if="pendingFields.length || recoverableTasks.length" class="qb-focus-muted">
-        <summary>找回分类整理任务</summary>
-        <ul>
-          <li v-for="entry in pendingFields" :key="entry.field">
-            <button type="button" class="qb-link app-text-action" @click="organizeField(entry.field, entry.label)">{{ entry.label }} · {{ entry.question_count }} 题</button>
-          </li>
-          <li v-for="task in recoverableTasks" :key="task.id">
-            <button type="button" class="qb-link app-text-action" @click="openTrackedClassification(task)">已找到任务 {{ task.id }} · {{ task.label }} · {{ task.questionCount }} 题</button>
-          </li>
-        </ul>
-      </details>
+      <PopoverRoot v-if="pendingFields.length || recoverableTasks.length">
+        <PopoverTrigger as-child>
+          <AppButton variant="disclosure" size="small">找回分类整理任务</AppButton>
+        </PopoverTrigger>
+        <PopoverPortal>
+          <PopoverContent class="qb-classification-recovery-menu" aria-label="找回分类整理任务" align="end" :side-offset="8">
+            <section v-if="pendingFields.length" aria-label="待找回的确认">
+              <h3>待找回的确认</h3>
+              <ul>
+                <li v-for="entry in pendingFields" :key="entry.field">
+                  <PopoverClose as-child>
+                    <button type="button" class="qb-recovery-entry" @click="organizeField(entry.field, entry.label)">
+                      <span>{{ entry.label }}</span><small>{{ entry.question_count }} 题</small>
+                    </button>
+                  </PopoverClose>
+                </li>
+              </ul>
+            </section>
+            <section v-if="recoverableTasks.length" aria-label="已找到的原任务">
+              <h3>已找到的原任务</h3>
+              <ul>
+                <li v-for="task in recoverableTasks" :key="task.id">
+                  <PopoverClose as-child>
+                    <button type="button" class="qb-recovery-entry" @click="openTrackedClassification(task)">
+                      <span>任务 {{ task.id }} · {{ task.label }}</span><small>{{ task.questionCount }} 题</small>
+                    </button>
+                  </PopoverClose>
+                </li>
+              </ul>
+            </section>
+          </PopoverContent>
+        </PopoverPortal>
+      </PopoverRoot>
       <PoolTypeDialog :open="typeDialogOpen" :preview="repairPreview" :review-job-id="typeReviewId" @close="typeDialogOpen = false" @refreshed="afterChanged" />
     </header>
     <StatePanel v-if="!repairPreview && previewLoading" kind="loading" title="正在读取题目处理进度…" />
     <StatePanel v-else-if="!repairPreview && previewFailed" kind="error" title="待处理题目暂时无法读取" retry-label="重试" @retry="loadPreview" />
     <template v-if="repairPreview">
       <p v-if="previewFailed || reserveFailed || pageFailed" class="qb-workflow-read-error" role="alert">{{ reserveFailed ? '分类储备和批次列表暂时无法更新。' : '题目清单暂时无法更新。' }}当前保留上次列表。<AppButton variant="secondary" size="small" @click="loadPreview">重试</AppButton></p>
-      <div class="qb-todo-status">
       <nav class="qb-workflow-modes" aria-label="题目处理状态">
         <button :class="{ 'is-active': mode === 'complete' }" :aria-pressed="mode === 'complete'" @click="setMode('complete')"><ClipboardCheck :size="19" /><span>完成</span><b>{{ results.complete }} 题</b></button>
         <button :class="{ 'is-active': mode === 'reserve' }" :aria-pressed="mode === 'reserve'" @click="setMode('reserve')"><Layers :size="19" /><span>完成·待归类</span><b>{{ results.awaiting }} 题</b></button>
         <button :class="{ 'is-active': mode === 'manual' || mode === 'ai' }" :aria-pressed="mode === 'manual' || mode === 'ai'" @click="openNeedsProcessing"><Sparkles :size="19" /><span>需处理</span><b>{{ results.attention }} 题</b></button>
       </nav>
-      <details v-if="repairPreview.completion_summary || reserveFields.length" class="qb-result-details qb-focus-muted" aria-label="分项完成统计">
-        <summary>统计与分类说明</summary>
-        <p>前置技能也是正常关联。题型或关键步骤有明确无匹配说明时，保留为待归类。</p>
-        <template v-if="repairPreview.completion_summary">
-          <p>全部 {{ repairPreview.completion_summary.question_count }} 道去重题：基础分析完整 {{ repairPreview.completion_summary.basic_complete_count }} 道 · 训练归类可用 {{ repairPreview.completion_summary.training_ready_count }} 道 · 步骤诊断待整理 {{ repairPreview.completion_summary.diagnostics_pending_count }} 道。</p>
-          <p>分类已匹配 {{ repairPreview.completion_summary.classification_matched_count }} 道 · 原范围已核对无匹配 {{ repairPreview.completion_summary.classification_unmatched_count }} 道 · 尚无完整结论 {{ repairPreview.completion_summary.classification_pending_count }} 道。各用途可能重叠，不能相加；基础完整不表示全部标签已匹配或数学内容已人工核实。</p>
-        </template>
-        <p v-if="reserveFields.length">AI 会先寻找已有分类。新增分类仍需至少 3 道不同题目的依据；无需独立关键步骤的点由你确认。已审过且没有变化的储备不会重复发送。</p>
-      </details>
-      </div>
       <div v-if="mode === 'manual' || mode === 'ai'" class="qb-todo-controls">
       <nav v-if="mode === 'manual' || mode === 'ai'" class="qb-todo-filters" aria-label="处理方式">
         <button class="qb-filter-chip" :class="{ 'is-active': mode === 'manual' && manualMode === 'questions' }" @click="setMode('manual'); manualMode = 'questions'">人工核对 {{ manualCount }} 题</button>
@@ -443,3 +455,56 @@ onBeforeUnmount(() => {
     <SkillCandidateReview v-if="legacyVolume" :key="legacyVolume" :open="!!legacyVolume" :volume-id="legacyVolume" :index="index?.curriculum_volume_id === legacyVolume ? index : bank.skillIndexes.get(legacyVolume) ?? null" @close="legacyVolume = null" @changed="afterChanged" @open-question="emit('openQuestion', $event)" />
   </section>
 </template>
+
+<style scoped>
+:global(.qb-classification-recovery-menu) {
+  z-index: 80;
+  inline-size: min(320px, calc(100vw - 24px));
+  max-block-size: min(400px, var(--reka-popover-content-available-height));
+  overflow-y: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-control);
+  background: var(--color-bg-surface);
+  box-shadow: var(--shadow-overlay);
+}
+.qb-classification-recovery-menu h3 {
+  margin: 0 var(--space-2) var(--space-1);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+}
+.qb-classification-recovery-menu section + section {
+  margin-block-start: var(--space-2);
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--color-border-subtle);
+}
+.qb-classification-recovery-menu ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.qb-recovery-entry {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: start;
+  font: inherit;
+  font-size: var(--font-size-dense);
+  cursor: pointer;
+}
+.qb-recovery-entry:hover {
+  background: var(--color-bg-subtle);
+}
+.qb-recovery-entry small {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+</style>

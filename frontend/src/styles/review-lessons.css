@@ -11,8 +11,13 @@
 .review-lesson__muted{color:var(--color-text-muted);font-size:var(--font-size-caption,13px);line-height:1.6;margin:6px 0 12px;overflow-wrap:anywhere}
 .review-lesson__start{padding:52px 24px;max-width:760px;line-height:1.7}
 .review-lesson__start h3{font-size:22px;margin-bottom:15px}
-.review-lesson__layout{display:grid;grid-template-columns:clamp(264px,21vw,320px) minmax(0,1fr) clamp(280px,24vw,380px);gap:14px;flex:1;min-height:410px}
-.review-lesson__layout.no-materials{grid-template-columns:clamp(264px,21vw,320px) minmax(0,1fr)}
+.review-lesson__layout{display:grid;grid-template-columns:clamp(264px,21vw,320px) minmax(0,1fr) calc(clamp(280px,24vw,380px) + 14px);flex:1;min-height:410px}
+.review-lesson__layout.no-materials{grid-template-columns:clamp(264px,21vw,320px) minmax(0,1fr) 0px}
+.review-lesson__editor,.review-lesson__samples{margin-inline-start:14px}
+@media (prefers-reduced-motion: no-preference) {
+  .review-lesson__layout{transition:grid-template-columns var(--duration-base) ease-in-out}
+  .review-lesson__layout.no-materials{transition-duration:var(--duration-fast)}
+}
 .review-lesson__modules,.review-lesson__editor,.review-lesson__samples{min-width:0;scrollbar-gutter:stable;scrollbar-color:var(--color-border-default) transparent}
 .review-lesson__modules{overflow:auto;padding:8px;background:var(--color-bg-subtle,var(--color-bg-app));border-radius:var(--radius-panel,8px)}
 .review-lesson__editor{position:relative;overflow:hidden;overflow:clip}
@@ -25,7 +30,7 @@
 .rl-batch{display:inline-flex;align-items:center;gap:4px;font-size:var(--font-size-caption,13px);color:var(--color-text-secondary)}
 .rl-batch-mute{color:var(--color-text-muted)}
 .rl-block{margin-bottom:6px}
-.rl-block-head{display:block;width:100%;text-align:left;font:inherit;font-weight:600;font-size:var(--font-size-dense,14px);color:var(--color-text-primary);background:none;border:0;padding:8px 6px;cursor:pointer;border-radius:6px}
+.rl-block-head{display:block;width:100%;text-align:left;font:inherit;font-weight:600;font-size:var(--font-size-dense,14px);color:var(--color-text-primary);background:none;border:0;padding:var(--space-2);cursor:pointer;border-radius:6px}
 .rl-block-head:hover{background:var(--color-bg-hover,var(--color-bg-subtle))}
 .rl-block-rate{float:right;color:var(--color-text-muted);font-weight:400}
 .rl-main{padding-bottom:14px}
@@ -39,7 +44,7 @@
 .rl-card.is-drop-after{box-shadow:inset 0 -3px 0 var(--color-accent)}
 .rl-grip{color:var(--color-text-muted);cursor:grab;font-size:var(--font-size-caption,13px);width:14px;flex:none;opacity:0}
 .rl-card:hover .rl-grip{opacity:1}
-.rl-card-label{background:none;border:0;font:inherit;font-weight:600;padding:0;cursor:pointer;color:var(--color-text-primary);white-space:nowrap}
+.rl-card-label{background:none;border:0;font:inherit;font-weight:600;cursor:pointer;color:var(--color-text-primary);white-space:nowrap}
 .rl-tier{border:0;border-radius:5px;font-size:var(--font-size-caption,13px);padding:1px 7px;cursor:pointer;white-space:nowrap;min-height:0;line-height:1.5}
 .rl-tier-精讲{background:var(--color-danger-subtle,#fde8e8);color:var(--color-danger)}
 .rl-tier-略讲{background:var(--color-success-subtle,#e6f4ea);color:var(--color-success)}

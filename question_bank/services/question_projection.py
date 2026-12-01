@@ -30,7 +30,7 @@ from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 
 # Bump when the stored projection or its derivation changes.
-PROJECTION_RULES = 15
+PROJECTION_RULES = 16
 _BATCH = 500
 _LOCKS: dict[str, Any] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -44,6 +44,7 @@ class ProjectionWrite:
     after: int
     question_ids: set[int]
     kind: str
+    paper_display: tuple[int, str | None] | None = None
 
 
 _DEFERRED_WRITE: ContextVar[tuple[Path, list[ProjectionWrite]] | None] = ContextVar(
@@ -216,6 +217,31 @@ def projection_path(db_path: Path, data_root: Path | None) -> Path:
     return root / "cache" / "question_projection.db"
 
 
+def upgrade_read_models(db_path: Path, data_root: Path) -> None:
+    """Prepare existing display data when the application upgrades its rules."""
+    path = projection_path(db_path, data_root).resolve()
+    if not path.is_file():
+        return
+    try:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as store:
+            rules = store.execute('PRAGMA user_version').fetchone()[0]
+            try:
+                ready = store.execute("SELECT json_extract(basis,'$.display_source'),json_extract(basis,'$.source[1]') "
+                                      'FROM repair_row_basis WHERE id=1').fetchone()
+            except sqlite3.OperationalError:
+                ready = None
+        if rules == 15 and PROJECTION_RULES == 16 and ready and ready[0]:
+            try:
+                if _upgrade_paper_title_rule(db_path, path, ready[0]):
+                    return
+            except (IndexError, TypeError, ValueError, sqlite3.OperationalError):
+                pass
+        if 0 < rules <= PROJECTION_RULES and (rules != PROJECTION_RULES or not ready or not ready[0] or ready[1] == -1):
+            maintain_read_models(db_path, data_root)
+    except (sqlite3.Error, OSError):
+        logging.getLogger(__name__).warning('题库展示资料未能升级；请运行题库展示资料维护。')
+
+
 def _lock(path: Path):
     key = str(path.resolve(strict=False))
     with _LOCKS_GUARD:
@@ -247,6 +273,146 @@ def display_source(bank: sqlite3.Connection) -> str:
     from question_bank.services.question_read_service import _taxonomy_generation_token
     return json.dumps([_identity(bank), _data_version(bank, 'materials'), _data_version(bank, 'materials_global'),
                        _taxonomy_generation_token(), REPAIR_ROW_RULES], ensure_ascii=False)
+
+
+def _upgrade_paper_title_rule(db_path: Path, path: Path, published: str) -> bool:
+    """Rules 15 and 16 share a layout. Republish only calculations with changed inputs."""
+    from question_bank.services.exam_reference import is_entrance_paper
+    from question_bank.services.repair_preview import _repair_basis
+
+    with _lock(path), closing(sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True)) as bank, _projection_store(path) as store:
+        bank.row_factory = sqlite3.Row
+        bank.execute('BEGIN')
+        current_source = json.loads(display_source(bank))
+        source = current_source.copy()
+        source[0] = source[0].copy()
+        source[0][0] = 15
+        if json.dumps(source, ensure_ascii=False) != published:
+            return False
+        if store.execute('SELECT rules,materials,type_global FROM projection_state WHERE id=1').fetchone() != (15, *source[1:3]):
+            return False
+        if store.execute('SELECT source FROM similarity_state WHERE id=1').fetchone() != (published,):
+            return False
+        reclassified = []
+        for row in bank.execute("SELECT id,title,exam_type FROM papers WHERE COALESCE(import_status,'')<>'deleted' "
+                                "AND (title LIKE '%期中考%' OR exam_type LIKE '%期中考%')"):
+            paper = dict(row)
+            if is_entrance_paper(paper, include_midterm_titles=True) != is_entrance_paper(paper):
+                reclassified.append(paper['id'])
+        materials = -1 if reclassified else current_source[1]
+        current_source[1] = materials
+        marker = json.dumps(current_source, ensure_ascii=False)
+        basis = _repair_basis(bank)
+        with store:
+            for table in ('volume_exam_profile', 'volume_exam_inputs'):
+                for volume_id, raw in store.execute(f'SELECT volume_id,source FROM {table}').fetchall():
+                    content = json.loads(raw)
+                    content[0][0] = PROJECTION_RULES
+                    store.execute(f'UPDATE {table} SET source=? WHERE volume_id=?',
+                                  (json.dumps(content, ensure_ascii=False), volume_id))
+            if reclassified:
+                # A negative published version keeps the old display unavailable
+                # until the affected rows and aggregates have been published again.
+                ids = json.dumps(reclassified)
+                related = json.dumps([qid for (qid,) in bank.execute(
+                    'SELECT id FROM questions WHERE paper_id IN (SELECT value FROM json_each(?)) '
+                    'UNION SELECT question_id FROM paper_question_occurrences '
+                    'WHERE paper_id IN (SELECT value FROM json_each(?))', (ids, ids))])
+                for table in ('question_projection', 'similarity_question'):
+                    store.execute(f'UPDATE {table} SET version=-1 WHERE question_id IN (SELECT value FROM json_each(?))',
+                                  (related,))
+            else:
+                store.execute("UPDATE exam_reference_state SET basis=json_set(basis,'$.identity[0]',?) WHERE id=1",
+                              (PROJECTION_RULES,))
+            store.execute("UPDATE repair_row_basis SET basis=json_set(basis,'$.basis',?,'$.source[0]',?,'$.source[1]',?,'$.display_source',?) WHERE id=1",
+                          (basis, basis, materials, marker))
+            store.execute('UPDATE similarity_state SET source=? WHERE id=1', (marker,))
+            store.execute('UPDATE projection_state SET rules=?,materials=? WHERE id=1', (PROJECTION_RULES, materials))
+            store.execute(f'PRAGMA user_version={PROJECTION_RULES}')
+    return not reclassified
+
+
+def _publish_paper_display(bank: sqlite3.Connection, store: sqlite3.Connection,
+                           write: ProjectionWrite, old_source: str, marker: str) -> bool:
+    """Carry unchanged calculations forward and replace the affected display labels."""
+    from question_bank.services.repair_preview import refresh_paper_display_rows
+
+    assert write.paper_display is not None
+    before, after = json.loads(old_source), json.loads(marker)
+    if (before[1] != write.before or after[1] != write.after
+            or before[0] != after[0] or before[2:] != after[2:]):
+        return False
+    if store.execute('SELECT materials,type_global FROM projection_state WHERE id=1').fetchone() != tuple(before[1:3]):
+        return False
+    if store.execute('SELECT source FROM similarity_state WHERE id=1').fetchone() != (old_source,):
+        return False
+    paper_id, new_title = write.paper_display
+    title, updated_at = bank.execute('SELECT title,updated_at FROM papers WHERE id=?', (paper_id,)).fetchone()
+    versions = dict(bank.execute('SELECT question_id,version FROM question_versions '
+                                 'WHERE question_id IN (SELECT value FROM json_each(?))',
+                                 (json.dumps(sorted(write.question_ids)),)))
+    with store:
+        for table in ('question_projection', 'question_exam_reference', 'similarity_question'):
+            store.executemany(f'UPDATE {table} SET version=? WHERE question_id=?',
+                              [(version, qid) for qid, version in versions.items()])
+        _refresh_paper_display_sources(store, paper_id, title, updated_at, versions, new_title is not None)
+        refresh_paper_display_rows(bank, store, versions.keys(), new_title, write.after, marker)
+        store.execute('UPDATE exam_reference_state SET basis=json_set(basis,\'$.materials\',?) WHERE id=1',
+                      (write.after,))
+        store.execute('UPDATE similarity_state SET source=? WHERE id=1', (marker,))
+        store.execute('UPDATE projection_state SET materials=? WHERE id=1', (write.after,))
+    return True
+
+
+def _refresh_paper_display_sources(store, paper_id, title, updated_at, versions, renamed):
+    """Keep existing per-volume dependencies and merged-paper labels in sync."""
+    def update_members(entries):
+        # _volume_source stores [question ID, version] followed by the paper rows.
+        changed = False
+        for entry in entries:
+            if len(entry) == 2 and entry[0] in versions:
+                entry[1] = versions[entry[0]]
+                changed = True
+            elif len(entry) > 2 and entry[0] == paper_id:
+                entry[1], entry[-1] = title, updated_at
+                changed = True
+        return changed
+
+    for volume_id, raw in store.execute('SELECT volume_id,source FROM volume_skill_index').fetchall():
+        source = json.loads(raw)
+        members_changed = update_members(source['volume'])
+        entrance_changed = update_members(source['entrance'])
+        if members_changed or entrance_changed:
+            store.execute('UPDATE volume_skill_index SET source=? WHERE volume_id=?',
+                          (json.dumps(source, ensure_ascii=False, sort_keys=True), volume_id))
+
+    for volume_id, raw in store.execute('SELECT volume_id,source FROM volume_exam_profile').fetchall():
+        source = json.loads(raw)
+        members = json.loads(source[2])
+        if not update_members(members):
+            continue
+        source[2] = json.dumps(members, ensure_ascii=False)
+        store.execute('UPDATE volume_exam_profile SET source=? WHERE volume_id=?',
+                      (json.dumps(source, ensure_ascii=False), volume_id))
+        if renamed:
+            groups = json.loads(store.execute("SELECT json_extract(profile,'$.merged_groups') "
+                                              'FROM volume_exam_profile WHERE volume_id=?', (volume_id,)).fetchone()[0])
+            papers = [paper for group in groups for paper in group['papers'] if paper['id'] == paper_id]
+            if papers:
+                for paper in papers:
+                    paper['title'] = title
+                store.execute("UPDATE volume_exam_profile SET profile=json_set(profile,'$.merged_groups',json(?)) "
+                              'WHERE volume_id=?', (json.dumps(groups, ensure_ascii=False), volume_id))
+
+    if renamed:
+        for volume_id, raw in store.execute('SELECT volume_id,source FROM volume_exam_inputs').fetchall():
+            source = json.loads(raw)
+            for paper in source[3]:
+                if paper[0] == paper_id:
+                    paper[1] = title
+                    store.execute('UPDATE volume_exam_inputs SET source=?,payload=json_replace(payload,?,?) WHERE volume_id=?',
+                                  (json.dumps(source, ensure_ascii=False), f'$.papers."{paper_id}".title', title, volume_id))
+                    break
 
 
 def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
@@ -295,6 +461,10 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
                         refresh_tags = old_source[3] != json.loads(marker)[3]
                     except (ValueError, TypeError, IndexError):
                         pass
+            if (writes and len(writes) == 1 and writes[0].paper_display and review_sources_ready
+                    and previous and previous[0] and previous[1] == REPAIR_ROW_RULES and previous[2]
+                    and _publish_paper_display(bank, store, writes[0], previous[0], marker)):
+                return
             scope = _ACTIVE_READ_SCOPE.set(_ActiveQuestionReadScope(
                 source=db_path, connection=bank, generation=None))
             try:

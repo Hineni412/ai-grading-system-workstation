@@ -1901,25 +1901,51 @@ def _pool_input_fingerprint(pool_items: Mapping[int, Mapping[str, Any]]) -> str:
     return sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def _recover_classification_receipt(job, manager, service):
+def _read_classification_recovery_receipt(job, service):
     if job.status not in {'failed', 'cancelled'}:
-        return job
-    from backend.jobs.classifications import classification_state_path, _save_proposal
+        return None
+    from backend.jobs.classifications import classification_state_path
     path = classification_state_path(service.data_root, job.id)
-    if not path.is_file():
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    if isinstance(state, dict) and state.get('status') in {'received', 'ready_for_review', 'completed'}:
+        return path, state
+    return None
+
+
+def _recover_classification_receipt(job, manager, service):
+    receipt = _read_classification_recovery_receipt(job, service)
+    if receipt is None:
         return job
-    state = json.loads(path.read_text(encoding='utf-8'))
-    if state.get('status') == 'received':
+    path, state = receipt
+    if state['status'] == 'received':
+        from backend.jobs.classifications import _save_proposal
         from backend.jobs.manager import JobContext
         context = JobContext(job_id=job.id, job_type=job.job_type, payload=job.payload, store=manager.store)
         result = _save_proposal(context, path, state, state['prepared'], state['response'],
             read_service=service)
-    elif state.get('status') in {'ready_for_review', 'completed'}:
-        result = state['result']
     else:
-        return job
+        result = state['result']
     manager.store.recover_classification_result(job.id, result)
     return manager.store.get_job(job.id)
+
+
+@router.get('/classification-jobs/{job_id}/saved-return')
+def get_classification_saved_return(
+        job_id: int, response: Response,
+        service: QuestionBankReadService = Depends(get_question_bank_read_service),
+        manager: JobManager = Depends(get_job_manager)) -> dict[str, bool]:
+    response.headers.update(NO_STORE_HEADERS)
+    job = manager.store.get_job(job_id)
+    if job is None or job.job_type != 'classification_organize':
+        raise ApiError(404, 'classification_job_not_found', '整理任务不存在')
+    try:
+        available = _read_classification_recovery_receipt(job, service) is not None
+    except (OSError, ValueError) as exc:
+        raise ApiError(503, 'classification_return_read_failed', '暂时无法读取原返回的保存状态。') from exc
+    return {'available': available}
 
 
 def _classification_review_jobs(manager):
@@ -3664,6 +3690,7 @@ def _paper_metadata_write_response(
         folder_name=result.folder_name,
         textbook_version=result.textbook_version,
         updated_at=result.updated_at,
+        display_only=result.display_only,
     )
 
 

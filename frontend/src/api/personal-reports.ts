@@ -75,9 +75,3 @@ export const personalReportsApi = {
     return `/api/sessions/${sessionId}/personal-reports/${studentId}/html?narrative=${dataOnly ? 'none' : 'auto'}&review_links=${reviewLinks ? 1 : 0}&v=${encodeURIComponent(version)}`
   },
 }
-
-export function matchesReportStudent(student: {student_name: string; student_code: string | null; class_name: string | null; pinyin_initials?: string | null; pinyin_full?: string | null}, query: string): boolean {
-  const text = query.trim().toLocaleLowerCase()
-  return !text || [student.student_name, student.student_code, student.class_name, student.pinyin_initials,
-    student.pinyin_full].some(value => value?.toLocaleLowerCase().includes(text))
-}

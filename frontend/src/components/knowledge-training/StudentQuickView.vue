@@ -137,11 +137,13 @@ function returnToRoster(event: Event) {
   <Sheet v-model:open="open">
     <SheetContent class="practice-student-drawer" :class="{ 'has-target': selected }" :aria-describedby="undefined"
       @escape-key-down="escape" @open-auto-focus="focusTitle" @close-auto-focus="returnToRoster">
-      <StudentTargetQuestions v-if="selected && student && curriculum.selectedVolumeId"
-        :key="student.student_id" :student-id="student.student_id" :volume-id="curriculum.selectedVolumeId"
-        :target-key="selected.knowledge_key" :label="skillLeafLabel(selected.knowledge_point)"
-        :point="facts.get(selected.knowledge_key)" :read-state="readState"
-        @close="closeTarget" @retry="retry++" />
+      <Transition name="fx-disclosure-popover">
+        <StudentTargetQuestions v-if="selected && student && curriculum.selectedVolumeId"
+          :key="student.student_id" :student-id="student.student_id" :volume-id="curriculum.selectedVolumeId"
+          :target-key="selected.knowledge_key" :label="skillLeafLabel(selected.knowledge_point)"
+          :point="facts.get(selected.knowledge_key)" :read-state="readState"
+          @close="closeTarget" @retry="retry++" />
+      </Transition>
       <div class="student-overview__summary">
         <SheetHeader class="student-overview__header">
           <SheetTitle as-child>
@@ -167,7 +169,7 @@ function returnToRoster(event: Event) {
               <span class="student-overview__count">{{ items.length }} {{ basis?.target_kind === 'type' ? '个题型' : '项' }}</span>
               <span v-if="items.length" class="student-overview__column">掌握度</span>
             </header>
-            <ul v-if="items.length" :id="`${listId}-${tier}`">
+            <TransitionGroup name="fx-disclosure" tag="ul" v-if="items.length" :id="`${listId}-${tier}`">
               <li v-for="point in (expanded[tier] ? items : items.slice(0, previewCount))" :key="point.knowledge_key">
                 <button v-if="isType(point.knowledge_key)" type="button" class="student-overview__target"
                   :ref="el => rowRef(point.knowledge_key, el)" :aria-pressed="selectedKey === point.knowledge_key"
@@ -184,7 +186,7 @@ function returnToRoster(event: Event) {
                 </span>
                 <span class="student-overview__mastery">{{ formatPercent(point.mastery) }}</span></template>
               </li>
-            </ul>
+            </TransitionGroup>
             <button v-if="items.length > previewCount" type="button" class="student-overview__toggle app-disclosure"
               :aria-expanded="expanded[tier]" :aria-controls="`${listId}-${tier}`" @click="toggleGroup(tier)">
               {{ expanded[tier] ? '收起' : `展开其余 ${items.length - previewCount} 项` }}
@@ -205,7 +207,7 @@ function returnToRoster(event: Event) {
 <style>
 [data-slot="sheet-content"].practice-student-drawer {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) min(440px, 100vw);
   width: min(440px, 100vw);
   max-width: 100%;
   gap: 0;
@@ -217,10 +219,20 @@ function returnToRoster(event: Event) {
   width: min(1220px, 100vw);
   grid-template-columns: minmax(0, 1fr) min(440px, 36vw);
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="sheet-content"].practice-student-drawer {
+    transition-property: width, grid-template-columns;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: ease-in-out;
+  }
+
+  [data-slot="sheet-content"].practice-student-drawer.has-target { transition-duration: var(--duration-base); }
+}
 </style>
 
 <style scoped>
-.student-overview__summary { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.student-overview__summary { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .student-overview__note { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .student-overview__header {
   flex: none;
@@ -335,7 +347,6 @@ function returnToRoster(event: Event) {
   gap: var(--space-1);
   min-height: var(--control-height-small);
   margin-top: var(--space-1);
-  padding: 0 var(--space-1);
   border: 0;
   background: transparent;
   color: var(--color-accent);

@@ -9,9 +9,11 @@ import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from backend.llm import policy_overrides_from_profile
+from backend.llm.policy import ReasoningEffort, supported_reasoning_efforts
+from backend.llm.trace import safe_endpoint_host
 
 _DEPRECATED_OBJECTIVE_PROFILE_KEYS = {
     "objective_timeout",
@@ -27,7 +29,7 @@ MODEL_TASK_KEYS = (
     "grading",
 )
 _TASK_BINDING_REQUIRED_KEYS = frozenset({"profile_name", "model"})
-_TASK_BINDING_IGNORED_KEYS = frozenset({"batch_model"})
+_TASK_BINDING_OPTIONAL_KEYS = frozenset({"batch_model", "reasoning_effort"})
 logger = logging.getLogger(__name__)
 
 
@@ -179,7 +181,7 @@ def _validated_task_bindings(data: Any) -> dict[str, dict[str, str]]:
     if not isinstance(data, dict) or set(data) - set(MODEL_TASK_KEYS):
         raise ValueError("Model task bindings are invalid")
     normalized: dict[str, dict[str, str]] = {}
-    allowed_keys = _TASK_BINDING_REQUIRED_KEYS | _TASK_BINDING_IGNORED_KEYS
+    allowed_keys = _TASK_BINDING_REQUIRED_KEYS | _TASK_BINDING_OPTIONAL_KEYS
     for task, value in data.items():
         if (
             not isinstance(value, dict)
@@ -198,6 +200,11 @@ def _validated_task_bindings(data: Any) -> dict[str, dict[str, str]]:
             "profile_name": profile_name,
             "model": model,
         }
+        effort = value.get("reasoning_effort")
+        if effort is not None:
+            if not isinstance(effort, str) or effort not in get_args(ReasoningEffort):
+                raise ValueError("Model task reasoning effort is invalid")
+            normalized[str(task)]["reasoning_effort"] = effort
     return normalized
 
 
@@ -280,9 +287,16 @@ class ApiProfileStore:
             fallback,
         )
         result = dict(selected)
+        result.pop("reasoning_effort", None)
         model = str(binding.get("model") or "").strip()
         if not model:
             return result
+        effort = binding.get("reasoning_effort")
+        if (
+            profile_name == str(selected.get("name") or "").strip()
+            and effort in supported_reasoning_efforts(safe_endpoint_host(selected.get("base_url")), model)
+        ):
+            result["reasoning_effort"] = effort
         if task == "content_generation":
             result.update({
                 "config_base_url": result.get("base_url"),
@@ -570,7 +584,6 @@ def get_objective_api_config() -> dict[str, Any]:
         "api_key": profile.get("objective_api_key") or os.getenv("LLM_OBJECTIVE_API_KEY", ""),
         "model": profile.get("objective_model") or os.getenv("LLM_OBJECTIVE_MODEL", ""),
         "temperature": float(profile.get("objective_temperature", 0.0)),
-        "thinking_type": str(profile.get("objective_thinking_type", "disabled")),
         "enabled": bool(profile.get("objective_enabled", False)),
         "policy_profile": policy_overrides_from_profile(profile),
     }

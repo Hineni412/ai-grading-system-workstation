@@ -117,8 +117,11 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
                 CurrentKnowledgeUnavailable,
                 ensure_checked_in_current_standard,
             )
+            from question_bank.services.question_projection import upgrade_read_models
 
-            ensure_checked_in_current_standard(Path(paths.qb_db_path))
+            question_bank = Path(paths.qb_db_path)
+            ensure_checked_in_current_standard(question_bank)
+            upgrade_read_models(question_bank, Path(getattr(paths, 'data_root', question_bank.parent.parent)))
             from fastapi.routing import iter_route_contexts
 
             for _route_context in iter_route_contexts(api.router.routes):

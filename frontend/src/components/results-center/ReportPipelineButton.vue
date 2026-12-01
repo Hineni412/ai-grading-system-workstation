@@ -210,13 +210,13 @@ onBeforeUnmount(() => controller?.abort())
   >
     <form @submit.prevent="confirm">
       <StatePanel v-if="loading" kind="loading" title="正在读取整理状态…" />
-      <p v-else-if="error && !status" class="file-center__warning" role="alert">{{ error }}</p>
+      <p v-else-if="error && !status" class="file-center__warning app-notice" role="alert">{{ error }}</p>
 
       <template v-else-if="status">
         <p v-if="revalidating" role="status" data-testid="pipeline-revalidating">正在核对最新状态…</p>
         <p
           v-if="!status.configured && !noModelNeeded"
-          class="file-center__warning"
+          class="file-center__warning app-notice"
           role="alert"
           data-testid="pipeline-not-configured"
         >
@@ -281,7 +281,7 @@ onBeforeUnmount(() => controller?.abort())
             : '错因整理和主题归类使用文本资料。' }}
           实际费用取决于服务商定价。
         </p>
-        <p v-if="error" class="file-center__warning" role="alert">{{ error }}</p>
+        <p v-if="error" class="file-center__warning app-notice" role="alert">{{ error }}</p>
         <p v-if="lastOutcome" class="excel-settings-dialog__explanation" data-testid="pipeline-last-outcome">
           上次任务：{{ lastOutcome }}。
         </p>

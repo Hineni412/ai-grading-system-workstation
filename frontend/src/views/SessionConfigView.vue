@@ -878,7 +878,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
           aria-label="评分依据工作区"
         >
           <div v-if="editorLoadError && publishedGenerationJobId !== null && !configStore.hasPendingEditorSave"
-            class="config-save-result config-save-result--conflict" role="alert">
+            class="config-save-result config-save-result--conflict app-notice" role="alert">
             <span>新评分依据已保存，暂时无法读取。</span>
             <AppButton name="重新读取评分依据" @click="loadPublishedEditor">重新读取评分依据</AppButton>
           </div>

@@ -8,7 +8,7 @@ import PaperHero from './PaperHero.vue'
 import PaperScatter from './PaperScatter.vue'
 import PaperTable from './PaperTable.vue'
 import PaperCoverage from './PaperCoverage.vue'
-import { displayRate, dots, pct, rules } from './display'
+import { displayRate, dots, pct } from './display'
 import './paper-review.css'
 
 const props = defineProps<{ sessionId: number | null; revision?: number }>()
@@ -45,7 +45,10 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
     <template v-else>
       <div v-if="review" class="pr-toolbar">
         <AppClassFilter :model-value="cls" :classes="Object.keys(review.classes)" all-value=""
-          aria-label="班级切换" @update:model-value="cls = $event ?? ''" /><span v-if="cls" class="pr-hint">仅题卡和表格的得分率按本班，其余按全场</span>
+          aria-label="班级切换" @update:model-value="cls = $event ?? ''" />
+        <span v-if="review.status === 'ready'" class="pr-hint" aria-live="polite">{{ cls
+          ? '题卡和表格的得分率按本班，其他评价指标按全场'
+          : '当前显示全场得分率与评价指标' }}</span>
       </div>
       <div class="pr-content">
         <FeedbackBanner v-if="error && review" tone="warning" title="当前显示上次读取的试卷评价" :description="error" action-label="重新读取" @action="load(sessionId, true)" />
@@ -67,15 +70,6 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
           <PaperScatter :key="`scatter-${review.session_id}`" :review="review" :cls="cls" @go="go" />
           <PaperTable :key="`table-${review.session_id}`" ref="table" :review="review" :cls="cls" />
           <PaperCoverage :key="`coverage-${review.session_id}`" :review="review" @go="go" />
-          <footer class="pr-footer">
-            <details class="pr-explanation">
-              <summary>计算口径</summary>
-              <p>本页依据本场学生作答，反映这批学生做这张卷的情况，不等于题目的绝对难度。</p>
-              <p>题型显示题库整题主题型，小问沿用所属整题题型。大题得分率按小问分值加权，区分度用整题得分对其余题总分；逐小问区分度也剔除同一大题的全部小问。大题预估用整题难度。</p>
-              <p>小问预估优先使用已保存的小问关联；没有关联时按考试小问顺序对应题库 part-n，没有小问难度时使用整题难度。分类、区分度、错法人数和需关注判定按全场计算。</p>
-              <ul><li v-for="rule in rules" :key="rule">{{ rule }}</li></ul>
-            </details>
-          </footer>
         </template>
       </div>
     </template>

@@ -23,7 +23,10 @@ from backend.domain_models import ExamPaperGroup
 from backend.llm.execution import execution_snapshot_from_profile
 from backend.scan_grading.grading_limits import PRECHECK_WORKERS_MAX, PRECHECK_WORKERS_MIN, bounded_int
 from backend.media.image_preprocessor import enhance_image_file, restore_legacy_enhanced_page
-from backend.llm.llm_client import LLMClient
+from backend.llm.errors import LLMErrorCategory, classify_transport_error
+from backend.llm.llm_client import LLMClient, LLMResponseFormatError
+from backend.llm.policy import LLMRequestKind
+from backend.llm.structured_output import STRING, strict_format
 
 try:
     from backend.scan_grading.scan_identity import IDENTITY_METHOD
@@ -1036,13 +1039,13 @@ class Scanner:
                     "只能从以下学生名单选择；明显不符时返回 NOT_FOUND：\n"
                     f"{json.dumps(list(student_lookup.keys()), ensure_ascii=False)}"
                 )
-            text = self._require_llm_client().text_from_images(
-                prompt,
-                [atlas],
-                model=self.ocr_model,
+            client = self._require_llm_client()
+            payload = client.json_from_images_with_options(
+                prompt, [atlas], model=self.ocr_model or client.settings.ocr_model,
+                request_kind=LLMRequestKind.RECOGNITION,
+                response_format=strict_format("student_names", **{str(i): STRING for i in range(1, len(entries) + 1)}),
                 system_prompt=system_prompt,
             )
-            payload = _student_name_batch_payload(text, len(entries))
             return [
                 _choose_student_name(
                     payload[str(index + 1)],
@@ -1053,6 +1056,11 @@ class Scanner:
                 for index, entry in enumerate(entries)
             ]
         except Exception as exc:
+            if isinstance(exc, LLMResponseFormatError) or classify_transport_error(exc) in {
+                LLMErrorCategory.PARAMETER_INCOMPATIBLE, LLMErrorCategory.INVALID_REQUEST,
+            }:
+                print(f"[WARNING] 姓名识别格式未通过，保留本地候选: {exc}")
+                return [entry[3] for entry in entries]
             if len(entries) == 1:
                 try:
                     return [self._call_extract_student_name(entries[0][1], student_lookup)]
@@ -1134,8 +1142,7 @@ class Scanner:
 
         prompt = (
             "你是OCR助手。请只提取学生姓名。"
-            "如果这一页不是试卷正面，或无法确定姓名，严格输出 NOT_FOUND。"
-            "只允许输出姓名本身或 NOT_FOUND，不要输出其他内容。"
+            "text 字段只填姓名；如果这一页不是试卷正面，或无法确定姓名，填 NOT_FOUND。"
         )
         
         system_prompt = None
@@ -1145,7 +1152,7 @@ class Scanner:
             system_prompt = (
                 "你必须在以下名单中寻找最匹配的学生姓名：\n"
                 f"{json.dumps(names, ensure_ascii=False)}\n"
-                "如果图片上的姓名明显与名单上的任何人都不相符，或者图片并不是试卷正面，请严格返回 NOT_FOUND。"
+                "如果图片上的姓名明显与名单上的任何人都不相符，或者图片并不是试卷正面，请在 text 字段填 NOT_FOUND。"
             )
 
         if report:
@@ -1241,21 +1248,6 @@ def _student_name_atlas(crops: list[bytes]) -> bytes:
     output = io.BytesIO()
     atlas.save(output, format="JPEG", quality=86)
     return output.getvalue()
-
-
-def _student_name_batch_payload(text: object, expected: int) -> dict[str, str]:
-    raw = str(text or "").strip()
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start < 0 or end < start:
-        raise ValueError("batch name response is not JSON")
-    payload = json.loads(raw[start:end + 1])
-    expected_keys = {str(index) for index in range(1, expected + 1)}
-    if not isinstance(payload, dict) or set(payload) != expected_keys:
-        raise ValueError("batch name response has invalid indexes")
-    if not all(isinstance(value, str) for value in payload.values()):
-        raise ValueError("batch name response has invalid values")
-    return {str(key): str(value) for key, value in payload.items()}
 
 
 def _choose_student_name(

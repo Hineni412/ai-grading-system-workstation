@@ -152,6 +152,9 @@ class StudentQuestionRecord:
     failed_steps: list[dict[str, Any]] = field(default_factory=list)
     # 新教师分步记录即使没有可整理错因，也不能回退为整题 AI 错因。
     teacher_step_reviewed: bool = False
+    teacher_score_changed: bool = False
+    answer_state: str = ""
+    scoring_steps: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def lost(self) -> bool:
@@ -1217,6 +1220,7 @@ def _merge_student_records(
         if qid not in merged:
             merged[qid] = {
                 "score": 0.0,
+                "ai_score": 0.0,
                 "deduction_reasons": [],
                 "error_categories": [],
                 "error_summaries": [],
@@ -1225,6 +1229,11 @@ def _merge_student_records(
             order.append(qid)
         bucket = merged[qid]
         bucket["score"] += float(detail.get("score_awarded") or 0)
+        ai_score = detail.get("ai_score_awarded")
+        if ai_score is None:
+            bucket["ai_score"] = None
+        elif bucket["ai_score"] is not None:
+            bucket["ai_score"] += float(ai_score)
         for field_name, bucket_key in (
             ("deduction_reason", "deduction_reasons"),
             ("error_category", "error_categories"),
@@ -1262,15 +1271,15 @@ def _merge_student_records(
         score = min(bucket["score"], max_score) if max_score > 0 else bucket["score"]
         evidence = evidence_by_qid.get(qid, {})
         lock = (teacher_locks or {}).get(qid)
+        ai_score = bucket["ai_score"]
         teacher_steps = None
         if lock is not None:
             # 教师锁定题不使用 AI 步骤；校验失败的教师步骤按整题处理。
             teacher_steps = _validated_teacher_steps(
                 reviews_by_qid.get(qid), lock, bucket["score"], rubric, qid
             )
-            failed_steps = _independently_failed_steps(teacher_steps)
-        else:
-            failed_steps = _independently_failed_steps(evidence.get("step_assessments"))
+        assessments = teacher_steps if lock is not None else evidence.get("step_assessments")
+        scoring_steps = [step for step in assessments if isinstance(step, dict)] if isinstance(assessments, list) else []
         records.append(
             StudentQuestionRecord(
                 question_id=qid,
@@ -1285,10 +1294,17 @@ def _merge_student_records(
                 ),
                 evidence_steps=_evidence_texts(evidence.get("evidence_steps")),
                 missing_steps=_evidence_texts(evidence.get("missing_steps")),
-                failed_steps=failed_steps,
+                failed_steps=_independently_failed_steps(scoring_steps),
+                scoring_steps=scoring_steps,
+                answer_state=str(evidence.get("answer_state") or (
+                    "blank_or_no_valid_work" if evidence.get("answer_is_blank_or_no_valid_work") is True else ""
+                )),
                 teacher_step_reviewed=bool(teacher_steps) and all(
                     step.get("deduction_source") in {"none", "ai", "teacher"}
                     for step in teacher_steps
+                ),
+                teacher_score_changed=(
+                    lock is not None and ai_score is not None and abs(score - ai_score) > 1e-6
                 ),
             )
         )

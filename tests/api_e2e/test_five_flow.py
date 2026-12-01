@@ -488,12 +488,14 @@ def test_partial_grading_uses_completed_semantics_and_failed_only_recovery(
 
     def single_worker_model(self, controls):
         original_init(self, controls)
+        self.settings.grading_model = "TEST-partial-grading"
         self.settings.policy_profile = {
             "request_speed_mode": "custom", "max_concurrent_requests": 1, "requests_per_minute": 10000,
         }
 
     monkeypatch.setattr(FakeLLM, "__init__", single_worker_model)
-    monkeypatch.setattr("backend.scan_grading.config_fingerprint.active_grading_model", lambda: "")
+    monkeypatch.setattr("backend.scan_grading.config_fingerprint.resolve_profile_for_task",
+                        lambda *_: {"grading_model": "TEST-partial-grading"})
     first = api_e2e.grade(sid)
     assert first["result"]["state"] == "completed"
     assert first["result"]["outcome"] == "partial"
@@ -1062,14 +1064,17 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     solution_unavailable = False
     fail_archive = False
     truncated_question = None
+    incomplete_reason = 'max_output_tokens'
 
     class ProcessInterrupted(BaseException):
         pass
 
     def fake_create(**kwargs):
-        content = kwargs['messages'][0]['content']
+        assert kwargs['text']['format']['strict'] is True and kwargs['max_output_tokens'] == 64000
+        content = kwargs['input'][0]['content']
         prompt = content[0]['text']
-        assert content[1]['type'] == 'image_url'
+        assert content[0]['type'] == 'input_text' and content[1]['type'] == 'input_image'
+        assert content[1]['image_url'].startswith('data:image/jpeg;base64,')
         if '只识别有效选项' in prompt:
             qid = json.loads(prompt)['question_id']
             value = {'recognized_answer': 'B', 'answer_state': 'clear', 'evidence': 'visible selected option'}
@@ -1078,23 +1083,30 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
             qid = request['question']['question_id']
             assert 'max_score' not in prompt
             value = {'answer_state': 'clear', 'recognized_answer': 'synthetic work', 'points': [
-                {'evidence_point_id': 'Q3:P1', 'state': 'not_met', 'error_kind': 'independent',
+                {'evidence_point_id': 'Q3:P1', 'state': 'not_met', 'error_kind': 'independent', 'depends_on': [],
                  'evidence': 'visible incorrect expression', 'page': 1, 'bbox': [1, 1, 20, 20]}]}
         else:
             manifest = json.loads(prompt.split('BATCH_MANIFEST_JSON:\n', 1)[1])
             qid = manifest['target_question_ids'][0]
             value = {'paper_key': manifest['paper_key'], 'student_id': student_c_id, 'answers': [
-                {'question_id': qid, 'raw_answer': 'x=2', 'answer_state': 'clear', 'confidence': 0.99,
+                {'question_id': qid, 'question_type': 'fill_blank', 'recognized_answer': 'x=2',
+                 'raw_answer': 'x=2', 'normalized_answer': 'x=2', 'answer_state': 'clear', 'confidence': 0.99,
+                 'need_review': False, 'review_reason': '', 'candidate_readings': [], 'has_discarded_content': False,
+                 'answer_evidence': 'visible answer', 'error_category': None, 'error_summary': None,
                  'score_awarded': 0 if qid == 'Q6' else 16, 'deduction_reason': 'incorrect' if qid == 'Q6' else ''}]}
         calls.append(qid)
         row = repository.diagnosis(session_id, student_c_id, qid)
         assert row['state'] == 'running' and row['job_id']
         if qid == disconnect:
             raise ConnectionError('synthetic connection lost')
-        finish_reason = 'length' if qid == truncated_question else 'stop'
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(value)), finish_reason=finish_reason)])
+        truncated = qid == truncated_question
+        return SimpleNamespace(
+            status='incomplete' if truncated else 'completed',
+            incomplete_details=SimpleNamespace(reason=incomplete_reason) if truncated else None,
+            output_text=json.dumps(value),
+        )
 
-    fake_sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    fake_sdk = SimpleNamespace(responses=SimpleNamespace(create=fake_create))
     journal = JsonlDiagnosticJournal(data_root / 'logs' / 'TEST-import-diagnosis.jsonl')
     gateways = []
 
@@ -1133,10 +1145,10 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     objective_config = {'enabled': True, 'api_key': 'synthetic', 'base_url': 'http://127.0.0.1:1/v1', 'model': 'fake'}
     from backend.jobs.import_diagnosis import save_diagnosis_response
 
-    def archive_or_fail(*args):
+    def archive_or_fail(*args, **kwargs):
         if fail_archive:
             raise OSError('synthetic archive failure')
-        save_diagnosis_response(*args)
+        save_diagnosis_response(*args, **kwargs)
 
     with patch('backend.score_import.diagnosis.load_exam', return_value=frozen), \
          patch('backend.jobs.import_diagnosis.load_exam', return_value=frozen), \
@@ -1365,6 +1377,19 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         assert client.post(f'{api_base}/recover', json=interrupted_payload).status_code == 409
         assert repository.diagnosis(session_id, student_c_id, 'Q6')['teacher'] == q6_after['teacher']
         assert len(calls) == 8
+
+        # Responses can also have an incomplete status without hitting the token limit.
+        truncated_question, incomplete_reason = 'Q4', 'content_filter'
+        filtered_job = start_diagnosis(retry=q4_truncated)
+        filtered = api_e2e.poll_job(filtered_job, 'succeeded')['result']
+        q4_filtered = repository.diagnosis(session_id, student_c_id, 'Q4')
+        assert (filtered['request_count'], filtered['completed'], filtered['response_saved']) == (1, 0, 1)
+        assert q4_filtered['state'] == 'response_saved' and not q4_filtered['usable']
+        replay_filtered = client.post(f'{api_base}/recover', json={
+            'student_id': student_c_id, 'question_id': 'Q4', 'revision': q4_filtered['revision']})
+        assert replay_filtered.status_code == 422
+        assert '原返回未完成' in replay_filtered.json()['error']['message']
+        assert len(calls) == 9
     assert api_e2e.result_details(session_id) == before_failure_details
     with api_e2e.db._connect() as connection:
         assert [tuple(row) for row in connection.execute(

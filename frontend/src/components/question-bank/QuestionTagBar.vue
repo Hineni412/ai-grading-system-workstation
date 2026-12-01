@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { onClickOutside, useResizeObserver } from '@vueuse/core'
+import { computed, reactive, ref, useId, watch } from 'vue'
 import { knowledgeLeafLabel, type QuestionBankFacets, type QuestionSkillIndex } from '../../api/question-bank'
 import { TAG_DIMENSIONS, selectedSections, type TagDimensionKey, type TagSelection } from './question-tag-filters'
 import AppButton from '../design-system/AppButton.vue'
@@ -7,14 +8,20 @@ import AppButton from '../design-system/AppButton.vue'
 const props = defineProps<{ index: QuestionSkillIndex; volumeLabel: string; facets: QuestionBankFacets | null; typeNames: ReadonlyMap<string, string>; selection: TagSelection; error: string }>()
 const emit = defineEmits<{ toggle: [dimension: TagDimensionKey, value: string]; clear: [dimension: TagDimensionKey]; retry: [] }>()
 const active = ref<TagDimensionKey>('typeKeys')
-const expanded = reactive<Record<TagDimensionKey, boolean>>({ typeKeys: false, knowledgePoints: false, abilities: false, thoughts: false, methods: false, models: false, specialTypes: false, errorPatternCategories: false })
+const expanded = ref(false)
+const tagBar = ref<HTMLElement | null>(null)
+const tagViewport = ref<HTMLElement | null>(null)
+const tagList = ref<HTMLElement | null>(null)
+const tagContent = ref<HTMLElement | null>(null)
+const expandButton = ref<InstanceType<typeof AppButton> | null>(null)
+const tagListId = useId()
 const search = reactive({ typeKeys: '', knowledgePoints: '' })
+const groupBySection = computed(() => active.value === 'typeKeys' || active.value === 'knowledgePoints')
 const needle = computed(() => active.value === 'typeKeys' || active.value === 'knowledgePoints' ? search[active.value].trim() : '')
 const current = computed(() => TAG_DIMENSIONS.find(dimension => dimension.key === active.value) ?? TAG_DIMENSIONS[0])
 const typeIndex = computed(() => new Map(props.index.types?.map(type => [type.value, type]) ?? []))
 const selected = computed(() => props.selection[active.value])
 const pickedSections = computed(() => selectedSections(props.index.chapters, props.selection.sections))
-const open = computed(() => expanded[active.value] || Boolean(needle.value))
 
 function label(value: string): string {
   if (active.value === 'typeKeys') return knowledgeLeafLabel(props.typeNames.get(value) || typeIndex.value.get(value)?.label || value).replace(/^题型[·：:]\s*/, '')
@@ -44,7 +51,7 @@ const rows = computed(() => {
     .sort((left, right) => right.count - left.count || left.label.localeCompare(right.label, 'zh-CN'))
 })
 const groups = computed(() => {
-  if (active.value !== 'typeKeys' && active.value !== 'knowledgePoints') return [{ id: '', label: '', chapter: '', rows: rows.value }]
+  if (!groupBySection.value) return [{ id: '', label: '', chapter: '', rows: rows.value }]
   const result: { id: string; label: string; chapter: string; rows: typeof rows.value }[] = []
   const used = new Set<string>()
   for (const chapter of props.index.chapters) {
@@ -79,9 +86,15 @@ const groups = computed(() => {
   }
   return result
 })
-const previewLimit = 4
-const canExpand = computed(() => groups.value.length > 1 || rows.value.length > previewLimit)
-const visibleGroups = computed(() => open.value ? groups.value : groups.value.slice(0, 1).map(group => ({ ...group, rows: group.rows.slice(0, previewLimit) })))
+const overflowing = ref(false)
+useResizeObserver([tagViewport, tagContent], () => {
+  const viewport = tagViewport.value
+  const content = tagContent.value
+  overflowing.value = Boolean(viewport && content && content.offsetHeight > viewport.clientHeight)
+})
+const canExpand = computed(() => !props.error && rows.value.length > 0 && (overflowing.value || groups.value.length > 1))
+const open = computed(() => expanded.value && canExpand.value)
+const visibleGroups = computed(() => open.value ? groups.value : groups.value.slice(0, 1))
 const chapterGroups = computed(() => {
   const chapters: { label: string; sections: typeof visibleGroups.value }[] = []
   for (const group of visibleGroups.value) {
@@ -92,10 +105,28 @@ const chapterGroups = computed(() => {
   }
   return chapters
 })
+
+function closeList() {
+  expanded.value = false
+}
+onClickOutside(tagBar, closeList)
+watch([active, needle, canExpand], () => {
+  closeList()
+  if (tagList.value) tagList.value.scrollTop = 0
+})
+function closeListOnEscape(event: KeyboardEvent) {
+  if (!open.value) return
+  event.preventDefault()
+  closeList()
+  expandButton.value?.focus()
+}
+function closeListOnBlur(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !tagBar.value?.contains(event.relatedTarget)) closeList()
+}
 </script>
 
 <template>
-  <div class="qb-tag-bar">
+  <div ref="tagBar" class="qb-tag-bar" @keydown.esc="closeListOnEscape" @focusout="closeListOnBlur">
     <nav class="qb-dimension-tabs" aria-label="标签维度">
       <button v-for="dimension in TAG_DIMENSIONS" :key="dimension.key" type="button"
         :aria-pressed="active === dimension.key" @click="active = dimension.key">
@@ -105,23 +136,32 @@ const chapterGroups = computed(() => {
     </nav>
     <div class="qb-tag-bar-tools">
       <button type="button" class="qb-filter-chip" :class="{ 'is-active': !selected.length }" :aria-pressed="!selected.length" :aria-label="`不限${current.label}`" @click="emit('clear', active)">全部</button>
-      <small>{{ selection.sections.length ? '所选章节涉及的标签' : '可在左侧选择章节' }}</small>
-      <input v-if="active === 'typeKeys' || active === 'knowledgePoints'" v-model="search[active]" class="app-input" type="search" :aria-label="`搜${current.label}`" :placeholder="`搜${current.label}`">
+      <small v-if="active === 'errorPatternCategories'">按已确认典型错法的错误大类统计</small>
+      <small v-else>{{ selection.sections.length ? '所选章节涉及的标签' : '可在左侧选择章节' }}</small>
+      <div v-if="groupBySection || canExpand" class="qb-tag-bar-actions">
+        <input v-if="active === 'typeKeys' || active === 'knowledgePoints'" v-model="search[active]" class="app-input" type="search" :aria-label="`搜${current.label}`" :placeholder="`搜${current.label}`">
+        <AppButton v-if="canExpand" ref="expandButton" variant="disclosure" size="small" class="qb-tag-expand"
+          :aria-controls="tagListId" :aria-expanded="open" @click="expanded = !expanded">{{ open ? '收起' : `展开全部 ${rows.length} 项` }}</AppButton>
+      </div>
     </div>
-    <small v-if="active === 'errorPatternCategories'" class="qb-tag-hint">按已确认典型错法的错误大类统计</small>
-    <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton variant="secondary" size="small" @click="emit('retry')">重试</AppButton></div>
-    <div v-else class="qb-tag-groups" :class="{ 'is-expanded': open }" :aria-label="`${current.label}标签`">
-      <section v-for="chapter in chapterGroups" :key="chapter.label" class="qb-tag-chapter">
-        <h3 v-if="chapter.label" class="qb-tag-chapter-title">{{ chapter.label }}</h3>
-        <div v-for="group in chapter.sections" :key="group.id" class="qb-tag-section" :class="{ 'has-label': group.label }">
-          <span v-if="group.label" class="qb-tag-section-label">{{ group.label }}</span>
-          <div class="qb-tag-section-items">
-            <button v-for="item in group.rows" :key="item.value" type="button" class="qb-filter-chip" :class="{ 'is-active': selected.includes(item.value) }" :title="typeNames.get(item.value) || item.value" :aria-pressed="selected.includes(item.value)" :data-tag-value="item.value" @click="emit('toggle', active, item.value)">{{ item.label }} <small>{{ item.count }}</small></button>
-          </div>
+    <div ref="tagViewport" class="qb-tag-viewport">
+      <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton variant="secondary" size="small" @click="emit('retry')">重试</AppButton></div>
+      <div v-else :id="tagListId" ref="tagList" class="qb-tag-groups" :class="{ 'is-expanded': open }" role="group" :aria-label="`${current.label}标签`">
+        <div ref="tagContent" class="qb-tag-content">
+          <TransitionGroup name="fx-disclosure">
+            <section v-for="chapter in chapterGroups" :key="chapter.label" class="qb-tag-chapter" :class="{ 'is-preview': !open && chapter.label }">
+              <h3 v-if="chapter.label" class="qb-tag-chapter-title" :title="chapter.label">{{ chapter.label }}</h3>
+              <div v-for="group in chapter.sections" :key="group.id" class="qb-tag-section" :class="{ 'has-label': group.label }">
+                <span v-if="group.label" class="qb-tag-section-label" :title="group.label">{{ group.label }}</span>
+                <div class="qb-tag-section-items">
+                  <button v-for="item in group.rows" :key="item.value" type="button" class="qb-filter-chip" :class="{ 'is-active': selected.includes(item.value) }" :title="typeNames.get(item.value) || item.value" :aria-pressed="selected.includes(item.value)" :data-tag-value="item.value" @click="emit('toggle', active, item.value)">{{ item.label }} <small>{{ item.count }}</small></button>
+                </div>
+              </div>
+            </section>
+          </TransitionGroup>
+          <p v-if="!rows.length" class="qb-help">{{ facets ? '这个范围暂无可用标签。' : '正在读取题数…' }}</p>
         </div>
-      </section>
-      <p v-if="!rows.length" class="qb-help">{{ facets ? '这个范围暂无可用标签。' : '正在读取题数…' }}</p>
+      </div>
     </div>
-    <AppButton v-if="!error && !needle && (canExpand || open)" variant="disclosure" size="small" class="qb-tag-expand" :aria-expanded="open" @click="expanded[active] = !expanded[active]">{{ open ? '收起' : `展开全部 ${rows.length} 项` }}</AppButton>
   </div>
 </template>

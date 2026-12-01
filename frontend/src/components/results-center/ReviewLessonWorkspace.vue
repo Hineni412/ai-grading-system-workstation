@@ -99,9 +99,9 @@ const focusRect = computed(() => {
       <AppButton v-if="vm.draft" size="small" :disabled="!vm.arrangedCount || vm.actionBusy" @click="openPreview"><Eye :size="15" />全屏预览</AppButton>
       <AppButton v-if="vm.draft" size="small" :disabled="!vm.arrangedCount || vm.actionBusy" :loading="vm.pendingExport" @click="vm.exportLesson"><Download :size="15" />导出 HTML 课件</AppButton>
     </header>
-    <p v-if="vm.error || vm.saveError" class="review-lesson__warning" role="alert">{{ vm.error || vm.saveError }}</p>
-    <p v-if="vm.contentError" class="review-lesson__warning" role="alert">{{ vm.contentError }}</p>
-    <p v-if="vm.notice" class="review-lesson__notice" role="status">{{ vm.notice }}</p>
+    <p v-if="vm.saveError || (vm.draft && vm.error)" class="review-lesson__warning app-notice" role="alert">{{ (vm.draft && vm.error) || vm.saveError }}</p>
+    <p v-if="vm.contentError" class="review-lesson__warning app-notice" role="alert">{{ vm.contentError }}</p>
+    <p v-if="vm.notice" class="review-lesson__notice app-notice" role="status">{{ vm.notice }}</p>
     <StatePanel v-if="vm.loading" kind="loading" :title="vm.syncingScores ? '正在同步成绩' : '正在读取讲评稿'" />
     <StatePanel v-else-if="!vm.draft && vm.error" kind="error" title="讲评暂时无法读取" :description="vm.error" retry-label="重新读取" @retry="vm.load()" />
     <div v-else-if="!vm.draft" class="review-lesson__start">
@@ -118,7 +118,7 @@ const focusRect = computed(() => {
         <span class="review-lesson__spacer" />
         <span role="status">{{ vm.sourceChanged ? '成绩待同步' : '成绩已同步' }}</span>
       </div>
-      <p v-if="vm.sampleReview.length" class="review-lesson__warning" role="status">
+      <p v-if="vm.sampleReview.length" class="review-lesson__warning app-notice" role="status">
         第 {{ vm.sampleReview.join('、') }} 题有错因卡或原卷样本需要核对。
       </p>
       <div ref="layoutEl" class="review-lesson__layout" :class="{ 'no-materials': !showMaterials }" :inert="vm.actionBusy">
@@ -133,11 +133,13 @@ const focusRect = computed(() => {
             :session-id="vm.sid" :deck="vm.deck" mode="embedded" :view="vm.deck.view"
             :editable="vm.editText && !vm.actionBusy" :show-id="showId" />
         </section>
-        <aside v-if="showMaterials" class="review-lesson__samples" aria-label="错因卡与原卷素材">
-          <ReviewLessonMaterials :card="selectedCard"
-            :on-error-included="vm.setErrorIncluded" :on-default-sample="vm.setDefaultSample"
-            :on-focus="openFocus" :on-remove-added="vm.removeAdded" :on-add-pool="vm.addPoolCard" />
-        </aside>
+        <Transition name="fx-disclosure-popover">
+          <aside v-if="showMaterials" class="review-lesson__samples" aria-label="错因卡与原卷素材">
+            <ReviewLessonMaterials :card="selectedCard"
+              :on-error-included="vm.setErrorIncluded" :on-default-sample="vm.setDefaultSample"
+              :on-focus="openFocus" :on-remove-added="vm.removeAdded" :on-add-pool="vm.addPoolCard" />
+          </aside>
+        </Transition>
       </div>
       <div v-if="vm.exportState" class="review-lesson__export-status" role="status">
         <span v-if="!vm.terminal(vm.exportState.status)">{{ vm.exportState.detail || '课件正在等待或装配' }} · {{ Math.round(vm.exportState.progress * 100) }}%</span>

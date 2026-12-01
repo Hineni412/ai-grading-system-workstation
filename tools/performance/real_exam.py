@@ -22,7 +22,7 @@ EXCLUDED_FOLDERS = {
     "analysis_responses", "classification_runs", ".paper-delete-staging",
 }
 REPORT_STATE_FOLDERS = {
-    ".class_analysis", ".personal_reports", ".analysis_review_notes",
+    ".class_analysis", ".personal_reports",
     ".analysis_narrative_cache", ".cache",
 }
 DATABASES = ("grading_system.db", "question_bank.db")

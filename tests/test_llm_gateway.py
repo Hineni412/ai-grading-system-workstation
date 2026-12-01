@@ -2,6 +2,7 @@ from __future__ import annotations
 from backend.llm.execution import LLMExecutionGovernorRegistry
 from types import SimpleNamespace
 import pytest
+from backend.llm.diagnostics import JsonlDiagnosticJournal
 from backend.llm.gateway import LLMGateway
 
 from backend.llm.policy import LLMRequestKind
@@ -9,6 +10,11 @@ import importlib
 import subprocess
 from pathlib import Path
 from tools import check_tracked_user_data, run_test_suite
+
+
+TEST_FORMAT = {"type": "json_schema", "name": "test_result", "strict": True,
+               "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}},
+                          "required": ["ok"], "additionalProperties": False}}
 
 
 class StatusError(Exception):
@@ -74,26 +80,23 @@ class StepClock:
 
 def _response() -> SimpleNamespace:
     return SimpleNamespace(
+        output_text='{"ok":true}',
         usage=SimpleNamespace(
-            prompt_tokens=7,
-            completion_tokens=3,
+            input_tokens=7,
+            output_tokens=3,
+            input_tokens_details=SimpleNamespace(cached_tokens=5),
+            output_tokens_details=SimpleNamespace(reasoning_tokens=2),
             total_tokens=10,
         )
     )
-
-
-def _client_for(protocol: str, operation: FakeCreate) -> SimpleNamespace:
-    if protocol == "chat":
-        return SimpleNamespace(
-            chat=SimpleNamespace(completions=operation),
-        )
-    return SimpleNamespace(responses=operation)
 
 
 def _gateway(
     *,
     sink: object | None = None,
     sleeper=lambda _seconds: None,
+    reasoning_effort: str | None = None,
+    diagnostic_sink: object | None = None,
 ) -> LLMGateway:
     clock = StepClock()
 
@@ -108,6 +111,8 @@ def _gateway(
         governors=LLMExecutionGovernorRegistry(clock=clock),
         usage_sink=sink or RecordingSink(),
         trace_sink=RecordingSink(),
+        reasoning_effort=reasoning_effort,
+        diagnostic_sink=diagnostic_sink,
         clock=clock,
         sleeper=advance_time,
     )
@@ -117,21 +122,29 @@ def test_rate_limit_retries_are_bounded_and_share_request_id():
     result = _response()
     operation = FakeCreate([StatusError(429), StatusError(429), result])
     sink = RecordingSink()
-    gateway = _gateway(sink=sink)
+    gateway = _gateway(sink=sink, reasoning_effort="max")
+    client = SimpleNamespace(responses=operation, base_url="https://api.openai.com/v1")
 
-    actual = gateway.chat_completions(
+    actual = gateway.responses(
         request_kind=LLMRequestKind.GRADING,
-        client=_client_for("chat", operation),
-        model="g",
-        kwargs={"messages": []},
+        client=client,
+        model="gpt-6.1-terra",
+        kwargs={"input": "TEST-grading", "text": {"format": TEST_FORMAT}, "temperature": 0, "max_output_tokens": 32000},
         request_id="req-fixed",
     )
 
     assert actual is result
     assert len(operation.calls) == 3
+    assert [
+        {key: value for key, value in call.items() if key != "timeout"}
+        for call in operation.calls
+    ] == [{"model": "gpt-6.1-terra", "input": "TEST-grading", "reasoning": {"effort": "max"}, "max_output_tokens": 64000, "text": {"format": TEST_FORMAT}}] * 3
     assert {event.request_id for event in sink.events} == {"req-fixed"}
     assert [event.attempt for event in sink.events] == [1, 2, 3]
     assert [event.success for event in sink.events] == [False, False, True]
+    assert all(event.protocol == "responses" for event in sink.events)
+    assert (sink.events[-1].prompt_tokens, sink.events[-1].completion_tokens) == (7, 3)
+    assert (sink.events[-1].cached_tokens, sink.events[-1].reasoning_tokens) == (5, 2)
     assert [event.error_category for event in sink.events[:2]] == ["rate_limit", "rate_limit"]
     assert gateway.governors.status(gateway.governor_scope)["physical_request_count"] == 3
 
@@ -143,11 +156,11 @@ def test_retry_budget_exhaustion_reraises_last_error():
     gateway = _gateway(sink=sink)
 
     with pytest.raises(StatusError) as raised:
-        gateway.chat_completions(
+        gateway.responses(
             request_kind=LLMRequestKind.GRADING,
-            client=_client_for("chat", operation),
+            client=SimpleNamespace(responses=operation),
             model="g",
-            kwargs={"messages": []},
+            kwargs={"input": "TEST-grading", "text": {"format": TEST_FORMAT}},
         )
 
     assert raised.value is errors[-1]
@@ -159,19 +172,26 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
     error = StatusError(429)
     operation = FakeCreate([error])
     sleeper_calls: list[float] = []
-    gateway = _gateway(sleeper=sleeper_calls.append)
+    journal = JsonlDiagnosticJournal(tmp_path / "TEST-reasoning.jsonl")
+    gateway = _gateway(sleeper=sleeper_calls.append, reasoning_effort="max", diagnostic_sink=journal)
+    client = SimpleNamespace(responses=operation, base_url="https://api.openai.com/v1")
 
     with pytest.raises(StatusError) as raised:
         gateway.responses(
             request_kind=LLMRequestKind.TAGGING,
-            client=_client_for("responses", operation),
-            model="t",
-            kwargs={"input": "x"},
+            client=client,
+            model="gpt-6.1-terra",
+            kwargs={"input": "x", "text": {"format": TEST_FORMAT}, "reasoning": {"summary": "auto"}},
             allow_retry=False,
         )
 
     assert raised.value is error
     assert len(operation.calls) == 1
+    assert operation.calls[0]["reasoning"] == {"summary": "auto", "effort": "max"}
+    call_id = journal.list_calls()["items"][0]["call_id"]
+    recorded_call = journal.get_call(call_id)
+    assert recorded_call["reasoning_effort"] == "max"
+    assert recorded_call["request"]["reasoning"] == operation.calls[0]["reasoning"]
     assert sleeper_calls == []
     assert gateway.governors.status(gateway.governor_scope)["physical_request_count"] == 1
 
@@ -196,7 +216,7 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
         with httpx.Client(transport=httpx.MockTransport(forward)) as http:
             client = OpenAI(api_key="local-no-key", base_url="http://127.0.0.1:8036/assistant/v1", http_client=http, max_retries=0)
             request_args = dict(request_kind=LLMRequestKind.TAGGING, client=client,
-                                model="external-assistant", kwargs={"input": "TEST-question", "text": {"format": {"type": "json_object"}}}, request_id="TEST-one-logical-request")
+                                model="external-assistant", kwargs={"input": "TEST-question", "text": {"format": {**TEST_FORMAT, "schema": {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}, "required": ["tags"], "additionalProperties": False}}}}, request_id="TEST-one-logical-request")
             future = pool.submit(_gateway().responses, **request_args)
             deadline = time.monotonic() + 5
             pending = []
@@ -226,7 +246,14 @@ def llm_transport__transport():
     return importlib.import_module("backend.llm.transport")
 
 
-def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout() -> None:
+def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monkeypatch, tmp_path) -> None:
+    import json
+
+    import httpx
+    from openai import NotFoundError, OpenAI
+    from backend.llm import llm_client
+    from backend.llm.usage import NullUsageSink
+
     transport = llm_transport__transport()
     factory_calls: list[dict[str, object]] = []
     fake_client = object()
@@ -250,6 +277,76 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout() ->
             "max_retries": 0,
         }
     ]
+
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, str(request.url), json.loads(request.content)))
+        if len(requests) == 3:
+            return httpx.Response(404, json={"error": {"message": "Responses endpoint unavailable"}})
+        invalid = len(requests) == 4
+        return httpx.Response(200, json={
+            "status": "completed", "output": [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": '{"ok":true,"extra":1}' if invalid else '{"ok":true}', "annotations": []},
+            ]}],
+        })
+
+    journal = JsonlDiagnosticJournal(tmp_path / "TEST-compatible.jsonl")
+    schema_format = {"type": "json_schema", "name": "test_result", "strict": True, "schema": {
+        "type": "object", "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"], "additionalProperties": False,
+    }}
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        def sdk_client(key, url):
+            return transport.create_openai_client(
+                key, url, client_factory=lambda **kwargs: OpenAI(**kwargs, http_client=http),
+            )
+
+        monkeypatch.setattr(llm_client, "_create_openai_client", sdk_client)
+        llm = llm_client.LLMClient(
+            llm_client.LLMSettings(
+                "synthetic", "https://compatible.example", "test-vision", "test-grading", "gpt-6.1-terra",
+                config_base_url="https://compatible.example/proxy/v1", config_reasoning_effort="max",
+            ),
+            gateway_factory=lambda **kwargs: _gateway(
+                diagnostic_sink=journal, reasoning_effort=kwargs["reasoning_effort"],
+            ),
+            usage_sink_factory=NullUsageSink,
+        )
+        assert llm.json_from_images_once(
+            "TEST-template", [b"student"], system_prompt="TEST-system",
+            static_image_blobs=[b"rubric"], dynamic_prompt="TEST-instance", response_format=schema_format,
+        ) == {"ok": True}
+        assert llm.json_from_text("TEST-config", extra_kwargs={"max_output_tokens": 32123},
+                                  response_format=schema_format) == {"ok": True}
+        with pytest.raises(NotFoundError):
+            llm.json_from_text_once("TEST-unavailable", response_format=schema_format)
+        with pytest.raises(ValueError, match="请求未发送"):
+            llm.json_from_text_once("TEST-missing-schema")
+        receipts = []
+        with pytest.raises(llm_client.LLMResponseFormatError, match="严格 JSON"):
+            llm.json_from_text_once("TEST-invalid", response_format=schema_format, on_response=receipts.append)
+        assert [r.output_text for r in receipts] == ['{"ok":true,"extra":1}']
+
+    assert [(method, url) for method, url, _ in requests] == [
+        ("POST", "https://compatible.example/v1/responses"),
+        ("POST", "https://compatible.example/proxy/v1/responses"),
+        ("POST", "https://compatible.example/proxy/v1/responses"),
+        ("POST", "https://compatible.example/proxy/v1/responses"),
+    ]
+    image_input = requests[0][2]["input"]
+    assert [message["role"] for message in image_input] == ["system", "user"]
+    assert image_input[1]["content"] == [
+        {"type": "input_text", "text": "TEST-template"},
+        {"type": "input_image", "image_url": "data:image/jpeg;base64,cnVicmlj"},
+        {"type": "input_text", "text": "TEST-instance"},
+        {"type": "input_image", "image_url": "data:image/jpeg;base64,c3R1ZGVudA=="},
+    ]
+    assert all(body["text"] == {"format": schema_format} for _, _, body in requests)
+    assert [body["max_output_tokens"] for _, _, body in requests] == [64000] * 4
+    assert [row["request"]["max_output_tokens"] for row in map(json.loads, journal.path.read_text(
+        encoding="utf-8").splitlines()) if row["event"] == "request"] == [64000] * 4
+    assert all("reasoning" not in payload and payload["store"] is False for _, _, payload in requests)
 
 
 def test_repository_check_rejects_private_files_outside_user_data(monkeypatch, capsys):

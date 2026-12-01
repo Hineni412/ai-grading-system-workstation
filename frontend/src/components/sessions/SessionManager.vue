@@ -266,47 +266,48 @@ onMounted(() => {
         <p v-if="renamingId === session.id && renameError" class="session-manager__row-error" role="alert">
           {{ renameError }}
         </p>
-        <div
-          v-if="deletion.expandedId.value === session.id"
-          class="session-manager__detail"
-        >
-          <p
-            v-if="deletion.state.value === 'loading'"
-            class="session-manager__detail-line"
-            role="status"
-          >正在核对删除范围…</p>
-          <template v-else-if="deletion.impact.value && deletion.state.value !== 'error'">
-            <p class="session-manager__detail-line">{{ impactLine }}</p>
-            <p class="session-manager__detail-danger">永久删除，无法恢复；学生名单和题库试题保留。</p>
-            <div class="session-manager__detail-actions">
-              <p
-                v-if="!deletion.impact.value.can_permanently_delete"
-                class="session-manager__detail-blocked"
-              >{{ deletion.rowMessage.value }}</p>
-              <template v-else>
+        <Transition name="fx-disclosure">
+          <div
+            v-if="deletion.expandedId.value === session.id"
+            class="session-manager__detail"
+          >
+            <p
+              v-if="deletion.state.value === 'loading'"
+              class="session-manager__detail-line"
+              role="status"
+            >正在核对删除范围…</p>
+            <template v-else-if="deletion.impact.value && deletion.state.value !== 'error'">
+              <p class="session-manager__detail-line">{{ impactLine }}</p>
+              <p class="session-manager__detail-danger">永久删除，无法恢复；学生名单和题库试题保留。</p>
+              <div class="session-manager__detail-actions">
+                <p
+                  v-if="!deletion.impact.value.can_permanently_delete"
+                  class="session-manager__detail-blocked"
+                >{{ deletion.rowMessage.value }}</p>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="session-manager__delete"
+                    :disabled="deletion.state.value === 'working'"
+                    @click="deletion.submitDeletion()"
+                  >{{ deletion.state.value === 'working' ? '正在彻底删除…' : '彻底删除' }}</button>
+                </template>
                 <button
                   type="button"
-                  class="session-manager__delete"
-                  :disabled="deletion.state.value === 'working'"
-                  @click="deletion.submitDeletion()"
-                >{{ deletion.state.value === 'working' ? '正在彻底删除…' : '彻底删除' }}</button>
-              </template>
-              <button
+                  class="session-manager__cancel"
+                  @click="deletion.collapse()"
+                >取消</button>
+              </div>
+            </template>
+            <div v-else class="session-manager__detail-actions">
+              <p class="session-manager__detail-error" role="alert">{{ deletion.rowMessage.value }}</p>
+              <AppButton
                 type="button"
-                class="session-manager__cancel"
-                @click="deletion.collapse()"
-              >取消</button>
+                variant="ghost" size="small" @click="deletion.review(session.id)"
+              >重新查看影响</AppButton>
             </div>
-          </template>
-          <div v-else class="session-manager__detail-actions">
-            <p class="session-manager__detail-error" role="alert">{{ deletion.rowMessage.value }}</p>
-            <AppButton
-              type="button"
-             
-              variant="ghost" size="small" @click="deletion.review(session.id)"
-            >重新查看影响</AppButton>
           </div>
-        </div>
+        </Transition>
       </li>
     </ul>
   </div>

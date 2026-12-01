@@ -5,34 +5,32 @@ test.beforeEach(async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
 })
 
-test('teacher tags survive saving and reopening through the real API', async ({ page }) => {
+test('real API shows saved labels after reopening and filters by essay task', async ({ page }) => {
+  const question = await page.request.get('/api/question-bank/questions/1')
+  expect(question.ok()).toBe(true)
+  const { revision } = await question.json()
+  const basis = 'TEST-证明函数结论'
+  const seeded = await page.request.put('/api/question-bank/questions/1/essay-tasks', {
+    data: {
+      expected_revision: revision,
+      parts: [{ part_id: 'part-1', tasks: [{ kind: '代数证明', grid: false, application: false, basis }] }],
+    },
+  })
+  expect(seeded.ok(), await seeded.text()).toBe(true)
+
   await page.goto('/question-bank?tab=skill')
   await page.getByRole('searchbox', { name: '搜题干' }).fill('LONG_FORMULA')
   await expect(page.locator('.qb-question-card')).toHaveCount(1)
   await page.getByRole('button', { name: '展开详情 · 第 1 题', exact: true }).click()
   await expect(page.locator('.qb-annotation')).toBeVisible()
-  await page.getByRole('button', { name: '编辑标签', exact: true }).click()
-  const value = 'TEST-保存后的能力标签'
-  await page.getByLabel('能力标签值').last().fill(value)
-  const essay = page.getByRole('group', { name: '逐问解答任务' })
-  await essay.getByRole('button', { name: '添加任务' }).click()
-  await essay.locator('.app-select').first().click()
-  await page.locator('.t-select-option:visible').filter({ hasText: /^代数证明$/ }).click()
-  await essay.getByPlaceholder('概括学生必须交出的结果').fill('TEST-证明函数结论')
-  await page.getByRole('button', { name: '保存标签', exact: true }).click()
-  await expect(page.getByText('标签已经保存。', { exact: true })).toBeVisible()
-  const stored = await page.request.get('/api/question-bank/questions/1')
-  expect(stored.status()).toBe(200)
-  expect((await stored.json()).tags).toContainEqual(expect.objectContaining({ tag_type: 'ability', tag_value: value }))
   await page.reload()
   await page.getByRole('searchbox', { name: '搜题干' }).fill('LONG_FORMULA')
   await expect(page.locator('.qb-question-card')).toHaveCount(1)
   await page.getByRole('button', { name: '展开详情 · 第 1 题', exact: true }).click()
-  await expect(page.locator('.qb-annotation')).toBeVisible()
-  await page.getByRole('button', { name: '编辑标签', exact: true }).click()
-  await expect(page.getByLabel('能力标签值').last()).toHaveValue(value)
-  await expect(page.getByPlaceholder('概括学生必须交出的结果')).toHaveValue('TEST-证明函数结论')
-  await page.getByRole('button', { name: '取消', exact: true }).click()
+  const tags = page.getByRole('complementary', { name: '题目标签' })
+  await expect(tags.getByText('运算能力', { exact: true })).toBeVisible()
+  await tags.getByText('逐问解答任务', { exact: true }).click()
+  await expect(tags.getByText(basis, { exact: true })).toBeVisible()
   const taskFilter = page.locator('.qb-essay-task-filter')
   const taskTrigger = taskFilter.locator('summary')
   const stemSearch = page.getByRole('searchbox', { name: '搜题干' })
@@ -100,12 +98,6 @@ test('real API keeps both pages of paper questions and restores the selected que
   expect(completion.awaiting_classification_count).toBe(0)
   await expect(page.getByRole('heading', { name: '当前没有分类储备', exact: true })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath('processing-result-desktop.png'), fullPage: true })
-  const summary = page.locator('[aria-label="分项完成统计"]')
-  await summary.locator('summary').click()
-  await expect(summary).toContainText(`基础分析完整 ${completion.basic_complete_count} 道`)
-  await expect(summary).toContainText(`训练归类可用 ${completion.training_ready_count} 道`)
-  await expect(summary).toContainText(`步骤诊断待整理 ${completion.diagnostics_pending_count} 道`)
-  await expect(summary).toContainText('原范围已核对无匹配')
   await page.goto('/question-bank?tab=paper')
   await page.getByRole('button', { name: /^未归类 / }).click()
   await page.getByRole('button', { name: '永久删除匿名九年级期末试卷', exact: true }).click()

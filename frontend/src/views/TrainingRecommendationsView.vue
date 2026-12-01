@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 
 import type { GraphQueryInput } from '../api/graph'
@@ -114,6 +115,12 @@ const draftRequestState = ref<'idle' | 'loading' | 'ready' | 'error' | 'editing'
 const paperDraft = ref<{ generate: () => Promise<void>; selectWorkspaceStep: (id: string) => void; focusReturnPoint: () => void } | null>(null)
 const draftWorkspace = ref<{ steps: StepProgressStep[]; current: string; revision: number } | null>(null)
 const draftOpen = computed(() => trainingMode.value === 'paper' && draftContext.value !== null)
+const workspace = ref<HTMLElement | null>(null)
+const pageHeader = computed(() => workspace.value?.querySelector<HTMLElement>('.knowledge-training-header') ?? null)
+const pageHeaderHeight = ref(0)
+useResizeObserver(pageHeader, () => {
+  pageHeaderHeight.value = pageHeader.value?.getBoundingClientRect().height ?? 0
+})
 const returnFocus = computed(() => route.query.focus === 'scan' || route.query.focus === 'review' || route.query.focus === 'publish' ? route.query.focus : undefined)
 async function consumeReturnFocus() {
   const query = { ...route.query }
@@ -633,7 +640,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 </script>
 
 <template>
-  <section class="training-workspace knowledge-training-page" :class="{ 'is-setup': trainingMode !== 'paper' }" aria-labelledby="training-title">
+  <section ref="workspace" class="training-workspace knowledge-training-page" :class="{ 'is-setup': trainingMode !== 'paper' }" :style="{ '--training-page-header-height': `${pageHeaderHeight}px` }" aria-labelledby="training-title">
     <PageHeader :title="draftOpen ? draftContext?.purpose === 'handout' ? '讲义' : '训练卷' : pageCopy.title" title-id="training-title" class="knowledge-training-header" :class="{ 'training-draft-header': draftOpen }">
       <template v-if="draftOpen" #back><BackButton :label="draftBack.label" :to="draftBack.to" /></template>
       <template #meta>
@@ -663,7 +670,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       <StatePanel v-if="!curriculumScope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
       <StatePanel v-else-if="referenceState === 'loading'" kind="loading" title="正在读取学生名单…" />
       <div v-else-if="referenceState === 'ready'" class="practice-layout">
-        <StudentPicker v-model="selectedStudentIds" :diagnosis="training.diagnosis" :classes="classes" :tiers="studentTiers"
+        <StudentPicker v-model="selectedStudentIds" :diagnosis="training.diagnosis" :roster="students" :classes="classes" :tiers="studentTiers"
           :selected-class="selectedClass" :score-min="training.studentScope.scoreRateMin" :score-max="training.studentScope.scoreRateMax"
           @show-student="showStudent" @select-class="setScopeClass" @score-range="setScoreRange" @filtered="visibleStudentIds = $event">
           <template #mode>

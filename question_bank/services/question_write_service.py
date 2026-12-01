@@ -140,6 +140,7 @@ class PaperMetadataWriteResult:
     folder_name: str | None
     textbook_version: str | None
     updated_at: str
+    display_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -915,25 +916,43 @@ class QuestionBankWriteService:
         metadata: PaperMetadataUpdate,
     ) -> PaperMetadataWriteResult:
         target = _normalize_paper_metadata(metadata)
-        from question_bank.services.exam_reference import is_entrance_paper, is_shenzhen_paper
+        from question_bank.services.exam_reference import exam_year, is_entrance_paper, is_shenzhen_paper, region_known
         target_source = {"title": target.title, "city": target.city, "exam_type": target.exam_type}
         reference_allowed = bool(is_entrance_paper(target_source) and is_shenzhen_paper(target_source))
         expected = str(expected_updated_at or "").strip()
         if not expected:
             raise ValueError("Paper metadata version is required")
         paper_id = int(paper_id)
-        with connect(self.db_path, data_root=self.data_root) as conn:
+        display_change = None
+        with connect(self.db_path, data_root=self.data_root,
+                     projection_paper_display=lambda: display_change) as conn:
             conn.execute("BEGIN IMMEDIATE")
             current_row = _load_paper_metadata(conn, paper_id)
             if current_row is None:
                 raise PaperMetadataNotFound("Paper not found")
             current = _paper_metadata_result(current_row)
             confirm_year = bool(target.year and re.fullmatch(r"20\d{2}", target.year))
-            if _same_paper_metadata(current, target) and (not confirm_year or current_row["year_confirmed"]):
-                return current
+            changed_fields = _changed_paper_metadata(current, target)
+            if not changed_fields and (not confirm_year or current_row["year_confirmed"]):
+                return replace(current, display_only=current.updated_at == expected)
             if current.updated_at != expected:
                 raise PaperMetadataConflict(current.updated_at)
             next_updated_at = _next_paper_updated_at(current.updated_at)
+            if (changed_fields <= {'title', 'folder_name'}
+                    and bool(current_row['year_confirmed']) == confirm_year
+                    and (not current_row['is_exam_reference'] or reference_allowed)):
+                old_source = dict(current_row)
+                renamed = {**old_source, 'title': target.title}
+                if ('title' not in changed_fields or (
+                        not is_entrance_paper(old_source) and not is_entrance_paper(renamed)
+                        and is_shenzhen_paper(old_source) == is_shenzhen_paper(renamed)
+                        and region_known(old_source) == region_known(renamed)
+                        and exam_year(old_source) == exam_year(renamed))):
+                    display_change = (paper_id, target.title if 'title' in changed_fields else None)
+                    conn.execute('UPDATE papers SET title=?,folder_name=?,updated_at=? WHERE id=?',
+                                 (target.title, target.folder_name, next_updated_at, paper_id))
+                    return replace(current, title=target.title, folder_name=target.folder_name,
+                                   updated_at=next_updated_at, display_only=True)
             cursor = conn.execute(
                 """
                 UPDATE papers
@@ -1962,7 +1981,7 @@ def _load_paper_metadata(
         """
         SELECT
             id, title, year, province, city, district, exam_type, grade,
-            semester, folder_name, textbook_version, updated_at, year_confirmed, is_exam_reference
+            semester, folder_name, textbook_version, updated_at, year_confirmed, is_exam_reference, source_file
         FROM papers
         WHERE id = ?
           AND COALESCE(import_status, '') <> 'deleted'
@@ -2041,13 +2060,12 @@ def _optional_row_text(value: object) -> str | None:
     return clean or None
 
 
-def _same_paper_metadata(
+def _changed_paper_metadata(
     current: PaperMetadataWriteResult,
     target: PaperMetadataUpdate,
-) -> bool:
-    return all(
-        getattr(current, field) == getattr(target, field)
-        for field in (
+) -> set[str]:
+    return {
+        field for field in (
             "title",
             "year",
             "province",
@@ -2058,8 +2076,8 @@ def _same_paper_metadata(
             "semester",
             "folder_name",
             "textbook_version",
-        )
-    )
+        ) if getattr(current, field) != getattr(target, field)
+    }
 
 
 def _next_paper_updated_at(current: str) -> str:

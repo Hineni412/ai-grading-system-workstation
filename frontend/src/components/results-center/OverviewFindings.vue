@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { useElementVisibility, useEventListener } from '@vueuse/core'
 import { getCauseOverview, type CauseOverview } from '../../api/cause-overview'
 import type { ResultsCenterStudent } from '../../api/results-center'
 import { fetchReviewItems, fetchReviewRubric } from '../../api/review'
 import { vSelectInput } from '../../lib/utils'
 import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
-import CauseDetailDrawer, { type CauseDetailTarget, type RosterStudent } from './CauseDetailDrawer.vue'
+import CauseDetailDrawer, { type AnswerRoster, type CauseDetailTarget } from './CauseDetailDrawer.vue'
 import FindingsRoster from './FindingsRoster.vue'
-import { classDisplayLabel, formatRate, formatScore } from './results-overview'
+import { classDisplayLabel, formatRate, formatScore, resolvedItemScore } from './results-overview'
 import {
   reviewQuestions, firstLossSteps, questionCauses, repeatedThemes, standoutAnswers,
   type AnswerSample, type FindingsQuestion,
@@ -63,6 +65,8 @@ const stepsOptions = computed(() => withLoss.value.filter(q => q.structure.parti
   && !['choice', 'fill_blank', 'judgement', 'true_false'].includes(q.questionType ?? ''))
   .sort((a, b) => b.structure.partial - a.structure.partial))
 const stepQuestion = computed(() => stepsOptions.value.find(q => q.questionId === stepsId.value) ?? stepsOptions.value[0])
+const stepsIndex = computed(() => stepsOptions.value.findIndex(q => q === stepQuestion.value))
+const coverageIndex = computed(() => coverageOptions.value.findIndex(q => q === coverage.value))
 const stepRows = shallowRef<ReturnType<typeof firstLossSteps>>([])
 const located = computed(() => stepRows.value.reduce((n, step) => n + step.members.length, 0))
 const stepsState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -89,7 +93,9 @@ watch([visible, () => stepQuestion.value?.questionId, () => props.sessionId, () 
   }, { immediate: true })
 const repeated = computed(() => repeatedThemes(data.value, new Set(props.students.map(s => s.student_id))))
 const standouts = computed(() => standoutAnswers(props.students, props.rows, withLoss.value.slice(0, 2)))
+const studentById = computed(() => new Map(props.students.map(s => [s.student_id, s])))
 const track = ref<HTMLElement>()
+const trackInView = useElementVisibility(track)
 const first = ref(0)
 const lastStart = computed(() => Math.max(0, incidents.value.length - 2))
 function cardStride() {
@@ -101,9 +107,11 @@ function syncPosition() {
   const stride = cardStride()
   first.value = stride ? Math.min(lastStart.value, Math.max(0, Math.round(track.value!.scrollLeft / stride))) : 0
 }
-function pageBy(direction: number) {
+function pageBy(direction: number, behavior: ScrollBehavior = 'auto') {
   const index = Math.max(0, Math.min(lastStart.value, first.value + 2 * direction))
-  track.value?.scrollTo({ left: index * cardStride() })
+  if (index === first.value) return
+  track.value?.scrollTo({ left: index * cardStride(), behavior })
+  if (behavior === 'instant') syncPosition()
 }
 watch([() => props.scope, () => props.sessionId, () => props.revision], () => {
   first.value = 0
@@ -111,6 +119,31 @@ watch([() => props.scope, () => props.sessionId, () => props.revision], () => {
 }, { flush: 'post' })
 const target = shallowRef<CauseDetailTarget | null>(null)
 let drawerTrigger: HTMLElement | null = null
+
+function stepFollowup(picker: 'steps' | 'coverage', offset: number) {
+  const options = picker === 'steps' ? stepsOptions.value : coverageOptions.value
+  const index = picker === 'steps' ? stepsIndex.value : coverageIndex.value
+  const id = picker === 'steps' ? stepsId : coverageId
+  const next = options[index + offset]
+  if (index >= 0 && next) id.value = next.questionId
+}
+
+useEventListener('keydown', (event: KeyboardEvent) => {
+  const key = event.key.toLowerCase()
+  if ((key !== 'a' && key !== 'd') || target.value || event.defaultPrevented || event.isComposing
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const origin = event.target instanceof Element ? event.target : null
+  if (origin?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="combobox"], [role="listbox"], .t-popup')) return
+  const region = origin?.closest('[data-findings-navigation]') ?? host.value?.querySelector('[data-findings-navigation]:hover')
+  const picker = region?.getAttribute('data-findings-navigation')
+  const offset = key === 'a' ? -1 : 1
+  if (picker === 'steps' || picker === 'coverage') {
+    stepFollowup(picker, offset)
+  } else if (lastStart.value && trackInView.value) {
+    pageBy(offset, 'instant')
+  } else return
+  event.preventDefault()
+})
 
 watch([visible, () => props.sessionId, () => props.scope, () => props.revision, retry,
   () => withLoss.value.length > 0], async ([on, sessionId, scope, , , hasLoss], _, onCleanup) => {
@@ -129,29 +162,45 @@ watch([visible, () => props.sessionId, () => props.scope, () => props.revision, 
 }, { immediate: true })
 
 function openSample(s: AnswerSample, event: MouseEvent) {
-  const students = new Map<number, RosterStudent>()
-  for (const sample of standouts.value) {
-    const person = students.get(sample.student.student_id) ?? { ...sample.student, papers: [currentPaper([])] }
-    person.papers![0]!.questionIds.push(sample.item.question_id)
-    students.set(person.student_id, person)
-  }
-  openRoster('作答亮点', '', [...students.values()], s.student.student_id, event, s.item.question_id)
+  const students = new Map(standouts.value.map(({ student }) => [student.student_id, student]))
+  openRoster(event, {
+    title: '作答亮点', reason: '', students: [...students.values()],
+    initialId: s.student.student_id, questionId: s.item.question_id,
+    samples: standouts.value.map(({ student, item }) => ({ studentId: student.student_id, questionId: item.question_id })),
+  })
 }
 function currentPaper(questionIds: string[]) {
   return { sessionId: props.sessionId, sessionName: props.sessionName, questionIds }
 }
 function openRepeat(group: ReturnType<typeof repeatedThemes>[number], entry: typeof group.entries[number], id: number, event: MouseEvent) {
-  const members = entry.members.map(s => ({ ...s, papers: [currentPaper(s.question_ids),
-    ...(group.key === 'earlier' ? s.earlier.map(p => ({ sessionId: p.session_id, sessionName: p.session_name, questionIds: p.question_ids })) : [])] }))
-  openRoster(group.label, entry.theme.theme, members, id, event)
+  const students = entry.members.map(s => ({ ...s, student_code: studentById.value.get(s.student_id)?.student_code,
+    papers: [currentPaper(s.question_ids),
+      ...(group.key === 'earlier' ? s.earlier.map(p => ({ sessionId: p.session_id, sessionName: p.session_name, questionIds: p.question_ids })) : [])],
+  }))
+  openRoster(event, { title: group.label, reason: entry.theme.theme, students, initialId: id })
 }
-function openRoster(title: string, reason: string, students: RosterStudent[], initialId: number, event: MouseEvent, questionId?: string) {
+function openQuestionRoster(
+  event: MouseEvent, kind: '错因作答' | '首次失分', questionId: string, reason: string,
+  members: ResultsCenterStudent[], initialId: number, options: FindingsQuestion[],
+) {
+  const allowed = new Set(options.filter(q => !q.combinedGroup).map(q => q.questionId))
+  const ordered = props.rows.filter(q => allowed.has(q.questionId)).map(q => q.questionId)
+  const students = members.map(student => {
+    const eligible = new Set(student.items.filter(item => {
+      const score = resolvedItemScore(item)
+      return score !== null && score < item.max_score && (kind !== '首次失分' || score > 0)
+    }).map(item => item.question_id))
+    return { ...student, papers: [currentPaper(ordered.filter(qid => qid === questionId || eligible.has(qid)))] }
+  })
+  openRoster(event, { title: `${questionId} · ${kind}`, questionId, reason, students, initialId })
+}
+function openRoster(event: MouseEvent, roster: AnswerRoster) {
   drawerTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  target.value = { kind: 'roster', title, questionId, reason, students, initialId }
+  target.value = { kind: 'roster', ...roster }
 }
 function restoreFocus() {
   const trigger = drawerTrigger
-  void nextTick(() => trigger?.focus())
+  void nextTick(() => trigger?.focus({ preventScroll: true }))
 }
 </script>
 
@@ -165,16 +214,17 @@ function restoreFocus() {
       <AppButton size="small" @click="retry++">重新读取</AppButton>
     </div>
     <p v-if="!forReview.length" class="findings__meta">{{ rows.some(r => r.rate !== null) ? '当前范围没有得分率低于 60% 的题。' : '当前范围暂无已出分题目。' }}</p>
-    <template v-else>
+    <div v-else class="findings__rail" data-findings-navigation="rail">
       <div class="findings__rail-head">
         <div class="findings__rail-title">
           <h3 class="findings__label">建议讲评的题</h3>
           <span class="findings__meta">得分率低于 60% · 从低到高 · 共 {{ incidents.length }} 项</span>
         </div>
         <div v-if="incidents.length > 2" class="findings__navigation" role="group" aria-label="翻看失分题">
+          <span class="findings__meta" title="按 A 或 D 翻看建议讲评的题">A / D</span>
           <span class="findings__meta" aria-live="polite">{{ first + 1 }}–{{ first + 2 }} / {{ incidents.length }}</span>
-          <AppButton size="small" aria-label="上一组题" aria-controls="findings-question-track" :disabled="first === 0" @click="pageBy(-1)"><ChevronLeft :size="16" aria-hidden="true" /></AppButton>
-          <AppButton size="small" aria-label="下一组题" aria-controls="findings-question-track" :disabled="first >= lastStart" @click="pageBy(1)"><ChevronRight :size="16" aria-hidden="true" /></AppButton>
+          <AppButton size="small" aria-label="上一组题" aria-controls="findings-question-track" aria-keyshortcuts="A" title="上一组题（A）" :disabled="first === 0" @click="pageBy(-1)"><ChevronLeft :size="16" aria-hidden="true" /></AppButton>
+          <AppButton size="small" aria-label="下一组题" aria-controls="findings-question-track" aria-keyshortcuts="D" title="下一组题（D）" :disabled="first >= lastStart" @click="pageBy(1)"><ChevronRight :size="16" aria-hidden="true" /></AppButton>
         </div>
       </div>
       <div id="findings-question-track" ref="track" class="findings__questions" role="region"
@@ -191,8 +241,8 @@ function restoreFocus() {
           </p>
           <ul v-if="causes.length" class="findings__causes">
             <li v-for="cause in causes" :key="cause.key">
-              <FindingsRoster :members="cause.members" :label="cause.reason" shortcut
-                @open="(id, event) => openRoster(row.questionId + ' · 错因作答', cause.reason, cause.members, id, event, row.questionId)">
+              <FindingsRoster :members="cause.members" :label="cause.reason"
+                @open="(id, event) => openQuestionRoster(event, '错因作答', row.questionId, cause.reason, cause.members, id, forReview)">
                 <QuestionHtmlBlock class="findings__description" :text="cause.reason" inline typeset-text />
               </FindingsRoster>
             </li>
@@ -204,14 +254,20 @@ function restoreFocus() {
         </article>
       </div>
       <small v-if="incidents.some(e => e.causes.length > 1)" class="findings__meta">同一学生可能出现在多个错因名单里。</small>
-    </template>
+    </div>
     <div v-if="withLoss.length" class="findings__pair">
-      <article class="findings__followup" aria-label="学生从哪一步开始失分">
+      <article class="findings__followup" aria-label="学生从哪一步开始失分" data-findings-navigation="steps">
         <header class="findings__followup-head">
           <h3 class="findings__label">学生从哪一步开始失分</h3>
-          <AppSelect v-if="stepQuestion" v-select-input size="small" aria-label="选择逐点查看的题目"
-            :value="stepQuestion.questionId" :options="stepsOptions.map(q => ({ label: q.questionId, value: q.questionId }))"
-            @change="v => { if (typeof v === 'string') stepsId = v }" />
+          <div v-if="stepQuestion" class="findings__picker" role="group" aria-label="切换逐点查看的题目">
+            <AppIconButton v-if="stepsOptions.length > 1" label="上一题" title="上一题（A）" size="small" aria-keyshortcuts="A"
+              :disabled="stepsIndex <= 0" @click="stepFollowup('steps', -1)"><ChevronLeft :size="16" aria-hidden="true" /></AppIconButton>
+            <AppSelect v-select-input size="small" aria-label="选择逐点查看的题目"
+              :value="stepQuestion.questionId" :options="stepsOptions.map(q => ({ label: q.questionId, value: q.questionId }))"
+              @change="v => { if (typeof v === 'string') stepsId = v }" />
+            <AppIconButton v-if="stepsOptions.length > 1" label="下一题" title="下一题（D）" size="small" aria-keyshortcuts="D"
+              :disabled="stepsIndex >= stepsOptions.length - 1" @click="stepFollowup('steps', 1)"><ChevronRight :size="16" aria-hidden="true" /></AppIconButton>
+          </div>
         </header>
         <div class="findings__note">
           <template v-if="!stepQuestion">当前范围没有部分得分的解答题。</template>
@@ -223,26 +279,32 @@ function restoreFocus() {
         <ol v-if="stepQuestion && stepRows.length" :key="stepQuestion.questionId" class="findings__entries">
           <li v-for="(step, i) in stepRows" :key="step.point.part_id + step.point.step_id">
             <FindingsRoster :members="step.members" :label="`第 ${i + 1} 步首次失分`"
-              @open="(id, event) => openRoster(stepQuestion!.questionId + ' · 首次失分', step.point.core_goal, step.members, id, event, stepQuestion!.questionId)">
+              @open="(id, event) => openQuestionRoster(event, '首次失分', stepQuestion!.questionId, step.point.core_goal, step.members, id, stepsOptions)">
               <span class="findings__ordinal">第 {{ i + 1 }} 步</span>
               <QuestionHtmlBlock :text="step.point.core_goal" inline typeset-text />
             </FindingsRoster>
           </li>
         </ol>
       </article>
-      <article class="findings__followup" aria-label="同一错因涉及多少人">
+      <article class="findings__followup" aria-label="同一错因涉及多少人" data-findings-navigation="coverage">
         <header class="findings__followup-head">
           <h3 class="findings__label">同一错因涉及多少人</h3>
-          <AppSelect v-if="coverage" v-select-input size="small" aria-label="选择查看错因占比的题目"
-            :value="coverage.questionId" :options="coverageOptions.map(q => ({ label: q.questionId, value: q.questionId }))"
-            @change="v => { if (typeof v === 'string') coverageId = v }" />
+          <div v-if="coverage" class="findings__picker" role="group" aria-label="切换错因占比的题目">
+            <AppIconButton v-if="coverageOptions.length > 1" label="上一题" title="上一题（A）" size="small" aria-keyshortcuts="A"
+              :disabled="coverageIndex <= 0" @click="stepFollowup('coverage', -1)"><ChevronLeft :size="16" aria-hidden="true" /></AppIconButton>
+            <AppSelect v-select-input size="small" aria-label="选择查看错因占比的题目"
+              :value="coverage.questionId" :options="coverageOptions.map(q => ({ label: q.questionId, value: q.questionId }))"
+              @change="v => { if (typeof v === 'string') coverageId = v }" />
+            <AppIconButton v-if="coverageOptions.length > 1" label="下一题" title="下一题（D）" size="small" aria-keyshortcuts="D"
+              :disabled="coverageIndex >= coverageOptions.length - 1" @click="stepFollowup('coverage', 1)"><ChevronRight :size="16" aria-hidden="true" /></AppIconButton>
+          </div>
         </header>
         <p class="findings__note" v-if="coverage">本题 {{ coverage.structure.partial + coverage.structure.zero }} 人未满分。各错因分别计算占比，同一学生可计入多项。</p>
         <p class="findings__note" v-else>{{ failed ? '暂时无法读取错因。' : data ? '暂无可对应学生作答的已整理错因。' : '正在读取已整理错因…' }}</p>
         <ul v-if="coverage" :key="coverage.questionId" class="findings__entries">
           <li v-for="cause in byQuestion.get(coverage.questionId)" :key="cause.key">
             <FindingsRoster :members="cause.members" :label="cause.reason"
-              @open="(id, event) => openRoster(coverage!.questionId + ' · 错因作答', cause.reason, cause.members, id, event, coverage!.questionId)">
+              @open="(id, event) => openQuestionRoster(event, '错因作答', coverage!.questionId, cause.reason, cause.members, id, coverageOptions)">
               <strong class="findings__share">{{ formatRate(cause.members.length / (coverage.structure.partial + coverage.structure.zero)) }}</strong>
               <QuestionHtmlBlock :text="cause.reason" inline typeset-text />
             </FindingsRoster>
@@ -274,7 +336,8 @@ function restoreFocus() {
           <li v-for="sample in standouts" :key="sample.item.review_item_id">
             <div class="findings__entry-line">
               <span>{{ sample.item.question_id }} · {{ sample.student.student_name }}</span>
-              <AppButton variant="ghost" size="small" aria-haspopup="dialog" @click="openSample(sample, $event)">看作答</AppButton>
+              <AppButton variant="ghost" size="small" :aria-label="`看作答 ${sample.item.question_id} · ${sample.student.student_name}`"
+                aria-haspopup="dialog" @click="openSample(sample, $event)">看作答</AppButton>
             </div>
             <p class="findings__meta">{{ formatScore(sample.item.score_awarded) }} / {{ formatScore(sample.item.max_score) }} 分 · {{ sample.reason }}</p>
           </li>
@@ -287,7 +350,7 @@ function restoreFocus() {
 </template>
 
 <style scoped>
-.findings { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
+.findings, .findings__rail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
 .findings .overview__section-head { margin-bottom: var(--space-1); }
 .findings__label, .findings__meta {
   margin: 0;
@@ -302,7 +365,7 @@ function restoreFocus() {
 }
 .findings__rail-head, .findings__followup-head { justify-content: space-between; }
 .findings__rail-title { gap: var(--space-3); flex-wrap: wrap; }
-.findings__navigation { font-variant-numeric: tabular-nums; }
+.findings__navigation { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .findings__navigation .app-button { min-width: 2rem; padding-inline: var(--space-1); }
 .findings__questions {
   display: grid;
@@ -376,7 +439,8 @@ function restoreFocus() {
   margin-top: var(--space-3);
 }
 .findings__pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.findings__pair .app-select { width: 8rem; flex: none; }
+.findings__picker { display: flex; flex: none; align-items: center; gap: var(--space-1); }
+.findings__picker .app-select { width: 7rem; flex: none; }
 .findings__note { margin: var(--space-2) var(--space-3) 0; padding-bottom: var(--space-2); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .findings__note + .findings__entries > :first-child { border-top: 1px solid var(--color-border-subtle); }
 .findings__ordinal, .findings__share { display: inline-block; margin-right: var(--space-2); color: var(--color-accent); font-variant-numeric: tabular-nums; white-space: nowrap; }

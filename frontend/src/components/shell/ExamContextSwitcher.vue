@@ -375,23 +375,25 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
                     <Check :size="14" :stroke-width="2.2" aria-hidden="true" />
                   </span>
                 </ListboxItem>
-                <ListboxItem
-                  v-for="item in filteredSessions"
-                  :key="item.id"
-                  class="exam-switcher-popover__row"
-                  :value="item.id"
-                  @select="pickSession(item.id)"
-                >
-                  <span class="exam-switcher-popover__row-main">
-                    <span class="exam-switcher-popover__row-name">{{ item.name }}</span>
-                    <span class="exam-switcher-popover__row-meta">
-                      {{ formatSessionDate(item.created_at) || '日期未知' }}<template v-if="item.curriculum_volume_id && volumeLabelById.get(item.curriculum_volume_id)"> · {{ volumeLabelById.get(item.curriculum_volume_id) }}</template>
+                <TransitionGroup name="fx-disclosure">
+                  <ListboxItem
+                    v-for="item in filteredSessions"
+                    :key="item.id"
+                    class="exam-switcher-popover__row"
+                    :value="item.id"
+                    @select="pickSession(item.id)"
+                  >
+                    <span class="exam-switcher-popover__row-main">
+                      <span class="exam-switcher-popover__row-name">{{ item.name }}</span>
+                      <span class="exam-switcher-popover__row-meta">
+                        {{ formatSessionDate(item.created_at) || '日期未知' }}<template v-if="item.curriculum_volume_id && volumeLabelById.get(item.curriculum_volume_id)"> · {{ volumeLabelById.get(item.curriculum_volume_id) }}</template>
+                      </span>
                     </span>
-                  </span>
-                  <ListboxItemIndicator class="exam-switcher-popover__check">
-                    <Check :size="14" :stroke-width="2.2" aria-hidden="true" />
-                  </ListboxItemIndicator>
-                </ListboxItem>
+                    <ListboxItemIndicator class="exam-switcher-popover__check">
+                      <Check :size="14" :stroke-width="2.2" aria-hidden="true" />
+                    </ListboxItemIndicator>
+                  </ListboxItem>
+                </TransitionGroup>
                 <p v-if="filteredSessions.length === 0" class="exam-switcher-popover__empty">没有匹配的考试</p>
               </ListboxContent>
             </ListboxRoot>

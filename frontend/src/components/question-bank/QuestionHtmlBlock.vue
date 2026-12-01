@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
   html?: string
   text?: string
   inline?: boolean
+  wrap?: boolean
   imageAlt?: string
   typesetText?: boolean
   calculationFallback?: boolean
@@ -26,6 +27,7 @@ const props = withDefaults(defineProps<{
   html: '',
   text: '',
   inline: false,
+  wrap: false,
   typesetText: false,
   calculationFallback: false,
 })
@@ -260,18 +262,23 @@ function mapLinearExpressions(fragment: string, render: (formula: string) => str
   let offset = 0
   let braces = 0
   let parens = 0
+  let radicandEnd = -1
   let result = ''
   for (const { 0: token, index } of fragment.matchAll(tokens)) {
     if (token === '{') braces += 1
     if (token === '}') braces = Math.max(braces - 1, 0)
     if (/^[(\[（]$/.test(token)) parens += 1
     if (/^[)\]）]$/.test(token)) parens = Math.max(parens - 1, 0)
+    // 括号明确了根号的范围，括号内的连写变量应留在同一个算式里。
+    if (index > radicandEnd && fragment[index - 1] === '√' && (token === '(' || token === '（')) {
+      radicandEnd = closingBracket(fragment, index, token === '(' ? ')' : '）')
+    }
     const word = token.match(/^[A-Za-z]+(?:['’][A-Za-z]+)*/)?.[0] ?? ''
     // 单个变量与大写几何点名可以连写。普通单词和编号留在算式外。
     const next = fragment[index + token.length] ?? ''
     const prose = /^[A-Za-z]-[A-Za-z]{2}/.test(token)
       || (word.length > 1 && /[a-z]/.test(word) && !(/^[a-z]{2}$/.test(word) && /[=+^_]/.test(next)))
-    if (!braces && (prose || (token === ',' && !parens))) {
+    if (!braces && index > radicandEnd && (prose || (token === ',' && !parens))) {
       if (prose && /[=+×÷≤≥≠<>]/.test(next)) return fragment
       result += render(fragment.slice(offset, index)) + token
       offset = index + token.length
@@ -363,7 +370,7 @@ watch([renderedHtml, () => props.typesetText, () => props.inline], hydrateFormul
     :is="inline ? 'span' : 'div'"
     ref="host"
     class="question-html"
-    :class="{ 'question-html--inline': inline }"
+    :class="{ 'question-html--inline': inline, 'question-html--wrap': inline && wrap }"
     v-html="renderedHtml"
     @click="handleClick"
     @error.capture="handleImageError"
@@ -389,6 +396,9 @@ watch([renderedHtml, () => props.typesetText, () => props.inline], hydrateFormul
 }
 .question-html--inline {
   white-space: nowrap;
+}
+.question-html--inline.question-html--wrap {
+  white-space: normal;
 }
 .question-html--inline :deep(.qm--display) {
   display: inline;

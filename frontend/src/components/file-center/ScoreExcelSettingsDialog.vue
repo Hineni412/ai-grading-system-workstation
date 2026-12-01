@@ -1,13 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import StudentSearchInput from '../students/StudentSearchInput.vue'
 import type { ResultsCenterStudent } from '../../api/results-center'
+import { matchesStudent, type StudentSearchFilter } from '../../utils/student-search'
 
 const props = defineProps<{
   eligibleStudents: ResultsCenterStudent[]
-  filteredManualStudents: ResultsCenterStudent[]
   hiddenCount: number
   visibleCount: number
   submitting: boolean
@@ -21,7 +23,8 @@ const hideBottomEnabled = defineModel<boolean>('hideBottomEnabled', { required: 
 const hideBottomN = defineModel<number>('hideBottomN', { required: true })
 const manualHideEnabled = defineModel<boolean>('manualHideEnabled', { required: true })
 const manualHiddenStudentIds = defineModel<number[]>('manualHiddenStudentIds', { required: true })
-const manualStudentSearch = defineModel<string>('manualStudentSearch', { required: true })
+const manualStudentSearch = defineModel<StudentSearchFilter>('manualStudentSearch', { required: true })
+const filteredManualStudents = computed(() => props.eligibleStudents.filter(student => matchesStudent(student, manualStudentSearch.value)))
 </script>
 
 <template>
@@ -85,15 +88,16 @@ const manualStudentSearch = defineModel<string>('manualStudentSearch', { require
           <span>另外手动隐藏指定学生姓名</span>
         </TCheckbox>
         <template v-if="manualHideEnabled">
-          <label class="excel-settings-search">
-            <span>查找学生</span>
-            <input class="app-input"
+          <div class="excel-settings-search">
+            <label for="excel-student-search">查找学生</label>
+            <StudentSearchInput
               v-model="manualStudentSearch"
-              type="search"
-              placeholder="输入姓名、学号或班级"
-              data-testid="excel-student-search"
-            >
-          </label>
+              input-id="excel-student-search"
+              test-id="excel-student-search"
+              label="查找学生"
+              :students="eligibleStudents"
+            />
+          </div>
           <div
             v-if="filteredManualStudents.length"
             class="excel-settings-students"

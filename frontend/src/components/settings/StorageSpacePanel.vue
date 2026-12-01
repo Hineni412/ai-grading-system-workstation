@@ -106,15 +106,17 @@ function runAction(key: string, label: string) {
                 <BrushCleaning v-else :size="16" :stroke-width="1.8" aria-hidden="true" />
               </Button>
             </div>
-            <div v-if="expanded[category.key]" :id="`storage-category-${category.key}`" class="settings-space-card__details">
-              <p v-if="categoryDescriptions[category.key]" class="settings-space-card__desc">{{ categoryDescriptions[category.key] }}</p>
-              <div v-if="category.parts.length" class="settings-space-card__parts">
-                <div v-for="part in category.parts" :key="part.key" class="settings-space-card__part"><span>{{ part.label }}</span><span>{{ formatBytes(part.bytes) }}</span></div>
-                <div v-if="links(category.key).length" class="settings-space-card__links">
-                  <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="link.run">{{ link.label }}</AppButton>
+            <Transition name="fx-disclosure">
+              <div v-if="expanded[category.key]" :id="`storage-category-${category.key}`" class="settings-space-card__details">
+                <p v-if="categoryDescriptions[category.key]" class="settings-space-card__desc">{{ categoryDescriptions[category.key] }}</p>
+                <div v-if="category.parts.length" class="settings-space-card__parts">
+                  <div v-for="part in category.parts" :key="part.key" class="settings-space-card__part"><span>{{ part.label }}</span><span>{{ formatBytes(part.bytes) }}</span></div>
+                  <div v-if="links(category.key).length" class="settings-space-card__links">
+                    <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="link.run">{{ link.label }}</AppButton>
+                  </div>
                 </div>
               </div>
-            </div>
+            </Transition>
           </article>
         </div>
       </section>

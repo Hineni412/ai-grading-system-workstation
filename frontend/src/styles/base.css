@@ -54,6 +54,40 @@ small {
   font-size: var(--font-size-caption);
 }
 
+.app-notice {
+  inline-size: fit-content;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+:where(.app-notice, .app-notice-trigger, .app-notice-detail)[data-tone='neutral'] {
+  --app-notice-ink: var(--color-text-muted);
+  --app-notice-tint: var(--color-bg-subtle);
+}
+:where(.app-notice, .app-notice-trigger, .app-notice-detail)[data-tone='info'] {
+  --app-notice-ink: var(--color-info);
+  --app-notice-tint: var(--color-info-subtle);
+}
+:where(.app-notice, .app-notice-trigger, .app-notice-detail)[data-tone='success'] {
+  --app-notice-ink: var(--color-success);
+  --app-notice-tint: var(--color-success-subtle);
+}
+:where(.app-notice, .app-notice-trigger, .app-notice-detail)[data-tone='warning'] {
+  --app-notice-ink: var(--color-warning);
+  --app-notice-tint: var(--color-warning-subtle);
+}
+:where(.app-notice, .app-notice-trigger, .app-notice-detail)[data-tone='error'] {
+  --app-notice-ink: var(--color-danger);
+  --app-notice-tint: var(--color-danger-subtle);
+}
+
+.app-notice-detail[data-tone] {
+  --app-notice-border: color-mix(in srgb, var(--app-notice-ink) 34%, var(--color-border-default));
+  border: var(--border-width) solid var(--app-notice-border);
+  background: linear-gradient(var(--app-notice-tint), var(--app-notice-tint)), var(--color-bg-surface);
+}
+
 :where(button) {
   min-height: var(--control-height-default);
   padding: 0 var(--space-3);
@@ -195,12 +229,25 @@ summary.app-icon-button { list-style: none; }
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
 }
+.app-button.app-button.app-notice-trigger[data-variant='disclosure'] {
+  background: var(--app-notice-tint);
+  color: var(--app-notice-ink);
+  &:is(:hover:not(:disabled), [aria-expanded='true']) {
+    border-color: var(--app-notice-ink);
+    background: var(--app-notice-tint);
+  }
+}
+:is(button, a):where(.app-text-action, .app-disclosure) {
+  padding: var(--space-1) var(--space-2);
+}
 .app-button.app-button.app-button[data-variant='ghost'],
 :is(button, a).app-text-action.app-text-action {
   color: var(--color-accent-active);
   background-color: transparent;
 }
 a.app-text-action {
+  display: inline-block;
+  border-radius: var(--radius-control);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: .2em;

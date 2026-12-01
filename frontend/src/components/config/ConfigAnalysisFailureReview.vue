@@ -19,7 +19,7 @@ const props = defineProps<{
   questionIds: string[]
   description: string
   category?: string
-  severity: 'error' | 'review' | 'pending'
+  tone: 'error' | 'warning' | 'neutral'
   jobId?: number
   sessionId?: number
   questionDescriptions?: Record<string, string>
@@ -175,35 +175,37 @@ function toggleAnswer(): void {
             </AppButton>
             <a v-if="answerAsset" :href="answerAsset" target="_blank" rel="noopener">查看原答案题区</a>
           </header>
-          <div v-if="answerOpen" class="failure-review__content failure-review__answer">
-            <template v-if="answerMatch">
-              <QuestionContentRenderer v-if="answerMatch.index > 0"
-                :blocks="answerBlocks.slice(0, answerMatch.index)" typeset-text />
-              <div ref="matchedAnswer" tabindex="-1" class="failure-review__matched">
-                <strong>{{ answerMatch.byResult ? '参考答案中结论相同的段落' : '参考答案中的对应段落' }}</strong>
-                <QuestionContentRenderer :blocks="answerBlocks.slice(answerMatch.index, answerMatch.index + 1)"
-                  typeset-text />
-              </div>
-              <QuestionContentRenderer v-if="answerMatch.index + 1 < answerBlocks.length"
-                :blocks="answerBlocks.slice(answerMatch.index + 1)" :supplemental-image-urls="answerPreview.supplemental"
-                image-alt="原参考答案" />
-              <QuestionContentRenderer v-else-if="answerPreview.supplemental.length"
-                :supplemental-image-urls="answerPreview.supplemental" image-alt="原参考答案" />
-            </template>
-            <template v-else>
-              <p v-if="comparedPoint" class="failure-review__muted">未能定位到唯一答案段落，请核对原参考答案。</p>
-              <p v-if="comparedPoint?.answer_anchor" class="failure-review__muted">
-                模型给出的答案依据「{{ comparedPoint.answer_anchor }}」
-              </p>
-              <QuestionContentRenderer :key="questionId" :blocks="answerBlocks" :fallback="question?.answer_preview"
-                :supplemental-image-urls="answerPreview.supplemental"
-                empty-label="" image-alt="原参考答案" typeset-text />
-            </template>
-          </div>
+          <Transition name="fx-disclosure">
+            <div v-if="answerOpen" class="failure-review__content failure-review__answer">
+              <template v-if="answerMatch">
+                <QuestionContentRenderer v-if="answerMatch.index > 0"
+                  :blocks="answerBlocks.slice(0, answerMatch.index)" typeset-text />
+                <div ref="matchedAnswer" tabindex="-1" class="failure-review__matched">
+                  <strong>{{ answerMatch.byResult ? '参考答案中结论相同的段落' : '参考答案中的对应段落' }}</strong>
+                  <QuestionContentRenderer :blocks="answerBlocks.slice(answerMatch.index, answerMatch.index + 1)"
+                    typeset-text />
+                </div>
+                <QuestionContentRenderer v-if="answerMatch.index + 1 < answerBlocks.length"
+                  :blocks="answerBlocks.slice(answerMatch.index + 1)" :supplemental-image-urls="answerPreview.supplemental"
+                  image-alt="原参考答案" />
+                <QuestionContentRenderer v-else-if="answerPreview.supplemental.length"
+                  :supplemental-image-urls="answerPreview.supplemental" image-alt="原参考答案" />
+              </template>
+              <template v-else>
+                <p v-if="comparedPoint" class="failure-review__muted">未能定位到唯一答案段落，请核对原参考答案。</p>
+                <p v-if="comparedPoint?.answer_anchor" class="failure-review__muted">
+                  模型给出的答案依据「{{ comparedPoint.answer_anchor }}」
+                </p>
+                <QuestionContentRenderer :key="questionId" :blocks="answerBlocks" :fallback="question?.answer_preview"
+                  :supplemental-image-urls="answerPreview.supplemental"
+                  empty-label="" image-alt="原参考答案" typeset-text />
+              </template>
+            </div>
+          </Transition>
         </section>
       </div>
       <div class="failure-review__findings">
-        <section class="failure-review__reason" :data-severity="severity">
+        <section class="failure-review__reason app-notice app-notice-detail" :data-tone="tone">
           <strong v-if="category">{{ category }}</strong>
           <p v-if="message">{{ message }}</p>
           <p v-if="loading" class="failure-review__muted" role="status">正在读取已保存的详情…</p>
@@ -330,16 +332,7 @@ function toggleAnswer(): void {
   gap: var(--space-1);
   padding: var(--space-3);
   border-radius: var(--radius-control);
-  background: var(--color-bg-subtle);
-  color: var(--color-text-secondary);
-}
-.failure-review__reason[data-severity=error] {
-  color: var(--color-danger);
-  background: var(--color-danger-subtle);
-}
-.failure-review__reason[data-severity=review] {
-  color: var(--color-warning);
-  background: var(--color-warning-subtle);
+  color: var(--app-notice-ink);
 }
 .failure-review__issue { display: grid; gap: var(--space-2); }
 .failure-review__issue h5,

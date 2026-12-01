@@ -173,6 +173,7 @@ class AITaggingService:
             or "https://api.openai.com/v1"
         ).strip()
         self._tagging_policy_profile: dict[str, object] = {}
+        self._tagging_reasoning_effort: str | None = None
         self._taxonomy_governance = taxonomy_governance
         self._frozen_taxonomy_contract: dict[str, Any] | None = None
         self.review_model = str(self.env.get("QUESTION_BANK_TAGGING_REVIEW_MODEL") or "").strip()
@@ -192,6 +193,7 @@ class AITaggingService:
                 or self._tagging_base_url
             ).strip()
             self._tagging_policy_profile = policy_overrides_from_profile(profile)
+            self._tagging_reasoning_effort = profile.get("reasoning_effort")
 
         if direct_injection:
             self.llm_client = None
@@ -208,6 +210,7 @@ class AITaggingService:
             saved_policy_profile = getattr(saved_settings, "policy_profile", None)
             if isinstance(saved_policy_profile, Mapping):
                 self._tagging_policy_profile = dict(saved_policy_profile)
+            self._tagging_reasoning_effort = getattr(saved_settings, "config_reasoning_effort", None)
         self._configure_review_client(tagging_api_key=str(self.env.get("QUESTION_BANK_TAGGING_API_KEY") or "").strip())
 
     @property
@@ -294,9 +297,7 @@ class AITaggingService:
             if self.llm_client is not None:
                 thinking_enabled = os.getenv("QUESTION_BANK_TAGGING_THINKING") == "1"
                 extra_kwargs = {"thinking": True} if thinking_enabled else None
-                response_format = _chat_response_format(
-                    _tag_analysis_response_format(taxonomy_contract)
-                )
+                response_format = _tag_analysis_response_format(taxonomy_contract)
                 if images:
                     payload = _json_from_images_compat(
                         self.llm_client,
@@ -397,9 +398,7 @@ class AITaggingService:
                     model=_model_for_llm_client(
                         self.llm_client, self.model
                     ),
-                    response_format=_chat_response_format(
-                        _taxonomy_suggestion_response_format()
-                    ),
+                    response_format=_taxonomy_suggestion_response_format(),
                 )
             except (
                 LLMOutputTruncatedError,
@@ -447,7 +446,7 @@ class AITaggingService:
         from question_bank.training_criteria.analysis import AnalysisRecoveryError
 
         response_format = _taxonomy_suggestion_response_format()
-        chat = self.llm_client is not None and not (self.api_key or self.client or self._protocol_adapter_instance)
+        use_llm_client = self.llm_client is not None and not (self.api_key or self.client or self._protocol_adapter_instance)
         request = {"text": {"format": response_format}, "input": prompt_input}
         saved = archive.prepare_request(
             operation_id=operation_id, request_id=request_id, model_name=self.model,
@@ -473,7 +472,7 @@ class AITaggingService:
                 raise TaxonomySuggestionModelResponseError("AI 归并建议返回不完整")
             return text
 
-        def receive_chat(response):
+        def receive_from_llm_client(response):
             try:
                 text = _extract_text_from_completion(response)
             except (AttributeError, TypeError, ValueError):
@@ -483,21 +482,21 @@ class AITaggingService:
                 raise TaxonomySuggestionModelResponseError("AI 归并建议返回正文为空")
 
         try:
-            if chat:
+            if use_llm_client:
                 if isinstance(self.llm_client, LLMClient):
                     parsed = self.llm_client.json_from_text_once(
                         "\n\n".join(item["content"] for item in prompt_input),
                         model=_model_for_llm_client(self.llm_client, self.model),
-                        response_format=_chat_response_format(response_format), request_kind=LLMRequestKind.TAGGING,
+                        response_format=response_format, request_kind=LLMRequestKind.TAGGING,
                         request_id=request_id, _record_attempt=mark_attempt, should_stop=should_stop,
-                        on_response=receive_chat,
+                        on_response=receive_from_llm_client,
                     )
                 else:
                     _mark_taxonomy_attempt_before_send(mark_attempt, should_stop)
                     parsed = _json_from_text_once_compat(
                         self.llm_client, "\n\n".join(item["content"] for item in prompt_input),
                         model=_model_for_llm_client(self.llm_client, self.model),
-                        response_format=_chat_response_format(response_format),
+                        response_format=response_format,
                     )
                     receive(None, json.dumps(parsed, ensure_ascii=False))
                 return parse_taxonomy_suggestion_return(json.dumps(parsed, ensure_ascii=False))
@@ -505,7 +504,7 @@ class AITaggingService:
             transport = self._protocol_adapter()
             options = {}
             if isinstance(transport, LLMProtocolAdapter):
-                options = {"_record_attempt": mark_attempt, "should_stop": should_stop}
+                options = {"_record_attempt": mark_attempt, "should_stop": should_stop, "receive_raw": True}
             else:
                 _mark_taxonomy_attempt_before_send(mark_attempt, should_stop)
             response = transport.responses(
@@ -556,9 +555,7 @@ class AITaggingService:
                     model=_model_for_llm_client(
                         self.llm_client, self.model
                     ),
-                    response_format=_chat_response_format(
-                        _skill_candidate_response_format()
-                    ),
+                    response_format=_skill_candidate_response_format(),
                 )
             except (
                 LLMOutputTruncatedError,
@@ -607,7 +604,7 @@ class AITaggingService:
             parsed = _json_from_text_once_compat(self.llm_client,
                 "\n\n".join(item["content"] for item in messages),
                 model=_model_for_llm_client(self.llm_client, self.model),
-                response_format=_chat_response_format(response_format))
+                response_format=response_format)
         else:
             response = self._protocol_adapter().responses(request_kind=LLMRequestKind.TAGGING,
                 model=self.model, allow_retry=False,
@@ -628,7 +625,7 @@ class AITaggingService:
             parsed = _json_from_text_once_compat(self.llm_client,
                 "\n\n".join(item["content"] for item in messages),
                 model=_model_for_llm_client(self.llm_client, self.model),
-                response_format=_chat_response_format(response_format))
+                response_format=response_format)
         else:
             response = self._protocol_adapter().responses(request_kind=LLMRequestKind.TAGGING,
                 model=self.model, allow_retry=False,
@@ -649,7 +646,7 @@ class AITaggingService:
             parsed = _json_from_text_once_compat(self.llm_client,
                 "\n\n".join(item["content"] for item in messages),
                 model=_model_for_llm_client(self.llm_client, self.model),
-                response_format=_chat_response_format(response_format))
+                response_format=response_format)
         else:
             response = self._protocol_adapter().responses(request_kind=LLMRequestKind.TAGGING,
                 model=self.model, allow_retry=False,
@@ -668,8 +665,7 @@ class AITaggingService:
         response_format = trend_response_format()
         response = self._protocol_adapter().responses(
             request_kind=LLMRequestKind.TAGGING, model=self.model, allow_retry=False,
-            kwargs={"text": {"format": response_format}, "input": messages,
-                    "max_output_tokens": 16000})
+            kwargs={"text": {"format": response_format}, "input": messages})
         parsed = parse_json_object_locally(str(getattr(response, "output_text", "") or "")).payload
         if not isinstance(parsed, Mapping):
             raise TaxonomySuggestionModelResponseError("趋势分析返回不是对象")
@@ -698,9 +694,7 @@ class AITaggingService:
                     model=_model_for_llm_client(
                         self.review_llm_client, self.review_model
                     ),
-                    response_format=_chat_response_format(
-                        _tag_analysis_response_format(taxonomy_contract)
-                    ),
+                    response_format=_tag_analysis_response_format(taxonomy_contract),
                 )
             else:
                 payload = _json_from_text_compat(
@@ -709,9 +703,7 @@ class AITaggingService:
                     model=_model_for_llm_client(
                         self.review_llm_client, self.review_model
                     ),
-                    response_format=_chat_response_format(
-                        _tag_analysis_response_format(taxonomy_contract)
-                    ),
+                    response_format=_tag_analysis_response_format(taxonomy_contract),
                 )
             result = AITaggingResult(
                 ok=True,
@@ -884,6 +876,7 @@ class AITaggingService:
                     configured_base_url,
                     policy_profile=self._tagging_policy_profile,
                     client=configured_client or self.client,
+                    reasoning_effort=self._tagging_reasoning_effort,
                 )
                 self._protocol_adapter_instance = adapter
         return adapter
@@ -1695,21 +1688,6 @@ def _skill_candidate_response_format() -> dict[str, Any]:
     }
 
 
-def _chat_response_format(
-    responses_format: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Convert a Responses API text format to Chat Completions format."""
-
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": str(responses_format["name"]),
-            "strict": bool(responses_format.get("strict", False)),
-            "schema": dict(responses_format["schema"]),
-        },
-    }
-
-
 def _limited_text(value: object, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
@@ -1812,6 +1790,7 @@ def _llm_settings_from_profile() -> LLMSettings | None:
         config_api_key=config_api_key,
         config_base_url=normalize_openai_base_url(str(profile.get("config_base_url") or profile.get("base_url") or "https://api.openai.com/v1")),
         policy_profile=policy_overrides_from_profile(profile),
+        config_reasoning_effort=profile.get("reasoning_effort"),
     )
 
 
@@ -1867,7 +1846,7 @@ def _json_from_images_compat(
     extra_kwargs: dict[str, Any] | None = None,
     response_format: Mapping[str, Any] | None = None,
 ) -> Any:
-    """题图走 chat 图像接口；兼容没有 response_format 形参的替身实现。"""
+    """为 Responses 图文请求传入结构约束，兼容测试替身的签名。"""
 
     method = getattr(llm_client, "json_from_images_with_options", None)
     if not callable(method):
@@ -1877,6 +1856,8 @@ def _json_from_images_compat(
         "request_kind": LLMRequestKind.TAGGING,
         "response_format": response_format,
     }
+    if isinstance(llm_client, LLMClient):
+        call_kwargs["use_config_client"] = True
     if extra_kwargs is not None:
         call_kwargs["extra_kwargs"] = extra_kwargs
     try:
@@ -2387,9 +2368,7 @@ def _analyze_one_batch(
 
             thinking_enabled = os.getenv("QUESTION_BANK_TAGGING_THINKING") == "1"
             extra_kwargs = {"thinking": True} if thinking_enabled else None
-            response_format = _chat_response_format(
-                _batch_tag_analysis_response_format(taxonomy_contracts)
-            )
+            response_format = _batch_tag_analysis_response_format(taxonomy_contracts)
             if image_blobs:
                 payload = _json_from_images_compat(
                     service.llm_client,

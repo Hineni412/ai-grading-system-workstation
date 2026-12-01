@@ -29,6 +29,7 @@ from backend.api.schemas.review import (
     ReviewQuestionSummary,
 )
 from backend.api.schemas.review_rubric import ReviewRubricSectionResponse
+from backend.name_pinyin import student_name_initials, student_name_pinyin
 from backend.repositories.access import GradingRepositoryAccess
 from backend.review.manual_context import current_manual_context
 from backend.review.rubric import (
@@ -379,6 +380,8 @@ def _review_item_response(
     data_root: Path | None = None,
 ) -> ReviewItemResponse:
     values = asdict(item)
+    values["pinyin_initials"] = student_name_initials(values["student_name"])
+    values["pinyin_full"] = student_name_pinyin(values["student_name"])
     session_id = int(values["session_id"])
     if originals_state(data_root, session_id) in {"clearing", "cleared"}:
         values["media"] = ReviewMediaLinksResponse(originals_available=False)

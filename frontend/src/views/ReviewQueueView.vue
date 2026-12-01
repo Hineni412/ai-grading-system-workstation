@@ -437,15 +437,17 @@ onBeforeUnmount(() => {
       @confirmed="handleDeepConfirmed"
     >
       <template #strip>
-        <ReviewStudentStrip
-          v-if="showStudentStrip"
-          :entries="studentStripEntries"
-          :selected-question-id="reviewStore.selectedQuestionId"
-          :switching="deepSwitching"
-          :student-name="stripStudent!.student_name"
-          @question-nav="openQuestionNav"
-          @open-question="openStudentQuestion"
-        />
+        <Transition name="fx-disclosure">
+          <ReviewStudentStrip
+            v-if="showStudentStrip"
+            :entries="studentStripEntries"
+            :selected-question-id="reviewStore.selectedQuestionId"
+            :switching="deepSwitching"
+            :student-name="stripStudent!.student_name"
+            @question-nav="openQuestionNav"
+            @open-question="openStudentQuestion"
+          />
+        </Transition>
       </template>
     </ReviewDeepWorkspace>
 
@@ -456,6 +458,7 @@ onBeforeUnmount(() => {
       :items="reviewStore.pageItems"
       :queue-items="reviewStore.filteredItems"
       :search="reviewStore.search"
+      :search-students="reviewStore.searchStudents"
       :scope="reviewStore.scope"
       :sort="reviewStore.sort"
       :page="reviewStore.page"

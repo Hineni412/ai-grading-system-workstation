@@ -126,7 +126,7 @@ const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at)
 .tpl__groupTitle { font-size: var(--font-size-caption); font-weight: 600; color: var(--color-text-muted); margin: 6px 4px; }
 .tpl__older { margin-top: 4px; }
 .tpl__older summary { font-size: var(--font-size-caption); color: var(--color-text-muted); cursor: pointer; padding: 4px; }
-.tpl__more { display: block; width: 100%; margin-top: 4px; padding: 6px; border: 0; background: transparent; font: inherit; font-size: var(--font-size-caption); color: var(--color-accent); cursor: pointer; text-align: center; }
+.tpl__more { display: block; width: 100%; margin-top: 4px; padding-block: 6px; border: 0; background: transparent; font: inherit; font-size: var(--font-size-caption); color: var(--color-accent); cursor: pointer; text-align: center; }
 .tpl__item { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-panel); background: transparent; cursor: pointer; margin-bottom: 2px; text-align: start; }
 .tpl__item:hover { background: var(--color-bg-subtle); }
 .tpl__item.is-selected { background: var(--color-accent-subtle); box-shadow: inset 3px 0 0 var(--color-accent); }

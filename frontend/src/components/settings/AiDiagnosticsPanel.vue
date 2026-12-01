@@ -146,6 +146,9 @@ const detailMetaCells = computed(() => {
   if (!detail) return []
   return [
     { label: '服务地址', value: detail.endpoint_host },
+    { label: '请求思考强度', value: detail.error?.category === 'not_sent'
+      ? '未发出'
+      : detail.reasoning_effort === null ? '未记录' : detail.reasoning_effort || '服务默认' },
     { label: '尝试', value: `${detail.retry_index + 1} / ${detail.retry_limit + 1}` },
     { label: '图片', value: `${detail.image_count} 张` },
     { label: '返回', value: `${detail.response_chars} 字符` },
@@ -305,10 +308,12 @@ onBeforeUnmount(() => {
         <AppButton variant="secondary" size="small" :disabled="loadState === 'loading'" @click="void loadDiagnostics()">刷新</AppButton>
         <div class="ai-diagnostics__scope">
           <AppButton variant="disclosure" size="small" :aria-expanded="scopeOpen" aria-controls="ai-diagnostics-scope" @click="scopeOpen = !scopeOpen">记录范围</AppButton>
-          <div v-if="scopeOpen" id="ai-diagnostics-scope" class="ai-diagnostics__scope-pop ai-diagnostics__privacy">
-            <p><strong>“成功”只表示请求完成。</strong>发送正文只留在本机调用日志里，不会写入任务摘要。</p>
-            <p><strong>本机唯一正文日志。</strong>文本请求、文本响应与解析／校验原因只写入 <code>logs/llm_diagnostics.jsonl</code>；不会复制到终端、访问日志、任务摘要或浏览器存储，也不会进入 Git 或普通备份。API 密钥、Authorization、Cookie、密码、访问／刷新令牌，以及附件、图片、音频、长 base64 和本机绝对路径不会保留正文。每条最多 1 MB。这里只列出最近 100 次调用；更早的记录仍保存在 logs/llm_diagnostics.jsonl 及其滚动文件里。</p>
-          </div>
+          <Transition name="fx-disclosure-popover">
+            <div v-if="scopeOpen" id="ai-diagnostics-scope" class="ai-diagnostics__scope-pop ai-diagnostics__privacy">
+              <p><strong>“成功”只表示请求完成。</strong>发送正文只留在本机调用日志里，不会写入任务摘要。</p>
+              <p><strong>本机唯一正文日志。</strong>文本请求、文本响应与解析／校验原因只写入 <code>logs/llm_diagnostics.jsonl</code>；不会复制到终端、访问日志、任务摘要或浏览器存储，也不会进入 Git 或普通备份。API 密钥、Authorization、Cookie、密码、访问／刷新令牌，以及附件、图片、音频、长 base64 和本机绝对路径不会保留正文。每条最多 1 MB。这里只列出最近 100 次调用；更早的记录仍保存在 logs/llm_diagnostics.jsonl 及其滚动文件里。</p>
+            </div>
+          </Transition>
         </div>
       </div>
     </header>
@@ -371,7 +376,9 @@ onBeforeUnmount(() => {
           <div v-if="diagnosticTab === 'request'" class="ai-diagnostic__body">
             <p class="ai-diagnostic__note">图片正文已替换为附件编号；其余内容是发送给模型的文本和参数。</p>
             <div class="ai-diagnostic__body-tools"><AppButton variant="secondary" size="small" @click="void copyTab('request')">{{ copiedTab === 'request' ? '已复制' : '复制' }}</AppButton></div>
-            <FeedbackBanner :action-expanded="expandRequestJson" action-variant="disclosure" v-if="requestPreview.truncated" tone="info" :description="'内容较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + requestPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRequestJson = true" />
+            <Transition name="fx-disclosure">
+              <FeedbackBanner :action-expanded="expandRequestJson" action-variant="disclosure" v-if="requestPreview.truncated" tone="info" :description="'内容较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + requestPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRequestJson = true" />
+            </Transition>
             <pre>{{ requestPreview.text }}</pre>
           </div>
           <div v-else-if="diagnosticTab === 'attachments'" class="ai-diagnostic__body">
@@ -387,7 +394,9 @@ onBeforeUnmount(() => {
           <div v-else-if="diagnosticTab === 'response'" class="ai-diagnostic__body">
             <p class="ai-diagnostic__note">{{ selected.response_chars ? `${selected.response_chars} 个字符` : '没有收到可显示的文本返回' }}</p>
             <div class="ai-diagnostic__body-tools"><AppButton variant="secondary" size="small" @click="void copyTab('response')">{{ copiedTab === 'response' ? '已复制' : '复制' }}</AppButton></div>
-            <FeedbackBanner :action-expanded="expandRawResponse" action-variant="disclosure" v-if="rawResponsePreview.truncated" tone="info" :description="'返回正文较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + rawResponsePreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRawResponse = true" />
+            <Transition name="fx-disclosure">
+              <FeedbackBanner :action-expanded="expandRawResponse" action-variant="disclosure" v-if="rawResponsePreview.truncated" tone="info" :description="'返回正文较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + rawResponsePreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandRawResponse = true" />
+            </Transition>
             <pre>{{ rawResponsePreview.text }}</pre>
           </div>
           <div v-else-if="diagnosticTab === 'parsed'" class="ai-diagnostic__body">
@@ -395,7 +404,9 @@ onBeforeUnmount(() => {
             <p v-if="selected.parse_error" class="ai-diagnostic__error-text">{{ selected.parse_error }}</p>
             <p v-if="selected.validation_issue_codes.length" class="ai-diagnostic__error-text">校验原因码：{{ selected.validation_issue_codes.join('、') }}</p>
             <div class="ai-diagnostic__body-tools"><AppButton variant="secondary" size="small" @click="void copyTab('parsed')">{{ copiedTab === 'parsed' ? '已复制' : '复制' }}</AppButton></div>
-            <FeedbackBanner :action-expanded="expandParsedJson" action-variant="disclosure" v-if="parsedPreview.truncated" tone="info" :description="'解析结果较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + parsedPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandParsedJson = true" />
+            <Transition name="fx-disclosure">
+              <FeedbackBanner :action-expanded="expandParsedJson" action-variant="disclosure" v-if="parsedPreview.truncated" tone="info" :description="'解析结果较长，已折叠，只显示前 ' + PREVIEW_CHAR_LIMIT + ' 个字符；后面还有 ' + parsedPreview.hiddenChars + ' 个字符。'" action-label="展开全部" @action="expandParsedJson = true" />
+            </Transition>
             <pre>{{ parsedPreview.text }}</pre>
           </div>
           <div v-else class="ai-diagnostic__body">
@@ -404,7 +415,7 @@ onBeforeUnmount(() => {
               <div><dt>是否继续重试</dt><dd>{{ selected.will_retry ? '是' : '否' }}</dd></div>
               <div><dt>重试等待</dt><dd>{{ formatDuration(selected.retry_delay_ms) }}</dd></div>
             </dl>
-            <div v-if="selected.error" class="ai-diagnostic__error-card">
+            <div v-if="selected.error" class="ai-diagnostic__error-card app-notice">
               <strong>{{ selected.error.category }} · {{ selected.error.exception_type }}</strong>
               <span v-if="selected.error.http_status_code">HTTP {{ selected.error.http_status_code }}</span>
               <p>{{ selected.error.message || '没有安全错误正文。' }}</p>

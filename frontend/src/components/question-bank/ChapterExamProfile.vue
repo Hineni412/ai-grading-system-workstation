@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import {
   questionBankApi,
+  type ChapterExamCellColumn,
   type ChapterExamProfile,
   type ChapterExamSection as ChapterExamSectionData,
   type ChapterExamStage,
@@ -286,11 +287,20 @@ function closeSimilar(): void {
 }
 
 /* 放大浏览：全章典型题卡按小节顺序串成一条浏览序列。 */
-const viewerKey = ref<string | null>(null)
+const viewerStart = ref<{ cardKey: string; tier: ChapterExamCellColumn } | null>(null)
 const viewerCards = computed(() => (currentChapter.value?.sections ?? []).flatMap(typicalCardsOf))
+let viewerTrigger: HTMLElement | undefined
 
-function openBrowse(cardKey: string): void {
-  viewerKey.value = cardKey
+function openBrowse(cardKey: string, tier: ChapterExamCellColumn): void {
+  viewerTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  viewerStart.value = { cardKey, tier }
+}
+
+function closeBrowse(): void {
+  viewerStart.value = null
+  const trigger = viewerTrigger
+  viewerTrigger = undefined
+  void nextTick(() => trigger?.focus({ preventScroll: true }))
 }
 
 function queueUrlWrite(): void {
@@ -478,31 +488,34 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
           @click="selectChapter(chapter.id)"
         >{{ chapter.label }}<small>{{ chapter.totals.midterm.main + chapter.totals.final.main }}</small></AppButton>
       </nav>
-      <OverviewScopeBar weak-share-note="明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。" />
+      <div class="cep-context">
+        <nav v-if="currentChapter" class="cep-index" aria-label="小节索引">
+          <button
+            type="button"
+            class="qb-filter-chip cep-index-chip"
+            :class="{ 'is-active': !currentSection }"
+            :aria-current="!currentSection ? 'true' : undefined"
+            @click="jumpTo(null)"
+          >本章总览</button>
+          <button
+            v-for="section in currentChapter.sections"
+            :key="section.id"
+            type="button"
+            class="qb-filter-chip cep-index-chip"
+            :class="{ 'is-active': currentSection?.id === section.id }"
+            :aria-current="currentSection?.id === section.id ? 'true' : undefined"
+            :disabled="!section.main_count"
+            :title="section.label"
+            @click="jumpTo(section.id)"
+          >{{ chipLabel(section) }}</button>
+        </nav>
+        <div class="cep-scope">
+          <OverviewScopeBar weak-share-note="明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。" />
+        </div>
+      </div>
     </header>
-    <nav v-if="currentChapter" class="cep-index" aria-label="小节索引">
-      <button
-        type="button"
-        class="qb-filter-chip cep-index-chip"
-        :class="{ 'is-active': !currentSection }"
-        :aria-current="!currentSection ? 'true' : undefined"
-        @click="jumpTo(null)"
-      >本章总览</button>
-      <button
-        v-for="section in currentChapter.sections"
-        :key="section.id"
-        type="button"
-        class="qb-filter-chip cep-index-chip"
-        :class="{ 'is-active': currentSection?.id === section.id }"
-        :aria-current="currentSection?.id === section.id ? 'true' : undefined"
-        :disabled="!section.main_count"
-        :title="section.label"
-        @click="jumpTo(section.id)"
-      >{{ chipLabel(section) }}</button>
-    </nav>
     <div ref="scrollEl" class="cep-scroll">
-      <section v-if="currentChapter" class="cep-block" data-cep-block="overview">
-        <h3 class="cep-block-title">本章总览</h3>
+      <section v-if="currentChapter" class="cep-block" data-cep-block="overview" aria-label="本章总览">
         <ChapterExamOverview
           :chapter="currentChapter"
           :stages="stages"
@@ -523,7 +536,7 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
           <h3 class="cep-block-title">{{ section.label }}</h3>
           <p class="cep-coverage">
             <span>本节主考 <b>{{ section.main_count }}</b> 题</span>
-            <span>出卷率：期中 <b>{{ sectionCoverage(section, 'midterm') }}</b></span>
+            <span>出卷率 · 期中 <b>{{ sectionCoverage(section, 'midterm') }}</b></span>
             <span>期末 <b>{{ sectionCoverage(section, 'final') }}</b></span>
           </p>
         </header>
@@ -568,11 +581,11 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
   <QuestionSimilarSheet :source="similarSource" @close="closeSimilar" />
 
   <ChapterExamTypicalViewer
-    v-if="viewerKey"
+    v-if="viewerStart"
     :key="cardRevision"
     :cards="viewerCards"
-    :open-key="viewerKey"
+    :start="viewerStart"
     :items="chapterItems"
-    @close="viewerKey = null"
+    @close="closeBrowse"
   />
 </template>

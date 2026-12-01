@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.llm.structured_output import response_contract_error
+
 import json
 from collections.abc import Callable, Mapping
 from time import perf_counter
@@ -46,6 +48,7 @@ class OpenAITrainingAssessmentGateway:
             request_id=request_id,
             operation_id=operation_id,
             allow_retry=False,
+            receive_raw=True,
             should_stop=should_stop,
             _record_attempt=before_send_attempt,
             kwargs={
@@ -71,6 +74,7 @@ class OpenAITrainingAssessmentGateway:
                 round(max(perf_counter() - started, 0.0) * 1000)
             ),
             status=str(status or "").strip().lower(),
+            strict_output_error=response_contract_error(response),
             finish_reason=str(response_diagnostics(response)["finish_reason"]),
         )
 

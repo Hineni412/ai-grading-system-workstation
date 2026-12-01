@@ -106,31 +106,33 @@ const TIPS = {
       </span>
       <button v-if="expandable" type="button" class="qb-insight-toggle app-disclosure app-disclosure--caret" :aria-expanded="detailOpen" @click="detailOpen = !detailOpen">考情详情</button>
     </p>
-    <div v-if="expandable && detailOpen" class="qb-insight-detail">
-      <section>
-        <h4>本校作答</h4>
-        <template v-if="insight.exam.rows.length">
-          <p v-for="row in insight.exam.rows" :key="`${row.session}|${row.label}`" class="qb-insight-use"><span class="qb-insight-use__name">{{ row.session }} · 第{{ row.label }}题</span><strong class="qb-insight-v" :class="tone(row.rate)">{{ pct(row.rate) }}</strong><i class="qb-insight-use__bar"><i :class="tone(row.rate)" :style="{ width: `${(row.rate ?? 0) * 100}%` }" /></i></p>
-        </template>
-        <p v-else class="qb-insight-mute">本学期考试中未出现这道原题</p>
-      </section>
-      <section>
-        <h4>本题型学情<template v-if="insight.type.name"> · {{ knowledgeLeafLabel(insight.type.name).replace(/^题型[·：:]\s*/, '') }}</template></h4>
-        <template v-if="insight.type.state === 'ready'">
-          <p><strong class="qb-insight-v" :class="tone(insight.type.mastery)">掌握度 {{ pct(insight.type.mastery) }}</strong></p>
-          <span v-if="insight.type.distribution" class="overview-tier-bar"><i class="is-weak" :style="{ width: tierWidth(insight.type.distribution.weak) }" /><i class="is-unsteady" :style="{ width: tierWidth(insight.type.distribution.unsteady) }" /><i class="is-stable" :style="{ width: tierWidth(insight.type.distribution.stable) }" /><i class="is-insufficient" :style="{ width: tierWidth(insight.type.distribution.insufficient) }" /></span>
-          <p v-if="insight.type.distribution" class="qb-insight-mute">明显薄弱 {{ insight.type.distribution.weak }} · 还不稳 {{ insight.type.distribution.unsteady }} · 较稳定 {{ insight.type.distribution.stable }} · 证据不足 {{ insight.type.distribution.insufficient }}</p>
-        </template>
-        <p v-else class="qb-insight-mute">{{ insight.type.state === 'loading' ? '读取中…' : insight.type.state === 'unavailable' ? '暂不可用' : insight.type.state === 'untyped' ? '未归题型' : '暂无题型学情' }}</p>
-      </section>
-      <section>
-        <h4>卡在哪一步（本题关键步骤）</h4>
-        <template v-if="insight.steps.rows.length">
-          <p v-for="row in insight.steps.rows.slice(0, 3)" :key="row.key" class="qb-insight-use"><span class="qb-insight-use__name">{{ row.name }}</span> · 独立失分 {{ row.independent }}/{{ row.observed }} · 反复 {{ row.repeated }}人 <em v-if="row.common" class="qb-insight-badge">共性</em></p>
-        </template>
-        <p v-else class="qb-insight-mute">暂无本题关键步骤的作答证据</p>
-      </section>
-    </div>
+    <Transition name="fx-disclosure">
+      <div v-if="expandable && detailOpen" class="qb-insight-detail">
+        <section>
+          <h4>本校作答</h4>
+          <template v-if="insight.exam.rows.length">
+            <p v-for="row in insight.exam.rows" :key="`${row.session}|${row.label}`" class="qb-insight-use"><span class="qb-insight-use__name">{{ row.session }} · 第{{ row.label }}题</span><strong class="qb-insight-v" :class="tone(row.rate)">{{ pct(row.rate) }}</strong><i class="qb-insight-use__bar"><i :class="tone(row.rate)" :style="{ width: `${(row.rate ?? 0) * 100}%` }" /></i></p>
+          </template>
+          <p v-else class="qb-insight-mute">本学期考试中未出现这道原题</p>
+        </section>
+        <section>
+          <h4>本题型学情<template v-if="insight.type.name"> · {{ knowledgeLeafLabel(insight.type.name).replace(/^题型[·：:]\s*/, '') }}</template></h4>
+          <template v-if="insight.type.state === 'ready'">
+            <p><strong class="qb-insight-v" :class="tone(insight.type.mastery)">掌握度 {{ pct(insight.type.mastery) }}</strong></p>
+            <span v-if="insight.type.distribution" class="overview-tier-bar"><i class="is-weak" :style="{ width: tierWidth(insight.type.distribution.weak) }" /><i class="is-unsteady" :style="{ width: tierWidth(insight.type.distribution.unsteady) }" /><i class="is-stable" :style="{ width: tierWidth(insight.type.distribution.stable) }" /><i class="is-insufficient" :style="{ width: tierWidth(insight.type.distribution.insufficient) }" /></span>
+            <p v-if="insight.type.distribution" class="qb-insight-mute">明显薄弱 {{ insight.type.distribution.weak }} · 还不稳 {{ insight.type.distribution.unsteady }} · 较稳定 {{ insight.type.distribution.stable }} · 证据不足 {{ insight.type.distribution.insufficient }}</p>
+          </template>
+          <p v-else class="qb-insight-mute">{{ insight.type.state === 'loading' ? '读取中…' : insight.type.state === 'unavailable' ? '暂不可用' : insight.type.state === 'untyped' ? '未归题型' : '暂无题型学情' }}</p>
+        </section>
+        <section>
+          <h4>卡在哪一步（本题关键步骤）</h4>
+          <template v-if="insight.steps.rows.length">
+            <p v-for="row in insight.steps.rows.slice(0, 3)" :key="row.key" class="qb-insight-use"><span class="qb-insight-use__name">{{ row.name }}</span> · 独立失分 {{ row.independent }}/{{ row.observed }} · 反复 {{ row.repeated }}人 <em v-if="row.common" class="qb-insight-badge">共性</em></p>
+          </template>
+          <p v-else class="qb-insight-mute">暂无本题关键步骤的作答证据</p>
+        </section>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -148,7 +150,7 @@ const TIPS = {
 .qb-insight-freq { font-weight: var(--font-weight-semibold); color: var(--color-text-primary); }
 .qb-insight-badge { font-style: normal; font-size: var(--font-size-caption); padding: 0 4px; margin-left: 3px; border-radius: 4px; border: 1px solid var(--color-warning); color: var(--color-warning); line-height: 1.4; }
 .qb-insight-bar { flex: none; width: 40px; height: 4px; }
-.qb-insight-toggle { margin-left: auto; border: 0; background: none; padding: 0; color: var(--color-accent); font-size: var(--font-size-caption); cursor: pointer; }
+.qb-insight-toggle { margin-left: auto; border: 0; background: none; color: var(--color-accent); font-size: var(--font-size-caption); cursor: pointer; }
 .qb-insight-detail { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr); gap: 12px; margin-top: 8px; padding: 9px 11px; border-radius: 8px; background: var(--color-bg-subtle); font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .qb-insight-detail h4 { margin: 0 0 5px; font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); color: var(--color-text-primary); }
 .qb-insight-detail p { margin: 3px 0; }

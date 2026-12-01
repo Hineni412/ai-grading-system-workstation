@@ -5,6 +5,8 @@ import { importCards, type ImportCardPage } from '../../api/score-import'
 import { fetchStudents, type StudentSummary } from '../../api/students'
 import AppButton from '../design-system/AppButton.vue'
 import StudentMatchSelect from '../scan-grading/StudentMatchSelect.vue'
+import StudentSearchInput from '../students/StudentSearchInput.vue'
+import { emptyStudentSearch, matchesStudent, normalizeStudentSearch, type StudentSearchFilter } from '../../utils/student-search'
 import TemplateRegionEditor, { type EditorState } from '../template-regions/TemplateRegionEditor.vue'
 import { cardSideLabel, droppedCardFiles, isCardFile, sameCardSide, scaleCardRegions, studentCards, type CardUpload, type StudentCards } from '../../utils/import-cards'
 import '../../styles/template-regions.css'
@@ -21,7 +23,7 @@ const pageNotices = reactive(new Map<number, string>())
 const fileInput = ref<HTMLInputElement | null>(null)
 const folderInput = ref<HTMLInputElement | null>(null)
 const addMenu = ref<HTMLDetailsElement | null>(null)
-const search = ref('')
+const search = ref<StudentSearchFilter<string>>(emptyStudentSearch)
 const onlyPending = ref(false)
 const pageIndex = ref(1)
 const activeKey = ref('')
@@ -42,11 +44,20 @@ let generation = 0
 const groups = computed(() => studentCards(pages.value))
 const mappedStudents = computed(() => groups.value.filter(g => g.studentId).length)
 const pendingCount = computed(() => groups.value.filter(g => attention(g)).length)
-const filteredGroups = computed(() => groups.value.filter(g => {
-  const term = search.value.trim().toLocaleLowerCase()
-  return (!onlyPending.value || attention(g)) && (!term || [g.name, g.className,
-    roster.value.find(s => s.id === g.studentId)?.student_code, ...g.pages.map(p => p.filename)].join(' ').toLocaleLowerCase().includes(term))
-}))
+const searchableGroups = computed(() => {
+  const identities = new Map(roster.value.map(student => [student.id, student]))
+  return groups.value.filter(group => !onlyPending.value || attention(group)).map(group => {
+    const identity = group.studentId === null ? undefined : identities.get(group.studentId)
+    return { ...group, student_id: group.key, student_name: group.name, class_name: group.className,
+      student_code: identity?.student_code, pinyin_initials: identity?.pinyin_initials, pinyin_full: identity?.pinyin_full }
+  })
+})
+const searchStudents = computed(() => searchableGroups.value.filter(group => group.studentId !== null))
+const filteredGroups = computed(() => {
+  const term = normalizeStudentSearch(search.value.text)
+  return searchableGroups.value.filter(group => matchesStudent(group, search.value)
+    || (search.value.studentId === null && group.pages.some(page => normalizeStudentSearch(page.filename).includes(term))))
+})
 const pageCount = computed(() => Math.max(1, Math.ceil(filteredGroups.value.length / 12)))
 const visibleGroups = computed(() => filteredGroups.value.slice((pageIndex.value - 1) * 12, pageIndex.value * 12))
 const activeGroup = computed(() => groups.value.find(g => g.key === activeKey.value))
@@ -248,14 +259,14 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
 </script>
 
 <template>
-  <section class="import-originals" aria-labelledby="import-originals-title">
-    <h2 id="import-originals-title">按学生查看答题卡</h2>
-    <p class="import-cards-intro">文件名中的姓名对应学生，(1) 对应正面，(2) 对应反面。自动整理后，点击题号查看题框。</p>
+  <div class="import-originals">
     <p v-if="error" class="import-cards-error" role="alert">{{ error }}</p>
     <p v-if="message" class="import-cards-message" role="status">{{ message }}</p>
     <details v-if="uploadErrors.length" class="import-cards-error" open>
       <summary>{{ uploadErrors.length }} 个文件上传失败，可重新添加这些文件</summary>
-      <ul><li v-for="item in uploadErrors" :key="item">{{ item }}</li></ul>
+      <ul class="import-cards-error-details app-notice app-notice-detail" data-tone="error">
+        <li v-for="item in uploadErrors" :key="item">{{ item }}</li>
+      </ul>
     </details>
     <div v-if="progress" class="import-cards-progress" role="status">
       <span>{{ progress.label }} · {{ progress.done }} / {{ progress.total }}</span>
@@ -266,8 +277,12 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
     <template v-if="!selected">
       <div class="import-cards-drop" :class="{ 'is-dragging': dragging }" :aria-busy="busy"
         @dragover.prevent="dragging = !busy" @dragleave.self="dragging = false" @drop.prevent="onDrop">
-        <div><strong>把答题卡文件夹拖到这里</strong><p>可拖入多个文件夹或图片，也支持 PDF。重复文件会自动跳过。</p></div>
-        <details ref="addMenu" class="import-cards-add">
+        <div>
+          <strong>把答题卡拖到这里</strong>
+          <p>支持文件夹、图片和 PDF。重复文件自动跳过。</p>
+          <p>文件名中的姓名对应学生，(1) 对应正面，(2) 对应反面。</p>
+        </div>
+        <details ref="addMenu" class="import-cards-add fx-disclosure-popover">
           <summary :aria-disabled="busy" @click="busy && $event.preventDefault()">添加答题卡</summary>
           <div class="import-cards-add-options">
             <AppButton variant="secondary" :disabled="busy" @click="pick('folder')">选择文件夹</AppButton>
@@ -284,7 +299,10 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
         </div>
         <div class="import-cards-browser">
           <aside class="import-cards-students" aria-label="学生答题卡列表">
-            <label class="import-cards-search">查找学生<input v-model="search" class="app-input" type="search" placeholder="姓名、班级或学号" aria-label="查找学生答题卡"></label>
+            <div class="import-cards-search">
+              <label for="import-cards-student-search">查找学生</label>
+              <StudentSearchInput v-model="search" input-id="import-cards-student-search" label="查找学生答题卡" :students="searchStudents" />
+            </div>
             <TCheckbox v-if="pendingCount" class="import-cards-pending-filter" v-model="onlyPending">只看待处理（{{ pendingCount }}）</TCheckbox>
             <ul class="import-cards-student-list">
               <li v-for="group in visibleGroups" :key="group.key">
@@ -339,7 +357,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
       </div>
       <fieldset class="import-card-owner" :disabled="busy">
         <legend>这张图片的学生</legend>
-        <StudentMatchSelect :disabled="busy" :model-value="selected.student_id ?? undefined" :students="roster" aria-label="这张图片的学生" placeholder="搜索姓名、学号或班级"
+        <StudentMatchSelect :disabled="busy" :model-value="selected.student_id ?? undefined" :students="roster" aria-label="这张图片的学生"
           @update:model-value="selected.student_id = $event ?? null" />
         <AppButton :disabled="busy" @click="propose">重新识别题框</AppButton>
       </fieldset>
@@ -351,5 +369,5 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
       <TemplateRegionEditor :key="editorKey" v-model="editor" :images="images" :manual-question-options="options"
         :automatic-candidates="questionIds" :issues="[]" :read-only="busy" :single-page="true" @finish="save" @exit="closeEditor" />
     </div>
-  </section>
+  </div>
 </template>

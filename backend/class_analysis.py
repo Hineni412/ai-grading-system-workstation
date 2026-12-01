@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from backend.llm.structured_output import NULLABLE_STRING, STRING, STRINGS, array_of, object_schema, strict_format
+
 import json
 import logging
 import os
@@ -71,6 +73,17 @@ fresh 是本场各题新起的规范错因名（reason），library 是题库和
 """
 
 FILL_ANSWER_ALIAS_PROMPT = """本题是填空题。除上面的字段外，在同一个 JSON 里再返回 same_answer_ids：把 student_answer 只是写法不同、写的是同一个答案的证据 id 放进同一组，例如“不同”与“不相同”、“平行”与“互相平行”，或只差标点、空格、全角半角、记号写法（如 ½ 与 1/2、x² 与 x^2）。数值、符号、单位、范围不同，多写或少写内容，或者等值但形式不同的式子（如 2/4 与 1/2、0.5 与 1/2）都不能放进同一组；拿不准就不合并。每组至少 2 个 id，只用 evidence 的整条 id（E 开头、不带 .S），一个 id 最多出现在一组；没有可合并的写法时返回 "same_answer_ids":[]。这个字段只用于合并作答分布的显示，不影响 groups、positive_ids、uncertain_ids 的整理。"""
+
+
+def _cause_response_format(qtype):
+    from backend.error_patterns import FILL_TYPES
+
+    fields = dict(groups=array_of(object_schema(kind=STRING, category=STRING, reason=STRING, manifestation=STRING,
+                                                evidence_ids=STRINGS, source_question_id=NULLABLE_STRING)),
+                  positive_ids=STRINGS, uncertain_ids=STRINGS)
+    if qtype in FILL_TYPES:
+        fields["same_answer_ids"] = array_of(STRINGS)
+    return strict_format("cause_groups", **fields)
 
 
 def cause_analysis_prompt(source: dict[str, Any], qtype: str = "") -> str:
@@ -1164,7 +1177,8 @@ def _option_model_call(client: Any, plan: dict[str, Any], source: dict[str, Any]
     ]
     payload = client.json_from_text(
         OPTION_ANALYSIS_PROMPT + "\n" + json.dumps(call_input, ensure_ascii=False),
-        extra_kwargs={"temperature": 0.2, "max_tokens": 8000},
+        response_format=strict_format("option_analysis", options=array_of(object_schema(
+            option=STRING, category=STRING, pattern=STRING, explanation=STRING))),
     )
     predicted = normalize_option_analysis(
         payload, option_letters=plan["letters"], correct_option=plan["correct"])
@@ -1430,7 +1444,7 @@ def run_cause_analysis(
                 return _option_model_call(client, spec["plan"], spec["source"])
             return client.json_from_text(
                 spec["prompt"],
-                extra_kwargs={"temperature": 0.2, "max_tokens": 12000},
+                response_format=_cause_response_format(spec["qtype"]),
             )
 
         # 第三阶段（主线程）：按完成顺序做与串行版相同的持久化与失败登记。
@@ -1525,7 +1539,7 @@ def run_cause_analysis(
                         },
                         ensure_ascii=False,
                     ),
-                    extra_kwargs={"temperature": 0.1, "max_tokens": 4000},
+                    response_format=strict_format("cause_merges", merges=array_of(object_schema(**{"from": STRING, "to": STRING}))),
                 )
                 rename = _resolve_cause_name_merges(
                     merge_payload, fresh, library_names)

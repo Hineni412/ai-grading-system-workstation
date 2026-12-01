@@ -8,6 +8,7 @@ from typing import Any
 
 from PIL import Image
 
+from backend.llm.structured_output import BOOLEAN, INTEGER, NUMBER, STRING, STRINGS, array_of, object_schema, strict_format
 from backend.llm.llm_client import LLMClient, _compress_image_for_api
 from backend.config_generation.score_policy import MAX_QUESTION_SCORE, _safe_float, enforce_integer_scores_by_type
 
@@ -42,6 +43,7 @@ def analyze_template_package(
         prompt,
         [front_blob, back_blob],
         model=model_name,
+        response_format=_template_response_format(),
     )
     config = normalize_template_analysis(raw_payload)
     # Answer-region detection from vision models is too unstable for real marking.
@@ -827,6 +829,26 @@ def _write_json(path: Path, payload: Any) -> None:
             json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
+def _template_response_format():
+    step = object_schema(step_id=STRING, step_score=INTEGER, core_goal=STRING, required_elements=STRINGS,
+                         allow_alternative_methods=BOOLEAN)
+    part = object_schema(part_id=STRING, part_score=INTEGER, answer=STRING, analysis=STRING,
+                         steps=array_of(step), step_milestones=STRINGS,
+                         presentation_rules=array_of(object_schema(rule=STRING, max_deduction=NUMBER)))
+    question = object_schema(
+        question_id=STRING, question_type={"type": "string", "enum": ["fill_blank", "choice", "calculation", "proof", "comprehensive"]},
+        stem_summary=STRING, max_score=INTEGER, knowledge_id=STRING, knowledge_ids=STRINGS, knowledge_name=STRING,
+        knowledge_points=array_of(object_schema(knowledge_id=STRING, knowledge_name=STRING)),
+        grading_mode=STRING, require_final_answer=BOOLEAN, answer_only_max_score=NUMBER,
+        proof_obligations=array_of(object_schema(obligation_id=STRING, description=STRING, weight=NUMBER,
+                                                 acceptable_evidence=STRINGS)),
+        deduction_policy=array_of(object_schema(issue=STRING, max_deduction=NUMBER, severity=STRING)),
+        canonical_answer=STRING, accepted_forms=STRINGS, method_variants=array_of(object_schema(name=STRING, outline=STRING)),
+        parts=array_of(part), regions={"type": "array", "items": STRING, "maxItems": 0}, warnings=STRINGS,
+    )
+    return strict_format("answer_template", questions=array_of(question), warnings=STRINGS)
+
+
 def _build_template_analysis_prompt(
     *,
     rubric: dict[str, Any],
@@ -896,16 +918,13 @@ def _build_template_analysis_prompt(
         "          \"presentation_rules\": [{\"rule\": \"过程规范/结论完整\", \"max_deduction\": 1}]\n"
         "        }\n"
         "      ],\n"
-        "      \"regions\": [\n"
-        "        {\"page\": \"front\", \"x\": 120, \"y\": 300, \"w\": 800, \"h\": 260, \"confidence\": 0.86}\n"
-        "      ],\n"
+        "      \"regions\": [],\n"
         "      \"warnings\": []\n"
         "    }\n"
         "  ],\n"
         "  \"warnings\": []\n"
         "}\n\n"
         "硬性要求：\n"
-        "1) 坐标必须是原图绝对像素，page 只能是 front 或 back。\n"
         "1.1) question_type 从 fill_blank、choice、calculation、proof、comprehensive 中选择；不要空\n"
         f"1.2) knowledge_name 必须是精炼、标准的数学知识点名词（如“全等三角形的判定定理”、“实数的混合运算”）。严禁摘抄题干文本！字数控制在 15 个字以内。\n"
         "1.3) 每道题必须提取 knowledge_id 和 knowledge_points。保持高度的一致性：对于考查相同知识点的不同题目，必须输出完全相同的 knowledge_name，避免图谱碎片化！\n"

@@ -42,7 +42,7 @@ const assembly = computed(() => props.suggestions.find(row => row.id === 'assemb
         <span role="status">考试配置状态暂时无法读取</span><AppButton variant="secondary" size="small" aria-label="重试读取考试配置状态" @click="$emit('retryReadiness')">重试</AppButton>
       </div>
       <template v-if="allDone">
-        <div class="workbench-done-line">
+        <div class="workbench-done-line app-notice">
           <span class="workbench-ok-dot" aria-hidden="true">✓</span>
           <span v-if="overview.current_session.kind === 'zhixue_import'">{{ overview.progress?.matched_papers ?? 0 }} 名学生成绩已导入</span>
           <span v-else>{{ overview.progress?.graded_papers ?? 0 }} 份已匹配答卷完成批改与复核</span>

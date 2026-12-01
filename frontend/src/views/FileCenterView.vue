@@ -15,6 +15,7 @@ import { personalReportsApi, type PersonalReportState } from '../api/personal-re
 import PersonalReportExportDialog from '../components/results-center/PersonalReportExportDialog.vue'
 import FileReportLedger from '../components/file-center/FileReportLedger.vue'
 import ScoreExcelSettingsDialog from '../components/file-center/ScoreExcelSettingsDialog.vue'
+import { emptyStudentSearch, type StudentSearchFilter } from '../utils/student-search'
 import {
   reportFilename,
   reportTypeLabel,
@@ -58,7 +59,7 @@ const hideBottomEnabled = ref(true)
 const hideBottomN = ref(8)
 const manualHideEnabled = ref(false)
 const manualHiddenStudentIds = ref<number[]>([])
-const manualStudentSearch = ref('')
+const manualStudentSearch = ref<StudentSearchFilter>(emptyStudentSearch)
 const personalExportOpen = ref(false)
 const personalStates = ref<PersonalReportState[]>([])
 const personalStatesReady = ref(false)
@@ -120,16 +121,6 @@ const eligibleExcelStudents = computed(() => (
   student.ungraded_count === 0
   && student.failed_count === 0
 )))
-
-const filteredManualStudents = computed(() => {
-  const query = manualStudentSearch.value.trim().toLocaleLowerCase()
-  if (!query) return eligibleExcelStudents.value
-  return eligibleExcelStudents.value.filter((student) => [
-    student.student_name,
-    student.student_code,
-    student.class_name,
-  ].some((value) => value?.toLocaleLowerCase().includes(query)))
-})
 
 const automaticHiddenStudentIds = computed(() => {
   if (!hideBottomEnabled.value) return new Set<number>()
@@ -250,7 +241,7 @@ watch(
     actionError.value = ''
     excelSettingsOpen.value = false
     manualHiddenStudentIds.value = []
-    manualStudentSearch.value = ''
+    manualStudentSearch.value = emptyStudentSearch
     historyOpen.value = new Set()
     refreshedTerminalReportIds.clear()
     if (sessionId === null) {
@@ -323,7 +314,7 @@ function openExcelSettings(forceRegenerate = false): void {
 function closeExcelSettings(): void {
   if (fileCenter.submittingKey === 'report:score_excel') return
   excelSettingsOpen.value = false
-  manualStudentSearch.value = ''
+  manualStudentSearch.value = emptyStudentSearch
 }
 
 async function submitConfiguredScoreExcel(): Promise<void> {
@@ -445,17 +436,6 @@ function refresh(): void {
   if (sessionId !== null) void fileCenter.load(sessionId)
 }
 
-function openReviewNotes(): void {
-  const sessionId = sessionStore.selectedSessionId
-  void router.push({
-    path: '/results',
-    query: {
-      tab: 'overview',
-      ...(sessionId === null ? {} : { session: String(sessionId) }),
-    },
-  })
-}
-
 const dialogOpen = computed(() => excelSettingsOpen.value || personalExportOpen.value || confirmingReportDeletion.value)
 
 defineExpose({ dialogOpen })
@@ -479,9 +459,9 @@ defineExpose({ dialogOpen })
     />
 
     <template v-else>
-      <p v-if="actionMessage" class="file-center__notice" role="status">{{ actionMessage }}</p>
-      <p v-if="actionError" class="file-center__error" role="alert">{{ actionError }}</p>
-      <div v-if="fileCenter.state === 'stale-error'" class="file-center__warning" role="alert">
+      <p v-if="actionMessage" class="file-center__notice app-notice" role="status">{{ actionMessage }}</p>
+      <p v-if="actionError" class="file-center__error app-notice" role="alert">{{ actionError }}</p>
+      <div v-if="fileCenter.state === 'stale-error'" class="file-center__warning app-notice" role="alert">
         <span>当前显示上次成功读取的记录，最新状态暂时无法取得。</span>
         <AppButton variant="secondary" @click="refresh">重新加载</AppButton>
       </div>
@@ -519,7 +499,6 @@ defineExpose({ dialogOpen })
           @download="download"
           @delete-report="deleteReport"
           @open-excel-settings="openExcelSettings(false)"
-          @open-review-notes="openReviewNotes"
           @toggle-history="toggleHistory"
         />
 
@@ -534,7 +513,6 @@ defineExpose({ dialogOpen })
           v-model:manual-hidden-student-ids="manualHiddenStudentIds"
           v-model:manual-student-search="manualStudentSearch"
           :eligible-students="eligibleExcelStudents"
-          :filtered-manual-students="filteredManualStudents"
           :hidden-count="previewHiddenStudentIds.size"
           :visible-count="previewVisibleStudentCount"
           :submitting="fileCenter.submittingKey === 'report:score_excel'"
@@ -544,10 +522,10 @@ defineExpose({ dialogOpen })
 
         <p
           v-if="fileCenter.reportContext?.has_results === false"
-          class="file-center__warning"
+          class="file-center__warning app-notice"
           role="status"
         >
-          当前考试还没有已保存成绩，完成批改后才能生成考试文件。
+          保存成绩后可生成考试文件。
         </p>
       </section>
     </template>

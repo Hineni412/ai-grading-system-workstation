@@ -4,7 +4,9 @@
 .model-task-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
 .model-task-table th { font-weight: var(--font-weight-medium); }
 .model-task-table thead th { height: var(--control-height-small); padding: 0 var(--space-2); font-size: var(--font-size-caption); color: var(--color-text-muted); }
-.model-task-table thead th:first-child { width: 40%; }
+.model-task-table thead th:first-child { width: 32%; }
+.model-task-table thead th:nth-child(2) { width: 18%; }
+.model-task-table thead th:last-child { width: 21%; }
 .model-task-table tbody :is(th, td) { height: 64px; padding: var(--space-3) var(--space-2); }
 .model-task-table tr > :first-child { padding-left: 0; }
 .model-task-table tr > :last-child { padding-right: 0; }

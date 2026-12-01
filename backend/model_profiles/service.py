@@ -14,7 +14,13 @@ from backend.llm.execution import (
     get_default_execution_governors,
     validate_execution_profile_updates,
 )
-from backend.llm.policy import REQUEST_TIMEOUT_MAX, REQUEST_TIMEOUT_MIN
+from backend.llm.policy import (
+    OPENAI_REASONING_EFFORTS,
+    REQUEST_TIMEOUT_MAX,
+    REQUEST_TIMEOUT_MIN,
+    supported_reasoning_efforts,
+)
+from backend.llm.trace import safe_endpoint_host
 
 _PROFILE_NAME_PATTERN = re.compile(r"^[^\x00-\x1f\x7f/\\]{1,80}$")
 _EDITABLE_FIELDS = frozenset(
@@ -88,6 +94,7 @@ class ModelProfileService:
             "active_profile_name": active_name,
             "active_profile": public_profiles[-1] if public_profiles else None,
             "task_bindings": self._public_task_bindings(profiles),
+            "openai_reasoning_efforts": dict(OPENAI_REASONING_EFFORTS),
         }
 
     def update_task_bindings(
@@ -97,9 +104,7 @@ class ModelProfileService:
         if set(bindings) != set(_TASK_KEYS):
             raise ModelProfileInvalid("All model task bindings are required")
         profiles = self.store.load()
-        profile_names = {
-            _clean_existing_text(profile.get("name")) for profile in profiles
-        }
+        profiles_by_name = {_clean_existing_text(row.get("name")): row for row in profiles}
         normalized: dict[str, dict[str, str]] = {}
         for task in _TASK_KEYS:
             value = bindings.get(task)
@@ -107,9 +112,15 @@ class ModelProfileService:
                 raise ModelProfileInvalid("Model task binding is invalid")
             profile_name = _validated_profile_name(value.get("profile_name"))
             model = _clean_existing_text(value.get("model"))
-            if profile_name not in profile_names or not model or len(model) > _MAX_MODEL_LENGTH:
+            if profile_name not in profiles_by_name or not model or len(model) > _MAX_MODEL_LENGTH:
                 raise ModelProfileInvalid("Model task binding is invalid")
             normalized[task] = {"profile_name": profile_name, "model": model}
+            effort = value.get("reasoning_effort")
+            if effort is not None:
+                host = safe_endpoint_host(profiles_by_name[profile_name].get("base_url"))
+                if not isinstance(effort, str) or effort not in supported_reasoning_efforts(host, model):
+                    raise ModelProfileInvalid("所选服务或模型不支持此思考强度，请选择服务默认或可用档位。")
+                normalized[task]["reasoning_effort"] = effort
         self.store.replace_task_bindings(normalized)
         return self.list_state()
 
@@ -131,21 +142,14 @@ class ModelProfileService:
                 active.get("grading_model") or active.get("ocr_model")
             ),
         }
-        return {
-            task: {
-                "profile_name": (
-                    saved.get(task, {}).get("profile_name")
-                    if saved.get(task, {}).get("profile_name") in profile_names
-                    else active_name
-                ),
-                "model": (
-                    saved.get(task, {}).get("model")
-                    if saved.get(task, {}).get("profile_name") in profile_names
-                    else defaults[task]
-                ),
+        resolved: dict[str, dict[str, str | None]] = {}
+        for task in _TASK_KEYS:
+            binding = saved.get(task, {})
+            resolved[task] = dict(binding) if binding.get("profile_name") in profile_names else {
+                "profile_name": active_name,
+                "model": defaults[task],
             }
-            for task in _TASK_KEYS
-        }
+        return resolved
 
     def upsert(
         self,

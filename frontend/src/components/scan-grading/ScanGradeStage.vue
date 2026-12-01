@@ -439,7 +439,7 @@ watch(
       </div>
       <div
         v-if="(store.gradingRun.incomplete_item_count ?? 0) > 0"
-        class="scan-warning"
+        class="scan-warning app-notice"
         role="alert"
         data-incomplete-warning
       >
@@ -518,7 +518,7 @@ watch(
       <p v-if="store.planState === 'loading'" class="grading-plan__state" role="status">
         正在核对可处理答卷、教师已完成项目和预计 AI 请求…
       </p>
-      <div v-else-if="store.planState === 'error'" class="grading-plan__state grading-plan__state--error">
+      <div v-else-if="store.planState === 'error'" class="grading-plan__state grading-plan__state--error app-notice">
         <p>{{ store.planErrorMessage || '计划没有读取成功，请重新预览。' }}</p>
         <AppButton variant="secondary" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
       </div>
@@ -573,12 +573,12 @@ watch(
           <p v-if="pipelineError" class="pipeline-auto__error" role="alert">{{ pipelineError }}</p>
         </div>
 
-        <ul v-if="store.gradingPlan.warnings.length" class="grading-plan__issues grading-plan__issues--warning">
+        <ul v-if="store.gradingPlan.warnings.length" class="grading-plan__issues grading-plan__issues--warning app-notice">
           <li v-for="issue in store.gradingPlan.warnings" :key="`warning:${issue.code}:${issue.message}`">
             {{ issueText(issue.message, issue.count) }}
           </li>
         </ul>
-        <ul v-if="store.gradingPlan.blockers.length" class="grading-plan__issues grading-plan__issues--blocked">
+        <ul v-if="store.gradingPlan.blockers.length" class="grading-plan__issues grading-plan__issues--blocked app-notice">
           <li v-for="issue in store.gradingPlan.blockers" :key="`blocker:${issue.code}:${issue.message}`">
             {{ issueText(issue.message, issue.count) }}
           </li>

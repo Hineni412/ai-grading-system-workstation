@@ -457,22 +457,26 @@ onBeforeUnmount(() => {
             @load="onImageLoad"
             @error="onImageError"
           >
-          <PaperMarksLayer
-            v-if="marksVisible && pageMarks.length"
-            :marks="pageMarks"
-            :selected-item-key="reviewItem.review_item_id"
-            :interactive="false"
-            presentation="scores"
-          />
-          <StepMarksLayer
-            v-if="marksVisible && pageStepMarks.length"
-            :marks="pageStepMarks"
-            :missing="stepMarksMissing"
-            :active-key="stepActiveKey"
-            :interactive="!annotations"
-            @hover="onStepHover"
-            @select="onStepSelect"
-          />
+          <Transition name="fx-disclosure-popover">
+            <PaperMarksLayer
+              v-if="marksVisible && pageMarks.length"
+              :marks="pageMarks"
+              :selected-item-key="reviewItem.review_item_id"
+              :interactive="false"
+              presentation="scores"
+            />
+          </Transition>
+          <Transition name="fx-disclosure-popover">
+            <StepMarksLayer
+              v-if="marksVisible && pageStepMarks.length"
+              :marks="pageStepMarks"
+              :missing="stepMarksMissing"
+              :active-key="stepActiveKey"
+              :interactive="!annotations"
+              @hover="onStepHover"
+              @select="onStepSelect"
+            />
+          </Transition>
         </div>
       </div>
       <div
@@ -491,15 +495,17 @@ onBeforeUnmount(() => {
           @load="onImageLoad"
           @error="onImageError"
         >
-        <StepMarksLayer
-          v-if="marksVisible && cropStepMarks.length"
-          :marks="cropStepMarks"
-          :missing="stepMarksMissing"
-          :active-key="stepActiveKey"
-          :interactive="!annotations"
-          @hover="onStepHover"
-          @select="onStepSelect"
-        />
+        <Transition name="fx-disclosure-popover">
+          <StepMarksLayer
+            v-if="marksVisible && cropStepMarks.length"
+            :marks="cropStepMarks"
+            :missing="stepMarksMissing"
+            :active-key="stepActiveKey"
+            :interactive="!annotations"
+            @hover="onStepHover"
+            @select="onStepSelect"
+          />
+        </Transition>
       </div>
       <p v-if="viewer.loadState.value === 'loading'" class="review-evidence-state">
         正在读取图片…

@@ -15,7 +15,7 @@ export function useReviewKeyboard(options: {
 
   function isShortcutProtectedTarget(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false
-    if (target.closest('input, textarea, select, button')) return true
+    if (target.closest('input, textarea, select, button, [role="separator"]')) return true
     if (target.closest('.review-answer-panel--floating')) return true
     if (target instanceof HTMLElement && target.isContentEditable) return true
     const editableRoot = target.closest<HTMLElement>('[contenteditable]')

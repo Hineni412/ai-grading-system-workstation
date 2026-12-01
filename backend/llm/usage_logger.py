@@ -11,57 +11,6 @@ LOG_FILE = Path("logs/llm_usage.jsonl")
 def usage_log_path() -> Path:
     return get_path_manager().logs_dir / "llm_usage.jsonl"
 
-def extract_usage_fields(response_or_usage: object) -> dict:
-    result = {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "cached_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-    
-    if not response_or_usage:
-        return result
-        
-    usage = getattr(response_or_usage, "usage", None)
-    if usage is None:
-        usage = response_or_usage # Maybe they passed usage directly
-        
-    if isinstance(usage, dict):
-        result["prompt_tokens"] = usage.get("prompt_tokens", 0) or usage.get("input_tokens", 0) or 0
-        result["completion_tokens"] = usage.get("completion_tokens", 0) or usage.get("output_tokens", 0) or 0
-        result["total_tokens"] = usage.get("total_tokens", 0) or 0
-        
-        prompt_details = usage.get("prompt_tokens_details", {})
-        if isinstance(prompt_details, dict):
-            result["cached_tokens"] = prompt_details.get("cached_tokens", 0) or 0
-        else:
-            result["cached_tokens"] = usage.get("cached_tokens", 0) or 0
-            
-        comp_details = usage.get("completion_tokens_details", {})
-        if isinstance(comp_details, dict):
-            result["reasoning_tokens"] = comp_details.get("reasoning_tokens", 0) or 0
-        else:
-            result["reasoning_tokens"] = usage.get("reasoning_tokens", 0) or 0
-    else:
-        result["prompt_tokens"] = getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0
-        result["completion_tokens"] = getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0
-        result["total_tokens"] = getattr(usage, "total_tokens", 0) or 0
-        
-        prompt_details = getattr(usage, "prompt_tokens_details", None)
-        if prompt_details:
-            result["cached_tokens"] = getattr(prompt_details, "cached_tokens", 0) or 0
-        else:
-            result["cached_tokens"] = getattr(usage, "cached_tokens", 0) or 0
-            
-        comp_details = getattr(usage, "completion_tokens_details", None)
-        if comp_details:
-            result["reasoning_tokens"] = getattr(comp_details, "reasoning_tokens", 0) or 0
-        else:
-            result["reasoning_tokens"] = getattr(usage, "reasoning_tokens", 0) or 0
-            
-    return result
-
 def log_llm_usage(record: dict, *, log_file: Path | None = None) -> None:
     try:
         log_file = usage_log_path() if log_file is None else Path(log_file)

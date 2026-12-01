@@ -10,6 +10,7 @@ import {
   type ModelProfilesState,
   type ModelProfileUpsertInput,
   type ModelTaskBindings,
+  type ReasoningEffort,
 } from '../api/model-profiles'
 
 export type ModelProfilesApi = typeof modelProfilesApi
@@ -75,9 +76,10 @@ export const useModelProfilesStore = defineStore('model-profiles', () => {
   const errorMessage = ref('')
   const noticeMessage = ref('')
   const taskBindings = ref<ModelTaskBindings>({
-    content_generation: { profile_name: null, model: '' },
-    grading: { profile_name: null, model: '' },
+    content_generation: { profile_name: null, model: '', reasoning_effort: null },
+    grading: { profile_name: null, model: '', reasoning_effort: null },
   })
+  const openaiReasoningEfforts = ref<Record<string, ReasoningEffort[]>>({})
 
   let loadGeneration = 0
   let loadController: AbortController | null = null
@@ -97,6 +99,7 @@ export const useModelProfilesStore = defineStore('model-profiles', () => {
     profiles.value = state.profiles.map((profile) => ({ ...profile }))
     activeProfileName.value = state.active_profile_name
     taskBindings.value = copyModelTaskBindings(state.task_bindings)
+    openaiReasoningEfforts.value = state.openai_reasoning_efforts
     const candidate = preferredSelection === undefined
       ? selectedProfileName.value
       : preferredSelection
@@ -261,6 +264,7 @@ export const useModelProfilesStore = defineStore('model-profiles', () => {
     errorMessage,
     noticeMessage,
     taskBindings,
+    openaiReasoningEfforts,
     load,
     selectProfile,
     saveProfile,

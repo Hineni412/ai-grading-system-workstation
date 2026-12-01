@@ -270,7 +270,8 @@ def personal_report_html_parts(repositories, session_id: int, student_id: int, r
     if student_id in _report_assignment_state(repositories, session_id)[1]:
         raise ValueError('personal_report_unavailable')
     from backend.reporting.analysis_report_exporter import (
-        _load_student_histories, _personal_report_opening, render_saved_narrative,
+        _load_student_histories, _personal_report_opening, personal_report_narrative,
+        render_saved_narrative,
     )
     saved = PersonalReportStore(Path(reports_dir)).load(session_id, student_id)
     narrative = saved.get('narrative') if isinstance(saved, dict) else None
@@ -278,6 +279,7 @@ def personal_report_html_parts(repositories, session_id: int, student_id: int, r
         if isinstance(saved, dict) and saved.get('read_error'):
             raise ValueError('personal_report_read_error')
         raise ValueError('personal_report_missing')
+    narrative = personal_report_narrative(narrative) if narrative_mode == 'auto' else None
     context = personal_render_context(repositories, session_id, student_id=student_id)
     data = context["data"]
     student = next((row for row in data.students if row.student_id == student_id), None)
@@ -296,7 +298,6 @@ def personal_report_html_parts(repositories, session_id: int, student_id: int, r
     student = next(row for row in group.students if row.student_id == student_id)
     root = context["root"]
     histories = _load_student_histories(repositories, data, root, student_ids={student_id})
-    narrative = narrative if narrative_mode == "auto" else None
     if streaming:
         yield _personal_report_opening(
             group, student, narrative, histories.get(student_id, []), online=online, streaming=True,

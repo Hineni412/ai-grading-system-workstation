@@ -223,7 +223,7 @@ test('batch step confirmation saves complete teacher attribution and reopening r
   await page.goto('/grading?session=1&question=Q1')
   await page.locator('#review-scope').click()
   await page.locator('.t-select__dropdown:visible').getByText('全部答卷', { exact: true }).click()
-  await page.getByRole('searchbox', { name: '搜索学生' }).fill('Synthetic Student B')
+  await page.getByRole('combobox', { name: '搜索学生' }).fill('Synthetic Student B')
   await expect(page.getByTestId('review-answer-sheet')).toHaveCount(1)
   const card = page.getByTestId('review-answer-sheet').filter({ hasText: 'Synthetic Student B' })
   const score = card.locator('.review-step-cell > input').first()
@@ -245,7 +245,7 @@ test('batch step confirmation saves complete teacher attribution and reopening r
   await page.reload()
   await page.locator('#review-scope').click()
   await page.locator('.t-select__dropdown:visible').getByText('全部答卷', { exact: true }).click()
-  await page.getByRole('searchbox', { name: '搜索学生' }).fill('Synthetic Student B')
+  await page.getByRole('combobox', { name: '搜索学生' }).fill('Synthetic Student B')
   const persisted = await page.request.get('/api/sessions/1/review/questions/Q1/items?scope=all')
   const item = (await persisted.json()).items.find((entry: { student_name: string }) => entry.student_name === 'Synthetic Student B')
   expect(item.metadata.teacher_review.steps).toEqual([expect.objectContaining({
@@ -280,7 +280,6 @@ test('batch step confirmation saves complete teacher attribution and reopening r
     ], { cwd: '..', encoding: 'utf8', windowsHide: true }).trim()) as string[]
     await page.evaluate(([key, id]) => localStorage.setItem(key!, id!), [SESSION_STORAGE_KEY, String(importedId)])
     await page.goto(`/sessions/${importedId}/import`)
-    await page.locator('.import-cards > summary').click()
     await page.getByRole('button', { name: '第 1 题', exact: true }).click()
     await expect(page.locator('.import-card-viewport svg')).toHaveAttribute('viewBox', '0 0 212 212')
     await expect(page.getByRole('button', { name: '开始作答诊断', exact: true })).toHaveCount(0)
@@ -322,7 +321,6 @@ test('batch step confirmation saves complete teacher attribution and reopening r
     // Only the printed-label OCR boundary is synthetic. Upload, filename matching,
     // saved front/back mappings and reopening all use production APIs.
     await page.goto(`/sessions/${importedId}/import`)
-    await page.locator('.import-cards > summary').click()
     const students = (await (await page.request.get('/api/students')).json()).items
     const owners = ['SYN-001', 'SYN-002'].map(code => students.find((s: { student_code: string }) => s.student_code === code).id as number)
     const cardsUrl = `/api/sessions/${importedId}/score-import/cards`
@@ -338,7 +336,14 @@ test('batch step confirmation saves complete teacher attribution and reopening r
     })
     const names = ['01_Synthetic Student A(1).png', '01_Synthetic Student A(2).png',
       '02_Synthetic Student B（1）.png', '02_Synthetic Student B（2）.png']
-    await page.getByLabel('添加答题卡文件', { exact: true }).setInputFiles(uploadImages.map((bytes, i) => ({
+    const addCards = page.getByText('添加答题卡', { exact: true })
+    await expect(addCards).toHaveAttribute('aria-disabled', 'false')
+    await addCards.click()
+    const [fileChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('button', { name: '选择图片或 PDF', exact: true }).click(),
+    ])
+    await fileChooser.setFiles(uploadImages.map((bytes, i) => ({
       name: names[i]!, mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
     })))
     await expect(page.locator('.import-cards-message')).toContainText('整理完成')
@@ -381,8 +386,7 @@ test('batch step confirmation saves complete teacher attribution and reopening r
     expect(updated.filter(p => p.card_side === 'front').map(p => p.regions)).toEqual(Array(2).fill([{ question_id: 'Q4', x: 20, y: 40, w: 210, h: 210 }]))
     expect(updated.filter(p => p.card_side === 'back').map(p => p.regions)).toEqual(Array(2).fill([{ question_id: 'Q3', x: 10, y: 20, w: 200, h: 200 }]))
     expect((await (await page.request.get(`/api/sessions/${importedId}/results-center`)).json()).students[0].current_score).toBe(85)
-    await page.locator('.import-cards > summary').click()
-    await page.getByRole('searchbox', { name: '查找学生答题卡' }).fill('Synthetic Student B')
+    await page.getByRole('combobox', { name: '查找学生答题卡' }).fill('Synthetic Student B')
     await page.getByRole('button', { name: /Synthetic Student B.*有题号未定位/ }).click()
     await page.getByRole('button', { name: '第 4 题', exact: true }).click()
     await expect(page.locator('.import-card-viewport svg')).toHaveAttribute('aria-label', 'Synthetic Student B · 正面 · 第 4 题')

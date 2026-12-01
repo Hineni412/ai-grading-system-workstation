@@ -402,7 +402,9 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; if (timer) clearTime
         </details>
       </div>
       <div class="training-groups__editor-tools"><AppButton @click="showAdd = !showAdd">{{ showAdd ? '收起添加成员' : '从当前范围添加成员' }}</AppButton><AppButton @click="restore">恢复原名单与目标</AppButton></div>
-      <div v-if="showAdd" class="training-groups__add"><input class="app-input" v-model="search" type="search" placeholder="搜索姓名、班级或学号" aria-label="搜索可添加成员"><TCheckbox v-for="student in otherMembers" :key="student.student_id" :aria-label="`添加 ${classLabel(student.class_id)} ${student.student_name} ${student.student_code}`" @change="toggleMember(student.student_id)">{{ student.student_name }} · {{ classLabel(student.class_id) }} · {{ student.student_code }}</TCheckbox></div>
+      <Transition name="fx-disclosure">
+        <div v-if="showAdd" class="training-groups__add"><input class="app-input" v-model="search" type="search" placeholder="搜索姓名、班级或学号" aria-label="搜索可添加成员"><TCheckbox v-for="student in otherMembers" :key="student.student_id" :aria-label="`添加 ${classLabel(student.class_id)} ${student.student_name} ${student.student_code}`" @change="toggleMember(student.student_id)">{{ student.student_name }} · {{ classLabel(student.class_id) }} · {{ student.student_code }}</TCheckbox></div>
+      </Transition>
       <FeedbackBanner v-if="memberIds.length < 2" tone="warning" description="请至少保留两名成员。" />
       <FeedbackBanner v-if="!targetKeys.length" tone="warning" description="请至少保留一个训练目标。" />
       <FeedbackBanner v-for="issue in checked?.issues ?? []" :key="issue" tone="warning" :description="issue" />

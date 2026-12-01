@@ -15,7 +15,6 @@ import {
   type QuestionBankPaperListResponse,
   type QuestionBankPaperMetadataInput,
   type QuestionBankPaperMetadataResult,
-  type QuestionBankTag,
   type QuestionBankWriteResult,
   type QuestionRepairKind,
   type QuestionRepairPreview,
@@ -48,12 +47,6 @@ export type QuestionBankDetailLoader = (
 ) => Promise<QuestionBankDetail>
 
 export interface QuestionBankWriteApi {
-  replaceTags(
-    questionId: number,
-    expectedRevision: string,
-    tags: QuestionBankTag[],
-    signal?: AbortSignal,
-  ): Promise<QuestionBankWriteResult>
   softDelete(
     questionId: number,
     expectedRevision: string,
@@ -151,9 +144,8 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
 
       let request = pending.get(key)
       if (!request) {
-        const revision = readRevision.value
         const created = fetch().then(value => {
-          if (revision !== readRevision.value) throw new DOMException('Aborted', 'AbortError')
+          if (pending.get(key) !== created) throw new DOMException('Aborted', 'AbortError')
           profiles.value.set(key, value)
           return value
         }).finally(() => {
@@ -178,20 +170,28 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   const examReferenceReads = profileReader(examReferenceProfiles)
   const entranceReads = profileReader(entranceProfiles)
   const listSnapshots = new Map<string, QuestionBankListResponse>()
+  let paperListRevision = 0
+  let paperSaveRoute: string | null = null
+  function invalidatePaperMetadataReads(): void {
+    paperListRevision += 1
+    chapterReads.clear()
+    listSnapshots.clear()
+    invalidateRepairPreviews()
+  }
   function invalidateReadSnapshots(): void {
     readRevision.value += 1
+    invalidatePaperMetadataReads()
     skillReads.clear()
-    chapterReads.clear()
     examReferenceReads.clear()
     entranceReads.clear()
     papers.value = papers.value.map(paper => ({ ...paper, analysis_loaded: false }))
     paperAnalysisRequests.clear()
-    listSnapshots.clear()
-    invalidateRepairPreviews()
     cancelQuestionRead()
   }
   function onDataWritten(event: Event): void {
-    if (String((event as CustomEvent<string>).detail).startsWith('/api/question-bank/')) invalidateReadSnapshots()
+    const route = String((event as CustomEvent<string>).detail)
+    // The saving action applies its response and decides whether analysis changed.
+    if (route !== paperSaveRoute && route.startsWith('/api/question-bank/')) invalidateReadSnapshots()
   }
   window.addEventListener('api-data-written', onDataWritten)
   onScopeDispose(() => window.removeEventListener('api-data-written', onDataWritten))
@@ -240,7 +240,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   const detail = ref<QuestionBankDetail | null>(null)
   const detailState = ref<QuestionBankDetailState>('idle')
   const detailError = ref('')
-  const tagDraft = ref<QuestionBankTag[]>([])
   const writeState = ref<'idle' | 'saving' | 'conflict' | 'error'>('idle')
   const writeMessage = ref('')
   const lastDeleted = ref<{
@@ -331,9 +330,9 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     papersRequest = (async () => {
       try {
         for (;;) {
-          const revision = readRevision.value
+          const revision = paperListRevision
           const result = await loader()
-          if (revision !== readRevision.value) continue
+          if (revision !== paperListRevision) continue
           papers.value = result.items
           papersState.value = 'ready'
           break
@@ -348,14 +347,15 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   }
 
   function loadPaperAnalysis(paperIds: number[]): Promise<void> {
-    const ids = [...new Set(paperIds)].filter(id => papers.value.some(paper => paper.id === id && paper.analysis_loaded === false)).sort((a, b) => a - b)
-    if (!ids.length) return Promise.resolve()
-    const key = ids.join(',')
+    const selected = new Set(paperIds)
+    const requested = papers.value.filter(paper => selected.has(paper.id) && paper.analysis_loaded === false)
+      .sort((left, right) => left.id - right.id)
+    if (!requested.length) return Promise.resolve()
+    const key = requested.map(paper => `${paper.id}:${paper.updated_at}`).join(',')
     const pending = paperAnalysisRequests.get(key)
     if (pending) return pending
-    const revision = readRevision.value
-    const created = questionBankApi.listPapers(undefined, false, true, ids).then(response => {
-      if (revision !== readRevision.value) return
+    const created = questionBankApi.listPapers(undefined, false, true, requested.map(paper => paper.id)).then(response => {
+      if (paperAnalysisRequests.get(key) !== created) return
       const values = new Map(response.items.map(paper => [paper.id, paper]))
       papers.value = papers.value.map(paper => {
         const value = values.get(paper.id)
@@ -381,16 +381,17 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     reload: (
       signal?: AbortSignal,
     ) => Promise<QuestionBankPaperListResponse> = questionBankApi.listPapers,
-  ): Promise<boolean> {
-    if (paperWriteState.value === 'saving') return false
+  ): Promise<QuestionBankPaperMetadataResult | null> {
+    if (paperWriteState.value === 'saving') return null
     const paper = papers.value.find(({ id }) => id === paperId)
     if (!paper) {
       paperWriteState.value = 'error'
       paperWriteMessage.value = '这份试卷已不在当前列表，请重新读取试卷库。'
-      return false
+      return null
     }
     paperWriteState.value = 'saving'
     paperWriteMessage.value = ''
+    paperSaveRoute = `/api/question-bank/papers/${paperId}`
     try {
       const result = await api.updatePaperMetadata(
         paperId,
@@ -398,17 +399,19 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
         { ...metadata },
       )
       if (result.id !== paperId) throw new Error('Paper metadata scope mismatch')
+      const { display_only: displayOnly, ...updated } = result
       const index = papers.value.findIndex(({ id }) => id === paperId)
       if (index >= 0) {
         papers.value[index] = {
           ...papers.value[index]!,
-          ...result,
+          ...updated,
         }
       }
-      invalidateReadSnapshots()
+      if (!displayOnly) invalidateReadSnapshots()
+      else if (paper.updated_at !== updated.updated_at) invalidatePaperMetadataReads()
       paperWriteState.value = 'idle'
       paperWriteMessage.value = '试卷资料已经保存。'
-      return true
+      return result
     } catch (error) {
       if (error instanceof ApiError && error.code === 'paper_metadata_conflict') {
         paperWriteState.value = 'conflict'
@@ -418,7 +421,9 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
         paperWriteState.value = 'error'
         paperWriteMessage.value = '试卷资料没有保存，你当前填写的内容仍然保留。'
       }
-      return false
+      return null
+    } finally {
+      paperSaveRoute = null
     }
   }
 
@@ -447,7 +452,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     const controller = new AbortController()
     listController = controller
     const generation = ++listGeneration
-    const revision = readRevision.value
+    const revision = paperListRevision
     appliedFilters.value = requested
     listError.value = ''
 
@@ -476,7 +481,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
         }
         showResult(result)
         listUpdatedAt.value = new Date().toISOString()
-        if (key && readRevision.value === revision) {
+        if (key && paperListRevision === revision) {
           listSnapshots.delete(key)
           listSnapshots.set(key, structuredClone(toRaw(result)))
           if (listSnapshots.size > MAX_LIST_SNAPSHOTS) {
@@ -558,7 +563,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
         || selectedQuestionId.value !== questionId
       ) return
       detail.value = result
-      tagDraft.value = result.tags.map((tag) => ({ ...tag }))
       detailState.value = 'ready'
     } catch {
       if (
@@ -570,55 +574,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
       detailState.value = 'error'
     } finally {
       if (detailController === controller) detailController = null
-    }
-  }
-
-  function applyTagWrite(questionId: number, revision: string, tags: QuestionBankTag[]): void {
-    invalidateReadSnapshots()
-    const listItem = questions.value.find(({ id }) => id === questionId)
-    if (listItem) {
-      listItem.revision = revision
-      listItem.tags = tags
-    }
-    if (detail.value?.id === questionId) {
-      detail.value.revision = revision
-      detail.value.tags = tags
-    }
-  }
-
-  function replaceTagDraft(tags: QuestionBankTag[]): void {
-    tagDraft.value = tags.map((tag) => ({ ...tag }))
-    if (writeState.value !== 'saving') {
-      writeState.value = 'idle'
-      writeMessage.value = ''
-    }
-  }
-
-  async function saveTags(api: QuestionBankWriteApi = questionBankApi): Promise<boolean> {
-    if (!detail.value || writeState.value === 'saving') return false
-    const snapshot = tagDraft.value.map((tag) => ({ ...tag }))
-    writeState.value = 'saving'
-    writeMessage.value = ''
-    try {
-      const result = await api.replaceTags(
-        detail.value.id,
-        detail.value.revision,
-        snapshot,
-      )
-      applyTagWrite(result.question_id, result.revision, result.tags)
-      tagDraft.value = result.tags.map((tag) => ({ ...tag }))
-      writeState.value = 'idle'
-      writeMessage.value = '标签已经保存。'
-      return true
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'question_write_conflict') {
-        writeState.value = 'conflict'
-        writeMessage.value = '这道题刚刚被其他操作更新。你的标签草稿仍在，请重新载入后核对。'
-      } else {
-        writeState.value = 'error'
-        writeMessage.value = '标签没有保存，原草稿仍在。'
-      }
-      return false
     }
   }
 
@@ -736,7 +691,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     detail,
     detailState,
     detailError,
-    tagDraft,
     writeState,
     writeMessage,
     lastDeleted,
@@ -752,9 +706,6 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     selectCurrentPage,
     clearSelection,
     selectQuestion,
-    applyTagWrite,
-    replaceTagDraft,
-    saveTags,
     deleteCurrent,
     restoreLastDeleted,
     removeQuestion,

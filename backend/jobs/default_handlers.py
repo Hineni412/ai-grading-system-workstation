@@ -808,9 +808,6 @@ def _build_report_export_handler(
                         **({"html_only": True} if not context.payload.get("publish", True) else {}),
                     )
                 )
-                review_note_count = int(
-                    getattr(exporter, "last_review_note_count", 0) or 0
-                )
                 if not context.payload.get("publish", True):
                     context.raise_if_cancelled()
                     return dict(session_id=session_id, report_type=report_type,
@@ -842,8 +839,6 @@ def _build_report_export_handler(
             }
             if explicit_report_type:
                 result["report_type"] = report_type
-            if report_type in ANALYSIS_REPORT_TYPES:
-                result["review_note_count"] = review_note_count
             return result
 
     return handler
@@ -1072,4 +1067,6 @@ def _active_llm_settings() -> LLMSettings | None:
             str(content_profile.get("config_base_url") or content_profile.get("base_url") or os.getenv("LLM_CONFIG_BASE_URL") or base_url)
         ),
         policy_profile=policy_overrides_from_profile(profile),
+        grading_reasoning_effort=profile.get("reasoning_effort"),
+        config_reasoning_effort=content_profile.get("reasoning_effort"),
     )

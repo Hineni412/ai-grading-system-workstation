@@ -79,6 +79,7 @@ class QuestionPaperMetadataUpdateRequest(_QuestionBankModel):
 class QuestionPaperMetadataWriteResponse(QuestionPaperMetadataInput):
     id: int
     updated_at: str
+    display_only: bool
 
 
 class QuestionPaperStateChangeRequest(_QuestionBankModel):

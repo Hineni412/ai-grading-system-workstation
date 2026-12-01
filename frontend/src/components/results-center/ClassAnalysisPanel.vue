@@ -947,14 +947,16 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       :title="hotspot.repeated_students.length ? '展开反复卡住的学生名单' : '本关键步骤没有反复卡住的学生'"
                       @click.stop="toggleRepeatedStudents(hotspot.key)"
                     >其中反复卡住 {{ hotspot.repeated_students.length }} 人</button>
-                    <ul v-if="expandedRepeatedStep === hotspot.key" class="key-step-repeats__list">
-                      <li v-for="student in hotspot.repeated_students" :key="student.student_id">
-                        <button type="button" class="key-step-repeats__student app-text-action" @click.stop="openRepeatedStudent(student.student_id, hotspot.key)">
-                          {{ student.student_name }}
-                        </button>
-                        <span>{{ student.fails }} 道小问</span>
-                      </li>
-                    </ul>
+                    <Transition name="fx-disclosure">
+                      <ul v-if="expandedRepeatedStep === hotspot.key" class="key-step-repeats__list">
+                        <li v-for="student in hotspot.repeated_students" :key="student.student_id">
+                          <button type="button" class="key-step-repeats__student app-text-action" @click.stop="openRepeatedStudent(student.student_id, hotspot.key)">
+                            {{ student.student_name }}
+                          </button>
+                          <span>{{ student.fails }} 道小问</span>
+                        </li>
+                      </ul>
+                    </Transition>
                   </div>
                 </div>
               </div>
@@ -1080,18 +1082,20 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                 </span>
               </header>
               <div class="class-analysis__detail-columns">
-                <div v-if="props.sessionId !== null" v-show="!activeCause" class="class-analysis__original">
-                  <ReviewAnswerPanel
-                    :key="selectedQuestion.question_id"
-                    :session-id="props.sessionId"
-                    :question-id="selectedQuestion.question_id"
-                    embedded
-                    :import-session="importSession"
-                    :step-stats="selectedQuestion.key_steps"
-                    :available-step-keys="hotspots.map(hotspot => hotspot.key)"
-                    @select-key-step="selectKeyStep"
-                  />
-                </div>
+                <Transition name="fx-disclosure">
+                  <div v-if="props.sessionId !== null" v-show="!activeCause" class="class-analysis__original">
+                    <ReviewAnswerPanel
+                      :key="selectedQuestion.question_id"
+                      :session-id="props.sessionId"
+                      :question-id="selectedQuestion.question_id"
+                      embedded
+                      :import-session="importSession"
+                      :step-stats="selectedQuestion.key_steps"
+                      :available-step-keys="hotspots.map(hotspot => hotspot.key)"
+                      @select-key-step="selectKeyStep"
+                    />
+                  </div>
+                </Transition>
                 <section v-if="activeCause" class="class-analysis__cause-paper" aria-label="学生本题作答">
                   <header ref="causePreviewHeader" class="class-analysis__cause-paper-head">
                     <div>
@@ -1162,23 +1166,25 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                             <span v-if="group.variants?.length" class="class-analysis__dist-variants">含 {{ group.variants.map(variant => `${variant.answer}（${variant.count}）`).join('、') }}</span>
                           </span>
                         </button>
-                        <div v-if="expandedBands.has(`ad:${selectedQuestion.question_id}:${groupIndex}`)" class="class-analysis__score-list">
-                          <component
-                            :is="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : 'span'"
-                            v-for="(record, index) in answerGroupRecords(selectedQuestion, group)"
-                            :key="record.student_id ?? index"
-                            :type="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : undefined"
-                            class="class-analysis__score-chip"
-                            :class="{ 'class-analysis__score-chip--link': reviewTargetFor(selectedQuestion.question_id, record) !== null }"
-                            :title="reviewTargetFor(selectedQuestion.question_id, record) !== null
-                              ? '查看该生本题作答'
-                              : [record.class_name, record.student_code].filter(Boolean).join(' · ')"
-                            @click="openStudentReview(selectedQuestion.question_id, record, $event)"
-                          >
-                            <span>{{ record.student_name }}<small v-if="!selectedClass && selectedQuestion.records.some(other => other.student_name === record.student_name && other.student_id !== record.student_id)">（{{ record.class_name }} {{ record.student_code }}）</small></span>
-                            <b v-if="record.score !== null && record.score > 0">{{ formatScore(record.score) }} 分</b>
-                          </component>
-                        </div>
+                        <Transition name="fx-disclosure">
+                          <div v-if="expandedBands.has(`ad:${selectedQuestion.question_id}:${groupIndex}`)" class="class-analysis__score-list">
+                            <component
+                              :is="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : 'span'"
+                              v-for="(record, index) in answerGroupRecords(selectedQuestion, group)"
+                              :key="record.student_id ?? index"
+                              :type="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : undefined"
+                              class="class-analysis__score-chip"
+                              :class="{ 'class-analysis__score-chip--link': reviewTargetFor(selectedQuestion.question_id, record) !== null }"
+                              :title="reviewTargetFor(selectedQuestion.question_id, record) !== null
+                                ? '查看该生本题作答'
+                                : [record.class_name, record.student_code].filter(Boolean).join(' · ')"
+                              @click="openStudentReview(selectedQuestion.question_id, record, $event)"
+                            >
+                              <span>{{ record.student_name }}<small v-if="!selectedClass && selectedQuestion.records.some(other => other.student_name === record.student_name && other.student_id !== record.student_id)">（{{ record.class_name }} {{ record.student_code }}）</small></span>
+                              <b v-if="record.score !== null && record.score > 0">{{ formatScore(record.score) }} 分</b>
+                            </component>
+                          </div>
+                        </Transition>
                       </div>
                       <span class="class-analysis__note">{{ answerDistributionNote(selectedQuestion) }}</span>
                     </div>
@@ -1190,23 +1196,25 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                           <span class="class-analysis__score-band-count">{{ band.records.length }} 人 · {{ band.share }}%</span>
                           <span class="class-analysis__score-band-track" aria-hidden="true"><i :style="{ width: `${band.share}%` }"></i></span>
                         </button>
-                        <div v-if="expandedBands.has(band.key)" class="class-analysis__score-list">
-                          <component
-                            :is="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : 'span'"
-                            v-for="(record, index) in band.records"
-                            :key="record.student_id ?? index"
-                            :type="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : undefined"
-                            class="class-analysis__score-chip"
-                            :class="{ 'class-analysis__score-chip--link': reviewTargetFor(selectedQuestion.question_id, record) !== null }"
-                            :title="reviewTargetFor(selectedQuestion.question_id, record) !== null
-                              ? '查看该生本题作答'
-                              : [record.class_name, record.student_code].filter(Boolean).join(' · ')"
-                            @click="openStudentReview(selectedQuestion.question_id, record, $event)"
-                          >
-                            <span>{{ record.student_name }}<small v-if="!selectedClass && selectedQuestion.records.some(other => other.student_name === record.student_name && other.student_id !== record.student_id)">（{{ record.class_name }} {{ record.student_code }}）</small></span>
-                            <b>{{ formatScore(record.score) }} 分</b>
-                          </component>
-                        </div>
+                        <Transition name="fx-disclosure">
+                          <div v-if="expandedBands.has(band.key)" class="class-analysis__score-list">
+                            <component
+                              :is="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : 'span'"
+                              v-for="(record, index) in band.records"
+                              :key="record.student_id ?? index"
+                              :type="reviewTargetFor(selectedQuestion.question_id, record) !== null ? 'button' : undefined"
+                              class="class-analysis__score-chip"
+                              :class="{ 'class-analysis__score-chip--link': reviewTargetFor(selectedQuestion.question_id, record) !== null }"
+                              :title="reviewTargetFor(selectedQuestion.question_id, record) !== null
+                                ? '查看该生本题作答'
+                                : [record.class_name, record.student_code].filter(Boolean).join(' · ')"
+                              @click="openStudentReview(selectedQuestion.question_id, record, $event)"
+                            >
+                              <span>{{ record.student_name }}<small v-if="!selectedClass && selectedQuestion.records.some(other => other.student_name === record.student_name && other.student_id !== record.student_id)">（{{ record.class_name }} {{ record.student_code }}）</small></span>
+                              <b>{{ formatScore(record.score) }} 分</b>
+                            </component>
+                          </div>
+                        </Transition>
                       </div>
                       <span class="class-analysis__note">共 {{ selectedQuestion.records.length }} 人失分，档内按得分从高到低排列</span>
                     </div>
@@ -1216,7 +1224,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     <h3>错因</h3>
                     <details v-for="section in selectedQuestion.causeSections" :key="section.kind" class="class-analysis__cause-category" :data-kind="section.kind" :open="section.kind === 'error' || section.kind === 'legacy'">
                       <summary>{{ section.label }}<span v-if="section.count !== null"> · {{ section.count }} 人</span><span v-if="section.categoryText" class="class-analysis__cause-categories">（{{ section.count !== null && section.sharedCategory ? section.sharedCategory : section.categoryText }}）</span></summary>
-                      <ol class="class-analysis__causes class-analysis__cause-list">
+                      <TransitionGroup name="fx-disclosure" tag="ol" class="class-analysis__causes class-analysis__cause-list">
                         <li v-for="cause in (expandedCauses.has(section.key) ? section.causes : section.causes.slice(0, 5))" :key="cause.reason" class="class-analysis__cause-row">
                           <component
                             :is="cause.evidence?.length ? 'button' : 'div'"
@@ -1253,7 +1261,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                             </button>
                           </div>
                         </li>
-                      </ol>
+                      </TransitionGroup>
                       <AppButton v-if="section.causes.length > 5" type="button" class="class-analysis__causes-toggle" :aria-expanded="expandedCauses.has(section.key)" variant="disclosure" size="small" @click="toggleCauses(section.key)">
                         {{ expandedCauses.has(section.key) ? '收起错因' : `展开其余 ${section.causes.length - 5} 条错因` }} · 共 {{ section.causes.length }} 条
                       </AppButton>
@@ -1266,12 +1274,14 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       @toggle="syncDetailOpen($event, `${selectedQuestion.question_id}:uncertain`)"
                     >
                       <summary>错因待明确 · {{ evidenceStudentCount(selectedQuestion.cause_review.uncertain) }} 人</summary>
-                      <template v-if="openDetails.has(`${selectedQuestion.question_id}:uncertain`)">
-                        <div v-for="(item, index) in selectedQuestion.cause_review.uncertain" :key="index" class="class-analysis__cause-evidence">
-                          <p v-if="item.student_answer">作答记录：<QuestionHtmlBlock :text="item.student_answer" inline typeset-text /></p>
-                          <p><QuestionHtmlBlock :text="item.text" inline typeset-text /></p><small>{{ causeStudents(selectedQuestion, item.student_ids) }}</small>
+                      <Transition name="fx-disclosure-retain">
+                        <div v-if="openDetails.has(`${selectedQuestion.question_id}:uncertain`)">
+                          <div v-for="(item, index) in selectedQuestion.cause_review.uncertain" :key="index" class="class-analysis__cause-evidence">
+                            <p v-if="item.student_answer">作答记录：<QuestionHtmlBlock :text="item.student_answer" inline typeset-text /></p>
+                            <p><QuestionHtmlBlock :text="item.text" inline typeset-text /></p><small>{{ causeStudents(selectedQuestion, item.student_ids) }}</small>
+                          </div>
                         </div>
-                      </template>
+                      </Transition>
                     </details>
                     <details
                       v-if="selectedQuestion.cause_review?.positive.length"
@@ -1279,12 +1289,14 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       @toggle="syncDetailOpen($event, `${selectedQuestion.question_id}:positive`)"
                     >
                       <summary>未归为错因的批语 · {{ evidenceStudentCount(selectedQuestion.cause_review.positive) }} 人</summary>
-                      <template v-if="openDetails.has(`${selectedQuestion.question_id}:positive`)">
-                        <div v-for="(item, index) in selectedQuestion.cause_review.positive" :key="index" class="class-analysis__cause-evidence">
-                          <p v-if="item.student_answer">作答记录：<QuestionHtmlBlock :text="item.student_answer" inline typeset-text /></p>
-                          <p><QuestionHtmlBlock :text="item.text" inline typeset-text /></p><small>{{ causeStudents(selectedQuestion, item.student_ids) }}</small>
+                      <Transition name="fx-disclosure-retain">
+                        <div v-if="openDetails.has(`${selectedQuestion.question_id}:positive`)">
+                          <div v-for="(item, index) in selectedQuestion.cause_review.positive" :key="index" class="class-analysis__cause-evidence">
+                            <p v-if="item.student_answer">作答记录：<QuestionHtmlBlock :text="item.student_answer" inline typeset-text /></p>
+                            <p><QuestionHtmlBlock :text="item.text" inline typeset-text /></p><small>{{ causeStudents(selectedQuestion, item.student_ids) }}</small>
+                          </div>
                         </div>
-                      </template>
+                      </Transition>
                     </details>
                   </section>
                 </div>
@@ -1306,7 +1318,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
             <span>错误大类</span>
             <TSelect v-select-input class="app-select" v-model="patternEdit.category" aria-label="错误大类" data-testid="cause-edit-category" :options="(KIND_CATEGORIES[patternEdit.kind] ?? []).map(category => ({ value: category, label: category }))" />
           </label>
-          <p v-if="patternEditError" class="class-analysis__error" role="alert">{{ patternEditError }}</p>
+          <p v-if="patternEditError" class="class-analysis__error app-notice" role="alert">{{ patternEditError }}</p>
           <div class="class-analysis__dialog-actions">
             <AppButton type="button" :disabled="patternEditLoading" variant="ghost" size="small" @click="patternEdit = null">取消</AppButton>
             <AppButton variant="primary" :loading="patternEditLoading" loading-label="正在保存" :disabled="!patternEdit.newReason.trim()" data-testid="cause-edit-submit" @click="savePatternEdit">

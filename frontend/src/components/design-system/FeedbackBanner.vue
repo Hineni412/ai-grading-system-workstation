@@ -26,26 +26,12 @@ defineEmits<{
   dismiss: []
 }>()
 
-/* 颜色走 tokens.css 令牌（经 Tailwind 任意值引用） */
-const toneSurface: Record<FeedbackTone, string> = {
-  info: 'bg-(--color-info-subtle)',
-  success: 'bg-(--color-success-subtle)',
-  warning: 'bg-(--color-warning-subtle)',
-  error: 'bg-(--color-danger-subtle)',
-}
-
-const toneMarker: Record<FeedbackTone, string> = {
-  info: 'bg-(--color-info)',
-  success: 'bg-(--color-success)',
-  warning: 'bg-(--color-warning)',
-  error: 'bg-(--color-danger)',
-}
-
+const hasActions = computed(() => Boolean(props.actionLabel || props.dismissible))
 const bannerClass = computed(() =>
   cn(
-    'feedback-banner fx-enter grid min-w-0 grid-cols-[var(--space-1)_minmax(0,1fr)_auto] items-start gap-3 rounded-(--radius-panel) border border-border text-foreground max-sm:grid-cols-[var(--space-1)_minmax(0,1fr)]',
+    'feedback-banner app-notice fx-enter grid grid-cols-[var(--space-1)_minmax(0,1fr)] items-start gap-3 rounded-(--radius-panel) border border-border bg-(--app-notice-tint) text-foreground',
+    hasActions.value && 'sm:grid-cols-[var(--space-1)_minmax(0,1fr)_auto]',
     props.title ? 'p-4' : 'px-3 py-2',
-    toneSurface[props.tone],
   ),
 )
 
@@ -64,8 +50,7 @@ const computedRole = computed(() =>
     :role="($attrs.role as string | undefined) ?? computedRole"
   >
     <div
-      class="feedback-banner__marker self-stretch rounded-(--radius-tag)"
-      :class="toneMarker[tone]"
+      class="feedback-banner__marker self-stretch rounded-(--radius-tag) bg-(--app-notice-ink)"
       aria-hidden="true"
     />
     <div class="feedback-banner__copy grid min-w-0 gap-1">
@@ -73,7 +58,7 @@ const computedRole = computed(() =>
       <p v-if="description" class="m-0" :class="title ? 'text-(--color-text-secondary)' : undefined">{{ description }}</p>
       <slot />
     </div>
-    <div v-if="actionLabel || dismissible" class="feedback-banner__actions flex flex-wrap gap-2 max-sm:col-start-2">
+    <div v-if="hasActions" class="feedback-banner__actions flex flex-wrap gap-2 max-sm:col-start-2">
       <AppButton v-if="actionLabel" type="button" size="small"
         :variant="actionVariant === 'danger' ? 'ghost' : (actionVariant ?? 'secondary')"
         :class="{ 'is-danger': actionVariant === 'danger' }"

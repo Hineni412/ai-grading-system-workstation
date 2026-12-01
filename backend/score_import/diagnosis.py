@@ -10,6 +10,8 @@ from backend.files.page_archive import resolve_original_page_path
 from backend.llm import is_truncation_finish_reason
 from backend.llm.diagnostics import JsonlDiagnosticJournal, _call_id
 from backend.llm.llm_client import _parse_single_request_json
+from backend.llm.structured_output import NUMBER, STRING, STRINGS, array_of, object_schema, strict_format
+from backend.scan_grading.scoring_prompt_rules import objective_response_format
 from backend.score_import.diagnosis_repository import (
     DiagnosisConflict, ImportDiagnosisRepository, diagnosis_request_id, diagnosis_response_path,
     dumps,
@@ -205,8 +207,22 @@ def fill_input(task, *, check_maximum=None):
     return spec, manifest
 
 
+def diagnosis_response_format(qtype):
+    if qtype in CHOICE_TYPES:
+        return strict_format("import_choice", recognized_answer=STRING, answer_state=STRING, evidence=STRING)
+    if qtype in FILL_TYPES:
+        return objective_response_format({"fill_blank"})
+    return strict_format("import_solution", recognized_answer=STRING, answer_state=STRING, points=array_of(object_schema(
+        evidence_point_id=STRING, state={"type": "string", "enum": sorted(STATES)},
+        error_kind={"type": "string", "enum": ["none", "independent", "carried", "blank"]},
+        depends_on=STRINGS, evidence=STRING, page={"type": ["integer", "null"]},
+        bbox={"anyOf": [array_of(NUMBER), {"type": "null"}]},
+    )))
+
+
 def request_diagnosis(task, images, client, *, request_id, record_attempt, should_stop, save_response):
     return _json_from_images_once(client, diagnosis_prompt(task), images, model=None, usage_callback=save_response,
+                                  response_format=diagnosis_response_format(task['question_type']),
                                   request_id=request_id, _record_attempt=record_attempt, should_stop=should_stop)
 
 
@@ -215,9 +231,11 @@ class DiagnosisResponseTruncated(ValueError):
         super().__init__('原返回在达到模型输出上限时中断，请人工核对原卷。')
 
 
-def require_complete_response(finish_reason):
+def require_complete_response(finish_reason, response_status=None):
     if is_truncation_finish_reason(finish_reason):
         raise DiagnosisResponseTruncated()
+    if response_status not in (None, '', 'completed'):
+        raise ValueError('原返回未完成，请人工核对原卷。')
 
 
 def validate_diagnosis(payload, task, *, check_maximum=None):
@@ -271,9 +289,10 @@ def recover_diagnosis(db, session_id, data_root, upload_config_dir, *, student_i
         raw = journal.saved_response(request_id, request_id)
         if raw is None:
             raise ValueError('本机尚无可恢复的完整返回。可以人工核对原卷，或另行确认重新诊断。') from None
-        call = journal.get_call(_call_id(request_id, 1))
+        call = journal.get_call(_call_id(request_id, 1)) or {}
         saved = {'request_id': request_id, 'text': raw,
-                 'finish_reason': 'length' if call and call.get('parse_status') == 'truncated_json' else ''}
+                 'finish_reason': 'length' if call.get('parse_status') == 'truncated_json' else call.get('finish_reason'),
+                 'response_status': call.get('response_status')}
     except (OSError, ValueError) as exc:
         raise ValueError('本机保存的原返回无法读取，请保留原任务编号。') from exc
     if not isinstance(saved, dict) or saved.get('request_id') != request_id or not isinstance(saved.get('text'), str):
@@ -288,7 +307,9 @@ def recover_diagnosis(db, session_id, data_root, upload_config_dir, *, student_i
     task = {'question_type': question.get('question_type', ''), 'question_id': question_id, 'student_id': student_id,
             'question': question, 'answer': answer, 'criteria': criteria, 'sources': row['source']}
     parser = _parse_json_text if task['question_type'] in CHOICE_TYPES | FILL_TYPES else _parse_single_request_json
-    require_complete_response(saved.get('finish_reason'))
+    require_complete_response(saved.get('finish_reason'), saved.get('response_status'))
+    if saved.get('strict_output_error'):
+        raise ValueError(saved['strict_output_error'])
     try:
         candidate = validate_diagnosis(parser(saved['text']), task, check_maximum=saved.get('check_maximum'))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:

@@ -128,20 +128,22 @@ function dragend(e: DragEvent) {
           @click="ui.folds[block.id] = !ui.folds[block.id]">
           不讲 · {{ skipCards(block).length }} 题（小问得分率 ≥60%）
         </button>
-        <div v-if="ui.folds[block.id]" class="rl-fold-list">
-          <div v-for="card in skipCards(block)" :key="card.id" class="rl-card rl-card-fold"
-            :class="{ 'rl-card-sel': selectedId === card.id, 'rl-card-off': !card.arranged }">
-            <div class="rl-card-head">
-              <TCheckbox :checked="card.arranged" title="安排进讲评" :aria-label="`安排第 ${card.label} 题进讲评`"
-                @change="checked => props.onArrange(card.id, checked)" />
-              <button type="button" class="rl-card-label app-text-action" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
-              <button type="button" class="rl-tier" :class="'rl-tier-' + card.tier"
-                title="点击切换讲法" @click="props.onCycleTier(card.id)">{{ card.tier }}</button>
-              <span class="rl-card-rate">{{ pct(card.rate) }}</span>
-              <span class="rl-card-nf">未满分 {{ card.not_full }}</span>
+        <Transition name="fx-disclosure">
+          <div v-if="ui.folds[block.id]" class="rl-fold-list">
+            <div v-for="card in skipCards(block)" :key="card.id" class="rl-card rl-card-fold"
+              :class="{ 'rl-card-sel': selectedId === card.id, 'rl-card-off': !card.arranged }">
+              <div class="rl-card-head">
+                <TCheckbox :checked="card.arranged" title="安排进讲评" :aria-label="`安排第 ${card.label} 题进讲评`"
+                  @change="checked => props.onArrange(card.id, checked)" />
+                <button type="button" class="rl-card-label app-text-action" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
+                <button type="button" class="rl-tier" :class="'rl-tier-' + card.tier"
+                  title="点击切换讲法" @click="props.onCycleTier(card.id)">{{ card.tier }}</button>
+                <span class="rl-card-rate">{{ pct(card.rate) }}</span>
+                <span class="rl-card-nf">未满分 {{ card.not_full }}</span>
+              </div>
             </div>
           </div>
-        </div>
+        </Transition>
       </template>
     </div>
   </div>

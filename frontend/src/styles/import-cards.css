@@ -1,9 +1,8 @@
-.import-originals { padding-block: var(--space-4); min-width: 0; }
-.import-originals h2 { margin-block-end: var(--space-3); }
+.import-originals { min-width: 0; }
 .import-originals p { max-width: 75ch; }
-.import-cards-intro { margin-block-end: var(--space-4); }
 .import-cards-message { margin-block: var(--space-3); color: var(--color-text-primary); }
 .import-cards-error { color: var(--color-danger); overflow-wrap: anywhere; margin-block: var(--space-2); }
+.import-cards-error-details { margin-block-start: var(--space-1); padding: var(--space-2) var(--space-3) var(--space-2) var(--space-7); border-radius: var(--radius-control); list-style: disc; }
 .import-cards-drop { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-5); border: var(--border-width) dashed var(--color-border-strong); border-radius: var(--radius-control); background: var(--color-bg-subtle); }
 .import-cards-drop.is-dragging { border-color: var(--color-accent); background: var(--color-accent-subtle); }
 .import-cards-drop p { margin-block-start: var(--space-1); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
@@ -26,7 +25,7 @@
 .import-card-save input { accent-color: var(--color-accent); margin-block-start: var(--space-1); }
 .import-originals :is(summary, a, input, .app-select):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
 
-.import-cards-intro, .import-card-editor-head span, .import-card-save p, .import-cards-hint, .import-cards-filename { color: var(--color-text-secondary); font-size: var(--font-size-dense); }
+.import-card-editor-head span, .import-card-save p, .import-cards-hint, .import-cards-filename { color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 .import-cards-browser { display: grid; grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr); gap: var(--space-5); border-block-start: var(--border-width) solid var(--color-border-default); padding-block-start: var(--space-4); }
 .import-cards-students { min-width: 0; }
 .import-cards-search { display: grid; gap: var(--space-2); font-size: var(--font-size-caption); }

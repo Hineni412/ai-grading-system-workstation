@@ -13,6 +13,7 @@ export interface AiDiagnosticSummary {
   workspace_task_kind: string
   protocol: string
   model: string
+  reasoning_effort: string | null
   started_at_utc: string
   finished_at_utc: string
   outcome: AiDiagnosticOutcome
@@ -73,6 +74,7 @@ const SUMMARY_KEYS = [
   'workspace_task_kind',
   'protocol',
   'model',
+  'reasoning_effort',
   'started_at_utc',
   'finished_at_utc',
   'outcome',
@@ -129,6 +131,7 @@ function isSummary(value: unknown): value is AiDiagnosticSummary {
     && isText(value.workspace_task_kind, 80)
     && isText(value.protocol, 80)
     && isText(value.model, 200)
+    && (value.reasoning_effort === null || isText(value.reasoning_effort, 16))
     && isText(value.started_at_utc, 64)
     && isText(value.finished_at_utc, 64)
     && isOutcome(value.outcome)

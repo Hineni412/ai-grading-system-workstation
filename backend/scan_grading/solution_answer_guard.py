@@ -464,7 +464,7 @@ def validate_step_assessments(
             continue
         record["carried_error_from"] = carried
     for item, record, process_target in zip(value, normalized, process_targets):
-        if record["achievement"] != "none" or record.get("carried_error_from") or "learning_impact" not in item:
+        if record["achievement"] != "none" or record.get("carried_error_from") or item.get("learning_impact") is None:
             continue
         if not part_requires_process(rubric, process_target):
             continue

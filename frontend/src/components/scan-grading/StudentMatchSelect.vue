@@ -5,6 +5,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import { vSelectInput } from '../../lib/utils'
 import type { ScanStudentMatchOption } from '../../api/scan-grading'
+import { matchesStudentText, studentSearchLimit } from '../../utils/student-search'
 
 type StudentMatchOption = Omit<ScanStudentMatchOption, 'pinyin_initials' | 'pinyin_full'>
   & Partial<Pick<ScanStudentMatchOption, 'pinyin_initials' | 'pinyin_full'>>
@@ -30,20 +31,15 @@ function optionLabel(student: StudentMatchOption): string {
   return [student.name, student.student_code, student.class_name].filter(Boolean).join(' · ')
 }
 const selectedLabel = computed(() => selectedStudent.value ? optionLabel(selectedStudent.value) : '')
-function normalized(value: unknown): string {
-  return String(value ?? '').trim().toLocaleLowerCase('zh-CN')
-}
 const orderedStudents = computed(() => props.students
   .map((student, index) => ({ student, index }))
   .sort((a, b) => Number(Boolean(props.assigned?.[a.student.id]))
     - Number(Boolean(props.assigned?.[b.student.id])) || a.index - b.index)
   .map(entry => entry.student))
 const visibleStudents = computed(() => {
-  const term = normalized(query.value)
-  const matches = !term || query.value === selectedLabel.value ? orderedStudents.value
-    : orderedStudents.value.filter(student => [student.name, student.student_code, student.class_name,
-      student.pinyin_initials, student.pinyin_full].some(value => normalized(value).includes(term)))
-  return matches.slice(0, 80)
+  const matches = query.value === selectedLabel.value ? orderedStudents.value
+    : orderedStudents.value.filter(student => matchesStudentText(student, query.value))
+  return matches.slice(0, studentSearchLimit)
 })
 const visibleStudentIds = computed(() => new Set(visibleStudents.value.map(student => student.id)))
 function filterStudent(_words: string, option: SelectOption): boolean {

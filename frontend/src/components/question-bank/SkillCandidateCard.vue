@@ -146,7 +146,7 @@ function submit() {
       <TRadio :checked="draft.choice === 'keep_section'" @change="draft.choice = 'keep_section'" value="keep_section"> 无需独立关键步骤</TRadio>
     </fieldset>
     <p v-if="explanation" class="sc-card__explain">{{ explanation }}</p>
-    <p v-if="notice" role="alert" class="qb-feedback is-error">{{ notice }}</p>
+    <p v-if="notice" role="alert" class="qb-feedback is-error app-notice">{{ notice }}</p>
     <footer class="sc-card__actions">
       <AppButton v-if="hasPending" variant="primary" :disabled="busy" @click="emit('resubmit')">重新提交</AppButton>
       <template v-else>

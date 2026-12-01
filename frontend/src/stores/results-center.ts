@@ -32,6 +32,7 @@ export interface ResultsViewState {
   fullPath: string
   tabLabel: string
   searchQuery: string
+  searchStudentId?: number | null
   selectedClass: string | null
   matrixSort: {
     key: 'student' | 'total' | 'question'

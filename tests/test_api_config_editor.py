@@ -371,6 +371,9 @@ def _check_subpart_material(client, session_id, monkeypatch):
     assert [task.label for task in source_question_tasks(stem)] == ["应用（1）", "拓展（2）"]
     with_question = stem.replace("定义已给出，", "计算这个值，然后")
     assert [task.label for task in source_question_tasks(with_question)] == ["概念解读", "应用（1）", "拓展（2）"]
+    statements = "下列说法：①甲成立；②乙成立；③丙成立；④丁成立。正确的序号为____。"
+    assert [(t.label, t.answer_count) for t in source_question_tasks(statements)] == [("", 1)]
+    assert [t.label for t in source_question_tasks("①填____；②填____；③证明结论；④选择 A.甲 B.乙 C.丙 D.丁")] == list("①②③④")
 
     # Two different formula images, with unique colours to detect a swapped or shared attachment.
     def picture(text, colour):
@@ -863,12 +866,14 @@ def _check_completion_batch_budget(db, bank):
 
     gateway = job.build_knowledge_link_gateway(SimpleNamespace(mock_mode=False, model='TEST-batch',
         _protocol_adapter=lambda: SimpleNamespace(responses=receive)), data_root=bank)
-    def run(job_id, allowance, *, held=()):
+    def run(job_id, allowance, *, held=(), missing_skills=()):
         context = SimpleNamespace(job_id=job_id, payload={'question_ids': [19, 20],
             'authorization': {'confirmed': True, 'classification_request_limit': allowance}},
             report=lambda *args: None, is_cancel_requested=lambda: False)
         return job._complete_intake_classification(context=context, question_bank_db_path=db, data_root=bank,
-            link_gateway=gateway, taxonomy_governance=object(), prior_summary={'uncertain_question_ids': held})
+            link_gateway=gateway, taxonomy_governance=object(), prior_summary={'uncertain_question_ids': held,
+                'unresolved_links': [{'question_id': qid, 'evidence_point_id': pid,
+                                      'reason_code': 'missing_skill_or_reason'} for qid, pid in missing_skills]})
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(classification, 'build_completion_work', lambda db, root, ids, *args, **kw:
@@ -884,8 +889,9 @@ def _check_completion_batch_budget(db, bank):
         assert recovered['reused_saved_response'] == 1 and recovered['requests_sent'] == 0 and len(sent) == 1
 
         # A disconnected B batch cannot be silently retried by the six-volume stage.
-        assert run(805, 1, held=[20])['requests_sent'] == 1
-        assert [q['question_id'] for q in sent.pop()['questions']] == [19]
+        assert run(805, 1, held=[20], missing_skills=[(19, '4-3')])['requests_sent'] == 1
+        assert [(q['question_id'], u['point_id']) for q in sent.pop()['questions'] for u in q['units']] == [
+            (19, '4-4'), (19, '5-1')]
 
         # Both fields together exceed the limit, while each complete field fits.
         catalogs.update(knowledge=catalog('k', 1090, 340), skills=catalog('s', 350, 520))
@@ -1555,10 +1561,14 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     with monkeypatch.context() as patch_read:
         patch_read.setattr("backend.jobs.default_handlers._active_llm_settings", lambda: SimpleNamespace(
             api_key="TEST-key", config_api_key="TEST-key", config_model="TEST-model",
-            config_base_url="https://api.openai.com/v1", policy_profile={},
+            config_base_url="https://compatible.example/v1", policy_profile={}, config_reasoning_effort=None,
         ))
-        patch_read.setattr("backend.config_workspace.whole_paper_read.LLMProtocolAdapter",
-                           lambda *_args: SimpleNamespace(responses=whole_paper_reply))
+
+        def fake_read_transport(_key, base_url, _profile, *, reasoning_effort):
+            assert base_url == "https://compatible.example/v1" and reasoning_effort is None
+            return SimpleNamespace(responses=whole_paper_reply)
+
+        patch_read.setattr("backend.config_workspace.whole_paper_read.LLMProtocolAdapter", fake_read_transport)
         with monkeypatch.context() as patch_save:
             patch_save.setattr(ConfigSourceService, "_activate_source_locked", interrupt_adoption)
             interrupted = client.post(sources_url, content=combined_pdf, headers=read_headers)

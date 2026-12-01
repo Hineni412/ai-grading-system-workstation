@@ -34,6 +34,8 @@ class ReviewItemResponse(BaseModel):
     question_id: str
     student_code: str | None = None
     student_name: str
+    pinyin_initials: str = ""
+    pinyin_full: str = ""
     class_name: str | None = None
     score_awarded: float | None = None
     max_score: float

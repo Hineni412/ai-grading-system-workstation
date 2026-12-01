@@ -261,21 +261,21 @@ onBeforeUnmount(() => {
       <section class="qb-tag-panel" aria-label="筛选题目">
         <QuestionTagBar :index="index" :volume-label="volumeLabel" :facets="facets" :type-names="typeNames" :selection="selection" :error="facetsError" @toggle="toggleTag" @clear="writeSelection({ ...selection, [$event]: [] })" @retry="reload" />
         <FeedbackBanner v-if="notice" role="status" tone="warning" :description="notice" />
-        <div class="qb-selected-conditions">
-          <small v-if="chips.length">已选</small>
+        <div v-if="chips.length" class="qb-selected-conditions">
+          <small>已选</small>
           <div class="app-selected-strip qb-selected-conditions__chips">
             <span v-for="chip in chips" :key="`${chip.key}:${chip.value}`" class="qb-selected-chip" :class="{ 'is-legacy': chip.key === 'legacySkills' }">
               {{ chip.label }}<AppIconButton size="compact" type="button" :label="`删除${chip.label}`" @click="removeChip(chip.key, chip.value)"><X :size="16" aria-hidden="true" /></AppIconButton>
             </span>
           </div>
-          <details v-if="singleType" :key="singleType.value" class="qb-label-popover qb-type-knowledge">
+          <details v-if="singleType" :key="singleType.value" class="qb-label-popover qb-type-knowledge fx-disclosure-popover">
             <summary>常涉及的知识点<ChevronDown class="qb-caret" aria-hidden="true" /></summary>
             <div>
               <small>按主题型题目统计</small>
               <p v-for="point in singleType.common_knowledge_points" :key="point.key">{{ point.label }} · {{ point.question_count }} / {{ singleType.count }} 题</p>
             </div>
           </details>
-          <AppButton v-if="chips.length" variant="ghost" size="small" @click="clearConditions">清空条件</AppButton>
+          <AppButton variant="ghost" size="small" @click="clearConditions">清空条件</AppButton>
         </div>
         <div class="qb-permanent-filters">
           <div class="qb-filter-row"><small>作答形式</small><div class="qb-type-chips">
@@ -292,7 +292,7 @@ onBeforeUnmount(() => {
           <div class="qb-filter-row"><small>来源</small>
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.paper && !filters.entranceOnly }" :aria-pressed="!filters.paper && !filters.entranceOnly" @click="chooseSource('')">全部</button>
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.entranceOnly }" :aria-pressed="filters.entranceOnly" @click="toggleEntranceOnly"><i class="qb-entrance-swatch" aria-hidden="true"></i>中考真题</button>
-            <details ref="sourcePopover" class="qb-label-popover qb-source-filter" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
+            <details ref="sourcePopover" class="qb-label-popover qb-source-filter fx-disclosure-popover" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
               <input ref="sourceSearchInput" v-model="sourceSearch" type="search" class="app-input" aria-label="筛选来源" placeholder="筛选来源">
               <button type="button" class="qb-source-row" :class="{ 'is-active': !filters.paper }" @click="chooseSource('')">全部来源</button>
               <div class="qb-source-list"><button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row" :class="{ 'is-active': filters.paper === String(paper.id) }" :aria-pressed="filters.paper === String(paper.id)" :title="paperFullTitle(paper)" :aria-label="`${paperFullTitle(paper)} · ${paper.question_count} 题`" @click="chooseSource(String(paper.id))"><span class="qb-source-row__name">{{ paperShortName(paper) }}</span><PaperTags :paper="paper" /><small>{{ paper.question_count }} 题</small></button><p v-if="!filteredSourcePapers.length" class="qb-help">没有匹配的来源。</p></div>
@@ -303,7 +303,7 @@ onBeforeUnmount(() => {
           <input v-model="filters.keyword" type="search" class="app-input qb-stem-search" aria-label="搜题干" placeholder="搜题干">
           <label class="qb-progress-filter">教学进度<TSelect v-select-input v-model="filters.progress" class="app-select" aria-label="教学进度"><TOption value="" label="不限" /><TOption v-for="chapter in scope.selectedVolume?.chapters ?? []" :key="chapter.id" :value="chapter.id" :label="'已学到' + (chapter.label)" /></TSelect></label>
           <TCheckbox class="qb-duplicate-toggle" :class="{ 'is-active': filters.collapse }" v-model="filters.collapse">折叠重复题</TCheckbox>
-          <details class="qb-label-popover qb-more-filter"><summary>更多 <ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
+          <details class="qb-label-popover qb-more-filter fx-disclosure-popover"><summary>更多 <ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
             <label>标签完整度<TSelect v-select-input v-model="filters.tagStatus" class="app-select"><TOption value="all" label="全部" /><TOption value="tagged" label="完整" /><TOption value="untagged" label="待完善" /></TSelect></label>
             <TCheckbox v-model="filters.criteriaReview">判定点待审核</TCheckbox><TCheckbox :checked="filters.questionTypes.includes('多选题')" @change="checked => filters.questionTypes = checked ? [...filters.questionTypes, '多选题'] : filters.questionTypes.filter(value => value !== '多选题')" value="多选题">多选题</TCheckbox>
             <QuestionSortControl v-model="filters.questionSort" />

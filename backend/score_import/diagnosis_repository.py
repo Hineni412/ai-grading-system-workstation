@@ -23,9 +23,10 @@ def diagnosis_response_path(data_root, session_id, request_id):
     return score_import_dir(data_root, session_id) / 'diagnosis_responses' / f'{request_id.removeprefix("import-diagnosis:")}.json'
 
 
-def save_diagnosis_response(path, request_id, text, finish_reason, check_maximum):
+def save_diagnosis_response(path, request_id, text, finish_reason, check_maximum, response_status=None, *, strict_output_error=''):
     _atomic_write_json(path, {'request_id': request_id, 'text': text,
-                             'finish_reason': finish_reason, 'check_maximum': check_maximum})
+                             'finish_reason': finish_reason, 'check_maximum': check_maximum,
+                             'response_status': response_status, 'strict_output_error': strict_output_error})
 
 
 def settle_interrupted_diagnoses(connection, db_path):

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 
 import {
   resolveReviewItem,
@@ -166,10 +167,12 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
 
     <slot name="strip" />
 
-    <div
+    <SplitterGroup
       class="review-deep-workspace__body"
+      direction="horizontal"
+      :keyboard-resize-by="5"
     >
-      <div class="review-deep-workspace__evidence">
+      <SplitterPanel class="review-deep-workspace__evidence" :default-size="64" :min-size="30">
         <ReviewEvidenceViewer
           :item="item"
           :previous-item="previousItem"
@@ -197,19 +200,29 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
             </div>
           </template>
         </ReviewEvidenceViewer>
-      </div>
-      <div class="review-deep-workspace__scoring">
+      </SplitterPanel>
+      <SplitterResizeHandle
+        class="review-deep-workspace__divider"
+        aria-label="调整答卷区宽度"
+        aria-orientation="vertical"
+        title="拖动或按左右方向键调整宽度"
+      />
+      <SplitterPanel class="review-deep-workspace__scoring" size-unit="px" :min-size="380">
         <ReviewScoringInspector
           :stay-after-confirm="stayAfterConfirm === true"
           :refreshing-saved-score="refreshingSavedScore === true"
           @confirmed="onConfirmed"
         />
-      </div>
-    </div>
-    <ReviewAnswerPanel
-      v-if="answerPanelOpen === true && sessionId !== null && questionId !== null"
-      :session-id="sessionId" :question-id="questionId" @close="emit('toggle-answer-panel')"
-    />
+      </SplitterPanel>
+    </SplitterGroup>
+    <Teleport to="body">
+      <Transition name="fx-disclosure-popover">
+        <ReviewAnswerPanel
+          v-if="answerPanelOpen === true && sessionId !== null && questionId !== null"
+          :session-id="sessionId" :question-id="questionId" @close="emit('toggle-answer-panel')"
+        />
+      </Transition>
+    </Teleport>
     <ReviewImageDialog v-if="imageExpanded" :item="item" :source="selectedSource" @close="imageExpanded = false" />
   </section>
 </template>

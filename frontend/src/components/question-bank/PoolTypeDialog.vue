@@ -8,6 +8,7 @@ import { ApiError } from '../../api/errors'
 import { useConfirm } from '../../composables/useConfirm'
 import { useJobStore } from '../../stores/jobs'
 import { TERMINAL_JOB_STATUSES, jobApi, type JobResponse } from '../../api/jobs'
+import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 import {
   isQuestionIdList, matchesSubmittedQuestionIds, usePaidQuestionBankJob,
 } from './use-paid-question-bank-job'
@@ -251,7 +252,11 @@ watch(() => publishJob.value?.status, status => {
       <p v-if="poolItems.length < 15" class="qb-pool-warn">目前只有 {{ poolItems.length }} 题，AI 归纳出的题型可能不够稳；建议攒到约 15 题再整理，也可以现在尝试。</p>
       <details v-for="group in reasonGroups" :key="group.reason" class="qb-pool-group">
         <summary>{{ group.reason.slice(0, 48) }}{{ group.reason.length > 48 ? '…' : '' }} · {{ group.items.length }} 题</summary>
-        <ul><li v-for="item in group.items" :key="item.id">第 {{ item.question_number }} 题 · {{ item.stem_preview || item.paper_title }}</li></ul>
+        <ul>
+          <li v-for="item in group.items" :key="item.id">
+            第 {{ item.question_number }} 题 · <QuestionHtmlBlock :text="item.stem_preview || item.paper_title" inline />
+          </li>
+        </ul>
       </details>
       <div class="qb-repair-cost">
         <p>使用模型：{{ preview?.model_name ?? '未配置模型' }}</p>
@@ -269,7 +274,24 @@ watch(() => publishJob.value?.status, status => {
 
     <template v-else-if="state === 'review'">
       <p class="qb-repair-sub">AI 提出 {{ proposalTypes.length }} 个新题型；勾选要发布的，其余留在储备。{{ unassignedCount ? `${unassignedCount} 题 AI 未归入，留在储备。` : '' }}</p>
-      <div class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="本批题型建议"><button v-for="entry in proposalTypes" :key="entry.type_id" :class="{ 'is-active': activeType?.type_id === entry.type_id }" @click="activeTypeId = entry.type_id"><span>{{ entry.name }}</span><small>{{ entry.question_count }} 题{{ checked.has(entry.type_id) ? ' · 已勾选' : '' }}</small></button></nav><section v-if="activeType" class="qb-focus-detail"><h3>{{ activeType.name }}</h3><p class="qb-focus-muted">{{ activeType.section_label }}</p><dl class="qb-classification-definition"><dt>定义</dt><dd>{{ activeType.definition }}</dd><dt>纳入</dt><dd>{{ activeType.include_scope }}</dd><dt>排除</dt><dd>{{ activeType.exclude_scope }}</dd></dl><p>代表题：{{ activeType.anchors.map(stemOf).join('；') }}</p><TCheckbox :checked="checked.has(activeType.type_id)" @change="checked.has(activeType.type_id) ? checked.delete(activeType.type_id) : checked.add(activeType.type_id); checked = new Set(checked)">确认发布这个题型</TCheckbox></section></div>
+      <div class="qb-focus-layout">
+        <nav class="qb-focus-nav" aria-label="本批题型建议">
+          <button v-for="entry in proposalTypes" :key="entry.type_id" :class="{ 'is-active': activeType?.type_id === entry.type_id }" @click="activeTypeId = entry.type_id">
+            <span>{{ entry.name }}</span><small>{{ entry.question_count }} 题{{ checked.has(entry.type_id) ? ' · 已勾选' : '' }}</small>
+          </button>
+        </nav>
+        <section v-if="activeType" class="qb-focus-detail">
+          <h3>{{ activeType.name }}</h3>
+          <p class="qb-focus-muted">{{ activeType.section_label }}</p>
+          <dl class="qb-classification-definition"><dt>定义</dt><dd>{{ activeType.definition }}</dd><dt>纳入</dt><dd>{{ activeType.include_scope }}</dd><dt>排除</dt><dd>{{ activeType.exclude_scope }}</dd></dl>
+          <p class="qb-pool-anchors">
+            代表题：<template v-for="(anchor, index) in activeType.anchors" :key="index">
+              {{ index ? '；' : '' }}<QuestionHtmlBlock :text="stemOf(anchor)" inline />
+            </template>
+          </p>
+          <TCheckbox :checked="checked.has(activeType.type_id)" @change="checked.has(activeType.type_id) ? checked.delete(activeType.type_id) : checked.add(activeType.type_id); checked = new Set(checked)">确认发布这个题型</TCheckbox>
+        </section>
+      </div>
     </template>
 
     <template v-else-if="state === 'publishing'">

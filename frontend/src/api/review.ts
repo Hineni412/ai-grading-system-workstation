@@ -68,6 +68,8 @@ export interface ReviewItem {
   question_id: string
   student_code: string | null
   student_name: string
+  pinyin_initials?: string
+  pinyin_full?: string
   class_name: string | null
   score_awarded: number
   max_score: number
@@ -228,6 +230,8 @@ function isReviewItem(value: unknown): value is ReviewItemLike {
     && isNullablePositiveInteger(value.detail_id)
     && typeof value.question_id === 'string' && value.question_id.trim().length > 0
     && typeof value.student_name === 'string'
+    && (value.pinyin_initials === undefined || typeof value.pinyin_initials === 'string')
+    && (value.pinyin_full === undefined || typeof value.pinyin_full === 'string')
     && isNullableString(value.student_code)
     && isNullableString(value.class_name)
     && (value.score_awarded === null || isFiniteNumber(value.score_awarded))

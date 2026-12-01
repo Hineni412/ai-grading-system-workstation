@@ -211,7 +211,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       </template>
     </StatePanel>
     <div v-else-if="store.loadState === 'loading'" class="template-regions-view__state" role="status">正在读取样卷工作区…</div>
-    <div v-else-if="store.loadState === 'error'" class="template-regions-view__state" role="alert">
+    <div v-else-if="store.loadState === 'error'" class="template-regions-view__state app-notice" role="alert">
       <p>{{ store.errorMessage }}</p>
       <AppButton type="button" variant="secondary" size="small" @click="store.load(routeSessionId)">重新读取</AppButton>
     </div>
@@ -228,7 +228,7 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         </ul>
       </div>
       <div class="template-regions-view__messages">
-        <FeedbackBanner v-if="store.saveState === 'error'" class="w-fit max-w-full justify-self-end" tone="error"
+        <FeedbackBanner v-if="store.saveState === 'error'" class="justify-self-end" tone="error"
           :title="store.errorMessage || '草稿尚未保存'" description="请保留当前页面，重试保存草稿。"
           action-label="重试保存草稿" @action="store.flushDraft" />
         <FeedbackBanner v-if="showAutoFeedback" :tone="autoFeedbackTone" class="template-regions-view__auto">
@@ -297,18 +297,18 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
         @update:model-value="store.updateEditor"
         @finish="finish"
       />
-      <div v-if="store.snapshotPending" class="template-regions-view__snapshot">
+      <div v-if="store.snapshotPending" class="template-regions-view__snapshot app-notice">
         <p>{{ store.hasUnsavedEdits
           ? '本页修改尚未保存。补写上一次确认快照后，系统会尝试继续保存本页草稿。'
           : '题框已写入正式版本。请补写确认快照后继续批改。' }}</p>
         <AppButton type="button" variant="secondary" :disabled="retryingSnapshot" @click="retrySnapshotAndContinue">重试生成确认快照</AppButton>
       </div>
-      <div v-else-if="store.readOnly && store.editorReady" class="template-regions-view__snapshot template-regions-view__snapshot--confirmed">
+      <div v-else-if="store.readOnly && store.editorReady" class="template-regions-view__snapshot template-regions-view__snapshot--confirmed app-notice">
         <p>题框已保存，可重新编辑。</p>
         <AppButton type="button" variant="secondary" :disabled="store.assignmentBusy" @click="store.startEditingConfirmed">重新编辑题框草稿</AppButton>
       </div>
     </section>
-    <section v-else-if="!store.scoringConfigured" class="template-regions-view__prerequisite">
+    <section v-else-if="!store.scoringConfigured" class="template-regions-view__prerequisite app-notice">
       <h2>请先完成评分依据</h2>
       <p>样卷题框需要使用已保存的题号和评分依据。返回第 4 步保存后再继续。</p>
       <AppButton type="button" variant="ghost" size="small" @click="router.push('/sessions')">返回评分依据</AppButton>

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { CoverageType, PaperReview } from '../../api/paper-review'
 import { assemblyApi, type AssemblyQuestion } from '../../api/assembly'
 import AppDialog from '../design-system/AppDialog.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import { pct } from './display'
 const props = defineProps<{ review: PaperReview }>()
@@ -46,14 +47,17 @@ async function openReference(t: CoverageType) {
 </script>
 <template>
   <section id="paper-coverage" class="pr-coverage">
-    <h2>高频题型覆盖</h2>
-    <div class="pr-coverage-help">
-      <p class="pr-hint">同小节、同名额比较，逐条显示替换理由。</p>
-      <details class="pr-explanation">
-        <summary>替换依据</summary>
-        <p>同一小节、同等名额、难度在本节已选范围 ±1 内比较：没选的题型更高频且考前掌握至少低 10 个百分点（缺考前数据时只比频次）才建议替换；系统看不到教学进度和出题意图，仅供参考。</p>
-      </details>
-    </div>
+    <header class="pr-method-trigger">
+      <h2>高频题型覆盖</h2>
+      <AppHelpTooltip label="替换依据">
+        <ul>
+          <li>同一小节按同等名额比较。</li>
+          <li>有难度数据时，候选题型应在本节已选难度范围上下各 1 以内。常见难度达到 7 的题型排除。</li>
+          <li>候选题型须更高频，且考前掌握至少低 10 个百分点。缺考前数据时只比较频次。</li>
+        </ul>
+        <p>请结合教学进度和出题意图判断是否替换。</p>
+      </AppHelpTooltip>
+    </header>
     <template v-if="coverage?.key==='coverage'">
       <article v-for="s in coverage.detail.sections" :key="s.section" class="pr-card">
         <header><h3>{{ s.section }} · 选题效率 {{ pct(s.ratio,0) }}</h3><span class="pr-hint">本卷选了 {{ s.types.filter(t=>t.credit>0).length }} 个题型</span></header>

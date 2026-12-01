@@ -93,6 +93,10 @@ _SOURCE_BLANK_RE = re.compile(r"_{2,}|＿{2,}|﹏{2,}|[（(][ \t\u3000]+[）)]|<
 _SOURCE_TASK_TRANSITION_RE = re.compile(rf"{_MATERIAL_TASK_RE.pattern}[\s。．.;；]*\Z")
 _SOURCE_CONTEXT_TITLES = {"问题情境", "背景材料", "情境引入", "阅读材料", "阅读理解"}
 _SOURCE_CIRCLES = "①②③④⑤⑥⑦⑧⑨⑩"
+_COLLECTIVE_ANSWER_RE = re.compile(
+    r"(?:其中|上述|以上|这些|下列|正确|错误|成立|真命题|假命题|符合条件|序号|个数)"
+    r"[^。；;．\n]{0,45}(?:_{2,}|＿{2,}|﹏{2,}|[（(]\s*[）)]|<u>\s*</u>)"
+)
 
 
 def _source_task_mode(text: str) -> tuple[str, int | None]:
@@ -125,7 +129,23 @@ def _source_task_leaves(text: str, *, title: str = "") -> list[SourceQuestionTas
         children = [match for match in re.finditer(f"[{_SOURCE_CIRCLES}]", body)
                     if not body[body.rfind("\n", 0, match.start()) + 1:match.start()].strip()
                     or body[:match.start()].rstrip()[-1:] in "；;。．.：:,，"]
-        if children and [match.group() for match in children] == list(_SOURCE_CIRCLES[:len(children)]):
+        ordered = children and [match.group() for match in children] == list(_SOURCE_CIRCLES[:len(children)])
+        if ordered and len(children) > 1:
+            # A list of statements can lead to one answer for the whole list.
+            # Separate tasks with their own blanks or work requirements stay separate.
+            statements = [body[left.end():right.start()] for left, right in zip(children, children[1:])]
+            tail = body[children[-1].end():]
+            has_options = len(explicit_choice_labels(tail)) >= 3
+            single_blank = (len(_SOURCE_BLANK_RE.findall(body)) + len(re.findall(r"[（(][）)]", body)) == 1
+                            and _COLLECTIVE_ANSWER_RE.search(tail))
+            independent = any(_source_task_mode(statement)[0]
+                              or re.match(r"\s*(?:请)?(?:求|解答|计算|判断|选择|填写|写出)", statement)
+                              for statement in statements)
+            if (has_options or single_blank) and not independent:
+                mode = "exact_objective" if has_options else "short_answer_points"
+                tasks.append(SourceQuestionTask(label, body.strip(), mode, 1))
+                continue
+        if ordered:
             prefix = body[:children[0].start()]
             for index, child in enumerate(children):
                 child_text = prefix + body[child.end():children[index + 1].start() if index + 1 < len(children) else len(body)]

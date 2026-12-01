@@ -15,6 +15,7 @@ import { displayErrorCategory, translateGradingReason } from '../../utils/gradin
 import { formatPercent, formatScore } from '../../lib/format'
 import AppButton from '../design-system/AppButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
+import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
 import { buildStepMarks, pageBoxToCropRect, teacherStepsFor } from '../results-center/step-marks'
 import ReviewImageDialog from './ReviewImageDialog.vue'
@@ -238,14 +239,14 @@ watch(
 
     <div class="review-answer-sheet__ai">
       <span>AI <b>{{ formatScore(aiScore) }}/{{ formatScore(reviewItem.max_score) }}</b> · {{ formatConfidence(reviewItem.confidence_score) }}</span>
-      <p :title="aiReason">{{ aiReason }}</p>
+      <p :title="aiReason"><QuestionHtmlBlock :text="aiReason" inline wrap /></p>
     </div>
     <p v-if="draft.stepNotice" class="review-field-error">{{ draft.stepNotice }}</p>
     <div class="review-answer-sheet__decision" :class="{ 'review-answer-sheet__decision--steps': draft.stepScores }">
       <div v-if="draft.stepScores" class="review-step-cells">
         <div v-for="(step, index) in draft.stepScores" :key="`${step.partId}:${step.stepId}`" class="review-step-cell">
           <label :for="`batch-score-${position}-${index}`" :title="rubric?.points[index]?.core_goal">
-            <b>{{ stepNumber(index) }} {{ rubric?.points[index]?.core_goal || step.stepId }}</b> /{{ step.maxScore }}
+            <b>{{ stepNumber(index) }} <QuestionHtmlBlock :text="rubric?.points[index]?.core_goal || step.stepId" inline wrap /></b> /{{ step.maxScore }}
             <i v-if="stepNeedsReview(item, step).red" class="review-red-tag">{{ stepNeedsReview(item, step).label }}</i>
           </label>
           <span class="review-step-cell__ai" :title="String(aiStepFor(item, step)?.reason ?? '')">

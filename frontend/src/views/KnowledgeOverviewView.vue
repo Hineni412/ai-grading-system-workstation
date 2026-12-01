@@ -145,7 +145,6 @@ function measureDefinitionClamp(): void {
 
 function toggleDefinition(): void {
   definitionOpen.value = !definitionOpen.value
-  if (!definitionOpen.value) void nextTick(measureDefinitionClamp)
 }
 
 const otherQuestionGroups = computed(() => {
@@ -292,7 +291,7 @@ onBeforeUnmount(() => {
               <ChevronDown :size="13" aria-hidden="true" />
             </PopoverTrigger>
             <PopoverPortal>
-              <PopoverContent class="overview-refresh-popover fx-popover"
+              <PopoverContent class="overview-refresh-popover app-notice-detail fx-popover" data-tone="info"
                 align="start" :side-offset="6" :collision-padding="12" aria-label="学情刷新说明">
                 <p>{{ store.publicationPending || keyStepPublicationPending ? '发布后会更新，也可以手动更新学情。' : '关键步骤统计暂时无法读取，可以重试。' }}</p>
                 <AppButton variant="secondary" size="small" :disabled="store.loadState === 'loading' || keyStepStatsLoading" @click="refreshOverview">更新学情</AppButton>
@@ -388,7 +387,7 @@ onBeforeUnmount(() => {
       <aside v-if="selected" ref="drawer" class="mastery-map-drawer overview-drawer fx-drawer-right" tabindex="-1" role="region" :aria-label="`${shortNodeName(selected)}详情`">
         <header class="mastery-map-drawer__top"><div><span class="mastery-map-type">{{ selected.kind === 'skill' ? '关键步骤' : selected.kind === 'type' ? '题型' : '知识点' }}</span><h2>{{ shortNodeName(selected) }}</h2><p class="overview-location">属于 {{ nodeLocation(selected, overview.nodes) }}</p></div><AppIconButton label="关闭详情" @click="close" icon="close" /></header>
         <template v-if="selected.definition">
-          <p class="mastery-map-definition" :class="{ 'is-clamped': !definitionOpen }">{{ selected.definition }}</p>
+          <p class="mastery-map-definition fx-disclosure-clamp" :class="{ 'is-clamped': !definitionOpen }" @transitionend="measureDefinitionClamp">{{ selected.definition }}</p>
           <button :aria-expanded="definitionOpen" v-if="definitionOpen || definitionClamped" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" @click="toggleDefinition">{{ definitionOpen ? '收起' : '展开' }}</button>
         </template>
         <div class="mastery-map-overview">
@@ -399,27 +398,31 @@ onBeforeUnmount(() => {
         <div class="mastery-map-drawer-actions mastery-map-drawer-actions--top"><AppButton v-if="(selected.kind === 'skill' || selected.kind === 'type' || selected.target_kind === 'knowledge') && selected.distribution.weak > 0" variant="primary" @click="train(selected)">给明显薄弱的 {{ selected.distribution.weak }} 人出训练卷</AppButton><AppButton @click="questions(selected)">看错题</AppButton></div>
         <section v-if="selected.kind === 'type' && typeKeySteps.length" class="drawer-key-steps" data-testid="drawer-key-steps">
           <h3>卡在哪一步<button v-if="typeChains" type="button" class="drawer-inline-toggle app-text-action" data-testid="type-chain-open" @click="chainOpen = true">看链路图</button></h3>
-          <div v-for="step in visibleTypeKeySteps" :key="step.key" class="drawer-key-step">
-            <button type="button" class="drawer-key-step__head app-disclosure app-disclosure--row" :aria-expanded="openKeyStep === step.key" :title="`独立失分 ${step.independent} 人 · 有记录 ${step.observed} 人，点击展开反复卡住的学生与出现位置`" @click="openKeyStep = openKeyStep === step.key ? '' : step.key">
-              <span class="drawer-key-step__name app-disclosure-label">{{ step.name }}</span>
-              <span class="drawer-key-step__bar" aria-hidden="true"><i :style="{ width: formatPercent(step.rate) }"></i></span>
-              <span class="drawer-key-step__count">{{ step.independent }}/{{ step.observed }} 人</span>
-              <span v-if="step.common" class="drawer-key-step__common" title="同一关键步骤在 ≥2 个题型中独立失分率 ≥30%：该步骤是跨题型的共性卡点，不只在这一类题上卡住学生">共性</span>
-            </button>
-            <div v-if="openKeyStep === step.key" class="drawer-key-step__detail">
-              <template v-if="step.repeated_students.length">
-                <p class="drawer-key-step__label">其中反复卡住</p>
-                <div class="student-tier-chips drawer-key-step__chips">
-                  <button v-for="student in step.repeated_students" :key="student.student_id" type="button" class="student-tier-chip" :title="`打开 ${student.student_name} 的卡点链路并定位到此关键步骤`" @click="openKeyStepStudent(student.student_id, step.key)">{{ student.student_name }}</button>
+          <TransitionGroup name="fx-disclosure">
+            <div v-for="step in visibleTypeKeySteps" :key="step.key" class="drawer-key-step">
+              <button type="button" class="drawer-key-step__head app-disclosure app-disclosure--row" :aria-expanded="openKeyStep === step.key" :title="`独立失分 ${step.independent} 人 · 有记录 ${step.observed} 人，点击展开反复卡住的学生与出现位置`" @click="openKeyStep = openKeyStep === step.key ? '' : step.key">
+                <span class="drawer-key-step__name app-disclosure-label">{{ step.name }}</span>
+                <span class="drawer-key-step__bar" aria-hidden="true"><i :style="{ width: formatPercent(step.rate) }"></i></span>
+                <span class="drawer-key-step__count">{{ step.independent }}/{{ step.observed }} 人</span>
+                <span v-if="step.common" class="drawer-key-step__common" title="同一关键步骤在 ≥2 个题型中独立失分率 ≥30%：该步骤是跨题型的共性卡点，不只在这一类题上卡住学生">共性</span>
+              </button>
+              <Transition name="fx-disclosure">
+                <div v-if="openKeyStep === step.key" class="drawer-key-step__detail">
+                  <template v-if="step.repeated_students.length">
+                    <p class="drawer-key-step__label">其中反复卡住</p>
+                    <div class="student-tier-chips drawer-key-step__chips">
+                      <button v-for="student in step.repeated_students" :key="student.student_id" type="button" class="student-tier-chip" :title="`打开 ${student.student_name} 的卡点链路并定位到此关键步骤`" @click="openKeyStepStudent(student.student_id, step.key)">{{ student.student_name }}</button>
+                    </div>
+                  </template>
+                  <p v-else class="drawer-key-step__label drawer-key-step__label--muted">本关键步骤暂无反复卡住的学生（需同一学生 ≥2 道小问独立失分）。</p>
+                  <template v-if="step.questions.length">
+                    <p class="drawer-key-step__label">出现在</p>
+                    <ul class="drawer-key-step__questions"><li v-for="question in step.questions" :key="`${question.session_id}|${question.parent_label}`">{{ sessionShortName(question.session_name) }} 第{{ questionParent(question.parent_label) }}题 · {{ question.sub_count }} 个小问</li></ul>
+                  </template>
                 </div>
-              </template>
-              <p v-else class="drawer-key-step__label drawer-key-step__label--muted">本关键步骤暂无反复卡住的学生（需同一学生 ≥2 道小问独立失分）。</p>
-              <template v-if="step.questions.length">
-                <p class="drawer-key-step__label">出现在</p>
-                <ul class="drawer-key-step__questions"><li v-for="question in step.questions" :key="`${question.session_id}|${question.parent_label}`">{{ sessionShortName(question.session_name) }} 第{{ questionParent(question.parent_label) }}题 · {{ question.sub_count }} 个小问</li></ul>
-              </template>
+              </Transition>
             </div>
-          </div>
+          </TransitionGroup>
           <button :aria-expanded="keyStepsAll" v-if="typeKeySteps.length > 5" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" @click="keyStepsAll = !keyStepsAll">{{ keyStepsAll ? '收起' : `展开全部（${typeKeySteps.length}）` }}</button>
         </section>
         <p v-else-if="selected.kind === 'type' && keyStepStatsLoading" class="overview-location">正在汇总关键步骤…</p>
@@ -427,14 +430,16 @@ onBeforeUnmount(() => {
         <StudentTierChips :node="selected" :students="overview.students" :weak-only="selected.kind === 'type'" />
         <section v-if="selected.kind === 'type' && selected.typical_question" class="mastery-map-typical">
           <p class="mastery-map-typical-lead">典型题：本班考过的这类题中得分率最低的一道 · {{ sessionShortName(selected.typical_question.session_name) }} 第{{ questionParent(selected.typical_question.question_label) }}题 · 本班得分率 {{ formatPercent(selected.typical_question.class_rate) }}</p>
-          <div class="mastery-map-typical-stem" :class="{ 'is-clamped': !typicalOpen }"><QuestionContentRenderer v-if="typicalQuestion" :blocks="typicalQuestion.rich_content?.question_blocks" :fallback="typicalQuestion.question_text" typeset-text /></div>
+          <div class="mastery-map-typical-stem fx-disclosure-clamp" :class="{ 'is-clamped': !typicalOpen }"><QuestionContentRenderer v-if="typicalQuestion" :blocks="typicalQuestion.rich_content?.question_blocks" :fallback="typicalQuestion.question_text" typeset-text /></div>
           <button :aria-expanded="typicalOpen" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" data-testid="typical-toggle" @click="typicalOpen = !typicalOpen">{{ typicalOpen ? '收起' : '展开全文' }}</button>
           <template v-if="otherQuestionGroups.length"><p class="mastery-map-typical-lead">本班还考过这类题：</p>
             <div v-for="group in otherQuestionGroups" :key="group.key" class="drawer-other-group">
               <button type="button" class="drawer-other-group__head" :aria-expanded="openOtherGroups.has(group.key)" @click="toggleOtherGroup(group.key)">
                 {{ group.session }} 第{{ group.parent }}题 · {{ group.items.length }} 个小问 · 得分率 {{ group.range }}
               </button>
-              <ul v-if="openOtherGroups.has(group.key)" class="drawer-other-group__items"><li v-for="item in group.items" :key="`${item.session_name}|${item.question_label}`">{{ item.session_name }} 第{{ item.question_label }}题 · 得分率 {{ formatPercent(item.class_rate) }}</li></ul>
+              <Transition name="fx-disclosure">
+                <ul v-if="openOtherGroups.has(group.key)" class="drawer-other-group__items"><li v-for="item in group.items" :key="`${item.session_name}|${item.question_label}`">{{ item.session_name }} 第{{ item.question_label }}题 · 得分率 {{ formatPercent(item.class_rate) }}</li></ul>
+              </Transition>
             </div>
           </template>
         </section>

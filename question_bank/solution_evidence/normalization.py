@@ -219,11 +219,23 @@ def normalize_model_solution_evidence(
             if isinstance(raw_part, Mapping)
         ]
 
-    if expected_tasks:
+    single_source_answer = (
+        len(expected_tasks) == 1 and not expected_tasks[0].label
+        and expected_tasks[0].response_mode in {"exact_objective", "short_answer_points"}
+        and expected_tasks[0].answer_count == 1
+    )
+    if single_source_answer and response_shape == "unknown":
+        if confirmed_type == "single_choice":
+            response_shape = "single_choice"
+        elif confirmed_type == "fill_blank":
+            response_shape = "single_blank"
+    merge_extra_parts = (single_source_answer and len(parts) > 1
+                         and response_shape in {"single_choice", "single_blank"})
+    if expected_tasks and not merge_extra_parts:
         _validate_source_tasks(parts, expected_tasks, question_type=question_type)
 
     if response_shape == "single_choice" or (
-        response_shape == "unknown" and confirmed_type == "single_choice"
+        response_shape == "unknown" and confirmed_type == "single_choice" and len(expected_tasks) <= 1
     ):
         if any(
             point.get("answer_kind", "fixed") == "conditions"
@@ -246,10 +258,16 @@ def normalize_model_solution_evidence(
         parts, collapsed_rules = _collapse_single_choice(parts, notes=notes)
         auxiliary_rules.extend(collapsed_rules)
     elif response_shape == "single_blank" or (
-        response_shape == "unknown" and confirmed_type == "fill_blank"
+        response_shape == "unknown" and confirmed_type == "fill_blank" and len(expected_tasks) <= 1
     ):
+        if merge_extra_parts and sum(bool(part["canonical_answer"] or part["accepted_forms"]) for part in parts) != 1:
+            raise SourceTaskContractError("原题只有一个填空位置，模型的多个小问无法确定唯一答案。")
         parts, collapsed_rules = _collapse_fill_blank(parts, notes=notes)
         auxiliary_rules.extend(collapsed_rules)
+
+    if merge_extra_parts:
+        parts[0]["label"] = "本题"
+        _validate_source_tasks(parts, expected_tasks, question_type=question_type)
 
     if response_shape == "single_choice" and _choice_answer_conflicts(
         parts,

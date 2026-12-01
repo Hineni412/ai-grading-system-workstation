@@ -22,11 +22,14 @@ import {
 import {
   copyModelTaskBindings,
   MODEL_PROFILE_LIMITS,
+  REASONING_EFFORT_LABELS,
   modelProfilesApi,
   type ModelExecutionStatus,
   type ModelProfile,
   type ModelProfileUpsertInput,
   type ModelTaskBindings,
+  type ModelTaskKey,
+  type ReasoningEffort,
   type RequestSpeedMode,
 } from '../api/model-profiles'
 import { useConfirm } from '../composables/useConfirm'
@@ -67,8 +70,8 @@ const executionStatus = ref<ModelExecutionStatus | null>(null)
 const executionStatusState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const executionStatusError = ref('')
 const taskBindingsDraft = ref<ModelTaskBindings>({
-  content_generation: { profile_name: null, model: '' },
-  grading: { profile_name: null, model: '' },
+  content_generation: { profile_name: null, model: '', reasoning_effort: null },
+  grading: { profile_name: null, model: '', reasoning_effort: null },
 })
 const taskRows = [
   { key: 'grading', title: '批改试卷', features: ['姓名识别', '客观题识别', 'AI 批改'] },
@@ -78,6 +81,20 @@ const taskRows = [
     features: ['题库标注与判定点', '知识点关联', '章节题型整理', '评分标准生成', 'AI 补答案', '错因整理', '班级与个人报告', '训练回收批改'],
   },
 ] as const
+
+function reasoningOptions(task: ModelTaskKey): ReasoningEffort[] {
+  const binding = taskBindingsDraft.value[task]
+  const endpoint = profilesStore.profiles.find(profile => profile.name === binding.profile_name)?.base_url
+  if (!endpoint || !URL.canParse(endpoint) || new URL(endpoint).hostname !== 'api.openai.com') return []
+  const levels = profilesStore.openaiReasoningEfforts[binding.model.trim()]
+  return Array.isArray(levels) ? levels : []
+}
+
+function setReasoningEffort(task: ModelTaskKey, value: unknown): void {
+  taskBindingsDraft.value[task].reasoning_effort = reasoningOptions(task).find(level => level === value) ?? null
+  localError.value = ''
+}
+
 function tasksUsingProfile(name: string): string {
   const used = taskRows.filter(row => {
     const bound = profilesStore.taskBindings[row.key].profile_name
@@ -296,6 +313,13 @@ function syncFromSelection(): void {
 
 async function saveTaskBindings(): Promise<void> {
   localError.value = ''
+  for (const row of taskRows) {
+    const effort = taskBindingsDraft.value[row.key].reasoning_effort
+    if (effort && !reasoningOptions(row.key).includes(effort)) {
+      localError.value = `${row.title}所选服务或模型不支持 ${effort}。请选择可用档位或服务默认。`
+      return
+    }
+  }
   if (await profilesStore.saveTaskBindings(taskBindingsDraft.value)) {
     taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
   }
@@ -471,13 +495,24 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="profilesStore.loadState !== 'loading' && profilesStore.loadState !== 'error'" class="model-profiles-layout">
       <section class="model-task-routing" aria-label="用哪个 AI">
-        <table class="model-task-table" aria-label="各项任务使用的服务与模型">
-          <thead><tr><th scope="col">任务</th><th scope="col">服务账号</th><th scope="col">模型</th></tr></thead>
+        <table class="model-task-table" aria-label="各项任务使用的服务、模型和思考强度">
+          <thead><tr><th scope="col">任务</th><th scope="col">服务账号</th><th scope="col">模型</th><th scope="col">思考强度</th></tr></thead>
           <tbody>
             <tr v-for="row in taskRows" :key="row.key">
               <th scope="row"><div class="model-task-label"><span>{{ row.title }}</span><AppHelpTooltip :label="`${row.title}包含的任务`"><ul class="model-task-features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul></AppHelpTooltip></div></th>
               <td><TSelect v-select-input :value="taskBindingsDraft[row.key].profile_name ?? undefined" placeholder="选择服务账号" @change="taskBindingsDraft[row.key].profile_name = typeof $event === 'string' ? $event : null" class="app-select" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"><TOption v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name" :label="profile.name" /></TSelect></td>
               <td><input v-model="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !profilesStore.profiles.length" placeholder="填写模型名称"></td>
+              <td>
+                <TSelect v-select-input
+                  :value="taskBindingsDraft[row.key].reasoning_effort ?? 'default'"
+                  :aria-label="`${row.title}的思考强度`"
+                  :disabled="isBusy || (!reasoningOptions(row.key).length && !taskBindingsDraft[row.key].reasoning_effort)"
+                  @change="setReasoningEffort(row.key, $event)"
+                >
+                  <TOption value="default" label="服务默认" />
+                  <TOption v-for="level in reasoningOptions(row.key)" :key="level" :value="level" :label="REASONING_EFFORT_LABELS[level]" />
+                </TSelect>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -505,7 +540,11 @@ onBeforeUnmount(() => {
         <form ref="formElement" class="settings-drawer__form" @submit.prevent="saveProfile">
           <div class="settings-drawer__body">
             <label class="settings-field"><span>名称</span><input ref="nameInput" v-model="draft.name" class="app-input" name="profile-name" :maxlength="MODEL_PROFILE_LIMITS.name" :readonly="!isNew" :disabled="isBusy" required></label>
-            <label class="settings-field"><span>地址</span><input v-model="draft.baseUrl" class="app-input" name="base-url" type="url" placeholder="https://api.example.com/v1" :maxlength="MODEL_PROFILE_LIMITS.url" :disabled="isBusy" required></label>
+            <label class="settings-field">
+              <span id="model-service-address">地址</span>
+              <input v-model="draft.baseUrl" class="app-input" name="base-url" type="url" placeholder="https://api.example.com/v1" :maxlength="MODEL_PROFILE_LIMITS.url" :disabled="isBusy" aria-labelledby="model-service-address" aria-describedby="model-service-protocol" required>
+              <small id="model-service-protocol">服务地址需支持 Responses API。</small>
+            </label>
             <label class="settings-field"><span>密钥</span><input v-model="draft.apiKey" class="app-input" name="api-key" type="password" autocomplete="new-password" :placeholder="draft.hasApiKey ? '已保存，留空不改' : '粘贴 API 密钥'" :maxlength="MODEL_PROFILE_LIMITS.apiKey" :disabled="isBusy" :required="isNew"></label>
             <details class="settings-disclosure"><summary>高级</summary><div class="model-advanced">
               <span class="settings-note">请求速度</span>

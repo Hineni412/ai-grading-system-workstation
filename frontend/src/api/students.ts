@@ -77,6 +77,8 @@ export interface StudentSummary {
   name: string
   class_name: string | null
   created_at: string | null
+  pinyin_initials?: string
+  pinyin_full?: string
 }
 
 interface StudentListResponse {
@@ -87,9 +89,11 @@ interface StudentListResponse {
 
 
 function isStudentSummary(value: unknown): value is StudentSummary {
+  const keys = ['id', 'student_code', 'name', 'class_name', 'created_at']
   return (
     isRecord(value) &&
-    hasExactKeys(value, ['id', 'student_code', 'name', 'class_name', 'created_at']) &&
+    (hasExactKeys(value, keys) || (hasExactKeys(value, [...keys, 'pinyin_initials', 'pinyin_full'])
+      && typeof value.pinyin_initials === 'string' && typeof value.pinyin_full === 'string')) &&
     Number.isSafeInteger(value.id) &&
     Number(value.id) > 0 &&
     typeof value.student_code === 'string' &&
@@ -346,6 +350,7 @@ export interface StudentDeleteResult extends StudentDeletionCounts {
 
 export interface StudentWorkspaceQuery {
   search?: string
+  student_id?: number | null
   class_name?: string
   page?: number
   page_size?: number
@@ -541,7 +546,8 @@ function decodeDeleteResult(value: unknown): StudentDeleteResult {
 
 function workspacePath(query: StudentWorkspaceQuery): string {
   const parameters = new URLSearchParams()
-  if (query.search?.trim()) parameters.set('search', query.search.trim())
+  if (query.student_id != null) parameters.set('student_id', String(query.student_id))
+  else if (query.search?.trim()) parameters.set('search', query.search.trim())
   if (query.class_name?.trim()) parameters.set('class_name', query.class_name.trim())
   parameters.set('page', String(query.page ?? 1))
   parameters.set('page_size', String(query.page_size ?? 100))

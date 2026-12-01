@@ -3,12 +3,14 @@ import { X } from '@lucide/vue'
 import { Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
+import StudentSearchInput from '../students/StudentSearchInput.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatClassName, sortClassNames } from '../../utils/class-label'
 import type { ResultsCenterStudent } from '../../api/results-center'
 import type { SessionSummary } from '../../api/sessions'
-import { matchesReportStudent, personalReportsApi, type PersonalReportState } from '../../api/personal-reports'
+import { personalReportsApi, type PersonalReportState } from '../../api/personal-reports'
 import { useJobStore } from '../../stores/jobs'
+import { emptyStudentSearch, matchesStudent, type StudentSearchFilter } from '../../utils/student-search'
 
 const props = defineProps<{ students: ResultsCenterStudent[]; sessions: SessionSummary[]; sessionId: number; volumeLabel?: string }>()
 const emit = defineEmits<{ close: []; submitted: [] }>()
@@ -17,7 +19,7 @@ const mode = ref('all')
 const classes = ref<string[]>([])
 const picked = ref<number[]>([])
 const exams = ref<number[]>([props.sessionId])
-const query = ref('')
+const search = ref<StudentSearchFilter>(emptyStudentSearch)
 const states = ref<Record<number, PersonalReportState[]>>({})
 const loading = ref(true)
 const submitting = ref(false)
@@ -29,7 +31,7 @@ const someClassesSelected = computed(() => !allClassesSelected.value && classNam
 const selected = computed(() => props.students.filter(s => mode.value === 'all' ||
   (mode.value === 'class' ? classes.value.includes(s.class_name || '未分班') : picked.value.includes(s.student_id))))
 const groups = computed(() => classNames.value.map(name => ({ name,
-  students: props.students.filter(s => (s.class_name || '未分班') === name && matchesReportStudent(s, query.value)) })).filter(g => g.students.length))
+  students: props.students.filter(s => (s.class_name || '未分班') === name && matchesStudent(s, search.value)) })).filter(g => g.students.length))
 const chosenExams = computed(() => props.sessions.filter(s => exams.value.includes(s.id)))
 const available = (sid: number) => selected.value.filter(s => states.value[sid]?.some(item =>
   item.student_id === s.student_id && ['current', 'stale', 'old_prompt'].includes(item.status))).length
@@ -92,7 +94,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="mode === 'pick'" class="pe-pick">
           <div class="pe-pick-toolbar">
-            <input v-model="query" class="app-input" aria-label="搜索学生" placeholder="姓名、学号、班级或拼音首字母">
+            <StudentSearchInput v-model="search" class="pe-student-search" label="搜索学生" :students="students" />
             <div class="app-selected-strip pe-chips">
               <button v-for="s in students.filter(s => picked.includes(s.student_id))" :key="s.student_id" type="button"
                 :aria-label="`移除 ${s.student_name}`" @click="picked = picked.filter(id => id !== s.student_id)">
@@ -127,7 +129,7 @@ fieldset{border:0;border-top:1px solid var(--color-border-default);padding:16px 
   gap: var(--space-2);
   margin-bottom: var(--space-2);
 }
-.pe-pick-toolbar > .app-input { width: min(16rem, 45%); min-width: 0; }
+.pe-student-search { width: min(16rem, 45%); }
 .pe-chips { flex: 1; }
 .pe-chips button {
   display: inline-flex;

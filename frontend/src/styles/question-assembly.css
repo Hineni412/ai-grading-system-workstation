@@ -295,6 +295,10 @@
 
 /* 试卷篮复用覆盖式抽屉，不参与题库与班级组卷的列宽分配。 */
 .assembly-basket[data-slot="sheet-content"] { width: min(520px, calc(100vw - 32px)); max-width: none; min-height: 0; padding: 0; gap: 0; overflow: hidden; background: var(--card); border-radius: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .assembly-basket[data-state="open"] { animation-duration: var(--duration-base); animation-timing-function: ease-in-out; }
+  .assembly-basket[data-state="closed"] { animation-duration: var(--duration-fast); animation-timing-function: ease-in-out; }
+}
 .assembly-basket__head { flex: none; display: flex; flex-direction: row; align-items: center; gap: var(--space-2); padding: var(--space-5) 60px var(--space-4) var(--space-5); border-bottom: 1px solid var(--color-border-subtle); }
 .assembly-basket__head h2 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); flex: none; }
 .assembly-basket__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-size: var(--font-size-caption); }

@@ -21,9 +21,9 @@
 
 「现状全宽条」记录选型前的位置和文案。正式页面的提示位置沿用表中推荐，当前规则见[界面样式](../../ui/STYLE.md#页面中的应用)。原型里的重试、恢复、保存、重新预检、重新选择文件和刷新备份只演示界面变化。
 
-## 现状的代码定位
+## 选型前的代码定位
 
-两张截图使用同一个 [FeedbackBanner](../../../frontend/src/components/design-system/FeedbackBanner.vue) 组件。它随所在容器展开，配色由消息类型决定。配题区域的无题说明使用另一个 [StatePanel](../../../frontend/src/components/design-system/StatePanel.vue) 组件。
+两张截图使用同一个 [FeedbackBanner](../../../frontend/src/components/design-system/FeedbackBanner.vue) 组件。选型前，提示随所在容器展开，配色由消息类型决定。配题区域的无题说明使用 [StatePanel](../../../frontend/src/components/design-system/StatePanel.vue) 组件。
 
 2026 年 11 月 17 日选型前静态检索，前端业务界面共 38 个 Vue 文件、107 处直接使用 `FeedbackBanner` 的模板位置。数量按模板标签计，一个位置可能按条件显示不同消息，也可能在列表里重复渲染。组件样例中的用法不计。
 

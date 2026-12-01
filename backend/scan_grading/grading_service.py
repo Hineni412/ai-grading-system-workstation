@@ -302,6 +302,7 @@ class GradingService:
                 answer_regions=answer_regions,
                 grading_mode=resolved_grading_mode,
                 grading_model=grading_model or "",
+                reasoning_effort=getattr(getattr(self.llm_client, "settings", None), "grading_reasoning_effort", None),
             )
             run_store = GradingRunStore(self.db.db_path)
             target_run_id = (

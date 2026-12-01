@@ -123,25 +123,31 @@ function selectLearned() {
     <p v-if="targetNames?.length" class="range-book-note">只练该{{ targetLabel || '训练目标' }}：{{ targetNames.join('、') }} <AppButton variant="ghost" @click="emit('clear-target')">改为整节</AppButton></p>
     <p v-if="purpose === 'wrong_book'" class="range-book-note">全册：全部错题（含未归属章节）；部分章节：仅所选范围。</p>
     <p class="range-stat-basis">{{ basisText }}</p>
-    <div v-for="chapter in visibleChapters" :key="chapter.id" class="range-chapter" :class="{ 'is-unlearned': selectedProgress && unlearned(chapter.order) }">
-      <div class="range-row range-row-ch">
-        <label class="range-row-label"><TCheckbox :aria-label="`选择${chapter.label}`" :checked="chapterChecked(chapter)" @change="toggleChapter(chapter)" /><span>{{ chapter.label }}<small v-if="selectedProgress && unlearned(chapter.order)" class="range-unlearned-label"> 未学</small></span></label>
-        <div class="range-tier-bar" :aria-label="tiers.map(tier => `${labels[tier]} ${chapterStats(chapter).counts[tier]} 人`).join('，')"><i v-for="tier in tiers" :key="tier" :class="`tier-${tier}`" :style="{ flexGrow: chapterStats(chapter).counts[tier] }" /></div>
-        <small class="range-count" :class="{ none: !chapterStats(chapter).total }">{{ chapterStats(chapter).total ? (chapterStats(chapter).counts.weak ? `明显薄弱 ${chapterStats(chapter).counts.weak} 人` : '') : '无作答' }}</small>
-        <AppIconButton type="button" :label="`${expanded.includes(chapter.knowledge_id) ? '收起' : '展开'}${chapter.label}`" :aria-expanded="expanded.includes(chapter.knowledge_id)" variant="secondary" size="compact" class="range-caret" @click="toggleExpanded(chapter.knowledge_id)"><ChevronDown :size="14" aria-hidden="true" /></AppIconButton>
-      </div>
-      <template v-if="expanded.includes(chapter.knowledge_id)">
-        <div v-for="section in [...chapter.sections].sort((a, b) => a.order - b.order)" :key="section.id" class="range-section">
-          <div class="range-row">
-            <label class="range-row-label"><TCheckbox :aria-label="`选择${section.label}`" :checked="rangeKeys.includes(section.knowledge_id) || rangeKeys.includes(chapter.knowledge_id)" @change="toggleSection(section.knowledge_id)" /><span>{{ section.label }}</span></label>
-            <div class="range-tier-bar" :aria-label="tiers.map(tier => `${labels[tier]} ${sectionStats(section.knowledge_id)?.counts[tier] ?? 0} 人`).join('，')"><i v-for="tier in tiers" :key="tier" :class="`tier-${tier}`" :style="{ flexGrow: sectionStats(section.knowledge_id)?.counts[tier] ?? 0 }" /></div>
-            <small class="range-count" :class="{ none: !sectionStats(section.knowledge_id)?.total }">{{ sectionStats(section.knowledge_id)?.total ? (sectionStats(section.knowledge_id)!.counts.weak ? `明显薄弱 ${sectionStats(section.knowledge_id)!.counts.weak} 人` : '') : '无作答' }}</small>
-            <AppIconButton type="button" :label="`${expanded.includes(section.knowledge_id) ? '收起' : '展开'}${section.label}`" :aria-expanded="expanded.includes(section.knowledge_id)" variant="secondary" size="compact" class="range-caret" @click="toggleExpanded(section.knowledge_id)"><ChevronDown :size="14" aria-hidden="true" /></AppIconButton>
-          </div>
-          <div v-if="expanded.includes(section.knowledge_id)" class="range-points"><div v-for="point in sectionStats(section.knowledge_id)?.points ?? []" :key="point.key"><span>{{ point.label }}</span><small>明显薄弱 {{ point.weak }} · 还不稳 {{ point.unsteady }}</small></div><p v-if="!sectionStats(section.knowledge_id)?.points.length">暂无作答观测</p></div>
+    <TransitionGroup name="fx-disclosure">
+      <div v-for="chapter in visibleChapters" :key="chapter.id" class="range-chapter" :class="{ 'is-unlearned': selectedProgress && unlearned(chapter.order) }">
+        <div class="range-row range-row-ch">
+          <label class="range-row-label"><TCheckbox :aria-label="`选择${chapter.label}`" :checked="chapterChecked(chapter)" @change="toggleChapter(chapter)" /><span>{{ chapter.label }}<small v-if="selectedProgress && unlearned(chapter.order)" class="range-unlearned-label"> 未学</small></span></label>
+          <div class="range-tier-bar" :aria-label="tiers.map(tier => `${labels[tier]} ${chapterStats(chapter).counts[tier]} 人`).join('，')"><i v-for="tier in tiers" :key="tier" :class="`tier-${tier}`" :style="{ flexGrow: chapterStats(chapter).counts[tier] }" /></div>
+          <small class="range-count" :class="{ none: !chapterStats(chapter).total }">{{ chapterStats(chapter).total ? (chapterStats(chapter).counts.weak ? `明显薄弱 ${chapterStats(chapter).counts.weak} 人` : '') : '无作答' }}</small>
+          <AppIconButton type="button" :label="`${expanded.includes(chapter.knowledge_id) ? '收起' : '展开'}${chapter.label}`" :aria-expanded="expanded.includes(chapter.knowledge_id)" variant="secondary" size="compact" class="range-caret" @click="toggleExpanded(chapter.knowledge_id)"><ChevronDown :size="14" aria-hidden="true" /></AppIconButton>
         </div>
-      </template>
-    </div>
+        <Transition name="fx-disclosure">
+          <div v-if="expanded.includes(chapter.knowledge_id)">
+            <div v-for="section in [...chapter.sections].sort((a, b) => a.order - b.order)" :key="section.id" class="range-section">
+              <div class="range-row">
+                <label class="range-row-label"><TCheckbox :aria-label="`选择${section.label}`" :checked="rangeKeys.includes(section.knowledge_id) || rangeKeys.includes(chapter.knowledge_id)" @change="toggleSection(section.knowledge_id)" /><span>{{ section.label }}</span></label>
+                <div class="range-tier-bar" :aria-label="tiers.map(tier => `${labels[tier]} ${sectionStats(section.knowledge_id)?.counts[tier] ?? 0} 人`).join('，')"><i v-for="tier in tiers" :key="tier" :class="`tier-${tier}`" :style="{ flexGrow: sectionStats(section.knowledge_id)?.counts[tier] ?? 0 }" /></div>
+                <small class="range-count" :class="{ none: !sectionStats(section.knowledge_id)?.total }">{{ sectionStats(section.knowledge_id)?.total ? (sectionStats(section.knowledge_id)!.counts.weak ? `明显薄弱 ${sectionStats(section.knowledge_id)!.counts.weak} 人` : '') : '无作答' }}</small>
+                <AppIconButton type="button" :label="`${expanded.includes(section.knowledge_id) ? '收起' : '展开'}${section.label}`" :aria-expanded="expanded.includes(section.knowledge_id)" variant="secondary" size="compact" class="range-caret" @click="toggleExpanded(section.knowledge_id)"><ChevronDown :size="14" aria-hidden="true" /></AppIconButton>
+              </div>
+              <Transition name="fx-disclosure">
+                <div v-if="expanded.includes(section.knowledge_id)" class="range-points"><div v-for="point in sectionStats(section.knowledge_id)?.points ?? []" :key="point.key"><span>{{ point.label }}</span><small>明显薄弱 {{ point.weak }} · 还不稳 {{ point.unsteady }}</small></div><p v-if="!sectionStats(section.knowledge_id)?.points.length">暂无作答观测</p></div>
+              </Transition>
+            </div>
+          </div>
+        </Transition>
+      </div>
+    </TransitionGroup>
     <button v-if="unlearnedChapters.length" type="button" class="range-unlearned-fold app-disclosure app-disclosure--caret" :aria-expanded="unlearnedOpen" @click="unlearnedOpen = !unlearnedOpen">未学章节（{{ unlearnedChapters.length }}）</button>
   </div>
 </template>
@@ -168,6 +174,6 @@ function selectLearned() {
 .range-points small,.range-points p{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:0}
 .range-unlearned-label{font-size:var(--font-size-caption);font-weight:var(--font-weight-regular);color:var(--color-text-muted)}
 .is-unlearned{opacity:.55}
-.range-unlearned-fold{display:flex;align-items:center;gap:var(--space-2);min-height:32px;border:0;background:transparent;color:var(--color-text-muted);font-size:var(--font-size-caption);cursor:pointer;padding:0}
+.range-unlearned-fold{display:flex;align-items:center;gap:var(--space-2);min-height:32px;border:0;background:transparent;color:var(--color-text-muted);font-size:var(--font-size-caption);cursor:pointer}
 input{accent-color:var(--color-accent)}
 </style>

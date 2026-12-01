@@ -157,7 +157,7 @@ function selectStage(id: ScanStageId): void {
           variant="primary" @click="selectStage('grade')">进入批改 <ArrowRight aria-hidden="true" :size="15" /></AppButton>
       </div>
     </div>
-    <p v-if="store.replacementBatch" class="scan-warning">
+    <p v-if="store.replacementBatch" class="scan-warning app-notice">
       <strong>正在准备替换答卷。</strong>旧答卷和已有成果目前仍然保留；只有点击“确认替换并开始预检”后才会永久清除。
     </p>
     <FeedbackBanner
@@ -168,7 +168,7 @@ function selectStage(id: ScanStageId): void {
       :action-label="store.busyAction ? undefined : '刷新工作区'"
       @action="store.refreshPreflight"
     />
-    <p v-else-if="store.uploadBlocker && !preflightActive" class="scan-warning" role="status">{{ store.uploadBlocker }}</p>
+    <p v-else-if="store.uploadBlocker && !preflightActive" class="scan-warning app-notice" role="status">{{ store.uploadBlocker }}</p>
     <label v-if="!uploadFrozen" class="scan-drop" :data-disabled="!store.canUploadAction(store.draftUploadAction)">
       <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
         :disabled="!store.canUploadAction(store.draftUploadAction)" @change="chooseFiles">
@@ -231,7 +231,6 @@ function selectStage(id: ScanStageId): void {
     <template v-else-if="store.preflight && !store.replacementBatch">
       <FeedbackBanner
         v-if="inputChanged"
-        class="w-fit max-w-full"
         tone="warning"
         :title="store.preflight.appended_file_count ? `${store.preflight.appended_file_count} 个新增文件待预检` : '答卷文件已变化，待重新预检'"
         description="重新预检会保留原有匹配决定。"

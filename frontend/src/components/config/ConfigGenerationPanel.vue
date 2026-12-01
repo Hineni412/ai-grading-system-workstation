@@ -545,6 +545,8 @@ function failureSeverity(category: string): 'error' | 'review' | 'pending' {
   return 'error'
 }
 
+const failureTones = { error: 'error', review: 'warning', pending: 'neutral' } as const
+
 function failureStageCopy(category: string): string {
   if (failureSeverity(category) === 'pending') return '发送前'
   if (['model_transport', 'service_config', 'model_request'].includes(category)) return '请求模型'
@@ -886,7 +888,7 @@ watch(
 
     <p
       v-if="terminal && questionBankSyncCopy && !intakeBlocked && !completeSuccess"
-      class="config-generation__retained"
+      class="config-generation__retained app-notice"
       role="status"
     >
       {{ questionBankSyncCopy }}
@@ -943,16 +945,16 @@ watch(
       <p v-if="waitingForCancel" class="config-generation__stage-detail">已收到取消请求，正在等待已发出的请求返回；当前任务尚未取消。</p>
       <p v-else-if="safeDetail" class="config-generation__stage-detail">{{ safeDetail }}</p>
       </template>
-      <details v-if="chapterTypeSummary?.chapters.length" class="config-generation__retained">
+      <details v-if="chapterTypeSummary?.chapters.length" class="config-generation__retained app-notice">
         <summary>{{ chapterTypeSummary.note }}</summary>
         <div v-for="chapter in chapterTypeSummary.chapters" :key="chapter.label">
           <p>{{ chapter.label }}已整理题型 · 新增 {{ chapter.newTypeCount }} 类 · 本次处理 {{ chapter.questionCount }} 题 · 待归类 {{ chapter.unclassifiedCount }} 题</p>
           <p v-for="type in chapter.types" :key="type.name">{{ type.name }} · {{ type.questionCount }} 题</p>
         </div>
       </details>
-      <p v-else-if="chapterTypeSummary" class="config-generation__retained" role="status">{{ chapterTypeSummary.note }}</p>
+      <p v-else-if="chapterTypeSummary" class="config-generation__retained app-notice" role="status">{{ chapterTypeSummary.note }}</p>
       <Teleport :to="intakeTeleportTarget ?? 'body'" :disabled="importLayout || intakeTeleportTarget === null">
-      <div v-if="supplementalNotes.length" class="config-generation__retained" role="status">
+      <div v-if="supplementalNotes.length" class="config-generation__retained app-notice" role="status">
         <p>以下题目可稍后在题库补判，不影响导入成绩。</p>
         <p v-for="row in supplementalNotes" :key="row.question_id">第 {{ row.question_id.replace(/^Q/, '') }} 题 · {{ row.reason }}</p>
       </div>
@@ -971,16 +973,18 @@ watch(
           <template v-else>仍有题目的入库资料未保存完整。</template>补齐后才能继续{{ importLayout ? '导入成绩' : '本场赋分' }}。
         </p>
         <div v-if="intakeErrorText || questionBankSyncCopy" class="config-generation__intake-details">
-          <AppButton variant="disclosure" size="small" :aria-expanded="intakeDetailOpen"
+          <AppButton variant="disclosure" size="small" class="app-notice-trigger" data-tone="error" :aria-expanded="intakeDetailOpen"
             @click="intakeDetailOpen = !intakeDetailOpen">{{ intakeDetailOpen ? '收起入库原因' : '查看具体原因' }}</AppButton>
-          <template v-if="intakeDetailOpen">
-            <ConfigAnalysisFailureReview v-if="intakeDetailQuestions.length" :key="job.id"
-              :source="failureSource" :question-ids="intakeDetailQuestions"
-              :asset-decisions="configStore.assetDecisions"
-              :description="intakeErrorText || questionBankSyncCopy" :question-descriptions="intakeQuestionDescriptions"
-              category="保存入库资料" severity="error" />
-            <p v-else class="config-generation__confirmed-error">{{ intakeErrorText || questionBankSyncCopy }}</p>
-          </template>
+          <Transition name="fx-disclosure">
+            <div v-if="intakeDetailOpen">
+              <ConfigAnalysisFailureReview v-if="intakeDetailQuestions.length" :key="job.id"
+                :source="failureSource" :question-ids="intakeDetailQuestions"
+                :asset-decisions="configStore.assetDecisions"
+                :description="intakeErrorText || questionBankSyncCopy" :question-descriptions="intakeQuestionDescriptions"
+                category="保存入库资料" tone="error" />
+              <p v-else class="config-generation__intake-detail app-notice app-notice-detail" data-tone="error">{{ intakeErrorText || questionBankSyncCopy }}</p>
+            </div>
+          </Transition>
         </div>
         <template v-if="canResumeIntake">
           <div v-if="uncertainLinks.length" class="config-generation__resume">
@@ -995,13 +999,13 @@ watch(
       </div>
       </Teleport>
       <p v-if="completeSuccess && templateNotice && !importLayout" class="config-generation__mapping" role="status">{{ templateNotice }}</p>
-      <p v-if="localJsonRepairs.length > 0" class="config-generation__retained" role="status">
+      <p v-if="localJsonRepairs.length > 0" class="config-generation__retained app-notice" role="status">
         本地程序已修复 {{ localJsonRepairs.length }} 个批次的 JSON（{{ localJsonRepairs.map((item) => item.batch_id).join('、') }}），未产生额外模型请求。
       </p>
-      <p v-if="localStructureRepairs.length > 0" class="config-generation__retained" role="status">
+      <p v-if="localStructureRepairs.length > 0" class="config-generation__retained app-notice" role="status">
         模型已返回；本地程序已统一 {{ localStructureRepairs.length }} 个批次的题号、小问号或步骤号（{{ localStructureRepairs.map((item) => item.batch_id).join('、') }}），无需重试，也未产生额外模型请求。
       </p>
-      <p v-if="retainedSummary" class="config-generation__retained">
+      <p v-if="retainedSummary" class="config-generation__retained app-notice">
         <strong>上一轮已成功 {{ retainedSummary.succeededQuestions }} 题</strong>
         / 共 {{ retainedSummary.totalQuestions }} 题；
         当前恢复任务：{{ statusCopy(job) }}。
@@ -1009,7 +1013,7 @@ watch(
 
       <p
         v-if="terminal && outcome === 'complete' && taxonomyReviewCount > 0"
-        class="config-generation__retained"
+        class="config-generation__retained app-notice"
         role="status"
       >
         其中 {{ taxonomyReviewCount }} 道题的知识标签需要稍后重试或人工归并；评分依据不受影响，未知词尚未写入正式标签。
@@ -1060,19 +1064,22 @@ watch(
               <span class="config-generation__failure-category" :data-severity="failureSeverity(batch.category)">
                 {{ failureCategoryCopy(batch.category) }}
               </span>
-              <AppButton variant="disclosure" size="small"
+              <AppButton variant="disclosure" size="small" class="app-notice-trigger"
+                :data-tone="failureTones[failureSeverity(batch.category)]"
                 :aria-expanded="openFailureBatch === batch.batch_id"
                 :aria-label="(openFailureBatch === batch.batch_id ? '收起' : '查看详情') + ' ' + failureQuestionLabel(batch)"
                 @click="openFailureBatch = openFailureBatch === batch.batch_id ? null : batch.batch_id">
                 {{ openFailureBatch === batch.batch_id ? '收起' : '查看详情' }}
               </AppButton>
             </div>
-            <ConfigAnalysisFailureReview v-if="openFailureBatch === batch.batch_id"
-              :key="job.id + ':' + batch.batch_id" :source="failureSource" :question-ids="batch.question_ids"
-              :asset-decisions="configStore.assetDecisions"
-              :description="batch.error" :category="failureStageCopy(batch.category)" :severity="failureSeverity(batch.category)"
-              :job-id="failureSeverity(batch.category) === 'pending' ? undefined : job.id"
-              :session-id="configStore.sessionId ?? undefined" />
+            <Transition name="fx-disclosure">
+              <ConfigAnalysisFailureReview v-if="openFailureBatch === batch.batch_id"
+                :key="job.id + ':' + batch.batch_id" :source="failureSource" :question-ids="batch.question_ids"
+                :asset-decisions="configStore.assetDecisions"
+                :description="batch.error" :category="failureStageCopy(batch.category)" :tone="failureTones[failureSeverity(batch.category)]"
+                :job-id="failureSeverity(batch.category) === 'pending' ? undefined : job.id"
+                :session-id="configStore.sessionId ?? undefined" />
+            </Transition>
           </div>
         </component>
         <div class="config-generation__failure-actions">
@@ -1095,7 +1102,7 @@ watch(
           <template v-if="scoreAllocationFailed">本地统一配分没有成功；没有发布评分依据。</template>
           <template v-else>尚未完成统一配分。</template>
         </p>
-        <p v-if="scoreAllocationError" class="config-generation__error" role="alert">
+        <p v-if="scoreAllocationError" class="config-generation__error app-notice" role="alert">
           <strong>{{ failureCategoryCopy(scoreAllocationFailureCategory) }}</strong>：
           {{ scoreAllocationError }}
         </p>
@@ -1112,7 +1119,7 @@ watch(
       </div>
       <p
         v-if="job.status === 'failed' && !completeSuccess && !outcome"
-        class="config-generation__error"
+        class="config-generation__error app-notice"
         role="alert"
       >
         <strong>评分标准生成失败。</strong>
@@ -1131,15 +1138,15 @@ watch(
       </div>
     </div>
 
-    <div v-if="syncError" class="config-generation__warning" role="alert">
+    <div v-if="syncError" class="config-generation__warning app-notice" role="alert">
       <span>任务状态暂时无法更新，已保留上次进度。</span>
       <AppButton name="重新同步" variant="secondary" @click="configStore.jobId !== null && jobStore.refresh(configStore.jobId)">重新同步</AppButton>
     </div>
-    <div v-if="editorLoadError" class="config-generation__warning" role="alert">
+    <div v-if="editorLoadError" class="config-generation__warning app-notice" role="alert">
       <span>评分依据已保存，暂时无法读取。</span>
       <AppButton name="重新读取评分依据" variant="secondary" @click="emit('reloadEditor')">重新读取评分依据</AppButton>
     </div>
-    <div v-if="requestError || submissionUnknown" class="config-generation__error" role="alert">
+    <div v-if="requestError || submissionUnknown" class="config-generation__error app-notice" role="alert">
       <span>{{ requestError || '有一次生成类请求的结果尚未确认。' }}</span>
       <AppButton
         v-if="submissionUnknown"
@@ -1308,6 +1315,7 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__job .config-generation__intake-reason { color: var(--color-text-primary); font-size: var(--font-size-dense); }
 .config-generation__intake-details { margin-block-end: var(--space-4); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__intake-details p { margin-block-start: var(--space-2); max-width: 70ch; }
+.config-generation__job .config-generation__intake-detail { padding: var(--space-3); border-radius: var(--radius-control); color: var(--app-notice-ink); }
 .config-generation__resume { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .config-generation__resume span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__body:not(.import-details-panel) { display: contents; }
@@ -1343,13 +1351,12 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 }
 .config-generation__failure-category { color: var(--color-text-secondary); }
 .config-generation__failure-category[data-severity=error],
-.config-generation__job .config-generation__confirmed-error,
-.config-generation__intake-alert .config-generation__confirmed-error { color: var(--color-danger); }
+.config-generation__job .config-generation__confirmed-error { color: var(--color-danger); }
 .config-generation__failure-category[data-severity=review],
 .config-generation__job .config-generation__uncertain > p:first-child { color: var(--color-warning); }
 .config-generation__warning,
 .config-generation__error { margin: var(--space-3) 0 0; padding: var(--space-3) var(--space-4); }
-.config-generation__warning { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); border-radius: var(--radius-control); background: var(--color-warning-subtle); }
+.config-generation__warning { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); border-radius: var(--radius-control); background: var(--color-warning-subtle); }
 .config-generation__error { border-radius: var(--radius-control); background: var(--color-danger-subtle); }
 .config-generation__error,
 .config-generation__job .config-generation__error { color: var(--color-danger); }

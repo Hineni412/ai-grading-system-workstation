@@ -38,9 +38,9 @@
 .workbench-card-acts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
 .workbench-report-line { margin: var(--space-3) 0 0; padding-top: var(--space-2); border-top: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .workbench-report-line b { color: var(--color-warning); font-weight: var(--font-weight-semibold); }
-.workbench-link-btn { border: 0; padding: 0; background: none; color: var(--color-accent); font: inherit; cursor: pointer; }
+.workbench-link-btn { border: 0; background: none; color: var(--color-accent); font: inherit; cursor: pointer; }
 .workbench-link-btn:hover { text-decoration: underline; }
-.workbench-view .workbench-footer-link.app-button { padding-left: 0; margin-top: var(--space-1); min-height: var(--control-height-small); height: auto; font-size: var(--font-size-caption); }
+.workbench-view .workbench-footer-link.app-button { margin-top: var(--space-1); min-height: var(--control-height-small); height: auto; font-size: var(--font-size-caption); }
 .workbench-insight-stats { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2); margin: var(--space-3) 0; }
 .workbench-insight-stats > div { padding: var(--space-2) 0; }
 .workbench-insight-stats > div:last-child { padding-left: var(--space-4); border-left: 1px solid var(--color-border-default); }
@@ -70,7 +70,7 @@
 .workbench-exams-table th:nth-child(5) { width: 15%; }
 .workbench-exams-table tr.is-current td { background: var(--color-accent-subtle); }
 .workbench-exams-table tr.is-current td:first-child { box-shadow: inset 3px 0 0 var(--color-accent); }
-.workbench-exams-name button { border: 0; padding: 0; background: transparent; font: inherit; font-weight: var(--font-weight-semibold); color: var(--color-text-primary); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.workbench-exams-name button { border: 0; background: transparent; font: inherit; font-weight: var(--font-weight-semibold); color: var(--color-text-primary); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .workbench-exams-name button:hover { color: var(--color-accent); }
 .workbench-table-progress { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
 .is-num .workbench-table-progress { justify-content: flex-end; }

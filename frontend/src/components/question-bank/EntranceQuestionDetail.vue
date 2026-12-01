@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
+import { ChevronDown } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { questionBankApi } from '../../api/question-bank'
 import type {
@@ -9,6 +10,7 @@ import type {
 import { useAssemblyStore } from '../../stores/assembly'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 
 const props = defineProps<{
@@ -41,6 +43,11 @@ const corrTier = ref<'A' | 'B' | null>(null)
 const corrItems = ref<EntranceCorrespondenceItem[]>([])
 const corrState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 let token = 0
+const sharedPosition = computed(() => {
+  const occurrences = props.row?.occurrences ?? []
+  const position = occurrences[0]?.position
+  return position && occurrences.every(item => item.position === position) ? position : null
+})
 const inBasket = computed(() => shownQid.value != null && assembly.draft.basket_ids.includes(shownQid.value))
 const backToReference = computed(() => shownQuestionId.value != null)
 const sameCounts = computed(() => props.row?.same_type_counts ?? null)
@@ -130,106 +137,134 @@ function displayName(name: string): string {
 </script>
 <template>
   <aside v-if="row" class="entrance-detail" aria-live="polite">
-    <h2>{{ displayName(row.name) }}<small v-if="row.type_pending"> · 题型待归类</small></h2>
-    <div class="entrance-detail__tags">
-      <span v-if="row.type_pending" class="entrance-tag is-gone">题型待归类</span>
-      <span v-for="tag in row.tags" :key="tag" class="entrance-tag" :class="{ 'is-hot': tag === 'all_years' || tag === 'high_points', 'is-new': tag === 'new_in_newest', 'is-gone': tag === 'absent_in_newest' }">{{ tagLabel(tag) }}</span>
-    </div>
-    <div v-if="row.occurrences.length > 1" class="entrance-detail__occ">
-      <button v-for="o in row.occurrences" :key="`${o.paper_id}:${o.question_id}`" type="button" :class="{ 'is-on': occ?.question_id === o.question_id }" @click="choose(o)">{{ o.year }} {{ o.position }}</button>
-    </div>
-    <header class="entrance-detail__head">
-      <h3>{{ backToReference ? shownTitle : `${occ?.year ?? ''} ${occ?.position ?? ''}` }}</h3>
-      <div class="entrance-detail__actions">
-        <AppButton v-if="backToReference" variant="ghost" size="small" @click="shownQuestionId = null">回到参照题</AppButton>
-        <AppButton variant="secondary" size="small" @click="toggleBasket">{{ inBasket ? '移出试卷篮' : '加入试卷篮' }}</AppButton>
+    <header class="entrance-detail__intro">
+      <h2>{{ displayName(row.name) }}</h2>
+      <div v-if="row.type_pending || row.tags.length" class="entrance-detail__tags">
+        <span v-if="row.type_pending" class="entrance-tag is-gone">题型待归类</span>
+        <span v-for="tag in row.tags" :key="tag" class="entrance-tag" :class="{ 'is-hot': tag === 'all_years' || tag === 'high_points', 'is-new': tag === 'new_in_newest', 'is-gone': tag === 'absent_in_newest' }">{{ tagLabel(tag) }}</span>
+      </div>
+      <div v-if="row.occurrences.length > 1" class="entrance-detail__occ" role="group" aria-label="参照题位">
+        <span v-if="sharedPosition" class="entrance-detail__meta">{{ sharedPosition }}</span>
+        <AppButton v-for="o in row.occurrences" :key="`${o.paper_id}:${o.question_id}`" variant="secondary" size="small"
+          :class="{ 'is-selected': occ?.question_id === o.question_id }" :aria-pressed="occ?.question_id === o.question_id"
+          :aria-label="`${o.year} · ${o.position}`" @click="choose(o)">
+          {{ sharedPosition ? o.year : `${o.year} · ${o.position}` }}
+        </AppButton>
+      </div>
+      <p v-else-if="!backToReference && occ" class="entrance-detail__meta">{{ occ.year }} · {{ occ.position }}</p>
+      <div v-if="backToReference" class="entrance-detail__line">
+        <h3>{{ shownTitle }}</h3>
+        <AppButton variant="ghost" size="small" @click="shownQuestionId = null">回到参照题</AppButton>
       </div>
     </header>
-    <StatePanel v-if="detailState === 'loading'" kind="loading" title="正在读取题目" />
-    <StatePanel v-else-if="detailState === 'error'" kind="error" title="题目读取失败"><AppButton @click="loadDetail">重试</AppButton></StatePanel>
-    <template v-else-if="detail">
-      <QuestionContentRenderer :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" />
-      <QuestionAnswerPreview :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
-    </template>
-    <template v-if="!backToReference && cell">
-      <h3>考查内容</h3>
-      <p class="entrance-detail__sections">
+    <StatePanel v-if="detailState === 'loading'" kind="loading" title="正在读取题目" compact />
+    <StatePanel v-else-if="detailState === 'error'" kind="error" title="题目读取失败" retry-label="重试" compact @retry="loadDetail" />
+    <QuestionContentRenderer v-else-if="detail" :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" />
+    <div v-if="shownQid != null" class="entrance-detail__actions">
+      <QuestionAnswerPreview v-if="detailState === 'ready' && detail" :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
+      <AppButton variant="secondary" size="small" @click="toggleBasket">{{ inBasket ? '移出试卷篮' : '加入试卷篮' }}</AppButton>
+    </div>
+    <section v-if="!backToReference && cell && (cell.sections.length || row.home_volume_id)" class="entrance-detail__section">
+      <header class="entrance-detail__line">
+        <h3>考查内容</h3>
+        <span v-if="row.home_volume_id" class="entrance-detail__meta">题型所属 {{ volumeLabel(row.home_volume_id) }}</span>
+      </header>
+      <p v-if="cell.sections.length" class="entrance-detail__sections">
         <span v-for="s in cell.sections" :key="s.key" class="entrance-state" :class="sectionClass(s.volume_id)">{{ s.name }}<template v-if="s.volume_id">（{{ volumeLabel(s.volume_id) }}）</template></span>
-        <small v-if="row.home_volume_id" class="entrance-detail__meta">题型属于 {{ volumeLabel(row.home_volume_id) }}</small>
       </p>
-    </template>
-    <template v-if="!backToReference">
-      <h3>同型练习题</h3>
-      <template v-if="row.kind === 'knowledge'"><p class="entrance-detail__meta">题型待归类，暂无同型题。</p></template>
+    </section>
+    <section v-if="!backToReference" class="entrance-detail__section">
+      <header class="entrance-detail__line">
+        <h3>同型练习题</h3>
+        <AppHelpTooltip v-if="row.kind === 'type'" label="同型题难度比较">
+          <p v-if="occ?.difficulty != null">参照题为 {{ occ.year }} 年{{ occ.position }}，难度 {{ occ.difficulty }}。</p>
+          <p>以所选参照题为基准，难度差在 0.8 以内记为相当。</p>
+        </AppHelpTooltip>
+      </header>
+      <p v-if="row.kind === 'knowledge'" class="entrance-detail__meta">题型待归类，暂无同型题。</p>
       <template v-else>
-        <div class="entrance-detail__tabs">
-          <button type="button" :class="{ 'is-on': sameTab === 'ordinary' }" @click="sameTab = 'ordinary'">普通试卷 {{ sameCounts?.ordinary ?? 0 }}</button>
-          <button type="button" :class="{ 'is-on': sameTab === 'entrance' }" @click="sameTab = 'entrance'">其他中考卷 {{ sameCounts?.entrance ?? 0 }}</button>
+        <div class="app-segmented entrance-detail__tabs" role="group" aria-label="同型题来源">
+          <button type="button" :aria-pressed="sameTab === 'ordinary'" @click="sameTab = 'ordinary'">普通试卷 {{ sameCounts?.ordinary ?? 0 }}</button>
+          <button type="button" :aria-pressed="sameTab === 'entrance'" @click="sameTab = 'entrance'">其他中考卷 {{ sameCounts?.entrance ?? 0 }}</button>
         </div>
-        <p class="entrance-detail__meta">难度与 {{ occ?.year }} {{ occ?.position }}（{{ occ?.difficulty ?? '待核对' }}）比较，相差不超过 0.8 记为相当。</p>
-        <StatePanel v-if="sameState === 'loading'" kind="loading" title="正在读取" />
-        <StatePanel v-else-if="sameState === 'error'" kind="error" title="读取失败"><AppButton size="small" @click="loadSame">重试</AppButton></StatePanel>
+        <StatePanel v-if="sameState === 'loading'" kind="loading" title="正在读取同型题" compact />
+        <StatePanel v-else-if="sameState === 'error'" kind="error" title="同型题读取失败" retry-label="重试" compact @retry="loadSame" />
         <ul v-else class="entrance-detail__list">
           <li v-for="item in (sameTab === 'ordinary' ? sameOrdinary : sameEntrance)" :key="item.question_id">
             <button class="app-text-action" type="button" @click="showSame(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small v-if="item.difficulty != null">（难度 {{ item.difficulty }}）</small></button>
             <span class="entrance-detail__rel" :class="relationClass(item)">{{ relationText(item) }}</span>
           </li>
-          <li v-if="!(sameTab === 'ordinary' ? sameOrdinary : sameEntrance).length" class="entrance-detail__meta">暂无同型题。</li>
         </ul>
+        <p v-if="sameState === 'ready' && !(sameTab === 'ordinary' ? sameOrdinary : sameEntrance).length" class="entrance-detail__meta">暂无同型题。</p>
       </template>
       <details class="entrance-detail__corr">
-        <summary>相近题</summary>
-        <p class="entrance-detail__meta">外地中考题按三档对应中的前两档列出，仅供浏览与人工选入。</p>
-        <button v-for="tier in (['A', 'B'] as const)" :key="tier" type="button" class="entrance-detail__corr-btn" :class="{ 'is-on': corrTier === tier }" @click="loadCorrespondence(tier)">{{ tier === 'A' ? 'A 同位同考' : 'B 同考点' }}</button>
-        <StatePanel v-if="corrState === 'loading'" kind="loading" title="正在读取" />
-        <StatePanel v-else-if="corrState === 'error'" kind="error" title="读取失败" />
-        <ul v-else-if="corrTier" class="entrance-detail__list">
+        <summary><ChevronDown :size="14" aria-hidden="true" />外地中考相近题</summary>
+        <div class="entrance-detail__actions" role="group" aria-label="相近题档位">
+          <AppButton v-for="tier in (['A', 'B'] as const)" :key="tier" variant="secondary" size="small"
+            :class="{ 'is-selected': corrTier === tier }" :aria-pressed="corrTier === tier"
+            @click="loadCorrespondence(tier)">{{ tier === 'A' ? 'A 同位同考' : 'B 同考点' }}</AppButton>
+        </div>
+        <StatePanel v-if="corrState === 'loading'" kind="loading" title="正在读取相近题" compact />
+        <StatePanel v-else-if="corrState === 'error'" kind="error" title="相近题读取失败" compact />
+        <ul v-else-if="corrTier && corrItems.length" class="entrance-detail__list entrance-detail__list--correspondence">
           <li v-for="item in corrItems" :key="item.question_id">
             <button class="app-text-action" type="button" @click="showCorrespondent(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small>（{{ item.region }} · {{ item.year }}）</small></button>
             <small class="entrance-detail__meta">{{ item.reason }}</small>
           </li>
-          <li v-if="!corrItems.length" class="entrance-detail__meta">这一档没有匹配的外地题。</li>
         </ul>
+        <p v-else-if="corrTier" class="entrance-detail__meta">这一档没有匹配的外地题。</p>
       </details>
-    </template>
+    </section>
   </aside>
   <aside v-else class="entrance-detail entrance-detail--empty">
-    <p class="entrance-detail__meta">点左侧题型或格子查看题面与同型题。</p>
+    <p class="entrance-detail__meta">选择题型或题位看题。</p>
   </aside>
 </template>
 <style scoped>
-.entrance-detail h2 { font-size: 17px; margin: 0; }
-.entrance-detail h3 { font-size: 14px; margin: 16px 0 6px; }
-.entrance-detail__meta { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.entrance-detail__tags { margin: 6px 0 2px; }
-.entrance-tag { display: inline-block; padding: 0 6px; margin: 1px 4px 1px 0; border-radius: 10px; font-size: var(--font-size-caption); line-height: 18px; background: var(--color-info-subtle); color: var(--color-info); white-space: nowrap; }
+.entrance-detail :is(h2, h3) { margin: 0; font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); overflow-wrap: anywhere; }
+.entrance-detail h2 { font-size: var(--font-size-h3); }
+.entrance-detail h3 { font-size: var(--font-size-body); }
+.entrance-detail__intro { display: grid; gap: var(--space-2); margin-block-end: var(--space-3); }
+.entrance-detail__meta { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
+.entrance-detail__tags, .entrance-detail__occ, .entrance-detail__actions, .entrance-detail__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.entrance-detail__tags { gap: var(--space-1); }
+.entrance-detail__actions { margin-block-start: var(--space-2); }
+.entrance-detail__section { margin-block-start: var(--space-3); padding-block-start: var(--space-2); border-block-start: 1px solid var(--color-border-subtle); }
+.entrance-detail__section > .entrance-detail__line { min-height: var(--control-height-small); margin-block-end: var(--space-1); }
+.entrance-tag { padding: 1px 6px; border-radius: var(--radius-control); font-size: var(--font-size-caption); background: var(--color-info-subtle); color: var(--color-info); white-space: nowrap; }
 .entrance-tag.is-hot { background: var(--color-danger-subtle); color: var(--color-danger); }
 .entrance-tag.is-new { background: var(--color-accent-subtle); color: var(--color-accent); }
-.entrance-tag.is-gone { background: var(--color-bg-subtle); color: var(--color-text-muted); }
-.entrance-detail__occ { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
-.entrance-detail__occ button { font: inherit; font-size: var(--font-size-caption); padding: 2px 8px; border: 1px solid var(--color-border-default); border-radius: 4px; background: var(--color-bg-surface); cursor: pointer; }
-.entrance-detail__occ button.is-on { border-color: var(--color-accent); color: var(--color-accent); }
-.entrance-detail__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
-.entrance-detail__head h3 { margin: 0; }
-.entrance-detail__actions { display: flex; gap: 8px; }
-.entrance-detail__sections { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 0; }
-.entrance-state { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: var(--font-size-caption); }
+.entrance-tag.is-gone { background: var(--color-bg-subtle); color: var(--color-text-secondary); }
+.entrance-detail__sections { display: flex; flex-wrap: wrap; gap: var(--space-1); align-items: center; margin: 0; }
+.entrance-state { padding: 2px var(--space-2); border-radius: var(--radius-control); font-size: var(--font-size-caption); overflow-wrap: anywhere; }
 .entrance-state.is-learned { background: var(--color-success-subtle); color: var(--color-success); }
-.entrance-state.is-partial { background: var(--color-warning-subtle); color: var(--color-warning); }
-.entrance-state.is-unlearned, .entrance-state.is-unknown { background: var(--color-bg-subtle); color: var(--color-text-muted); }
-.entrance-detail__tabs { display: flex; gap: 6px; margin-bottom: 6px; }
-.entrance-detail__tabs button { font: inherit; font-size: var(--font-size-caption); padding: 2px 10px; border: 1px solid var(--color-border-default); border-radius: 14px; background: var(--color-bg-surface); cursor: pointer; }
-.entrance-detail__tabs button.is-on { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-subtle); }
+.entrance-state.is-unlearned { background: var(--color-bg-subtle); color: var(--color-text-secondary); }
+.entrance-detail__tabs { max-width: 100%; flex-wrap: wrap; margin-block-end: var(--space-2); }
 .entrance-detail__list { list-style: none; padding: 0; margin: 0; }
-.entrance-detail__list li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--color-border-subtle); font-size: 13px; align-items: baseline; }
-.entrance-detail__list button { background: none; border: none; padding: 0; color: var(--color-accent); cursor: pointer; text-align: left; font: inherit; }
-.entrance-detail__list button small, .entrance-detail__list li > small { color: var(--color-text-secondary); }
+.entrance-detail__list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: var(--space-2); padding-block: var(--space-1); border-bottom: 1px solid var(--color-border-subtle); font-size: var(--font-size-dense); }
+.entrance-detail__list--correspondence li { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.entrance-detail__list button { min-height: var(--control-height-small); padding: var(--space-1) var(--space-2); text-align: left; overflow-wrap: anywhere; }
+.entrance-detail__list button small { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .entrance-detail__rel { white-space: nowrap; font-size: var(--font-size-caption); }
 .entrance-detail__rel.is-eq { color: var(--color-success); }
 .entrance-detail__rel.is-up { color: var(--color-danger); }
 .entrance-detail__rel.is-down { color: var(--color-info); }
-.entrance-detail__corr { margin-top: 14px; }
-.entrance-detail__corr summary { cursor: pointer; color: var(--color-accent); font-size: 13px; }
-.entrance-detail__corr-btn { margin: 6px 6px 6px 0; padding: 4px 10px; border: 1px solid var(--color-border-default); border-radius: 4px; background: none; cursor: pointer; font: inherit; font-size: var(--font-size-caption); }
-.entrance-detail__corr-btn.is-on { border-color: var(--color-accent); }
+.entrance-detail__corr { margin-block-start: var(--space-2); }
+.entrance-detail__corr summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  min-height: var(--control-height-small);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-active);
+  font-size: var(--font-size-dense);
+  cursor: pointer;
+}
+.entrance-detail__corr summary:hover { box-shadow: inset 0 0 0 1px var(--color-accent); }
+.entrance-detail__corr[open] summary svg { transform: rotate(180deg); }
+.entrance-detail__corr > .entrance-detail__meta { margin-block-start: var(--space-2); }
+.entrance-detail :is(summary, .entrance-detail__tabs button, .entrance-detail__list button):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 </style>

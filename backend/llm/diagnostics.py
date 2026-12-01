@@ -373,6 +373,13 @@ def _member(source: object, name: str) -> object | None:
     return getattr(source, name, None)
 
 
+def _requested_reasoning_effort(payload: Mapping[str, object]) -> str:
+    value = _member(payload.get("reasoning"), "effort") or payload.get("reasoning_effort")
+    if isinstance(value, str) and value in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+        return value
+    return ""
+
+
 def _content_text(value: object) -> str:
     if isinstance(value, str):
         return value
@@ -532,6 +539,9 @@ def _bounded_event_line(record: Mapping[str, object]) -> str:
     for key in ("request", "parsed_result"):
         if key in bounded:
             bounded[key] = _content_truncation(bounded[key])
+    request = safe.get("request")
+    if isinstance(request, dict) and "max_output_tokens" in request:
+        bounded["request"]["max_output_tokens"] = request["max_output_tokens"]
     if "raw_response" in bounded:
         bounded["raw_response"] = _truncate_utf8(
             bounded["raw_response"],
@@ -567,6 +577,8 @@ def _bounded_event_line(record: Mapping[str, object]) -> str:
             "request_kind",
             "protocol",
             "model",
+            "reasoning_effort",
+            "request",
             "endpoint_host",
             "workspace_module",
             "workspace_task_kind",
@@ -690,6 +702,7 @@ class JsonlDiagnosticJournal:
         event.update(
             {
                 "request": payload,
+                "reasoning_effort": _requested_reasoning_effort(kwargs),
                 "attachments": attachments,
                 "retry_limit": max(0, int(retry_limit)),
                 "retry_index": max(0, int(retry_index)),
@@ -713,6 +726,8 @@ class JsonlDiagnosticJournal:
         workspace_module: object = "",
         workspace_task_kind: object = "",
     ) -> None:
+        from .structured_output import response_contract_error
+
         raw_text = _sanitize_text(response_text(response))
         diagnostics = response_diagnostics(response)
         response_status = (
@@ -732,6 +747,8 @@ class JsonlDiagnosticJournal:
                 ) and not provider_truncated,
             )
         )
+        if (issue := response_contract_error(response)) and not provider_truncated and response_status in (None, "", "completed"):
+            parse_status, parsed_result, operations, parse_error = "schema_mismatch", None, [], issue
         event = _base_event(
             event="response",
             operation_id=operation_id,
@@ -1047,6 +1064,9 @@ class JsonlDiagnosticJournal:
         call = self.get_call(call_id) if call_id else None
         if not call or call.get("request_id") != request_id or call.get("operation_id") != operation_id:
             return None
+        if call.get("parse_status") == "schema_mismatch":
+            from .structured_output import LLMResponseFormatError
+            raise LLMResponseFormatError(call.get("parse_error") or "原返回不符合本次严格 JSON 结构。")
         raw = str(call.get("raw_response") or "")
         if not raw or len(raw) != call.get("response_chars"):
             return None
@@ -1182,6 +1202,7 @@ class JsonlDiagnosticJournal:
             "request_kind": str(call.get("request_kind") or ""),
             "protocol": str(call.get("protocol") or ""),
             "model": str(call.get("model") or ""),
+            "reasoning_effort": call.get("reasoning_effort"),
             "workspace_module": str(call.get("workspace_module") or ""),
             "workspace_task_kind": str(call.get("workspace_task_kind") or ""),
             "started_at_utc": str(call.get("started_at_utc") or ""),
@@ -1220,6 +1241,7 @@ def _merge_events(
                 "request_kind": str(event.get("request_kind") or ""),
                 "protocol": str(event.get("protocol") or ""),
                 "model": str(event.get("model") or ""),
+                "reasoning_effort": None,
                 "endpoint_host": str(event.get("endpoint_host") or ""),
                 "workspace_module": str(event.get("workspace_module") or ""),
                 "workspace_task_kind": str(event.get("workspace_task_kind") or ""),
@@ -1252,6 +1274,12 @@ def _merge_events(
             current["started_at_utc"] = str(
                 event.get("timestamp_utc") or ""
             )
+            effort = event.get("reasoning_effort")
+            request = event.get("request")
+            if isinstance(effort, str):
+                current["reasoning_effort"] = effort
+            elif isinstance(request, Mapping) and not event.get("event_truncated"):
+                current["reasoning_effort"] = _requested_reasoning_effort(request)
             attachments = event.get("attachments") or []
             current["image_count"] = (
                 len(attachments)

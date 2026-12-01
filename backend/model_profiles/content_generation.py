@@ -38,6 +38,7 @@ def resolve_content_generation_settings() -> LLMSettings | None:
             )
         ),
         policy_profile=policy_overrides_from_profile(profile),
+        config_reasoning_effort=profile.get("reasoning_effort"),
     )
 
 

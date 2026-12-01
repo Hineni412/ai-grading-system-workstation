@@ -53,7 +53,6 @@
 }
 .key-step-card__toggle {
   margin-top: var(--space-1);
-  padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
@@ -71,7 +70,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
-  padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-text-primary);

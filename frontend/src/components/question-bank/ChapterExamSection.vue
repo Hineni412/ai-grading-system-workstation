@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
+import { Maximize2 } from '@lucide/vue'
 import { computed, reactive, ref, shallowRef, watch, watchPostEffect } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 
@@ -32,7 +34,7 @@ const emit = defineEmits<{
   cell: [title: string, ids: number[]]
   readCard: [id: number]
   similar: [question: QuestionBankListItem]
-  browse: [cardKey: string]
+  browse: [cardKey: string, tier: ChapterExamCellColumn]
 }>()
 
 const TIERS: { key: ChapterExamCellColumn; label: string }[] = [
@@ -146,7 +148,7 @@ const posMax = computed(() => {
 
 function bubbleSize(count: number): string {
   if (!count || !posMax.value) return '0px'
-  return `${Math.round(8 + Math.sqrt(count / posMax.value) * 26)}px`
+  return `${Math.round(8 + Math.sqrt(count / posMax.value) * 12)}px`
 }
 
 function bucketPlace(bucket: string): string {
@@ -186,7 +188,7 @@ function selectPick(card: ChapterExamTypicalCard, index: number): void {
 }
 
 function openFull(card: ChapterExamTypicalCard): void {
-  emit('browse', card.cardKey)
+  emit('browse', card.cardKey, currentPick(card).tier)
 }
 
 const track = ref<HTMLElement | null>(null)
@@ -242,45 +244,46 @@ watchPostEffect(onCleanup => {
 })
 
 function scrollToCard(index: number): void {
-  const el = track.value?.children.item(Math.max(0, Math.min(index, typicalCards.value.length - 1)))
-  el?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' })
-}
-
-function stepCard(delta: number): void {
-  scrollToCard(activeCard.value + delta)
+  const el = track.value
+  const card = el?.children.item(index)
+  if (!el || !(card instanceof HTMLElement)) return
+  // 只滚动题卡轨道。scrollIntoView 也会移动外层报告的纵向滚动条。
+  el.scrollLeft = card.offsetLeft
+  activeCard.value = index
 }
 
 function onTrackScroll(): void {
   const el = track.value
-  if (!el || !el.children.length) return
-  const first = el.children.item(0) as HTMLElement
-  const width = first.getBoundingClientRect().width + 14
-  if (width <= 14) return
-  activeCard.value = Math.max(0, Math.min(
-    typicalCards.value.length - 1,
-    Math.round(el.scrollLeft / width),
-  ))
+  if (!el) return
+  const second = el.children.item(1) as HTMLElement | null
+  activeCard.value = second?.offsetLeft
+    ? Math.min(typicalCards.value.length - 1, Math.round(el.scrollLeft / second.offsetLeft))
+    : 0
   readVisibleCards()
 }
 
 const TIER_DIGITS: Record<string, ChapterExamCellColumn> = { '1': 'basic', '2': 'mid', '3': 'hard' }
 
-function onTrackKeydown(event: KeyboardEvent): void {
-  if (event.key === 'ArrowLeft') {
+function onTypicalKeydown(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, [contenteditable]')) return
+  const key = event.key.toLowerCase()
+  const card = typicalCards.value[activeCard.value]
+  if (!card) return
+  if (key === 'a' || key === 'd') {
     event.preventDefault()
-    stepCard(-1)
-  } else if (event.key === 'ArrowRight') {
+    const next = activeCard.value + (key === 'a' ? -1 : 1)
+    if (next < 0 || next >= typicalCards.value.length) return
+    track.value?.focus({ preventScroll: true })
+    scrollToCard(next)
+  } else if (target === track.value && (key === 'enter' || key === ' ')) {
     event.preventDefault()
-    stepCard(1)
-  } else if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault()
-    const card = typicalCards.value[activeCard.value]
-    if (card) emit('browse', card.cardKey)
+    openFull(card)
   } else {
-    const tier = TIER_DIGITS[event.key]
-    const card = typicalCards.value[activeCard.value]
-    const index = card?.row.typical.findIndex(pick => pick.tier === tier) ?? -1
-    if (tier && card && index >= 0) {
+    const tier = TIER_DIGITS[key]
+    const index = card.row.typical.findIndex(pick => pick.tier === tier)
+    if (index >= 0) {
       event.preventDefault()
       selectPick(card, index)
     }
@@ -291,17 +294,23 @@ function onTrackKeydown(event: KeyboardEvent): void {
 <template>
   <section class="cep-block cep-card" :aria-labelledby="`cep-structure-${section.id}`">
     <header class="cep-card-head">
-      <h3 :id="`cep-structure-${section.id}`" class="cep-block-title">{{ section.label }} · 命题结构</h3>
-      <p class="cep-card-sub">{{ stageSample }}　怎么考＝{{ targetLabel }}×难度档（期中＋期末合并），下方为题号分布</p>
+      <h4 :id="`cep-structure-${section.id}`" class="cep-block-title">命题结构</h4>
+      <p class="cep-card-sub">本册题库样本 · {{ stageSample }}</p>
     </header>
 
     <div class="cep-subchart">
-      <h4 class="cep-subchart-title">怎么考 <small>{{ targetLabel }}×难度档 · 期中＋期末 · 条长＝n</small></h4>
+      <div class="cep-card-title">
+        <h5 class="cep-subchart-title">怎么考 <small>期中＋期末 · 条长＝主考题数</small></h5>
+        <AppHelpTooltip label="命题结构分档口径">
+          <p>每行合计期中和期末的主考题数，分段只包含已分档的题。{{ targetLabel === '题型' ? '每道整题只按当前主题型统计。' : `每道整题只计入一个主要${targetLabel}（判定点关联最多者）。` }}点击分段查看题单。</p>
+          <p>主考至少 3 题且明显薄弱占比达到 30% 时标为「常考且薄弱」。占比的分母仅含有作答证据的学生。</p>
+        </AppHelpTooltip>
+      </div>
       <div class="cep-how">
         <div v-for="skill in section.skills" :key="skill.key ?? 'unlinked'" class="cep-how-row">
           <div class="cep-how-label">
             <span class="cep-skill-title">{{ skillName(skill) }}</span>
-            <small>n={{ skill.total }}</small>
+            <small>{{ skill.total }} 题</small>
             <small v-if="skill.home_section_label">（属 {{ skill.home_section_label }}）</small>
             <details v-if="skill.definition" class="cep-skill-definition">
               <summary :aria-label="`展开${targetLabel}定义`" />
@@ -331,17 +340,20 @@ function onTrackKeydown(event: KeyboardEvent): void {
         </div>
       </div>
       <p class="cep-legend">
-        <span class="cep-legend__label">难度档</span>
-        <i class="is-basic" />基础 1–3.9
-        <i class="is-mid" />中档 4–6.9
-        <i class="is-hard" />提高 7–10
-        <span class="cep-legend__tail">点击分段看题单</span>
+        <span><i class="is-basic" />基础 1–3.9</span>
+        <span><i class="is-mid" />中档 4–6.9</span>
+        <span><i class="is-hard" />提高 7–10</span>
       </p>
-      <p class="cep-note">n 为两阶段主考题数之和，无难度题不进入分段。{{ targetLabel === '题型' ? '每道整题只按当前主题型统计。' : `每道整题只计入一个主要${targetLabel}（判定点关联最多者）。` }}常考且薄弱＝主考 ≥3 题且明显薄弱占比 ≥30%（分母剔除证据不足的学生）。</p>
     </div>
 
     <div class="cep-subchart">
-      <h4 class="cep-subchart-title">落在第几题 <small>期中在上 · 期末在下 · 题号＝试卷位置 · 气泡面积∝题数</small></h4>
+      <div class="cep-card-title">
+        <h5 class="cep-subchart-title">落在第几题 <small>期中在上 · 期末在下</small></h5>
+        <AppHelpTooltip label="题号分布口径">
+          <p>横轴表示试卷上的题号。20+ 合并第 20 题及以后。空位表示样本未出现。横轴分段仅供找题，题型以题目标注为准。</p>
+          <p>气泡越大，题数越多。点击气泡查看对应题目。</p>
+        </AppHelpTooltip>
+      </div>
       <div class="cep-pos">
         <div class="cep-pos-bandrow" aria-hidden="true">
           <span class="cep-pos-bandcell" />
@@ -389,70 +401,76 @@ function onTrackKeydown(event: KeyboardEvent): void {
           <span v-for="bucket in POS_BUCKETS" :key="bucket" class="cep-pos-axiscell">{{ bucket }}</span>
         </div>
       </div>
-      <p class="cep-note">题号只表示试卷位置；20+ 合并第 20 题及以后。空位表示本批样本未出现；横轴分段仅供找题，不用于推定题型。</p>
     </div>
   </section>
 
-  <section v-if="typicalCards.length" class="cep-typical" :aria-labelledby="`cep-typical-${section.id}`">
-    <h4 :id="`cep-typical-${section.id}`" class="cep-typical-title">典型题 · {{ typicalCards.length }} 个常考{{ targetLabel }}</h4>
-    <div class="cep-car">
-      <div class="cep-car-ctl">
-        <button type="button" :disabled="activeCard <= 0" @click="stepCard(-1)">‹ 上一卡</button>
-        <span class="cep-car-count">{{ activeCard + 1 }} / {{ typicalCards.length }}</span>
-        <button type="button" :disabled="activeCard >= typicalCards.length - 1" @click="stepCard(1)">下一卡 ›</button>
-      </div>
-      <p class="cep-car-hint">快捷键：← → 切换题型 · 1 2 3 切换难度 · Enter 放大浏览</p>
-      <div
-        ref="track"
-        class="cep-car-track"
-        tabindex="0"
-        aria-label="典型题卡片：左右方向键切换，数字键切换难度，Enter 放大浏览"
-        @scrollend="onTrackScroll"
-        @keydown="onTrackKeydown"
-      >
-        <article v-for="card in typicalCards" :key="card.key" class="cep-qcard">
-          <header class="cep-qcard-head">
-            <b class="cep-qcard-name">{{ skillName(card.row) }}</b>
-            <small>本节第{{ card.rank }}常考 · 共 {{ card.row.total }} 题 · 出现在 {{ card.row.group_count }} 个卷组</small>
-          </header>
-          <div class="cep-qcard-tiers" role="tablist" :aria-label="`${skillName(card.row)}难度档`">
-            <button
-              v-for="(pick, index) in card.row.typical"
-              :key="pick.question_id"
-              type="button"
-              role="tab"
-              class="cep-tier-tab"
-              :class="[`is-${pick.tier}`, { 'is-on': currentPick(card) === pick }]"
-              :aria-selected="currentPick(card) === pick"
-              @click="selectPick(card, index)"
-            >{{ tierLabel(pick.tier) }}</button>
-          </div>
-          <div class="cep-qcard-body">
-            <QuestionCard
-              v-if="currentItem(card)"
-              :question="currentItem(card)!"
-              :badge-label="currentPick(card).reason ?? ''"
-              @similar="emit('similar', $event)"
-            />
-            <p v-else-if="itemStates.get(currentPick(card).question_id) === 'error'" class="cep-note">
-              典型题暂时无法读取。<AppButton variant="secondary" size="small" type="button" class="cep-inline-link" @click="emit('readCard', currentPick(card).question_id)">重试</AppButton>
-            </p>
-            <p v-else-if="itemStates.get(currentPick(card).question_id) === 'missing'" class="cep-note">题面未收录。</p>
-            <p v-else class="cep-note">正在读取典型题…</p>
-          </div>
-          <AppButton variant="secondary" size="small" type="button" class="cep-inline-link cep-qcard-more" @click="openFull(card)">放大浏览 ›</AppButton>
-        </article>
-      </div>
-      <div class="cep-car-dots">
+  <section v-if="typicalCards.length" class="cep-typical" :aria-labelledby="`cep-typical-${section.id}`" @keydown="onTypicalKeydown">
+    <header class="cep-car-head">
+      <h4 :id="`cep-typical-${section.id}`" class="cep-typical-title">典型题</h4>
+      <span class="cep-car-count">{{ activeCard + 1 }} / {{ typicalCards.length }}</span>
+      <div v-if="typicalCards.length > 1" class="cep-car-dots" role="group" aria-label="选择典型题卡片">
         <button
           v-for="(card, index) in typicalCards"
           :key="card.key"
           type="button"
-          :class="[`is-${currentPick(card).tier}`, { 'is-on': index === activeCard }]"
-          :aria-label="`跳到第${index + 1}卡：${skillName(card.row)}`"
+          :aria-current="index === activeCard ? 'true' : undefined"
+          :aria-label="`第 ${index + 1} 卡：${skillName(card.row)}`"
           @click="scrollToCard(index)"
         />
       </div>
+      <p :id="`cep-car-hint-${section.id}`" class="cep-key-hints cep-car-hint">
+        <span><kbd>A</kbd> <kbd>D</kbd> 切换{{ targetLabel }}</span>
+        <span><kbd>1–3</kbd> 切换难度</span>
+        <span><kbd>Enter</kbd> 放大浏览</span>
+      </p>
+    </header>
+    <div
+      ref="track"
+      class="cep-car-track"
+      role="group"
+      tabindex="0"
+      aria-label="典型题卡片"
+      aria-keyshortcuts="A D 1 2 3 Enter"
+      :aria-describedby="`cep-car-hint-${section.id}`"
+      @scrollend="onTrackScroll"
+    >
+      <article v-for="card in typicalCards" :key="card.key" class="cep-qcard">
+        <header class="cep-qcard-head">
+          <div class="cep-qcard-title">
+            <h5 class="cep-qcard-name">{{ skillName(card.row) }}</h5>
+            <span class="qb-badge-label">{{ currentPick(card).reason || `本节第${card.rank}常考` }}</span>
+          </div>
+          <div class="cep-qcard-actions">
+            <div class="app-segmented cep-tier-tabs" role="group" :aria-label="`${skillName(card.row)}难度档`">
+              <button
+                v-for="(pick, index) in card.row.typical"
+                :key="pick.question_id"
+                type="button"
+                :class="`is-${pick.tier}`"
+                :aria-pressed="currentPick(card) === pick"
+                @click="selectPick(card, index)"
+              >{{ tierLabel(pick.tier) }}</button>
+            </div>
+            <AppButton variant="ghost" size="small" class="cep-qcard-more" aria-haspopup="dialog" @click="openFull(card)">
+              <template #leading><Maximize2 :size="15" /></template>
+              放大浏览
+            </AppButton>
+          </div>
+        </header>
+        <div class="cep-qcard-body">
+          <QuestionCard
+            v-if="currentItem(card)"
+            :question="currentItem(card)!"
+            compact
+            @similar="emit('similar', $event)"
+          />
+          <p v-else-if="itemStates.get(currentPick(card).question_id) === 'error'" class="cep-note">
+            典型题暂时无法读取。<AppButton variant="secondary" size="small" type="button" class="cep-inline-link" @click="emit('readCard', currentPick(card).question_id)">重试</AppButton>
+          </p>
+          <p v-else-if="itemStates.get(currentPick(card).question_id) === 'missing'" class="cep-note">题面未收录。</p>
+          <p v-else class="cep-note">正在读取典型题…</p>
+        </div>
+      </article>
     </div>
   </section>
 </template>

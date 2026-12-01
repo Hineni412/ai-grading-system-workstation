@@ -118,8 +118,10 @@ watch([tab, page, () => props.targetKey, references, retryBank], async ([view, c
             <span>{{ row.session_name }} · {{ row.question_id }}</span><b>{{ scoreText(row) }}</b>
             <ChevronDown :size="16" aria-hidden="true" />
           </button>
-          <StudentExamQuestion v-if="opened === rowKey(row)" :row="row" :student-id="studentId" :volume-id="volumeId"
-            :target-key="targetKey" :steps="lossSteps.get(rowKey(row)) ?? []" :step-state="stepState" @retry-steps="retrySteps++" />
+          <Transition name="fx-disclosure">
+            <StudentExamQuestion v-if="opened === rowKey(row)" :row="row" :student-id="studentId" :volume-id="volumeId"
+              :target-key="targetKey" :steps="lossSteps.get(rowKey(row)) ?? []" :step-state="stepState" @retry-steps="retrySteps++" />
+          </Transition>
         </article>
       </template>
       <StatePanel v-else-if="bankState === 'loading'" kind="loading" title="正在读取同题型题目…" />

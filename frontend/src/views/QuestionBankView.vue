@@ -170,7 +170,7 @@ watch([() => bank.selectedQuestionId, () => bank.listState, tab], async ([id, st
 
 const jobStore = useJobStore()
 const taxonomyReview = useTaxonomyReviewStore()
-const activePaper = ref<QuestionBankPaper | null>(null)
+const activePaper = computed(() => bank.papers.find(paper => paper.id === Number(route.query.paper)) ?? null)
 const showImport = ref(false)
 const importJobs = ref<InstanceType<typeof QuestionImportJobs> | null>(null)
 const basketOpen = assemblyBasketOpen
@@ -208,8 +208,7 @@ watch([() => route.query.paper, tab, () => bank.papers], () => {
   paperReadVersion = undefined
   paperController?.abort()
   if (tab.value !== 'paper') return
-  const paper = bank.papers.find(paper => paper.id === Number(route.query.paper))
-  activePaper.value = paper ?? null
+  const paper = activePaper.value
   if (!paper) return
   const controller = new AbortController()
   paperController = controller

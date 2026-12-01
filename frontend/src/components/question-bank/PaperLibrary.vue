@@ -400,21 +400,22 @@ const reviewQuestions = computed(() => store.papers.reduce(
 const analysisComplete = computed(() => store.papers.every(paper => paper.analysis_loaded !== false))
 const analysisReadError = ref(false)
 let analysisReadVersion = 0
-const visibleAnalysisIds = computed(() => {
-  if (onlyIssues.value || progressStatus.value) return store.papers.filter(paper => paper.analysis_loaded === false).map(paper => paper.id)
+const visibleAnalysisPapers = computed(() => {
+  if (onlyIssues.value || progressStatus.value) return store.papers.filter(paper => paper.analysis_loaded === false)
   return pageFolders.value.filter(folder => !collapsedFolderKeys.value.has(folder.key) || keyword.value.trim())
-    .flatMap(folder => folder.visiblePapers).filter(paper => paper.analysis_loaded === false).map(paper => paper.id)
+    .flatMap(folder => folder.visiblePapers).filter(paper => paper.analysis_loaded === false)
 })
 async function readVisibleAnalysis(): Promise<void> {
   const version = ++analysisReadVersion
   analysisReadError.value = false
   try {
-    await store.loadPaperAnalysis(visibleAnalysisIds.value)
+    await store.loadPaperAnalysis(visibleAnalysisPapers.value.map(paper => paper.id))
   } catch {
     if (version === analysisReadVersion) analysisReadError.value = true
   }
 }
-watch(() => visibleAnalysisIds.value.join(','), () => { void readVisibleAnalysis() }, { immediate: true })
+watch(() => visibleAnalysisPapers.value.map(paper => `${paper.id}:${paper.updated_at}`).join(','),
+  () => { void readVisibleAnalysis() }, { immediate: true })
 const libraryJobs = computed(() => Object.values(jobStore.jobs)
   .filter(isQuestionBankLibraryJob)
   .sort((left, right) => right.id - left.id))
@@ -912,9 +913,10 @@ async function savePaperMetadata(): Promise<void> {
     folder_name: optional(paperDraft.value.folder_name),
     textbook_version: optional(paperDraft.value.textbook_version),
   }
-  if (await store.updatePaperMetadata(editingPaperId.value, metadata)) {
+  const saved = await store.updatePaperMetadata(editingPaperId.value, metadata)
+  if (saved) {
     closePaperEditor()
-    await store.loadPapers()
+    if (!saved.display_only) await store.loadPapers()
   }
 }
 
@@ -1051,7 +1053,7 @@ async function confirmPermanentDelete(): Promise<void> {
     <div class="paper-library__tools">
       <label class="paper-search"><span class="sr-only">搜索试卷</span><input class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材"></label>
       <div class="paper-category-chips"><button v-for="item in kindChips" :key="item.key" class="qb-filter-chip" :class="{ 'is-active': category === item.key }" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button></div>
-      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox><details class="paper-library__extra-filters"><summary>更多筛选</summary><div class="paper-library__filters">
+      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox><details class="paper-library__extra-filters fx-disclosure-popover"><summary>更多筛选</summary><div class="paper-library__filters">
       <label>
         <span>年份</span>
         <TSelect v-select-input class="app-select" v-model="year">
@@ -1166,37 +1168,48 @@ async function confirmPermanentDelete(): Promise<void> {
             <span class="paper-folder__count">{{ folder.papers.length }} 份</span>
           </button>
         </div>
-        <div v-if="!collapsedFolderKeys.has(folder.key) || keyword.trim()" class="paper-library__grid">
-          <article
-            v-for="paper in folder.visiblePapers"
-            :key="paper.id"
-            class="paper-card"
-            :class="{ 'is-selected': isPaperSelected(paper.id), 'is-current': activePaperId === paper.id }"
-          >
-        <div class="paper-card__body">
-          <div class="paper-card__row">
-            <TCheckbox class="paper-card__check" @click.stop :checked="isPaperSelected(paper.id)" :aria-label="`选择${paper.title || `试卷 ${paper.id}`}`" @change="checked => onPaperSelectChange(paper.id, checked)"></TCheckbox>
-            <div class="paper-card__text"><h2 class="paper-card__name"><AppIconButton size="compact" v-if="paper.can_be_exam_reference || paper.is_exam_reference" type="button" class="paper-card__star" :class="{ 'is-on': paper.is_exam_reference }" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null" :label="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" :title="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" @click.stop="toggleReference(paper)"><Star :size="14" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" /></AppIconButton><button type="button" class="paper-card__title app-text-action" :title="paperFullTitle(paper)" :aria-label="paperFullTitle(paper)" @click="emit('open', paper)">{{ paperShortName(paper) }}</button></h2>
-              <div class="paper-card__compact-meta"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></div>
-              <span v-if="paper.analysis_loaded === false" class="paper-card__statuses" title="正在读取分析进度">读取中…</span>
-              <div v-else class="paper-card__statuses">
-                <StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 题判定点待审`" />
-                <span v-if="paper.skill_unlinked_question_count && paper.is_entrance_exam" class="paper-card__optional" :title="`${paper.skill_unlinked_question_count} 道题有过程判定点，但整题尚无直接关键步骤关联。此数只统计直接关联。中考关键步骤为选填，不计入需处理；步骤诊断仍优先使用直接关联，缺少时使用前置关联。`">{{ paper.skill_unlinked_question_count }} 题无直接关联 · 选填</span>
-                <StatusBadge v-else-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 题无直接关键步骤`" title="按整题没有直接关键步骤关联统计；已有前置关联继续使用，具体必补缺口见“处理结果”。" />
-                <span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="paper-card__complete">✓ 基础完整</span>
-                <StatusBadge v-else-if="!paper.criteria_needs_review_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 题基础未完成` : '暂无题'" />
+        <Transition name="fx-disclosure">
+          <div v-if="!collapsedFolderKeys.has(folder.key) || keyword.trim()" class="paper-library__grid">
+            <article
+              v-for="paper in folder.visiblePapers"
+              :key="paper.id"
+              class="paper-card"
+              :class="{ 'is-selected': isPaperSelected(paper.id), 'is-current': activePaperId === paper.id }"
+            >
+              <div class="paper-card__body">
+                <TCheckbox class="paper-card__check" @click.stop :checked="isPaperSelected(paper.id)" :aria-label="`选择${paper.title || `试卷 ${paper.id}`}`" @change="checked => onPaperSelectChange(paper.id, checked)" />
+                <h2 class="paper-card__name">
+                  <AppIconButton v-if="paper.can_be_exam_reference || paper.is_exam_reference" size="compact" type="button" class="paper-card__star"
+                    :class="{ 'is-on': paper.is_exam_reference }" :aria-pressed="Boolean(paper.is_exam_reference)" :disabled="referenceBusy !== null"
+                    :label="`${paper.is_exam_reference ? '取消深圳中考参照' : '设为深圳中考参照'}：${paperFullTitle(paper)}`" @click.stop="toggleReference(paper)">
+                    <Star :size="14" :fill="paper.is_exam_reference ? 'currentColor' : 'none'" aria-hidden="true" />
+                  </AppIconButton>
+                  <button type="button" class="paper-card__title app-text-action" :title="paperFullTitle(paper)" :aria-label="paperFullTitle(paper)" @click="emit('open', paper)">
+                    <span class="paper-card__title-label">{{ paperShortName(paper) }}</span>
+                  </button>
+                </h2>
+                <footer class="paper-card__actions" aria-label="试卷资料操作">
+                  <AppIconButton size="compact" class="paper-card__edit" :label="`编辑信息：${paper.title || `试卷 ${paper.id}`}`" title="编辑信息" @click="editPaper(paper)"><Pencil :size="15" aria-hidden="true" /></AppIconButton>
+                  <AppIconButton size="compact" class="paper-card__delete" :disabled="permanentDeleteState === 'loading' || permanentDeleteState === 'working'" :label="`永久删除${paper.title || `试卷 ${paper.id}`}`" title="删除试卷" @click="requestPermanentDelete(paper)"><Trash2 :size="15" aria-hidden="true" /></AppIconButton>
+                </footer>
+                <div class="paper-card__compact-meta">
+                  <PaperTags :paper="paper" />
+                  <span>{{ paper.question_count }} 题</span>
+                  <span v-if="paper.analysis_loaded === false" title="正在读取分析进度">读取中…</span>
+                  <template v-else>
+                    <StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 题判定点待审`" />
+                    <span v-if="paper.skill_unlinked_question_count && paper.is_entrance_exam" :title="`${paper.skill_unlinked_question_count} 道题有过程判定点，但整题尚无直接关键步骤关联。此数只统计直接关联。中考关键步骤为选填，不计入需处理；步骤诊断仍优先使用直接关联，缺少时使用前置关联。`">{{ paper.skill_unlinked_question_count }} 题无直接关联 · 选填</span>
+                    <StatusBadge v-else-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 题无直接关键步骤`" title="按整题没有直接关键步骤关联统计；已有前置关联继续使用，具体必补缺口见“处理结果”。" />
+                    <span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="paper-card__complete">✓ 基础完整</span>
+                    <StatusBadge v-else-if="!paper.criteria_needs_review_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 题基础未完成` : '暂无题'" />
+                  </template>
+                </div>
+                <p v-if="paperStatusLines.get(paper.id)?.live" class="paper-card__live" role="status">{{ paperStatusLines.get(paper.id)?.live }}</p>
+                <ul v-if="paper.analysis_loaded !== false && paperStatusLines.get(paper.id)?.leftovers.length" class="paper-card__leftovers"><li v-for="line in paperStatusLines.get(paper.id)?.leftovers" :key="line">{{ line }}</li></ul>
               </div>
-            </div>
-            <footer class="paper-card__actions" aria-label="试卷资料操作">
-              <AppIconButton size="compact" class="paper-card__edit" :label="`编辑信息：${paper.title || `试卷 ${paper.id}`}`" title="编辑信息" @click="editPaper(paper)"><Pencil :size="15" aria-hidden="true" /></AppIconButton>
-              <AppIconButton size="compact" class="paper-card__delete" :disabled="permanentDeleteState === 'loading' || permanentDeleteState === 'working'" :label="`永久删除${paper.title || `试卷 ${paper.id}`}`" title="删除试卷" @click="requestPermanentDelete(paper)"><Trash2 :size="15" aria-hidden="true" /></AppIconButton>
-            </footer>
+            </article>
           </div>
-          <p v-if="paperStatusLines.get(paper.id)?.live" class="paper-card__live" role="status">{{ paperStatusLines.get(paper.id)?.live }}</p>
-          <ul v-if="paper.analysis_loaded !== false && paperStatusLines.get(paper.id)?.leftovers.length" class="paper-card__leftovers"><li v-for="line in paperStatusLines.get(paper.id)?.leftovers" :key="line">{{ line }}</li></ul>
-        </div>
-          </article>
-        </div>
+        </Transition>
       </section>
     </div>
 
@@ -1689,9 +1702,7 @@ async function confirmPermanentDelete(): Promise<void> {
   border: none;
   color: inherit;
   cursor: pointer;
-  display: inline;
   font: inherit;
-  padding: 0;
   text-align: left;
   overflow-wrap: anywhere;
 }
@@ -2347,7 +2358,7 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-batch-bar.is-active { box-shadow: none; }
 .paper-folders { display: block; gap: 0; flex: 1; min-height: 0; overflow-y: auto; }
 .paper-folder { display: block; gap: 0; }
-.paper-folder__head { padding: 10px 12px 4px; gap: 6px; min-height: 0; border: 0; border-radius: 0; background: transparent; }
+.paper-folder__head { padding: var(--space-2) var(--space-3) var(--space-1); gap: 6px; min-height: 0; border: 0; border-radius: 0; background: transparent; }
 .paper-folder__check { padding: 0; align-self: auto; }
 .paper-folder__header { gap: 6px; font-size: var(--font-size-caption); min-width: 0; min-height: 0; flex-wrap: nowrap; padding: 0; }
 .paper-folder__header strong { font-weight: var(--font-weight-semibold); }
@@ -2355,33 +2366,27 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-folder__count { font-size: var(--font-size-caption); margin-left: auto; }
 .paper-folder__chevron { width: 12px; height: 12px; }
 .paper-library__grid { display: grid; grid-template-columns: minmax(0,1fr); gap: 0; }
-.paper-card { position: relative; display: block; padding: 8px 10px 8px 12px; border: 0; border-left: 3px solid transparent; border-radius: 0; background: transparent; box-shadow: none; }
+.paper-card { position: relative; display: block; padding: var(--space-1) 10px var(--space-1) var(--space-3); border: 0; border-left: 3px solid transparent; border-radius: 0; background: transparent; box-shadow: none; }
 .paper-card.is-current { border-left-color: var(--color-accent); background: var(--color-accent-subtle); }
 .paper-card.is-selected { border-left-color: var(--color-accent); box-shadow: none; }
 .paper-card:hover { background: var(--color-bg-subtle); transform: none; box-shadow: none; }
-.paper-card__body { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; gap: 4px; padding: 0; }
-.paper-card__row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; min-width: 0; gap: 8px; align-items: start; }
+.paper-card__body { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-width: 0; gap: var(--space-1) var(--space-2); padding: 0; align-items: start; }
 .paper-card__check { padding: 4px 0 0; }
 .paper-card__check input, .paper-folder__check input { width: 12px; height: 12px; }
-.paper-card__text { flex: 1; min-width: 0; }
-.paper-card h2 { margin: 0; font-size: var(--font-size-dense); line-height: 1.5; }
-.paper-card__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 100%; min-width: 0; min-height: 0; padding: 0; white-space: normal; overflow: hidden; overflow-wrap: anywhere; font-weight: var(--font-weight-medium); }
-.paper-card__compact-meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--color-text-muted); font-size: var(--font-size-caption); white-space: nowrap; }
-.paper-card__compact-meta > span { overflow-wrap: normal; }
-.paper-card h2.paper-card__name { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.paper-card h2.paper-card__name .paper-card__title { flex: 1; min-width: 0; text-align: left; }
+.paper-card h2.paper-card__name { display: flex; align-items: center; gap: var(--space-1); min-width: 0; margin: 0; overflow: visible; font-size: var(--font-size-dense); line-height: var(--line-height-tight); }
+.paper-card__title { flex: 1; min-width: 0; min-height: var(--space-6); padding: 2px 0; white-space: normal; font-weight: var(--font-weight-medium); }
+.paper-card__title-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.paper-card__compact-meta, .paper-card__live, .paper-card__leftovers { grid-column: 2 / -1; }
+.paper-card__compact-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.paper-card__compact-meta :deep(.status-badge) { font-size: inherit; }
 .paper-card__star { flex: none; }
 .paper-card__star.is-on { --color-text-secondary: var(--color-warning); }
-.paper-card__statuses { display: flex; flex-wrap: wrap; gap: 3px 8px; align-items: center; margin-top: 4px; }
-.paper-card__statuses :deep([data-slot='badge']) { font-size: var(--font-size-caption); padding: 1px 5px; }
-.paper-card__optional { color: var(--color-text-muted); font-size: var(--font-size-caption); }
-.paper-card__complete { color: var(--color-success); font-size: var(--font-size-caption); }
+.paper-card__complete { color: var(--color-success); }
 .paper-card footer { display: flex; gap: 2px; padding: 0; margin: 0; border: 0; }
 .paper-card__delete { color: var(--color-danger); }
 .paper-library__filters { grid-template-columns: minmax(0,1fr); }
 .paper-library__tools { --app-control-height: var(--control-height-small); }
-.paper-card__compact-meta { gap: 5px; font-size: var(--font-size-caption); }
-.paper-card__live, .paper-card__leftovers { font-size: var(--font-size-caption); margin: 2px 0 0 18px; }
+.paper-card__live, .paper-card__leftovers { margin: 0; }
 .paper-library__pagination { padding: 8px 12px; border-top: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); flex-wrap: nowrap; gap: 8px; }
 .paper-library__pagination .app-button { --app-control-height: var(--control-height-small); --app-control-font: var(--font-size-caption); --app-control-padding: 10px; }
 .paper-trash-row { display: flex; gap: 12px; flex-wrap: wrap; padding: 12px; border-bottom: 1px solid var(--color-border-default); }

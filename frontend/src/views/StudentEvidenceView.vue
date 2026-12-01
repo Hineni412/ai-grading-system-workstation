@@ -315,23 +315,25 @@ onBeforeUnmount(() => {
               @click="openQuestionPanel(question.bankQuestionId)"
             >原题</button>
           </div>
-          <ul v-if="expandedQuestions.includes(`${session.sessionId}:${question.questionId}`)">
-            <li v-for="row in question.rows" :key="row.key">
-              <span class="student-evidence__question-student"><b>{{ row.studentName }}</b><small>{{ row.studentCode }}</small></span>
-              <span>{{ formatScore(row.scoreAwarded) }} / {{ formatScore(row.fullScore) }}</span>
-              <span class="student-evidence__question-reason">{{ row.reason || '—' }}<br><small>{{ row.assessment }}</small></span>
-              <button
-                v-if="row.evidenceUrl"
-                type="button"
-                class="student-evidence__thumb"
-                :aria-label="`放大查看 ${row.studentName} ${row.questionId} 的作答图像`"
-                @click="openPreview(row.evidenceUrl, `${row.studentName} · ${row.questionId}`)"
-              >
-                <img :src="row.evidenceUrl" :alt="`${row.studentName} ${row.questionId} 作答图像`" loading="lazy">
-              </button>
-              <span v-else>—</span>
-            </li>
-          </ul>
+          <Transition name="fx-disclosure">
+            <ul v-if="expandedQuestions.includes(`${session.sessionId}:${question.questionId}`)">
+              <li v-for="row in question.rows" :key="row.key">
+                <span class="student-evidence__question-student"><b>{{ row.studentName }}</b><small>{{ row.studentCode }}</small></span>
+                <span>{{ formatScore(row.scoreAwarded) }} / {{ formatScore(row.fullScore) }}</span>
+                <span class="student-evidence__question-reason">{{ row.reason || '—' }}<br><small>{{ row.assessment }}</small></span>
+                <button
+                  v-if="row.evidenceUrl"
+                  type="button"
+                  class="student-evidence__thumb"
+                  :aria-label="`放大查看 ${row.studentName} ${row.questionId} 的作答图像`"
+                  @click="openPreview(row.evidenceUrl, `${row.studentName} · ${row.questionId}`)"
+                >
+                  <img :src="row.evidenceUrl" :alt="`${row.studentName} ${row.questionId} 作答图像`" loading="lazy">
+                </button>
+                <span v-else>—</span>
+              </li>
+            </ul>
+          </Transition>
         </div>
       </article>
     </template>

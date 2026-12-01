@@ -223,10 +223,147 @@
   to { opacity: 1; transform: scale(1); }
 }
 
+@keyframes fx-popover-out {
+  to { opacity: 0; transform: scale(0.96); }
+}
+
 /* reka Popover 内容由 --reka-popover-content-transform-origin 给出触发点方位 */
 .fx-popover {
-  animation: fx-popover-in var(--duration-base) var(--ease-out) backwards;
+  animation: fx-popover-in var(--duration-base) ease-in-out backwards;
   transform-origin: var(--reka-popover-content-transform-origin, 50% 0);
+}
+
+.fx-popover[data-state='closed'] {
+  animation: fx-popover-out var(--duration-fast) ease-in-out forwards;
+}
+
+/* 原位开合让周围内容随高度移动，浮层沿用触发点的位置。 */
+@media screen and (prefers-reduced-motion: no-preference) {
+  @supports selector(details::details-content) {
+    details::details-content {
+      --disclosure-duration: var(--duration-fast);
+    }
+
+    details[open]::details-content {
+      --disclosure-duration: var(--duration-base);
+    }
+
+    details:not([open])::details-content {
+      interactivity: inert;
+    }
+
+    details.fx-disclosure-popover::details-content {
+      opacity: 0;
+      transition:
+        opacity var(--disclosure-duration) ease-in-out,
+        content-visibility var(--disclosure-duration) allow-discrete;
+    }
+
+    details.fx-disclosure-popover[open]::details-content {
+      opacity: 1;
+    }
+  }
+
+  @supports (interpolate-size: allow-keywords) {
+    details:not(.fx-disclosure-popover)::details-content {
+      display: flow-root;
+      block-size: 0;
+      overflow: clip;
+      interpolate-size: allow-keywords;
+      transition:
+        block-size var(--disclosure-duration) ease-in-out,
+        content-visibility var(--disclosure-duration) allow-discrete,
+        overflow var(--disclosure-duration) step-start allow-discrete;
+    }
+
+    details:not(.fx-disclosure-popover)[open]::details-content {
+      block-size: auto;
+      overflow: visible;
+      transition-timing-function: ease-in-out, ease, step-end;
+    }
+
+    /* 按需渲染的原生折叠正文等高度收拢后再卸载。 */
+    .fx-disclosure-retain-leave-active { transition: opacity var(--duration-fast) step-end; }
+    .fx-disclosure-retain-leave-to { opacity: 0; }
+
+    .fx-disclosure-enter-active { --disclosure-duration: var(--duration-base); }
+    .fx-disclosure-leave-active { --disclosure-duration: var(--duration-fast); }
+
+    :is(.fx-disclosure-enter-active, .fx-disclosure-leave-active):not(tr),
+    :is(.fx-disclosure-enter-active, .fx-disclosure-leave-active):where(tr) > td > .fx-disclosure-cell {
+      min-block-size: 0;
+      overflow: clip;
+      interpolate-size: allow-keywords;
+      transition-property: block-size, padding-block, margin-block, border-block-width;
+      transition-duration: var(--disclosure-duration);
+      transition-timing-function: ease-in-out;
+    }
+
+    :is(.fx-disclosure-enter-from, .fx-disclosure-leave-to):not(tr),
+    :is(.fx-disclosure-enter-from, .fx-disclosure-leave-to):where(tr) > td > .fx-disclosure-cell {
+      /* 局部样式仍定义完全展开时的高度和留白。 */
+      block-size: 0 !important;
+      padding-block: 0 !important;
+      margin-block: 0 !important;
+      border-block-width: 0 !important;
+    }
+
+    :is(.fx-disclosure-enter-active, .fx-disclosure-leave-active):where(tr) {
+      transition: opacity var(--disclosure-duration) ease-in-out;
+    }
+
+    :is(.fx-disclosure-enter-from, .fx-disclosure-leave-to):where(tr) { opacity: 0; }
+    .fx-disclosure-move { transition: transform var(--duration-base) ease-in-out; }
+
+    .fx-disclosure-clamp {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: none;
+      max-block-size: max-content;
+      overflow: clip;
+      interpolate-size: allow-keywords;
+      transition:
+        max-block-size var(--duration-base) ease-in-out,
+        -webkit-line-clamp var(--duration-base) step-start allow-discrete;
+    }
+
+    :is(.fx-disclosure-clamp.is-clamped, details:not([open]) > summary .fx-disclosure-clamp) {
+      max-block-size: calc(var(--disclosure-lines) * 1lh + var(--disclosure-inset, 0px));
+      transition-duration: var(--duration-fast);
+      transition-timing-function: ease-in-out, step-end;
+    }
+  }
+
+  .fx-disclosure-popover-enter-active { transition: opacity var(--duration-base) ease-in-out; }
+  .fx-disclosure-popover-leave-active { transition: opacity var(--duration-fast) ease-in-out; }
+  .fx-disclosure-popover-enter-from, .fx-disclosure-popover-leave-to { opacity: 0; }
+  .fx-disclosure-leave-active, .fx-disclosure-popover-leave-active { interactivity: inert; }
+}
+
+:is(.fx-disclosure-clamp.is-clamped, details:not([open]) > summary .fx-disclosure-clamp) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--disclosure-lines);
+  overflow: hidden;
+}
+
+/* 表格行的高度由单元格内容决定，过渡时收拢单元格里的正文。 */
+.fx-disclosure-row > td:has(> .fx-disclosure-cell) {
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-button__chevron,
+  button.app-disclosure--caret::before,
+  .app-disclosure-label::before {
+    transition: transform var(--duration-fast) ease-in-out;
+  }
+
+  [aria-expanded='true'] .app-button__chevron,
+  button.app-disclosure--caret[aria-expanded='true']::before,
+  button[aria-expanded='true'] .app-disclosure-label::before {
+    transition-duration: var(--duration-base);
+  }
 }
 
 @media (hover: hover) {
@@ -278,6 +415,7 @@
   .fx-drawer-right,
   .fx-dialog,
   .fx-popover,
+  .fx-popover[data-state='closed'],
   .fx-lift,
   .state-panel__skeleton {
     animation: none !important;

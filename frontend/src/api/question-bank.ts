@@ -318,6 +318,7 @@ export interface QuestionBankPaperMetadataResult
   extends QuestionBankPaperMetadataInput {
   id: number
   updated_at: string
+  display_only: boolean
 }
 
 export interface QuestionBankPaperPermanentDeleteSelection {
@@ -1166,6 +1167,7 @@ function isQuestionBankPaperMetadataResult(
       'folder_name',
       'textbook_version',
       'updated_at',
+      'display_only',
     ]) &&
     isPositiveInteger(value.id) &&
     typeof value.title === 'string' &&
@@ -1179,6 +1181,7 @@ function isQuestionBankPaperMetadataResult(
     isNullableString(value.semester) &&
     isNullableString(value.folder_name) &&
     isNullableString(value.textbook_version) &&
+    typeof value.display_only === 'boolean' &&
     typeof value.updated_at === 'string' &&
     value.updated_at.trim().length > 0
   )
@@ -2819,15 +2822,6 @@ export const questionBankApi = {
       return value as unknown as EssayCatalog
     } })
   },
-  saveEssayTasks(id: number, revision: string, parts: EssayPart[]) {
-    return apiClient.request(`/api/question-bank/questions/${id}/essay-tasks`, { method: 'PUT',
-      body: { expected_revision: revision, parts }, decode: decodeQuestionWriteResult })
-  },
-  replaceQuestionTypes(questionId: number, revision: string, primaryTypeKey: string, secondaryTypeKeys: string[]) {
-    return apiClient.request(`/api/question-bank/questions/${questionId}/question-types`, { method: 'PUT',
-      body: { expected_revision: revision, primary_type_key: primaryTypeKey, secondary_type_keys: secondaryTypeKeys },
-      decode: decodeQuestionWriteResult })
-  },
   repairPreview(kind: QuestionRepairKind, signal?: AbortSignal): Promise<QuestionRepairPreview> {
     return apiClient.request(`/api/question-bank/repair-preview?kind=${kind}`,
       { decode: decodeRepairPreview, signal, timeoutMs: 60_000 })
@@ -3141,31 +3135,6 @@ export const questionBankApi = {
         signal,
       },
     )
-  },
-
-  replaceTags(
-    questionId: number,
-    expectedRevision: string,
-    tags: QuestionBankTag[],
-    signal?: AbortSignal,
-  ): Promise<QuestionBankWriteResult> {
-    if (
-      !isPositiveInteger(questionId) ||
-      !isRevision(expectedRevision) ||
-      tags.length > 100 ||
-      !tags.every(isQuestionBankTag)
-    ) {
-      throw new Error('Invalid question tag write')
-    }
-    return apiClient.request(`/api/question-bank/questions/${questionId}/tags`, {
-      method: 'PUT',
-      body: {
-        expected_revision: expectedRevision,
-        tags,
-      },
-      decode: decodeQuestionWriteResult,
-      signal,
-    })
   },
 
   softDelete(

@@ -57,6 +57,7 @@ def grading_config_fingerprint(
     answer_regions: Sequence[Mapping[str, Any]],
     grading_mode: object,
     grading_model: object,
+    reasoning_effort: str | None = None,
 ) -> str:
     """对影响批改结果的配置做稳定哈希；并发/RPM 等运行参数不参与。"""
     from backend.question_id_contract import canonicalize_question_document
@@ -75,6 +76,8 @@ def grading_config_fingerprint(
         "grading_mode": str(grading_mode),
         "grading_model": str(grading_model or ""),
     }
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     encoded = json.dumps(
         payload,
         ensure_ascii=False,

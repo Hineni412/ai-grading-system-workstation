@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from backend.llm.structured_output import STRING, strict_format
 from question_bank.database.schema import connect
 from question_bank.services.ai_tagging_service import classify_tagging_error
 from question_bank.services.question_write_service import refresh_question_content_source
@@ -104,7 +105,7 @@ class AnswerDraftService:
             "解答题给关键结论）；analysis 写清解题步骤。"
             "如果题目信息不足、无法给出可靠答案，answer 填空字符串。"
         )
-        payload = self._client.json_from_text(prompt)
+        payload = self._client.json_from_text(prompt, response_format=strict_format("answer_draft", answer=STRING, analysis=STRING))
         answer = str((payload or {}).get("answer") or "").strip()
         analysis = str((payload or {}).get("analysis") or "").strip()
         if not answer:

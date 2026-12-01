@@ -63,6 +63,7 @@ export const useStudentRosterStore = defineStore('student-roster', () => {
   const errorMessage = ref('')
   const noticeMessage = ref('')
   const search = ref('')
+  const searchStudentId = ref<number | null>(null)
   const className = ref('')
   const page = ref(1)
   const pageSize = ref(50)
@@ -110,6 +111,7 @@ export const useStudentRosterStore = defineStore('student-roster', () => {
     try {
       const result = await api.getWorkspace({
         search: search.value,
+        student_id: searchStudentId.value,
         class_name: className.value,
         page: page.value,
         page_size: pageSize.value,
@@ -318,6 +320,7 @@ export const useStudentRosterStore = defineStore('student-roster', () => {
     errorMessage,
     noticeMessage,
     search,
+    searchStudentId,
     className,
     page,
     pageSize,

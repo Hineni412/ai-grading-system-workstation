@@ -273,7 +273,7 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
       <progress v-if="!importLayout" aria-label="上传并拆题进度" />
       <span>{{ uploadMethod === 'whole_paper' ? '正在处理整卷识读，请保持页面打开…' : '正在上传并拆题，请保持页面打开…' }}</span>
     </div>
-    <p v-if="source && source.questions.length === 0" class="config-source__empty" role="status">
+    <p v-if="source && source.questions.length === 0" class="config-source__empty app-notice" role="status">
       未识别到题目。当前来源已接收，可以选择更换文件。
     </p>
   </section>

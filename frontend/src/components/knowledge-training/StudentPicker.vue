@@ -12,12 +12,16 @@ import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { formatClassName as classLabel } from '../../utils/class-label'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
-const props = withDefaults(defineProps<{ diagnosis: TrainingReadDiagnosis | null; classes?: string[]; selectedClass?: string;
+import StudentSearchInput from '../students/StudentSearchInput.vue'
+import type { StudentSummary } from '../../api/students'
+import { emptyStudentSearch, matchesStudent, withRosterPinyin, type StudentSearchFilter } from '../../utils/student-search'
+
+const props = withDefaults(defineProps<{ diagnosis: TrainingReadDiagnosis | null; roster: StudentSummary[]; classes?: string[]; selectedClass?: string;
   scoreMin?: number | null; scoreMax?: number | null; tiers?: Map<string, StandingTier> }>(), { selectedClass: '', scoreMin: null, scoreMax: null })
 const selected = defineModel<string[]>({ required: true })
 const emit = defineEmits<{ 'show-student': [student: TrainingReadStudent]; 'select-class': [name: string];
   'score-range': [min: number | null, max: number | null]; filtered: [ids: string[]] }>()
-const search = ref('')
+const search = ref<StudentSearchFilter<string>>(emptyStudentSearch)
 const onlyWeak = ref(false)
 const tierFilter = ref<StandingTier[]>([])
 const tierOptions = ['top', 'upper', 'lower', 'support'] as const
@@ -58,10 +62,9 @@ function compareIdentity(left: TrainingReadStudent, right: TrainingReadStudent) 
     || left.student_code.localeCompare(right.student_code, 'zh-CN', { numeric: true })
     || left.student_id.localeCompare(right.student_id)
 }
-const filtered = computed(() => (props.diagnosis?.students ?? []).filter(student => {
+const scopedStudents = computed(() => withRosterPinyin<TrainingReadStudent>(props.diagnosis?.students ?? [], props.roster).filter(student => {
   const score = currentScore(student)
   return (!props.selectedClass || student.class_id === props.selectedClass)
-    && (!search.value.trim() || (student.student_name + ' ' + student.student_code).includes(search.value.trim()))
     && (!onlyWeak.value || (counts.value.get(student.student_id) ?? 0) > 0)
     && (!tierFilter.value.length || tierFilter.value.includes(props.tiers?.get(student.student_id) as StandingTier))
     && (props.scoreMin == null || (score != null && score >= props.scoreMin))
@@ -73,6 +76,7 @@ const filtered = computed(() => (props.diagnosis?.students ?? []).filter(student
   if (sort.value === 'scoreDesc') return (currentScore(right) ?? -1) - (currentScore(left) ?? -1) || compareIdentity(left, right)
   return compareIdentity(left, right)
 }))
+const filtered = computed(() => scopedStudents.value.filter(student => matchesStudent(student, search.value)))
 watch(filtered, list => emit('filtered', list.map(student => student.student_id)), { immediate: true })
 const rosterGroups = computed(() => {
   if (sort.value !== 'class') return [{ cls: '', showClass: true, list: filtered.value }]
@@ -142,7 +146,7 @@ function codeText(student: TrainingReadStudent, showClass: boolean) {
     </header>
     <slot name="mode" />
       <div class="picker-filter">
-        <input v-model="search" class="app-input picker-search" aria-label="检索姓名或学号" placeholder="检索姓名／学号">
+        <StudentSearchInput v-model="search" class="picker-search" label="检索学生" :students="scopedStudents" />
         <AppClassFilter :model-value="selectedClass" :classes="classes" all-value="" aria-label="训练名单班级"
           @change="emit('select-class', $event ?? '')" />
         <span v-if="tiers?.size" class="picker-tier-group" role="group" aria-label="学生档次">
@@ -155,11 +159,13 @@ function codeText(student: TrainingReadStudent, showClass: boolean) {
         <span class="picker-filter-label">得分率</span>
         <button v-for="[a, b, label] in scorePresets" :key="label" type="button" class="picker-chip" :aria-pressed="presetOn(a, b)" :class="{ 'is-on': presetOn(a, b) }" @click="preset(a, b)">{{ label }}</button>
         <button type="button" class="picker-chip" :aria-pressed="customOpen || isCustom" :class="{ 'is-on': customOpen || isCustom }" @click="customOpen = !customOpen">自定义</button>
-        <template v-if="customOpen || isCustom">
-          <input v-model="minimum" class="app-input picker-bound" type="number" min="0" max="100" aria-label="得分率下限" placeholder="不限" @blur="applyRange" @keydown.enter="applyRange"><span>% 至</span>
-          <input v-model="maximum" class="app-input picker-bound" type="number" min="0" max="100" aria-label="得分率上限" placeholder="不限" @blur="applyRange" @keydown.enter="applyRange"><span>%</span>
-          <AppButton size="small" @click="applyRange">应用</AppButton>
-        </template>
+        <Transition name="fx-disclosure-popover">
+          <span v-if="customOpen || isCustom" class="picker-custom-range">
+            <input v-model="minimum" class="app-input picker-bound" type="number" min="0" max="100" aria-label="得分率下限" placeholder="不限" @blur="applyRange" @keydown.enter="applyRange"><span>% 至</span>
+            <input v-model="maximum" class="app-input picker-bound" type="number" min="0" max="100" aria-label="得分率上限" placeholder="不限" @blur="applyRange" @keydown.enter="applyRange"><span>%</span>
+            <AppButton size="small" @click="applyRange">应用</AppButton>
+          </span>
+        </Transition>
         <span v-if="rangeError" role="alert" class="picker-range-error">{{ rangeError }}</span>
         <span class="picker-filter-spacer" />
         <TCheckbox v-model="onlyWeak">只看明显薄弱</TCheckbox>
@@ -189,12 +195,13 @@ function codeText(student: TrainingReadStudent, showClass: boolean) {
 .picker-head-count{color:var(--color-text-muted);font-size:var(--font-size-caption)}
 .picker-head-actions{margin-left:auto;display:flex;gap:var(--space-1)}
 .picker-filter{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;padding:0 var(--space-4) var(--space-2);font-size:var(--font-size-dense)}
-.picker-search{flex:1;max-width:260px}
+.picker-search{flex:1 1 220px;max-width:260px}
 .picker-filter-label{color:var(--color-text-secondary)}
 .picker-tier-group{display:inline-flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 .picker-chip{height:28px;min-height:0;border-radius:var(--radius-tag);background:var(--color-bg-subtle);border:1px solid transparent;padding:0 var(--space-3);font-size:var(--font-size-caption);color:var(--color-text-secondary);cursor:pointer;white-space:nowrap}
 .picker-chip.is-on{background:var(--color-accent-subtle);color:var(--color-accent)}
 .picker-filter-score .picker-bound.app-input{flex:0 0 56px;width:56px;min-width:0;padding:0 var(--space-1);text-align:center;height:28px}
+.picker-custom-range{display:inline-flex;align-items:center;gap:var(--space-2)}
 .picker-range-error{color:var(--color-warning);font-size:var(--font-size-caption)}
 .picker-filter-spacer{flex:1}
 .picker-sort{display:flex;align-items:center;gap:var(--space-2);color:var(--color-text-secondary);font-size:var(--font-size-caption);white-space:nowrap;flex-wrap:nowrap}

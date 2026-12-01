@@ -3,7 +3,7 @@ import { ref, useId } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import type { RosterStudent } from './CauseDetailDrawer.vue'
 
-defineProps<{ members: RosterStudent[]; label: string; shortcut?: boolean }>()
+defineProps<{ members: RosterStudent[]; label: string }>()
 const emit = defineEmits<{ open: [studentId: number, event: MouseEvent] }>()
 const expanded = ref(false)
 const listId = useId()
@@ -16,16 +16,18 @@ const listId = useId()
       <div v-if="members.length" class="finding-roster__actions">
         <AppButton variant="disclosure" size="small" :aria-label="`${label}，${members.length} 人名单`"
           :aria-controls="listId" :aria-expanded="expanded" @click="expanded = !expanded">{{ members.length }} 人</AppButton>
-        <AppButton v-if="shortcut" variant="ghost" size="small" :aria-label="`${members.length} 人作答 · ${label}`"
+        <AppButton variant="ghost" size="small" :aria-label="`${members.length} 人作答 · ${label}`"
           aria-haspopup="dialog" @click="emit('open', members[0]!.student_id, $event)">看作答</AppButton>
       </div>
       <span v-else class="finding-roster__zero">0 人</span>
     </div>
-    <div :id="listId" class="finding-roster__names">
-      <template v-if="expanded">
-        <AppButton v-for="student in members" :key="student.student_id" variant="ghost" size="small"
-          aria-haspopup="dialog" @click="emit('open', student.student_id, $event)">{{ student.student_name }}</AppButton>
-      </template>
+    <div :id="listId">
+      <Transition name="fx-disclosure">
+        <div v-if="expanded" class="finding-roster__names">
+          <AppButton v-for="student in members" :key="student.student_id" variant="ghost" size="small"
+            aria-haspopup="dialog" @click="emit('open', student.student_id, $event)">{{ student.student_name }}</AppButton>
+        </div>
+      </Transition>
     </div>
   </div>
 </template>

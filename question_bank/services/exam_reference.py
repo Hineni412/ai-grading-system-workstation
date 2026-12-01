@@ -38,10 +38,13 @@ def _answer_form(question_type: object) -> str:
     return "解答" if text else ""
 
 
-def is_entrance_paper(paper: Mapping) -> bool:
+def is_entrance_paper(paper: Mapping, *, include_midterm_titles: bool = False) -> bool:
     kind = str(paper.get("exam_type") or "")
     title = str(paper.get("title") or "")
-    return ("中考" in kind or "中考" in title) and not re.search("模拟|模考|适应性|一模|二模|三模", kind + title)
+    # “期中考试” names a midterm. A separate mention of “中考” can still identify a source.
+    pattern = r"中考" if include_midterm_titles else r"(?<!期)中考"
+    return bool(re.search(pattern, kind) or re.search(pattern, title)) and not re.search(
+        "模拟|模考|适应性|一模|二模|三模", kind + title)
 
 
 def is_shenzhen_paper(paper: Mapping) -> bool:

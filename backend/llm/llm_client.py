@@ -26,7 +26,10 @@ from backend.llm import (
     looks_like_truncated_json_object,
     response_diagnostics,
 )
+from backend.llm.structured_output import LLMResponseFormatError, STRING, response_contract_error, strict_format
 from backend.llm.json_repair import parse_json_object_locally
+from backend.llm.policy import DEFAULT_MAX_OUTPUT_TOKENS
+from backend.llm.diagnostics import response_text
 from backend.llm.trace import (
     safe_endpoint_host,
     trace_log_path,
@@ -61,10 +64,8 @@ class LLMSettings:
     config_api_key: str | None = None
     config_base_url: str | None = None
     policy_profile: Mapping[str, object] | None = None
-
-
-class LLMResponseFormatError(ValueError):
-    """The provider returned content that is not a usable JSON object."""
+    grading_reasoning_effort: str | None = None
+    config_reasoning_effort: str | None = None
 
 
 class LLMOutputTruncatedError(ValueError):
@@ -77,6 +78,7 @@ class LLMOutputTruncatedError(ValueError):
         provider_reported: bool,
     ) -> None:
         self.finish_reason = str(finish_reason or "")
+        self.provider_reported = provider_reported
         self.response_chars = int(response_chars)
         self.response_sha256 = str(response_sha256 or "")
         reason = self.finish_reason or "服务未提供"
@@ -112,45 +114,33 @@ class LLMClient:
             usage_sink=usage_sink_factory(),
             trace_sink=trace_sink_factory(),
             endpoint_host=safe_endpoint_host(settings.base_url),
+            reasoning_effort=settings.grading_reasoning_effort,
         )
-        if config_api_key == settings.api_key and normalize_openai_base_url(config_base_url) == normalize_openai_base_url(settings.base_url):
-            self.config_client = self.client
-            self.config_gateway = self.gateway
-        else:
-            self.config_client = _create_openai_client(config_api_key, config_base_url)
+        same_connection = (
+            config_api_key == settings.api_key
+            and normalize_openai_base_url(config_base_url) == normalize_openai_base_url(settings.base_url)
+        )
+        self.config_client = (
+            self.client if same_connection else _create_openai_client(config_api_key, config_base_url)
+        )
+        self.config_gateway = self.gateway
+        if not same_connection or settings.config_reasoning_effort != settings.grading_reasoning_effort:
             self.config_gateway = gateway_factory(
                 profile=gateway_profile,
                 config_key=_gateway_config_key(config_api_key, config_base_url),
                 usage_sink=usage_sink_factory(),
                 trace_sink=trace_sink_factory(),
                 endpoint_host=safe_endpoint_host(config_base_url),
+                reasoning_effort=settings.config_reasoning_effort,
             )
 
     def text_from_images(self, prompt: str, image_blobs: list[bytes], model: str | None = None, system_prompt: str | None = None) -> str:
-        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        for blob in image_blobs:
-            content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": _to_data_url(blob)},
-                }
-            )
-
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": content})
-
-        completion = self._create_chat_completion(
-            self.client,
-            model=model or self.settings.ocr_model,
-            messages=messages,
-            expect_json=False,
-            allow_parameter_fallback=False,
-            request_kind=LLMRequestKind.RECOGNITION,
-            single_request=True,
+        result = self.json_from_images_with_options(
+            prompt + "\n请将识别原文放入 text 字段。", image_blobs,
+            model=model or self.settings.ocr_model, system_prompt=system_prompt,
+            response_format=strict_format("ocr_text", text=STRING), request_kind=LLMRequestKind.RECOGNITION,
         )
-        return _extract_text_from_completion(completion)
+        return result["text"]
 
     def json_from_images(
         self,
@@ -164,6 +154,7 @@ class LLMClient:
         allow_gateway_retry: bool = False,
         request_kind: LLMRequestKind | None = None,
         extra_kwargs: dict[str, Any] | None = None,
+        response_format: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         return self.json_from_images_with_options(
             prompt,
@@ -172,6 +163,7 @@ class LLMClient:
             system_prompt=system_prompt,
             usage_callback=usage_callback,
             extra_kwargs=extra_kwargs,
+            response_format=response_format,
             static_image_blobs=static_image_blobs,
             dynamic_prompt=dynamic_prompt,
             allow_gateway_retry=allow_gateway_retry,
@@ -199,60 +191,23 @@ class LLMClient:
         effective_request_kind = request_kind or (
             LLMRequestKind.CONFIG_GENERATION if use_config_client else LLMRequestKind.GRADING
         )
-        active_gateway = None
-        allow_retry = allow_gateway_retry
-        content: list[dict[str, Any]] = []
-        if prompt:
-            content.append({"type": "text", "text": prompt})
-        if static_image_blobs:
-            for blob in static_image_blobs:
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": _to_data_url(
-                                blob,
-                                compression_memo=image_compression_memo,
-                            )
-                        },
-                    }
-                )
-        if dynamic_prompt:
-            content.append({"type": "text", "text": dynamic_prompt})
-        if image_blobs:
-            for blob in image_blobs:
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": _to_data_url(
-                                blob,
-                                compression_memo=image_compression_memo,
-                            )
-                        },
-                    }
-                )
-
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": content})
-
-        completion = self._create_chat_completion(
+        active_gateway = self.config_gateway if use_config_client else self.gateway
+        response = self._create_response(
             active_client,
             model=model or default_model,
-            messages=messages,
-            expect_json=True,
+            inputs=_visual_response_input(
+                prompt, image_blobs, system_prompt=system_prompt,
+                static_image_blobs=static_image_blobs, dynamic_prompt=dynamic_prompt,
+                compression_memo=image_compression_memo,
+            ),
             usage_callback=usage_callback,
             extra_kwargs=extra_kwargs,
             response_format=response_format,
-            allow_parameter_fallback=False,
             request_kind=effective_request_kind,
-            single_request=True,
-            allow_gateway_retry=allow_retry,
+            allow_gateway_retry=allow_gateway_retry,
             gateway=active_gateway,
         )
-        return _parse_single_request_json(completion)
+        return _parse_single_request_json(response, response_format=response_format)
 
     def json_from_text(
         self,
@@ -263,25 +218,16 @@ class LLMClient:
         *,
         request_kind: LLMRequestKind = LLMRequestKind.CONFIG_GENERATION,
     ) -> dict[str, Any]:
-        effective_request_kind = LLMRequestKind(request_kind)
-        active_client = self.config_client
-        active_gateway = None
-        default_model = self.settings.config_model
-        allow_retry = False
-        completion = self._create_chat_completion(
-            active_client,
-            model=model or default_model,
-            messages=[{"role": "user", "content": prompt}],
-            expect_json=True,
+        response = self._create_response(
+            self.config_client,
+            model=model or self.settings.config_model,
+            inputs=prompt,
             extra_kwargs=extra_kwargs,
             response_format=response_format,
-            allow_parameter_fallback=False,
-            request_kind=effective_request_kind,
-            single_request=True,
-            allow_gateway_retry=allow_retry,
-            gateway=active_gateway,
+            request_kind=request_kind,
+            gateway=self.config_gateway,
         )
-        return _parse_single_request_json(completion)
+        return _parse_single_request_json(response, response_format=response_format)
 
     def json_from_text_once(
         self,
@@ -297,32 +243,21 @@ class LLMClient:
         on_response: Callable[[Any], None] | None = None,
     ) -> dict[str, Any]:
         """Make exactly one model request and parse JSON locally without AI repair."""
-        strict_kwargs = dict(extra_kwargs or {})
-        strict_kwargs.pop("omit_token_limit", None)
-        effective_request_kind = LLMRequestKind(request_kind)
-        active_client = self.config_client
-        active_gateway = None
-        default_model = self.settings.config_model
-        allow_retry = False
-        completion = self._create_chat_completion(
-            active_client,
-            model=model or default_model,
-            messages=[{"role": "user", "content": prompt}],
-            expect_json=False,
-            extra_kwargs=strict_kwargs,
+        response = self._create_response(
+            self.config_client,
+            model=model or self.settings.config_model,
+            inputs=prompt,
+            extra_kwargs=extra_kwargs,
             response_format=response_format,
-            allow_parameter_fallback=False,
-            request_kind=effective_request_kind,
+            request_kind=request_kind,
             request_id=request_id,
-            single_request=True,
-            allow_gateway_retry=allow_retry,
-            gateway=active_gateway,
+            gateway=self.config_gateway,
             _record_attempt=_record_attempt,
             should_stop=should_stop,
         )
         if on_response is not None:
-            on_response(completion)
-        return _parse_single_request_json(completion)
+            on_response(response)
+        return _parse_single_request_json(response, response_format=response_format)
 
     def json_from_images_once(
         self,
@@ -336,6 +271,7 @@ class LLMClient:
         dynamic_prompt: str | None = None,
         usage_callback=None,
         *,
+        response_format: Mapping[str, Any] | None = None,
         request_id: str | None = None,
         _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
@@ -348,54 +284,24 @@ class LLMClient:
             if use_config_client
             else LLMRequestKind.GRADING
         )
-        strict_kwargs = dict(extra_kwargs or {})
-        strict_kwargs.pop("omit_token_limit", None)
-        active_gateway = None
-        allow_retry = False
-
-        content: list[dict[str, Any]] = []
-        if prompt:
-            content.append({"type": "text", "text": prompt})
-        if static_image_blobs:
-            for blob in static_image_blobs:
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": _to_data_url(blob)},
-                    }
-                )
-        if dynamic_prompt:
-            content.append({"type": "text", "text": dynamic_prompt})
-        if image_blobs:
-            for blob in image_blobs:
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": _to_data_url(blob)},
-                    }
-                )
-                
-        messages: list[dict[str, Any]] = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": content})
-        completion = self._create_chat_completion(
+        active_gateway = self.config_gateway if use_config_client else self.gateway
+        response = self._create_response(
             active_client,
             model=model or default_model,
-            messages=messages,
-            expect_json=False,
+            inputs=_visual_response_input(
+                prompt, image_blobs, system_prompt=system_prompt,
+                static_image_blobs=static_image_blobs, dynamic_prompt=dynamic_prompt,
+            ),
+            response_format=response_format,
             usage_callback=usage_callback,
-            extra_kwargs=strict_kwargs,
-            allow_parameter_fallback=False,
+            extra_kwargs=extra_kwargs,
             request_kind=request_kind,
-            single_request=True,
-            allow_gateway_retry=allow_retry,
             gateway=active_gateway,
             request_id=request_id,
             _record_attempt=_record_attempt,
             should_stop=should_stop,
         )
-        return _parse_single_request_json(completion)
+        return _parse_single_request_json(response, response_format=response_format)
 
     def _parse_or_repair_json(
         self,
@@ -428,43 +334,36 @@ class LLMClient:
                 ) from exc
             raise LLMResponseFormatError(str(exc)) from exc
 
-    def _create_chat_completion(
+    def _create_response(
         self,
         client: OpenAI,
         model: str,
-        messages: list[dict[str, Any]],
-        expect_json: bool,
+        inputs: str | list[dict[str, Any]],
         usage_callback = None,
         extra_kwargs: dict[str, Any] | None = None,
         response_format: Mapping[str, Any] | None = None,
         *,
-        allow_parameter_fallback: bool = False,
+        gateway: LLMGateway,
         request_kind: LLMRequestKind = LLMRequestKind.GRADING,
         request_id: str | None = None,
-        single_request: bool = False,
         _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         allow_gateway_retry: bool = False,
-        gateway: Any = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {
             "model": model,
             "temperature": 0,
-            "messages": messages,
+            "input": inputs,
+            "store": False,
         }
-        if not (extra_kwargs and extra_kwargs.get("omit_token_limit")):
-            kwargs["max_tokens"] = 32000
-        if extra_kwargs and "timeout" in extra_kwargs:
-            kwargs["timeout"] = extra_kwargs.get("timeout")
+        kwargs["max_output_tokens"] = DEFAULT_MAX_OUTPUT_TOKENS
         timeout_override_seconds = (
             extra_kwargs.get("timeout_override_seconds")
             if extra_kwargs
             else None
         )
         if response_format is not None:
-            kwargs["response_format"] = dict(response_format)
-        elif expect_json:
-            kwargs["response_format"] = {"type": "json_object"}
+            kwargs["text"] = {"format": dict(response_format)}
             
         if extra_kwargs and extra_kwargs.get("thinking"):
             model_lower = str(model).lower()
@@ -473,27 +372,18 @@ class LLMClient:
             
             if is_openai_reasoning:
                 kwargs.pop("temperature", None)
-                kwargs.pop("max_tokens", None)
-                kwargs["max_completion_tokens"] = 32000
-                kwargs["reasoning_effort"] = "medium"
+                kwargs["reasoning"] = {"effort": "medium"}
             elif is_r1_reasoning:
                 kwargs["temperature"] = 0.6
                 
-        if gateway is None:
-            gateway = (
-                self.config_gateway
-                if client is self.config_client
-                else self.gateway
-            )
-        # The legacy parameter-fallback flag has no effect. The gateway owns
-        # attempts and honors only the caller's transport retry permission.
-        result = gateway.chat_completions(
+        result = gateway.responses(
             request_kind=request_kind,
             client=client,
             model=model,
             kwargs=kwargs,
             request_id=request_id,
             allow_retry=allow_gateway_retry,
+            receive_raw=True,
             timeout_override_seconds=timeout_override_seconds,
             **({"_record_attempt": _record_attempt} if _record_attempt is not None else {}),
             **({"should_stop": should_stop} if should_stop is not None else {}),
@@ -506,6 +396,35 @@ class LLMClient:
                     "usage callback failed (%s)", type(exc).__name__,
                 )
         return result
+
+
+def _visual_response_input(
+    prompt: str,
+    images: list[bytes],
+    *,
+    system_prompt: str | None = None,
+    static_image_blobs: list[bytes] | None = None,
+    dynamic_prompt: str | None = None,
+    compression_memo: dict[str, bytes] | None = None,
+) -> list[dict[str, Any]]:
+    content = []
+    if prompt:
+        content.append({"type": "input_text", "text": prompt})
+    content.extend(
+        {"type": "input_image", "image_url": _to_data_url(blob, compression_memo=compression_memo)}
+        for blob in static_image_blobs or []
+    )
+    if dynamic_prompt:
+        content.append({"type": "input_text", "text": dynamic_prompt})
+    content.extend(
+        {"type": "input_image", "image_url": _to_data_url(blob, compression_memo=compression_memo)}
+        for blob in images
+    )
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": [{"type": "input_text", "text": system_prompt}]})
+    messages.append({"role": "user", "content": content})
+    return messages
 
 
 def _create_openai_client(api_key: str, base_url: str) -> OpenAI:
@@ -582,6 +501,10 @@ def _env_int(name: str, default: int) -> int:
 def _extract_text_from_completion(completion: Any) -> str:
     if isinstance(completion, str):
         return completion.strip()
+
+    text = response_text(completion).strip()
+    if text:
+        return text
 
     # OpenAI SDK typed object
     if hasattr(completion, "choices"):
@@ -698,23 +621,33 @@ def _parse_json_text(text: str) -> dict[str, Any]:
     )
 
 
-def _parse_single_request_json(completion: Any) -> dict[str, Any]:
-    diagnostics = response_diagnostics(completion)
+def _complete_response_text(response: Any) -> str:
+    diagnostics = response_diagnostics(response)
     if is_truncation_finish_reason(diagnostics["finish_reason"]):
         raise LLMOutputTruncatedError(
             finish_reason=str(diagnostics["finish_reason"]),
             response_chars=int(diagnostics["response_chars"]),
             response_sha256=str(diagnostics["response_sha256"]),
-            provider_reported=is_truncation_finish_reason(
-                diagnostics["finish_reason"]
-            ),
+            provider_reported=True,
         )
-    text = _extract_text_from_completion(completion)
+    status = response.get("status") if isinstance(response, Mapping) else getattr(response, "status", None)
+    if status not in (None, "", "completed"):
+        raise LLMResponseFormatError("模型返回未完成，请在调用记录核对。")
+    return _extract_text_from_completion(response)
+
+
+def _parse_single_request_json(response: Any, *, response_format: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    text = _complete_response_text(response)
+    if response_format is not None:
+        if error := response_contract_error(response):
+            raise LLMResponseFormatError(error)
+        return json.loads(text)
     try:
         parsed = parse_json_object_locally(text)
     except ValueError as exc:
         if not _looks_truncated_json(text):
             raise LLMResponseFormatError(str(exc)) from exc
+        diagnostics = response_diagnostics(response)
         raise LLMOutputTruncatedError(
             finish_reason=str(diagnostics["finish_reason"]),
             response_chars=int(diagnostics["response_chars"]),

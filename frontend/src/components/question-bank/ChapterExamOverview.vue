@@ -36,8 +36,6 @@ const STAGES: ChapterExamStage[] = ['midterm', 'final']
 const stageInfo = computed(
   () => Object.fromEntries(props.stages.map(row => [row.stage, row])) as Record<ChapterExamStage, ChapterExamStageStats>,
 )
-const crossMidterm = computed(() => props.chapter.cross_question_ids.midterm)
-const crossFinal = computed(() => props.chapter.cross_question_ids.final)
 
 function stageLabel(stage: ChapterExamStage): string {
   return stageInfo.value[stage]?.label ?? stage
@@ -263,18 +261,6 @@ function openQuad(row: QuadRow): void {
   if (!row.ids.length) return
   emit('cell', `${row.name} · 期中＋期末`, row.ids)
 }
-
-function ratio(part: number, whole: number): string {
-  return whole ? `${Math.round((part / whole) * 100)}%` : '—'
-}
-
-function difficultyLine(stage: ChapterExamStage): string {
-  const row = props.chapter.difficulty[stage]
-  const parts = TIERS.map(tier => `${tier.label} ${row[tier.key]}（${ratio(row[tier.key], row.total)}）`)
-  const undetermined = Math.max(0, row.total - row.basic - row.mid - row.hard)
-  if (undetermined) parts.push(`未定难度 ${undetermined}`)
-  return `全章 ${stageLabel(stage)} ${row.total} 题：${parts.join('· ')}`
-}
 </script>
 
 <template>
@@ -285,7 +271,7 @@ function difficultyLine(stage: ChapterExamStage): string {
         <h3 id="cep-coverage-title" class="cep-block-title">{{ chapter.label }} · 出卷率</h3>
         <AppHelpTooltip label="出卷率统计口径">
           <p>样本取自本册题库的期中、期末试卷。同源试卷合并为一组，其他试卷各自为一组。某小节的出卷率等于该阶段出现本小节主考题的卷组数除以该阶段卷组总数。</p>
-          <p>期中、期末分别统计。连线连接同一小节的两个出卷率，右侧显示期末比期中变化了多少个百分点。</p>
+          <p>右侧显示期末比期中变化了多少个百分点。可点击圆点查看对应题目。</p>
           <template v-if="mergedGroups.length">
             <p>同源卷合并明细</p>
             <ul>
@@ -296,7 +282,7 @@ function difficultyLine(stage: ChapterExamStage): string {
           </template>
         </AppHelpTooltip>
       </div>
-      <p class="cep-card-sub">本册题库样本 · {{ stageSample('midterm') }} · {{ stageSample('final') }} · 右侧为出卷率差值</p>
+      <p class="cep-card-sub">本册题库样本 · {{ stageSample('midterm') }} · {{ stageSample('final') }}</p>
     </header>
     <div class="cep-dumb">
       <div v-for="section in chapter.sections" :key="section.id" class="cep-dumb-row" :class="{ 'is-empty': !section.main_count }">
@@ -305,7 +291,7 @@ function difficultyLine(stage: ChapterExamStage): string {
           type="button"
           class="cep-row-link cep-dumb-label app-text-action"
           @click="emit('section', section.id)"
-        >{{ section.label }}<small>{{ section.main_count }} 题</small></button>
+        >{{ section.label }} <small>{{ section.main_count }} 题</small></button>
         <span v-else class="cep-row-static cep-dumb-label">{{ section.label }}</span>
         <div class="cep-dumb-track" :class="{ 'has-close-dots': coverageDotsOverlap(section) }" :ref="captureTrack">
           <template v-if="section.main_count">
@@ -345,8 +331,12 @@ function difficultyLine(stage: ChapterExamStage): string {
         >{{ coverageDeltaText(section) }}</span>
       </div>
     </div>
-    <p class="cep-info">本章主考整题　期中平均 {{ averageMain('midterm') }} 题/组　期末平均 {{ averageMain('final') }} 题/组</p>
-    <p class="cep-legend cep-legend--stages"><i class="is-midterm" />期中　<i class="is-final" />期末<span class="cep-legend__tail">0–100% · 点击圆点查看题目</span></p>
+    <p class="cep-info">本章主考整题 · 期中平均 {{ averageMain('midterm') }} 题/组 · 期末平均 {{ averageMain('final') }} 题/组</p>
+    <p class="cep-legend">
+      <span><i class="is-midterm" />期中</span>
+      <span><i class="is-final" />期末</span>
+      <span class="cep-legend__tail">0–100%</span>
+    </p>
 
   </section>
 
@@ -354,9 +344,9 @@ function difficultyLine(stage: ChapterExamStage): string {
     <header class="cep-card-head">
       <div class="cep-card-title">
         <h3 id="cep-overview-title" class="cep-block-title">命题结构</h3>
-        <AppHelpTooltip label="命题结构统计口径"><p class="cep-note">期中向左、期末向右，按难度档堆叠。条长等于该阶段题数除以卷组数，表示每组平均题数。无难度题不进入难度档统计。</p></AppHelpTooltip>
+        <AppHelpTooltip label="命题结构统计口径"><p>条长等于该阶段已分档的题数除以卷组数，分段数字为题数。点击分段可查看对应题单。</p></AppHelpTooltip>
       </div>
-      <p class="cep-card-sub">条长表示各阶段的每组平均题数</p>
+      <p class="cep-card-sub">条长＝平均题数/组</p>
     </header>
     <div class="cep-bfly">
       <div class="cep-bfly-axis">
@@ -405,22 +395,11 @@ function difficultyLine(stage: ChapterExamStage): string {
       </div>
     </div>
     <p class="cep-legend">
-      <span class="cep-legend__label">难度档</span>
-      <i class="is-basic" />基础 1–3.9
-      <i class="is-mid" />中档 4–6.9
-      <i class="is-hard" />提高 7–10
-      <span class="cep-legend__tail">点击分段看题单</span>
+      <span><i class="is-basic" />基础 1–3.9</span>
+      <span><i class="is-mid" />中档 4–6.9</span>
+      <span><i class="is-hard" />提高 7–10</span>
     </p>
 
-    <div class="cep-diff-summary">
-      <p v-for="stage in STAGES" :key="stage">{{ difficultyLine(stage) }}</p>
-    </div>
-    <p class="cep-note">
-      另有
-      <button type="button" class="cep-inline-link app-text-action" :disabled="!crossMidterm.length" @click="emit('cell', '跨章涉及 · 期中', crossMidterm)">期中 {{ crossMidterm.length }} 题</button>、
-      <button type="button" class="cep-inline-link app-text-action" :disabled="!crossFinal.length" @click="emit('cell', '跨章涉及 · 期末', crossFinal)">期末 {{ crossFinal.length }} 题</button>
-      主要考其他章、同时涉及本章。
-    </p>
   </section>
 
   <section class="cep-block cep-card" aria-labelledby="cep-quad-title">
@@ -429,7 +408,7 @@ function difficultyLine(stage: ChapterExamStage): string {
         <h3 id="cep-quad-title" class="cep-block-title">本章优先讲题型</h3>
         <AppHelpTooltip label="气泡与薄弱占比说明"><p class="cep-note">横轴＝两阶段主考题数 n，纵轴＝本班明显薄弱占比，气泡大小＝出现卷组数。虚线表示“常考且薄弱”规则：n≥3 且明显薄弱占比≥30%。</p><p class="cep-note">同名行按键跨小节合并：n 与各档题数取合计，卷组数取各小节最大值。明显薄弱占比＝明显薄弱÷（明显薄弱＋不稳＋掌握）；证据不足的学生不进分母。</p></AppHelpTooltip>
       </div>
-      <p class="cep-card-sub">优先讲：主考题数 ≥3 且明显薄弱占比 ≥30%</p>
+      <p class="cep-card-sub">主考 ≥3 题 · 明显薄弱 ≥30%</p>
     </header>
     <p v-if="masteryState === 'error'" class="cep-note">学情暂不可用，仅列出题数分布无法判断薄弱。</p>
     <p v-else-if="masteryState !== 'ready'" class="cep-note">正在读取本班学情…</p>

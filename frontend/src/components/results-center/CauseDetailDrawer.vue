@@ -22,13 +22,21 @@ export type RosterStudent = Pick<ResultsCenterStudent, 'student_id' | 'student_n
   student_code?: string | null
   papers?: { sessionId: number; sessionName: string; questionIds: string[] }[]
 }
+export type AnswerRoster = {
+  title: string
+  questionId?: string
+  reason: string
+  students: RosterStudent[]
+  initialId: number
+  samples?: { studentId: number; questionId: string }[]
+}
 export type CauseDetailTarget =
   | { kind: 'question'; questionId: string }
   | { kind: 'student'; studentId: number }
-  | { kind: 'roster'; title: string; questionId?: string; reason: string; students: RosterStudent[]; initialId: number }
+  | ({ kind: 'roster' } & AnswerRoster)
 
 type EvidencePaper = NonNullable<RosterStudent['papers']>[number]
-type EvidenceQuestion = EvidencePaper & { parentId: string; label: string }
+type EvidenceQuestion = EvidencePaper & { parentId: string; label: string; sampleStudent?: RosterStudent }
 type EvidenceSelection = {
   question: EvidenceQuestion
   choices: EvidenceQuestion[]
@@ -56,6 +64,10 @@ function groupQuestions(papers: EvidencePaper[]): EvidenceQuestion[] {
       ...paper, parentId, questionIds, label: questionIds.length > 1 ? parentId : questionIds[0]!,
     }))
   })
+}
+
+function individualQuestion(paper: EvidencePaper, qid: string): EvidenceQuestion {
+  return { ...paper, parentId: subQuestionOf(qid)?.parentId ?? qid, label: qid, questionIds: [qid] }
 }
 
 function partLabel(qid: string): string {
@@ -102,11 +114,6 @@ const studentThemes = computed(() => {
   }).sort((a, b) => Number(repeated(b.entry)) - Number(repeated(a.entry)))
 })
 const student = computed(() => studentThemes.value[0]?.entry ?? null)
-const title = computed(() => {
-  if (manifestation.value) return manifestation.value.title
-  if (questionId.value) return `${questionId.value} · 错因与作答`
-  return `${student.value?.student_name ?? '学生'} · 错因档案`
-})
 
 const showAllStudents = ref(false)
 const showAllStudentThemes = ref(false)
@@ -118,11 +125,41 @@ const activeStudentIndex = computed(() => (
   manifestation.value?.students.findIndex(s => s.student_id === evidence.value?.studentId) ?? -1
 ))
 const activeQuestion = computed(() => evidence.value?.question ?? null)
+const viewingOtherQuestion = computed(() => {
+  const finding = manifestation.value
+  return Boolean(finding?.reason && finding.questionId && activeQuestion.value?.label !== finding.questionId)
+})
+const title = computed(() => {
+  if (manifestation.value) return viewingOtherQuestion.value && activeQuestion.value
+    ? `${activeQuestion.value.label} · 学生作答` : manifestation.value.title
+  if (questionId.value) return `${questionId.value} · 错因与作答`
+  return `${student.value?.student_name ?? '学生'} · 错因档案`
+})
 const grouped = computed(() => (activeQuestion.value?.questionIds.length ?? 0) > 1)
 const questionIndex = computed(() => evidence.value?.choices.indexOf(evidence.value.question) ?? -1)
-const questionOptions = computed(() => evidence.value?.choices.map((q, value) => ({
-  value, label: `${q.sessionId === props.sessionId ? '本场' : q.sessionName} · ${q.label}`,
-})) ?? [])
+const questionOptions = computed(() => evidence.value?.choices.map((q, value) => {
+  const paper = q.sessionId === props.sessionId ? '本场' : q.sessionName
+  const label = q.questionIds.length > 1 && manifestation.value ? `${q.label}（合看小问）` : q.label
+  return { value, label: `${paper} · ${label}${q.sampleStudent ? ` · ${q.sampleStudent.student_name}` : ''}` }
+}) ?? [])
+const sampleQuestions = computed(() => {
+  const finding = manifestation.value
+  const paper = { sessionId: props.sessionId, sessionName: props.sessionName, questionIds: [] }
+  return finding?.samples?.flatMap(({ studentId, questionId: qid }) => {
+    const sampleStudent = finding.students.find(s => s.student_id === studentId)
+    return sampleStudent ? [{ ...individualQuestion(paper, qid), sampleStudent }] : []
+  }) ?? []
+})
+function adjacentQuestion(offset: -1 | 1): number {
+  const choices = evidence.value?.choices ?? []
+  for (let index = questionIndex.value + offset; index >= 0 && index < choices.length; index += offset) {
+    // 名单里的合看项仍可从下拉打开，逐题切换时直接到各道题或小问。
+    if (!manifestation.value || choices[index]!.questionIds.length === 1) return index
+  }
+  return -1
+}
+const previousQuestion = computed(() => adjacentQuestion(-1))
+const nextQuestion = computed(() => adjacentQuestion(1))
 const evidenceRows = shallowRef<EvidenceRow[]>([])
 const evidenceLoading = ref(false)
 const evidenceError = ref('')
@@ -180,20 +217,25 @@ function keepDrawerFocus(): void {
 }
 function selectEvidence(question: EvidenceQuestion, choices: EvidenceQuestion[], studentId: number, studentName: string): void {
   if (!evidence.value) previewOpen.value = false
+  const studentChanged = studentId !== evidence.value?.studentId
   evidence.value = { question, choices, studentId, studentName }
   if (body.value) body.value.scrollTop = 0
+  if (studentChanged && manifestation.value) {
+    void nextTick(() => roster.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  }
   keepDrawerFocus()
 }
 function selectSingleQuestion(qid: string, studentId: number, studentName: string): void {
-  const choices = groupQuestions([{ sessionId: props.sessionId, sessionName: props.sessionName, questionIds: [qid] }])
-  selectEvidence(choices[0]!, choices, studentId, studentName)
+  const question = individualQuestion({ sessionId: props.sessionId, sessionName: props.sessionName, questionIds: [qid] }, qid)
+  selectEvidence(question, [question], studentId, studentName)
 }
 function selectQuestion(index: number): void {
   const selection = evidence.value
   if (!selection) return
   const question = selection.choices[index]
   if (question && question !== selection.question) {
-    selectEvidence(question, selection.choices, selection.studentId, selection.studentName)
+    selectEvidence(question, selection.choices, question.sampleStudent?.student_id ?? selection.studentId,
+      question.sampleStudent?.student_name ?? selection.studentName)
   }
 }
 function selectRosterStudent(entry: RosterStudent, initialQuestion?: string): void {
@@ -201,17 +243,21 @@ function selectRosterStudent(entry: RosterStudent, initialQuestion?: string): vo
   if (!finding || evidence.value?.studentId === entry.student_id) return
   const fallback = initialQuestion ?? finding.questionId
   const papers = entry.papers?.filter(paper => paper.questionIds.length) ?? []
-  const choices = groupQuestions(papers.length ? papers : [{
-    sessionId: props.sessionId, sessionName: props.sessionName, questionIds: fallback ? [fallback] : [],
-  }])
+  const choices = finding.samples ? sampleQuestions.value
+    : groupQuestions(papers.length ? papers : [{
+      sessionId: props.sessionId, sessionName: props.sessionName, questionIds: fallback ? [fallback] : [],
+    }]).flatMap(question => question.questionIds.length === 1
+      ? [question]
+      : [question, ...question.questionIds.map(qid => individualQuestion(question, qid))])
+  const forStudent = finding.samples ? choices.filter(q => q.sampleStudent?.student_id === entry.student_id) : choices
   const previous = activeQuestion.value
-  const question = choices.find(q => initialQuestion
-    ? q.sessionId === props.sessionId && q.questionIds.includes(initialQuestion)
-    : q.sessionId === previous?.sessionId && q.parentId === previous.parentId)
-    ?? choices[0]
+  const question = forStudent.find(q => initialQuestion && q.sessionId === props.sessionId && q.label === initialQuestion)
+    ?? forStudent.find(q => q.sessionId === previous?.sessionId && q.label === previous.label)
+    ?? forStudent.find(q => q.sessionId === previous?.sessionId && q.parentId === previous.parentId)
+    ?? forStudent.find(q => q.sessionId === props.sessionId && q.label === finding.questionId)
+    ?? forStudent[0]
   if (!question) return
   selectEvidence(question, choices, entry.student_id, entry.student_name)
-  void nextTick(() => roster.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }))
 }
 function stepStudent(offset: number): void {
   const next = manifestation.value?.students[activeStudentIndex.value + offset]
@@ -317,7 +363,7 @@ function onKeydown(event: KeyboardEvent): void {
   if ((key === 'w' || key === 's') && (manifestation.value?.students.length ?? 0) > 1) {
     stepStudent(key === 'w' ? -1 : 1)
   } else if ((key === 'a' || key === 'd') && questionOptions.value.length > 1) {
-    selectQuestion(questionIndex.value + (key === 'a' ? -1 : 1))
+    selectQuestion(key === 'a' ? previousQuestion.value : nextQuestion.value)
   } else if (key === 'm' && evidenceFrames.value.length && !event.repeat) {
     marksVisible.value = !marksVisible.value
     keepDrawerFocus()
@@ -344,13 +390,16 @@ function togglePreview(event: Event): void {
         <div ref="identity" class="cause-drawer__identity" tabindex="-1">
           <SheetTitle as="h2">{{ title }}</SheetTitle>
           <p>{{ sessionName }} · {{ target?.kind === 'student' ? classLabel(student?.class_name ?? '') : className ? classLabel(className) : '全部班级' }}</p>
-          <QuestionHtmlBlock v-if="manifestation?.reason" class="cause-drawer__finding" :text="manifestation.reason" inline typeset-text />
+          <div v-if="manifestation?.reason" class="cause-drawer__finding">
+            <span v-if="viewingOtherQuestion">名单来自 {{ manifestation.questionId }} · </span>
+            <QuestionHtmlBlock :text="manifestation.reason" inline typeset-text />
+          </div>
         </div>
         <div v-if="evidence && activeQuestion" class="cause-drawer__header-evidence">
           <div class="cause-drawer__tools">
-            <div v-if="questionOptions.length > 1" class="cause-drawer__question-picker" role="group" aria-label="切换答卷题目">
-              <AppIconButton label="上一题" title="上一题（A）" aria-keyshortcuts="A" size="small"
-                :disabled="questionIndex === 0" @click="selectQuestion(questionIndex - 1)"><ChevronLeft :size="16" aria-hidden="true" /></AppIconButton>
+            <div v-if="questionOptions.length > 1" class="cause-drawer__question-picker" role="group" aria-label="切换答卷题目或小问">
+              <AppIconButton label="上一题" title="上一题或小问（A）" aria-keyshortcuts="A" size="small"
+                :disabled="previousQuestion < 0" @click="selectQuestion(previousQuestion)"><ChevronLeft :size="16" aria-hidden="true" /></AppIconButton>
               <PopoverRoot>
                 <PopoverTrigger as-child>
                   <AppButton class="cause-drawer__question-trigger" variant="secondary" size="small"
@@ -368,8 +417,8 @@ function togglePreview(event: Event): void {
                   </PopoverClose>
                 </PopoverContent>
               </PopoverRoot>
-              <AppIconButton label="下一题" title="下一题（D）" aria-keyshortcuts="D" size="small"
-                :disabled="questionIndex === questionOptions.length - 1" @click="selectQuestion(questionIndex + 1)"><ChevronRight :size="16" aria-hidden="true" /></AppIconButton>
+              <AppIconButton label="下一题" title="下一题或小问（D）" aria-keyshortcuts="D" size="small"
+                :disabled="nextQuestion < 0" @click="selectQuestion(nextQuestion)"><ChevronRight :size="16" aria-hidden="true" /></AppIconButton>
             </div>
             <div class="cause-drawer__sources" role="group" aria-label="作答图片来源">
               <AppButton v-for="source in sources" :key="source.value" class="is-evidence-source" variant="secondary" size="small"
@@ -384,7 +433,7 @@ function togglePreview(event: Event): void {
               <PopoverContent class="cause-drawer__shortcuts" aria-label="答卷快捷键" align="end" :side-offset="8">
                 <dl>
                   <div v-if="(manifestation?.students.length ?? 0) > 1"><dt><kbd>W</kbd> / <kbd>S</kbd></dt><dd>上一位 / 下一位学生</dd></div>
-                  <div v-if="questionOptions.length > 1"><dt><kbd>A</kbd> / <kbd>D</kbd></dt><dd>上一题 / 下一题</dd></div>
+                  <div v-if="questionOptions.length > 1"><dt><kbd>A</kbd> / <kbd>D</kbd></dt><dd>上一题 / 下一题（含小问）</dd></div>
                   <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>裁剪证据 / 原卷正面 / 原卷反面</dd></div>
                   <div><dt><kbd>M</kbd></dt><dd>显示或隐藏批改标记</dd></div>
                   <div><dt><kbd>Shift</kbd> + <kbd>WASD</kbd></dt><dd>图片获得焦点后平移</dd></div>
@@ -394,7 +443,7 @@ function togglePreview(event: Event): void {
             </PopoverRoot>
           </div>
           <div class="cause-drawer__selection" aria-live="polite">
-            <strong>{{ evidence.studentName }}<template v-if="questionOptions.length <= 1"> · {{ activeQuestion.label }}</template></strong>
+            <strong>{{ evidence.studentName }}<span :class="{ 'sr-only': questionOptions.length > 1 }"> · {{ activeQuestion.label }}</span></strong>
             <span v-if="questionOptions.length <= 1 && activeQuestion.sessionId !== sessionId">{{ activeQuestion.sessionName }}</span>
             <span v-for="{ item } in evidenceRows" :key="item.review_item_id" class="cause-drawer__score">
               <span>{{ grouped ? partLabel(item.question_id) : item.teacher_locked ? '教师最终分' : '当前得分' }}</span>
@@ -413,7 +462,7 @@ function togglePreview(event: Event): void {
           <h3>学生名单 <span>{{ manifestation.students.length }} 人</span></h3>
           <div v-if="manifestation.students.length > 1" class="cause-drawer__pager" role="group" aria-label="切换学生">
             <AppButton variant="secondary" size="small" title="上一位（W）" aria-keyshortcuts="W" :disabled="activeStudentIndex <= 0" @click="stepStudent(-1)">上一位</AppButton>
-            <span aria-live="polite">{{ activeStudentIndex + 1 }} / {{ manifestation.students.length }}</span>
+            <span aria-live="polite" aria-atomic="true">{{ activeStudentIndex + 1 }} / {{ manifestation.students.length }}</span>
             <AppButton variant="secondary" size="small" title="下一位（S）" aria-keyshortcuts="S" :disabled="activeStudentIndex >= manifestation.students.length - 1" @click="stepStudent(1)">下一位</AppButton>
           </div>
         </div>
@@ -459,7 +508,9 @@ function togglePreview(event: Event): void {
           </section>
           <details class="cause-drawer__preview" @toggle="togglePreview">
             <summary>查看这道题的题面与评分依据</summary>
-            <ReviewAnswerPanel v-if="previewOpen" :key="`${activeQuestion.sessionId}:${activeQuestion.label}`" :session-id="activeQuestion.sessionId" :question-id="activeQuestion.label" embedded />
+            <Transition name="fx-disclosure-retain">
+              <ReviewAnswerPanel v-if="previewOpen" :key="`${activeQuestion.sessionId}:${activeQuestion.label}`" :session-id="activeQuestion.sessionId" :question-id="activeQuestion.label" embedded />
+            </Transition>
           </details>
         </template>
         <template v-else-if="questionId">
@@ -478,19 +529,23 @@ function togglePreview(event: Event): void {
           <section class="cause-drawer__section">
             <h3>涉及学生 <span>{{ questionStudents.length }} 人</span></h3>
             <p class="cause-drawer__muted">点学生查看本题作答。</p>
-            <button v-for="s in showAllStudents ? questionStudents : questionStudents.slice(0, 8)" :key="s.id" type="button" class="cause-drawer__student" @click="selectSingleQuestion(questionId, s.id, s.name)"><span>{{ s.name }}<small>{{ classLabel(s.className) }} · {{ s.themes.join('、') }}</small></span><span class="cause-drawer__action app-action-label">查看作答</span></button>
+            <TransitionGroup name="fx-disclosure">
+              <button v-for="s in showAllStudents ? questionStudents : questionStudents.slice(0, 8)" :key="s.id" type="button" class="cause-drawer__student" @click="selectSingleQuestion(questionId, s.id, s.name)"><span>{{ s.name }}<small>{{ classLabel(s.className) }} · {{ s.themes.join('、') }}</small></span><span class="cause-drawer__action app-action-label">查看作答</span></button>
+            </TransitionGroup>
             <AppButton v-if="questionStudents.length > 8" variant="disclosure" size="small" :aria-expanded="showAllStudents" @click="showAllStudents = !showAllStudents">{{ showAllStudents ? '收起名单' : `查看其余 ${questionStudents.length - 8} 人` }}</AppButton>
           </section>
         </template>
         <template v-else-if="target?.kind === 'student'">
           <p class="cause-drawer__summary">本场 {{ studentThemes.length }} 个主题 · 其中 {{ studentThemes.filter(x => repeated(x.entry)).length }} 个主题反复</p>
           <p class="cause-drawer__muted">反复的主题在前。点题号查看对应考试的作答。</p>
-          <section v-for="{ theme, entry, choices } in showAllStudentThemes ? studentThemes : studentThemes.slice(0, 4)" :key="theme.key" class="cause-drawer__section">
-            <h3>{{ theme.theme }}</h3>
-            <p class="cause-drawer__muted">{{ theme.category }}<template v-if="entry.question_ids.length >= 2"> · 本场 {{ entry.question_ids.length }} 题出现</template><template v-if="entry.earlier.length"> · 以前也错</template></p>
-            <div class="cause-drawer__question-line"><span>本场考试</span><AppButton v-for="q in choices.filter(q => q.sessionId === sessionId)" :key="q.parentId" variant="ghost" size="small" @click="selectEvidence(q, choices, entry.student_id, entry.student_name)">{{ q.label }}</AppButton></div>
-            <div v-for="earlier in entry.earlier" :key="earlier.session_id" class="cause-drawer__question-line"><span>{{ earlier.session_name }}</span><AppButton v-for="q in choices.filter(q => q.sessionId === earlier.session_id)" :key="q.parentId" variant="ghost" size="small" @click="selectEvidence(q, choices, entry.student_id, entry.student_name)">{{ q.label }}</AppButton></div>
-          </section>
+          <TransitionGroup name="fx-disclosure">
+            <section v-for="{ theme, entry, choices } in showAllStudentThemes ? studentThemes : studentThemes.slice(0, 4)" :key="theme.key" class="cause-drawer__section">
+              <h3>{{ theme.theme }}</h3>
+              <p class="cause-drawer__muted">{{ theme.category }}<template v-if="entry.question_ids.length >= 2"> · 本场 {{ entry.question_ids.length }} 题出现</template><template v-if="entry.earlier.length"> · 以前也错</template></p>
+              <div class="cause-drawer__question-line"><span>本场考试</span><AppButton v-for="q in choices.filter(q => q.sessionId === sessionId)" :key="q.parentId" variant="ghost" size="small" @click="selectEvidence(q, choices, entry.student_id, entry.student_name)">{{ q.label }}</AppButton></div>
+              <div v-for="earlier in entry.earlier" :key="earlier.session_id" class="cause-drawer__question-line"><span>{{ earlier.session_name }}</span><AppButton v-for="q in choices.filter(q => q.sessionId === earlier.session_id)" :key="q.parentId" variant="ghost" size="small" @click="selectEvidence(q, choices, entry.student_id, entry.student_name)">{{ q.label }}</AppButton></div>
+            </section>
+          </TransitionGroup>
           <AppButton v-if="studentThemes.length > 4" variant="disclosure" size="small" :aria-expanded="showAllStudentThemes" @click="showAllStudentThemes = !showAllStudentThemes">{{ showAllStudentThemes ? '收起主题' : `查看其余 ${studentThemes.length - 4} 个主题` }}</AppButton>
           <StatePanel v-if="!studentThemes.length" compact kind="empty" title="该生本场没有归类的错因" />
         </template>

@@ -16,7 +16,7 @@
   inset-inline-end: var(--space-3);
 }
 .cause-drawer__identity { min-width: 0; overflow-wrap: anywhere; }
-.cause-drawer__identity:focus { outline: none; }
+.cause-drawer__identity:focus { outline: none; box-shadow: none; }
 .cause-drawer--reading .cause-drawer__header {
   display: grid;
   grid-template-columns: minmax(156px, 1fr) minmax(0, auto);
@@ -146,12 +146,15 @@
   font-variant-numeric: tabular-nums;
 }
 .cause-drawer__pager {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-1);
   margin-top: var(--space-2);
 }
+.cause-drawer__pager > span { white-space: nowrap; text-align: center; }
+.cause-drawer__pager .app-button { --app-control-padding: var(--space-1); }
+.cause-drawer__pager .app-button :is(.t-button__text, .app-button__label) { white-space: nowrap; }
 .cause-drawer__roster-list {
   min-height: 0;
   overflow: auto;
@@ -161,18 +164,16 @@
   list-style: none;
 }
 .cause-drawer__roster-student {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0 var(--space-2);
+  display: grid;
+  gap: var(--space-1);
   width: 100%;
-  padding: var(--space-2);
+  padding: var(--space-1) var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--color-text-primary);
   font: inherit;
+  line-height: var(--line-height-tight);
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;

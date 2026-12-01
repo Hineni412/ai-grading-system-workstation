@@ -44,6 +44,14 @@ const sourceQuestionLabels = computed(() => sourceQuestionIds.value.map(id => {
   return question ? `${question.paper} · 第 ${question.number} 题` : `题目 ${id}`
 }))
 const recoveryRequest = computed(() => classificationRecoveryRequest(source.value, props.field))
+const savedReturnJobId = computed(() => props.open && recoveryRequest.value ? sourceId.value : null)
+const savedReturnState = ref<'checking' | 'available' | 'missing' | 'error'>('checking')
+const savedReturnMessages = {
+  checking: '正在核对原返回的保存状态…',
+  available: '已找到原返回，可在本地接收。',
+  missing: '本地暂无可接收的原返回。',
+  error: '暂时无法读取原返回的保存状态。',
+}
 
 const paid = usePaidQuestionBankJob<{ preparation: ClassificationPreparation }>({
   storageKey: () => classificationPendingKey(props.field),
@@ -78,6 +86,20 @@ watch(pending, () => emit('pendingChanged'))
 function viewSignal() {
   return reviewRead?.signal ?? paid.viewSignal()
 }
+
+async function loadSavedReturn() {
+  const jobId = savedReturnJobId.value
+  const signal = viewSignal()
+  if (!jobId || !signal || signal.aborted) return
+  savedReturnState.value = 'checking'
+  try {
+    const available = await classificationApi.savedReturnAvailable(jobId, signal)
+    if (!signal.aborted && savedReturnJobId.value === jobId) savedReturnState.value = available ? 'available' : 'missing'
+  } catch {
+    if (!signal.aborted && savedReturnJobId.value === jobId) savedReturnState.value = 'error'
+  }
+}
+watch(savedReturnJobId, id => { if (id) void loadSavedReturn() })
 
 async function loadScope() {
   const signal = viewSignal()
@@ -189,7 +211,7 @@ async function recoverSavedResult() {
   const original = source.value
   const request = recoveryRequest.value
   const signal = viewSignal()
-  if (!original || !request || !signal || busy.value) return
+  if (!original || !request || !signal || busy.value || savedReturnState.value !== 'available') return
   busy.value = true
   message.value = ''
   try {
@@ -201,9 +223,13 @@ async function recoverSavedResult() {
     jobs.track(job, { announce: false })
     if (!signal.aborted && job.status !== 'succeeded') {
       message.value = job.error || '暂未收到可接收的整理结果。'
+      void loadSavedReturn()
     }
   } catch (error) {
-    if (!signal.aborted) message.value = error instanceof Error ? error.message : '暂时无法接收已保存的结果。'
+    if (!signal.aborted) {
+      message.value = error instanceof Error ? error.message : '暂时无法接收已保存的结果。'
+      void loadSavedReturn()
+    }
   } finally {
     if (!signal.aborted) busy.value = false
   }
@@ -222,6 +248,9 @@ onBeforeUnmount(() => {
     <p v-if="busy && !source && !preparation && !showPending" role="status">正在读取本批题目与字段…</p>
     <template v-if="source">
       <p>任务 {{ source.id }} · {{ result.label || label }} · {{ sourceQuestionIds.length }} 道不同题目<span v-if="reusedRequest"> · 本次新增模型请求 0 次</span></p>
+      <p v-if="savedReturnJobId" role="status" class="qb-saved-return" :class="{ 'is-error': savedReturnState === 'error' }">
+        {{ savedReturnMessages[savedReturnState] }}
+      </p>
       <details v-if="sourceQuestionIds.length" class="qb-focus-muted">
         <summary>查看任务题目范围</summary>
         <ul><li v-for="(id, index) in sourceQuestionIds" :key="id">{{ sourceQuestionLabels[index] }}</li></ul>
@@ -266,7 +295,8 @@ onBeforeUnmount(() => {
       <AppButton v-if="showPending" variant="primary" :disabled="!!paidAction" @click="paid.find">{{ paidAction === 'submitting' ? '正在提交…' : paidAction === 'checking' ? '正在找回…' : '找回本次任务' }}</AppButton>
       <AppButton v-else-if="preparation && !source" variant="primary" :disabled="busy" @click="organize">确认整理 · {{ preparation.question_count }} 题</AppButton>
       <AppButton v-else-if="message && !source" variant="primary" :disabled="busy" @click="loadScope">{{ reviewJobId === null ? '重新查看范围' : '重新读取提案' }}</AppButton>
-      <AppButton v-if="recoveryRequest && !ready && !done" variant="primary" :disabled="busy" @click="recoverSavedResult">接收已保存结果</AppButton>
+      <AppButton v-if="savedReturnJobId && savedReturnState === 'error'" variant="secondary" :disabled="busy" @click="loadSavedReturn">重新读取接收状态</AppButton>
+      <AppButton v-else-if="savedReturnJobId && savedReturnState === 'available'" variant="primary" :disabled="busy" @click="recoverSavedResult">接收已保存结果</AppButton>
       <AppButton v-if="ready" variant="ghost" :disabled="busy" @click="dismiss">本批暂不采用</AppButton>
       <AppButton v-if="ready" variant="primary" :disabled="busy || !selected.length" @click="publish">确认所选 {{ selected.length }} 组</AppButton>
     </template>
@@ -284,4 +314,6 @@ onBeforeUnmount(() => {
 }
 .qb-selection-note { white-space: nowrap; }
 .qb-selection-note.is-hidden { visibility: hidden; }
+.qb-saved-return { color: var(--color-text-secondary); }
+.qb-saved-return.is-error { color: var(--color-danger); }
 </style>

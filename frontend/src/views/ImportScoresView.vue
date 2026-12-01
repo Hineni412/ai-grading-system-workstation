@@ -117,8 +117,9 @@ const overrideRows = computed(() => Object.entries(studentOverrides.value).map((
 const absentGroups = computed(() => Object.entries(ABSENT_LABELS).map(([reason, label]) => ({
   reason, label, students: (preview.value?.students.absent ?? []).filter(s => s.reason === reason),
 })).filter(group => group.students.length))
+const issueTones = { block: 'error', warn: 'warning' } as const
 const issueGroups = computed(() => {
-  const groups = new Map<string, { key: string; title: string; level: string; issues: ScoreImportIssue[]; target: string }>()
+  const groups = new Map<string, { key: string; title: string; level: ScoreImportIssue['level']; issues: ScoreImportIssue[]; target: string }>()
   for (const issue of [...blockIssues.value, ...warnIssues.value]) {
     const key = `${issue.level}:${issue.code}`
     const target = issue.student_id ? 'import-students' : issue.sheet ? 'import-upload-title' : 'import-questions'
@@ -678,7 +679,9 @@ watch(sessionId, () => {
                     <span v-else>{{ isSummary(sheet) ? '无需导入' : '按学号 / 姓名对应' }}</span></div>
                   <AppButton variant="secondary" size="small" :disabled="!includedUploadIds.has(upload.upload_id) || confirming" :aria-expanded="editingSheet === sheetKey(upload.upload_id, sheet.name)" @click="editingSheet = editingSheet === sheetKey(upload.upload_id, sheet.name) ? '' : sheetKey(upload.upload_id, sheet.name)">{{ editingSheet === sheetKey(upload.upload_id, sheet.name) ? '收起校正' : '校正表格' }}</AppButton>
                 </div>
-                <ScoreSheetMappingEditor v-if="editingSheet === sheetKey(upload.upload_id, original.name)" :sheet="displayedSheet(upload.upload_id, original)" :model-value="sheetMappings[upload.upload_id]?.[original.name] ?? {}" @cancel="editingSheet = ''" @update:model-value="setSheetMapping(upload.upload_id, original.name, { ...$event, ignore: false }); editingSheet = ''" />
+                <Transition name="fx-disclosure">
+                  <ScoreSheetMappingEditor v-if="editingSheet === sheetKey(upload.upload_id, original.name)" :sheet="displayedSheet(upload.upload_id, original)" :model-value="sheetMappings[upload.upload_id]?.[original.name] ?? {}" @cancel="editingSheet = ''" @update:model-value="setSheetMapping(upload.upload_id, original.name, { ...$event, ignore: false }); editingSheet = ''" />
+                </Transition>
               </div>
             </div>
           </div>
@@ -689,15 +692,18 @@ watch(sessionId, () => {
             <div class="import-issue-triggers">
               <AppButton
                 v-for="group in issueGroups" :id="`issue-trigger-${group.key}`" :key="group.key"
-                variant="disclosure" size="small" class="import-issue-trigger" :class="`import-issue-trigger--${group.level}`"
+                variant="disclosure" size="small" class="import-issue-trigger app-notice-trigger" :data-tone="issueTones[group.level]"
                 :aria-expanded="activeIssueKey === group.key" :aria-controls="`issue-details-${group.key}`"
                 @click="activeIssueKey = activeIssueKey === group.key ? '' : group.key"
               ><span>{{ group.title }}</span><span class="import-issue-count">{{ group.issues.length }} 项</span></AppButton>
             </div>
-            <div v-if="activeIssueGroup" :id="`issue-details-${activeIssueGroup.key}`" class="import-issue-details" role="region" :aria-labelledby="`issue-trigger-${activeIssueGroup.key}`">
-              <div class="import-issue-messages"><p v-for="(issue, index) in activeIssueGroup.issues" :key="index">{{ issueWhere(issue) }}{{ issue.message }}</p></div>
-              <a :href="`#${activeIssueGroup.target}`">{{ activeIssueGroup.target === 'import-students' ? '去处理学生对应' : activeIssueGroup.target === 'import-upload-title' ? '去校正成绩表' : '去核对题目' }} →</a>
-            </div>
+            <Transition name="fx-disclosure">
+              <div v-if="activeIssueGroup" :id="`issue-details-${activeIssueGroup.key}`" class="import-issue-details app-notice app-notice-detail"
+                :data-tone="issueTones[activeIssueGroup.level]" role="region" :aria-labelledby="`issue-trigger-${activeIssueGroup.key}`">
+                <div class="import-issue-messages"><p v-for="(issue, index) in activeIssueGroup.issues" :key="index">{{ issueWhere(issue) }}{{ issue.message }}</p></div>
+                <a :href="`#${activeIssueGroup.target}`">{{ activeIssueGroup.target === 'import-students' ? '去处理学生对应' : activeIssueGroup.target === 'import-upload-title' ? '去校正成绩表' : '去核对题目' }} →</a>
+              </div>
+            </Transition>
           </div>
           </template>
         </section>
@@ -723,7 +729,6 @@ watch(sessionId, () => {
                     class="import-student-picker"
                     :model-value="studentOverrides[row.row_key] ?? undefined"
                     :students="studentChoices.get(row.row_key) ?? roster"
-                    placeholder="搜索姓名 / 学号 / 班级"
                     :aria-label="`${row.name || '姓名为空'} 对应学生`"
                     @update:model-value="setOverride(row.row_key, $event === undefined ? '' : String($event))"
                   />
@@ -834,10 +839,7 @@ watch(sessionId, () => {
             <span class="import-sec__n">4</span>
             <h2 id="import-cards-title">答题卡（可选）</h2>
           </header>
-          <details class="import-cards">
-            <summary>上传后可按学生与题号查看原卷</summary>
-            <ImportAnswerCards :key="sessionId" :session-id="sessionId" :question-ids="mappingQuestions.map(q => q.question_id)" />
-          </details>
+          <ImportAnswerCards :key="sessionId" :session-id="sessionId" :question-ids="mappingQuestions.map(q => q.question_id)" />
         </section>
 
         <FeedbackBanner v-if="staleNotice" tone="warning" :description="staleNotice" />
@@ -876,10 +878,6 @@ watch(sessionId, () => {
 .import-table-wrap { width: 100%; overflow-x: auto; }
 .import-sec .app-table { width: 100%; min-width: 640px; }
 .import-sec .app-table :is(th, td) { overflow-wrap: anywhere; }
-.import-cards summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); cursor: pointer; font-weight: var(--font-weight-medium); }
-.import-cards summary span { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); }
-.import-cards :deep(.import-originals) { margin: 0; border: 0; }
-.import-cards :deep(.import-originals > h2) { display: none; }
 .import-sec__subhead { margin: 0 0 var(--space-3); font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
 .import-note { color: var(--color-text-secondary); font-size: var(--font-size-caption); margin: 4px 0 0; }
 .import-warn { color: var(--color-warning); margin: var(--space-2) 0 0; }
@@ -913,10 +911,9 @@ watch(sessionId, () => {
 .import-issue-triggers { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
 .import-issue-trigger :deep(.app-button__label) { gap: var(--space-2); }
 .import-issue-count { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-regular); }
-.import-issue-trigger--block { color: var(--color-danger); background: var(--color-danger-subtle); }
-.import-issue-trigger--warn { color: var(--color-warning); }
-.import-issue-details { margin-top: var(--space-2); padding: var(--space-3); background: var(--color-bg-subtle); border-radius: var(--radius-control); font-size: var(--font-size-caption); }
+.import-issue-details { margin-top: var(--space-2); padding: var(--space-3); border-radius: var(--radius-control); font-size: var(--font-size-caption); }
 .import-issue-messages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--space-2) var(--space-6); max-height: 18rem; overflow: auto; }
+.import-issue-messages:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
 .import-issue-messages p { margin: 0; line-height: var(--line-height-body); overflow-wrap: anywhere; }
 .import-issue-details a { display: inline-block; margin-top: var(--space-2); color: var(--color-accent); text-underline-offset: 3px; }
 .import-student-counts { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: baseline; margin: 0 0 var(--space-3); }

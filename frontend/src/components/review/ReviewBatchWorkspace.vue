@@ -25,6 +25,8 @@ import StatePanel from '../design-system/StatePanel.vue'
 import ReviewAnswerSheet from './ReviewAnswerSheet.vue'
 import ReviewAnswerPanel from './ReviewAnswerPanel.vue'
 import AppIcon from '../shell/AppIcon.vue'
+import StudentSearchInput from '../students/StudentSearchInput.vue'
+import type { StudentSearchFilter, StudentSearchOption } from '../../utils/student-search'
 import ReviewShortcutGuide from './ReviewShortcutGuide.vue'
 import { loadReviewRubric } from './review-rubric-cache'
 import { pendingCount, questionStatus, reviewStatus } from './review-status'
@@ -34,7 +36,8 @@ const props = defineProps<{
   selectedQuestionId: string
   items: ReviewItemLike[]
   queueItems: ReviewItemLike[]
-  search: string
+  search: StudentSearchFilter
+  searchStudents: StudentSearchOption[]
   scope: ReviewScope
   sort: ReviewSort
   page: number
@@ -47,7 +50,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   selectQuestion: [questionId: string]
-  updateSearch: [value: string]
+  updateSearch: [value: StudentSearchFilter]
   updateScope: [value: ReviewScope]
   updateSort: [value: ReviewSort]
   updatePage: [value: number]
@@ -115,10 +118,6 @@ const submitDisabled = computed(() =>
   || actionableItems.value.length === 0
   || invalidItems.value.length > 0,
 )
-
-function onSearch(event: Event): void {
-  emit('updateSearch', (event.currentTarget as HTMLInputElement).value)
-}
 
 function onScope(value: unknown): void {
   emit('updateScope', value as ReviewScope)
@@ -267,20 +266,12 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
     </div>
 
     <div class="review-batch-toolbar" aria-label="批量复核筛选">
-      <label class="review-batch-toolbar__search" for="review-search">
-        <span class="sr-only">搜索学生</span>
-        <span class="review-batch-toolbar__search-box">
+      <StudentSearchInput class="review-batch-toolbar__search" label="搜索学生" input-id="review-search" test-id="review-search"
+        :model-value="search" :students="searchStudents" @update:model-value="emit('updateSearch', $event)">
+        <template #prefix>
           <AppIcon name="search" :size="14" class="review-batch-toolbar__search-icon" />
-          <input
-            id="review-search"
-            data-testid="review-search"
-            type="search"
-            :value="search"
-            placeholder="姓名、学号或班级"
-            @input="onSearch"
-          >
-        </span>
-      </label>
+        </template>
+      </StudentSearchInput>
       <label for="review-scope">
         <span class="sr-only">显示范围</span>
         <TSelect v-select-input class="app-select" id="review-scope" :value="scope" @change="onScope">
@@ -346,7 +337,11 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
 
     </div>
     </div>
-    <ReviewAnswerPanel v-if="answerPanelOpen && sessionId" :session-id="sessionId" :question-id="selectedQuestionId" @close="emit('toggleAnswerPanel')" />
+    <Teleport to="body">
+      <Transition name="fx-disclosure-popover">
+        <ReviewAnswerPanel v-if="answerPanelOpen && sessionId" :session-id="sessionId" :question-id="selectedQuestionId" @close="emit('toggleAnswerPanel')" />
+      </Transition>
+    </Teleport>
 
     <footer class="review-batch-actions">
       <div>

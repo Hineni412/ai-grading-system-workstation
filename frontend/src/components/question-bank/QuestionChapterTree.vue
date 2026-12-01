@@ -78,15 +78,17 @@ watch(() => props.selection, () => {
         <button type="button" class="qb-chapter-name" :aria-pressed="checked(chapter)" @click="emit('exclusive', chapter.id)">{{ chapter.label }}</button><small>{{ countsReady ? `${chapterCount(chapter)} 题` : '—' }}</small>
       </div>
       <div v-if="stat(chapter.id)" class="qb-chapter-stat" :data-knowledge="chapter.id" :title="stat(chapter.id)!.title"><b class="qb-chapter-rate" :class="`rate-${stat(chapter.id)!.band}`">{{ stat(chapter.id)!.rate }}</b><OverviewTierBar :distribution="stat(chapter.id)!.distribution" /><span class="qb-chapter-need" :class="{ 'is-none': stat(chapter.id)!.need === 0 }">需关注 {{ stat(chapter.id)!.need }}</span></div>
-      <div v-if="expanded.has(chapter.id)" class="qb-chapter-sections">
-        <div v-for="section in chapter.sections" :key="section.id" class="qb-chapter-entry">
-          <div class="qb-chapter-row is-section" :class="{ 'is-active': sections.has(section.id), 'is-zero': countsReady && !(counts.get(section.id) ?? 0) }">
+      <Transition name="fx-disclosure">
+        <div v-if="expanded.has(chapter.id)" class="qb-chapter-sections">
+          <div v-for="section in chapter.sections" :key="section.id" class="qb-chapter-entry">
+            <div class="qb-chapter-row is-section" :class="{ 'is-active': sections.has(section.id), 'is-zero': countsReady && !(counts.get(section.id) ?? 0) }">
             <TCheckbox :aria-label="`同时看${chapter.label} · ${section.label}`" :checked="sections.has(section.id)" @change="emit('toggle', section.id)" />
-            <button type="button" class="qb-chapter-name" :aria-pressed="sections.has(section.id)" @click="emit('exclusive', section.id)">{{ section.label }}</button><small>{{ countsReady ? `${counts.get(section.id) ?? 0} 题` : '—' }}</small>
+              <button type="button" class="qb-chapter-name" :aria-pressed="sections.has(section.id)" @click="emit('exclusive', section.id)">{{ section.label }}</button><small>{{ countsReady ? `${counts.get(section.id) ?? 0} 题` : '—' }}</small>
           </div>
-          <div v-if="stat(section.id)" class="qb-chapter-stat is-section" :data-knowledge="section.id" :title="stat(section.id)!.title"><b class="qb-chapter-rate" :class="`rate-${stat(section.id)!.band}`">{{ stat(section.id)!.rate }}</b><OverviewTierBar :distribution="stat(section.id)!.distribution" /><span class="qb-chapter-need" :class="{ 'is-none': stat(section.id)!.need === 0 }">需关注 {{ stat(section.id)!.need }}</span></div>
+            <div v-if="stat(section.id)" class="qb-chapter-stat is-section" :data-knowledge="section.id" :title="stat(section.id)!.title"><b class="qb-chapter-rate" :class="`rate-${stat(section.id)!.band}`">{{ stat(section.id)!.rate }}</b><OverviewTierBar :distribution="stat(section.id)!.distribution" /><span class="qb-chapter-need" :class="{ 'is-none': stat(section.id)!.need === 0 }">需关注 {{ stat(section.id)!.need }}</span></div>
+          </div>
         </div>
-      </div>
+      </Transition>
     </div>
   </nav>
   <p v-if="other && !error" class="qb-chapter-foot">另有 {{ other }} 题的主考小节不在本册</p>

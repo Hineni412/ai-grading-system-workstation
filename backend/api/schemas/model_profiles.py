@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.llm.policy import REQUEST_TIMEOUT_MAX, REQUEST_TIMEOUT_MIN
+from backend.llm.policy import REQUEST_TIMEOUT_MAX, REQUEST_TIMEOUT_MIN, ReasoningEffort
 
 
 class _ModelProfileModel(BaseModel):
@@ -59,6 +59,7 @@ class ModelProfileResponse(_ModelProfileModel):
 class ModelTaskBinding(_ModelProfileModel):
     profile_name: str | None = Field(default=None, max_length=80)
     model: str = Field(default="", max_length=200)
+    reasoning_effort: ReasoningEffort | None = None
 
 
 class ModelTaskBindingsUpdateRequest(_ModelProfileModel):
@@ -77,6 +78,7 @@ class ModelProfileStateResponse(_ModelProfileModel):
         ],
         ModelTaskBinding,
     ]
+    openai_reasoning_efforts: dict[str, list[ReasoningEffort]]
 
 
 class ModelExecutionStatusResponse(_ModelProfileModel):

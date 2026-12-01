@@ -46,7 +46,7 @@
 }
 .template-regions-view__messages { display: grid; min-height: 0; min-width: 0; gap: var(--space-2); }
 .template-regions-view__messages:not(:empty) { padding: var(--space-2) var(--space-3); }
-.template-regions-view__auto { width: fit-content; max-width: 100%; font-size: var(--font-size-dense); }
+.template-regions-view__auto { font-size: var(--font-size-dense); }
 .template-regions-view__auto-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .template-regions-view__auto-line strong { font-weight: var(--font-weight-semibold); }
 .template-regions-view__auto-detail { color: var(--color-text-secondary); }
@@ -175,8 +175,7 @@
 }
 .template-upload__form legend { display: block; margin-block-end: var(--space-1); font-size: var(--font-size-dense); color: var(--color-text-secondary); }
 .template-upload__form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.template-upload__page-role, .template-upload__error { grid-column: 1 / -1; width: fit-content; max-width: 100%; }
-.template-upload__replace .template-upload__page-role, .template-upload__replace .template-upload__error { width: 100%; }
+.template-upload__page-role, .template-upload__error { grid-column: 1 / -1; }
 .template-upload__page-role-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
 .template-upload__page-role-heading a { color: var(--primary); text-decoration: underline; }
 .template-region-editor button { min-height: var(--control-height-default); padding-inline: var(--space-3); border: var(--border-width) solid var(--primary); border-radius: var(--radius-control); background: var(--primary); color: var(--card); }
@@ -285,7 +284,7 @@
   min-height: 0;
   border-radius: 0;
 }
-.template-regions-view__snapshot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); border-color: var(--color-warning); background: var(--color-warning-subtle); }
+.template-regions-view__snapshot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); border-color: var(--color-warning); background: var(--color-warning-subtle); }
 .template-regions-view__snapshot--confirmed {
   padding-block: var(--space-2);
   border-color: var(--color-border-default);

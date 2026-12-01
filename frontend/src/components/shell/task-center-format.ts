@@ -180,7 +180,7 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
   const failed = count(result.failed_count) || count(result.failed) || items(result.failed_question_ids)
     || items(result.failed_students) || count(summary.failed)
   const review = count(result.review_count) || count(result.taxonomy_review_count)
-    || count(result.criteria_needs_review_count) || count(result.review_note_count)
+    || count(result.criteria_needs_review_count)
     || items(result.review_question_ids) || items(result.criteria_needs_review_question_ids)
   const partial = result.outcome === 'partial' || result.status === 'partial'
     || failed > 0 || items(result.remaining) > 0 || count(result.failed_batch_count) > 0

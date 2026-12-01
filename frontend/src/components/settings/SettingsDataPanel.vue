@@ -296,7 +296,7 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <section class="settings-data" aria-label="数据部分">
     <div v-if="outcome || error || notice" class="settings-data-feedback">
-      <div v-if="outcome" class="settings-outcome" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
+      <div v-if="outcome" class="settings-outcome app-notice" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
       <FeedbackBanner v-if="error" role="alert" tone="error" :description="error"><AppButton variant="secondary" size="small" :disabled="loading" @click="refreshStorage">刷新</AppButton></FeedbackBanner>
       <FeedbackBanner v-if="notice" role="status" tone="success" :description="notice" />
     </div>
@@ -320,7 +320,7 @@ onBeforeUnmount(() => controller.abort())
             <AppButton v-if="backupDownloadAvailable" variant="secondary" @click="downloadResult">下载</AppButton>
             <AppButton variant="ghost" class="settings-danger-ghost is-danger" :disabled="ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">从备份恢复…</AppButton>
           </div>
-          <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog" class="w-fit max-w-full"
+          <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog"
             v-bind="unknownResultNotice" @action="refreshBackupStatus" />
           <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
           <div class="settings-backup-policy"><span class="settings-note">手动与自动备份默认共留最新 1 份</span><AppHelpTooltip label="备份保留规则"><p>手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p></AppHelpTooltip></div>
@@ -377,7 +377,7 @@ onBeforeUnmount(() => controller.abort())
         <template v-if="dialog === 'clear'">
           <div class="settings-keep-columns"><div><strong>会保留</strong><ul><li v-for="item in ['分数和排名', '每题得分与扣分原因', '识别出的作答内容', '成绩报告', '掌握度和训练记录', '老师改分']" :key="item">{{ item }}</li></ul></div><div><strong>之后无法</strong><ul><li v-for="item in ['查看原卷（含批改标记）', 'AI 重新批改', '重新扫描归卷', '导出批注原卷', '个人报告里的作答截图']" :key="item">{{ item }}</li></ul></div></div>
           <p>可腾出 {{ formatBytes(freedEstimate) }}</p>
-          <div v-for="target in targets" :key="target.row.session_id" class="settings-backup-hint" :class="{ 'is-covered': target.snapshot.backup_covers_originals }">
+          <div v-for="target in targets" :key="target.row.session_id" class="settings-backup-hint app-notice" :class="{ 'is-covered': target.snapshot.backup_covers_originals }">
             <span>{{ targets.length > 1 ? `${target.row.name} · ` : '' }}{{ target.snapshot.latest_backup_at ? `最近一次备份：${time(target.snapshot.latest_backup_at)}，${target.snapshot.backup_covers_originals ? '包含这场考试的原卷。' : '早于这场考试的批改或扫描 PDF 删除，不能确认备份里包含这些原卷。'}` : '尚无可用备份，建议先备份。' }}</span>
             <AppButton v-if="!target.snapshot.backup_covers_originals" variant="secondary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">先备份</AppButton>
           </div>
@@ -392,7 +392,7 @@ onBeforeUnmount(() => controller.abort())
         </template>
         <template v-if="dialog === 'restore'"><p>用这份备份覆盖当前同名数据。重启应用后才生效，重启前可以撤销。</p><p class="settings-note">{{ ops.preflight?.summary.file_count ?? '—' }} 个文件 · {{ formatBytes(ops.preflight?.summary.total_expanded_bytes ?? ops.preflight?.summary.total_size_bytes ?? 0) }}</p></template>
         <template v-if="dialog === 'backup-delete' && backupToDelete"><p>删除 {{ time(backupToDelete.created_at) }} 的{{ backupReasonText(backupToDelete.reason) }}备份（{{ formatBytes(backupToDelete.size_bytes) }}）。删除后不能再用它恢复，其他备份和当前数据不受影响。</p></template>
-        <FeedbackBanner v-if="ops.resultUnknown && unknownResultInDialog" class="w-fit max-w-full"
+        <FeedbackBanner v-if="ops.resultUnknown && unknownResultInDialog"
           v-bind="unknownResultNotice" @action="refreshBackupStatus" />
         <label v-if="dialog === 'clear' || dialog === 'restore'" class="settings-confirm-line"><span>输入「{{ dialog === 'clear' ? '确认清除' : '确认恢复' }}」继续</span><input v-model="phrase" class="app-input" data-testid="confirmation-phrase" autocomplete="off" :aria-label="dialog === 'clear' ? '输入确认清除' : '输入确认恢复'" :disabled="busy || ops.submitting" @keydown.enter.prevent="canSubmitDialog && submitDialog()"></label>
         <p v-if="busy" class="settings-inline" role="status"><progress class="settings-progress" />{{ progress || '正在清理…' }}</p>

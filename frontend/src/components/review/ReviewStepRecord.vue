@@ -2,6 +2,7 @@
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
+import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import { computed } from 'vue'
 import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
 import { aiStepFor, previousFailedSteps, stepNumber, useReviewDraftStore, type ReviewDraft } from '../../stores/review-drafts'
@@ -38,8 +39,12 @@ function toggleCarry(checked: boolean): void {
 <template>
   <div class="review-step-record">
     <template v-if="!impactOnly">
-    <p v-if="step.recheck" class="review-step-record__recheck">{{ step.recheck }}</p>
-    <p v-if="record" :title="record" class="review-step-record__text">保存后记录：{{ record }}</p>
+    <p v-if="step.recheck" class="review-step-record__recheck app-notice">
+      <QuestionHtmlBlock :text="step.recheck" inline wrap />
+    </p>
+    <p v-if="record" :title="record" class="review-step-record__text">
+      保存后记录：<QuestionHtmlBlock :text="record" inline wrap />
+    </p>
     <label v-else class="review-step-record__note">
       <span>保存后记录：</span>
       <input :value="step.note" tabindex="-1" placeholder="人工复核扣分" aria-label="本步扣分原因"

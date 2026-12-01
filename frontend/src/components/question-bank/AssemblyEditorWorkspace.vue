@@ -194,7 +194,7 @@ async function deleteRecord(recordId: string): Promise<void> {
 <template>
   <Sheet v-model:open="recordsOpen">
   <div class="assembly-editor">
-    <p v-if="assembly.message" class="assembly-feedback is-error" role="status">{{ assembly.message }}</p>
+    <p v-if="assembly.message" class="assembly-feedback is-error app-notice" role="status">{{ assembly.message }}</p>
 
     <div class="assembly-editor__workspace">
       <aside class="assembly-editor-panel assembly-editor-panel--settings" aria-labelledby="assembly-settings-title">
@@ -370,7 +370,7 @@ async function deleteRecord(recordId: string): Promise<void> {
         <div v-if="isTraining" class="assembly-training-notice">
           <p v-if="primaryReason" class="assembly-rules-note" role="status">{{ primaryReason }}</p>
           <p class="assembly-rules-note">回收批改会调用模型、产生费用，批改前在训练页确认；结果更新这些学生的掌握度，考试分数不受影响。</p>
-          <p v-if="generateMessage" class="assembly-feedback is-error" role="status">{{ generateMessage }}</p>
+          <p v-if="generateMessage" class="assembly-feedback is-error app-notice" role="status">{{ generateMessage }}</p>
         </div>
         <div v-else-if="currentJob" class="assembly-job" :class="{ 'is-error': currentJob.status === 'failed' }" role="status">
           <div class="assembly-job__summary">
@@ -411,7 +411,7 @@ async function deleteRecord(recordId: string): Promise<void> {
           <template #leading><RotateCw :size="15" aria-hidden="true" /></template>刷新
         </AppButton>
       </header>
-      <p v-if="assembly.message && assembly.recordsState !== 'error'" class="assembly-feedback is-error" role="status">{{ assembly.message }}</p>
+      <p v-if="assembly.message && assembly.recordsState !== 'error'" class="assembly-feedback is-error app-notice" role="status">{{ assembly.message }}</p>
       <StatePanel v-if="assembly.recordsState === 'loading'" kind="loading" title="正在读取导出记录…" compact />
       <StatePanel v-else-if="assembly.recordsState === 'error'" kind="error" title="导出记录暂时无法读取。" compact retry-label="重新读取" @retry="assembly.loadRecords" />
       <ul v-else-if="assembly.records.length" class="assembly-records">

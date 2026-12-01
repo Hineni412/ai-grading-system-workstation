@@ -339,7 +339,9 @@ onBeforeUnmount(() => observer?.disconnect())
                 <AppButton type="button" size="small" variant="ghost" class="is-danger" @click="assembly.removeQuestion(question.id)">移出</AppButton>
               </div>
             </details>
-            <p v-if="metaOn" class="aps-meta">{{ metaLine(question) }}</p>
+            <Transition name="fx-disclosure">
+              <p v-if="metaOn" class="aps-meta">{{ metaLine(question) }}</p>
+            </Transition>
             <p
               v-for="violation in violationsFor(question.id)"
               :key="violation.code"
@@ -350,13 +352,15 @@ onBeforeUnmount(() => observer?.disconnect())
               class="assembly-sheet__answer-space"
               aria-hidden="true"
             ></div>
-            <div v-if="assembly.draft.preview_mode === 'teacher'" class="assembly-sheet__answer aps-answer">
-              <div v-if="printedAnswer(question)" class="aps-answer__short">
-                <strong>答案：</strong>
-                <QuestionHtmlBlock :html="printedAnswer(question)!" typeset-text />
+            <Transition name="fx-disclosure">
+              <div v-if="assembly.draft.preview_mode === 'teacher'" class="assembly-sheet__answer aps-answer">
+                <div v-if="printedAnswer(question)" class="aps-answer__short">
+                  <strong>答案：</strong>
+                  <QuestionHtmlBlock :html="printedAnswer(question)!" typeset-text />
+                </div>
+                <QuestionAnswerPreview :title="`试卷第 ${displayIndexById.get(question.id)} 题`" :question="question" />
               </div>
-              <QuestionAnswerPreview :title="`试卷第 ${displayIndexById.get(question.id)} 题`" :question="question" />
-            </div>
+            </Transition>
           </div>
           <p v-if="(variant === 'drawer' || displayQuestions.length) && !section.questions.length && (section.id !== 'all' || !missingQuestions.length)" class="aps-empty">拖到这里</p>
           <button

@@ -10,6 +10,7 @@ import QuestionContentRenderer from './QuestionContentRenderer.vue'
 
 const props = defineProps<{ overview: ClassificationOverview; disabled: boolean }>()
 const emit = defineEmits<{ organize: [field: ClassificationField, label: string] }>()
+const inlineReasonLimit = 60
 const fields = computed(() => props.overview.fields.filter(field => field.question_count > 0))
 const organizeKey = ref<ClassificationField>()
 const organizeField = computed(() => fields.value.find(field => field.key === organizeKey.value) ?? fields.value[0])
@@ -128,7 +129,11 @@ const previewImages = computed(() => detail.value?.rich_content.question_blocks.
             <strong>{{ row.location }}</strong>
             <QuestionContentRenderer v-if="row.target" :fallback="row.target" />
             <div class="reserve-gaps__labels"><span v-for="label in row.labels" :key="label">{{ label }}待归类</span></div>
-            <details><summary>未匹配说明</summary><p v-for="(reason, index) in row.reasons" :key="index">{{ reason }}</p></details>
+            <p v-if="row.reasons.length === 1 && row.reasons[0]!.length <= inlineReasonLimit" class="reserve-reason">{{ row.reasons[0] }}</p>
+            <details v-else class="reserve-reasons">
+              <summary>查看完整理由</summary>
+              <p v-for="(reason, index) in row.reasons" :key="index">{{ reason }}</p>
+            </details>
           </li>
         </ul>
       </section>
@@ -152,7 +157,7 @@ const previewImages = computed(() => detail.value?.rich_content.question_blocks.
 .reserve-comparison__bar { justify-content: space-between; gap: 16px; padding: 8px 0 12px; }
 h3, h4, .reserve-gaps p { margin: 0; }
 h3, h4 { font-size: var(--font-size-h3); }
-.reserve-muted, details, footer { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.reserve-muted, .reserve-reason, .reserve-reasons, footer { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .app-select { width: 155px; max-width: 100%; }
 .reserve-comparison__body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 2fr); align-items: start; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--card); }
 .reserve-stem, .reserve-gaps { min-width: 0; padding: 16px 20px; overflow-wrap: anywhere; }
@@ -162,7 +167,8 @@ h3, h4 { font-size: var(--font-size-h3); }
 .reserve-gaps li { display: grid; gap: 7px; padding: 12px 0; }
 .reserve-gaps li + li { border-top: 1px solid var(--color-border-default); }
 .reserve-gaps__labels span { font-size: var(--font-size-caption); color: var(--color-accent); background: var(--color-bg-subtle); border: 1px solid var(--color-border-default); border-radius: var(--radius-control); padding: 1px 7px; }
-details summary { cursor: pointer; width: fit-content; }
-details p { padding-top: 6px; }
+.reserve-reason, .reserve-reasons { max-inline-size: 42em; line-height: var(--line-height-body); }
+.reserve-reasons summary { cursor: pointer; width: fit-content; }
+.reserve-reasons p { margin-block-start: var(--space-2); }
 footer.reserve-comparison__bar { justify-content: flex-start; padding-top: 12px; }
 </style>

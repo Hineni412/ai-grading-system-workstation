@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ChevronRight } from '@lucide/vue'
+import { PopoverClose, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -95,7 +96,7 @@ const scoreWarnings = computed<ConfigEditorIssue[]>(() => {
   if (props.originalScores) return []
   const warnings: ConfigEditorIssue[] = []
   const warn = (code: string, message: string, rowId: string | null = null) => warnings.push({
-    code, message: `${message}；可以按当前人工设置保存。`, severity: 'warning', row_id: rowId, field: 'score',
+    code, message, severity: 'warning', row_id: rowId, field: 'score',
   })
   if (totalWarning.value) warn('manual_total_score', `当前总分为 ${props.totalScore} 分，与自动配分的 100 分不同`)
   const questions = new Map<string, ConfigEditorRow[]>()
@@ -697,6 +698,18 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
   target?.focus()
   target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 }
+
+const warningToFocus = ref<ConfigEditorIssue | null>(null)
+
+function selectWarning(issue: ConfigEditorIssue): void {
+  warningToFocus.value = issue
+}
+
+function focusSelectedWarning(): void {
+  const issue = warningToFocus.value
+  warningToFocus.value = null
+  if (issue) void focusIssue(issue)
+}
 </script>
 
 <template>
@@ -734,6 +747,30 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         class="rubric-ledger__total"
         :class="{ 'rubric-ledger__total--warning': totalWarning }"
       >{{ totalScore === null ? `总分待确定 · ${unknownQuestionNumbers.length} 题满分未定` : `总分 ${totalScore} 分` }}</strong>
+      <PopoverRoot v-if="warningIssues.length">
+        <PopoverTrigger as-child>
+          <AppButton variant="disclosure" size="small" class="rubric-ledger__warning-trigger app-notice-trigger" data-tone="warning">
+            {{ warningIssues.length }} 项请核对（不影响人工保存）
+          </AppButton>
+        </PopoverTrigger>
+        <PopoverPortal>
+          <PopoverContent class="rubric-ledger__warnings app-notice-detail fx-popover" data-tone="warning"
+            align="start" :side-offset="6" :collision-padding="12" @close-auto-focus="focusSelectedWarning">
+            <ul>
+              <li v-for="issue in warningIssues" :key="`${issue.code}:${issue.row_id}:${issue.field}`">
+                <PopoverClose v-if="issue.row_id !== null && fieldForIssue(issue)" as-child>
+                  <button type="button" :data-issue-row-id="issue.row_id" :data-issue-field="issue.field"
+                    @click="selectWarning(issue)">
+                    <span>{{ issue.message }}</span>
+                    <ChevronRight :size="14" aria-hidden="true" />
+                  </button>
+                </PopoverClose>
+                <p v-else>{{ issue.message }}</p>
+              </li>
+            </ul>
+          </PopoverContent>
+        </PopoverPortal>
+      </PopoverRoot>
       <p v-if="originalScores && unknownQuestionNumbers.length" class="rubric-ledger__import-note">
         第 {{ unknownQuestionNumbers.join('、') }} 题原卷未标注分值，导入成绩时按成绩表均分与得分率推算，并与原卷大题合计核对；推算不出的题由你填写。
       </p>
@@ -753,19 +790,6 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
           </AppButton>
         </label>
       </div>
-      <details v-if="warningIssues.length" class="rubric-ledger__issues-toggle">
-        <summary>{{ warningIssues.length }} 项请核对（不影响人工保存）</summary>
-        <div class="rubric-ledger__issues rubric-ledger__issues--warning" role="status">
-          <button
-            v-for="issue in warningIssues"
-            :key="`${issue.code}:${issue.row_id}:${issue.field}`"
-            type="button"
-            :data-issue-row-id="issue.row_id ?? undefined"
-            :data-issue-field="issue.field"
-            @click="focusIssue(issue)"
-          >{{ issue.message }}</button>
-        </div>
-      </details>
     </header>
 
     <div v-if="blockingIssues.length" class="rubric-ledger__issues rubric-ledger__issues--blocking" role="alert">
@@ -990,183 +1014,185 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
         <h3 id="rubric-detail-title" ref="detailHeading" tabindex="-1">{{ detailTitle }}</h3>
         <AppButton :aria-expanded="true" v-if="detail" type="button" size="small" variant="disclosure" @click="closeDetail(true)">收起</AppButton>
       </header>
-      <p v-if="!detail" class="rubric-detail__empty">选择参考解答或评分点查看。</p>
-      <div v-else :key="detail.row?.row_id ?? detail.group.key" ref="detailBody" class="rubric-detail__body">
-        <QuestionHtmlBlock
-          v-if="detail.row && (!detailEditing || !goalEditable(detail.row))"
-          class="rubric-detail__goal"
-          :text="detail.row.core_goal || '未提供评分点'"
-          typeset-text
-        />
-        <div class="rubric-detail__subheading">
-          <h4>{{ detail.row ? '达成规则' : '参考解答与补充规则' }}</h4>
-          <AppButton
-            v-if="detailWritable"
-            type="button"
-            size="small"
-            variant="ghost"
-            :aria-label="detailEditing ? '完成编辑' : detail.row ? '编辑评分点与达成规则' : '编辑参考解答与小问规则'"
-            :disabled="disabled && !detailEditing"
-            @click="toggleDetailEditing"
-          >{{ detailEditing ? '完成编辑' : '编辑' }}</AppButton>
-        </div>
-        <p v-if="detail.row && detailUsesConditions" class="rubric-detail__condition">
-          按条件判对，参考答案只是示例。满足全部条件即可得分。
-        </p>
+      <Transition name="fx-disclosure">
+        <p v-if="!detail" class="rubric-detail__empty">选择参考解答或评分点查看。</p>
+        <div v-else :key="detail.row?.row_id ?? detail.group.key" ref="detailBody" class="rubric-detail__body">
+          <QuestionHtmlBlock
+            v-if="detail.row && (!detailEditing || !goalEditable(detail.row))"
+            class="rubric-detail__goal"
+            :text="detail.row.core_goal || '未提供评分点'"
+            typeset-text
+          />
+          <div class="rubric-detail__subheading">
+            <h4>{{ detail.row ? '达成规则' : '参考解答与补充规则' }}</h4>
+            <AppButton
+              v-if="detailWritable"
+              type="button"
+              size="small"
+              variant="ghost"
+              :aria-label="detailEditing ? '完成编辑' : detail.row ? '编辑评分点与达成规则' : '编辑参考解答与小问规则'"
+              :disabled="disabled && !detailEditing"
+              @click="toggleDetailEditing"
+            >{{ detailEditing ? '完成编辑' : '编辑' }}</AppButton>
+          </div>
+          <p v-if="detail.row && detailUsesConditions" class="rubric-detail__condition">
+            按条件判对，参考答案只是示例。满足全部条件即可得分。
+          </p>
 
-        <div v-if="detailEditing && detailWritable" class="rubric-detail__fields">
-          <label v-if="detail.row && goalEditable(detail.row)">
-            <span>评分点</span>
-            <textarea class="app-input" rows="2"
-              data-edit-field="core_goal"
-              :aria-label="`${identity(detail.row)} 评分点`"
-              :value="goalDrafts[detail.row.row_id] ?? detail.row.core_goal"
-              :aria-invalid="scoreErrors[`${detail.row.row_id}:goal`] ? 'true' : 'false'"
-              :disabled="disabled"
-              @input="goalEdit(detail.row, $event)"
-              @change="goalEdit(detail.row, $event)"
-            />
-            <small v-if="scoreErrors[`${detail.row.row_id}:goal`]" class="rubric-ledger__field-error" role="alert">
-              {{ scoreErrors[`${detail.row.row_id}:goal`] }}
-            </small>
-          </label>
-          <label v-if="commonDetailRow">
-            <span>{{ detailUsesConditions ? '参考解答与示例答案' : '标准答案' }}</span>
-            <textarea class="app-input" rows="3"
-              data-edit-field="standard_answer"
-              :aria-label="`${identity(commonDetailRow)} 标准答案`"
-              :value="commonDetailRow.standard_answer"
-              :disabled="disabled"
-              @input="textEdit(commonDetailRow, 'standard_answer', $event)"
-              @change="textEdit(commonDetailRow, 'standard_answer', $event)"
-            />
-          </label>
-          <template v-if="detail.row">
-            <label>
-              <span>{{ detailUsesConditions ? '判对条件' : '怎样算达成' }}</span>
+          <div v-if="detailEditing && detailWritable" class="rubric-detail__fields">
+            <label v-if="detail.row && goalEditable(detail.row)">
+              <span>评分点</span>
               <textarea class="app-input" rows="2"
-                data-edit-field="required_elements"
-                :aria-label="`${identity(detail.row)} ${detailUsesConditions ? '判对条件' : '怎样算达成'}`"
-                placeholder="卷面上写出什么就算做到这一步"
-                :value="detail.row.required_elements.join('\n')"
+                data-edit-field="core_goal"
+                :aria-label="`${identity(detail.row)} 评分点`"
+                :value="goalDrafts[detail.row.row_id] ?? detail.row.core_goal"
+                :aria-invalid="scoreErrors[`${detail.row.row_id}:goal`] ? 'true' : 'false'"
                 :disabled="disabled"
-                @change="listEdit(detail.row, 'required_elements', $event)"
+                @input="goalEdit(detail.row, $event)"
+                @change="goalEdit(detail.row, $event)"
               />
+              <small v-if="scoreErrors[`${detail.row.row_id}:goal`]" class="rubric-ledger__field-error" role="alert">
+                {{ scoreErrors[`${detail.row.row_id}:goal`] }}
+              </small>
             </label>
-            <label>
-              <span>也算达成</span>
-              <textarea class="app-input" rows="2"
-                data-edit-field="equivalent_rules"
-                :aria-label="`${identity(detail.row)} 也算达成`"
-                placeholder="其他也给分的写法，每行一条"
-                :value="(detail.row.equivalent_rules ?? []).join('\n')"
-                :disabled="disabled"
-                @change="listEdit(detail.row, 'equivalent_rules', $event)"
-              />
-            </label>
-            <label>
-              <span>不算达成</span>
-              <textarea class="app-input" rows="2"
-                data-edit-field="deduction_rules"
-                :aria-label="`${identity(detail.row)} 不算达成`"
-                placeholder="看起来像但不给分的写法，每行一条"
-                :value="detail.row.deduction_rules.join('\n')"
-                :disabled="disabled"
-                @change="listEdit(detail.row, 'deduction_rules', $event)"
-              />
-            </label>
-          </template>
-          <template v-if="commonDetailRow">
-            <label>
-              <span>等价答案（每行一个）</span>
+            <label v-if="commonDetailRow">
+              <span>{{ detailUsesConditions ? '参考解答与示例答案' : '标准答案' }}</span>
               <textarea class="app-input" rows="3"
-                data-edit-field="accepted_answers"
-                :aria-label="`${identity(commonDetailRow)} 等价答案`"
-                :value="commonDetailRow.accepted_answers.join('\n')"
+                data-edit-field="standard_answer"
+                :aria-label="`${identity(commonDetailRow)} 标准答案`"
+                :value="commonDetailRow.standard_answer"
                 :disabled="disabled"
-                @change="acceptedEdit(commonDetailRow, $event)"
+                @input="textEdit(commonDetailRow, 'standard_answer', $event)"
+                @change="textEdit(commonDetailRow, 'standard_answer', $event)"
               />
             </label>
-            <label>
-              <span>小问统一扣分规则</span>
-              <textarea class="app-input" rows="3"
-                data-edit-field="part_deduction_rules"
-                :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 小问统一扣分规则`"
-                :value="commonDetailRow.part_deduction_rules.join('\n')"
-                :disabled="disabled"
-                @change="listEdit(commonDetailRow, 'part_deduction_rules', $event)"
-              />
-            </label>
-            <div class="rubric-ledger__policy">
-              <div class="rubric-ledger__policy-heading">
-                <strong>评分单元策略</strong>
-                <span>{{ isObjective(commonDetailRow) ? '客观判定 · 答案正确得满分' : requiresProcess(commonDetailRow) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
-                <span v-if="commonDetailRow.match_rule">{{ commonDetailRow.match_rule }}</span>
-              </div>
-              <TCheckbox
-                class="rubric-ledger__policy-check"
-                data-edit-field="require_final_answer"
-                :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 要求最终答案`"
-                :checked="commonDetailRow.require_final_answer === true"
-                :disabled="disabled"
-                @change="checked => policyRequiredEdit(commonDetailRow!, checked)"
-              >要求最终答案</TCheckbox>
-              <label v-if="requiresProcess(commonDetailRow)">
-                <span>仅答案最高分</span>
-                <input class="app-input" type="number" step="any"
-                  data-edit-field="answer_only_max_score"
-                  :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 仅答案最高分`"
-                  :value="commonDetailRow.answer_only_max_score ?? ''"
-                  :aria-invalid="scoreErrors[`${commonDetailRow.row_id}:policy`] ? 'true' : 'false'"
-                  :disabled="disabled"
-                  @change="policyNumberEdit(commonDetailRow, $event)"
-                >
-                <small v-if="scoreErrors[`${commonDetailRow.row_id}:policy`]" class="rubric-ledger__field-error" role="alert">
-                  {{ scoreErrors[`${commonDetailRow.row_id}:policy`] }}
-                </small>
-              </label>
+            <template v-if="detail.row">
               <label>
-                <span>最终答案规则</span>
+                <span>{{ detailUsesConditions ? '判对条件' : '怎样算达成' }}</span>
                 <textarea class="app-input" rows="2"
-                  data-edit-field="final_answer_rule"
-                  :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 最终答案规则`"
-                  :value="commonDetailRow.final_answer_rule"
+                  data-edit-field="required_elements"
+                  :aria-label="`${identity(detail.row)} ${detailUsesConditions ? '判对条件' : '怎样算达成'}`"
+                  placeholder="卷面上写出什么就算做到这一步"
+                  :value="detail.row.required_elements.join('\n')"
                   :disabled="disabled"
-                  @change="policyRuleEdit(commonDetailRow, $event)"
+                  @change="listEdit(detail.row, 'required_elements', $event)"
                 />
               </label>
+              <label>
+                <span>也算达成</span>
+                <textarea class="app-input" rows="2"
+                  data-edit-field="equivalent_rules"
+                  :aria-label="`${identity(detail.row)} 也算达成`"
+                  placeholder="其他也给分的写法，每行一条"
+                  :value="(detail.row.equivalent_rules ?? []).join('\n')"
+                  :disabled="disabled"
+                  @change="listEdit(detail.row, 'equivalent_rules', $event)"
+                />
+              </label>
+              <label>
+                <span>不算达成</span>
+                <textarea class="app-input" rows="2"
+                  data-edit-field="deduction_rules"
+                  :aria-label="`${identity(detail.row)} 不算达成`"
+                  placeholder="看起来像但不给分的写法，每行一条"
+                  :value="detail.row.deduction_rules.join('\n')"
+                  :disabled="disabled"
+                  @change="listEdit(detail.row, 'deduction_rules', $event)"
+                />
+              </label>
+            </template>
+            <template v-if="commonDetailRow">
+              <label>
+                <span>等价答案（每行一个）</span>
+                <textarea class="app-input" rows="3"
+                  data-edit-field="accepted_answers"
+                  :aria-label="`${identity(commonDetailRow)} 等价答案`"
+                  :value="commonDetailRow.accepted_answers.join('\n')"
+                  :disabled="disabled"
+                  @change="acceptedEdit(commonDetailRow, $event)"
+                />
+              </label>
+              <label>
+                <span>小问统一扣分规则</span>
+                <textarea class="app-input" rows="3"
+                  data-edit-field="part_deduction_rules"
+                  :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 小问统一扣分规则`"
+                  :value="commonDetailRow.part_deduction_rules.join('\n')"
+                  :disabled="disabled"
+                  @change="listEdit(commonDetailRow, 'part_deduction_rules', $event)"
+                />
+              </label>
+              <div class="rubric-ledger__policy">
+                <div class="rubric-ledger__policy-heading">
+                  <strong>评分单元策略</strong>
+                  <span>{{ isObjective(commonDetailRow) ? '客观判定 · 答案正确得满分' : requiresProcess(commonDetailRow) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
+                  <span v-if="commonDetailRow.match_rule">{{ commonDetailRow.match_rule }}</span>
+                </div>
+                <TCheckbox
+                  class="rubric-ledger__policy-check"
+                  data-edit-field="require_final_answer"
+                  :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 要求最终答案`"
+                  :checked="commonDetailRow.require_final_answer === true"
+                  :disabled="disabled"
+                  @change="checked => policyRequiredEdit(commonDetailRow!, checked)"
+                >要求最终答案</TCheckbox>
+                <label v-if="requiresProcess(commonDetailRow)">
+                  <span>仅答案最高分</span>
+                  <input class="app-input" type="number" step="any"
+                    data-edit-field="answer_only_max_score"
+                    :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 仅答案最高分`"
+                    :value="commonDetailRow.answer_only_max_score ?? ''"
+                    :aria-invalid="scoreErrors[`${commonDetailRow.row_id}:policy`] ? 'true' : 'false'"
+                    :disabled="disabled"
+                    @change="policyNumberEdit(commonDetailRow, $event)"
+                  >
+                  <small v-if="scoreErrors[`${commonDetailRow.row_id}:policy`]" class="rubric-ledger__field-error" role="alert">
+                    {{ scoreErrors[`${commonDetailRow.row_id}:policy`] }}
+                  </small>
+                </label>
+                <label>
+                  <span>最终答案规则</span>
+                  <textarea class="app-input" rows="2"
+                    data-edit-field="final_answer_rule"
+                    :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 最终答案规则`"
+                    :value="commonDetailRow.final_answer_rule"
+                    :disabled="disabled"
+                    @change="policyRuleEdit(commonDetailRow, $event)"
+                  />
+                </label>
+              </div>
+            </template>
+          </div>
+          <template v-else>
+            <dl v-if="detailRules.length" class="rubric-detail__rules">
+              <div v-for="section in detailRules" :key="section.label">
+                <dt>{{ section.label }}</dt>
+                <dd>
+                  <QuestionHtmlBlock v-if="section.items.length === 1" :text="section.items[0]!" />
+                  <ul v-else>
+                    <li v-for="(item, index) in section.items" :key="index">
+                      <QuestionHtmlBlock :text="item" />
+                    </li>
+                  </ul>
+                </dd>
+              </div>
+            </dl>
+            <div v-if="!detail.row && !groupLocked(detail.group)" class="rubric-detail__policy-summary">
+              <template v-if="requiresProcess(detail.group.reference)">
+                <strong>按完成程度给整数分</strong>
+                <p>完整或等价完成得本块满分。部分完成保留有效成果，同一错误不重复扣分。</p>
+                <p class="rubric-part__answer-cap">只有正确答案、无有效过程给 {{ detail.group.reference.answer_only_max_score ?? 1 }} 分。</p>
+                <p>有有效过程或已完成的独立求值目标时，按对应块给分。</p>
+              </template>
+              <template v-else>
+                <strong>{{ detail.group.reference.response_mode === 'visual_construction' ? '按作图成果评分' : '各答案项分别给分' }}</strong>
+                <p>不套用“仅答案 1 分”的过程题规则。</p>
+              </template>
+              <p>{{ detail.group.rows.every(row => row.allow_alternative_methods !== false) ? '允许其他正确解法。' : '部分评分块限定方法，同一方法的等价表达仍可得分。' }}</p>
             </div>
           </template>
         </div>
-        <template v-else>
-          <dl v-if="detailRules.length" class="rubric-detail__rules">
-            <div v-for="section in detailRules" :key="section.label">
-              <dt>{{ section.label }}</dt>
-              <dd>
-                <QuestionHtmlBlock v-if="section.items.length === 1" :text="section.items[0]!" />
-                <ul v-else>
-                  <li v-for="(item, index) in section.items" :key="index">
-                    <QuestionHtmlBlock :text="item" />
-                  </li>
-                </ul>
-              </dd>
-            </div>
-          </dl>
-          <div v-if="!detail.row && !groupLocked(detail.group)" class="rubric-detail__policy-summary">
-            <template v-if="requiresProcess(detail.group.reference)">
-              <strong>按完成程度给整数分</strong>
-              <p>完整或等价完成得本块满分。部分完成保留有效成果，同一错误不重复扣分。</p>
-              <p class="rubric-part__answer-cap">只有正确答案、无有效过程给 {{ detail.group.reference.answer_only_max_score ?? 1 }} 分。</p>
-              <p>有有效过程或已完成的独立求值目标时，按对应块给分。</p>
-            </template>
-            <template v-else>
-              <strong>{{ detail.group.reference.response_mode === 'visual_construction' ? '按作图成果评分' : '各答案项分别给分' }}</strong>
-              <p>不套用“仅答案 1 分”的过程题规则。</p>
-            </template>
-            <p>{{ detail.group.rows.every(row => row.allow_alternative_methods !== false) ? '允许其他正确解法。' : '部分评分块限定方法，同一方法的等价表达仍可得分。' }}</p>
-          </div>
-        </template>
-      </div>
+      </Transition>
     </aside>
     </div>
       </div>

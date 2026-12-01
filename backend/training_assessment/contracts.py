@@ -149,6 +149,7 @@ class AssessmentRawResponse:
     latency_ms: int = 0
     status: str = ""
     finish_reason: str = ""
+    strict_output_error: str = ""
 
 
 class TrainingAssessmentGateway(Protocol):

@@ -6,20 +6,23 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 
-from .diagnostics import JsonlDiagnosticJournal
+from .diagnostics import JsonlDiagnosticJournal, response_text
 from .errors import LLMErrorCategory, LLMRequestDeferred, classify_llm_error
 from .execution import (
     execution_scope_key,
     execution_snapshot_from_profile,
     get_default_execution_governors,
 )
+from .structured_output import LLMResponseFormatError, parse_strict_json, response_contract_error, response_validator
 from .pacing import LLMPacerRegistry
 from .policy import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
     EXECUTION_SCOPE_PROFILE_FIELD,
     REQUEST_TIMEOUT_MAX,
     LLMPolicyError,
     LLMProtocol,
     LLMRequestKind,
+    apply_reasoning_parameters,
     policy_from_profile,
 )
 from .trace import (
@@ -29,6 +32,7 @@ from .trace import (
     error_diagnostics,
     provider_request_id,
     request_diagnostics,
+    safe_endpoint_host,
     safe_host_label,
     safe_trace_label,
     utc_timestamp,
@@ -89,6 +93,7 @@ class LLMGateway:
         trace_sink: object | None = None,
         diagnostic_sink: object | None = None,
         endpoint_host: str = "",
+        reasoning_effort: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -130,39 +135,9 @@ class LLMGateway:
             else JsonlDiagnosticJournal()
         )
         self.endpoint_host = safe_host_label(endpoint_host)
+        self.reasoning_effort = reasoning_effort
         self.clock = clock
         self.sleeper = sleeper
-
-    def chat_completions(
-        self,
-        *,
-        request_kind: LLMRequestKind,
-        client: object,
-        model: str,
-        kwargs: Mapping[str, object],
-        request_id: object | None = None,
-        operation_id: object | None = None,
-        allow_retry: bool = True,
-        compatibility_fallback: str = "",
-        planned_parameter_fallback: bool = False,
-        timeout_override_seconds: float | None = None,
-        _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
-        should_stop: Callable[[], bool] | None = None,
-    ) -> object:
-        return self._execute(
-            protocol=LLMProtocol.CHAT_COMPLETIONS,
-            request_kind=request_kind,
-            client=client,
-            model=model,
-            kwargs=kwargs,
-            request_id=request_id,
-            operation_id=operation_id,
-            allow_retry=allow_retry,
-            compatibility_fallback=compatibility_fallback,
-            timeout_override_seconds=timeout_override_seconds,
-            record_attempt=_record_attempt,
-            should_stop=should_stop,
-        )
 
     def responses(
         self,
@@ -174,43 +149,13 @@ class LLMGateway:
         request_id: object | None = None,
         operation_id: object | None = None,
         allow_retry: bool = True,
+        receive_raw: bool = False,
         compatibility_fallback: str = "",
-        planned_parameter_fallback: bool = False,
         timeout_override_seconds: float | None = None,
         _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> object:
-        return self._execute(
-            protocol=LLMProtocol.RESPONSES,
-            request_kind=request_kind,
-            client=client,
-            model=model,
-            kwargs=kwargs,
-            request_id=request_id,
-            operation_id=operation_id,
-            allow_retry=allow_retry,
-            compatibility_fallback=compatibility_fallback,
-            timeout_override_seconds=timeout_override_seconds,
-            record_attempt=_record_attempt,
-            should_stop=should_stop,
-        )
-
-    def _execute(
-        self,
-        *,
-        protocol: LLMProtocol,
-        request_kind: LLMRequestKind,
-        client: object,
-        model: str,
-        kwargs: Mapping[str, object],
-        request_id: object | None,
-        operation_id: object | None,
-        allow_retry: bool,
-        compatibility_fallback: str,
-        timeout_override_seconds: float | None,
-        record_attempt: Callable[[int], Callable[[], None] | None] | None,
-        should_stop: Callable[[], bool] | None,
-    ) -> object:
+        protocol = LLMProtocol.RESPONSES
         kind = LLMRequestKind(request_kind)
         logical_request_id = str(
             uuid.uuid4() if request_id is None else request_id
@@ -233,8 +178,15 @@ class LLMGateway:
             policy.timeout_seconds,
             timeout_override_seconds,
         )
+        prepared_kwargs = dict(kwargs)
+        validate_output = response_validator(prepared_kwargs)
+        prepared_kwargs["max_output_tokens"] = DEFAULT_MAX_OUTPUT_TOKENS
+        apply_reasoning_parameters(
+            prepared_kwargs, model=model, effort=self.reasoning_effort,
+            host=safe_endpoint_host(getattr(client, "base_url", "")) or self.endpoint_host,
+        )
         try:
-            request_shape = request_diagnostics(kwargs)
+            request_shape = request_diagnostics(prepared_kwargs)
         except Exception:
             _warn_safely("Failed to normalize LLM request trace metadata")
             request_shape = {
@@ -244,7 +196,7 @@ class LLMGateway:
                 "image_bytes_estimate": 0,
             }
 
-        payload = {**kwargs, "model": model, "timeout": request_timeout_seconds}
+        payload = {**prepared_kwargs, "model": model, "timeout": request_timeout_seconds}
         if external_assistant:
             payload["extra_headers"] = {
                 **dict(payload.get("extra_headers") or {}),
@@ -293,7 +245,7 @@ class LLMGateway:
                 )
                 if should_stop is not None and should_stop():
                     raise LLMRequestDeferred("请求在发送前已停止")
-                restore_attempt = record_attempt(attempt) if record_attempt is not None else None
+                restore_attempt = _record_attempt(attempt) if _record_attempt is not None else None
                 try:
                     started = self.clock()
                     if should_stop is not None and should_stop():
@@ -313,7 +265,7 @@ class LLMGateway:
                 raise
             try:
                 execution_permit.mark_sent()
-                response = self._invoke(protocol, client, payload)
+                response = client.responses.create(**payload)
             except Exception as exc:
                 try:
                     category = classify_llm_error(exc)
@@ -405,6 +357,18 @@ class LLMGateway:
                 latency_ms=latency_ms,
                 response=response,
             )
+            # Keep the physical response and usage available to receipt writers even on rejection.
+            try:
+                parse_strict_json(response_text(response), validate_output)
+                status = response.get("status") if isinstance(response, Mapping) else getattr(response, "status", None)
+                finish = response_diagnostics(response)["finish_reason"]
+                if status not in (None, "", "completed") or finish not in ("", "stop", "completed"):
+                    raise LLMResponseFormatError("模型返回未完成。")
+            except LLMResponseFormatError as exc:
+                if isinstance(response, dict):
+                    response["_strict_output_error"] = str(exc)
+                else:
+                    object.__setattr__(response, "_strict_output_error", str(exc))
             self._record_diagnostic_response(
                 operation_id=logical_operation_id,
                 request_id=logical_request_id,
@@ -415,21 +379,11 @@ class LLMGateway:
                 latency_ms=latency_ms,
                 response=response,
             )
+            if not receive_raw and (error := response_contract_error(response)):
+                raise LLMResponseFormatError(error)
             return response
 
         raise RuntimeError("unreachable LLM gateway execution state")
-
-    @staticmethod
-    def _invoke(
-        protocol: LLMProtocol,
-        client: object,
-        payload: Mapping[str, object],
-    ) -> object:
-        if protocol is LLMProtocol.CHAT_COMPLETIONS:
-            return client.chat.completions.create(**payload)
-        if protocol is LLMProtocol.RESPONSES:
-            return client.responses.create(**payload)
-        raise ValueError(f"unsupported LLM protocol: {protocol}")
 
     def _latency_ms(self, started: float) -> int:
         elapsed = max(0.0, self.clock() - started)

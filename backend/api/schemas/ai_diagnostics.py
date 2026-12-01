@@ -34,6 +34,7 @@ class AiDiagnosticSummary(_DiagnosticModel):
     workspace_task_kind: str = ""
     protocol: str
     model: str
+    reasoning_effort: str | None = None
     started_at_utc: str
     finished_at_utc: str
     outcome: Literal["pending", "success", "failure"]

@@ -164,8 +164,8 @@
   color: var(--color-text-muted);
 }
 
-.review-answer-panel__point[open] > .review-answer-panel__point-header {
-  margin-block-end: var(--space-2);
+.review-answer-panel__point > summary + * {
+  margin-block-start: var(--space-2);
 }
 
 .review-answer-panel__point[open] > .review-answer-panel__point-header::before {
@@ -173,19 +173,13 @@
 }
 
 .review-answer-panel__point-goal {
+  --disclosure-lines: 2;
   flex: 1;
 }
 
 .review-answer-panel__point-header .question-html {
   min-width: 0;
   white-space: normal;
-}
-
-.review-answer-panel__point:not([open]) .review-answer-panel__point-goal {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
 }
 
 .review-answer-panel__point-score {
