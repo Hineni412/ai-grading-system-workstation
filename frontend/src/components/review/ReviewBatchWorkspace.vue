@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { vSelectInput } from '../../lib/utils'
+import { vContentChange, vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -304,7 +304,7 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
 
     <p v-if="rubricState === 'error'" class="review-field-error review-batch-rubric-notice">评分标准暂时无法读取，不影响查看和编辑当前分数。</p>
     <div class="review-batch-body">
-    <div class="review-batch-grid-wrap">
+    <div v-content-change="page" class="review-batch-grid-wrap">
     <StatePanel
       v-if="items.length === 0 && loading"
       kind="loading"

@@ -3,6 +3,7 @@ import { CircleHelp, Star, TrendingUp } from '@lucide/vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
+import { vContentChange } from '../../lib/utils'
 import { type EntranceCell, type EntranceProfileReport, type EntranceTypeOccurrence, type EntranceTypeRow, type EntranceLearnedState } from '../../api/question-bank'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -497,7 +498,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
             </div>
           </section>
         </div>
-        <div ref="detailAnchor" class="entrance-profile__detail"><EntranceQuestionDetail :row="selectedRow" :occurrence="selected.occ" :cell="currentCell"
+        <div ref="detailAnchor" v-content-change="selected.occ?.question_id ?? selected.key" class="entrance-profile__detail"><EntranceQuestionDetail :row="selectedRow" :occurrence="selected.occ" :cell="currentCell"
           :volumes="catalog" :selected-order="selectedOrder" :newest-year="newestYear" :year-count="years.length"
           @select="onSelectOccurrence" /></div>
       </div>

@@ -205,10 +205,19 @@ function returnToRoster(event: Event) {
 </template>
 
 <style>
+/* 只有选择、收起题型才改变这个值。拖动窗口时两栏直接取新的可用宽度。 */
+@property --student-detail-open {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
 [data-slot="sheet-content"].practice-student-drawer {
+  --student-detail-open: 0;
+  --summary-width: min(440px, 100vw);
+  --expanded-width: min(1220px, 100vw);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) min(440px, 100vw);
-  width: min(440px, 100vw);
+  grid-template-columns: minmax(0, 1fr) calc(var(--summary-width) + (min(440px, 36vw) - var(--summary-width)) * var(--student-detail-open));
+  width: calc(var(--summary-width) + (var(--expanded-width) - var(--summary-width)) * var(--student-detail-open));
   max-width: 100%;
   gap: 0;
   overflow: hidden;
@@ -216,18 +225,17 @@ function returnToRoster(event: Event) {
   color: var(--color-text-primary);
 }
 [data-slot="sheet-content"].practice-student-drawer.has-target {
-  width: min(1220px, 100vw);
-  grid-template-columns: minmax(0, 1fr) min(440px, 36vw);
+  --student-detail-open: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   [data-slot="sheet-content"].practice-student-drawer {
-    transition-property: width, grid-template-columns;
-    transition-duration: var(--duration-fast);
-    transition-timing-function: ease-in-out;
+    transition: translate var(--duration-drawer) var(--ease-drawer),
+      --student-detail-open var(--duration-fast) ease-in-out;
   }
 
-  [data-slot="sheet-content"].practice-student-drawer.has-target { transition-duration: var(--duration-base); }
+  [data-slot="sheet-content"].practice-student-drawer.has-target { transition-duration: var(--duration-drawer), var(--duration-base); }
+  [data-slot="sheet-content"].practice-student-drawer[data-state="closed"] { transition-duration: var(--duration-fast); }
 }
 </style>
 

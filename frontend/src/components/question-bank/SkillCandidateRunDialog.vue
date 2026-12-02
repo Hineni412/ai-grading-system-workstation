@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { DialogRoot, DialogPortal, DialogContent, DialogTitle, DialogDescription } from 'reka-ui'
+import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import {
@@ -221,8 +221,8 @@ onBeforeUnmount(() => { controller?.abort() })
 
 <template>
   <DialogRoot :open="open" @update:open="!$event && emit('close')"><DialogPortal>
-    <div v-if="open" class="qb-modal-layer" @click.self="emit('close')">
-      <DialogContent class="qb-skill-run-dialog qb-import-dialog" @close-auto-focus="restoreFocus">
+    <DialogOverlay class="qb-modal-layer fx-overlay" @click.self="emit('close')">
+      <DialogContent class="qb-skill-run-dialog qb-import-dialog fx-dialog" @close-auto-focus="restoreFocus">
         <header>
           <DialogTitle as="h2">整理成关键步骤候选</DialogTitle>
           <AppIconButton label="关闭整理面板" icon="close" @click="emit('close')" />
@@ -296,6 +296,6 @@ onBeforeUnmount(() => { controller?.abort() })
         </template>
         <AppButton v-if="state === 'error'" variant="secondary" @click="loadPreview">重新统计</AppButton>
       </DialogContent>
-    </div>
+    </DialogOverlay>
   </DialogPortal></DialogRoot>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { watch } from 'vue'
 import {
   DialogClose,
   DialogContent,
@@ -10,6 +11,7 @@ import {
   VisuallyHidden,
 } from 'reka-ui'
 import { Card } from 'tdesign-vue-next'
+import { restoreOverlayFocus } from '../../lib/utils'
 import AppIconButton from './AppIconButton.vue'
 
 defineOptions({ inheritAttrs: false })
@@ -35,6 +37,24 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ 'update:open': [boolean] }>()
 
+let opener: HTMLElement | null = null
+watch(() => props.open, open => {
+  const active = document.activeElement
+  if (open && active instanceof HTMLElement && !active.closest('.app-dialog[data-state="closed"]')) {
+    opener = active === document.body ? null : active
+  }
+}, { immediate: true, flush: 'sync' })
+
+function positionOrigin(event: Event) {
+  const panel = event.target
+  if (props.layout !== 'center' || !(panel instanceof HTMLElement) || !opener?.isConnected) return
+  const source = opener.getBoundingClientRect()
+  const bounds = panel.getBoundingClientRect()
+  const x = Math.max(0, Math.min(bounds.width, source.left + source.width / 2 - bounds.left))
+  const y = Math.max(0, Math.min(bounds.height, source.top + source.height / 2 - bounds.top))
+  panel.style.transformOrigin = `${x}px ${y}px`
+}
+
 function onUpdateOpen(open: boolean) {
   emit('update:open', open)
 }
@@ -57,6 +77,8 @@ function onInteractOutside(event: Event) {
         v-bind="{ ...$attrs, ...(description ? {} : { 'aria-describedby': undefined }) }"
         class="app-dialog fx-dialog"
         :class="[`app-dialog--${layout}`, width === 'wide' && 'app-dialog--wide']"
+        @open-auto-focus="positionOrigin"
+        @close-auto-focus="restoreOverlayFocus($event, opener)"
         @escape-key-down="onEscapeKeyDown"
         @interact-outside="onInteractOutside"
       >

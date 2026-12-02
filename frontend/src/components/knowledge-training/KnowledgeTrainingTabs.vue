@@ -1,9 +1,16 @@
+<script lang="ts">
+// 三个页面各自挂载页头，离开时记录指示线实际位置供下一页接续。
+let previousTab: { path: string; bounds: DOMRect } | undefined
+</script>
+
 <script setup lang="ts">
-import { computed } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { onBeforeRouteLeave, RouterLink, useRoute } from 'vue-router'
 import { ChartNoAxesCombined, ClipboardList, FileOutput } from '@lucide/vue'
+import { positionTabIndicator } from '../../lib/utils'
 
 const route = useRoute()
+const bar = ref<HTMLElement>()
 
 const current = computed<'overview' | 'setup' | 'paper'>(() => {
   if (route.name === 'training-papers') return 'paper'
@@ -31,10 +38,20 @@ const tabs = [
     to: { name: 'training-papers' },
   },
 ] as const
+
+onBeforeRouteLeave(to => {
+  const line = bar.value?.querySelector('.page-tab-line')
+  previousTab = line && tabs.some(tab => tab.to.name === to.name)
+    ? { path: to.fullPath, bounds: line.getBoundingClientRect() } : undefined
+})
+onMounted(() => {
+  if (bar.value) positionTabIndicator(bar.value, previousTab?.path === route.fullPath ? previousTab.bounds : undefined)
+  previousTab = undefined
+})
 </script>
 
 <template>
-  <nav class="page-tabs knowledge-training-tabs" aria-label="知识与训练页面">
+  <nav ref="bar" class="page-tabs knowledge-training-tabs" aria-label="知识与训练页面">
     <RouterLink
       v-for="tab in tabs"
       :key="tab.id"

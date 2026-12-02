@@ -315,25 +315,19 @@ async function selectStage(stage: StageId): Promise<void> {
   if (stage === 'editor') {
     if (!configStore.editor?.configured && !configStore.hasPendingEditorSave) return
     transitionName.value = 'fx-stage-forward'
-    const panelChanging = activePanel.value !== 'editor'
     pendingStageFocus.value = 'editor'
     activePanel.value = 'editor'
-    if (!panelChanging) {
-      await nextTick()
-      focusPendingStage()
-    }
+    await nextTick()
+    focusPendingStage()
     return
   }
   if (configStore.source) void configStore.loadSourceDuplicates()
   transitionName.value = 'fx-stage-back'
-  const panelChanging = activePanel.value !== 'source'
   sourceStage.value = stage
   pendingStageFocus.value = stage
   activePanel.value = 'source'
-  if (!panelChanging) {
-    await nextTick()
-    focusPendingStage()
-  }
+  await nextTick()
+  focusPendingStage()
 }
 
 function focusPendingStage(): void {
@@ -814,7 +808,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
     <template v-else>
       <div id="config-intake-status-slot" class="config-notice-row" />
       <StatePanel v-if="sessionStore.sessions.length === 0 && !isImportSession" kind="empty" title="还没有考试" description="先创建草稿。" />
-      <Transition :name="transitionName" mode="out-in" @after-enter="focusPendingStage">
+      <Transition :name="transitionName" @after-enter="focusPendingStage">
         <section v-if="activePanel === 'source'" key="source" class="config-workspace__panel" aria-label="试卷准备">
           <div id="config-source-stage" tabindex="-1">
             <div class="config-intake-bar" :class="{ 'config-intake-bar--import': isImportSession }">

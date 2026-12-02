@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { Ellipsis } from '@lucide/vue'
 import { Card } from 'tdesign-vue-next'
@@ -56,7 +57,7 @@ function closeDetails() {
 function scrollDetailIntoView(target: Element | null | undefined) {
   target?.scrollIntoView({
     block: 'nearest', inline: 'nearest',
-    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    behavior: preferredScrollBehavior(),
   })
 }
 

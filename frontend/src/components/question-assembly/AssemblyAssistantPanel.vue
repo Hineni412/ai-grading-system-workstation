@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
-import { vSelectInput } from '../../lib/utils'
+import { vContentChange, vSelectInput } from '../../lib/utils'
 import { CircleAlert } from '@lucide/vue'
 import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { formatClassName as classLabel } from '../../utils/class-label'
@@ -541,7 +541,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
        </AppHelpTooltip>
      </div>
      <p v-if="extraSkills.length" class="ca-need-context">「其他需关注」暂无相关失分题，单个{{ targetLabel }}最多 {{ extraMaxWeak }} 人需关注</p>
-    </div><div ref="leftList" class="ca-need-list">
+    </div><div ref="leftList" v-content-change="needPage" class="ca-need-list">
      <template v-for="section in pagedNeedSections" :key="section.key"><button :aria-expanded="section.fold === 'noskill' ? noskillOpen : outOpen" v-if="section.fold" type="button" class="ca-group-fold app-disclosure app-disclosure--row" :class="{open:(section.fold==='noskill'?noskillOpen:outOpen)}" @click="toggleFold(section.fold)">{{section.label}}</button><TransitionGroup name="fx-disclosure"><template v-for="item in section.items" :key="itemId(item)">
       <button v-if="item.kind==='skill'" type="button" class="ca-need" :class="{'is-selected':item.item.key===selectedId}" :aria-pressed="item.item.key===selectedId" :title="targetTitle(item.item)" @click="selectItem(item)"><div class="ca-need-top"><strong>{{item.item.name}}</strong><span class="ca-ratio" :class="{'ca-ratio--empty':!needRatioMap.get(item.item.key)}" :title="needRatioMap.get(item.item.key)?.title"><template v-if="needRatioMap.get(item.item.key)"><i class="is-red" :style="{width:needRatioMap.get(item.item.key)!.red+'%'}"/><i class="is-amber" :style="{width:needRatioMap.get(item.item.key)!.amber+'%'}"/></template></span><span class="ca-pill" :class="targetPill(item.item).cls">{{targetPill(item.item).text}}</span></div><div class="ca-need-sub"><span class="ca-need-sub-t">{{targetSub(item.item)}}</span><span v-if="item.item.covered" class="ca-badge">已配 {{item.item.covered}}</span></div></button>
       <button v-else class="ca-need" :class="{'is-selected':item.q.key===selectedId}" @click="selectItem(item)"><div class="ca-need-top"><strong>{{examShortTitle(item.q.session_id)}} · {{questionLabel(item.q.question_id)}}</strong><span class="ca-pill" :class="(item.q.class_rate??1)<0.6?'is-red':'is-amber'">{{percent(item.q.class_rate)}}</span></div><div class="ca-need-sub"><span class="ca-need-sub-t">{{item.q.question_type}} · 未挂{{targetLabel}}<template v-if="!item.q.bank_question_id"> · 未关联题库 · 不能加入原题</template></span><span v-if="coverage(item.q)" class="ca-badge">{{coverage(item.q)}}</span></div></button>
@@ -555,7 +555,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <StatePanel v-if="assistant.examState === 'ready' && !assistant.publicationPending && !needFlat.length" kind="empty" compact
       :title="needGroup === 'extra' ? `当前筛选下没有其他需关注${targetLabel}。` : '当前依据下没有符合条件的失分题，可调整筛选。'" />
   </div></section>
-  <section class="ca-panel ca-matching" aria-label="配题"><header class="ca-head"><h2>配题</h2><span v-if="replacingId" class="ca-muted">请选择替换题</span></header><div ref="matchingBody" class="ca-body">
+  <section class="ca-panel ca-matching" aria-label="配题"><header class="ca-head"><h2>配题</h2><span v-if="replacingId" class="ca-muted">请选择替换题</span></header><div ref="matchingBody" v-content-change="currentOriginal?.question_id" class="ca-body">
     <template v-if="activeItem"><div class="ca-pt-head"><strong>{{activeItem.name}}</strong><span class="ca-muted">{{activeItem.section}} · {{activeItem.weak===null?'—':activeItem.weak}} 人需关注 / {{activeItem.evidence===null?'—':activeItem.evidence}} 人有证据</span></div>
     <div v-if="activeItem.related.length" class="ca-rel-strip"><span class="ca-rel-label">相关失分题</span><span class="ca-rel-scroll"><button v-for="q in activeItem.related.slice(0,3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q)">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span><span v-if="activeItem.related.length>3" class="ca-rel-more"><button type="button" class="ca-rel-chip ca-rel-chip--more" @click.stop="relMoreOpen=!relMoreOpen">+{{activeItem.related.length-3}} 道</button><Transition name="fx-disclosure-popover"><span v-if="relMoreOpen" class="ca-pop ca-rel-pop"><button v-for="q in activeItem.related.slice(3)" :key="q.key" type="button" class="ca-rel-chip" :class="{'is-selected':q.key===activeOriginalKey}" @click="selectRelated(q);relMoreOpen=false">{{examShortTitle(q.session_id)}} {{questionLabel(q.question_id)}} {{percent(q.class_rate)}}</button></span></Transition></span></div>
     <p v-else class="ca-muted">本学期考试中无相关失分题</p></template>

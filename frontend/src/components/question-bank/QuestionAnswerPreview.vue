@@ -27,6 +27,7 @@ const props = withDefaults(defineProps<{
 
 const slots = useSlots()
 const open = ref(false)
+const present = ref(false)
 const part = ref<'answer' | 'stem'>('answer')
 const trigger = ref<InstanceType<typeof AppButton> | null>(null)
 const content = shallowRef<PreviewContent | null>(null)
@@ -70,17 +71,20 @@ watch(open, (visible) => {
   }
   request?.abort()
   request = null
-  content.value = null
-  loadState.value = 'idle'
 })
 onBeforeUnmount(() => request?.abort())
 
 function show() {
   part.value = 'answer'
+  present.value = true
   open.value = true
 }
 function restoreFocus(event: Event) {
   event.preventDefault()
+  if (open.value) return
+  present.value = false
+  content.value = null
+  loadState.value = 'idle'
   trigger.value?.$el.focus({ preventScroll: true })
 }
 defineExpose({ show })
@@ -88,7 +92,7 @@ defineExpose({ show })
 
 <template>
   <AppButton ref="trigger" type="button" variant="preview" size="small" aria-haspopup="dialog" @click="show">{{ label === '答案与解析' ? '查看答案与解析' : label }}</AppButton>
-  <AppDialog v-if="open" :open="open" :title="title" width="wide" class="question-answer-dialog"
+  <AppDialog v-if="present" :open="open" :title="title" width="wide" class="question-answer-dialog"
     @keydown.stop @keydown.esc.prevent="open = false" @update:open="open = $event" @close-auto-focus="restoreFocus">
     <template v-if="hasStem" #header-extra>
       <div class="app-segmented" role="group" aria-label="预览内容">
@@ -96,7 +100,7 @@ defineExpose({ show })
         <button type="button" :aria-pressed="part === 'stem'" @click="part = 'stem'">完整题面</button>
       </div>
     </template>
-    <div :key="part" class="question-answer-page" role="region" :aria-label="part === 'answer' ? label : '完整题面'" tabindex="0">
+    <div :key="part" class="question-answer-page fx-enter" role="region" :aria-label="part === 'answer' ? label : '完整题面'" tabindex="0">
       <StatePanel v-if="loadState === 'loading'" kind="loading" title="正在读取答案与解析…" />
       <StatePanel v-else-if="loadState === 'error'" kind="error" title="答案与解析暂时无法读取。" retry-label="重试" @retry="load" />
       <template v-else-if="part === 'answer'">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vContentChange } from '../lib/utils'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/design-system/AppButton.vue'
@@ -114,7 +115,7 @@ onMounted(() => { void loadList(true) })
 
     <div class="tps__layout">
       <TrainingPaperList :items="items" :selected-id="selectedId" :older-total="olderTotal" @select="select" @load-more-older="loadMoreOlder" />
-      <section class="tps__detail" aria-label="训练卷详情">
+      <section v-content-change="selectedId" class="tps__detail" aria-label="训练卷详情">
         <p v-if="error" class="tps__error" role="alert">{{ error }}</p>
         <TrainingPaperDetail v-else-if="detail" :detail="detail" :busy="busy"
           @action="openSelected" @view-questions="viewQuestions" @dismiss="dismissSelected" />

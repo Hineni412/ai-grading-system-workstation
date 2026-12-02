@@ -1,9 +1,24 @@
-/*
- * 共用交互反馈：只在现有界面上叠加动画、过渡与投影。
- * 不改变布局、配色、按钮形状、文案与 DOM；颜色全部来自 tokens.css 变量。
- * 持续动画只保留「进行中」语义：进度条与骨架屏的流光。
- * 静态的待处理/失败状态不再循环闪烁。
- */
+/* 桌面共用的状态反馈、浮层开合和原位展开。 */
+
+/* 低优先级的默认反馈也覆盖各分页自带的工具栏、翻页与筛选控件。
+   只过渡已有视觉状态，不改变可点击范围；组件专用过渡优先。 */
+@media screen and (prefers-reduced-motion: no-preference) {
+  :where(button, a[href], summary, select, input, textarea, [role='tab'], [role='option'],
+    [role='radio'], [role='checkbox'], [role='switch'], [role='button'], [aria-selected], [aria-current]) {
+    transition: background-color var(--duration-fast) ease-out, border-color var(--duration-fast) ease-out,
+      color var(--duration-fast) ease-out, box-shadow var(--duration-fast) ease-out;
+  }
+  .app-segmented > button {
+    transition: background-color var(--duration-fast) ease-out, color var(--duration-fast) ease-out,
+      box-shadow var(--duration-fast) ease-out;
+  }
+}
+@media (hover: hover) {
+  .app-segmented > button:where(:hover):where(:not(:disabled, [aria-pressed='true'], [aria-selected='true'], [aria-checked='true'], .is-active)) {
+    background-color: var(--color-bg-selected);
+    color: var(--color-text-primary);
+  }
+}
 
 /* ===== 按钮：使用颜色和边框反馈，不做按压缩放 ===== */
 
@@ -54,50 +69,21 @@
   transform: none;
 }
 
-/* ===== 进度条：填充条叠加白色斜纹流光（3s linear infinite） ===== */
-
-/* 题库页组装进度（DOM 填充条） */
-.question-bank__progress-track span {
-  position: relative;
-  overflow: hidden;
-}
-
-.question-bank__progress-track span::after {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -40%;
-  width: 40%;
-  background: linear-gradient(90deg, transparent, var(--fx-shimmer-stripe), transparent);
-  content: "";
-  pointer-events: none;
-  transform: skewX(-20deg) translateX(0);
-  animation: fx-shimmer 3s linear infinite;
-}
-
-@keyframes fx-shimmer {
-  to { transform: skewX(-20deg) translateX(375%); }
-}
-
-/* 原生 <progress>（扫描阅卷、配置来源上传、 taxonomy 建议进度）。
-   各页面样式用 background 简写覆盖填充色，这里的流光图层需 !important
-   才能保留在原色之上；动画本身不与页面样式冲突。 */
-.scan-progress progress::-webkit-progress-value,
-.config-source__progress progress::-webkit-progress-value,
-.taxonomy-review__suggestion-progress progress::-webkit-progress-value,
-.scan-progress progress::-moz-progress-bar,
-.config-source__progress progress::-moz-progress-bar,
-.taxonomy-review__suggestion-progress progress::-moz-progress-bar {
-  background-image:
-    linear-gradient(
-      115deg,
-      transparent 35%,
-      var(--fx-shimmer-stripe) 50%,
-      transparent 65%
-    ) !important;
-  background-size: 220% 100% !important;
-  background-repeat: no-repeat;
-  animation: fx-progress-shimmer 3s linear infinite;
+/* 原生进度条沿用各页面的填充色，流光只在任务运行时显示。 */
+@media screen and (prefers-reduced-motion: no-preference) {
+  :is(.scan-progress, .config-source__progress, .taxonomy-review__suggestion-progress) progress {
+    --progress-stripe: linear-gradient(115deg, transparent 35%, var(--fx-shimmer-stripe) 50%, transparent 65%);
+  }
+  :is(.scan-progress, .config-source__progress, .taxonomy-review__suggestion-progress) progress::-webkit-progress-value {
+    background-image: var(--progress-stripe);
+    background-size: 220% 100%;
+    animation: fx-progress-shimmer 3s linear infinite;
+  }
+  :is(.scan-progress, .config-source__progress, .taxonomy-review__suggestion-progress) progress::-moz-progress-bar {
+    background-image: var(--progress-stripe);
+    background-size: 220% 100%;
+    animation: fx-progress-shimmer 3s linear infinite;
+  }
 }
 
 @keyframes fx-progress-shimmer {
@@ -105,42 +91,6 @@
   to { background-position: -120% 0; }
 }
 
-/* ===== 步骤条 / 阶段轨：当前步静态光环 + 出现时单次脉冲 ===== */
-
-@keyframes fx-step-pulse {
-  from { box-shadow: 0 0 0 8px var(--fx-pulse-accent-soft); }
-  to { box-shadow: 0 0 0 4px var(--fx-pulse-accent); }
-}
-
-.scan-run-rail li[data-state='current'] > span,
-.config-stage-rail__item--active .config-stage-rail__number {
-  box-shadow: 0 0 0 4px var(--fx-pulse-accent);
-  animation: fx-step-pulse var(--duration-page) var(--ease-out) 1;
-}
-
-/* ===== Tab：激活下划线 scaleX 滑动 ===== */
-
-.results-tabs button::after {
-  opacity: 0;
-  transform: scaleX(0.35);
-  transform-origin: left center;
-  transition:
-    transform var(--duration-page) ease,
-    opacity var(--duration-page) ease,
-    background-color var(--duration-page) ease;
-}
-
-.results-tabs button.is-active::after {
-  opacity: 1;
-  transform: scaleX(1);
-}
-
-/* AI 诊断页签的激活线是 border，只能过渡颜色，不做 scaleX */
-.ai-diagnostic-tab {
-  transition:
-    color var(--duration-base) ease,
-    border-color var(--duration-page) ease;
-}
 
 /* ===== 可点击卡片：hover 阴影加深（不做 translateY，仅限支持悬停的设备） ===== */
 
@@ -160,81 +110,79 @@
   }
 }
 
-/* ===== 通用出现/位移工具类（页面与壳层共用） ===== */
+/* 局部状态提示淡入，正文与点击目标留在原位。 */
 
 @keyframes fx-enter {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.fx-enter {
-  animation: fx-enter var(--duration-drawer) var(--ease-out) backwards;
-}
-
-.fx-stagger > * {
-  animation: fx-enter var(--duration-drawer) var(--ease-out) backwards;
-}
-
-.fx-stagger > :nth-child(2) { animation-delay: 20ms; }
-.fx-stagger > :nth-child(3) { animation-delay: 40ms; }
-.fx-stagger > :nth-child(4) { animation-delay: 60ms; }
-.fx-stagger > :nth-child(n + 5) { animation-delay: 80ms; }
-
-@keyframes fx-overlay-in {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 
-.fx-overlay {
-  animation: fx-overlay-in var(--duration-base) var(--ease-out) backwards;
-}
-
-@keyframes fx-drawer-in-right {
-  from { opacity: 0; transform: translateX(24px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
-.fx-drawer-right {
-  animation: fx-drawer-in-right var(--duration-drawer) var(--ease-drawer) backwards;
-}
-
-@keyframes fx-dialog-in {
-  from { opacity: 0; transform: scale(0.97); }
-  to { opacity: 1; transform: scale(1); }
-}
-
-.fx-dialog {
-  animation: fx-dialog-in var(--duration-page) var(--ease-out) backwards;
+@media screen and (prefers-reduced-motion: no-preference) {
+  .fx-enter, .ai-diagnostic__body, .draft-review, .personalized-print, .personalized-scan,
+  .results-center > :is(.overview, .results-panel--matrix, .class-analysis, .cause-overview, .review-lesson, .paper-review) {
+    animation: fx-enter var(--duration-base) var(--ease-out) backwards;
+  }
 }
 
 /* ===== 阶段面板切换：前进右滑、回退左滑（考试配置/考试批改共用） ===== */
 
-.fx-stage-forward-enter-active,
 .fx-stage-forward-leave-active,
-.fx-stage-back-enter-active,
-.fx-stage-back-leave-active { transition: opacity var(--duration-base) ease, transform var(--duration-drawer) var(--ease-drawer); }
-.fx-stage-forward-enter-from,
-.fx-stage-back-leave-to { opacity: 0; transform: translateX(32px); }
-.fx-stage-forward-leave-to,
-.fx-stage-back-enter-from { opacity: 0; transform: translateX(-32px); }
+.fx-stage-back-leave-active { display: none !important; }
 
-@keyframes fx-popover-in {
-  from { opacity: 0; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1); }
+@media screen and (prefers-reduced-motion: no-preference) {
+  .fx-stage-forward-enter-active,
+  .fx-stage-back-enter-active {
+    transition: opacity var(--duration-fast) ease-out, translate var(--duration-base) var(--ease-drawer);
+  }
+  .fx-stage-forward-enter-from { opacity: 0; translate: 8px 0; }
+  .fx-stage-back-enter-from { opacity: 0; translate: -8px 0; }
 }
 
-@keyframes fx-popover-out {
-  to { opacity: 0; transform: scale(0.96); }
-}
+/* Reka 根据 CSS animationend 卸载浮层。视觉属性使用 transition，
+   关到一半重新打开时沿用当前帧。空关键帧只通知 Reka 何时卸载。 */
+@keyframes fx-presence-exit { from {} to {} }
 
-/* reka Popover 内容由 --reka-popover-content-transform-origin 给出触发点方位 */
-.fx-popover {
-  animation: fx-popover-in var(--duration-base) ease-in-out backwards;
-  transform-origin: var(--reka-popover-content-transform-origin, 50% 0);
-}
+@media screen and (prefers-reduced-motion: no-preference) {
+  .fx-overlay, [data-slot='sheet-overlay'], .fx-dialog, .fx-popover {
+    transition: opacity var(--duration-base) var(--ease-out), scale var(--duration-base) var(--ease-drawer);
+  }
+  .fx-dialog { --closed-scale: .985; }
+  .fx-dialog.app-dialog--fullscreen { --closed-scale: 1; }
+  .fx-popover {
+    --closed-scale: .97;
+    transform-origin: var(--reka-popover-content-transform-origin, center top);
+  }
+  [data-slot='sheet-content'] {
+    --sheet-offset: 100% 0;
+    transition: translate var(--duration-drawer) var(--ease-drawer);
+  }
+  [data-slot='sheet-content'][data-side='left'] { --sheet-offset: -100% 0; }
+  [data-slot='sheet-content'][data-side='top'] { --sheet-offset: 0 -100%; }
+  [data-slot='sheet-content'][data-side='bottom'] { --sheet-offset: 0 100%; }
+  [data-reka-popper-content-wrapper]:has(> .fx-popover[data-state='closed']) {
+    pointer-events: none;
+  }
+  :is(.fx-overlay, .fx-dialog, .fx-popover, [data-slot='sheet-overlay'], [data-slot='sheet-content'])[data-state='closed'] {
+    transition-duration: var(--duration-fast);
+    animation: fx-presence-exit var(--duration-fast);
+    pointer-events: none;
+  }
+  :is(.fx-overlay, .fx-dialog, .fx-popover, [data-slot='sheet-overlay'])[data-state='closed'] {
+    opacity: 0;
+    scale: var(--closed-scale, 1);
+  }
+  [data-slot='sheet-content'][data-state='closed'] { translate: var(--sheet-offset); }
+  @starting-style {
+    :is(.fx-overlay, .fx-dialog, .fx-popover, [data-slot='sheet-overlay'])[data-state='open'] { opacity: 0; scale: var(--closed-scale, 1); }
+    [data-slot='sheet-content'][data-state='open'] { translate: var(--sheet-offset); }
+  }
 
-.fx-popover[data-state='closed'] {
-  animation: fx-popover-out var(--duration-fast) ease-in-out forwards;
+  .fx-drawer-right-enter-active, .fx-drawer-right-leave-active {
+    transition: translate var(--duration-drawer) var(--ease-drawer);
+  }
+  .fx-drawer-right-leave-active { transition-duration: var(--duration-fast); pointer-events: none; interactivity: inert; }
+  .fx-drawer-right-enter-from, .fx-drawer-right-leave-to { translate: 100% 0; }
+  .fx-list-move { transition: transform var(--duration-base) var(--ease-drawer); }
 }
 
 /* 原位开合让周围内容随高度移动，浮层沿用触发点的位置。 */
@@ -368,57 +316,10 @@
 
 @media (hover: hover) {
   .fx-lift {
-    transition:
-      transform var(--duration-base) var(--ease-out),
-      box-shadow var(--duration-base) var(--ease-out);
+    transition: box-shadow var(--duration-fast) var(--ease-out);
   }
 
   .fx-lift:hover {
-    transform: translateY(-1px);
     box-shadow: var(--fx-shadow-card-hover);
-  }
-}
-
-/* ===== 减少动态：关闭本文件全部动画与过渡 ===== */
-
-@media (prefers-reduced-motion: reduce) {
-  .app-button,
-  .results-button,
-  .results-link-button,
-  .quick-archive-button,
-  .results-status,
-  .grading-plan__header > strong,
-  .criterion-status__mark,
-  .scan-run-rail li > span,
-  .config-stage-rail__number,
-  .qb-question-card,
-  .grading-modes button,
-  .rubric-unit-card,
-  .ai-diagnostic-tab,
-  .results-tabs button,
-  .results-tabs button::after,
-  .question-bank__progress-track span,
-  .question-bank__progress-track span::after,
-  .scan-progress progress::-webkit-progress-value,
-  .config-source__progress progress::-webkit-progress-value,
-  .taxonomy-review__suggestion-progress progress::-webkit-progress-value,
-  .scan-progress progress::-moz-progress-bar,
-  .config-source__progress progress::-moz-progress-bar,
-  .taxonomy-review__suggestion-progress progress::-moz-progress-bar,
-  .fx-stage-forward-enter-active,
-  .fx-stage-forward-leave-active,
-  .fx-stage-back-enter-active,
-  .fx-stage-back-leave-active,
-  .fx-enter,
-  .fx-stagger > *,
-  .fx-overlay,
-  .fx-drawer-right,
-  .fx-dialog,
-  .fx-popover,
-  .fx-popover[data-state='closed'],
-  .fx-lift,
-  .state-panel__skeleton {
-    animation: none !important;
-    transition: none !important;
   }
 }

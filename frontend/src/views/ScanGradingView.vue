@@ -279,7 +279,7 @@ watch(
       @action="store.refreshPreflight" />
     <FeedbackBanner v-if="showRestoreBanner" role="status" tone="info" description="正在恢复本次批改工作区…" />
 
-    <Transition v-if="store.workspace" :name="stageTransition" mode="out-in">
+    <Transition v-if="store.workspace" :name="stageTransition">
       <ScanPreflightStage
         v-if="activeStage === 'prepare'" key="prepare"
         :recon="preflight"

@@ -416,7 +416,7 @@ function togglePreview(event: Event): void {
                     <span>{{ questionOptions[questionIndex]?.label }}</span><ChevronDown :size="14" aria-hidden="true" />
                   </AppButton>
                 </PopoverTrigger>
-                <PopoverContent class="cause-drawer__question-menu" aria-label="答卷题目" align="start" :side-offset="6">
+                <PopoverContent class="cause-drawer__question-menu fx-popover" aria-label="答卷题目" align="start" :side-offset="6">
                   <PopoverClose v-for="option in questionOptions" :key="option.value" as-child>
                     <AppButton class="cause-drawer__question-option" variant="ghost" size="small"
                       :aria-pressed="option.value === questionIndex" @click="selectQuestion(option.value)">
@@ -439,7 +439,7 @@ function togglePreview(event: Event): void {
               <PopoverTrigger as-child>
                 <AppButton variant="ghost" size="small"><template #leading><Keyboard :size="16" aria-hidden="true" /></template>快捷键</AppButton>
               </PopoverTrigger>
-              <PopoverContent class="cause-drawer__shortcuts" aria-label="答卷快捷键" align="end" :side-offset="8">
+              <PopoverContent class="cause-drawer__shortcuts fx-popover" aria-label="答卷快捷键" align="end" :side-offset="8">
                 <dl>
                   <div v-if="(manifestation?.students.length ?? 0) > 1"><dt><kbd>W</kbd> / <kbd>S</kbd></dt><dd>上一位 / 下一位学生</dd></div>
                   <div v-if="questionOptions.length > 1"><dt><kbd>A</kbd> / <kbd>D</kbd></dt><dd>上一题 / 下一题（含小问）</dd></div>

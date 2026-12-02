@@ -6,6 +6,7 @@ import { Checkbox as TCheckbox, Option as TOption } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { PersonalizedPaperInstance, TrainingAssessmentPoint, TrainingAssessmentQuestion, TrainingPaperItemBlocks, TrainingPointState, TrainingScanBatch } from '../../api/training'
 import { trainingApi } from '../../api/training'
+import { vContentChange } from '../../lib/utils'
 import { issueLabel, needsReview, pointKey, resultTotals, stateLabel, type ReturnRow } from '../../features/training/training-return'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
@@ -114,7 +115,7 @@ defineExpose({ focusPending })
               </AppButton>
             </PopoverTrigger>
             <PopoverPortal>
-              <PopoverContent class="ledger-shortcut-help" aria-label="训练复核快捷键" align="start" :side-offset="8">
+              <PopoverContent class="ledger-shortcut-help fx-popover" aria-label="训练复核快捷键" align="start" :side-offset="8">
                 <dl>
                   <dt><kbd>J</kbd> / <kbd>K</kbd></dt>
                   <dd>下一位 / 上一位学生</dd>
@@ -153,7 +154,7 @@ defineExpose({ focusPending })
       </div>
       <p v-if="row.record?.error && !showRequestActions" role="alert" class="ledger-error">{{ row.record.error }}</p>
     </header>
-    <div ref="body" class="return-ledger__body">
+    <div ref="body" v-content-change="row.id + ':' + (row.record?.view ?? '')" class="return-ledger__body">
       <TrainingScanIssueForm v-if="row.page" :key="row.id" :batch="batch" :page="row.page" :busy="busy" @resolve="(action, id, n) => emit('resolve', action, id, n)" />
       <div v-else-if="row.stage === 'scan_issue'"><p>{{ row.submission?.issue_codes.map(issueLabel).join('；') }}</p><p>补传扫描件，或在异常页中匹配到这一份</p><AppButton class="is-danger" variant="ghost" :disabled="busy" @click="emit('cancel')">取消这份提交</AppButton></div>
       <div v-else-if="row.stage === 'running'" class="ledger-running">

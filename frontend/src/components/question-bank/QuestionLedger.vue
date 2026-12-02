@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vContentChange } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -112,7 +113,7 @@ function collapseOnBlank(event: MouseEvent) {
     <StatePanel v-if="store.listState === 'loading' && store.questions.length === 0" kind="loading" title="正在读取试题…" />
     <StatePanel v-else-if="store.listState === 'error'" kind="error" :title="store.listError" retry-label="重新加载" @retry="store.loadQuestions(store.appliedFilters)" />
     <StatePanel v-else-if="store.listState === 'empty'" kind="empty" title="当前条件下没有试题，可以清除筛选后再查看。" />
-    <div v-else class="qb-question-list">
+    <div v-else v-content-change="store.page" class="qb-question-list">
       <QuestionCard v-for="question in store.questions" :key="question.id" :question="question" :paper-mode="paperMode" :badge-label="questionLabels?.[question.id]" @similar="openSimilar" />
     </div>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 
@@ -514,7 +515,7 @@ const importDetailsVisible = computed(() => {
   )
 })
 function scrollToGeneration(): void {
-  document.getElementById('config-generation-stage')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  document.getElementById('config-generation-stage')?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' })
 }
 
 function safeCount(value: unknown): number {

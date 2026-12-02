@@ -278,6 +278,17 @@ output {
   flex-direction: column;
 }
 
+@media screen and (prefers-reduced-motion: no-preference) {
+  .tool-button, .region-row, .group-row button {
+    transition: background-color 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out;
+  }
+  @supports (transition-behavior: allow-discrete) {
+    .drawer { --drawer-duration: 220ms; transition: translate var(--drawer-duration) cubic-bezier(.2,.8,.2,1), display var(--drawer-duration) allow-discrete; }
+    .drawer[hidden] { --drawer-duration: 100ms; translate: calc(100% + 12px) 0; interactivity: inert; }
+    @starting-style { .drawer.is-open { translate: calc(100% + 12px) 0; } }
+  }
+}
+
 .drawer-header {
   display: flex;
   align-items: flex-start;

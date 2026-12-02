@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { vSelectInput } from '../../lib/utils'
+import { preferredScrollBehavior, vSelectInput } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
@@ -832,7 +832,7 @@ async function locateRate(qid: string): Promise<void> {
   if (!ratesExpanded.value) return
   const row = rateList.value?.querySelector<HTMLElement>(`[data-question-id="${CSS.escape(qid)}"]`)
   row?.focus({ preventScroll: true })
-  row?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() })
 }
 </script>
 

@@ -165,7 +165,7 @@ async function selectExam(id: number, results: boolean) {
 }
 </script>
 <template>
-  <section class="workbench-view fx-enter" aria-labelledby="workbench-title">
+  <section class="workbench-view" aria-labelledby="workbench-title">
     <PageHeader title="工作台" title-id="workbench-title">
       <template #meta>{{ greeting }} · {{ todayLabel }} · {{ currentTermLabel }}</template>
       <template #actions>
@@ -174,11 +174,11 @@ async function selectExam(id: number, results: boolean) {
       </template>
     </PageHeader>
     <div class="workbench-content">
-      <div class="workbench-grid fx-stagger">
+      <div class="workbench-grid">
         <WorkbenchTodoList :need="need" :waiting="waiting" :overflow="overflow"
           :exam-name="workbenchStore.overview?.current_session?.name ?? ''"
           :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
-        <aside class="workbench-sidebar fx-stagger">
+        <aside class="workbench-sidebar">
           <WorkbenchCurrentExam :overview="workbenchStore.overview" :state="workbenchStore.overviewState"
             :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions"
             :reports="reports" :reports-stale="reportsStale" :reports-current="reportsCurrent" :readiness-failed="readinessState === 'error'"

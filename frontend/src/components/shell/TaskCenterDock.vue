@@ -355,17 +355,17 @@ onBeforeUnmount(() => {
 
 <style>
 .task-center-dock { position: fixed; right: 20px; bottom: var(--task-center-bottom); z-index: 300; }
-.task-center-ring { position: relative; box-sizing: border-box; display: inline-flex; flex-direction: row-reverse; align-items: center; min-width: 40px; max-width: 40px; height: 40px; padding: 9px; border: 1px solid var(--color-border-default); border-radius: 999px; background: var(--color-bg-surface); box-shadow: var(--shadow-overlay); color: var(--color-text-primary); font-size: var(--font-size-caption); white-space: nowrap; transition: max-width 220ms ease; cursor: pointer; }
+.task-center-ring { position: relative; box-sizing: border-box; display: inline-flex; flex-direction: row-reverse; align-items: center; min-width: 40px; max-width: 40px; height: 40px; padding: 9px; border: 1px solid var(--color-border-default); border-radius: 999px; background: var(--color-bg-surface); box-shadow: var(--shadow-overlay); color: var(--color-text-primary); font-size: var(--font-size-caption); white-space: nowrap; transition: max-width var(--duration-base) var(--ease-drawer); cursor: pointer; }
 .task-center-ring:hover, .task-center-ring:focus-visible { max-width: calc(100vw - 40px); border-color: var(--color-border-strong); }
 .task-center-ring:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
-.task-center-ring__hint { max-width: 0; opacity: 0; overflow: hidden; text-overflow: ellipsis; transition: max-width 220ms ease, opacity 160ms ease, margin-right 220ms ease; }
+.task-center-ring__hint { max-width: 0; opacity: 0; overflow: hidden; text-overflow: ellipsis; transition: max-width var(--duration-base) var(--ease-drawer), opacity var(--duration-fast) ease, margin-right var(--duration-base) var(--ease-drawer); }
 .task-center-ring:hover .task-center-ring__hint, .task-center-ring:focus-visible .task-center-ring__hint { max-width: min(360px, calc(100vw - 88px)); margin-right: 8px; opacity: 1; }
 .task-center-ring__graphic { position: relative; display: block; width: 20px; height: 20px; flex-shrink: 0; }
 .task-center-ring__graphic > svg:first-child { display: block; transform: rotate(-90deg); }
 .task-center-ring__graphic > svg:not(:first-child) { position: absolute; top: 4.5px; left: 4.5px; }
 .task-center-ring circle { fill: none; stroke-width: 2.5px; }
 .task-center-ring__track { stroke: var(--color-border-subtle); }
-.task-center-ring__value { stroke: var(--color-text-muted); stroke-linecap: round; transition: stroke-dasharray 200ms linear; }
+.task-center-ring__value { stroke: var(--color-text-muted); stroke-linecap: round; transition: stroke-dasharray var(--duration-base) linear; }
 .task-center-ring.is-active .task-center-ring__value { stroke: var(--color-accent); }
 .task-center-ring.is-success { color: var(--color-success); }
 .task-center-ring.is-success .task-center-ring__value { stroke: var(--color-success); }
@@ -398,17 +398,22 @@ onBeforeUnmount(() => {
 .task-center-popover .app-button, .task-center-card .app-button { --app-control-height: var(--control-height-small); --app-control-font-size: var(--font-size-caption); --app-control-padding-x: 8px; }
 .task-center-footnote { padding-top: 8px; border-top: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); line-height: var(--line-height-relaxed); }
 .task-center-cards { position: fixed; right: 20px; bottom: calc(var(--task-center-bottom) + 52px); display: flex; flex-direction: column-reverse; gap: 10px; width: min(340px, calc(100vw - 40px)); max-height: calc(100vh - var(--task-center-bottom) - 64px); overflow: auto; pointer-events: none; }
-.task-center-card { --task-center-tone: var(--color-info); position: relative; padding: 12px 14px 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); color: var(--color-text-primary); box-shadow: var(--shadow-overlay); font-size: var(--font-size-caption); pointer-events: auto; animation: task-center-card-in 200ms ease-out; }
+.task-center-card { --task-center-tone: var(--color-info); position: relative; padding: 12px 14px 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); color: var(--color-text-primary); box-shadow: var(--shadow-overlay); font-size: var(--font-size-caption); pointer-events: auto; --notice-lifetime: 6s; animation: task-center-card-in var(--duration-base) var(--ease-out); }
 .task-center-card.is-success { --task-center-tone: var(--color-success); }
 .task-center-card.is-warning { --task-center-tone: var(--color-warning); }
 .task-center-card.is-error { --task-center-tone: var(--color-danger); }
 .task-center-card > .task-center-line:last-of-type { margin-top: 8px; }
 .task-center-card__close { flex-shrink: 0; }
 .task-center-card__countdown { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; border-radius: 0 0 var(--radius-panel) var(--radius-panel); overflow: hidden; background: var(--color-bg-subtle); }
-.task-center-card__countdown > i { display: block; width: 100%; height: 100%; background: var(--task-center-tone); animation: task-center-countdown 6s linear forwards; }
+.task-center-card__countdown > i { display: block; width: 100%; height: 100%; background: var(--task-center-tone); transform-origin: left; animation: task-center-countdown var(--notice-lifetime) linear forwards; }
 .task-center-card:hover .task-center-card__countdown > i, .task-center-card:focus-within .task-center-card__countdown > i { animation-play-state: paused; }
 .task-center-announcement { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 120px); font-size: var(--font-size-caption); pointer-events: none; }
 .task-center-announcement span { display: block; padding: 10px 16px; border-radius: var(--radius-control); background: var(--color-text-primary); color: var(--color-bg-surface); box-shadow: var(--shadow-overlay); }
-@keyframes task-center-countdown { from { width: 100%; } to { width: 0; } }
+@keyframes task-center-countdown { to { transform: scaleX(0); } }
 @keyframes task-center-card-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  /* 提醒仍停留六秒，悬停或聚焦时仍暂停。只隐藏倒计时的移动。 */
+  .task-center-card__countdown { visibility: hidden; }
+  .task-center-card__countdown > i { animation-duration: var(--notice-lifetime) !important; }
+}
 </style>

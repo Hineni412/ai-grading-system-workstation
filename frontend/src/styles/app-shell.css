@@ -810,16 +810,10 @@
   outline: none;
 }
 
-/* 路由切换：新页面淡入微移；旧页面立即隐藏，不叠加不占位 */
-.page-enter-from {
-  opacity: 0;
-  transform: translateY(6px);
-}
-
-.page-enter-active {
-  transition:
-    opacity var(--duration-page) var(--ease-out),
-    transform var(--duration-page) var(--ease-out);
+/* 桌面导航保持页头、固定控件和点击位置稳定。 */
+@media screen and (prefers-reduced-motion: no-preference) {
+  .page-enter-from { opacity: 0; }
+  .page-enter-active { transition: opacity var(--duration-base) var(--ease-out); }
 }
 
 .page-leave-active {
@@ -852,6 +846,11 @@
 
   .app-shell--expanded .app-sidebar { width: var(--shell-navigation-width); }
   .app-shell--rail .app-sidebar { width: var(--shell-navigation-collapsed-width); }
+
+  /* 从图标栏直接打开考试菜单时，先固定锚点，避免菜单跟随侧栏横移。 */
+  .app-sidebar:has(.exam-switcher__card[aria-expanded='true']) {
+    transition-property: box-shadow;
+  }
 
   .exam-switcher__card {
     /* 侧栏内边距、侧栏右边框及卡片两侧边框。 */

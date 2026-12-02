@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior, vTabIndicator } from '../lib/utils'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import AppClassFilter from '../components/design-system/AppClassFilter.vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -622,8 +623,7 @@ function onMatrixScroll(event: Event): void {
 }
 
 function scrollToTop(): void {
-  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  const behavior: ScrollBehavior = reduced ? 'auto' : 'smooth'
+  const behavior = preferredScrollBehavior()
   matrixScroller.value?.scrollTo({ top: 0, left: 0, behavior })
   resultsPage.value?.parentElement?.scrollTo({ top: 0, behavior })
 }
@@ -924,7 +924,7 @@ function closeStudentDrawer(restoreFocus = true): void {
         <div id="results-paper-assignment-trigger" class="contents"></div>
       </template>
       <template #navigation>
-        <nav class="results-rail" aria-label="成绩中心页面">
+        <nav v-tab-indicator="activeTab" class="results-rail" aria-label="成绩中心页面">
           <button
             v-for="tab in tabs"
             :key="tab.id"
@@ -962,7 +962,7 @@ function closeStudentDrawer(restoreFocus = true): void {
           </PopoverTrigger>
           <PopoverPortal>
             <PopoverContent
-              class="results-export-popover"
+              class="results-export-popover fx-popover"
               align="end"
               :side-offset="8"
               :collision-padding="8"

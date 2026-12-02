@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior, vContentChange } from '../../lib/utils'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { TrainingScanPage, TrainingSubmission } from '../../api/training'
 import { issueLabel } from '../../features/training/training-return'
@@ -38,11 +39,11 @@ watch(() => props.jump?.seq, async () => {
   const img = body.value?.querySelector('img')
   if (img && !img.complete) await new Promise(r => { img.onload = r; img.onerror = r })
   const target = jump.y * (img?.height ?? 0) - (body.value?.clientHeight ?? 0) * 0.05
-  body.value?.scrollTo({ top: Math.max(0, target), behavior: 'smooth' })
+  body.value?.scrollTo({ top: Math.max(0, target), behavior: preferredScrollBehavior() })
 })
 </script>
 <template>
-  <section class="return-answer" aria-label="原始扫描答卷">
+  <section v-content-change="page?.scan_page_id" class="return-answer" aria-label="原始扫描答卷">
     <header><strong>{{ issue ? `上传文件第 ${issue.upload_page_number} 页 · 异常页` : `${submission?.student_name || submission?.student_code || submission?.student_id} · V${submission?.series_version} · ${submission?.expected_total_pages} 页` }}</strong><nav v-if="!issue" aria-label="答卷页码"><button v-for="n in numbers" :key="n" type="button" :aria-pressed="currentPage === n" @click="emit('page', n)">第 {{ n }} 页</button></nav><div v-if="page && !issue" class="answer-zoom" role="group" aria-label="缩放"><button type="button" :disabled="zoom <= 100" @click="zoomBy(-20)">缩小</button><span>{{ zoom }}%</span><button type="button" :disabled="zoom >= 300" @click="zoomBy(20)">放大</button></div><a v-if="page" :href="page.preview_url" target="_blank" rel="noopener">新窗口打开</a></header>
     <p v-if="issue" class="answer-issue">{{ issueLabel(issue.issue_code) }}</p>
     <div ref="body" class="return-answer__body" :class="{ 'is-zoomed': zoom > 100, 'is-dragging': dragging }" @wheel="wheel" @pointerdown="dragDown" @pointermove="dragMove" @pointerup="dragUp" @pointercancel="dragUp"><div v-if="!page" class="missing-page">缺第 {{ currentPage }} 页</div><p v-else-if="failed">扫描页暂时无法显示 · <a :href="page.preview_url" target="_blank" rel="noopener">新窗口打开</a></p><img v-else :src="page.preview_url" :style="{ width: `${zoom}%` }" :alt="issue ? `待人工核对的上传文件第 ${issue.upload_page_number} 页` : `原始答卷第 ${currentPage} 页`" @error="failed = true" @dblclick="zoomBy(50)"></div>

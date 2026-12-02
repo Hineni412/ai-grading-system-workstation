@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vContentChange } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { importCards, type ImportCardPage } from '../../api/score-import'
@@ -304,7 +305,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
               <StudentSearchInput v-model="search" input-id="import-cards-student-search" label="查找学生答题卡" :students="searchStudents" />
             </div>
             <TCheckbox v-if="pendingCount" class="import-cards-pending-filter" v-model="onlyPending">只看待处理（{{ pendingCount }}）</TCheckbox>
-            <ul class="import-cards-student-list">
+            <ul v-content-change="pageIndex" class="import-cards-student-list">
               <li v-for="group in visibleGroups" :key="group.key">
                 <button type="button" :aria-pressed="activeKey === group.key" @click="chooseStudent(group)">
                   <strong>{{ group.name }}<small v-if="group.className">{{ group.className }}</small></strong>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior } from '../../lib/utils'
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -475,7 +476,7 @@ watch(
   (hasPreview) => {
     if (!hasPreview) return
     void nextTick(() => {
-      resultsSection.value?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+      resultsSection.value?.scrollIntoView?.({ behavior: preferredScrollBehavior(), block: 'start' })
     })
   },
   { immediate: true },

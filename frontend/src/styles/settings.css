@@ -46,7 +46,7 @@
 .settings-ops-dialog .app-input.app-input.app-input { --app-control-height: var(--control-height-small); min-height: var(--control-height-small); height: var(--control-height-small); padding: 0 10px; font-size: var(--font-size-caption); }
 .settings-ops-dialog .app-dialog__footer .app-button { --app-control-height: var(--control-height-default); --app-control-padding-x: 14px; --app-control-font-size: var(--font-size-dense); }
 .settings-ops-dialog p { margin: 10px 0; font-size: var(--font-size-dense); line-height: 1.65; color: var(--color-text-secondary); }
-.settings-drawer[data-slot=sheet-content] { z-index: 62; width: 380px; max-width: 94vw; gap: 0; padding: 0; background: var(--color-bg-surface); box-shadow: var(--shadow-overlay); animation-duration: var(--duration-drawer); }
+.settings-drawer[data-slot=sheet-content] { z-index: 62; width: 380px; max-width: 94vw; gap: 0; padding: 0; background: var(--color-bg-surface); box-shadow: var(--shadow-overlay); }
 body:has(.settings-drawer[data-state=open]) [data-slot=sheet-overlay] { background: var(--color-overlay-mask); z-index: 60; }
 .settings-drawer__header { padding: 14px 16px; border-bottom: 1px solid var(--color-border-subtle); }
 .settings-drawer__header h2 { font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); margin: 0; }

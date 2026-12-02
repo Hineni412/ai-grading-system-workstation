@@ -384,7 +384,8 @@ onBeforeUnmount(() => {
         </details>
       </template>
 
-      <aside v-if="selected" ref="drawer" class="mastery-map-drawer overview-drawer fx-drawer-right" tabindex="-1" role="region" :aria-label="`${shortNodeName(selected)}详情`">
+      <Transition name="fx-drawer-right">
+      <aside v-if="selected" ref="drawer" class="mastery-map-drawer overview-drawer" tabindex="-1" role="region" :aria-label="`${shortNodeName(selected)}详情`">
         <header class="mastery-map-drawer__top"><div><span class="mastery-map-type">{{ selected.kind === 'skill' ? '关键步骤' : selected.kind === 'type' ? '题型' : '知识点' }}</span><h2>{{ shortNodeName(selected) }}</h2><p class="overview-location">属于 {{ nodeLocation(selected, overview.nodes) }}</p></div><AppIconButton label="关闭详情" @click="close" icon="close" /></header>
         <template v-if="selected.definition">
           <p class="mastery-map-definition fx-disclosure-clamp" :class="{ 'is-clamped': !definitionOpen }" @transitionend="measureDefinitionClamp">{{ selected.definition }}</p>
@@ -450,6 +451,7 @@ onBeforeUnmount(() => {
           <p>关联来自题库里同时考查两者的题目，不代表两者掌握度相同。</p>
         </section>
       </aside>
+      </Transition>
       <TypeStuckChainDialog v-if="selected && typeChains" v-model:open="chainOpen" :type-name="shortNodeName(selected)"
         :chains="typeChains" :student-names="studentNames" @student="openKeyStepStudent" />
       <AppHelpTooltip v-if="overview.warnings.length" class="overview-data-notes" :label="`数据说明（${overview.warnings.length}）`"><ul><li v-for="warning in overview.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>

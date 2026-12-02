@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -341,7 +342,7 @@ function doScroll(id: string | null, behavior: ScrollBehavior): void {
   blockEl(id)?.scrollIntoView?.({ behavior, block: 'start' })
 }
 
-function scrollToBlock(id: string | null, behavior: ScrollBehavior = 'smooth'): void {
+function scrollToBlock(id: string | null, behavior: ScrollBehavior = preferredScrollBehavior()): void {
   if (!scrollEl.value) return
   scrollTargetId = id
   scrollRealigns = 0

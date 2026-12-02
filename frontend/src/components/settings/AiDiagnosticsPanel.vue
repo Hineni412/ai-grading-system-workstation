@@ -11,6 +11,7 @@ import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import { formatBytes } from '../../lib/format'
+import { vContentChange } from '../../lib/utils'
 import '../../styles/model-profiles.css'
 
 const DIAGNOSTIC_PAGE_SIZE = 100
@@ -346,7 +347,7 @@ onBeforeUnmount(() => {
           </section>
         </div>
       </div>
-      <div class="ai-diagnostic__content">
+      <div v-content-change="selected?.call_id" class="ai-diagnostic__content">
         <StatePanel v-if="detailState === 'loading'" kind="loading" title="正在读取这次调用的完整记录…" />
         <StatePanel v-else-if="detailState === 'error'" kind="error" :title="detailError || '这次调用的详情没有加载成功。'" />
         <StatePanel v-else-if="!selected" kind="empty" title="选择左侧一条调用记录" />

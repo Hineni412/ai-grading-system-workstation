@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vContentChange } from '../lib/utils'
 import { Tabs, TabPanel, Tag, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { ChartColumnIncreasing, Files, GraduationCap, ListTodo, Tags, Sparkles } from '@lucide/vue'
 import AppDialog from '../components/design-system/AppDialog.vue'
@@ -316,7 +317,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
       </template>
     </PageHeader>
     <div class="qb-workspace-wrap">
-    <div class="qb-workspace">
+    <div v-content-change="tab" class="qb-workspace">
     <QuestionTagBrowser v-if="tab === 'tag'" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" />
     <div v-show="tab === 'paper'" class="qb-paper-layout">
       <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="setTab('todo')" @review-criteria="openCriteriaReview" /></aside>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppIconButton from '../design-system/AppIconButton.vue'
-import { vSelectInput } from '../../lib/utils'
+import { preferredScrollBehavior, vSelectInput } from '../../lib/utils'
 import { Download, History, RotateCw, X } from '@lucide/vue'
 import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
@@ -112,7 +112,7 @@ async function changePurpose(purpose: PaperRules['purpose']): Promise<void> {
 watch(() => route.query.rules, (value) => {
   if (value !== '1') return
   rulesOpen.value = true
-  void nextTick(() => document.getElementById('assembly-rules')?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+  void nextTick(() => document.getElementById('assembly-rules')?.scrollIntoView({ block: 'start', behavior: preferredScrollBehavior() }))
 }, { immediate: true, flush: 'post' })
 
 // ---- 生成训练卷（训练卷用途时替换导出面板） ----

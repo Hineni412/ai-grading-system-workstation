@@ -22,7 +22,7 @@ function focusClose(event: Event): void {
 <template>
   <Sheet v-model:open="open">
     <SheetContent
-      class="session-management-drawer sm:max-w-[560px]"
+      class="session-management-drawer sm:max-w-140"
       :aria-describedby="undefined"
       @open-auto-focus="focusClose"
     >

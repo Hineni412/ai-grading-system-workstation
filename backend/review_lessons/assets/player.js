@@ -194,11 +194,12 @@
       drawFoot();
       requestAnimationFrame(function () {
         var box = s.el.parentElement;
-        if (!box) return;
+        if (!box || !s.el.isConnected || !s.el.classList.contains("lp-on")) return;
         var sr = s.el.getBoundingClientRect(), br = box.getBoundingClientRect();
         var delta = sr.bottom > br.bottom ? sr.bottom - br.bottom + 12
                   : sr.top < br.top ? sr.top - br.top - 12 : 0;
-        if (delta) box.scrollTo({ top: box.scrollTop + delta, behavior: "smooth" });
+        if (delta) box.scrollTo({ top: box.scrollTop + delta, behavior:
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
       });
     }
 

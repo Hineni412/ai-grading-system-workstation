@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import { useAssemblyStore } from '../../stores/assembly'
@@ -71,17 +71,6 @@ const handleCount = computed(() => (
     ? `${assembly.selectedQuestionCount}/${rules.value.question_count}`
     : `${assembly.selectedQuestionCount} 题`
 ))
-const handlePulse = ref(false)
-let pulseTimer: ReturnType<typeof setTimeout> | undefined
-watch(() => assembly.selectedQuestionCount, (count, previous) => {
-  if (previous === undefined || count <= previous) return
-  handlePulse.value = false
-  requestAnimationFrame(() => {
-    handlePulse.value = true
-    clearTimeout(pulseTimer)
-    pulseTimer = setTimeout(() => { handlePulse.value = false }, 650)
-  })
-})
 
 function openRules(): void {
   emit('update:open', false)
@@ -120,11 +109,10 @@ async function clear(): Promise<void> {
     v-if="!open"
     type="button"
     class="basket-handle"
-    :class="{ 'is-pulse': handlePulse }"
     :aria-label="`展开试卷篮（${handleCount}）`"
     title="展开试卷篮（B 键）"
     @click="emit('update:open', true)"
-  ><span class="basket-handle__label">试卷篮</span><span class="basket-handle__count">{{ handleCount }}</span></button>
+  ><span class="basket-handle__label">试卷篮</span><span :key="handleCount" class="basket-handle__count fx-enter">{{ handleCount }}</span></button>
   <Sheet :open="open" @update:open="emit('update:open', $event)">
   <SheetContent class="assembly-basket" :aria-describedby="undefined" @close-auto-focus="restoreFocus">
     <SheetHeader class="assembly-basket__head">

@@ -157,10 +157,11 @@ const emit = defineEmits<{
   box-shadow: inset 0 -2px 0 var(--color-accent);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .step-progress button {
-    transition: none;
+@media screen and (prefers-reduced-motion: no-preference) {
+  .step-progress__node, .step-progress__connector {
+    transition: background-color var(--duration-fast) ease-out, border-color var(--duration-fast) ease-out, color var(--duration-fast) ease-out;
   }
+  .step-progress__label { transition: color var(--duration-fast) ease-out, box-shadow var(--duration-fast) ease-out; }
 }
 
 .step-progress--vertical { flex-direction: column; align-items: stretch; gap: 0; }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { DialogRoot, DialogPortal, DialogContent, DialogTitle } from 'reka-ui'
+import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle } from 'reka-ui'
 import AppButton from '../design-system/AppButton.vue'
 import SkillCandidateCard from './SkillCandidateCard.vue'
 import {
@@ -172,8 +172,8 @@ onBeforeUnmount(() => controller?.abort())
 
 <template>
   <DialogRoot :open="open" @update:open="!$event && emit('close')"><DialogPortal>
-    <div v-if="open" class="qb-modal-layer" @click.self="emit('close')">
-      <DialogContent class="sc-review qb-import-dialog" :aria-describedby="undefined" @close-auto-focus="restoreFocus">
+    <DialogOverlay class="qb-modal-layer fx-overlay" @click.self="emit('close')">
+      <DialogContent class="sc-review qb-import-dialog fx-dialog" :aria-describedby="undefined" @close-auto-focus="restoreFocus">
         <header class="sc-review__header">
           <DialogTitle as="h2">审核关键步骤候选</DialogTitle>
           <button class="qb-link app-text-action" aria-label="关闭审核面板" @click="emit('close')">关闭</button>
@@ -258,6 +258,6 @@ onBeforeUnmount(() => controller?.abort())
           </template>
         </div>
       </DialogContent>
-    </div>
+    </DialogOverlay>
   </DialogPortal></DialogRoot>
 </template>

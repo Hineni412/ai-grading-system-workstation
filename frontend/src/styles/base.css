@@ -555,8 +555,10 @@ h3 {
   *::after {
     scroll-behavior: auto !important;
     animation-duration: var(--duration-reduced) !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: var(--duration-reduced) !important;
+    transition-delay: 0s !important;
   }
 }
 
@@ -625,6 +627,20 @@ h3 {
   color: var(--primary);
   font-weight: var(--font-weight-semibold);
   box-shadow: inset 0 -2px 0 var(--color-accent);
+}
+
+:is(.results-rail, .page-tabs) > :is(button, a) { position: relative; }
+:is(.results-rail, .page-tabs) .is-active:has(> .page-tab-line) { box-shadow: none; }
+.page-tab-line {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--color-accent);
+  transform-origin: left center;
+  pointer-events: none;
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  .page-tab-line { transition: transform var(--duration-base) var(--ease-drawer); }
 }
 
 :is(.results-rail, .page-tabs, .qb-view-tab) svg {

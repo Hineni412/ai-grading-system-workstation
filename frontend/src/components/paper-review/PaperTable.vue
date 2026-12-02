@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior } from '../../lib/utils'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { computed, nextTick, ref } from 'vue'
 import type { PaperReview, PaperItem, PaperGroup } from '../../api/paper-review'
@@ -63,7 +64,7 @@ async function go(id: string) {
   expanded.value = item?.id ?? null
   await nextTick()
   const element = document.getElementById(`pr-row-${id}`)
-  element?.scrollIntoView({behavior:'smooth',block:'center'})
+  element?.scrollIntoView({behavior:preferredScrollBehavior(),block:'center'})
   element?.focus({preventScroll:true})
 }
 defineExpose({go})

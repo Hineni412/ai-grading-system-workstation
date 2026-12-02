@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, ref, watch, type ComponentPublicInstanc
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ScrollText, Settings2, UsersRound } from '@lucide/vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
+import { vContentChange, vTabIndicator } from '../lib/utils'
 import { useConfirm } from '../composables/useConfirm'
 import '../styles/settings.css'
 const SettingsStudentsPanel = defineAsyncComponent(() => import('../components/settings/SettingsStudentsPanel.vue'))
@@ -58,7 +59,7 @@ watch(() => [route.query.section, route.hash], ([value]) => {
   <section class="settings-hub" aria-label="设置">
     <PageHeader title="设置">
       <template #navigation>
-        <nav role="tablist" class="page-tabs" aria-label="设置分类">
+        <nav v-tab-indicator="section" role="tablist" class="page-tabs" aria-label="设置分类">
           <button v-for="tab in sections" :key="tab.key" type="button" role="tab" :class="{ 'is-active': section === tab.key }" :aria-selected="section === tab.key" :aria-current="section === tab.key ? 'page' : undefined" @click="router.replace({ query: { ...route.query, section: tab.key }, hash: '' })">
             <component :is="tab.icon" :size="15" :stroke-width="2" aria-hidden="true" />
             <span>{{ tab.label }}</span>
@@ -66,7 +67,7 @@ watch(() => [route.query.section, route.hash], ([value]) => {
         </nav>
       </template>
     </PageHeader>
-    <div class="settings-content">
+    <div v-content-change="section" class="settings-content">
       <AiDiagnosticsPanel v-if="section === 'log'" />
       <div v-else-if="section === 'ai'" class="settings-ai-data">
         <ModelProfilesView ref="modelView" />

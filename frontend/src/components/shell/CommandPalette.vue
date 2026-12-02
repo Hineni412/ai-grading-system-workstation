@@ -104,6 +104,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
           <ListboxContent class="command-palette__content">
             <ListboxGroup v-if="pageItems.length">
               <ListboxGroupLabel class="command-palette__group-label">页面</ListboxGroupLabel>
+              <TransitionGroup name="fx-list" :css="false">
               <ListboxItem
                 v-for="item in pageItems"
                 :key="item.id"
@@ -118,6 +119,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
                   <small>{{ item.description }}</small>
                 </span>
               </ListboxItem>
+              </TransitionGroup>
             </ListboxGroup>
             <ListboxGroup v-if="sessionItems.length">
               <ListboxGroupLabel class="command-palette__group-label">切换考试</ListboxGroupLabel>
@@ -155,10 +157,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
   backdrop-filter: blur(2px);
 }
 
-.command-palette__overlay[data-state='closed'] {
-  animation: command-palette-out 120ms ease-out both;
-}
-
 .command-palette {
   position: fixed;
   inset-inline: 0;
@@ -171,14 +169,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
   border-radius: var(--radius-overlay);
   background: var(--color-bg-surface);
   box-shadow: var(--shadow-overlay);
-}
-
-.command-palette[data-state='closed'] {
-  animation: command-palette-out 120ms ease-out both;
-}
-
-@keyframes command-palette-out {
-  to { opacity: 0; }
 }
 
 .command-palette__listbox {

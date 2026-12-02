@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, ChevronRight, Pencil } from '@lucide/vue'
-import { vSelectInput } from '../../lib/utils'
+import { vContentChange, vSelectInput } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
@@ -1023,7 +1023,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               </div>
             </aside>
 
-            <div v-if="sortMode === 'step' && selectedHotspot" class="class-analysis__detail key-step__detail" data-testid="key-step-detail">
+            <div v-if="sortMode === 'step' && selectedHotspot" v-content-change="selectedHotspot.key" class="class-analysis__detail key-step__detail" data-testid="key-step-detail">
               <header class="class-analysis__detail-header">
                 <strong>{{ selectedHotspot.name }}</strong><span>独立失分 {{ selectedHotspot.independent }} / {{ selectedHotspot.observed }} 人</span>
                 <span v-if="selectedHotspot.confirmed_ai">其中 {{ selectedHotspot.confirmed_ai }} 人为教师确认总分，步骤为 AI 判断</span>
@@ -1075,7 +1075,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                 </div>
               </div>
             </div>
-            <div v-else-if="selectedQuestion" class="class-analysis__detail" :data-question-id="selectedQuestion.question_id">
+            <div v-else-if="selectedQuestion" v-content-change="selectedQuestion.question_id" class="class-analysis__detail" :data-question-id="selectedQuestion.question_id">
               <div class="class-analysis__detail-columns">
                 <div class="class-analysis__question-main">
                   <header ref="questionHeader" class="class-analysis__detail-header class-analysis__question-header">

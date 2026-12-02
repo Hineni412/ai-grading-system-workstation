@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior } from '../../lib/utils'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { ArrowUp, ArrowDown } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -213,7 +214,7 @@ function scrollParent(el: HTMLElement): Element | null {
 function scrollToQuestion(questionId: number): void {
   wrapRef.value
     ?.querySelector(`.aps-q[data-qid="${questionId}"]`)
-    ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    ?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() })
 }
 
 async function observeQuestions(): Promise<void> {
@@ -259,7 +260,7 @@ onBeforeUnmount(() => observer?.disconnect())
       <TCheckbox class="aps-meta-toggle" v-model="metaOn">显示题目信息</TCheckbox>
     </div>
     <div class="aps-wrap">
-      <nav class="aps-rail" aria-label="题号导航">
+      <TransitionGroup name="fx-list" :css="false" tag="nav" class="aps-rail" aria-label="题号导航">
         <button
           v-for="question in displayQuestions"
           :key="question.id"
@@ -278,7 +279,7 @@ onBeforeUnmount(() => observer?.disconnect())
           @dragover.prevent.stop="dragOverRail($event, question.id)"
           @drop.prevent.stop="dropOnRail()"
         >{{ displayIndexById.get(question.id) }}</button>
-      </nav>
+      </TransitionGroup>
       <article class="assembly-sheet" :class="`assembly-sheet--${variant}`">
         <header v-if="variant === 'page'">
           <h2>{{ assembly.draft.title || '未命名试卷' }}</h2>
@@ -293,6 +294,7 @@ onBeforeUnmount(() => observer?.disconnect())
           @drop.prevent="dropOnSheet()"
         >
           <h3 v-if="section.title && section.id !== 'all'">{{ section.title }}</h3>
+          <TransitionGroup name="fx-list" :css="false">
           <div
             v-for="question in section.questions.slice(0, visibleCount(section.id))"
             :key="question.id"
@@ -362,6 +364,7 @@ onBeforeUnmount(() => observer?.disconnect())
               </div>
             </Transition>
           </div>
+          </TransitionGroup>
           <p v-if="(variant === 'drawer' || displayQuestions.length) && !section.questions.length && (section.id !== 'all' || !missingQuestions.length)" class="aps-empty">拖到这里</p>
           <button
             v-if="section.questions.length > visibleCount(section.id)"

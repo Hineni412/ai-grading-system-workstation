@@ -76,8 +76,7 @@ watch(
   () => route.fullPath,
   async (_next, previous) => {
     navigationOpen.value = false
-    if (['/question-bank', '/question-assembly'].includes(route.path)
-      && previous?.split(/[?#]/)[0] === route.path) return
+    if (previous?.split(/[?#]/)[0] === route.path) return
     await nextTick()
     /* 页面过渡期间旧视图仍挂在 DOM（page-leave-active 隐藏待卸载），跳过它取新页标题 */
     const headings = document.querySelectorAll<HTMLElement>('#main-workspace h1')

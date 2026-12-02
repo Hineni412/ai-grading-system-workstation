@@ -1082,6 +1082,7 @@ padding:14px 16px;color:var(--good);font-size:14px}
 /* F 附录 */
 details.appendix summary{cursor:pointer;font-size:13px;color:var(--accent)}
 @media screen and (prefers-reduced-motion:no-preference){
+ :where(button,summary,a[href]){transition:background-color 100ms ease-out,color 100ms ease-out,box-shadow 100ms ease-out}
  @supports (interpolate-size:allow-keywords) and selector(details::details-content){
   details::details-content{display:flow-root;block-size:0;overflow:clip;interpolate-size:allow-keywords;
   transition:block-size 100ms ease-in-out,content-visibility 100ms allow-discrete,overflow 100ms step-start allow-discrete}
@@ -1092,12 +1093,13 @@ details.appendix summary{cursor:pointer;font-size:13px;color:var(--accent)}
  @supports (transition-behavior:allow-discrete){
   .psheet,.psheet-backdrop{--report-disclosure-duration:160ms;
   transition:display var(--report-disclosure-duration) allow-discrete,
-  opacity var(--report-disclosure-duration) ease-in-out,translate var(--report-disclosure-duration) ease-in-out}
-  .psheet{--report-sheet-offset:100% 0;translate:0 0}
-  .psheet[hidden],.psheet-backdrop[hidden]{--report-disclosure-duration:100ms;opacity:0;interactivity:inert}
+  opacity var(--report-disclosure-duration) ease-out,translate var(--report-disclosure-duration) cubic-bezier(.2,.8,.2,1)}
+  .psheet{--report-disclosure-duration:220ms;--report-sheet-offset:100% 0;translate:0 0}
+  .psheet[hidden],.psheet-backdrop[hidden]{--report-disclosure-duration:100ms;interactivity:inert}
+  .psheet-backdrop[hidden]{opacity:0}
   .psheet[hidden]{translate:var(--report-sheet-offset)}
   @starting-style{
-   .psheet:not([hidden]),.psheet-backdrop:not([hidden]){opacity:0}
+   .psheet-backdrop:not([hidden]){opacity:0}
    .psheet:not([hidden]){translate:var(--report-sheet-offset)}
   }
   @media (max-width:560px){.psheet{--report-sheet-offset:0 100%}}
@@ -1209,8 +1211,11 @@ _PERSONAL_GRID_JS = """
   var backdrop = el('div', 'psheet-backdrop'); backdrop.hidden = true;
   var sheet = el('div', 'psheet'); sheet.hidden = true;
   sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
   var head = el('div', 'psheet-head');
   var title = el('div', 'psheet-title');
+  title.id = 'psheet-title';
+  sheet.setAttribute('aria-labelledby', title.id);
   var pos = el('div', 'psheet-pos');
   var prev = el('button', 'psheet-nav', '‹ 上一题'); prev.type = 'button';
   var next = el('button', 'psheet-nav', '下一题 ›'); next.type = 'button';
@@ -1220,7 +1225,7 @@ _PERSONAL_GRID_JS = """
   body.appendChild(panel);
   sheet.append(head, body);
   document.body.append(backdrop, sheet);
-  var ctx = [], idx = 0, open = false, savedY = 0;
+  var ctx = [], idx = 0, open = false, savedY = 0, opener = null;
   var cells = function(){ return $$('.qcell'); };
   function cellFor(q){
     return cells().filter(function(x){ return x.dataset.q === q; })[0]
@@ -1253,16 +1258,18 @@ _PERSONAL_GRID_JS = """
     next.disabled = idx >= ctx.length - 1;
     body.scrollTop = 0;
   }
-  function openSheet(q, ids){
+  function openSheet(q, ids, trigger){
     ctx = ids && ids.length ? ids.slice() : [q];
     var i = ctx.indexOf(q);
     idx = i < 0 ? 0 : i;
     if (!open) {
       open = true;
+      opener = trigger;
       savedY = window.scrollY;
       backdrop.hidden = false;
       sheet.hidden = false;
       document.documentElement.classList.add('psheet-lock');
+      close.focus({preventScroll:true});
     }
     renderCur();
   }
@@ -1274,6 +1281,8 @@ _PERSONAL_GRID_JS = """
     document.documentElement.classList.remove('psheet-lock');
     cells().forEach(function(b){ b.setAttribute('aria-expanded', 'false'); });
     window.scrollTo(0, savedY);
+    if (opener && opener.isConnected) opener.focus({preventScroll:true});
+    opener = null;
   }
   document.addEventListener('click', function(e){
     if (e.target.closest && e.target.closest('#report-shot-viewer')) return;
@@ -1283,7 +1292,7 @@ _PERSONAL_GRID_JS = """
     e.preventDefault();
     e.stopPropagation();
     if (cell) {
-      openSheet(cell.dataset.q, cells().map(function(b){ return b.dataset.q; }));
+      openSheet(cell.dataset.q, cells().map(function(b){ return b.dataset.q; }), cell);
     } else {
       var q = openQ.dataset.openQ;
       var ids = openQ.dataset.openCtx
@@ -1293,7 +1302,7 @@ _PERSONAL_GRID_JS = """
         ids = wrap ? $$('[data-open-q]', wrap).map(function(b){ return b.dataset.openQ; }) : [];
       }
       if (!ids.length || ids.indexOf(q) < 0) ids = [q];
-      openSheet(q, ids);
+      openSheet(q, ids, openQ);
     }
   }, true);
   prev.addEventListener('click', function(){ if (idx > 0) { idx--; renderCur(); } });
@@ -1303,6 +1312,13 @@ _PERSONAL_GRID_JS = """
   document.addEventListener('keydown', function(e){
     if (!open) return;
     if (document.querySelector('#report-shot-viewer[open]')) return;
+    if (e.key === 'Tab') {
+      var controls = $$('button:not(:disabled),a[href],summary,[tabindex="0"]', sheet)
+        .filter(function(control){ return control.getClientRects().length; });
+      var first = controls[0], last = controls[controls.length - 1];
+      if (first && e.shiftKey && (document.activeElement === first || !sheet.contains(document.activeElement))) { last.focus(); e.preventDefault(); }
+      else if (last && !e.shiftKey && (document.activeElement === last || !sheet.contains(document.activeElement))) { first.focus(); e.preventDefault(); }
+    }
     if (e.key === 'Escape') { closeSheet(); e.preventDefault(); return; }
     if (e.key === 'ArrowLeft' && idx > 0) { idx--; renderCur(); e.preventDefault(); }
     if (e.key === 'ArrowRight' && idx < ctx.length - 1) { idx++; renderCur(); e.preventDefault(); }

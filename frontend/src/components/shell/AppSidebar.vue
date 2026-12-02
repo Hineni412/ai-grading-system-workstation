@@ -37,7 +37,7 @@ const visibleGroups = computed(() => {
 function isActive(item: WorkspaceRouteDefinition): boolean {
   if (route.name === gradingRunRouteDefinition.id) return item.id === 'grading'
   if (route.name === scoreImportRouteDefinition.id) return item.id === 'score-import'
-  if (item.id === 'knowledge-overview' && ['knowledge-graph', 'training', 'student-evidence'].includes(String(route.name))) return true
+  if (item.id === 'knowledge-overview' && ['knowledge-graph', 'training', 'training-papers', 'student-evidence'].includes(String(route.name))) return true
   if (item.id === 'ai-trace') return route.path === '/settings' && route.query.section === 'log'
   if (item.id === 'settings') return route.path === '/settings'
   return route.path === item.path || route.path.startsWith(`${item.path}/`)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { vSelectInput } from '../lib/utils'
+import { preferredScrollBehavior, vSelectInput } from '../lib/utils'
 import { formatClassName as classChoiceLabel } from '../utils/class-label'
 import { Option as TOption, Checkbox as TCheckbox, Radio as TRadio } from 'tdesign-vue-next'
 import TSelect from '../components/design-system/AppSelect.vue'
@@ -262,7 +262,7 @@ const inProgressReason = computed(() => !!uploadBusy.value || !!removingId.value
 function goHandle(): void {
   const target = handleTarget.value
   if (!target) return
-  document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  document.getElementById(target)?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' })
 }
 const observedTotal = computed(() => (preview.value?.questions ?? []).reduce(
   (total, question) => total + question.items.reduce(

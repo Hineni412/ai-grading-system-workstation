@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vContentChange, vTabIndicator } from '../lib/utils'
 import { FileOutput, LibraryBig, UsersRound } from '@lucide/vue'
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -26,14 +27,14 @@ onMounted(() => { if (assembly.loadState === 'idle') void assembly.load(); void 
     <PageHeader title="组卷工作台">
       <template #meta><span aria-live="polite" aria-atomic="true">当前试卷篮 {{ assembly.selectedQuestionCount }} 题</span></template>
       <template #navigation>
-        <nav class="page-tabs" aria-label="组卷流程">
+        <nav v-tab-indicator="mode" class="page-tabs" aria-label="组卷流程">
           <button type="button" :class="{ 'is-active': mode === 'assistant' }" :aria-current="mode === 'assistant' ? 'page' : undefined" @click="setMode('assistant')"><UsersRound :size="15" :stroke-width="2" aria-hidden="true" /><span>班级组卷</span></button>
           <button type="button" :class="{ 'is-active': mode === 'edit' }" :aria-current="mode === 'edit' ? 'page' : undefined" @click="setMode('edit')"><FileOutput :size="15" :stroke-width="2" aria-hidden="true" /><span>整理与出卷</span></button>
         </nav>
       </template>
       <template #actions><AppButton variant="secondary" @click="goBank"><template #leading><LibraryBig :size="15" :stroke-width="2" aria-hidden="true" /></template>去题库选题</AppButton></template>
     </PageHeader>
-    <div class="qb-workspace">
+    <div v-content-change="mode" class="qb-workspace">
     <AssemblyAssistantPanel v-if="mode === 'assistant'" :initial-skill="initialSkill" @edit="setMode('edit')" />
     <AssemblyEditorWorkspace v-else />
     </div>

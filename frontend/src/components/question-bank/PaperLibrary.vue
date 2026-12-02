@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppIconButton from '../design-system/AppIconButton.vue'
-import { controlPopupProps, vSelectInput } from '../../lib/utils'
+import { vContentChange, controlPopupProps, vSelectInput } from '../../lib/utils'
 import { Option as TOption, Checkbox as TCheckbox, AutoComplete as TAutoComplete } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import {
@@ -1098,7 +1098,7 @@ async function confirmPermanentDelete(): Promise<void> {
           </AppButton>
         </PopoverTrigger>
         <PopoverPortal>
-          <PopoverContent class="qb-paper-actions" align="end" :side-offset="6" :collision-padding="10" aria-label="所选试卷的批量操作">
+          <PopoverContent class="qb-paper-actions fx-popover" align="end" :side-offset="6" :collision-padding="10" aria-label="所选试卷的批量操作">
             <p class="qb-paper-actions__scope">所选 {{ selectedCount }} 份试卷</p>
             <button type="button" :disabled="batchActionsDisabled" @click="batchMenuOpen = false; fillSelectedPapers()">
               <span>补齐缺失分析</span><small>补缺失或过期项，保留完整结果和人工修改</small>
@@ -1144,7 +1144,7 @@ async function confirmPermanentDelete(): Promise<void> {
       :description="store.papers.length ? '可以清除筛选后再查看。' : undefined"
     />
 
-    <div v-else class="paper-folders">
+    <div v-else v-content-change="paperPage" class="paper-folders">
       <section v-for="folder in pageFolders" :key="folder.key" class="paper-folder">
         <div class="paper-folder__head">
           <TCheckbox class="paper-folder__check" @click.stop :checked="folder.papers.length > 0 && folderSelectedCount(folder) === folder.papers.length" :indeterminate="folderSelectedCount(folder) > 0 && folderSelectedCount(folder) < folder.papers.length" @change="checked => onFolderSelectChange(folder, checked)">

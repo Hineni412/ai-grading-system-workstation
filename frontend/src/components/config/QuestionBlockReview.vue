@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
-import { vSelectInput } from '../../lib/utils'
+import { preferredScrollBehavior, vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import { ChevronDown } from '@lucide/vue'
 import { onClickOutside } from '@vueuse/core'
@@ -405,7 +405,7 @@ function scrollCardIntoView(questionId: string, smooth = true): void {
   const cards = streamRef.value?.querySelectorAll<HTMLElement>('[data-question-card]') ?? []
   for (const card of cards) {
     if (card.getAttribute('data-question-card') === questionId) {
-      card.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'auto' })
+      card.scrollIntoView({ block: 'start', behavior: smooth ? preferredScrollBehavior() : 'auto' })
       return
     }
   }

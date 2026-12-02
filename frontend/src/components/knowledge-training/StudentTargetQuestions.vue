@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vContentChange } from '../../lib/utils'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ChevronDown, PanelLeftClose } from '@lucide/vue'
 import { questionBankApi, type QuestionBankListResponse } from '../../api/question-bank'
@@ -105,7 +106,7 @@ watch([tab, page, () => props.targetKey, references, retryBank], async ([view, c
         <button type="button" :aria-pressed="tab === 'bank'" @click="tab = 'bank'">同题型题目</button>
       </div>
     </header>
-    <div ref="body" class="student-target__body">
+    <div ref="body" v-content-change="tab + ':' + page" class="student-target__body">
       <StatePanel v-if="!point && readState === 'error'" kind="error" title="考试作答暂时无法读取" retry-label="重试" @retry="$emit('retry')" />
       <StatePanel v-else-if="!point && readState === 'loading'" kind="loading" title="正在读取本学期作答…" />
       <StatePanel v-else-if="!point" kind="empty" compact title="本次学情中暂无该题型的作答资料" />

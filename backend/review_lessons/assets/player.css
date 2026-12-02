@@ -27,8 +27,11 @@
 .lp-block-track { flex: 1; height: 14px; border-radius: 7px; background: var(--subtle); overflow: hidden; }
 .lp-block-track i, .lp-dist-track i {
   display: block; height: 100%; background: var(--accent); border-radius: inherit;
-  transition: width 0.6s ease;
+  transform-origin: left center;
+  transition: transform var(--duration-base, 160ms) ease-out;
 }
+.lp-dist:not(.lp-on) .lp-dist-track i { transform: scaleX(0); }
+@starting-style { .lp-block-track i { transform: scaleX(0); } }
 .lp-block-pct { font-size: 22px; color: var(--ink-2); white-space: nowrap; }
 .lp-block-list { margin-top: 36px; max-width: 860px; }
 .lp-block-card {
@@ -73,8 +76,8 @@
 
 /* ---------- stages ---------- */
 .lp-stage {
-  opacity: 0; transform: translateY(8px); visibility: hidden;
-  transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s;
+  opacity: 0; transform: translateY(4px); visibility: hidden;
+  transition: opacity 100ms ease-out, transform 160ms ease-out, visibility 160ms;
   margin-bottom: 20px;
 }
 .lp-stage.lp-on { opacity: 1; transform: none; visibility: visible; }
@@ -88,7 +91,7 @@
   font-size: 26px; padding: 10px 16px; border-radius: 8px;
   background: var(--subtle);
 }
-.lp-result.lp-flash .lp-result-body { animation: lp-flash 0.9s ease; }
+.lp-result.lp-flash .lp-result-body { animation: lp-flash 200ms ease-out; }
 @keyframes lp-flash {
   0% { background: var(--accent-soft); box-shadow: 0 0 0 3px rgba(81, 81, 205, 0.35); }
   100% { background: var(--subtle); box-shadow: none; }
@@ -167,7 +170,7 @@
 .lp-outline-cur { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .lp-zoom { max-width: 92vw; max-height: 90vh; overflow: auto; background: var(--surface);
   border-radius: 10px; padding: 12px; }
-.lp-zoom-img { display: block; max-width: 88vw; max-height: 76vh; transition: transform 0.6s ease; }
+.lp-zoom-img { display: block; max-width: 88vw; max-height: 76vh; transition: transform 200ms cubic-bezier(.32,.72,0,1); }
 .lp-zoom-bar { display: flex; gap: 10px; justify-content: flex-end; padding-top: 10px; }
 [data-edit][contenteditable="true"] { outline: 1.5px dashed var(--accent); border-radius: 4px; min-height: 1em; }
 

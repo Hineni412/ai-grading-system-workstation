@@ -323,7 +323,7 @@ onBeforeUnmount(() => {
           <AppButton variant="disclosure" size="small">找回分类整理任务</AppButton>
         </PopoverTrigger>
         <PopoverPortal>
-          <PopoverContent class="qb-classification-recovery-menu" aria-label="找回分类整理任务" align="end" :side-offset="8">
+          <PopoverContent class="qb-classification-recovery-menu fx-popover" aria-label="找回分类整理任务" align="end" :side-offset="8">
             <section v-if="pendingFields.length" aria-label="待找回的确认">
               <h3>待找回的确认</h3>
               <ul>

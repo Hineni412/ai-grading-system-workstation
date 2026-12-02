@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vContentChange } from '../../lib/utils'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
@@ -105,7 +106,7 @@ function highlightParts(text: string): Array<{ value: string; hit: boolean }> {
     <StatePanel v-else-if="roster.workspace?.total === 0" kind="empty" compact title="没有符合条件的学生">
       <template #actions><AppButton variant="ghost" @click="clearFilters">清除筛选</AppButton></template>
     </StatePanel>
-    <div v-else class="student-ledger__groups" data-testid="student-roster-table" aria-label="学生名单">
+    <div v-else v-content-change="roster.workspace?.page" class="student-ledger__groups" data-testid="student-roster-table" aria-label="学生名单">
       <section v-for="group in groups" :key="group.name || 'unassigned'" class="student-ledger__group">
         <h3 class="student-ledger__group-title">{{ group.label }}<template v-if="showCounts"> · {{ group.students.length }} 人</template></h3>
         <div class="student-ledger__columns">

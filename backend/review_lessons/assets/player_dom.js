@@ -255,15 +255,12 @@
     var total = rows.total || 1;
     var box = el("div", "lp-stage lp-dist");
     box.appendChild(el("div", "lp-stage-title", "大家的答案"));
-    var fills = [];
     rows.rows.forEach(function (r) {
       var row = el("div", "lp-dist-row " + r.cls);
       row.appendChild(el("div", "lp-dist-label", r.label || ""));
       var track = el("div", "lp-dist-track");
       var fill = el("i");
-      fill.style.width = "0%";
-      fill._w = Math.min(100, Math.round(r.count / total * 100));
-      fills.push(fill);
+      fill.style.width = Math.min(100, Math.round(r.count / total * 100)) + "%";
       track.appendChild(fill);
       row.appendChild(track);
       row.appendChild(el("div", "lp-dist-n", r.count + " 人"));
@@ -274,11 +271,9 @@
       }
       box.appendChild(row);
     });
-    var grow = function () { fills.forEach(function (f) { f.style.width = f._w + "%"; }); };
-    var shrink = function () { fills.forEach(function (f) { f.style.width = "0%"; }); };
     var done = function () { box.classList.add("lp-done"); };
     var undone = function () { box.classList.remove("lp-done"); };
-    return [{ kind: "dist", el: box, apply: grow, undo: function () { shrink(); undone(); } },
+    return [{ kind: "dist", el: box, undo: undone },
             { kind: "dist-answer", el: el("div", "lp-stage lp-dist-mark"), apply: done, undo: undone }];
   }
 
@@ -292,16 +287,11 @@
       var rate = el("div", "lp-block-rate");
       var track = el("div", "lp-block-track");
       var fill = el("i");
-      fill.style.width = "0%";
+      fill.style.width = Math.round(entry.rate * 100) + "%";
       track.appendChild(fill);
       rate.appendChild(track);
       rate.appendChild(el("span", "lp-block-pct", "得分率 " + pct(entry.rate)));
       d.appendChild(rate);
-      requestAnimationFrame(function () {
-        requestAnimationFrame(function () {
-          fill.style.width = Math.round(entry.rate * 100) + "%";
-        });
-      });
     }
     var list = el("div", "lp-block-list");
     var shown = entry.cards.filter(function (cid) {

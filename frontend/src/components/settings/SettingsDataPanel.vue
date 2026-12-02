@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { preferredScrollBehavior } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Trash2 } from '@lucide/vue'
@@ -47,14 +48,14 @@ async function filesChanged() {
   await Promise.all([refreshStorage(), ops.refreshBackups(opsApi)])
 }
 function goOriginals() {
-  originalsHeading.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  originalsHeading.value?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' })
   originalsHeading.value?.focus({ preventScroll: true })
 }
 async function manageAi() {
   await nextTick()
   const heading = document.getElementById('model-accounts-title')
   heading?.setAttribute('tabindex', '-1')
-  heading?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  heading?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' })
   heading?.focus({ preventScroll: true })
 }
 const reasons: Record<string, string> = { before_exam: '考试前', before_update: '更新前', before_apply: '应用前', before_import: '导入前', before_restore: '恢复前', manual: '手动备份', after_exam: '考试后', database_automatic: '数据库快照', unknown: '未记录' }

@@ -1,12 +1,10 @@
 <!--
   环形进度（来源：Inspira UI · Animated Circular Progress Bar，生产化适配）。
-  挂载后从 0 过渡到目标值一次；之后 value 变化经 CSS transition 平滑过渡。
-  jsdom 等无 IntersectionObserver / requestAnimationFrame 的环境（或 duration 为 0）
-  直接渲染终值，不进入动画流程。
+  数字立即显示当前进度，只有圆弧在允许动态效果时过渡。
 -->
 <script setup lang="ts">
 import { cn } from '@/lib/utils'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed } from 'vue'
 
 interface Props {
   max?: number
@@ -38,26 +36,6 @@ const currentPercent = computed(() => ((props.value - props.min) / (props.max - 
 const percentageInPx = computed(() => `${percentPx}px`)
 const durationInSeconds = computed(() => `${props.duration}s`)
 
-// 测试环境（jsdom）没有 IntersectionObserver：视为无动画环境，直接落终值。
-const canAnimate =
-  props.duration > 0
-  && typeof window !== 'undefined'
-  && typeof window.IntersectionObserver === 'function'
-  && typeof window.requestAnimationFrame === 'function'
-
-const displayedPercent = ref(canAnimate ? 0 : currentPercent.value)
-
-onMounted(() => {
-  if (!canAnimate) return
-  // 首帧先渲染 0，下一帧再写到目标值，让 CSS transition 完整播放一次。
-  requestAnimationFrame(() => {
-    displayedPercent.value = currentPercent.value
-  })
-})
-
-watch(currentPercent, (next) => {
-  displayedPercent.value = next
-})
 </script>
 
 <template>
@@ -69,7 +47,7 @@ watch(currentPercent, (next) => {
       viewBox="0 0 100 100"
     >
       <circle
-        v-if="displayedPercent <= 90 && displayedPercent >= 0"
+        v-if="currentPercent <= 90 && currentPercent >= 0"
         cx="50"
         cy="50"
         r="45"
@@ -92,10 +70,10 @@ watch(currentPercent, (next) => {
     </svg>
     <span
       v-if="showPercentage"
-      :data-current-value="displayedPercent"
+      :data-current-value="currentPercent"
       class="absolute inset-0 m-auto size-fit"
     >
-      {{ Math.round(displayedPercent) }}
+      {{ Math.round(currentPercent) }}
     </span>
   </div>
 </template>
@@ -108,17 +86,12 @@ watch(currentPercent, (next) => {
   --gap-percent: 5;
   --offset-factor: 0;
   --percent-to-deg: 3.6deg;
-  transform: translateZ(0);
 }
 
 .gauge-primary-stroke {
   stroke: v-bind(gaugePrimaryColor);
-  --stroke-percent: v-bind(displayedPercent);
+  --stroke-percent: v-bind(currentPercent);
   stroke-dasharray: calc(var(--stroke-percent) * var(--percent-to-px)) var(--circumference);
-  transition:
-    v-bind(durationInSeconds) ease,
-    stroke v-bind(durationInSeconds) ease;
-  transition-property: stroke-dasharray, transform;
   transform: rotate(
     calc(-90deg + var(--gap-percent) * var(--offset-factor) * var(--percent-to-deg))
   );
@@ -127,7 +100,7 @@ watch(currentPercent, (next) => {
 
 .gauge-secondary-stroke {
   stroke: v-bind(gaugeSecondaryColor);
-  --stroke-percent: 90 - v-bind(displayedPercent);
+  --stroke-percent: 90 - v-bind(currentPercent);
   --offset-factor-secondary: calc(1 - var(--offset-factor));
   stroke-dasharray: calc(var(--stroke-percent) * var(--percent-to-px)) var(--circumference);
   transform: rotate(
@@ -137,7 +110,16 @@ watch(currentPercent, (next) => {
       )
     )
     scaleY(-1);
-  transition: all v-bind(durationInSeconds) ease;
   transform-origin: calc(var(--circle-size) / 2) calc(var(--circle-size) / 2);
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  .gauge-primary-stroke, .gauge-secondary-stroke {
+    transition: stroke-dasharray v-bind(durationInSeconds) ease, transform v-bind(durationInSeconds) ease;
+  }
+  @starting-style {
+    .gauge-primary-stroke { stroke-dasharray: 0 var(--circumference); }
+    .gauge-secondary-stroke { stroke-dasharray: calc(90 * var(--percent-to-px)) var(--circumference); }
+  }
 }
 </style>
