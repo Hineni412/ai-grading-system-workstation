@@ -35,20 +35,20 @@ import { useConfirm } from '../composables/useConfirm'
 export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string): Promise<boolean> {
   const preview = await fetchConfigGenerationPreview(sessionId, request)
   const plan = preview.link_plan
-  let retryLostBatch = true
+  let retryTimeouts = true
   const { confirm } = useConfirm()
   const stages = plan ? `补关联最多 ${plan.request_limit} 次。只有还缺分类的题才会自动查六册词表，最多 ${plan.classification_request_limit} 次，无需再次确认。` : ''
   if (!await confirm({
     title: `确认${label}？`, confirmLabel: label,
     message: `本次${plan ? `共 ${plan.question_count} 道题，` : ''}首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${chapterTypeCostNote(preview)}${stages}按实际请求计费。`,
     option: plan?.request_limit ? {
-      label: '补关联时若因断线或超时未收到回答，允许该批在上述上限内自动重发一次。原请求也可能计费。',
-      checked: true, onChange: (checked) => { retryLostBatch = checked },
+      label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${plan.request_limit * 3} 和 ${(plan.classification_request_limit ?? 0) * 3} 次。超时请求也可能计费。`,
+      checked: true, onChange: (checked) => { retryTimeouts = checked },
     } : undefined,
   })) return false
   request.retry_analysis_timeouts = true
   if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
-  if (plan) request.link_authorization = { ...plan, confirmed: true, ...(retryLostBatch && plan.request_limit ? { retry_uncertain_once: true } : {}) }
+  if (plan) request.link_authorization = { ...plan, confirmed: true, ...(retryTimeouts && plan.request_limit ? { retry_timeouts_twice: true } : {}) }
   return true
 }
 

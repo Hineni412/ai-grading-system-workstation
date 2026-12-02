@@ -17,7 +17,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from backend.llm.policy import DEFAULT_MAX_OUTPUT_TOKENS
+from backend.llm.policy import DEFAULT_MAX_OUTPUT_TOKENS, REQUEST_TIMEOUT_MAX, policy_from_profile
 from backend.llm.errors import LLMRequestDeferred
 from backend.llm.json_repair import parse_json_object_locally
 from question_bank.current_knowledge import CurrentFineTermResolver
@@ -344,7 +344,8 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
         request: Mapping[str, Any], *,
         should_stop: Callable[[], bool] | None = None,
         check_limit: Callable[[], None] | None = None,
-        record_send: Callable[[], Callable[[], None]] | None = None,
+        record_send: Callable[..., Callable[[], None]] | None = None,
+        retry_timeouts_twice: bool = False,
         save_markers: Callable[[], None] | None = None,
         job_id: int | None = None,
         question_sources: Mapping[str, str] | None = None,
@@ -444,7 +445,7 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
 
             def record_attempt(attempt: int) -> Callable[[], None]:
                 restore_receipt = archive.record_attempt(operation_id, operation_id, attempt, job_id=job_id)
-                restore_count = record_send() if record_send is not None else None
+                restore_count = record_send(attempt) if record_send is not None else None
 
                 def restore() -> None:
                     if restore_count is not None:
@@ -458,6 +459,11 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
             options = {}
             if isinstance(adapter, LLMProtocolAdapter):
                 options.update(_record_attempt=record_attempt, should_stop=should_stop, receive_raw=True)
+                if retry_timeouts_twice:
+                    options["retry_timeouts_twice"] = True
+                if request.get('confirmed_retry_job_id'):
+                    timeout = policy_from_profile(LLMRequestKind.TAGGING, adapter.gateway.profile).timeout_seconds
+                    options["timeout_override_seconds"] = min(2 * timeout, REQUEST_TIMEOUT_MAX)
             else:
                 if should_stop is not None and should_stop():
                     raise LLMRequestDeferred()
@@ -470,7 +476,12 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
                     request_kind=LLMRequestKind.TAGGING, model=service.model,
                     request_id=operation_id, operation_id=operation_id, allow_retry=False,
                     kwargs=kwargs, **options)
-            except LLMRequestDeferred:
+            except LLMRequestDeferred as exc:
+                if retry_timeouts_twice:
+                    receipt = archive.load(operation_id, operation_id)
+                    if receipt and archive.state(receipt) == 'outcome_unknown':
+                        archive.mark_unknown(operation_id, operation_id)
+                        raise TimeoutError("已发送的补关联请求超时，后续重试已取消。") from exc
                 raise
             except Exception:
                 archive.mark_unknown(operation_id, operation_id)
@@ -501,18 +512,22 @@ class _LinkAuthorizationExhausted(RuntimeError):
 
 
 def _send_link_request(context, link_gateway, request, summary, *, limit=None, repair=False,
-                       save_markers=None, question_sources=None, material_images=None):
+                       save_markers=None, question_sources=None, material_images=None, retry_timeouts_twice=False):
     def check_limit() -> None:
-        if limit is not None and summary['requests_sent'] >= limit:
+        if limit is not None and summary['requests_sent'] - summary.get('timeout_retries', 0) >= limit:
             raise _LinkAuthorizationExhausted()
 
-    def record_send() -> Callable[[], None]:
+    def record_send(attempt: int = 1) -> Callable[[], None]:
         summary['requests_sent'] += 1
+        if attempt > 1:
+            summary['timeout_retries'] = summary.get('timeout_retries', 0) + 1
         if repair:
             summary['repair_requests'] += 1
 
         def restore() -> None:
             summary['requests_sent'] -= 1
+            if attempt > 1:
+                summary['timeout_retries'] -= 1
             if repair:
                 summary['repair_requests'] -= 1
 
@@ -520,6 +535,7 @@ def _send_link_request(context, link_gateway, request, summary, *, limit=None, r
 
     if getattr(link_gateway, 'tracks_physical_sends', False):
         return link_gateway(request, should_stop=context.is_cancel_requested, check_limit=check_limit,
+            **({"retry_timeouts_twice": True} if retry_timeouts_twice else {}),
             record_send=record_send, save_markers=save_markers, job_id=context.job_id,
             question_sources=question_sources, **({"material_images": material_images} if material_images else {}))
     if context.is_cancel_requested():
@@ -1142,6 +1158,18 @@ def _run_knowledge_link_job(
             qid = item['question_id']
             return candidate_keys[qid], qid in confirmed_retries
         round_one = _link_batches(work_items, key_of, batch_size)
+        # An explicitly re-sent batch can spend its second request on a smaller
+        # first pass. Keep every question intact and stay within the same quota.
+        if confirmed_retries:
+            spare = max(0, int(authorization.get('request_limit') or 0) - len(round_one))
+            for index in range(len(round_one) - 1, -1, -1):
+                batch = round_one[index]
+                if not spare or len(batch) < 2 or batch[0]['question_id'] not in confirmed_retries:
+                    continue
+                sizes = [sum(len(part['points']) for part in item['parts']) for item in batch]
+                cut = min(range(1, len(batch)), key=lambda pos: abs(2 * sum(sizes[:pos]) - sum(sizes)))
+                round_one[index:index + 1] = [batch[:cut], batch[cut:]]
+                spare -= 1
     else:
         key_of = None
         round_one = [work_items[start:start + batch_size]
@@ -1330,6 +1358,7 @@ def _run_knowledge_link_job(
                 response = _send_link_request(
                     context, link_gateway, request, summary, repair=round_number == 2,
                     limit=request_limit if mode == 'missing_links' else None,
+                    retry_timeouts_twice=authorization.get('retry_timeouts_twice') is True,
                     material_images={i['question_id']: prompt_inputs[i['question_id']].images for i in batch
                                      if prompt_inputs[i['question_id']].images},
                     question_sources=({str(item['question_id']): inputs[item['question_id']].source_content_hash
@@ -2129,6 +2158,7 @@ def _complete_intake_classification(*, context, question_bank_db_path, data_root
         try:
             response = _send_link_request(
                 context, link_gateway, request, summary, limit=remaining_limit,
+                retry_timeouts_twice=authorization.get('retry_timeouts_twice') is True,
                 save_markers=save_markers, material_images=material_images,
             ) or {}
             if getattr(link_gateway, 'already_applied', False):

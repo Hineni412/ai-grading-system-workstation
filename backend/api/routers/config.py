@@ -1191,7 +1191,9 @@ def generate_session_config_from_source(
     if request.link_authorization is not None:
         from question_bank.services.repair_preview import intake_link_plan
         expected = {**intake_link_plan(len(prepared.confirmed_blocks)), 'confirmed': True}
-        if request.link_authorization.get('retry_uncertain_once') is True:
+        if request.link_authorization.get('retry_timeouts_twice') is True:
+            expected['retry_timeouts_twice'] = True
+        elif request.link_authorization.get('retry_uncertain_once') is True:
             expected['retry_uncertain_once'] = True
         if request.link_authorization != expected:
             raise ApiError(409, 'link_preview_changed', '补关联预估已变化，请重新确认费用')
@@ -1500,6 +1502,7 @@ def retry_session_config_generation(
                 or not link_ids
                 or request.link_authorization
                 != {**intake_link_plan(len(link_ids), pending_count=len(pending_ids) if together else 0), "confirmed": True,
+                    **({"retry_timeouts_twice": True} if not uncertain and request.link_authorization.get("retry_timeouts_twice") is True else {}),
                     **({"include_pending_links": True} if together else {}),
                     **({"uncertain_question_ids": uncertain} if uncertain else {})}
             ):

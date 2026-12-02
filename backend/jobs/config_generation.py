@@ -2138,6 +2138,7 @@ def _run_exam_paper_intake(
                 authorization={
                     **({"uncertain_question_ids": sorted(confirmed_ids)} if confirmed_ids else {}),
                     "retry_uncertain_once": authorization.get("retry_uncertain_once") is True,
+                    "retry_timeouts_twice": authorization.get("retry_timeouts_twice") is True,
                     "request_limit": int(authorization.get("request_limit") or 0),
                     "confirmed": True,
                     "completion_version": 1,

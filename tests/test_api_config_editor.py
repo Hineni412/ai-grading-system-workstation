@@ -145,6 +145,9 @@ def _check_pdf_answer_reuse(db, bank_ids, prepared, *, text_inputs=()):
     assert not explicit_answer("fill_blank", "答案为：−3。", "4. 解法不同。故答案为：-3。")
     assert not explicit_answer("fill_blank", "答案为：1/2。", "故答案为：0.5。")
     assert explicit_answer("fill_blank", "答案为：3。", "故答案为：-3。")
+    assert not explicit_answer("解答题", "9. （5分）【答案】(1)x=3；(2)y=4。【详解】[[IMAGE:a]]",
+                               "【答案】(1)x=3；(2)y=4。【解析】另一种解法。")
+    assert explicit_answer("解答题", "【答案】(1)x=3；(2)y=4。", "【答案】(1)x=3；(2)y=-4。")
     evidence = QuestionSolutionEvidence.from_model_dict({
         "schema_version": "question-solution-evidence-v2", "question_id": bank_id,
         "parts": [{"part_id": "part-1", "label": "", "response_mode": "exact_objective",

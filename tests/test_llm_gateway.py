@@ -180,12 +180,26 @@ def test_retry_budget_exhaustion_reraises_last_error():
     response = _response()
     operation = FakeCreate([TimeoutError(), TimeoutError(), response])
     attempts = []
-    assert _gateway().responses(
-        request_kind=LLMRequestKind.TAGGING, client=SimpleNamespace(responses=operation),
-        model="test", kwargs={"input": "TEST-exam", "text": {"format": TEST_FORMAT}},
-        allow_retry=False, retry_timeouts_twice=True, _record_attempt=attempts.append,
-    ) is response
+    from backend.jobs.knowledge_link_job import _LinkAuthorizationExhausted, _send_link_request
+
+    def link(request, *, check_limit, record_send, retry_timeouts_twice, **_):
+        check_limit()
+        def record(attempt):
+            attempts.append(attempt)
+            return record_send(attempt)
+        return _gateway().responses(
+            request_kind=LLMRequestKind.TAGGING, client=SimpleNamespace(responses=operation),
+            model="test", kwargs={"input": request, "text": {"format": TEST_FORMAT}},
+            allow_retry=False, retry_timeouts_twice=retry_timeouts_twice, _record_attempt=record)
+
+    link.tracks_physical_sends = True
+    context = SimpleNamespace(is_cancel_requested=lambda: False, job_id=1)
+    summary = {"requests_sent": 0}
+    assert _send_link_request(context, link, "TEST-exam", summary, limit=1, retry_timeouts_twice=True) is response
+    with pytest.raises(_LinkAuthorizationExhausted):
+        _send_link_request(context, link, "TEST-next", summary, limit=1, retry_timeouts_twice=True)
     assert attempts == [1, 2, 3]
+    assert summary == {"requests_sent": 3, "timeout_retries": 2}
 
 
 def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):

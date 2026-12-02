@@ -134,12 +134,14 @@ def _option_letter_conflict(left: object, right: object) -> bool | None:
 
 
 def answers_conflict(left: object, right: object, *, data_root: Path, question_type: str = "") -> bool:
-    """Different nonempty answers require review; equivalent image paths do not."""
+    """Compare stated answers before falling back to the complete material."""
     if not str(left or "").strip() or not str(right or "").strip():
         return False
     verdict = _objective_answer_conflict(left, right, question_type)
     if verdict is not None:
         return verdict
+    if _same_written_answer(left, right):
+        return False
     letter_verdict = _option_letter_conflict(left, right)
     if letter_verdict is not None:
         return letter_verdict
@@ -219,6 +221,29 @@ def _objective_answer_conflict(left: object, right: object, kind: str) -> bool |
     return first != second if first is not None and second is not None else None
 
 
+def _same_written_answer(left: object, right: object) -> bool:
+    from question_bank.parsers.paper_markup import strip_inline_html
+
+    def answer(value):
+        raw = str(value or "")
+        if re.search(r"<img\b", raw, re.I):
+            return ""
+        text = strip_inline_html(raw).strip()
+        # A decimal such as 12.5 is an answer, not question 12.
+        text = re.sub(r"^(?:第\s*\d+\s*题\s*[:：]?|\d+\s*[.．、](?!\d))\s*", "", text)
+        text = re.sub(r"^(?:[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]\s*)+", "", text)
+        if text.startswith(("【答案】", "【参考答案】")):
+            text = text.split("】", 1)[1]
+            text = re.split(r"【(?:详解|解析|分析|解答)】", text, maxsplit=1)[0]
+        text = text.split("【点评】", 1)[0]
+        if _IMAGE_MARKER.search(text) or re.search(r"见图|如图|见解|见详|见分|略|如下|同上|下图", text):
+            return ""
+        return normalize_identity_text(text).strip("。")
+
+    first = answer(left)
+    return bool(first) and first == answer(right)
+
+
 def source_answers_conflict(bank_answer: str, question: QuestionAnalysisInput, *, data_root: Path,
                             bank_question_number: str = "") -> bool:
     """Compare the stored answer to the answer material used for this analysis."""
@@ -228,6 +253,9 @@ def source_answers_conflict(bank_answer: str, question: QuestionAnalysisInput, *
         verdict = _objective_answer_conflict(bank_answer, incoming_text, question.tagging_context.question_type)
         if verdict is not None:
             return verdict
+        has_image = _IMAGE_MARKER.search(bank_answer) or _IMAGE_MARKER.search(incoming_text)
+        if has_image and _same_written_answer(bank_answer, incoming_text):
+            return False
     if not legacy and not (_IMAGE_MARKER.search(bank_answer) or _IMAGE_MARKER.search(incoming_text)):
         return answers_conflict(bank_answer, incoming_text, data_root=data_root)
 

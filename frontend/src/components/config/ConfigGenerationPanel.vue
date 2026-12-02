@@ -469,7 +469,7 @@ async function completeIntakeMaterials(): Promise<void> {
   const unknownRefs = uncertainLinks.value.map(row => row.question_id)
   const safeRefs = job.value?.result.intake_link_source_refs
   const pendingRefs = Array.isArray(safeRefs) ? safeRefs : intakeFailedSourceRefs.value.filter(id => !unknownRefs.includes(id))
-  const risk = unknown ? `${unknownRefs.join('、')} 上次未收到回答，重发可能重复计费。` : ''
+  const risk = unknown ? `${unknownRefs.join('、')} 上次未收到回答，重发可能重复计费。系统会在额度内分小批，每批最多等待原超时时间的两倍，最长 20 分钟。` : ''
   const scope = pending && pendingRefs.length ? `${pendingRefs.join('、')} 继续补齐资料。` : ''
   const authorization: KnowledgeLinkAuthorization = {
     confirmed: true, completion_version: 1,
@@ -480,14 +480,18 @@ async function completeIntakeMaterials(): Promise<void> {
     ...(unknown && pending ? { include_pending_links: true } : {}),
   }
   let includeUnknown = true
+  let retryTimeouts = !unknown
   if (await confirm({ title: '继续补齐入库资料？', confirmLabel: '继续补齐',
     option: pending && unknown ? {
       label: '一并重发上次未收到回答的题', checked: true,
       onChange: (checked) => { includeUnknown = checked },
+    } : !unknown ? {
+      label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${authorization.request_limit * 3} 和 ${(authorization.classification_request_limit ?? 0) * 3} 次。超时请求也可能计费。`,
+      checked: true, onChange: (checked) => { retryTimeouts = checked },
     } : undefined,
     message: `${scope}${risk}补关联最多 ${authorization.request_limit} 次，随后仅为有需要的题自动查六册词表，最多 ${authorization.classification_request_limit} 次，按实际请求计费。` })) {
     const selected = !includeUnknown && pending ? { ...pending, confirmed: true } as KnowledgeLinkAuthorization : authorization
-    await retrySelected(true, false, selected)
+    await retrySelected(true, false, retryTimeouts ? { ...selected, retry_timeouts_twice: true } : selected)
   }
 }
 const importDetailsVisible = computed(() => {
