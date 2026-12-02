@@ -181,7 +181,7 @@ class LLMGateway:
             if fallback_candidate in _COMPATIBILITY_FALLBACKS
             else ""
         )
-        request_timeout_seconds = _resolved_timeout_seconds(
+        initial_timeout_seconds = _resolved_timeout_seconds(
             policy.timeout_seconds,
             timeout_override_seconds,
         )
@@ -211,6 +211,8 @@ class LLMGateway:
             }
         stop_options = {"should_stop": should_stop} if should_stop is not None else {}
         for retry_index in range(retry_limit + 1):
+            request_timeout_seconds = (min(2 * initial_timeout_seconds, REQUEST_TIMEOUT_MAX)
+                                       if retry_timeouts_twice and retry_index else initial_timeout_seconds)
             pacing_started = self.clock()
             self.pacers.acquire(
                 self.pacing_scope,

@@ -200,6 +200,8 @@ def test_retry_budget_exhaustion_reraises_last_error():
         _send_link_request(context, link, "TEST-next", summary, limit=1, retry_timeouts_twice=True)
     assert attempts == [1, 2, 3]
     assert summary == {"requests_sent": 3, "timeout_retries": 2}
+    initial = operation.calls[0]["timeout"]
+    assert [call["timeout"] for call in operation.calls[1:]] == [min(2 * initial, 1200)] * 2
 
 
 def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
