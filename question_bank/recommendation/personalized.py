@@ -2494,8 +2494,12 @@ class PersonalizedRecommendationModule:
         return tuple(result)
 
     def get(self, draft_id: str) -> dict[str, Any]:
+        return self.read_saved_draft(self.db_path, draft_id)
+
+    @staticmethod
+    def read_saved_draft(db_path: Path, draft_id: str) -> dict[str, Any]:
         clean_id = _draft_id(draft_id)
-        with connect(self.db_path) as connection:
+        with connect(db_path) as connection:
             row = connection.execute(
                 "SELECT r.draft_json, d.created_at FROM personalized_recommendation_drafts d JOIN personalized_recommendation_revisions r USING (draft_id, revision) WHERE d.draft_id=?",
                 (clean_id,),

@@ -114,7 +114,6 @@ def _render_question_body(
         run.font.color.rgb = RGBColor.from_string('666666')
     body_start = _body_content_size(document)
     inline_prefix = _question_prefix(index)
-    question_paragraph_start = len(document.paragraphs)
     minimum_lines = question.get('_answer_space_lines')
     if minimum_lines is None:
         minimum_lines = answer_space_lines(question.get("question_type"), question.get("question_text"))
@@ -147,13 +146,10 @@ def _render_question_body(
             resolved_all_paths.append(str(rp))
     # Legacy image_paths also contains pictures from the answer. Their rich
     # ownership is authoritative, even when this export hides answers.
-    excluded_paths = embedded_paths | _rich_image_paths(rich_content, "answer_blocks", data_root)
-    missing_images = _unembedded_image_paths(resolved_all_paths, excluded_paths)
-
     if not appended:
         # Keep the raw paths for marker deduplication, but never leak
         # answer-owned pictures into the question body.
-        answer_owned_paths = excluded_paths | {
+        answer_owned_paths = embedded_paths | _rich_image_paths(rich_content, "answer_blocks", data_root) | {
             str(_resolve_image_path(p, data_root=data_root) or p)
             for p in _image_paths_from_text(question.get("answer_text") or "")
         }
@@ -178,8 +174,14 @@ def _render_question_body(
             data_root=data_root,
             inline_prefix=inline_prefix,
         )
-    elif missing_images:
-        _add_images(document, missing_images)
+    else:
+        missing_images = _unembedded_image_paths(resolved_all_paths, embedded_paths)
+        if missing_images:
+            missing_images = _unembedded_image_paths(
+                missing_images, _rich_image_paths(rich_content, "answer_blocks", data_root),
+            )
+            if missing_images:
+                _add_images(document, missing_images)
     reflow_word_calculation(
         document.element.body[body_start:_body_content_size(document)],
         stem=str(question.get("question_text") or ""), inline_prefix=inline_prefix, style=style_profile,
@@ -191,7 +193,8 @@ def _render_question_body(
         # problem still needs the full writing area below it.
         add_answer_space(
             document,
-            question_paragraphs=document.paragraphs[question_paragraph_start:],
+            question_paragraphs=[Paragraph(node, document) for node in document.element.body[body_start:content_end]
+                                 if node.tag == qn("w:p")],
             minimum_lines=minimum_lines,
             content_width_dxa=style_profile.content_width_dxa,
             full_width=keep_question_together and not asks_to_plot(question.get("question_text")),
@@ -238,11 +241,13 @@ def _render_answer_body(
     metadata = metadata_by_id[int(question["id"])]
     rich_content = metadata.rich_content
     answer_blocks = _rich_blocks(rich_content, "answer_blocks")
+    removed_images: set[str] = set()
     if strip_answer_echo:
         answer_blocks = strip_answer_question_echo(
             _rich_blocks(rich_content, "question_blocks"),
             answer_blocks,
             data_root=data_root,
+            removed_image_paths=removed_images,
         )
     appended, embedded_paths = _add_rich_blocks(
         document,
@@ -256,6 +261,8 @@ def _render_answer_body(
     all_image_paths = _dedupe_paths([*_image_paths_from_text(question.get("answer_text") or "")])
     resolved_all_paths = []
     for p in all_image_paths:
+        if p in removed_images:
+            continue
         rp = _resolve_image_path(p, data_root=data_root)
         if rp:
             resolved_all_paths.append(str(rp))
@@ -286,9 +293,21 @@ def _render_answer_body(
     )
 
 
-def _add_answer_heading(document, text, level):
+def _add_answer_heading(document, text, level, *, keep_final_space=False):
+    if keep_final_space:
+        last = document.element.body[_body_content_size(document) - 1]
+        if last.tag == qn("w:tbl") and last.xpath("./w:tr/w:trPr/w:trHeight") and not last.xpath(
+            ".//w:t | .//m:oMath | .//w:drawing | .//w:pict"
+        ):
+            # Keep the final writing rows with their prompt before starting
+            # the separate answer section on a new page.
+            for row in last.findall(qn("w:tr"))[:-1]:
+                for element in row.iter(qn("w:p")):
+                    Paragraph(element, document).paragraph_format.keep_with_next = True
     heading = document.add_heading(text, level=level)
     heading.paragraph_format.space_before = Pt(6)
+    if level == 1:
+        heading.paragraph_format.page_break_before = True
     heading.paragraph_format.space_after = Pt(3)
     return heading
 
@@ -571,8 +590,7 @@ def export_question_paper_docx(
 
         # 答案区：同样按 sections 分段
         if include_answer:
-            document.add_page_break()
-            _add_answer_heading(document, "答案", level=1)
+            _add_answer_heading(document, "答案", level=1, keep_final_space=keep_question_together)
             for sec_idx, (sec_title, sec_qs) in enumerate(sections_indexed):
                 heading = f"{_section_index_label(sec_idx)}、{sec_title} 答案"
                 _add_answer_heading(document, heading, level=2)
@@ -661,8 +679,7 @@ def export_question_paper_docx(
             )
 
     if include_answer:
-        document.add_page_break()
-        _add_answer_heading(document, "答案", level=1)
+        _add_answer_heading(document, "答案", level=1, keep_final_space=keep_question_together)
 
         if grouped_by_type:
             choices, blanks, solutions = _group_indexed_questions(questions, active_config.numbering_mode)
@@ -817,8 +834,12 @@ def _unembedded_image_paths(paths, embedded_paths) -> list[str]:
     Keep all occurrences inside the rich content. Compare full pixels without
     resampling; unknown formats use byte equality only.
     """
-    if not embedded_paths:
-        return [str(path) for path in paths]
+    # Exact resolved paths already denote the same image. Decode pixels only
+    # when a supplemental file might be a separately encoded copy.
+    embedded_names = {str(value) for value in embedded_paths}
+    paths = [str(value) for value in paths if str(value) not in embedded_names]
+    if not paths or not embedded_names:
+        return paths
 
     def compute(path: Path) -> str:
         try:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -156,8 +157,8 @@ def save_validated_legacy_export(
         validation_errors = validate_docx(staging)
         if validation_errors:
             raise ValueError("; ".join(validation_errors))
-        artifact_content = staging.read_bytes()
-        artifact_hash = sha256_bytes(artifact_content)
+        with staging.open("rb") as stream:
+            artifact_hash = hashlib.file_digest(stream, "sha256").hexdigest()
         ids = tuple(str(item) for item in question_ids)
         revisions = tuple(str(item) for item in content_revisions)
         snapshot_revision = canonical_hash(

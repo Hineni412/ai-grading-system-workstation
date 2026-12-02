@@ -87,7 +87,7 @@ from backend.api.schemas.training import (
 from backend.api.routers.jobs import _job_response
 from backend.api.schemas.jobs import JobResponse
 from backend.jobs.manager import JobManager
-from backend.jobs.training_handout import checked_handout_draft
+from backend.jobs.training_handout import submit_handout_export
 from backend.training_assessment import (
     AssessmentActionCommand,
     AssessmentInputInvalid,
@@ -1357,14 +1357,11 @@ def edit_personalized_recommendation_draft(
 @router.post("/personalized-drafts/{draft_id}/handout-exports", response_model=JobResponse, status_code=202)
 def export_personalized_handout(
     draft_id: str, body: PersonalizedHandoutExportRequest,
-    module: PersonalizedRecommendationModule = Depends(get_personalized_recommendation_module),
+    db_path: Path = Depends(get_question_bank_db_path),
     manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
-    payload = {"draft_id": draft_id, "expected_revision": body.expected_revision,
-               "format": body.format}
     try:
-        checked_handout_draft(module, draft_id, body.expected_revision)
-        job = manager.submit("personalized_handout_export", payload)
+        job = submit_handout_export(db_path, manager, draft_id, body.expected_revision, body.format)
     except RecommendationDraftNotFound as exc:
         raise ApiError(404, "personalized_recommendation_not_found", "讲义草稿不存在。") from exc
     except RecommendationRevisionConflict as exc:

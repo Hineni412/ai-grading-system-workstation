@@ -333,7 +333,15 @@ def _run_latex_segments(
                     if underline is not None and str(
                         underline.get(f"{{{_W}}}val") or "single"
                     ) not in ("none", ""):
-                        content = f"\\underline{{{content}}}"
+                        plain = "".join(child.text or "" for child in run.findall(f"{{{_W}}}t"))
+                        if (len(plain) >= 10 and vert is None
+                                and all(_local_name(child.tag) in {"rPr", "t"} for child in run)):
+                            # An underlined Chinese answer can span a line. Keep
+                            # formulas, numbers and closing punctuation together.
+                            words = re.split(r"(?<=[\u3400-\u9fff，；、])(?=[\u3400-\u9fff])", plain)
+                            content = r"\allowbreak{}".join(r"\underline{" + escape_text(word) + "}" for word in words)
+                        else:
+                            content = f"\\underline{{{content}}}"
                     for property_name, command in (('b', 'textbf'), ('i', 'textit')):
                         style = rpr.find(f'{{{_W}}}{property_name}')
                         if style is not None and str(style.get(f'{{{_W}}}val') or '1').lower() not in {'0', 'false', 'off'}:
@@ -1024,8 +1032,15 @@ class TectonicCompiler:
         from pathlib import Path as _StoragePath
         from backend.files.storage_ledger import track_storage_files
         with _StorageExitStack() as _storage_lifecycle_927:
+            work_parent = None
+            if offline and os.name == "nt" and not tempfile.gettempdir().isascii():
+                # Export directories are writable even when the Windows user profile
+                # has a Chinese name. Fontconfig needs an ASCII font directory.
+                if destination.parent.as_posix().isascii():
+                    work_parent = destination.parent
             with tempfile.TemporaryDirectory(
                 prefix="latex-render-",
+                dir=work_parent,
                 ignore_cleanup_errors=True,
             ) as temporary:
                 _storage_lifecycle_927.enter_context(track_storage_files(_StoragePath(temporary)))
@@ -1047,7 +1062,13 @@ class TectonicCompiler:
                 if offline and os.name == "nt":
                     from xml.sax.saxutils import escape
                     fonts = Path(environment.get("WINDIR", "C:/Windows")) / "Fonts"
-                    tex_source, font_dir = _prepare_simsun_font(tex_source, work, fonts)
+                    # Measured passes for one paper share the same temporary
+                    # directory. Reuse its subset when it covers the next pass.
+                    font_work = work
+                    if auxiliary_directory is not None and auxiliary_directory.resolve().as_posix().isascii():
+                        font_work = auxiliary_directory.resolve()
+                        font_work.mkdir(parents=True, exist_ok=True)
+                    tex_source, font_dir = _prepare_simsun_font(tex_source, font_work, fonts)
                     fontconfig = work / "fonts.conf"
                     from backend.files.storage_ledger import track_storage_files
                     with track_storage_files(fontconfig):
@@ -1121,6 +1142,13 @@ def _prepare_simsun_font(tex_source: str, work: Path, fonts: Path) -> tuple[str,
     from fontTools.ttLib import TTFont
     from backend.files.storage_ledger import track_storage_files
 
+    font_dir = work / "subset-fonts"
+    requested = set(tex_source) | set("汉一中字国")
+    characters = font_dir / "characters.txt"
+    def apply_subset():
+        return _SIMSUN_COMMAND.sub(lambda match: match[1] + "{Export SimSun}", tex_source), font_dir
+    if characters.is_file() and requested <= set(characters.read_text(encoding="utf-8")):
+        return apply_subset()
     with TTFont(original, fontNumber=0, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
         if font["OS/2"].fsType & 0x0302:
             return tex_source, None
@@ -1142,11 +1170,11 @@ def _prepare_simsun_font(tex_source: str, work: Path, fonts: Path) -> tuple[str,
             if record.nameID in names:
                 font["name"].setName(names[record.nameID], record.nameID,
                                      record.platformID, record.platEncID, record.langID)
-        font_dir = work / "subset-fonts"
-        font_dir.mkdir()
+        font_dir.mkdir(exist_ok=True)
         with track_storage_files(font_dir / "export-simsun.ttf"):
             font.save(font_dir / "export-simsun.ttf")
-    return _SIMSUN_COMMAND.sub(lambda match: match[1] + "{Export SimSun}", tex_source), font_dir
+    characters.write_text("".join(sorted(requested)), encoding="utf-8")
+    return apply_subset()
 
 
 def _default_tectonic() -> Path | None:

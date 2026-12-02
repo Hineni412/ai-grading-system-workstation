@@ -3144,7 +3144,26 @@ class QuestionBankReadService:
     ) -> list[dict[str, Any]]:
         """Return the private storage fields needed by local document exporters."""
 
-        return self._get_questions_by_id(question_ids, include_storage_fields=True)
+        ids = list(dict.fromkeys(int(value) for value in question_ids if int(value) > 0))
+        if not ids:
+            return []
+        if len(ids) > 500:
+            raise ValueError("At most 500 question IDs are supported")
+        with _read_connection(self.db_path) as connection:
+            rows = connection.execute("""
+                SELECT q.id, q.question_number, q.question_type, q.question_text,
+                       q.answer_text, q.source_file, q.page_range, q.image_paths
+                FROM questions q LEFT JOIN papers p ON p.id = q.paper_id
+                WHERE q.id IN (SELECT value FROM json_each(?))
+                  AND COALESCE(q.is_deleted, 0) = 0 AND COALESCE(p.import_status, '') <> 'deleted'
+            """, (json.dumps(ids),)).fetchall()
+        by_id = {row["id"]: dict(row) for row in rows}
+        for item in by_id.values():
+            item["question_text"] = str(item["question_text"] or "")
+            item["image_paths"] = _question_asset_paths(
+                item["image_paths"], item["question_text"], item["answer_text"] or "",
+            )
+        return [by_id[qid] for qid in ids if qid in by_id]
 
     def get_question_for_preview(self, question_id: int) -> dict[str, Any] | None:
         """Return one question with its private source reference for preview rendering."""

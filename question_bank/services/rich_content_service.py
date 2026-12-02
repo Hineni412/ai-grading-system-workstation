@@ -217,6 +217,7 @@ def strip_answer_question_echo(
     answer_blocks: list[dict[str, object]],
     *,
     data_root: Path | None = None,
+    removed_image_paths: set[str] | None = None,
 ) -> list[dict[str, object]]:
     """Drop leading answer blocks that merely reprint the question.
 
@@ -286,6 +287,15 @@ def strip_answer_question_echo(
             # Retain that figure and continue removing exact text echoes.
             retained_media.append(block)
             continue
+        if removed_image_paths is not None:
+            retained_ids = {id(item) for item in retained_media}
+            for removed in answer_blocks[:index]:
+                if id(removed) not in retained_ids:
+                    removed_image_paths.update(_block_image_paths(removed))
+        if removed_image_paths is not None and retained_media and normalized:
+            # Put a redrawn solution figure under its own numbered explanation.
+            # A leading standalone image otherwise lands after the previous answer.
+            return [block, *retained_media, *answer_blocks[index + 1:]]
         return [*retained_media, *answer_blocks[index:]]
     return list(answer_blocks)
 

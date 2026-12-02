@@ -91,11 +91,13 @@ def _blocks(
     blocks = list(_rich_blocks(metadata.rich_content, key))
     answer = key == "answer_blocks"
     selected_parts = not answer and bool(question.get("_selected_part_count"))
+    removed_images: set[str] = set()
     if answer and strip_echo:
         blocks = strip_answer_question_echo(
             list(_rich_blocks(metadata.rich_content, "question_blocks")),
             blocks,
             data_root=data_root,
+            removed_image_paths=removed_images,
         )
     text = str(question.get("answer_text" if answer else "question_text") or "")
     if not answer:
@@ -114,8 +116,8 @@ def _blocks(
             *_image_paths_from_text(text),
         ]
     )
-    paths = [_checked_image(value, data_root) for value in image_values]
-    if not answer:
+    paths = [_checked_image(value, data_root) for value in image_values if value not in removed_images]
+    if paths and not answer:
         paths = [
             Path(path)
             for path in _unembedded_image_paths(
@@ -572,7 +574,9 @@ def export_question_paper_pdf_batch(db_path, papers: list[dict], output_dir, *, 
                         for index, (paper, (groups, prepared)) in enumerate(zip(part_papers, part_contents)):
                             source = _render_source(groups, prepared, data_root=data_root, title=paper['title'],
                                 header_text=paper.get('header_text'), include_answer=paper.get('include_answer', False),
-                                include_answer_space=paper.get('include_answer_space', True), include_student_fields=False,
+                                include_answer_space=paper.get('include_answer_space', True),
+                                include_student_fields=paper.get('include_student_fields', False),
+                                answer_space_cap=paper.get('answer_space_cap'),
                                 include_choice_answer_table=False, question_notes=paper.get('question_notes'),
                                 choices=choices[index], footer='', probes=attempt == 0, entry_templates=entry_templates)
                             preamble, _, body = source.partition(r'\begin{document}')

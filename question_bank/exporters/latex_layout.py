@@ -27,6 +27,7 @@ _TEXT_MATH_SYMBOLS = {
     '\u2212': r'\ensuremath{-}', '\u22c5': r'\ensuremath{\cdot}',
     '\u22ef': r'\ensuremath{\cdots}', '\u25b5': r'\ensuremath{\triangle}',
     '⩽': r'\ensuremath{\leqslant}', '⩾': r'\ensuremath{\geqslant}',
+    '∼': r'\ensuremath{\sim}',
 }
 
 
