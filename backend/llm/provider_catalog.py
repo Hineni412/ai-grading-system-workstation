@@ -16,6 +16,8 @@ class LLMProtocol(str, Enum):
 STANDARD = ("low", "medium", "high")
 EXTENDED = (*STANDARD, "xhigh")
 MAXIMUM = (*EXTENDED, "max")
+# Models listed on Zhipu's text Chat endpoint with response_format support.
+ZHIPU_TEXT_JSON_MODELS = ("glm-5.4", "glm-5.3")
 OPENAI_MODELS = {
     "gpt-6.2-sol": MAXIMUM,
     "gpt-6.2-astra": MAXIMUM,
@@ -56,6 +58,29 @@ PROVIDERS = {
         "name": "DeepSeek", "base_url": "https://api.deepseek.com", "protocol": "responses",
         "models": {"deepseek-flash": ("none", "low", "high", "max"), "deepseek-v4-pro": ("none", "low", "high", "max")},
         "text_only_models": ["deepseek-v4-pro"],
+    },
+    "zhipu": {
+        "name": "智谱 · GLM", "base_url": "https://open.bigmodel.cn/api/paas/v4", "protocol": "chat_completions",
+        "models": {"glm-5.4": ("low", "high", "max"), "glm-5.3-flash": ("low", "high", "max"),
+                   "glm-5.3": ("low", "high", "max")},
+        "text_only_models": ["glm-5.3"], "schema_in_prompt": True,
+    },
+    "qwen": {
+        "name": "阿里云百炼 · 千问", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "protocol": "chat_completions",
+        "models": {"qwen4-max": ("none", "low", "high", "xhigh"),
+                   "qwen3.8-flash": ("none", "low", "medium", "xhigh")},
+        "schema_text_only": True,
+    },
+    "hunyuan": {
+        "name": "腾讯混元", "base_url": "https://tokenhub.tencentmaas.com/v1", "protocol": "chat_completions",
+        "models": {"hy4": ("no_think", "high"), "hy4-flash": ("no_think", "high")},
+    },
+    "qianfan": {
+        "name": "百度千帆 · 文心", "base_url": "https://qianfan.baidubce.com/v2", "protocol": "chat_completions",
+        "models": {"ernie-5.5-flash-preview": ("none", *STANDARD),
+                   "ernie-light-dt-1.0": ("none", "low", "high", "max")},
+        "schema_text_only": True,
     },
     "grok": {
         "name": "xAI · Grok", "base_url": "https://api.x.ai/v1", "protocol": "responses",

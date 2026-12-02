@@ -289,6 +289,10 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
             return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [
                 {"text": '{"ok":true,"extra":1}'},
             ]}}]}, headers={"x-request-id": "TEST-relay-receipt"})
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(200, json={"choices": [
+                {"finish_reason": "stop", "message": {"content": '{"ok":1}'}},
+            ]})
         if len(requests) == 3:
             return httpx.Response(404, json={"error": {"message": "Responses endpoint unavailable"}})
         invalid = len(requests) == 4
@@ -335,18 +339,26 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
             llm.json_from_text_once("TEST-invalid", response_format=schema_format, on_response=receipts.append)
         assert [r.output_text for r in receipts] == ['{"ok":true,"extra":1}']
 
-        relay = llm_client.LLMClient(
-            llm_client.LLMSettings("synthetic-relay", "https://relay.example/native/v1beta", "gemini-3.8-flash",
-                                   "gemini-3.8-flash", "gemini-3.8-flash", policy_profile={"provider_id": "gemini"},
-                                   config_reasoning_effort="high"),
-            gateway_factory=lambda **kwargs: _gateway(profile=kwargs["profile"], diagnostic_sink=journal,
-                                                       reasoning_effort=kwargs["reasoning_effort"]),
-            usage_sink_factory=NullUsageSink,
-        )
+        def native_client(provider, model, url):
+            return llm_client.LLMClient(
+                llm_client.LLMSettings("synthetic-relay", url, model, model, model,
+                                       policy_profile={"provider_id": provider}, config_reasoning_effort="high"),
+                gateway_factory=lambda **kwargs: _gateway(profile=kwargs["profile"], diagnostic_sink=journal,
+                                                           reasoning_effort=kwargs["reasoning_effort"]),
+                usage_sink_factory=NullUsageSink,
+            )
+
+        relay = native_client("gemini", "gemini-3.8-flash", "https://relay.example/native/v1beta")
         relay_receipts = []
         with pytest.raises(llm_client.LLMResponseFormatError, match="严格 JSON"):
             relay.json_from_text_once("TEST-native", response_format=schema_format, on_response=relay_receipts.append)
         assert [r._request_id for r in relay_receipts] == ["TEST-relay-receipt"]
+        qwen = native_client("qwen", "qwen4-max", "https://relay.example/qwen/v1")
+        with pytest.raises(ValueError, match="带图请求未发送"):
+            qwen.json_from_images_once("TEST-image", [b"sample"], response_format=schema_format)
+        glm = native_client("zhipu", "glm-5.4", "https://relay.example/glm/v4")
+        with pytest.raises(llm_client.LLMResponseFormatError, match="严格 JSON"):
+            glm.json_from_images_once("TEST-image", [b"sample"], response_format=schema_format)
 
     assert [(method, url) for method, url, _ in requests] == [
         ("POST", "https://compatible.example/v1/responses"),
@@ -354,6 +366,7 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
         ("POST", "https://compatible.example/proxy/v1/responses"),
         ("POST", "https://compatible.example/proxy/v1/responses"),
         ("POST", "https://relay.example/native/v1beta/models/gemini-3.8-flash:generateContent"),
+        ("POST", "https://relay.example/glm/v4/chat/completions"),
     ]
     image_input = requests[0][2]["input"]
     assert [message["role"] for message in image_input] == ["system", "user"]
@@ -373,7 +386,10 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
     recorded = [row["request"] for row in map(json.loads, journal.path.read_text(
         encoding="utf-8").splitlines()) if row["event"] == "request"]
     assert [body["max_output_tokens"] for body in recorded[:4]] == [64000] * 4
-    assert len(recorded) == 5 and recorded[-1]["generationConfig"] == config
+    assert len(recorded) == 6 and recorded[4]["generationConfig"] == config
+    glm_body = requests[5][2]
+    assert "response_format" not in glm_body
+    assert json.loads(glm_body["messages"][0]["content"].splitlines()[-1]) == schema_format["schema"]
 
 
 def test_repository_check_rejects_private_files_outside_user_data(monkeypatch, capsys):

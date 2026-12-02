@@ -1,6 +1,7 @@
 """Translate the grading contract at the single paid request boundary."""
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -8,7 +9,7 @@ from urllib.parse import quote
 if TYPE_CHECKING:
     from openai.types.responses import Response
 
-from .provider_catalog import LLMProtocol, PROVIDERS
+from .provider_catalog import LLMProtocol, PROVIDERS, ZHIPU_TEXT_JSON_MODELS
 
 
 def _claude_schema(schema: dict) -> dict:
@@ -57,7 +58,7 @@ def _content_part(part: dict, protocol: LLMProtocol) -> dict:
     return {"type": "image", "source": {"type": "url", "url": url}}
 
 
-def _messages(payload: Mapping, protocol: LLMProtocol) -> tuple[list, list]:
+def _messages(payload: Mapping, protocol: LLMProtocol, *, native_chat: bool) -> tuple[list, list]:
     inputs = payload["input"]
     if isinstance(inputs, str):
         inputs = [{"role": "user", "content": inputs}]
@@ -69,10 +70,12 @@ def _messages(payload: Mapping, protocol: LLMProtocol) -> tuple[list, list]:
         if isinstance(content, str):
             content = [{"type": "input_text", "text": content}]
         parts = [_content_part(part, protocol) for part in content]
-        if role in ("system", "developer") and protocol != LLMProtocol.CHAT:
+        if role in ("system", "developer") and (native_chat or protocol != LLMProtocol.CHAT):
             system.extend(parts)
         elif protocol == LLMProtocol.GEMINI:
             messages.append({"role": "model" if role == "assistant" else "user", "parts": parts})
+        elif native_chat and all(part["type"] == "text" for part in parts):
+            messages.append({"role": role, "content": "\n\n".join(part["text"] for part in parts)})
         else:
             messages.append({"role": role, "content": parts})
     return messages, system
@@ -80,11 +83,16 @@ def _messages(payload: Mapping, protocol: LLMProtocol) -> tuple[list, list]:
 
 def prepare_request(provider: str, protocol: LLMProtocol, model: str, payload: dict) -> tuple[str, dict]:
     fmt = payload["text"]["format"]
-    if model in PROVIDERS[provider].get("text_only_models", ()) and any(
+    inputs = payload["input"]
+    has_images = not isinstance(inputs, str) and any(
         isinstance(message, dict) and isinstance(message.get("content"), list)
         and any(part.get("type") == "input_image" for part in message["content"])
-        for message in payload["input"]
-    ):
+        for message in inputs
+    )
+    preset = PROVIDERS[provider]
+    if has_images and preset.get("schema_text_only"):
+        raise ValueError(f"{preset['name']}的严格输出仅用于纯文字任务，本次带图请求未发送。请选择支持带图严格输出的服务。")
+    if has_images and model in preset.get("text_only_models", ()):
         raise ValueError(f"{model} 仅支持文字，本次带图请求未发送。请选择支持图片的模型。")
     if protocol == LLMProtocol.RESPONSES:
         if provider == "deepseek":
@@ -93,7 +101,7 @@ def prepare_request(provider: str, protocol: LLMProtocol, model: str, payload: d
             payload = {**payload, "text": {"format": fmt}}
         return "/responses", {**payload, "model": model}
 
-    messages, system = _messages(payload, protocol)
+    messages, system = _messages(payload, protocol, native_chat=protocol == LLMProtocol.CHAT and provider != "custom")
     maximum = payload["max_output_tokens"]
     effort = (payload.get("reasoning") or {}).get("effort")
     if protocol == LLMProtocol.GEMINI:
@@ -114,10 +122,24 @@ def prepare_request(provider: str, protocol: LLMProtocol, model: str, payload: d
         if system:
             body["system"] = system
         return "/messages", body
-    body = {"model": model, "messages": messages, "max_completion_tokens": maximum,
-            "response_format": {"type": "json_schema", "json_schema": {
-                "name": fmt["name"], "schema": fmt["schema"], "strict": True}}}
-    if effort:
+    limit_field = "max_tokens" if provider in {"zhipu", "qianfan"} else "max_completion_tokens"
+    body = {"model": model, "messages": messages, limit_field: maximum}
+    if preset.get("schema_in_prompt"):
+        schema_text = json.dumps(fmt["schema"], ensure_ascii=False, separators=(",", ":"))
+        system.append({"type": "text", "text": f"按以下 JSON Schema 返回一个完整的 JSON 对象，仅输出对象正文。\n{schema_text}"})
+        # Zhipu's vision request does not declare response_format.
+        if not has_images and model in ZHIPU_TEXT_JSON_MODELS:
+            body["response_format"] = {"type": "json_object"}
+    else:
+        body["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": fmt["name"], "schema": fmt["schema"], "strict": True}}
+    if system:
+        if any(part["type"] != "text" for part in system):
+            raise ValueError("该服务的系统说明仅支持文字，请求未发送。")
+        messages.insert(0, {"role": "system", "content": "\n\n".join(part["text"] for part in system)})
+    if provider == "qianfan" and effort == "none":
+        body["thinking"] = {"type": "disabled"}
+    elif effort:
         body["reasoning_effort"] = effort
     return "/chat/completions", body
 

@@ -383,6 +383,8 @@ def _member(source: object, name: str) -> object | None:
 def _requested_reasoning_effort(payload: Mapping[str, object]) -> str:
     value = _member(payload.get("reasoning"), "effort") or payload.get("reasoning_effort")
     value = value or _member(payload.get("output_config"), "effort")
+    if not value and _member(payload.get("thinking"), "type") == "disabled":
+        return "none"
     if not value:
         level = _member(_member(payload.get("generationConfig"), "thinkingConfig"), "thinkingLevel")
         value = level.lower() if isinstance(level, str) and level in {"MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"} else level

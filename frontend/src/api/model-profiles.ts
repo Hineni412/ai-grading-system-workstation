@@ -19,6 +19,7 @@ export type ModelTaskKey =
 
 export const REASONING_EFFORT_LABELS = {
   none: '关闭（none）',
+  no_think: '关闭（no_think）',
   minimal: '最低（minimal）',
   low: '低（low）',
   medium: '中（medium）',
@@ -41,6 +42,8 @@ export interface ProviderPreset {
   protocol: ModelProtocol
   models: Record<string, ReasoningEffort[]>
   text_only_models: string[]
+  schema_text_only: boolean
+  schema_in_prompt: boolean
 }
 
 export interface ModelTaskBinding {
@@ -338,6 +341,7 @@ function isProviderMap(value: unknown): value is Record<string, ProviderPreset> 
   return isRecord(value) && Object.values(value).every(preset =>
     isRecord(preset) && typeof preset.name === 'string' && typeof preset.base_url === 'string'
     && isModelProtocol(preset.protocol) && isReasoningEffortMap(preset.models)
+    && typeof preset.schema_text_only === 'boolean' && typeof preset.schema_in_prompt === 'boolean'
     && Array.isArray(preset.text_only_models) && preset.text_only_models.every(model => typeof model === 'string'))
 }
 

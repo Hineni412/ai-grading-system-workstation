@@ -78,6 +78,8 @@ class ModelProviderPreset(_ModelProfileModel):
     protocol: str
     models: dict[str, list[ReasoningEffort]]
     text_only_models: list[str] = Field(default_factory=list)
+    schema_text_only: bool = False
+    schema_in_prompt: bool = False
 
 
 class ModelProfileStateResponse(_ModelProfileModel):

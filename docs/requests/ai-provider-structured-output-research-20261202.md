@@ -1,6 +1,6 @@
 # AI 服务商接入与严格 JSON 输出调查
 
-2026 年 12 月 2 日调查了三个开源项目的服务商配置，并核对了各家接口的严格 JSON、图片和推理档位。项目据此在现有「添加服务」接入七家预置和自定义接口。本文保留调查时的对照与选型理由，当前操作见[考试阅卷设置](../product/GRADING.md#设置与原卷保留)。各家真实账号的可用型号、中转商兼容性和实际阅卷质量仍需用对应渠道验证。
+2026 年 12 月 2 日调查了三个开源项目的服务商配置，并核对了各家接口的严格 JSON、图片和推理档位。项目据此在现有「添加服务」接入十一家预置和自定义接口。本文保留调查时的对照与选型理由，当前操作见[考试阅卷设置](../product/GRADING.md#设置与原卷保留)。各家真实账号的可用型号、中转商兼容性和实际阅卷质量仍需用对应渠道验证。
 
 ## 三个开源应用怎样接入服务商
 
@@ -39,7 +39,8 @@ Python 调用库 LiteLLM 把“接受输出格式参数”和“这个服务商�
 | OpenAI、xAI（Grok）、火山方舟（豆包）、月之暗面（Kimi） | 四家都为 Responses 的 `text.format` 列出同层的 `type`、`name`、`schema` 和 `strict`。适合先复用现有发送代码。具体型号能否同时处理答卷图片、本项目的完整结构和 64,000 输出上限，还要逐项验证。 | [OpenAI](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses) · [xAI](https://docs.x.ai/developers/model-capabilities/text/structured-outputs) · [火山方舟](https://docs.volcengine.com/docs/ark/responses-api-structured-output?lang=zh) · [Kimi 请求定义](https://platform.kimi.com/docs/openapi.json) |
 | OpenAI Chat Completions 兼容服务 | 这套接口把结构放在 `response_format.json_schema`，常见地址以 `/chat/completions` 结尾。「兼容 OpenAI」还需指明具体接口，才能判定能否复用。 | [OpenAI Chat 参数](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) |
 | Google Gemini、Anthropic Claude 的原生接口 | 以 Gemini 的 `generateContent` 为例，JSON 类型和结构分别写在 `generationConfig.responseMimeType` 和 `generationConfig.responseJsonSchema`。Claude Messages 把结构写在 `output_config.format`。接原厂时还要处理各自的图片写法、返回正文、停止原因和用量字段。 | [Gemini generateContent](https://ai.google.dev/api/generate-content) · [Gemini 结构化输出](https://ai.google.dev/gemini-api/docs/structured-output) · [Claude 结构化输出](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) |
-| 阿里云百炼千问 | 部分型号的纯文字请求支持 Schema。官方说明图像、音频或视频输入会退回普通 JSON，失去指定结构约束。按这份说明，只能作为纯文字任务的候选，不能给这种带图调用标记「可严格阅卷」。 | [百炼结构化输出及多模态限制](https://help.aliyun.com/zh/model-studio/qwen-structured-output) |
+| 阿里云百炼千问 | `qwen4-max` 和 `qwen3.8-flash` 的 Chat 纯文字请求支持严格 Schema。百炼说明多模态输入会退回普通 JSON，系统拦截该线路的带图任务。前者提供关闭、低、高、更高四种实际效果，后者提供关闭、低、中、更高。默认使用百炼北京公共兼容地址，也可填写自己的业务空间专属地址。 | [结构化输出与多模态限制](https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-structured-output) · [思考档位与参数](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) · [北京接入地址](https://help.aliyun.com/zh/model-studio/beijing-access-information) |
+| 智谱 GLM | `glm-5.4`、`glm-5.3-flash` 接受图片，`glm-5.3` 仅接受文字。三款均有低、高、最高三档。智谱的结构化输出指南把字段要求写入提示，由调用方按 Schema 验证。其文字请求型号表包含 GLM-5.4 与 GLM-5.3，系统对这两款的纯文字任务加 `json_object`。Flash 属于视觉接口，和带图请求一样，由提示指定完整结构。所有型号均只接受合格的首份回复。 | [智谱结构化输出](https://docs.bigmodel.cn/cn/guide/capabilities/struct-output) · [Chat 请求参数](https://docs.bigmodel.cn/api-reference/模型-api/对话补全) · [GLM-5.4](https://docs.bigmodel.cn/cn/guide/models/glm-5.4) · [GLM-5.3-Flash](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash) · [GLM-5.3](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3) |
 | DeepSeek 原厂 | Responses 参数说明承诺按所给 Schema 生成正文，列出 `type`、`name`、`schema`。该处未列 `strict`，当前四字段原样发送的结果待核实。 | [DeepSeek Responses 参数](https://api-docs.deepseek.com/zh-cn/api/create-response/) |
 
 即便两家都能接收结构，它们约束的细节也可能不同。例如题库分析要求置信度在 0 到 1 之间。Claude 的文档说明，部分 SDK 帮助方法会把服务端不支持的数值上下限改成文字说明，再在本机检查原约束。因此需要拿实际业务结构核验每个拟支持的模型，区分由服务端保证的条件和本机收到回复后才能发现的问题。[题库分析结构](../../question_bank/training_criteria/analysis.py) · [Claude 对不支持约束的处理](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
@@ -53,3 +54,20 @@ Python 调用库 LiteLLM 把“接受输出格式参数”和“这个服务商�
 3. **需要另一种接口时，在现有共用调用处接入。** 例如确定要用 Gemini 原厂，就在既有模型传输代码里处理其图片、结构和返回，并让现有调用记录读到实际模型、用量及停止原因。考试与题库都经这个出口，单改设置页或只改阅卷模块无法同时生效。业务继续提供同一份字段要求，本机据此验收。格式失败走现有失败或复核流程，已有回执继续用于恢复。一次已确认的请求不为探测兼容性自动换协议、降为普通 JSON 或追加付费调用。[共用传输代码](../../backend/llm/transport.py) · [调用、回执与恢复](../../ARCHITECTURE.md#模型与文档通道)
 
 首批接入的验收应覆盖纯文字题库分析、带合成答卷图片的解答题批改，以及模拟服务故意返回缺字段或截断正文三种情况。核对正常结果能进入原业务流程，异常结果能保留原回复和失败原因。逐次核对实际发送次数，总数应在教师确认的上限内。已知不支持的输入应在发送前给出原因，实际发送 0 次。模拟服务可以免费验证这些程序行为。具体厂商的带图能力和阅卷质量，需要另行授权后用无学生信息的样例实测。[仓库测试范围](../testing/README.md) · [模型发送与回执边界](../security/SECURITY.md)
+
+## 腾讯混元、百度文心及其他国内服务的官方接口
+
+本节按 2026 年 12 月 2 日的国内官方接口核对。系统每次给模型一份字段规则（JSON Schema），例如要求每个评分点都有编号和得分。下表记录文档支持的调用方式。核对期间真实模型请求为 0 次，尚未测得这些型号在答卷上的识别或评分质量。
+
+| 国内服务与型号 | 可以核实的输入与输出 | 请求参数 |
+|---|---|---|
+| 腾讯云 TokenHub 广州的混元 `hy4`、`hy4-flash` | 两款都列有图片理解、结构化输出，最大输出为 64K token。腾讯另有 HY4 的图片输入和按字段返回正文的示例。 | 国内地址为 `https://tokenhub.tencentmaas.com/v1`。在 `/chat/completions` 的 `response_format.json_schema` 内发送 `name`、`schema`、`strict: true`。请求可设 `max_tokens: 64000`。两款模型的 `reasoning_effort` 均支持 `high`（默认）和 `no_think`（关闭）。[型号能力与输出上限](https://cloud.tencent.cn/document/product/1823/130051) · [国内地址与调用示例](https://cloud.tencent.cn/document/product/1823/132252) · [Chat 参数](https://cloud.tencent.cn/document/product/1823/135872) · [思考档位](https://cloud.tencent.com/document/product/1823/131208) |
+| 百度千帆的文心 `ernie-5.5-flash-preview`、`ernie-light-dt-1.0` | 两款都列在文本结构化输出支持名单。最大输出分别为 1M 和 128K token。千帆的严格输出示例含必填字段、数组和嵌套结构引用。 | 国内地址为 `https://qianfan.baidubce.com/v2`。在 `/chat/completions` 发送同一组 `response_format.json_schema` 字段，可设 `max_tokens: 64000`。两款均默认开启思考，接受 `thinking.type` 开关。5.5 Flash 的 `reasoning_effort` 有 `low`、`medium`、`high` 三档，默认 `high`。Light DT 有 `low`、`high`、`max` 三档，默认 `max`。[结构化输出型号与示例](https://cloud.baidu.com/doc/qianfan-docs/s/6m8r1x5hz) · [型号与输出上限](https://cloud.baidu.com/doc/qianfan/s/rmh4stp0j) · [请求参数](https://cloud.baidu.com/doc/qianfan-api/s/wmwbl48n4) |
+
+**文心的带图边界。** 百度视觉接口把 `response_format` 的适用型号列到了具体系列。文心 4.5 Turbo VL 和其 32K 版均已于 2026 年 10 月 29 日退役，4.5 VL 28B 和 4.5 8K Preview 也已退役。该字段名单未列出表中的两款新文心，因此它们在本次调查中仅作为纯文字任务的候选。[百度视觉请求参数](https://cloud.baidu.com/doc/qianfan-api/s/ymwbl48ky) · [百度退役型号与日期](https://cloud.baidu.com/doc/qianfan/s/zmh4stou3)
+
+**MiniMax。** 国内地址为 `https://api.minimax.cn/v1`。`MiniMax-M3.1-Flash` 和 `MiniMax-M3` 的 Chat 接口接受图片，单次最大输出 524,288 token。M3.1 Flash 强制开启思考，深度从 `low` 到 `max` 共五档。两款的 Chat 请求定义未列 `response_format` 或指定工具选项，Responses 的正文字段 `text.format.type` 只列 `text`，Responses 和 Messages 的工具选择均只列 `auto`。这些接口的文档不足以确认单次请求能按阅卷字段返回正文或指定工具的参数。[国内地址与模型输入](https://platform.minimax.cn/docs/api-reference/text-openai-api.md) · [Chat 完整请求定义](https://platform.minimaxi.com/docs/api-reference/text-chat-openai.md) · [Responses 格式定义](https://platform.minimax.io/docs/api-reference/responses-create.md) · [Messages 工具选择](https://platform.minimaxi.com/docs/api-reference/text-chat-anthropic)
+
+**小米 MiMo。** 国内地址为 `https://api.xiaomimimo.com/v1`。`mimo-v2.6-pro` 和 `mimo-v2.6-flash` 支持图片，最大输出 128K token。结构化输出教程使用 `json_object`，字段由提示词描述。Chat 和 Responses 对指定工具的设置都会按 `auto` 处理，由模型决定是否调用。即使开启本机校验，也可能在收到首份回复后发现缺少所需字段。[型号及输出上限](https://mimo.mi.com/docs/zh-CN/quick-start/summary/model) · [国内地址与结构化输出示例](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/text-generation/structured-output) · [Chat 工具选择](https://mimo.mi.com/docs/zh-CN/api/chat/openai-api) · [Responses 工具选择](https://mimo.mi.com/docs/zh-CN/api/chat/responses-post)
+
+**硅基流动。** 聚合平台的国内 Chat 地址为 `https://api.siliconflow.cn/v1/chat/completions`。接口文档将 `json_schema` 限定为支持该功能的模型。JSON 模式教程对具体型号演示的是 `json_object`。本次查到的资料不足以把平台上的某一预置型号、图文输入、严格字段规则和 64,000 token 输出上限同时对应起来。[Chat 格式说明](https://docs.siliconflow.cn/docs/api/chat-completions-post) · [JSON 模式示例](https://docs.siliconflow.cn/docs/userguide/guides/json-mode)

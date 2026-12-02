@@ -31,6 +31,7 @@ import {
   type ModelProfileUpsertInput,
   type ModelTaskBindings,
   type ModelTaskKey,
+  type ProviderPreset,
   type ReasoningEffort,
   type RequestSpeedMode,
 } from '../api/model-profiles'
@@ -97,6 +98,18 @@ function taskAccount(task: ModelTaskKey) {
 
 function taskPreset(task: ModelTaskKey) {
   return profilesStore.providerPresets[taskAccount(task)?.provider_id ?? '']
+}
+
+function modelUsageNote(preset: ProviderPreset | undefined, model: string): string {
+  if (!preset) return ''
+  if (preset.schema_text_only) return '严格输出仅适用于纯文字，带图请求不会发送。'
+  const textOnly = preset.text_only_models.includes(model)
+  if (preset.schema_in_prompt) {
+    let input = ''
+    if (Object.hasOwn(preset.models, model)) input = textOnly ? '该模型仅支持文字。' : '可以读答卷图片。'
+    return input + '本机逐字段检查智谱的首份回复，格式错误时停止。'
+  }
+  return textOnly ? '仅支持纯文字，带图任务无法使用。' : ''
 }
 
 function reasoningOptions(task: ModelTaskKey): ReasoningEffort[] {
@@ -171,7 +184,8 @@ const relayAddress = ref('')
 function draftSnapshot(): string { return JSON.stringify(draft) }
 
 function suggestName(provider: string, relay: boolean): string {
-  const base = (profilesStore.providerPresets[provider]?.name ?? '自定义') + (relay ? ' · 中转' : '')
+  const channel = provider === 'qwen' ? ' · 其他地址' : ' · 中转'
+  const base = (profilesStore.providerPresets[provider]?.name ?? '自定义') + (relay ? channel : '')
   const names = new Set(profilesStore.profiles.map(profile => profile.name))
   let suggestion = base
   for (let suffix = 2; names.has(suggestion); suffix++) suggestion = base + ' ' + suffix
@@ -574,7 +588,7 @@ onBeforeUnmount(() => {
                   <TOption v-if="taskBindingsDraft[row.key].model && !taskPreset(row.key)?.models[taskBindingsDraft[row.key].model]" :value="taskBindingsDraft[row.key].model" :label="taskBindingsDraft[row.key].model" />
                 </TSelect>
                 <input v-else v-model.trim="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !taskAccount(row.key)" placeholder="填写模型名称">
-                <small v-if="taskPreset(row.key)?.text_only_models.includes(taskBindingsDraft[row.key].model)" class="model-limit-note">仅支持纯文字，带图任务无法使用。</small>
+                <small v-if="modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model)" class="model-limit-note">{{ modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model) }}</small>
               </td>
               <td>
                 <input v-if="taskAccount(row.key)?.provider_id === 'custom'" class="app-input" :aria-label="`${row.title}的思考强度`"
@@ -638,7 +652,7 @@ onBeforeUnmount(() => {
               <span>连接渠道</span>
               <div class="provider-channels">
                 <button type="button" :aria-pressed="!draft.relay" :disabled="isBusy" @click="chooseChannel(false)">官方直连</button>
-                <button type="button" :aria-pressed="draft.relay" :disabled="isBusy" @click="chooseChannel(true)">中转地址</button>
+                <button type="button" :aria-pressed="draft.relay" :disabled="isBusy" @click="chooseChannel(true)">{{ draft.providerId === 'qwen' ? '专属或中转地址' : '中转地址' }}</button>
               </div>
             </div>
             <label v-else class="settings-field"><span>接口格式</span>
@@ -649,7 +663,8 @@ onBeforeUnmount(() => {
             <label class="settings-field">
               <span>{{ draft.providerId === 'custom' || draft.relay ? '基础地址（Base URL）' : '官方地址' }}</span>
               <input v-model.trim="draft.baseUrl" class="app-input provider-url" name="base-url" type="url" placeholder="填写服务商提供的完整基础地址" :maxlength="MODEL_PROFILE_LIMITS.url" :disabled="isBusy" :readonly="draft.providerId !== 'custom' && !draft.relay" required>
-              <small v-if="draft.relay">请填支持 {{ PROTOCOL_LABELS[draft.protocol] }} 的中转地址，含版本前缀。若中转只提供其他格式，请选「自定义」。</small>
+              <small v-if="draft.relay && draft.providerId === 'qwen'">可填写百炼业务空间的专属基础地址（含 /compatible-mode/v1），或支持相同接口的中转地址。</small>
+              <small v-else-if="draft.relay">请填支持 {{ PROTOCOL_LABELS[draft.protocol] }} 的中转地址，含版本前缀。若中转只提供其他格式，请选「自定义」。</small>
             </label>
             <label class="settings-field"><span>密钥</span><input v-model="draft.apiKey" class="app-input" name="api-key" type="password" autocomplete="new-password" :placeholder="draft.hasApiKey ? '已保存，留空不改' : '粘贴 API 密钥'" :maxlength="MODEL_PROFILE_LIMITS.apiKey" :disabled="isBusy" :required="isNew"></label>
             <label v-if="isNew" class="settings-field"><span>默认模型</span>
@@ -658,6 +673,7 @@ onBeforeUnmount(() => {
               </select>
               <input v-else v-model.trim="draft.gradingModel" class="app-input" name="default-model" placeholder="填写服务商提供的模型 ID" :maxlength="MODEL_PROFILE_LIMITS.model" @input="draft.configModel = draft.ocrModel = ($event.target as HTMLInputElement).value.trim()">
             </label>
+            <small v-if="modelUsageNote(draftPreset, draft.gradingModel)" class="model-limit-note">{{ modelUsageNote(draftPreset, draft.gradingModel) }}</small>
             <details class="settings-disclosure"><summary>高级</summary><div class="model-advanced">
               <span class="settings-note">请求速度</span>
               <TRadio v-for="mode in (['automatic', 'conservative', 'custom'] as const)" :key="mode" class="settings-check" :checked="draft.requestSpeedMode === mode" @change="draft.requestSpeedMode = mode" name="request-speed-mode" :value="mode" :disabled="isBusy">{{ { automatic: '自动（推荐）', conservative: '保守', custom: '自定义' }[mode] }}</TRadio>

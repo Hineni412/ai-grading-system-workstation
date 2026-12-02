@@ -31,7 +31,7 @@ class LLMRequestKind(str, Enum):
     ASSEMBLY = "assembly"
 
 
-ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+ReasoningEffort = Literal["none", "no_think", "minimal", "low", "medium", "high", "xhigh", "max"]
 OPENAI_REASONING_EFFORTS = MappingProxyType(OPENAI_MODELS)
 
 
