@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { vSelectInput } from '../lib/utils'
-import { Option as TOption, Radio as TRadio } from 'tdesign-vue-next'
+import { attachControlPopup, controlPopupProps, vSelectInput } from '../lib/utils'
+import { AutoComplete as TAutoComplete, Option as TOption, Radio as TRadio } from 'tdesign-vue-next'
 import TSelect from '../components/design-system/AppSelect.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { onBeforeRouteLeave } from 'vue-router'
@@ -52,12 +52,10 @@ interface ModelProfileDraft {
   baseUrl: string
   apiKey: string
   hasApiKey: boolean
-  ocrModel: string
-  gradingModel: string
+  defaultModel: string
   configBaseUrl: string
   configApiKey: string
   hasConfigApiKey: boolean
-  configModel: string
   classTeacherModel: string
   requestSpeedMode: RequestSpeedMode
   maxConcurrentRequests: number
@@ -100,9 +98,30 @@ function taskPreset(task: ModelTaskKey) {
   return profilesStore.providerPresets[taskAccount(task)?.provider_id ?? '']
 }
 
-function modelUsageNote(preset: ProviderPreset | undefined, model: string): string {
+const modelPopup = { ...controlPopupProps, attach: attachControlPopup, destroyOnClose: true }
+const modelInput = { maxlength: MODEL_PROFILE_LIMITS.model, showLimitNumber: false, spellCheck: false }
+function modelSuggestions(preset: ProviderPreset | undefined, account: ModelProfile | null | undefined, input: string) {
+  const models = new Set(Object.keys(preset?.models ?? {}))
+  if (account) {
+    for (const name of [account.grading_model, account.ocr_model, account.config_model]) {
+      if (name) models.add(name)
+    }
+    for (const binding of Object.values(profilesStore.taskBindings)) {
+      if (binding.profile_name === account.name && binding.model) models.add(binding.model)
+    }
+  }
+  const value = input.trim()
+  const options = [...models]
+  if (models.has(value)) return options
+  const query = value.toLowerCase()
+  const matches = options.filter(name => name.toLowerCase().includes(query))
+  return matches.length ? matches : undefined
+}
+
+function modelUsageNote(preset: ProviderPreset | undefined, value: string): string {
   if (!preset) return ''
   if (preset.schema_text_only) return '严格输出仅适用于纯文字，带图请求不会发送。'
+  const model = value.trim()
   const textOnly = preset.text_only_models.includes(model)
   if (preset.schema_in_prompt) {
     let input = ''
@@ -113,12 +132,13 @@ function modelUsageNote(preset: ProviderPreset | undefined, model: string): stri
 }
 
 function reasoningOptions(task: ModelTaskKey): ReasoningEffort[] {
-  return taskPreset(task)?.models[taskBindingsDraft.value[task].model.trim()] ?? []
+  const levels = taskPreset(task)?.models[taskBindingsDraft.value[task].model.trim()]
+  return Array.isArray(levels) ? levels : []
 }
 
-function chooseTaskModel(task: ModelTaskKey, value: unknown) {
+function chooseTaskModel(task: ModelTaskKey, value: string) {
   const binding = taskBindingsDraft.value[task]
-  binding.model = typeof value === 'string' ? value : ''
+  binding.model = value
   if (taskAccount(task)?.provider_id !== 'custom' && !reasoningOptions(task).some(level => level === binding.reasoning_effort)) {
     binding.reasoning_effort = null
   }
@@ -130,8 +150,12 @@ function chooseTaskAccount(task: ModelTaskKey, value: unknown) {
   const previous = taskAccount(task)
   binding.profile_name = typeof value === 'string' ? value : null
   const account = taskAccount(task)
-  if (!account || account.provider_id !== previous?.provider_id || account.provider_id === 'custom') {
+  const newProvider = !account || account.provider_id !== previous?.provider_id || account.provider_id === 'custom'
+  if (newProvider) {
     binding.reasoning_effort = null
+  }
+  const previousDefault = task === 'grading' ? previous?.grading_model : previous?.config_model
+  if (newProvider || binding.model === previousDefault) {
     chooseTaskModel(task, (task === 'grading' ? account?.grading_model : account?.config_model)
       || Object.keys(taskPreset(task)?.models ?? {})[0] || '')
   }
@@ -165,12 +189,10 @@ const draft = reactive<ModelProfileDraft>({
   baseUrl: '',
   apiKey: '',
   hasApiKey: false,
-  ocrModel: '',
-  gradingModel: '',
+  defaultModel: '',
   configBaseUrl: '',
   configApiKey: '',
   hasConfigApiKey: false,
-  configModel: '',
   classTeacherModel: '',
   requestSpeedMode: 'automatic',
   maxConcurrentRequests: 20,
@@ -198,7 +220,7 @@ function chooseProvider(provider: string) {
   const model = Object.keys(preset.models)[0] ?? ''
   Object.assign(draft, { providerId: provider, protocol: preset.protocol, relay: false,
     name: suggestName(provider, false), baseUrl: preset.base_url, apiKey: '',
-    ocrModel: model, gradingModel: model, configModel: model })
+    defaultModel: model })
   relayAddress.value = ''
   localError.value = ''
 }
@@ -331,12 +353,10 @@ function applyProfile(profile: ModelProfile): void {
     baseUrl: profile.base_url,
     apiKey: '',
     hasApiKey: profile.has_api_key,
-    ocrModel: profile.ocr_model,
-    gradingModel: profile.grading_model,
+    defaultModel: profile.grading_model,
     configBaseUrl: profile.config_base_url,
     configApiKey: '',
     hasConfigApiKey: profile.has_config_api_key,
-    configModel: profile.config_model,
     classTeacherModel: profile.class_teacher_model,
     requestSpeedMode: profile.request_speed_mode,
     maxConcurrentRequests: profile.max_concurrent_requests,
@@ -358,12 +378,10 @@ function applyBlankProfile(): void {
     baseUrl: '',
     apiKey: '',
     hasApiKey: false,
-    ocrModel: '',
-    gradingModel: '',
+    defaultModel: '',
     configBaseUrl: '',
     configApiKey: '',
     hasConfigApiKey: false,
-    configModel: '',
     classTeacherModel: '',
     requestSpeedMode: 'automatic',
     maxConcurrentRequests: 20,
@@ -438,17 +456,24 @@ function toUpsertInput(): ModelProfileUpsertInput {
   const rawRetries = draft.maxAutoRetries as number | null | '' | undefined
   const rawTimeout =
     draft.requestTimeoutSeconds as number | null | '' | undefined
+  const saved = profilesStore.selectedProfile
+  const model = draft.defaultModel.trim()
+  function inheritedModel(previous = '') {
+    if (previous && previous !== saved?.grading_model) return previous
+    return model === saved?.grading_model ? previous : model
+  }
   return {
     name: draft.name,
     provider_id: draft.providerId,
     api_protocol: draft.protocol,
     base_url: draft.baseUrl,
     api_key: draft.apiKey,
-    ocr_model: draft.ocrModel,
-    grading_model: draft.gradingModel,
+    ocr_model: inheritedModel(saved?.ocr_model),
+    grading_model: model,
     config_base_url: draft.configBaseUrl,
     config_api_key: draft.configApiKey,
-    config_model: draft.configModel,
+    config_model: saved && (saved.config_base_url || saved.has_config_api_key)
+      ? saved.config_model : inheritedModel(saved?.config_model),
     class_teacher_model: draft.classTeacherModel,
     request_speed_mode: draft.requestSpeedMode,
     max_concurrent_requests: draft.maxConcurrentRequests,
@@ -468,6 +493,10 @@ async function saveProfile(): Promise<void> {
   if (!formElement.value?.reportValidity()) return
   if (isNew.value && draft.apiKey.trim() === '') {
     localError.value = '新配置需要填写 API 密钥。'
+    return
+  }
+  if (draft.providerId !== 'custom' && (isNew.value || profilesStore.selectedProfile?.grading_model) && !draft.defaultModel.trim()) {
+    localError.value = '请选择或输入默认模型名。'
     return
   }
   const keepTaskEdits = bindingsDirty.value
@@ -575,18 +604,17 @@ onBeforeUnmount(() => {
     <div v-if="profilesStore.loadState !== 'loading' && profilesStore.loadState !== 'error'" class="model-profiles-layout">
       <section class="model-task-routing" aria-label="用哪个 AI">
         <table class="model-task-table" aria-label="各项任务使用的服务、模型和思考强度">
-          <thead><tr><th scope="col">任务</th><th scope="col">服务账号</th><th scope="col">模型</th><th scope="col">思考强度</th></tr></thead>
+          <thead><tr><th scope="col">任务</th><th scope="col">服务账号</th><th scope="col">模型（可手填）</th><th scope="col">思考强度</th></tr></thead>
           <tbody>
             <tr v-for="row in taskRows" :key="row.key">
               <th scope="row"><div class="model-task-label"><span>{{ row.title }}</span><AppHelpTooltip :label="`${row.title}包含的任务`"><ul class="model-task-features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul></AppHelpTooltip></div></th>
               <td><TSelect v-select-input :value="taskBindingsDraft[row.key].profile_name ?? undefined" placeholder="选择服务账号" @change="chooseTaskAccount(row.key, $event)" class="app-select" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"><TOption v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name" :label="profile.name" /></TSelect></td>
               <td>
-                <TSelect v-if="taskAccount(row.key) && taskAccount(row.key)?.provider_id !== 'custom'" v-select-input
-                  :value="taskBindingsDraft[row.key].model || undefined" filterable creatable placeholder="选择模型"
-                  class="app-select" :aria-label="`${row.title}使用的模型`" :disabled="isBusy" @change="chooseTaskModel(row.key, $event)">
-                  <TOption v-for="model in Object.keys(taskPreset(row.key)?.models ?? {})" :key="model" :value="model" :label="model" />
-                  <TOption v-if="taskBindingsDraft[row.key].model && !taskPreset(row.key)?.models[taskBindingsDraft[row.key].model]" :value="taskBindingsDraft[row.key].model" :label="taskBindingsDraft[row.key].model" />
-                </TSelect>
+                <TAutoComplete v-if="taskAccount(row.key) && taskAccount(row.key)?.provider_id !== 'custom'" v-select-input
+                  class="app-autocomplete" :value="taskBindingsDraft[row.key].model" :aria-label="`${row.title}使用的模型`"
+                  :options="modelSuggestions(taskPreset(row.key), taskAccount(row.key), taskBindingsDraft[row.key].model)"
+                  :filterable="false" :popup-props="modelPopup" :input-props="modelInput" :disabled="isBusy"
+                  placeholder="选择或输入模型名" @change="chooseTaskModel(row.key, $event)" />
                 <input v-else v-model.trim="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !taskAccount(row.key)" placeholder="填写模型名称">
                 <small v-if="modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model)" class="model-limit-note">{{ modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model) }}</small>
               </td>
@@ -667,13 +695,16 @@ onBeforeUnmount(() => {
               <small v-else-if="draft.relay">请填支持 {{ PROTOCOL_LABELS[draft.protocol] }} 的中转地址，含版本前缀。若中转只提供其他格式，请选「自定义」。</small>
             </label>
             <label class="settings-field"><span>密钥</span><input v-model="draft.apiKey" class="app-input" name="api-key" type="password" autocomplete="new-password" :placeholder="draft.hasApiKey ? '已保存，留空不改' : '粘贴 API 密钥'" :maxlength="MODEL_PROFILE_LIMITS.apiKey" :disabled="isBusy" :required="isNew"></label>
-            <label v-if="isNew" class="settings-field"><span>默认模型</span>
-              <select v-if="draft.providerId !== 'custom'" v-model="draft.gradingModel" class="app-input" name="default-model" @change="draft.configModel = draft.ocrModel = draft.gradingModel">
-                <option v-for="model in Object.keys(draftPreset?.models ?? {})" :key="model" :value="model">{{ model }}</option>
-              </select>
-              <input v-else v-model.trim="draft.gradingModel" class="app-input" name="default-model" placeholder="填写服务商提供的模型 ID" :maxlength="MODEL_PROFILE_LIMITS.model" @input="draft.configModel = draft.ocrModel = ($event.target as HTMLInputElement).value.trim()">
+            <label class="settings-field"><span>默认模型（可手填）</span>
+              <TAutoComplete v-if="draft.providerId !== 'custom'" v-select-input v-model="draft.defaultModel"
+                class="app-autocomplete" aria-label="默认模型" placeholder="选择或输入服务商提供的模型名"
+                :options="modelSuggestions(draftPreset, profilesStore.selectedProfile, draft.defaultModel)"
+                :filterable="false" :popup-props="modelPopup" :input-props="{ ...modelInput, name: 'default-model' }"
+                :disabled="isBusy" @keydown.enter.prevent />
+              <input v-else v-model.trim="draft.defaultModel" class="app-input" name="default-model" aria-label="默认模型"
+                placeholder="填写服务商提供的模型 ID" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy">
             </label>
-            <small v-if="modelUsageNote(draftPreset, draft.gradingModel)" class="model-limit-note">{{ modelUsageNote(draftPreset, draft.gradingModel) }}</small>
+            <small v-if="modelUsageNote(draftPreset, draft.defaultModel)" class="model-limit-note">{{ modelUsageNote(draftPreset, draft.defaultModel) }}</small>
             <details class="settings-disclosure"><summary>高级</summary><div class="model-advanced">
               <span class="settings-note">请求速度</span>
               <TRadio v-for="mode in (['automatic', 'conservative', 'custom'] as const)" :key="mode" class="settings-check" :checked="draft.requestSpeedMode === mode" @change="draft.requestSpeedMode = mode" name="request-speed-mode" :value="mode" :disabled="isBusy">{{ { automatic: '自动（推荐）', conservative: '保守', custom: '自定义' }[mode] }}</TRadio>

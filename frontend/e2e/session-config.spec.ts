@@ -154,3 +154,37 @@ test('refreshing and reopening an active run preserves its identity and sends no
   expect(await scores(page, id)).toEqual({ 'SYN-001': 85, 'SYN-002': 70 })
   expect(await calls(page, id)).toHaveLength(12)
 })
+
+test('an official account saves a typed model and preserves a separately configured model after editing', async ({ page }) => {
+  const account = 'TEST-Gemini-model-input'
+  const endpoint = `/api/model-profiles/${account}`
+  await page.goto('/settings?section=ai')
+  const panel = page.getByRole('article', { name: 'AI 服务' })
+  const dialog = page.getByRole('dialog')
+  const model = dialog.getByRole('textbox', { name: '默认模型', exact: true })
+  const save = dialog.getByRole('button', { name: '保存', exact: true })
+  await panel.getByRole('button', { name: '添加服务' }).click()
+  await dialog.getByRole('button', { name: 'Google Gemini' }).click()
+  await dialog.getByLabel('账号名称').fill(account)
+  await dialog.getByLabel('密钥', { exact: true }).fill('TEST-unused')
+  await model.fill('gemini-TEST.Preview')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  try {
+    // A saved account can have a dedicated model for materials and reports.
+    expect((await page.request.put(endpoint, { data: { config_model: 'TEST-reports' } })).ok()).toBe(true)
+    await page.reload()
+    await panel.locator('.model-account-row').filter({ hasText: account }).getByRole('button', { name: '编辑' }).click()
+    await expect(model).toHaveValue('gemini-TEST.Preview')
+    await model.fill('gemini-TEST.Preview-v2')
+    await save.click()
+    await expect(dialog).toBeHidden()
+    const state = await (await page.request.get('/api/model-profiles')).json()
+    expect(state.profiles).toContainEqual(expect.objectContaining({
+      name: account, provider_id: 'gemini', api_protocol: 'gemini',
+      grading_model: 'gemini-TEST.Preview-v2', ocr_model: 'gemini-TEST.Preview-v2', config_model: 'TEST-reports',
+    }))
+  } finally {
+    await page.request.delete(endpoint)
+  }
+})
