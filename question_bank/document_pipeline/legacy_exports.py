@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
+import zipfile
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from docx.oxml import parse_xml
+from docx.oxml.ns import qn
+from lxml.etree import XMLSyntaxError
+
+from question_bank.parsers.paper_numbering import MAIN_QUESTION_MARKER, main_marker_starts_block
 from question_bank.services.rich_content_service import load_question_rich_content
 
 from .contracts import (
@@ -41,10 +48,20 @@ def published_math_metadata(
     data_root: str | Path,
     question_text: str,
     answer_text: str = "",
+    source_file: str | None = None,
+    question_number: str = "",
 ) -> PublishedMathMetadata:
     root = Path(data_root).resolve()
     rich_root = root / "question_bank" / "rich_content"
     payload = load_question_rich_content(int(question_id), root=rich_root)
+    if payload and source_file and question_number.isdecimal() and answer_text.rstrip().endswith(("：", ":", "，", ",")):
+        answers = payload.get("answer_blocks") or []
+        source = root / source_file
+        if source.suffix.lower() == ".docx" and source.is_file() and len(answers) >= 2:
+            tail = _decimal_answer_continuation(source, answers, int(question_number))
+            if tail:
+                payload = {**payload, "answer_blocks": [*answers, *tail]}
+                answer_text += "\n" + "\n".join(block["text"] for block in tail)
     expressions: list[MathExpression] = []
     if isinstance(payload, Mapping):
         raw_expressions = payload.get("math_expressions")
@@ -71,6 +88,41 @@ def published_math_metadata(
         expressions=tuple(expressions),
         rich_content=payload,
     )
+
+
+def _decimal_answer_continuation(source: Path, answers: list, number: int) -> list[dict]:
+    """Older imports treated a decimal at the start of a line as a question number."""
+    def visible(node):
+        return "".join(child.text or "" for child in node.iter(qn("w:t"), qn("m:t"))).strip()
+
+    if not all(block.get("xml") for block in answers[-2:]):
+        return []
+    try:
+        anchor = [visible(parse_xml(block["xml"])) for block in answers[-2:]]
+        with zipfile.ZipFile(source) as archive:
+            body = parse_xml(archive.read("word/document.xml")).body
+    except (KeyError, OSError, zipfile.BadZipFile, XMLSyntaxError):
+        return []
+    if not all(anchor):
+        return []
+    nodes = list(body)
+    texts = [visible(node) for node in nodes]
+    ends = [i + 2 for i in range(len(texts) - 2) if texts[i:i + 2] == anchor]
+    if len(ends) != 1 or not re.match(r"^\d+[.．]\d", texts[ends[0]]):
+        return []
+    result = []
+    for node, text in zip(nodes[ends[0]:], texts[ends[0]:]):
+        marker = MAIN_QUESTION_MARKER.match(text)
+        if marker and main_marker_starts_block(marker, number):
+            return result if int(marker.group("number")) == number + 1 else []
+        # Only self-contained source paragraphs can be copied without rebinding assets.
+        if node.tag != qn("w:p") or node.xpath(".//w:drawing | .//w:pict | .//w:object | .//w:hyperlink | .//w:fldChar"):
+            return []
+        if text:
+            result.append({"text": text, "xml": node.xml})
+        if text.startswith("【点评】"):
+            return result
+    return []
 
 
 def export_receipt_path(artifact_path: str | Path) -> Path:

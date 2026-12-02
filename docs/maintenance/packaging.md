@@ -40,7 +40,7 @@ Windows 上复制数据和运行资源时使用长路径格式，保留深层目
 
 PowerShell 优先从 runtime/powershell 复制；源码目录没有随包副本时，使用本机标准 PowerShell 7 安装目录。关闭程序优先使用包内 PowerShell 7，其次查找本机 PowerShell 7，找不到时使用 Windows 自带的 PowerShell。OCR 模型或 Tectonic 目录缺失时打包失败。
 
-旧式 Word 嵌入公式转换仍需要目标机可用的 MathType。便携包不分发 MathType 程序和许可；不可用时沿用原图与核对提示。普通 Word 原生公式不依赖 MathType。Tectonic 的具体字体、排版资源及首次联网条件仍需在实际交付电脑验收，不能由二进制文件存在推定全部 PDF 模板已可用。
+旧式 Word 嵌入公式转换仍需要目标机可用的 MathType。便携包不分发 MathType 程序和许可；不可用时沿用原图与核对提示。普通 Word 原生公式不依赖 MathType。Tectonic 离线编译使用程序附带的 Computer Modern 和 AMS 数学字体；字库和 SIL Open Font License 随 `question_bank/personalized_papers/ams-math-fonts.zip` 分发，编译时只解包到临时目录。其余本机字体、Tectonic 宏包和排版资源仍需在交付电脑实际导出核对。[上游 AMSFonts 发行包](https://ctan.org/pkg/amsfonts)
 
 ## 更新如何保留目标电脑数据
 

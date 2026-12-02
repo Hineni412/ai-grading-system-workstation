@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -1031,6 +1032,12 @@ class TectonicCompiler:
                 work = Path(temporary)
                 tex_path = work / "paper.tex"
                 options = ["--only-cached", "--untrusted"] if offline else []
+                if offline:
+                    # xdvipdfmx needs the physical Type 1 fonts as well as the
+                    # metrics used by the measurement pass.
+                    with zipfile.ZipFile(Path(__file__).with_name("ams-math-fonts.zip")) as fonts:
+                        fonts.extractall(work, members=[name for name in fonts.namelist()
+                                                        if name.endswith((".tfm", ".pfb"))])
                 if auxiliary_directory is not None:
                     # The measured export caller controls its own layout passes.
                     options.extend(["--keep-intermediates", "--reruns", "0"])
@@ -1067,6 +1074,8 @@ class TectonicCompiler:
                     check=False,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=self.timeout_seconds,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     env=environment,

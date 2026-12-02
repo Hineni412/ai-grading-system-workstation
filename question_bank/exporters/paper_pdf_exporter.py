@@ -14,6 +14,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 from threading import Lock
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from question_bank.document_pipeline.legacy_exports import (
     published_math_metadata,
     PublishedMathMetadata,
 )
-from question_bank.document_pipeline.word_renderer import answer_space_lines
+from question_bank.document_pipeline.word_renderer import answer_space_lines, asks_to_plot
 from question_bank.personalized_papers import latex_render as lr
 from question_bank.personalized_papers.latex_render import (
     LatexRenderError,
@@ -130,14 +131,29 @@ def _blocks(
                           *_image_paths_from_text(block.get("text") or "")]
         }
         paths = [Path(path) for path in _unembedded_image_paths(paths, embedded)]
+        rich_blocks = []
+        for has_xml, group in groupby(blocks, key=lambda block: bool(str(block.get("xml") or "").strip())):
+            if has_xml:
+                rich_blocks.extend(group)
+                continue
+            plain = "\n".join(str(block.get("text") or "") for block in group).strip()
+            if plain:
+                rich_blocks.extend(_text_blocks(plain, [], metadata, data_root, selected_parts))
+        blocks = rich_blocks
+        text = ""
         if not paths:
             return blocks
-        text = ""
+    return blocks + _text_blocks(text or ("暂无答案" if answer and not blocks else ""), paths,
+                                 metadata, data_root, selected_parts)
+
+
+def _text_blocks(text, paths, metadata, data_root, selected_parts):
+    """Use the Word text/LaTeX parser for legacy paragraphs without Word XML."""
     document = Document()
     fallbacks = []
     _add_text_and_images(
         document,
-        text or ("暂无答案" if answer and not blocks else ""),
+        text,
         extra_image_paths=[str(path) for path in paths],
         expressions=metadata.expressions,
         fallback_sink=fallbacks,
@@ -145,7 +161,8 @@ def _blocks(
     )
     if fallbacks:
         raise LatexRenderError("公式暂不支持 PDF，请检查题目或选择 Word 导出")
-    by_hash = {hashlib.sha256(path.read_bytes()).digest(): path for path in paths}
+    marked = [_checked_image(value, data_root) for value in _image_paths_from_text(text)]
+    by_hash = {hashlib.sha256(path.read_bytes()).digest(): path for path in (*paths, *marked)}
     relationships = {}
     for relationship_id, relationship in document.part.rels.items():
         if relationship.reltype.endswith("/image"):
@@ -155,6 +172,7 @@ def _blocks(
             relationships[relationship_id] = asset.relative_to(
                 data_root.resolve()
             ).as_posix()
+    blocks = []
     for node in document.element.body:
         if lr._local_name(node.tag) in {"p", "tbl"}:
             blocks.append({"xml": node.xml, "image_relationships": relationships,
@@ -272,6 +290,7 @@ def _render_source(
                     data_root=data_root,
                     number=index,
                     answer_lines=lines if include_answer_space else 0,
+                    side_answer_space=asks_to_plot(question.get("question_text")),
                     lead_in=lead_in,
                 )
             except (LatexRenderError, ET.ParseError, ValueError, TypeError, KeyError) as exc:
@@ -362,6 +381,8 @@ def export_question_paper_pdf(
             data_root=data_root,
             question_text=str(question.get("question_text") or ""),
             answer_text=str(question.get("answer_text") or ""),
+            source_file=question.get("source_file") if include_answer else None,
+            question_number=str(question.get("question_number") or ""),
         )
         prepared[int(question["id"])] = (
             _blocks(question, metadata, "question_blocks", data_root),

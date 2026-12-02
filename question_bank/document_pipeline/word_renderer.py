@@ -22,6 +22,7 @@ from question_bank.services.calculation_layout import (
     calculation_word_layout,
     has_calculation_heading_or_number,
 )
+from question_bank.parsers.type_detector import detect_question_type
 
 from .contracts import FormulaFallback, MathExpression, canonical_hash
 from .math_omml import build_math_expression
@@ -314,20 +315,6 @@ class SharedWordQuestionRenderer:
                 )
                 prepared.insert(0, (prefix_paragraph, {}))
                 inline_prefix_applied = True
-        _keep_text_with_following_picture(
-            [element for element, _relationships in prepared]
-        )
-        compacted_image_count = 0
-        if compact_standalone_images_with_text:
-            prepared, compacted_image_count = _compact_image_pairs(
-                prepared,
-                content_width_dxa=self.style.content_width_dxa,
-            )
-        prepared, _gridded_option_count = _grid_option_picture_groups(
-            prepared,
-            content_width_dxa=self.style.content_width_dxa,
-        )
-
         try:
             for element, relationships in prepared:
                 relationship_ids: dict[str, str] = {}
@@ -344,7 +331,12 @@ class SharedWordQuestionRenderer:
                             _REL_EMBED_ATTR,
                             relationship_ids[old_relationship_id],
                         )
-            for element, _relationships in prepared:
+            elements = [element for element, _ in prepared]
+            _keep_text_with_following_picture(elements)
+            compacted_image_count = 0
+            if compact_standalone_images_with_text:
+                elements, compacted_image_count = _compact_image_pairs(elements, content_width_dxa=self.style.content_width_dxa)
+            for element in _grid_option_picture_groups(elements, self.style.content_width_dxa):
                 _append_to_document_body(document, element)
         except Exception:
             LOGGER.exception("Failed to append rich Word blocks")
@@ -743,6 +735,10 @@ def compact_source_label(
 _SCORE_PREFIX = re.compile(r"^\s*[（(]\s*(\d+)\s*分")
 
 
+def asks_to_plot(question_text: object) -> bool:
+    return bool(re.search(r"画出[^。．；;\n]{0,40}图[象像]", str(question_text or "")))
+
+
 def answer_space_lines(
     question_type: object,
     question_text: object = None,
@@ -752,7 +748,7 @@ def answer_space_lines(
     题型标注不可靠（大量解答题被标成填空），题干开头的（N 分）更可信：
     6 分及以上按分值留空间（约 1 行/分，封顶 10 行）。
     """
-    value = str(question_type or "").casefold()
+    value = str(question_type or detect_question_type(str(question_text or ""))).casefold()
     if any(token in value for token in ("选择", "choice")):
         return 0
     match = _SCORE_PREFIX.match(str(question_text or ""))
@@ -771,6 +767,7 @@ def add_answer_space(
     minimum_lines: int = 3,
     line_height_mm: float = 9.0,
     content_width_dxa: int = 9865,
+    full_width: bool = False,
 ) -> None:
     """Reserve handwriting space; a trailing figure moves beside it.
 
@@ -784,7 +781,7 @@ def add_answer_space(
     paragraphs = list(question_paragraphs)
     trailing_picture = (
         paragraphs[-1]
-        if paragraphs and _is_standalone_picture_paragraph(paragraphs[-1]._p)
+        if not full_width and paragraphs and _is_standalone_picture_paragraph(paragraphs[-1]._p)
         else None
     )
     text_paragraphs = [
@@ -826,62 +823,73 @@ def _is_option_picture_paragraph(element) -> bool:
     return bool(_OPTION_LETTER_PREFIX.match(_paragraph_visible_text(element)))
 
 
-def _grid_option_picture_groups(
-    prepared: list[tuple[object, dict[str, Path]]],
-    *,
-    content_width_dxa: int,
-) -> tuple[list[tuple[object, dict[str, Path]]], int]:
+def _picture_options(paragraph):
+    """Separate a source line containing several labelled drawings at its labels."""
+    if not _is_option_picture_paragraph(paragraph):
+        return [paragraph]
+    children = list(paragraph)
+    starts = [i for i, child in enumerate(children)
+              if child.tag == qn("w:r") and _OPTION_LETTER_PREFIX.match(_paragraph_visible_text(child))]
+    if len(starts) < 2 or any(child.tag != qn("w:pPr") for child in children[:starts[0]]):
+        return [paragraph]
+    parts = []
+    for start, stop in zip(starts, [*starts[1:], len(children)]):
+        part = OxmlElement("w:p")
+        if paragraph.pPr is not None:
+            part.append(deepcopy(paragraph.pPr))
+        for child in children[start:stop]:
+            if child.tag == qn("w:r") and all(n.tag in {qn("w:rPr"), qn("w:tab")} for n in child):
+                continue
+            part.append(deepcopy(child))
+        if not _paragraph_has_picture(part):
+            return [paragraph]
+        parts.append(part)
+    return parts
+
+
+def _grid_option_picture_groups(elements, content_width_dxa):
     """Pack consecutive A./B./C./D. picture options into two-column rows."""
-    result: list[tuple[object, dict[str, Path]]] = []
-    gridded = 0
-    index = 0
-    while index < len(prepared):
-        if not _is_option_picture_paragraph(prepared[index][0]):
-            result.append(prepared[index])
-            index += 1
+    result = []
+    widths = _split_widths(content_width_dxa, right_fraction=0.5)
+    for is_option, group in groupby(elements, _is_option_picture_paragraph):
+        if not is_option:
+            result.extend(group)
             continue
-        run: list[tuple[object, dict[str, Path]]] = []
-        while index < len(prepared) and _is_option_picture_paragraph(
-            prepared[index][0]
-        ):
-            run.append(prepared[index])
-            index += 1
+        run = [part for element in group for part in _picture_options(element)]
         if len(run) < 2:
             result.extend(run)
             continue
-        widths = _split_widths(content_width_dxa, right_fraction=0.5)
+        grid = None
         for start in range(0, len(run), 2):
             pair = run[start : start + 2]
-            left_element, left_relationships = pair[0]
-            if len(pair) == 2:
-                right_element, right_relationships = pair[1]
-                relationships = {**left_relationships, **right_relationships}
-                columns = ((left_element,), (right_element,))
-            else:
-                relationships = dict(left_relationships)
-                columns = ((left_element,), (OxmlElement("w:p"),))
+            for part in pair:
+                _fit_picture_to_width(part, max_width_dxa=min(widths) - 520)
+            if len(pair) == 1:
+                pair.append(OxmlElement("w:p"))
             table = _build_borderless_layout_table(
-                columns=columns,
+                columns=((pair[0],), (pair[1],)),
                 widths=widths,
             )
-            result.append((table, relationships))
-            gridded += 1
-            # 相邻表格之间必须有段落分隔，否则 Word/WPS 会把它们合并成一个表格。
-            result.append((OxmlElement("w:p"), {}))
-    return result, gridded
+            if grid is None:
+                grid = table
+                result.append(grid)
+            else:
+                grid.append(table.find(qn("w:tr")))
+        result.append(OxmlElement("w:p"))
+    return result
 
 
 def _compact_image_pairs(
-    prepared: list[tuple[object, dict[str, Path]]],
+    prepared: list,
     *,
     content_width_dxa: int,
-) -> tuple[list[tuple[object, dict[str, Path]]], int]:
+) -> tuple[list, int]:
     result = list(prepared)
     compacted = 0
     index = 1
     while index < len(result):
-        previous, previous_relationships = result[index - 1]
-        picture, picture_relationships = result[index]
+        previous = result[index - 1]
+        picture = result[index]
         if (
             previous.tag == qn("w:p")
             and _paragraph_visible_text(previous)
@@ -918,12 +926,7 @@ def _compact_image_pairs(
                 columns=((previous,), (picture,)),
                 widths=widths,
             )
-            result[index - 1 : index + 1] = [
-                (
-                    table,
-                    {**previous_relationships, **picture_relationships},
-                )
-            ]
+            result[index - 1 : index + 1] = [table]
             compacted += 1
             continue
         index += 1
@@ -1107,7 +1110,7 @@ def _fit_picture_to_width(paragraph, *, max_width_dxa: int) -> None:
         new_height = int(round(height * ratio))
         extent.set("cx", str(max_width_emu))
         extent.set("cy", str(new_height))
-        for child in paragraph.iter():
+        for child in extent.getparent().iter():
             if child.tag == qn("a:ext"):
                 child.set("cx", str(max_width_emu))
                 child.set("cy", str(new_height))
@@ -1163,7 +1166,7 @@ def _cap_option_picture_height(element) -> None:
             new_width = int(round(width * ratio))
             extent.set("cx", str(new_width))
             extent.set("cy", str(max_height_emu))
-            for child in paragraph.iter(qn("a:ext")):
+            for child in extent.getparent().iter(qn("a:ext")):
                 child.set("cx", str(new_width))
                 child.set("cy", str(max_height_emu))
 

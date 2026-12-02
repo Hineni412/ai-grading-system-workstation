@@ -26,6 +26,7 @@ _IMAGE_MARKER = re.compile(r"\[\[IMAGE:([^\]]+?)\]\]", re.IGNORECASE | re.DOTALL
 _TEXT_MATH_SYMBOLS = {
     '\u2212': r'\ensuremath{-}', '\u22c5': r'\ensuremath{\cdot}',
     '\u22ef': r'\ensuremath{\cdots}', '\u25b5': r'\ensuremath{\triangle}',
+    '⩽': r'\ensuremath{\leqslant}', '⩾': r'\ensuremath{\geqslant}',
 }
 
 
@@ -168,8 +169,14 @@ def inline_image(
     drawing, relationships, *, data_root, max_height_mm=22, force_inline=False
 ):
     info = asset_info(drawing, relationships, data_root)
+    if force_inline:
+        # An old asset path can be resolved by filename. Its Word drawing
+        # still carries the intended print width, independent of pixel density.
+        extent = next((n for n in drawing.iter() if tag(n) == "extent"), None)
+        width = float(extent.get("cx") or 0) / lr.EMU_PER_MM if extent is not None else 0
+        info = (info[0], width or info[1], info[2], info[3])
     inline = force_inline or info[2] <= 22
-    graphic = image_tex(info, height=230 if force_inline or not inline else 22)
+    graphic = image_tex(info, height=max_height_mm if inline else 230)
     return (
         r"\raisebox{-0.72\height}{" + graphic + "}"
         if inline
@@ -270,6 +277,7 @@ def _table_options(table, relationships, data_root):
 MACROS = r"""
 \usepackage{longtable}
 \usepackage{needspace}
+\setlength{\emergencystretch}{1.5em}
 \newfontfamily\LayoutGlyph{SimSun}
 \newsavebox{\LayoutBox}
 \newsavebox{\ChoiceA}\newsavebox{\ChoiceB}\newsavebox{\ChoiceC}\newsavebox{\ChoiceD}
@@ -322,13 +330,13 @@ MACROS = r"""
     \LayoutReserve{\LayoutHeight}
   \fi
   \penalty0\ifdim\LayoutHeight<#1 \box\LayoutBox\else\unvbox\LayoutBox\fi\endgroup\par}
-\newcommand{\LayoutChoices}[4]{\begingroup
-  \sbox{\ChoiceA}{#1}\sbox{\ChoiceB}{#2}\sbox{\ChoiceC}{#3}\sbox{\ChoiceD}{#4}
+\newcommand{\LayoutChoices}[5][.235\linewidth]{\begingroup
+  \sbox{\ChoiceA}{#2}\sbox{\ChoiceB}{#3}\sbox{\ChoiceC}{#4}\sbox{\ChoiceD}{#5}
   \LayoutWidth=\wd\ChoiceA
   \ifdim\wd\ChoiceB>\LayoutWidth \LayoutWidth=\wd\ChoiceB\fi
   \ifdim\wd\ChoiceC>\LayoutWidth \LayoutWidth=\wd\ChoiceC\fi
   \ifdim\wd\ChoiceD>\LayoutWidth \LayoutWidth=\wd\ChoiceD\fi
-  \ifdim\LayoutWidth<.235\linewidth
+  \ifdim\LayoutWidth<#1\relax
     \noindent\makebox[.245\linewidth][l]{\usebox{\ChoiceA}}\hfill
     \makebox[.245\linewidth][l]{\usebox{\ChoiceB}}\hfill
     \makebox[.245\linewidth][l]{\usebox{\ChoiceC}}\hfill
@@ -336,7 +344,7 @@ MACROS = r"""
   \else\ifdim\LayoutWidth<.48\linewidth
     \noindent\makebox[.49\linewidth][l]{\usebox{\ChoiceA}}\hfill\makebox[.49\linewidth][l]{\usebox{\ChoiceB}}\par
     \noindent\makebox[.49\linewidth][l]{\usebox{\ChoiceC}}\hfill\makebox[.49\linewidth][l]{\usebox{\ChoiceD}}\par
-  \else #1\par #2\par #3\par #4\par\fi\fi\endgroup}
+  \else #2\par #3\par #4\par #5\par\fi\fi\endgroup}
 
 
 \usepackage[longtable]{multirow}
@@ -971,7 +979,7 @@ class PaperLatexLayout:
             entries.insert(0, ("text", rf"\textbf{{{number}.}}\par" + "\n", None))
         return entries
 
-    def flow(self, blocks, *, data_root, number=0, answer_lines=0, lead_in=''):
+    def flow(self, blocks, *, data_root, number=0, answer_lines=0, lead_in='', side_answer_space=True):
         self.number = number
         self._lead_in = lead_in
         template = self.entry_templates.get((id(blocks), self.mode)) if self.entry_templates is not None else None
@@ -1041,8 +1049,9 @@ class PaperLatexLayout:
                 while i < len(entries) and entries[i][0] == "option":
                     options.append(entries[i][1])
                     i += 1
+                columns = "[0pt]" if all(r"\LayoutImage{" in option for option in options) else ""
                 grid = (
-                    r"\LayoutChoices" + "".join("{" + s + "}" for s in options)
+                    r"\LayoutChoices" + columns + "".join("{" + s + "}" for s in options)
                     if len(options) == 4
                     else "".join(s + "\\par\n" for s in options)
                 )
@@ -1068,7 +1077,8 @@ class PaperLatexLayout:
                 following = []
                 while i < len(entries) and entries[i][0] == 'text':
                     plain = (entries[i][2] or {}).get('plain', '')
-                    if (re.match(r'^(?:[（(]\d+[）)]|[①-⑳]|【)', plain)
+                    if (r'\(' in entries[i][1]
+                            or re.match(r'^(?:[（(]\d+[）)]|[①-⑳]|【)', plain)
                             or i + 1 < len(entries) and entries[i + 1][0] != 'text'):
                         break
                     following.append(r'\LayoutFigureParagraph{' + entries[i][1] + '}')
@@ -1080,7 +1090,7 @@ class PaperLatexLayout:
                     pending = []
                     continue
             group, used = self._block_images(
-                prefix, images, number, answer_lines, i == len(entries)
+                prefix, images, number, answer_lines if side_answer_space else 0, i == len(entries)
             )
             chunks.append(group)
             space_used |= used

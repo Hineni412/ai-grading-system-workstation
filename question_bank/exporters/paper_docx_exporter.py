@@ -5,6 +5,7 @@ import logging
 import math
 import re
 from collections.abc import Mapping
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
+from docx.text.paragraph import Paragraph
 from PIL import Image
 
 from question_bank.document_pipeline.contracts import FormulaFallback, MathExpression
@@ -31,6 +33,7 @@ from question_bank.document_pipeline.word_renderer import (
     add_answer_space,
     add_floating_picture,
     answer_space_lines,
+    asks_to_plot,
     natural_image_width_inches,
     reflow_word_calculation,
 )
@@ -46,6 +49,7 @@ from question_bank.services.assembly_basket_state import SectionSpec
 from question_bank.services.file_cache import cached_processed_image_digest
 from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.rich_content_service import (
+    clean_question_blocks,
     strip_answer_question_echo,
     strip_question_source_score,
     strip_question_source_score_blocks,
@@ -99,7 +103,7 @@ def _render_question_body(
 
     抽出来供 sections 分支复用，消除原三段式里重复的渲染块。
     """
-    body_paragraph_start = len(document.paragraphs)
+    question_start = _body_content_size(document)
     note = (question_notes or {}).get(int(question['id']))
     if note:
         paragraph = document.add_paragraph()
@@ -181,20 +185,39 @@ def _render_question_body(
         stem=str(question.get("question_text") or ""), inline_prefix=inline_prefix, style=style_profile,
         selected_parts=bool(question.get("_selected_part_count")),
     )
+    content_end = _body_content_size(document)
     if minimum_lines and include_answer_space:
+        # A plotting grid is itself a writing surface. A diagram for a word
+        # problem still needs the full writing area below it.
         add_answer_space(
             document,
             question_paragraphs=document.paragraphs[question_paragraph_start:],
             minimum_lines=minimum_lines,
             content_width_dxa=style_profile.content_width_dxa,
+            full_width=keep_question_together and not asks_to_plot(question.get("question_text")),
         )
     else:
         for _ in range(trailing_blank):
             document.add_paragraph("")
     _reserve_floating_picture_space(document, body_start, style=style_profile)
     if keep_question_together:
-        for paragraph in document.paragraphs[body_paragraph_start:-1]:
-            paragraph.paragraph_format.keep_with_next = True
+        blocks = document.element.body[question_start:_body_content_size(document)]
+        # Include the paragraphs in data tables and figure cells. Word breaks
+        # the chain at any cell whose last paragraph lacks keepNext.
+        for block in blocks[:-1]:
+            for element in block.iter(qn("w:p")):
+                Paragraph(element, document).paragraph_format.keep_with_next = True
+        if blocks:
+            last = blocks[-1]
+            rows = last.findall(qn("w:tr"))
+            # Word honors the first cell's keepNext for the entire row. All
+            # cells of the last row must release the next question.
+            for element in last.iter(qn("w:p")):
+                Paragraph(element, document).paragraph_format.keep_with_next = False
+            if rows and content_end == _body_content_size(document):
+                for row in rows[:-1]:
+                    for element in row.iter(qn("w:p")):
+                        Paragraph(element, document).paragraph_format.keep_with_next = True
 
 
 def _render_answer_body(
@@ -478,6 +501,8 @@ def export_question_paper_docx(
             data_root=data_root,
             question_text=str(question.get("question_text") or ""),
             answer_text=str(question.get("answer_text") or ""),
+            source_file=question.get("source_file") if include_answer else None,
+            question_number=str(question.get("question_number") or ""),
         )
         for question in questions
     }
@@ -653,6 +678,7 @@ def export_question_paper_docx(
                     _render_answer_body(
                         document, question, index, active_config,
                         metadata_by_id, data_root, fallbacks, trailing_blank=1,
+                        strip_answer_echo=strip_answer_echo,
                     )
         else:
             for index, question in indexed_questions:
@@ -660,6 +686,7 @@ def export_question_paper_docx(
                     document, question, index, active_config,
                     metadata_by_id, data_root, fallbacks,
                     trailing_blank=1 if index < len(questions) else 0,
+                    strip_answer_echo=strip_answer_echo,
                 )
 
     save_validated_legacy_export(
@@ -712,12 +739,16 @@ def _rich_blocks(rich_content: dict[str, object] | None, key: str) -> list[dict[
     if not isinstance(blocks, list):
         return []
     result = []
+    if key == "answer_blocks":
+        blocks = clean_question_blocks(blocks)
     for block in blocks:
         if not isinstance(block, dict):
             continue
         xml = str(block.get('xml') or '')
         if key == 'question_blocks' and xml:
             root = parse_xml(xml)
+            if root.tag == qn("w:p") and _separate_inline_subquestions(root):
+                block = dict(block, xml=root.xml)
             # A one-cell, text-free picture wrapper is not a data table.
             # Unwrap an export copy; retain real tables and all answer XML.
             cells = root.xpath('./w:tr/w:tc') if root.tag == qn('w:tbl') else []
@@ -731,6 +762,29 @@ def _rich_blocks(rich_content: dict[str, object] | None, key: str) -> list[dict[
                 continue
         result.append(block)
     return result
+
+
+def _separate_inline_subquestions(paragraph) -> bool:
+    """Start a new line when the source joins a numbered prompt to a finished sentence."""
+    previous = ""
+    changed = False
+    for node in list(paragraph.iter(qn("w:t"))):
+        value = node.text or ""
+        cuts = [m.start() - len(previous) for m in
+                re.finditer(r"(?<=[。．；;])[（(][2-9]\d*[）)]", previous + value)]
+        previous = value[-1:] or previous
+        if not cuts:
+            continue
+        node.text = value[:cuts[0]]
+        cursor = node
+        for start, stop in zip(cuts, [*cuts[1:], len(value)]):
+            line_break = OxmlElement("w:br")
+            cursor.addnext(line_break)
+            cursor = deepcopy(node)
+            cursor.text = value[start:stop]
+            line_break.addnext(cursor)
+        changed = True
+    return changed
 
 
 def _add_rich_blocks(
@@ -977,7 +1031,7 @@ def _add_text_and_images(
             image_option_cell: bool = False,
         ) -> None:
             # 单元格内的 ⟦IMGn⟧ 哨兵就地转成内嵌小图；图片选项单元格
-            # 限高 22mm、限宽 1.6 英寸，保证 1×4 行内不顶破单元格。
+            # 限高 22mm、限宽 1.6 英寸，给选项字母留出空间。
             picture_max_width = 1.6 if image_option_cell else 2.5
             picture_max_height = 0.87 if image_option_cell else None
             cursor = 0
@@ -1048,10 +1102,9 @@ def _add_text_and_images(
                 _visible_length(opt_text) for _, opt_text in options
             )
             if image_options:
-                # 图片选项一律单行铺开（不足 4 个留空单元格），底边对齐。
-                table = add_noborder_table(document, 1, max(len(options), 4))
+                table = add_noborder_table(document, (len(options) + 1) // 2, 2)
                 for i, (label, opt_text) in enumerate(options):
-                    cell = table.cell(0, i)
+                    cell = table.cell(i // 2, i % 2)
                     cell.vertical_alignment = WD_ALIGN_VERTICAL.BOTTOM
                     p = cell.paragraphs[0]
                     render_cell(
