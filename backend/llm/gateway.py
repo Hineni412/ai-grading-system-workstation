@@ -151,6 +151,7 @@ class LLMGateway:
         request_id: object | None = None,
         operation_id: object | None = None,
         allow_retry: bool = True,
+        retry_timeouts_twice: bool = False,
         receive_raw: bool = False,
         compatibility_fallback: str = "",
         timeout_override_seconds: float | None = None,
@@ -171,7 +172,9 @@ class LLMGateway:
         external_assistant = str(getattr(client, "base_url", "")).rstrip("/").startswith(
             ("http://127.0.0.1:", "http://localhost:")
         ) and str(getattr(client, "base_url", "")).rstrip("/").endswith("/assistant/v1")
-        retry_limit = policy.max_retries if allow_retry and not external_assistant else 0
+        retry_limit = 2 if retry_timeouts_twice else policy.max_retries if allow_retry else 0
+        if external_assistant:
+            retry_limit = 0
         fallback_candidate = str(compatibility_fallback or "")
         fallback = (
             fallback_candidate
@@ -281,9 +284,11 @@ class LLMGateway:
                     retry_after_seconds=provider_delay,
                 )
                 latency_ms = self._latency_ms(started)
-                should_retry = retry_index < retry_limit and category.retryable
+                retryable = category == LLMErrorCategory.TIMEOUT if retry_timeouts_twice else category.retryable
+                should_retry = retry_index < retry_limit and retryable
+                delays = (0.5, 1.5) if retry_timeouts_twice else policy.retry_delays
                 retry_delay = (
-                    max(provider_delay, policy.retry_delays[retry_index])
+                    max(provider_delay, delays[retry_index])
                     if should_retry
                     else 0.0
                 )

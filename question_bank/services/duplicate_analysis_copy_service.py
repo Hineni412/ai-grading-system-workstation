@@ -133,10 +133,13 @@ def _option_letter_conflict(left: object, right: object) -> bool | None:
     return None
 
 
-def answers_conflict(left: object, right: object, *, data_root: Path) -> bool:
+def answers_conflict(left: object, right: object, *, data_root: Path, question_type: str = "") -> bool:
     """Different nonempty answers require review; equivalent image paths do not."""
     if not str(left or "").strip() or not str(right or "").strip():
         return False
+    verdict = _objective_answer_conflict(left, right, question_type)
+    if verdict is not None:
+        return verdict
     letter_verdict = _option_letter_conflict(left, right)
     if letter_verdict is not None:
         return letter_verdict
@@ -173,11 +176,58 @@ def _same_answer_pixels(stored, proposed, *, data_root: Path, cell=()) -> bool:
         return False
 
 
+def _explicit_objective_answer(text: str, kind: str) -> str | None:
+    """Compare a stated result independently of the illustrations in its explanation."""
+    from question_bank.parsers.paper_markup import strip_inline_html
+
+    clean = strip_inline_html(text)
+    if kind in {"choice", "选择题"}:
+        bare = _bare_option_letters(clean)
+        if bare:
+            return "".join(sorted(bare))
+        choices = re.findall(
+            rf"(?:故\s*选|答案(?:是|为|选)?|【答案】|答\s*[:：])\s*[:：]?\s*({_OPTION_SEQUENCE})(?=\s*(?:[。．.，,;；【\n]|$))",
+            clean,
+        )
+        values = {"".join(sorted(_option_letter_set(choice))) for choice in choices}
+    elif kind in {"fill_blank", "填空题"}:
+        # Only a single explicit textual result can replace comparison of the whole solution.
+        if re.search(r"[（(][1-9]\d*[）)]|[①-⑳]", clean):
+            return None
+        values = {normalize_identity_text(value) for value in re.findall(
+            r"(?:故答案为|答案(?:是|为)|【答案】)\s*[:：]?\s*([^\n。【]+)", clean,
+        )}
+        if not values and re.fullmatch(r"[+\-−﹣]?\d+(?:\.\d+)?(?:/\d+)?", clean.strip()):
+            values = {normalize_identity_text(clean)}
+        if any("[[" in value or "见" in value or "略" in value or "如下" in value for value in values):
+            return None
+        if len(values) == 1:
+            from fractions import Fraction
+            value = next(iter(values))
+            if len(value) <= 100 and re.fullmatch(r"[+-]?\d+(?:\.\d+|/[1-9]\d*)?", value):
+                return str(Fraction(value))
+    else:
+        return None
+    return values.pop() if len(values) == 1 else None
+
+
+def _objective_answer_conflict(left: object, right: object, kind: str) -> bool | None:
+    if kind not in {"choice", "选择题", "fill_blank", "填空题"}:
+        return None
+    first = _explicit_objective_answer(str(left or ""), kind)
+    second = _explicit_objective_answer(str(right or ""), kind)
+    return first != second if first is not None and second is not None else None
+
+
 def source_answers_conflict(bank_answer: str, question: QuestionAnalysisInput, *, data_root: Path,
                             bank_question_number: str = "") -> bool:
     """Compare the stored answer to the answer material used for this analysis."""
     incoming_text = str(question.tagging_context.answer_text or "")
     legacy = question.answer_semantic_source == "images"
+    if not legacy:
+        verdict = _objective_answer_conflict(bank_answer, incoming_text, question.tagging_context.question_type)
+        if verdict is not None:
+            return verdict
     if not legacy and not (_IMAGE_MARKER.search(bank_answer) or _IMAGE_MARKER.search(incoming_text)):
         return answers_conflict(bank_answer, incoming_text, data_root=data_root)
 
@@ -914,8 +964,9 @@ def link_new_question_duplicate(conn: Any, *, question_id: int, data_root: Path,
     # Prefer a labelled source; use a stable id to break ties.
     ranks = canonical_question_ranks(conn, sources)
     source_id = min(sources, key=lambda qid: ranks[qid])
-    answer_rows = conn.execute("SELECT answer_text,difficulty FROM questions WHERE id IN (?,?) ORDER BY id", (question_id, source_id)).fetchall()
-    conflict = len(answer_rows) == 2 and answers_conflict(answer_rows[0][0], answer_rows[1][0], data_root=data_root)
+    answer_rows = conn.execute("SELECT answer_text,difficulty,question_type FROM questions WHERE id IN (?,?) ORDER BY id", (question_id, source_id)).fetchall()
+    conflict = len(answer_rows) == 2 and answers_conflict(answer_rows[0][0], answer_rows[1][0],
+                                                         data_root=data_root, question_type=answer_rows[0][2])
     if len(answer_rows) == 2 and all(str(row[1] or "").strip() for row in answer_rows):
         conflict = conflict or str(answer_rows[0][1]) != str(answer_rows[1][1])
     link_exact_duplicate(conn, question_id=question_id, source_id=source_id, signature=key, copy_tags=not conflict)
@@ -944,7 +995,8 @@ def copy_duplicate_analysis(
     keys = [exact_question_key(dict(row), data_root=Path(data_root)) for row in rows]
     if len(keys) != 2 or not keys[0] or keys[0] != keys[1]:
         return {"evidence": False, "criteria": False}
-    if answers_conflict(rows[0]["answer_text"], rows[1]["answer_text"], data_root=Path(data_root)):
+    if answers_conflict(rows[0]["answer_text"], rows[1]["answer_text"], data_root=Path(data_root),
+                        question_type=rows[0]["question_type"]):
         return {"evidence": False, "criteria": False}
     if all(str(row["difficulty"] or "").strip() for row in rows) and str(rows[0]["difficulty"]) != str(rows[1]["difficulty"]):
         return {"evidence": False, "criteria": False}

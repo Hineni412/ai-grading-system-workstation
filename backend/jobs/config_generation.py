@@ -1001,6 +1001,7 @@ def _run_config_generation_job_impl(
             model_name=str(tagging_service.model),
             deferred_links=True,
             response_archive=archive,
+            retry_timeouts_twice=context.payload.get("retry_analysis_timeouts") is True,
         )
         analysis_module = DeferredCombinedQuestionAnalysisModule(
             gateway=gateway,
@@ -1008,6 +1009,25 @@ def _run_config_generation_job_impl(
             taxonomy_governance=taxonomy_governance,
             should_stop=context.is_cancel_requested,
         )
+        if mode == "retry" and previous_artifact and not targeted_mode:
+            bundle = previous_artifact.bundle
+            blocked = {item.source_question_ref for item in bundle.failures
+                       if item.category == "duplicate_analysis_missing"}
+            if blocked:
+                candidates = _reused_analysis_items(
+                    question_bank_db_path, data_root=resolved_data_root,
+                    sources=tuple(source for source in sources if source.source_question_ref in blocked),
+                    operation_id=bundle.operation_id, decisions=decisions,
+                )
+                recovered = {ref: item for ref, item in candidates.items()
+                             if isinstance(item, DeferredCombinedAnalysisItem)}
+                if recovered:
+                    bundle = replace(bundle, items=(*bundle.items, *recovered.values()),
+                                     failures=tuple(f for f in bundle.failures if f.source_question_ref not in recovered))
+                    evidence_checkpoint(bundle)
+                    previous_artifact = analysis_artifact
+                    if retry_source_refs:
+                        retry_source_refs = [ref for ref in retry_source_refs if ref not in recovered]
     if resuming_targeted:
         if previous_artifact is None:
             raise ValueError("所选题目的分析存档不可用。本次未调用模型。")
@@ -1213,7 +1233,7 @@ def _run_config_generation_job_impl(
             ),
             checkpoint=evidence_checkpoint,
         )
-    elif previous_artifact.bundle.status != "succeeded":
+    elif previous_artifact.bundle.status != "succeeded" and retry_source_refs != []:
         from backend.llm.diagnostics import JsonlDiagnosticJournal
         context.report(
             0.08,

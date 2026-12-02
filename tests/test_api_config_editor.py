@@ -135,6 +135,16 @@ def _check_pdf_answer_reuse(db, bank_ids, prepared, *, text_inputs=()):
     bank_id = bank_ids["Q1"]
     bank_question, second_question = QuestionAnalysisInputLoader(db_path=db, data_root=root).load(
         [bank_id, bank_ids["Q2"]])
+    def explicit_answer(kind, bank_text, incoming_text):
+        source = replace(bank_question, answer_semantic_source="text", tagging_context=replace(
+            bank_question.tagging_context, question_type=kind, answer_text=incoming_text))
+        return source_answers_conflict(bank_text, source, data_root=root)
+
+    assert not explicit_answer("choice", "（3分）解析[[IMAGE:a]]，故选：B。", "2. 故选 B。【点评】[[IMAGE:b]]")
+    assert explicit_answer("choice", "故选 A。", "故选 B。")
+    assert not explicit_answer("fill_blank", "答案为：−3。", "4. 解法不同。故答案为：-3。")
+    assert not explicit_answer("fill_blank", "答案为：1/2。", "故答案为：0.5。")
+    assert explicit_answer("fill_blank", "答案为：3。", "故答案为：-3。")
     evidence = QuestionSolutionEvidence.from_model_dict({
         "schema_version": "question-solution-evidence-v2", "question_id": bank_id,
         "parts": [{"part_id": "part-1", "label": "", "response_mode": "exact_objective",

@@ -448,8 +448,8 @@ def combined_analysis_retry_budget(tagging_service: Any) -> int:
 class OpenAICombinedAnalysisGateway:
     """Production adapter for the combined tagging analysis.
 
-    Transport retries stop when a durable archive is used. A separate repair
-    budget permits feedback for a received but rejected result.
+    Archived exam analysis can retry transport timeouts within its confirmed
+    limit. A separate repair budget applies to received but rejected results.
     """
 
     def __init__(
@@ -459,6 +459,7 @@ class OpenAICombinedAnalysisGateway:
         model_name: str,
         max_auto_retries: int = 0,
         response_archive: Any | None = None,
+        retry_timeouts_twice: bool = False,
         type_only_question_ids: Sequence[int] = (),
         deferred_links: bool = False,
         repair_budget: int = 0,
@@ -474,8 +475,8 @@ class OpenAICombinedAnalysisGateway:
             raise ValueError("max_auto_retries must be an integer")
         if not 0 <= max_auto_retries <= 5:
             raise ValueError("max_auto_retries must be between 0 and 5")
-        # A billed request is never resent after an unknown transport result.
-        # Repair of a received result has its own explicitly bounded budget.
+        # Archived analysis permits only the timeout retries confirmed for this operation.
+        self.retry_timeouts_twice = retry_timeouts_twice
         self.max_auto_retries = 0 if response_archive is not None else max_auto_retries
         self.response_archive = response_archive
         self.criterion_revisions = dict(criterion_revisions) if criterion_revisions is not None else None
@@ -563,6 +564,8 @@ class OpenAICombinedAnalysisGateway:
             options = {}
             if isinstance(self.protocol_adapter, LLMProtocolAdapter):
                 options["receive_raw"] = archive is not None
+                if self.retry_timeouts_twice:
+                    options["retry_timeouts_twice"] = True
                 if should_stop is not None:
                     options["should_stop"] = should_stop
                 if archive is not None:
@@ -581,7 +584,13 @@ class OpenAICombinedAnalysisGateway:
                     request_id=request_id, operation_id=operation_id,
                     allow_retry=self.max_auto_retries > 0, kwargs=request, **options,
                 )
-            except LLMRequestDeferred:
+            except LLMRequestDeferred as exc:
+                if self.retry_timeouts_twice and archive is not None:
+                    receipt = archive.load(operation_id, request_id)
+                    if receipt and archive.state(receipt) == "outcome_unknown":
+                        # Cancellation while waiting to retry cannot undo the timed-out send.
+                        archive.mark_unknown(operation_id, request_id)
+                        raise TimeoutError("已发送的请求超时，后续重试已取消。") from exc
                 raise
             except Exception:
                 if archive is not None:

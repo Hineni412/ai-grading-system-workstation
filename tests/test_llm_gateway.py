@@ -168,6 +168,25 @@ def test_retry_budget_exhaustion_reraises_last_error():
     assert len(operation.calls) == 3
     assert [event.attempt for event in sink.events] == [1, 2, 3]
 
+    for errors in ([TimeoutError()] * 3, [TimeoutError(), StatusError(503)]):
+        operation = FakeCreate(list(errors))
+        gateway = _gateway()
+        with pytest.raises(type(errors[-1])):
+            gateway.responses(request_kind=LLMRequestKind.TAGGING, client=SimpleNamespace(responses=operation),
+                              model="test", kwargs={"input": "TEST-exam", "text": {"format": TEST_FORMAT}},
+                              allow_retry=False, retry_timeouts_twice=True)
+        assert len(operation.calls) == len(errors)
+
+    response = _response()
+    operation = FakeCreate([TimeoutError(), TimeoutError(), response])
+    attempts = []
+    assert _gateway().responses(
+        request_kind=LLMRequestKind.TAGGING, client=SimpleNamespace(responses=operation),
+        model="test", kwargs={"input": "TEST-exam", "text": {"format": TEST_FORMAT}},
+        allow_retry=False, retry_timeouts_twice=True, _record_attempt=attempts.append,
+    ) is response
+    assert attempts == [1, 2, 3]
+
 
 def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
     error = StatusError(429)

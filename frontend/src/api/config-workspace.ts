@@ -165,6 +165,7 @@ export interface ConfigSourceDuplicates {
 }
 
 export interface ConfigGenerationRequest {
+  retry_analysis_timeouts?: boolean
   expected_question_count?: number
   chapter_type_authorization?: ChapterTypeAuthorization & { analysis_request_estimate: number; source_id: string; source_revision: string }
   link_authorization?: KnowledgeLinkAuthorization

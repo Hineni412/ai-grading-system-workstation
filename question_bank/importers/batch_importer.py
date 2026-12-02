@@ -910,7 +910,8 @@ def _import_scanned_paper(
                        WHERE q.id=?""",
                     (source_id,),
                 ).fetchone()
-                if source_row and answers_conflict(source_row[0], item.answer_text, data_root=duplicate_index.data_root):
+                if source_row and answers_conflict(source_row[0], item.answer_text, data_root=duplicate_index.data_root,
+                                                   question_type=item.question_type):
                     answer_conflict = True
                     questions_requiring_review.add(item.question_number)
                     near_hints.append({

@@ -755,6 +755,8 @@ def _request_identity(request: Any) -> dict[str, str]:
     if not token:
         return {}
     payload = request.model_dump(exclude={"client_request_token"})
+    if payload.get("retry_analysis_timeouts") is False:
+        payload.pop("retry_analysis_timeouts")  # Preserve request identities created before timeout retries.
     canonical = json.dumps(
         payload,
         ensure_ascii=False,
@@ -1270,6 +1272,7 @@ def generate_session_config_from_source(
                 "generation_mode": request.generation_mode,
                 "input_id": input_id,
                 "chapter_type_authorization": request.chapter_type_authorization,
+                **({"retry_analysis_timeouts": True} if request.retry_analysis_timeouts else {}),
                 "link_authorization": request.link_authorization,
                 "source_id": record.source_id,
                 "source_revision": record.source_revision,
