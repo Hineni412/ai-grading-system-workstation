@@ -19,6 +19,7 @@ export type ModelTaskKey =
 
 export const REASONING_EFFORT_LABELS = {
   none: '关闭（none）',
+  minimal: '最低（minimal）',
   low: '低（low）',
   medium: '中（medium）',
   high: '高（high）',
@@ -27,10 +28,25 @@ export const REASONING_EFFORT_LABELS = {
 } as const
 export type ReasoningEffort = keyof typeof REASONING_EFFORT_LABELS
 
+export const PROTOCOL_LABELS = {
+  responses: 'OpenAI Responses',
+  chat_completions: 'OpenAI Chat Completions',
+  gemini: 'Gemini generateContent',
+  anthropic: 'Claude Messages',
+} as const
+export type ModelProtocol = keyof typeof PROTOCOL_LABELS
+export interface ProviderPreset {
+  name: string
+  base_url: string
+  protocol: ModelProtocol
+  models: Record<string, ReasoningEffort[]>
+  text_only_models: string[]
+}
+
 export interface ModelTaskBinding {
   profile_name: string | null
   model: string
-  reasoning_effort: ReasoningEffort | null
+  reasoning_effort: string | null
 }
 
 export type ModelTaskBindings = Record<ModelTaskKey, ModelTaskBinding>
@@ -46,6 +62,8 @@ export function copyModelTaskBindings(
 
 export interface ModelProfile {
   name: string
+  provider_id: string
+  api_protocol: ModelProtocol
   base_url: string
   has_api_key: boolean
   ocr_model: string
@@ -67,6 +85,7 @@ export interface ModelProfilesState {
   active_profile: ModelProfile | null
   task_bindings: ModelTaskBindings
   openai_reasoning_efforts: Record<string, ReasoningEffort[]>
+  provider_presets: Record<string, ProviderPreset>
 }
 
 export type ModelExecutionLimitingReason =
@@ -88,6 +107,8 @@ export interface ModelExecutionStatus {
 
 export interface ModelProfileUpsertInput {
   name: string
+  provider_id: string
+  api_protocol: ModelProtocol
   base_url: string
   api_key?: string
   ocr_model: string
@@ -117,6 +138,8 @@ export class ModelProfileInputError extends Error {
 
 const PROFILE_KEYS = [
   'name',
+  'provider_id',
+  'api_protocol',
   'base_url',
   'has_api_key',
   'ocr_model',
@@ -187,6 +210,8 @@ function isModelProfile(value: unknown): value is ModelProfile {
   if (!isRecord(value) || !hasExactKeys(value, PROFILE_KEYS)) return false
   return (
     isBoundedText(value.name, 1, MODEL_PROFILE_LIMITS.name)
+    && isBoundedText(value.provider_id, 1, 32)
+    && isModelProtocol(value.api_protocol)
     && isBoundedText(value.base_url, 0, MODEL_PROFILE_LIMITS.url)
     && isHttpUrl(value.base_url, true)
     && typeof value.has_api_key === 'boolean'
@@ -245,12 +270,14 @@ export function decodeModelProfilesState(value: unknown): ModelProfilesState {
       'active_profile',
       'task_bindings',
       'openai_reasoning_efforts',
+      'provider_presets',
     ])
     || !Array.isArray(value.profiles)
     || !value.profiles.every(isModelProfile)
     || !(value.active_profile === null || isModelProfile(value.active_profile))
     || !isModelTaskBindings(value.task_bindings)
     || !isReasoningEffortMap(value.openai_reasoning_efforts)
+    || !isProviderMap(value.provider_presets)
     || !(
       value.active_profile_name === null
       || isBoundedText(
@@ -289,6 +316,7 @@ export function decodeModelProfilesState(value: unknown): ModelProfilesState {
     active_profile: activeProfile === null ? null : { ...activeProfile },
     task_bindings: copyModelTaskBindings(value.task_bindings as ModelTaskBindings),
     openai_reasoning_efforts: value.openai_reasoning_efforts,
+    provider_presets: value.provider_presets,
   }
 }
 
@@ -302,6 +330,17 @@ function isReasoningEffortMap(value: unknown): value is Record<string, Reasoning
   )
 }
 
+function isModelProtocol(value: unknown): value is ModelProtocol {
+  return typeof value === 'string' && Object.hasOwn(PROTOCOL_LABELS, value)
+}
+
+function isProviderMap(value: unknown): value is Record<string, ProviderPreset> {
+  return isRecord(value) && Object.values(value).every(preset =>
+    isRecord(preset) && typeof preset.name === 'string' && typeof preset.base_url === 'string'
+    && isModelProtocol(preset.protocol) && isReasoningEffortMap(preset.models)
+    && Array.isArray(preset.text_only_models) && preset.text_only_models.every(model => typeof model === 'string'))
+}
+
 function isModelTaskBindings(value: unknown): value is ModelTaskBindings {
   if (!isRecord(value) || !hasExactKeys(value, [
     'content_generation', 'grading',
@@ -311,7 +350,7 @@ function isModelTaskBindings(value: unknown): value is ModelTaskBindings {
     && hasExactKeys(binding, ['profile_name', 'model', 'reasoning_effort'])
     && (binding.profile_name === null || isBoundedText(binding.profile_name, 1, MODEL_PROFILE_LIMITS.name))
     && isBoundedText(binding.model, 0, MODEL_PROFILE_LIMITS.model)
-    && (binding.reasoning_effort === null || isReasoningEffort(binding.reasoning_effort))
+    && (binding.reasoning_effort === null || isBoundedText(binding.reasoning_effort, 1, 40))
   ))
 }
 
@@ -475,6 +514,8 @@ export function normalizeModelProfileInput(
   }
 
   const normalized: ModelProfileUpsertInput = {
+    provider_id: input.provider_id,
+    api_protocol: input.api_protocol,
     name: normalizeBoundedText(
       input.name,
       '配置名称',
@@ -572,6 +613,9 @@ export const modelProfilesApi = {
     const pathName = requireProfilePathName(profileName)
     const normalized = normalizeModelProfileInput(input, options.requireApiKey)
     const body: Record<string, string | number | boolean | null> = {
+      provider_id: normalized.provider_id,
+      api_protocol: normalized.api_protocol,
+      create_only: !!options.requireApiKey,
       base_url: normalized.base_url,
       ocr_model: normalized.ocr_model,
       grading_model: normalized.grading_model,

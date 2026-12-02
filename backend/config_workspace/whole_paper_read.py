@@ -174,7 +174,7 @@ def request_read(
     schema = _WholePaper.model_json_schema()
     base_url = settings.config_base_url or settings.base_url
     transport = LLMProtocolAdapter(
-        settings.config_api_key or settings.api_key, base_url, settings.policy_profile,
+        settings.config_api_key or settings.api_key, base_url, getattr(settings, "config_policy_profile", None) or settings.policy_profile,
         reasoning_effort=settings.config_reasoning_effort,
     )
     request = dict(request_kind=LLMRequestKind.CONFIG_GENERATION, model=settings.config_model,

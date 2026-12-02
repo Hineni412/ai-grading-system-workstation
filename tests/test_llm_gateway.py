@@ -93,6 +93,7 @@ def _response() -> SimpleNamespace:
 
 def _gateway(
     *,
+    profile=None,
     sink: object | None = None,
     sleeper=lambda _seconds: None,
     reasoning_effort: str | None = None,
@@ -105,7 +106,7 @@ def _gateway(
         clock.value += seconds
 
     return LLMGateway(
-        profile=None,
+        profile=profile,
         config_key="profile-a",
         pacers=RecordingPacer(),
         governors=LLMExecutionGovernorRegistry(clock=clock),
@@ -282,6 +283,12 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
 
     def respond(request):
         requests.append((request.method, str(request.url), json.loads(request.content)))
+        if request.url.path.endswith(":generateContent"):
+            assert request.headers["x-goog-api-key"] == "synthetic-relay"
+            assert "authorization" not in request.headers
+            return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [
+                {"text": '{"ok":true,"extra":1}'},
+            ]}}]}, headers={"x-request-id": "TEST-relay-receipt"})
         if len(requests) == 3:
             return httpx.Response(404, json={"error": {"message": "Responses endpoint unavailable"}})
         invalid = len(requests) == 4
@@ -297,9 +304,9 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
         "required": ["ok"], "additionalProperties": False,
     }}
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
-        def sdk_client(key, url):
+        def sdk_client(key, url, profile=None):
             return transport.create_openai_client(
-                key, url, client_factory=lambda **kwargs: OpenAI(**kwargs, http_client=http),
+                key, url, profile=profile, client_factory=lambda **kwargs: OpenAI(**kwargs, http_client=http),
             )
 
         monkeypatch.setattr(llm_client, "_create_openai_client", sdk_client)
@@ -328,11 +335,25 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
             llm.json_from_text_once("TEST-invalid", response_format=schema_format, on_response=receipts.append)
         assert [r.output_text for r in receipts] == ['{"ok":true,"extra":1}']
 
+        relay = llm_client.LLMClient(
+            llm_client.LLMSettings("synthetic-relay", "https://relay.example/native/v1beta", "gemini-3.8-flash",
+                                   "gemini-3.8-flash", "gemini-3.8-flash", policy_profile={"provider_id": "gemini"},
+                                   config_reasoning_effort="high"),
+            gateway_factory=lambda **kwargs: _gateway(profile=kwargs["profile"], diagnostic_sink=journal,
+                                                       reasoning_effort=kwargs["reasoning_effort"]),
+            usage_sink_factory=NullUsageSink,
+        )
+        relay_receipts = []
+        with pytest.raises(llm_client.LLMResponseFormatError, match="严格 JSON"):
+            relay.json_from_text_once("TEST-native", response_format=schema_format, on_response=relay_receipts.append)
+        assert [r._request_id for r in relay_receipts] == ["TEST-relay-receipt"]
+
     assert [(method, url) for method, url, _ in requests] == [
         ("POST", "https://compatible.example/v1/responses"),
         ("POST", "https://compatible.example/proxy/v1/responses"),
         ("POST", "https://compatible.example/proxy/v1/responses"),
         ("POST", "https://compatible.example/proxy/v1/responses"),
+        ("POST", "https://relay.example/native/v1beta/models/gemini-3.8-flash:generateContent"),
     ]
     image_input = requests[0][2]["input"]
     assert [message["role"] for message in image_input] == ["system", "user"]
@@ -342,11 +363,17 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
         {"type": "input_text", "text": "TEST-instance"},
         {"type": "input_image", "image_url": "data:image/jpeg;base64,c3R1ZGVudA=="},
     ]
-    assert all(body["text"] == {"format": schema_format} for _, _, body in requests)
-    assert [body["max_output_tokens"] for _, _, body in requests] == [64000] * 4
-    assert [row["request"]["max_output_tokens"] for row in map(json.loads, journal.path.read_text(
-        encoding="utf-8").splitlines()) if row["event"] == "request"] == [64000] * 4
-    assert all("reasoning" not in payload and payload["store"] is False for _, _, payload in requests)
+    responses_requests = requests[:4]
+    assert all(body["text"] == {"format": schema_format} for _, _, body in responses_requests)
+    assert [body["max_output_tokens"] for _, _, body in responses_requests] == [64000] * 4
+    assert all("reasoning" not in payload and payload["store"] is False for _, _, payload in responses_requests)
+    config = requests[4][2]["generationConfig"]
+    assert config == {"responseMimeType": "application/json", "responseJsonSchema": schema_format["schema"],
+                      "maxOutputTokens": 64000, "thinkingConfig": {"thinkingLevel": "HIGH"}}
+    recorded = [row["request"] for row in map(json.loads, journal.path.read_text(
+        encoding="utf-8").splitlines()) if row["event"] == "request"]
+    assert [body["max_output_tokens"] for body in recorded[:4]] == [64000] * 4
+    assert len(recorded) == 5 and recorded[-1]["generationConfig"] == config
 
 
 def test_repository_check_rejects_private_files_outside_user_data(monkeypatch, capsys):

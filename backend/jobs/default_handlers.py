@@ -1053,7 +1053,7 @@ def _active_llm_settings() -> LLMSettings | None:
     if not api_key:
         return None
     base_url = normalize_openai_base_url(
-        str(profile.get("base_url") or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1")
+        str(profile.get("base_url") or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"), profile
     )
     grading_model = str(profile.get("grading_model") or os.getenv("LLM_GRADING_MODEL") or "gpt-4o")
     return LLMSettings(
@@ -1064,9 +1064,10 @@ def _active_llm_settings() -> LLMSettings | None:
         config_model=str(content_profile.get("config_model") or os.getenv("LLM_CONFIG_MODEL") or grading_model),
         config_api_key=str(content_profile.get("config_api_key") or content_profile.get("api_key") or os.getenv("LLM_CONFIG_API_KEY") or api_key),
         config_base_url=normalize_openai_base_url(
-            str(content_profile.get("config_base_url") or content_profile.get("base_url") or os.getenv("LLM_CONFIG_BASE_URL") or base_url)
+            str(content_profile.get("config_base_url") or content_profile.get("base_url") or os.getenv("LLM_CONFIG_BASE_URL") or base_url), content_profile
         ),
         policy_profile=policy_overrides_from_profile(profile),
+        config_policy_profile=policy_overrides_from_profile(content_profile),
         grading_reasoning_effort=profile.get("reasoning_effort"),
         config_reasoning_effort=content_profile.get("reasoning_effort"),
     )

@@ -57,7 +57,7 @@ _TRACE_EVENT_TYPES = frozenset(
 _REQUEST_KINDS = frozenset(
     {"config_generation", "grading", "recognition", "tagging", "workspace"}
 )
-_PROTOCOLS = frozenset({"chat_completions", "responses"})
+_PROTOCOLS = frozenset({"chat_completions", "responses", "gemini", "anthropic"})
 _OUTCOMES = frozenset({"", "failure", "success"})
 _ERROR_CATEGORIES = frozenset(
     {

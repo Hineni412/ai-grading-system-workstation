@@ -24,7 +24,7 @@ def resolve_content_generation_settings() -> LLMSettings | None:
     return LLMSettings(
         api_key=api_key,
         base_url=normalize_openai_base_url(
-            str(profile.get("base_url") or "https://api.openai.com/v1")
+            str(profile.get("base_url") or "https://api.openai.com/v1"), profile
         ),
         ocr_model=str(profile.get("ocr_model") or grading_model),
         grading_model=grading_model,
@@ -35,7 +35,7 @@ def resolve_content_generation_settings() -> LLMSettings | None:
                 profile.get("config_base_url")
                 or profile.get("base_url")
                 or "https://api.openai.com/v1"
-            )
+            ), profile
         ),
         policy_profile=policy_overrides_from_profile(profile),
         config_reasoning_effort=profile.get("reasoning_effort"),

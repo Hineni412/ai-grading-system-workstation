@@ -12,6 +12,9 @@ class _ModelProfileModel(BaseModel):
 
 
 class ModelProfileUpdateRequest(_ModelProfileModel):
+    create_only: bool = False
+    provider_id: str | None = Field(default=None, max_length=32)
+    api_protocol: str | None = Field(default=None, max_length=32)
     base_url: str | None = Field(default=None, max_length=2048)
     api_key: str | None = Field(default=None, max_length=8192)
     ocr_model: str | None = Field(default=None, max_length=200)
@@ -37,6 +40,8 @@ class ModelProfileUpdateRequest(_ModelProfileModel):
 
 class ModelProfileResponse(_ModelProfileModel):
     name: str
+    provider_id: str
+    api_protocol: str
     base_url: str
     has_api_key: bool
     ocr_model: str
@@ -59,12 +64,20 @@ class ModelProfileResponse(_ModelProfileModel):
 class ModelTaskBinding(_ModelProfileModel):
     profile_name: str | None = Field(default=None, max_length=80)
     model: str = Field(default="", max_length=200)
-    reasoning_effort: ReasoningEffort | None = None
+    reasoning_effort: str | None = Field(default=None, max_length=40)
 
 
 class ModelTaskBindingsUpdateRequest(_ModelProfileModel):
     content_generation: ModelTaskBinding
     grading: ModelTaskBinding
+
+
+class ModelProviderPreset(_ModelProfileModel):
+    name: str
+    base_url: str
+    protocol: str
+    models: dict[str, list[ReasoningEffort]]
+    text_only_models: list[str] = Field(default_factory=list)
 
 
 class ModelProfileStateResponse(_ModelProfileModel):
@@ -79,6 +92,7 @@ class ModelProfileStateResponse(_ModelProfileModel):
         ModelTaskBinding,
     ]
     openai_reasoning_efforts: dict[str, list[ReasoningEffort]]
+    provider_presets: dict[str, ModelProviderPreset]
 
 
 class ModelExecutionStatusResponse(_ModelProfileModel):

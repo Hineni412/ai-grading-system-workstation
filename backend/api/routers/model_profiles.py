@@ -77,6 +77,7 @@ def get_model_profile_execution_status(
     "/{profile_name}",
     response_model=ModelProfileStateResponse,
     responses={
+        409: {"model": ErrorResponse, "description": "An account with this name already exists"},
         422: MODEL_PROFILE_ERROR_RESPONSES[422],
         503: MODEL_PROFILE_ERROR_RESPONSES[503],
     },
@@ -89,8 +90,10 @@ def upsert_model_profile(
     try:
         state = service.upsert(
             profile_name,
-            body.model_dump(exclude_unset=True),
+            body.model_dump(exclude_unset=True, exclude={"create_only"}), create_only=body.create_only,
         )
+    except FileExistsError as exc:
+        raise ApiError(409, "model_profile_conflict", "已有同名服务账号，请换一个名称。") from exc
     except ModelProfileInvalid as exc:
         raise ApiError(
             422,

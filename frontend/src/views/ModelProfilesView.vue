@@ -22,10 +22,12 @@ import {
 import {
   copyModelTaskBindings,
   MODEL_PROFILE_LIMITS,
+  PROTOCOL_LABELS,
   REASONING_EFFORT_LABELS,
   modelProfilesApi,
   type ModelExecutionStatus,
   type ModelProfile,
+  type ModelProtocol,
   type ModelProfileUpsertInput,
   type ModelTaskBindings,
   type ModelTaskKey,
@@ -42,6 +44,9 @@ const accountController = new AbortController()
 
 interface ModelProfileDraft {
   sourceName: string | null
+  providerId: string
+  protocol: ModelProtocol
+  relay: boolean
   name: string
   baseUrl: string
   apiKey: string
@@ -61,6 +66,10 @@ interface ModelProfileDraft {
 }
 
 const profilesStore = useModelProfilesStore()
+const providerLogos = import.meta.glob<string>('../assets/model-providers/*.svg', { eager: true, query: '?url', import: 'default' })
+function providerLogo(id: string): string | undefined {
+  return providerLogos[`../assets/model-providers/${id}.svg`]
+}
 const { confirm } = useConfirm()
 const formElement = ref<HTMLFormElement | null>(null)
 const nameInput = ref<HTMLInputElement | null>(null)
@@ -82,12 +91,37 @@ const taskRows = [
   },
 ] as const
 
+function taskAccount(task: ModelTaskKey) {
+  return profilesStore.profiles.find(profile => profile.name === taskBindingsDraft.value[task].profile_name)
+}
+
+function taskPreset(task: ModelTaskKey) {
+  return profilesStore.providerPresets[taskAccount(task)?.provider_id ?? '']
+}
+
 function reasoningOptions(task: ModelTaskKey): ReasoningEffort[] {
+  return taskPreset(task)?.models[taskBindingsDraft.value[task].model.trim()] ?? []
+}
+
+function chooseTaskModel(task: ModelTaskKey, value: unknown) {
   const binding = taskBindingsDraft.value[task]
-  const endpoint = profilesStore.profiles.find(profile => profile.name === binding.profile_name)?.base_url
-  if (!endpoint || !URL.canParse(endpoint) || new URL(endpoint).hostname !== 'api.openai.com') return []
-  const levels = profilesStore.openaiReasoningEfforts[binding.model.trim()]
-  return Array.isArray(levels) ? levels : []
+  binding.model = typeof value === 'string' ? value : ''
+  if (taskAccount(task)?.provider_id !== 'custom' && !reasoningOptions(task).some(level => level === binding.reasoning_effort)) {
+    binding.reasoning_effort = null
+  }
+  localError.value = ''
+}
+
+function chooseTaskAccount(task: ModelTaskKey, value: unknown) {
+  const binding = taskBindingsDraft.value[task]
+  const previous = taskAccount(task)
+  binding.profile_name = typeof value === 'string' ? value : null
+  const account = taskAccount(task)
+  if (!account || account.provider_id !== previous?.provider_id || account.provider_id === 'custom') {
+    binding.reasoning_effort = null
+    chooseTaskModel(task, (task === 'grading' ? account?.grading_model : account?.config_model)
+      || Object.keys(taskPreset(task)?.models ?? {})[0] || '')
+  }
 }
 
 function setReasoningEffort(task: ModelTaskKey, value: unknown): void {
@@ -111,6 +145,9 @@ let executionStatusController: AbortController | null = null
 
 const draft = reactive<ModelProfileDraft>({
   sourceName: null,
+  providerId: 'openai',
+  protocol: 'responses',
+  relay: false,
   name: '',
   baseUrl: '',
   apiKey: '',
@@ -129,24 +166,37 @@ const draft = reactive<ModelProfileDraft>({
   requestTimeoutSeconds: null,
 })
 
-function draftSnapshot(): string {
-  return JSON.stringify({
-    sourceName: draft.sourceName,
-    name: draft.name,
-    baseUrl: draft.baseUrl,
-    apiKey: draft.apiKey,
-    ocrModel: draft.ocrModel,
-    gradingModel: draft.gradingModel,
-    configBaseUrl: draft.configBaseUrl,
-    configApiKey: draft.configApiKey,
-  configModel: draft.configModel,
-  classTeacherModel: draft.classTeacherModel,
-    requestSpeedMode: draft.requestSpeedMode,
-    maxConcurrentRequests: draft.maxConcurrentRequests,
-    requestsPerMinute: draft.requestsPerMinute,
-    maxAutoRetries: draft.maxAutoRetries,
-    requestTimeoutSeconds: draft.requestTimeoutSeconds,
-  })
+const draftPreset = computed(() => profilesStore.providerPresets[draft.providerId])
+const relayAddress = ref('')
+function draftSnapshot(): string { return JSON.stringify(draft) }
+
+function suggestName(provider: string, relay: boolean): string {
+  const base = (profilesStore.providerPresets[provider]?.name ?? '自定义') + (relay ? ' · 中转' : '')
+  const names = new Set(profilesStore.profiles.map(profile => profile.name))
+  let suggestion = base
+  for (let suffix = 2; names.has(suggestion); suffix++) suggestion = base + ' ' + suffix
+  return suggestion
+}
+
+function chooseProvider(provider: string) {
+  const preset = profilesStore.providerPresets[provider]
+  if (!preset) return
+  const model = Object.keys(preset.models)[0] ?? ''
+  Object.assign(draft, { providerId: provider, protocol: preset.protocol, relay: false,
+    name: suggestName(provider, false), baseUrl: preset.base_url, apiKey: '',
+    ocrModel: model, gradingModel: model, configModel: model })
+  relayAddress.value = ''
+  localError.value = ''
+}
+
+function chooseChannel(relay: boolean) {
+  if (relay === draft.relay) return
+  if (!draft.sourceName && draft.name === suggestName(draft.providerId, draft.relay)) {
+    draft.name = suggestName(draft.providerId, relay)
+  }
+  if (draft.relay) relayAddress.value = draft.baseUrl
+  draft.baseUrl = relay ? relayAddress.value : draftPreset.value?.base_url ?? ''
+  draft.relay = relay
 }
 
 baseline.value = draftSnapshot()
@@ -255,8 +305,14 @@ async function loadExecutionStatus(
 }
 
 function applyProfile(profile: ModelProfile): void {
+  const official = profilesStore.providerPresets[profile.provider_id]?.base_url
+  const relay = !!official && profile.base_url.replace(/\/+$/, '') !== official
+  relayAddress.value = relay ? profile.base_url : ''
   Object.assign(draft, {
     sourceName: profile.name,
+    providerId: profile.provider_id,
+    protocol: profile.api_protocol,
+    relay,
     name: profile.name,
     baseUrl: profile.base_url,
     apiKey: '',
@@ -281,6 +337,9 @@ function applyProfile(profile: ModelProfile): void {
 function applyBlankProfile(): void {
   Object.assign(draft, {
     sourceName: null,
+    providerId: 'openai',
+    protocol: 'responses',
+    relay: false,
     name: '',
     baseUrl: '',
     apiKey: '',
@@ -315,7 +374,7 @@ async function saveTaskBindings(): Promise<void> {
   localError.value = ''
   for (const row of taskRows) {
     const effort = taskBindingsDraft.value[row.key].reasoning_effort
-    if (effort && !reasoningOptions(row.key).includes(effort)) {
+    if (effort && taskAccount(row.key)?.provider_id !== 'custom' && !reasoningOptions(row.key).some(level => level === effort)) {
       localError.value = `${row.title}所选服务或模型不支持 ${effort}。请选择可用档位或服务默认。`
       return
     }
@@ -354,6 +413,8 @@ async function beginNewProfile(): Promise<void> {
   drawerOpen.value = true
   profilesStore.selectProfile(null)
   applyBlankProfile()
+  chooseProvider('openai')
+  baseline.value = draftSnapshot()
   resetExecutionStatus()
   await nextTick()
   nameInput.value?.focus()
@@ -365,6 +426,8 @@ function toUpsertInput(): ModelProfileUpsertInput {
     draft.requestTimeoutSeconds as number | null | '' | undefined
   return {
     name: draft.name,
+    provider_id: draft.providerId,
+    api_protocol: draft.protocol,
     base_url: draft.baseUrl,
     api_key: draft.apiKey,
     ocr_model: draft.ocrModel,
@@ -393,12 +456,14 @@ async function saveProfile(): Promise<void> {
     localError.value = '新配置需要填写 API 密钥。'
     return
   }
+  const keepTaskEdits = bindingsDirty.value
   const saved = await profilesStore.saveProfile(
     draft.sourceName,
     toUpsertInput(),
   )
   if (saved) {
     applyProfile(saved)
+    if (!keepTaskEdits) taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
     drawerOpen.value = false
     void loadAccountStatuses()
   }
@@ -500,10 +565,23 @@ onBeforeUnmount(() => {
           <tbody>
             <tr v-for="row in taskRows" :key="row.key">
               <th scope="row"><div class="model-task-label"><span>{{ row.title }}</span><AppHelpTooltip :label="`${row.title}包含的任务`"><ul class="model-task-features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul></AppHelpTooltip></div></th>
-              <td><TSelect v-select-input :value="taskBindingsDraft[row.key].profile_name ?? undefined" placeholder="选择服务账号" @change="taskBindingsDraft[row.key].profile_name = typeof $event === 'string' ? $event : null" class="app-select" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"><TOption v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name" :label="profile.name" /></TSelect></td>
-              <td><input v-model="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !profilesStore.profiles.length" placeholder="填写模型名称"></td>
+              <td><TSelect v-select-input :value="taskBindingsDraft[row.key].profile_name ?? undefined" placeholder="选择服务账号" @change="chooseTaskAccount(row.key, $event)" class="app-select" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"><TOption v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name" :label="profile.name" /></TSelect></td>
               <td>
+                <TSelect v-if="taskAccount(row.key) && taskAccount(row.key)?.provider_id !== 'custom'" v-select-input
+                  :value="taskBindingsDraft[row.key].model || undefined" filterable creatable placeholder="选择模型"
+                  class="app-select" :aria-label="`${row.title}使用的模型`" :disabled="isBusy" @change="chooseTaskModel(row.key, $event)">
+                  <TOption v-for="model in Object.keys(taskPreset(row.key)?.models ?? {})" :key="model" :value="model" :label="model" />
+                  <TOption v-if="taskBindingsDraft[row.key].model && !taskPreset(row.key)?.models[taskBindingsDraft[row.key].model]" :value="taskBindingsDraft[row.key].model" :label="taskBindingsDraft[row.key].model" />
+                </TSelect>
+                <input v-else v-model.trim="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !taskAccount(row.key)" placeholder="填写模型名称">
+                <small v-if="taskPreset(row.key)?.text_only_models.includes(taskBindingsDraft[row.key].model)" class="model-limit-note">仅支持纯文字，带图任务无法使用。</small>
+              </td>
+              <td>
+                <input v-if="taskAccount(row.key)?.provider_id === 'custom'" class="app-input" :aria-label="`${row.title}的思考强度`"
+                  :value="taskBindingsDraft[row.key].reasoning_effort ?? ''" :disabled="isBusy" maxlength="40" placeholder="留空用服务默认"
+                  @input="taskBindingsDraft[row.key].reasoning_effort = ($event.target as HTMLInputElement).value.trim() || null">
                 <TSelect v-select-input
+                  v-else
                   :value="taskBindingsDraft[row.key].reasoning_effort ?? 'default'"
                   :aria-label="`${row.title}的思考强度`"
                   :disabled="isBusy || (!reasoningOptions(row.key).length && !taskBindingsDraft[row.key].reasoning_effort)"
@@ -523,6 +601,7 @@ onBeforeUnmount(() => {
           <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号" />
           <div v-for="profile in profilesStore.profiles" :key="profile.name" class="model-account-row">
             <div class="model-account-identity">
+              <img v-if="profile.provider_id !== 'custom'" class="provider-logo provider-logo--small" :src="providerLogo(profile.provider_id)" alt="">
               <strong>{{ profile.name }}</strong><span class="model-account-host">{{ hostname(profile.base_url) }}</span>
               <StatusBadge :tone="profile.has_api_key ? 'success' : 'warning'" :label="profile.has_api_key ? '密钥已保存' : '未保存密钥'" />
               <StatusBadge v-if="profile.name === profilesStore.activeProfileName" tone="neutral" label="默认" />
@@ -535,17 +614,50 @@ onBeforeUnmount(() => {
       </section>
     </div>
     <Sheet :open="drawerOpen" @update:open="closeDrawer">
-      <SheetContent class="settings-drawer" :aria-describedby="undefined" @interact-outside="event => { if (isBusy) event.preventDefault() }" @escape-key-down="event => { if (isBusy) event.preventDefault() }">
+      <SheetContent class="settings-drawer model-provider-drawer" :aria-describedby="undefined" @interact-outside="event => { if (isBusy) event.preventDefault() }" @escape-key-down="event => { if (isBusy) event.preventDefault() }">
         <SheetHeader class="settings-drawer__header"><SheetTitle>{{ isNew ? '添加服务' : '编辑服务' }}</SheetTitle></SheetHeader>
         <form ref="formElement" class="settings-drawer__form" @submit.prevent="saveProfile">
           <div class="settings-drawer__body">
-            <label class="settings-field"><span>名称</span><input ref="nameInput" v-model="draft.name" class="app-input" name="profile-name" :maxlength="MODEL_PROFILE_LIMITS.name" :readonly="!isNew" :disabled="isBusy" required></label>
+            <fieldset v-if="isNew" class="provider-picker">
+              <legend>服务商</legend>
+              <div class="provider-options">
+                <button v-for="(preset, id) in profilesStore.providerPresets" :key="id" type="button"
+                  class="provider-option" :aria-pressed="draft.providerId === id" :disabled="isBusy" @click="id !== draft.providerId && chooseProvider(id)">
+                  <img v-if="id !== 'custom'" :src="providerLogo(id)" alt="" class="provider-logo">
+                  <span v-else class="provider-custom-mark" aria-hidden="true">＋</span>
+                  <span>{{ preset.name }}</span>
+                </button>
+              </div>
+            </fieldset>
+            <div v-else class="provider-heading">
+              <img v-if="draft.providerId !== 'custom'" :src="providerLogo(draft.providerId)" class="provider-logo" alt="">
+              <strong>{{ draftPreset?.name }}</strong>
+            </div>
+            <label class="settings-field"><span>账号名称</span><input ref="nameInput" v-model="draft.name" class="app-input" name="profile-name" :maxlength="MODEL_PROFILE_LIMITS.name" :readonly="!isNew" :disabled="isBusy" required></label>
+            <div v-if="draft.providerId !== 'custom'" class="settings-field">
+              <span>连接渠道</span>
+              <div class="provider-channels">
+                <button type="button" :aria-pressed="!draft.relay" :disabled="isBusy" @click="chooseChannel(false)">官方直连</button>
+                <button type="button" :aria-pressed="draft.relay" :disabled="isBusy" @click="chooseChannel(true)">中转地址</button>
+              </div>
+            </div>
+            <label v-else class="settings-field"><span>接口格式</span>
+              <select v-model="draft.protocol" class="app-input" name="api-protocol" :disabled="isBusy">
+                <option v-for="(label, value) in PROTOCOL_LABELS" :key="value" :value="value">{{ label }}</option>
+              </select>
+            </label>
             <label class="settings-field">
-              <span id="model-service-address">地址</span>
-              <input v-model="draft.baseUrl" class="app-input" name="base-url" type="url" placeholder="https://api.example.com/v1" :maxlength="MODEL_PROFILE_LIMITS.url" :disabled="isBusy" aria-labelledby="model-service-address" aria-describedby="model-service-protocol" required>
-              <small id="model-service-protocol">服务地址需支持 Responses API。</small>
+              <span>{{ draft.providerId === 'custom' || draft.relay ? '基础地址（Base URL）' : '官方地址' }}</span>
+              <input v-model.trim="draft.baseUrl" class="app-input provider-url" name="base-url" type="url" placeholder="填写服务商提供的完整基础地址" :maxlength="MODEL_PROFILE_LIMITS.url" :disabled="isBusy" :readonly="draft.providerId !== 'custom' && !draft.relay" required>
+              <small v-if="draft.relay">请填支持 {{ PROTOCOL_LABELS[draft.protocol] }} 的中转地址，含版本前缀。若中转只提供其他格式，请选「自定义」。</small>
             </label>
             <label class="settings-field"><span>密钥</span><input v-model="draft.apiKey" class="app-input" name="api-key" type="password" autocomplete="new-password" :placeholder="draft.hasApiKey ? '已保存，留空不改' : '粘贴 API 密钥'" :maxlength="MODEL_PROFILE_LIMITS.apiKey" :disabled="isBusy" :required="isNew"></label>
+            <label v-if="isNew" class="settings-field"><span>默认模型</span>
+              <select v-if="draft.providerId !== 'custom'" v-model="draft.gradingModel" class="app-input" name="default-model" @change="draft.configModel = draft.ocrModel = draft.gradingModel">
+                <option v-for="model in Object.keys(draftPreset?.models ?? {})" :key="model" :value="model">{{ model }}</option>
+              </select>
+              <input v-else v-model.trim="draft.gradingModel" class="app-input" name="default-model" placeholder="填写服务商提供的模型 ID" :maxlength="MODEL_PROFILE_LIMITS.model" @input="draft.configModel = draft.ocrModel = ($event.target as HTMLInputElement).value.trim()">
+            </label>
             <details class="settings-disclosure"><summary>高级</summary><div class="model-advanced">
               <span class="settings-note">请求速度</span>
               <TRadio v-for="mode in (['automatic', 'conservative', 'custom'] as const)" :key="mode" class="settings-check" :checked="draft.requestSpeedMode === mode" @change="draft.requestSpeedMode = mode" name="request-speed-mode" :value="mode" :disabled="isBusy">{{ { automatic: '自动（推荐）', conservative: '保守', custom: '自定义' }[mode] }}</TRadio>

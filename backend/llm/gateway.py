@@ -15,6 +15,8 @@ from .execution import (
 )
 from .structured_output import LLMResponseFormatError, parse_strict_json, response_contract_error, response_validator
 from .pacing import LLMPacerRegistry
+from .provider_catalog import profile_protocol, profile_provider
+from .provider_wire import prepare_request, send_request
 from .policy import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     EXECUTION_SCOPE_PROFILE_FIELD,
@@ -155,7 +157,9 @@ class LLMGateway:
         _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> object:
-        protocol = LLMProtocol.RESPONSES
+        host = safe_endpoint_host(getattr(client, "base_url", "")) or self.endpoint_host
+        provider = profile_provider(self.profile, host)
+        protocol = profile_protocol(self.profile, provider)
         kind = LLMRequestKind(request_kind)
         logical_request_id = str(
             uuid.uuid4() if request_id is None else request_id
@@ -183,7 +187,7 @@ class LLMGateway:
         prepared_kwargs["max_output_tokens"] = DEFAULT_MAX_OUTPUT_TOKENS
         apply_reasoning_parameters(
             prepared_kwargs, model=model, effort=self.reasoning_effort,
-            host=safe_endpoint_host(getattr(client, "base_url", "")) or self.endpoint_host,
+            host=host, provider_id=self.profile.get("provider_id"),
         )
         try:
             request_shape = request_diagnostics(prepared_kwargs)
@@ -196,7 +200,7 @@ class LLMGateway:
                 "image_bytes_estimate": 0,
             }
 
-        payload = {**prepared_kwargs, "model": model, "timeout": request_timeout_seconds}
+        path, payload = prepare_request(provider, protocol, model, prepared_kwargs)
         if external_assistant:
             payload["extra_headers"] = {
                 **dict(payload.get("extra_headers") or {}),
@@ -265,7 +269,7 @@ class LLMGateway:
                 raise
             try:
                 execution_permit.mark_sent()
-                response = client.responses.create(**payload)
+                response = send_request(client, protocol, path, payload, request_timeout_seconds)
             except Exception as exc:
                 try:
                     category = classify_llm_error(exc)

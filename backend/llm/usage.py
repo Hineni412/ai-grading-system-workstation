@@ -195,6 +195,8 @@ def response_diagnostics(response: object) -> dict[str, object]:
         )
         if raw_reason is not None:
             finish_reason = str(raw_reason)
+    if not finish_reason and _optional_value(response, "provider_stop_reason") in ("STOP", "end_turn", "stop"):
+        finish_reason = "stop"
 
     text = _normalized_response_text(response)
     normalized_reason = finish_reason.strip().lower()

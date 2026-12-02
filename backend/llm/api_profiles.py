@@ -9,11 +9,11 @@ import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 from backend.llm import policy_overrides_from_profile
-from backend.llm.policy import ReasoningEffort, supported_reasoning_efforts
-from backend.llm.trace import safe_endpoint_host
+from backend.llm.provider_catalog import PROVIDERS, accepts_effort, profile_provider
+from backend.llm.transport import normalize_openai_base_url
 
 _DEPRECATED_OBJECTIVE_PROFILE_KEYS = {
     "objective_timeout",
@@ -202,7 +202,7 @@ def _validated_task_bindings(data: Any) -> dict[str, dict[str, str]]:
         }
         effort = value.get("reasoning_effort")
         if effort is not None:
-            if not isinstance(effort, str) or effort not in get_args(ReasoningEffort):
+            if not isinstance(effort, str) or not effort.strip() or len(effort) > 40 or not effort.isprintable():
                 raise ValueError("Model task reasoning effort is invalid")
             normalized[str(task)]["reasoning_effort"] = effort
     return normalized
@@ -294,9 +294,12 @@ class ApiProfileStore:
         effort = binding.get("reasoning_effort")
         if (
             profile_name == str(selected.get("name") or "").strip()
-            and effort in supported_reasoning_efforts(safe_endpoint_host(selected.get("base_url")), model)
+            and effort and accepts_effort(selected, model, effort)
         ):
             result["reasoning_effort"] = effort
+            if profile_provider(selected) == "custom" and not selected.get("provider_id"):
+                result["base_url"] = normalize_openai_base_url(result.get("base_url"))
+                result["provider_id"] = "custom"
         if task == "content_generation":
             result.update({
                 "config_base_url": result.get("base_url"),
@@ -444,6 +447,7 @@ class ApiProfileStore:
         *,
         preserve_nonempty_keys: Iterable[str] = (),
         required_nonempty_keys_on_create: Iterable[str] = (),
+        create_only: bool = False,
     ) -> tuple[dict[str, Any], bool]:
         """Atomically merge allowed updates into one named profile."""
         normalized_name = str(profile_name)
@@ -456,6 +460,8 @@ class ApiProfileStore:
             profile_index: int | None = None
             for index, item in enumerate(profiles):
                 if item.get("name") == normalized_name:
+                    if create_only:
+                        raise FileExistsError(normalized_name)
                     profile = dict(item)
                     profile_index = index
                     created = False
@@ -473,13 +479,28 @@ class ApiProfileStore:
                     continue
                 profile[normalized_key] = value
             profile["name"] = normalized_name
+            preset = PROVIDERS.get(profile.get("provider_id"))
+            if preset is not None:
+                if not profile.get("base_url"):
+                    if not preset["base_url"]:
+                        raise ValueError("自定义服务需要填写基础地址。")
+                    profile["base_url"] = preset["base_url"]
+                if created and preset["models"]:
+                    default_model = next(iter(preset["models"]))
+                    for field in ("grading_model", "ocr_model", "config_model"):
+                        if not profile.get(field):
+                            profile[field] = default_model
             if created and any(
                 _is_blank(profile.get(key))
                 for key in required_on_create
             ):
-                raise ValueError("Required profile value is missing")
+                raise ValueError("新建服务账号需要填写 API 密钥。")
             if profile_index is None:
-                profiles.append(profile)
+                # The last entry is the fallback for tasks without explicit bindings.
+                if create_only and profiles:
+                    profiles.insert(len(profiles) - 1, profile)
+                else:
+                    profiles.append(profile)
             else:
                 profiles[profile_index] = profile
             _atomic_write_profiles(self.path, profiles)
@@ -578,6 +599,10 @@ def get_objective_replacement_config_from_profile(profile: dict[str, Any]) -> di
 
 def get_objective_api_config() -> dict[str, Any]:
     profile = active_api_profile(get_api_profile_store().load())
+    # This legacy channel has its own endpoint and credentials.
+    policy = policy_overrides_from_profile(profile)
+    policy.pop("provider_id", None)
+    policy.pop("api_protocol", None)
 
     return {
         "base_url": profile.get("objective_base_url") or os.getenv("LLM_OBJECTIVE_BASE_URL", ""),
@@ -585,5 +610,5 @@ def get_objective_api_config() -> dict[str, Any]:
         "model": profile.get("objective_model") or os.getenv("LLM_OBJECTIVE_MODEL", ""),
         "temperature": float(profile.get("objective_temperature", 0.0)),
         "enabled": bool(profile.get("objective_enabled", False)),
-        "policy_profile": policy_overrides_from_profile(profile),
+        "policy_profile": policy,
     }

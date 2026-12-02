@@ -134,7 +134,9 @@ API 通过 `backend/api/` 的路由、契约和服务连接领域模块。旧页
 
 ## 模型与文档通道
 
-`backend/llm/policy.py` 定义请求种类、超时、限速、有限重试和已支持的 OpenAI 推理档位。`backend/llm/gateway.py` 向配置的服务地址发送 Responses API 请求，统一执行发送前停止检查和实际尝试编号，并按 `backend/llm/errors.py` 的失败分类执行已授权重试。所有服务地址使用同一请求协议。每个模型任务在发送前提供严格 JSON Schema，共享出口统一发送 `text.format.strict=true` 和 `max_output_tokens=64000`。本机按发送的结构核验首返；格式不合格时保留调用记录，由业务入口处理失败或复核。OpenAI 官方已支持的模型可发送所选推理档位。题库分析的原返回由业务回执保存，逐题资料的采用结果由题库记录。模型配置保存本机服务目标、密钥和执行参数。任务绑定保存模型与可选思考强度，批改运行指纹纳入明确选定的档位。密钥不进入业务导出、文档或 Git。
+考试与题库共用 `backend/llm/gateway.py`。任务提供严格 JSON Schema，共享出口执行停止检查、限速、实际尝试编号和已授权重试。`backend/llm/provider_catalog.py` 向设置页和发送端提供官方地址、接口格式、预置型号和思考档位。`backend/llm/provider_wire.py` 将任务的文字、图片、结构和 64,000 token 输出上限写成 Responses、Chat Completions、Gemini generateContent 或 Claude Messages 参数，并统一读取返回正文、状态与用量。同协议中转沿用所选服务商的请求写法和显式地址前缀。DeepSeek 按其 Responses 接口声明结构，Claude 未支持的数值范围等约束在请求中附文字说明。本机始终用业务原始结构核验首个回复，失败交回原有业务处理和回执流程。
+
+模型账号保存本机服务目标、接口选择、密钥和执行参数。每类任务绑定账号、模型与可选思考强度。批改运行指纹纳入明确选定的档位。尚未记录服务商的账号兼容原 Responses 请求和地址前缀。题库分析的原返回由业务回执保存，逐题资料的采用结果由题库记录。密钥不进入业务导出、文档或 Git。
 
 外部对话式助手使用 `backend/llm/external_assistant.py` 的本机通道；`tools/assistant_tasks.py` 提供接题与回填。通道不启动模型、不登录账号、不转发真实 API；请求和回执保存在受控任务目录，结果回到原题库分析或阅卷流程校验。操作见[外部助手说明](docs/maintenance/assistant-operations.md)。
 

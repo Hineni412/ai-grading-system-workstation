@@ -66,6 +66,7 @@ class LLMSettings:
     policy_profile: Mapping[str, object] | None = None
     grading_reasoning_effort: str | None = None
     config_reasoning_effort: str | None = None
+    config_policy_profile: Mapping[str, object] | None = None
 
 
 class LLMOutputTruncatedError(ValueError):
@@ -104,10 +105,11 @@ class LLMClient:
         trace_sink_factory=_default_trace_sink,
     ) -> None:
         self.settings = settings
-        self.client = _create_openai_client(settings.api_key, settings.base_url)
+        gateway_profile = dict(settings.policy_profile or {})
+        config_profile = settings.config_policy_profile if settings.config_policy_profile is not None else gateway_profile
+        self.client = _create_openai_client(settings.api_key, settings.base_url, gateway_profile)
         config_api_key = settings.config_api_key or settings.api_key
         config_base_url = settings.config_base_url or settings.base_url
-        gateway_profile = dict(settings.policy_profile or {})
         self.gateway = gateway_factory(
             profile=gateway_profile,
             config_key=_gateway_config_key(settings.api_key, settings.base_url),
@@ -118,15 +120,15 @@ class LLMClient:
         )
         same_connection = (
             config_api_key == settings.api_key
-            and normalize_openai_base_url(config_base_url) == normalize_openai_base_url(settings.base_url)
+            and normalize_openai_base_url(config_base_url, config_profile) == normalize_openai_base_url(settings.base_url, gateway_profile)
         )
         self.config_client = (
-            self.client if same_connection else _create_openai_client(config_api_key, config_base_url)
+            self.client if same_connection else _create_openai_client(config_api_key, config_base_url, config_profile)
         )
         self.config_gateway = self.gateway
-        if not same_connection or settings.config_reasoning_effort != settings.grading_reasoning_effort:
+        if not same_connection or config_profile != gateway_profile or settings.config_reasoning_effort != settings.grading_reasoning_effort:
             self.config_gateway = gateway_factory(
-                profile=gateway_profile,
+                profile=config_profile,
                 config_key=_gateway_config_key(config_api_key, config_base_url),
                 usage_sink=usage_sink_factory(),
                 trace_sink=trace_sink_factory(),
@@ -427,8 +429,8 @@ def _visual_response_input(
     return messages
 
 
-def _create_openai_client(api_key: str, base_url: str) -> OpenAI:
-    return _shared_create_openai_client(api_key, base_url)
+def _create_openai_client(api_key: str, base_url: str, profile: Mapping | None = None) -> OpenAI:
+    return _shared_create_openai_client(api_key, base_url, profile=profile)
 
 
 def _gateway_config_key(api_key: str, base_url: str) -> str:
@@ -453,8 +455,8 @@ def _to_data_url(
     return f"data:{mime_type};base64,{encoded}"
 
 
-def normalize_openai_base_url(base_url: str) -> str:
-    return _shared_normalize_openai_base_url(base_url)
+def normalize_openai_base_url(base_url: str, profile: Mapping | None = None) -> str:
+    return _shared_normalize_openai_base_url(base_url, profile)
 
 
 def _compress_image_for_api(image_bytes: bytes) -> bytes:

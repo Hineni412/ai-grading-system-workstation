@@ -7,6 +7,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Literal
 
+from .provider_catalog import LLMProtocol, OPENAI_MODELS, PROVIDERS
+
 from .execution import (
     execution_scope_key,
     execution_snapshot_from_profile,
@@ -29,23 +31,8 @@ class LLMRequestKind(str, Enum):
     ASSEMBLY = "assembly"
 
 
-class LLMProtocol(str, Enum):
-    RESPONSES = "responses"
-
-
-ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
-_REASONING_LEVELS: tuple[ReasoningEffort, ...] = (
-    "low", "medium", "high", "xhigh", "max",
-)
-OPENAI_REASONING_EFFORTS = MappingProxyType({
-    "gpt-6.2-astra": _REASONING_LEVELS,
-    "gpt-6.2-sol": _REASONING_LEVELS,
-    "gpt-6.1-sol": _REASONING_LEVELS,
-    "gpt-6.1-terra": ("none", *_REASONING_LEVELS),
-    "gpt-6-astra": _REASONING_LEVELS,
-    "gpt-6-sol": ("none", *_REASONING_LEVELS),
-    "gpt-6-luna": ("none", *_REASONING_LEVELS),
-})
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+OPENAI_REASONING_EFFORTS = MappingProxyType(OPENAI_MODELS)
 
 
 def supported_reasoning_efforts(host: str, model: str) -> tuple[ReasoningEffort, ...]:
@@ -56,20 +43,21 @@ def supported_reasoning_efforts(host: str, model: str) -> tuple[ReasoningEffort,
 
 def apply_reasoning_parameters(
     payload: dict[str, object], *,
-    host: str, model: str, effort: str | None,
+    host: str, model: str, effort: str | None, provider_id: str | None = None,
 ) -> None:
     """Apply the documented parameter contract before recording or sending."""
-    supported = supported_reasoning_efforts(host, model)
-    if not supported:
+    provider = provider_id or ("openai" if host == "api.openai.com" else "")
+    if not provider:
         return
-    if effort and effort not in supported:
+    supported = PROVIDERS[provider]["models"].get(model, ())
+    if effort and provider != "custom" and effort not in supported:
         raise LLMPolicyError("当前模型不支持所选思考强度")
     existing = payload.get("reasoning")
     reasoning = dict(existing) if isinstance(existing, Mapping) else {}
     if effort:
         reasoning["effort"] = effort
         payload["reasoning"] = reasoning
-    if reasoning.get("effort") == "none":
+    if provider == "custom" or not supported or reasoning.get("effort") == "none":
         return
     for key in ("temperature", "top_p", "top_logprobs"):
         payload.pop(key, None)
@@ -261,6 +249,7 @@ def policy_overrides_from_profile(
         or field in _EXECUTION_PROFILE_FIELDS
         or field == MAX_AUTO_RETRIES_PROFILE_FIELD
         or field == REQUEST_TIMEOUT_PROFILE_FIELD
+        or field in {"provider_id", "api_protocol"}
     }
     overrides[EXECUTION_SCOPE_PROFILE_FIELD] = execution_scope_key(values)
     return overrides

@@ -207,7 +207,7 @@ class AITaggingService:
             saved_model = str(getattr(saved_settings, "config_model", "") or "").strip()
             if saved_model:
                 self.model = saved_model
-            saved_policy_profile = getattr(saved_settings, "policy_profile", None)
+            saved_policy_profile = getattr(saved_settings, "config_policy_profile", None) or getattr(saved_settings, "policy_profile", None)
             if isinstance(saved_policy_profile, Mapping):
                 self._tagging_policy_profile = dict(saved_policy_profile)
             self._tagging_reasoning_effort = getattr(saved_settings, "config_reasoning_effort", None)
@@ -1783,12 +1783,12 @@ def _llm_settings_from_profile() -> LLMSettings | None:
     grading_model = str(profile.get("grading_model") or DEFAULT_TAGGING_MODEL)
     return LLMSettings(
         api_key=api_key,
-        base_url=normalize_openai_base_url(str(profile.get("base_url") or "https://api.openai.com/v1")),
+        base_url=normalize_openai_base_url(str(profile.get("base_url") or "https://api.openai.com/v1"), profile),
         ocr_model=str(profile.get("ocr_model") or grading_model),
         grading_model=grading_model,
         config_model=str(profile.get("config_model") or DEFAULT_TAGGING_MODEL),
         config_api_key=config_api_key,
-        config_base_url=normalize_openai_base_url(str(profile.get("config_base_url") or profile.get("base_url") or "https://api.openai.com/v1")),
+        config_base_url=normalize_openai_base_url(str(profile.get("config_base_url") or profile.get("base_url") or "https://api.openai.com/v1"), profile),
         policy_profile=policy_overrides_from_profile(profile),
         config_reasoning_effort=profile.get("reasoning_effort"),
     )

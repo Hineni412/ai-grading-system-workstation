@@ -18,14 +18,16 @@ from backend.llm.policy import (
     OPENAI_REASONING_EFFORTS,
     REQUEST_TIMEOUT_MAX,
     REQUEST_TIMEOUT_MIN,
-    supported_reasoning_efforts,
 )
-from backend.llm.trace import safe_endpoint_host
+from backend.llm.provider_catalog import LLMProtocol, PROVIDERS, accepts_effort, profile_protocol, profile_provider
+from backend.llm.transport import normalize_openai_base_url
 
 _PROFILE_NAME_PATTERN = re.compile(r"^[^\x00-\x1f\x7f/\\]{1,80}$")
 _EDITABLE_FIELDS = frozenset(
     {
         "base_url",
+        "provider_id",
+        "api_protocol",
         "api_key",
         "ocr_model",
         "grading_model",
@@ -95,6 +97,7 @@ class ModelProfileService:
             "active_profile": public_profiles[-1] if public_profiles else None,
             "task_bindings": self._public_task_bindings(profiles),
             "openai_reasoning_efforts": dict(OPENAI_REASONING_EFFORTS),
+            "provider_presets": PROVIDERS,
         }
 
     def update_task_bindings(
@@ -117,8 +120,7 @@ class ModelProfileService:
             normalized[task] = {"profile_name": profile_name, "model": model}
             effort = value.get("reasoning_effort")
             if effort is not None:
-                host = safe_endpoint_host(profiles_by_name[profile_name].get("base_url"))
-                if not isinstance(effort, str) or effort not in supported_reasoning_efforts(host, model):
+                if not isinstance(effort, str) or not accepts_effort(profiles_by_name[profile_name], model, effort):
                     raise ModelProfileInvalid("所选服务或模型不支持此思考强度，请选择服务默认或可用档位。")
                 normalized[task]["reasoning_effort"] = effort
         self.store.replace_task_bindings(normalized)
@@ -155,6 +157,7 @@ class ModelProfileService:
         self,
         profile_name: str,
         updates: Mapping[str, Any],
+        *, create_only: bool = False,
     ) -> dict[str, Any]:
         name = _validated_profile_name(profile_name)
         normalized_updates = _validated_updates(updates)
@@ -164,11 +167,10 @@ class ModelProfileService:
                 normalized_updates,
                 preserve_nonempty_keys=_SECRET_FIELDS,
                 required_nonempty_keys_on_create=("api_key",),
+                create_only=create_only,
             )
         except ValueError as exc:
-            raise ModelProfileInvalid(
-                "A new model profile requires an API key"
-            ) from exc
+            raise ModelProfileInvalid(str(exc)) from exc
         return self.list_state()
 
     def activate(self, profile_name: str) -> dict[str, Any]:
@@ -266,6 +268,14 @@ def _validated_updates(values: Mapping[str, Any]) -> dict[str, Any]:
         value = str(raw_value).strip()
         if field_name in _ENDPOINT_FIELDS:
             updates[field_name] = _validated_endpoint(value)
+        elif field_name == "provider_id":
+            if value not in PROVIDERS:
+                raise ModelProfileInvalid("请选择已提供的服务商或自定义。")
+            updates[field_name] = value
+        elif field_name == "api_protocol":
+            if value not in {p.value for p in LLMProtocol}:
+                raise ModelProfileInvalid("请选择服务地址提供的接口格式。")
+            updates[field_name] = value
         elif field_name in _MODEL_FIELDS:
             if len(value) > _MAX_MODEL_LENGTH:
                 raise ModelProfileInvalid("Model name is too long")
@@ -354,13 +364,16 @@ def _validated_endpoint(value: str) -> str:
 
 def _public_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
     execution = execution_snapshot_from_profile(profile)
+    provider = profile_provider(profile)
     return {
         "name": _clean_existing_text(profile.get("name")),
-        "base_url": _public_endpoint(profile.get("base_url")),
+        "provider_id": provider,
+        "api_protocol": profile_protocol(profile, provider).value,
+        "base_url": normalize_openai_base_url(_public_endpoint(profile.get("base_url")), profile),
         "has_api_key": _has_nonempty_value(profile.get("api_key")),
         "ocr_model": _clean_existing_text(profile.get("ocr_model")),
         "grading_model": _clean_existing_text(profile.get("grading_model")),
-        "config_base_url": _public_endpoint(profile.get("config_base_url")),
+        "config_base_url": normalize_openai_base_url(_public_endpoint(profile.get("config_base_url")), profile),
         "has_config_api_key": _has_nonempty_value(profile.get("config_api_key")),
         "config_model": _clean_existing_text(profile.get("config_model")),
         "class_teacher_model": _clean_existing_text(

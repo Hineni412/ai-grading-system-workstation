@@ -292,6 +292,13 @@ def sanitize_request_payload(
         if child is None or isinstance(child, (bool, int, float)):
             return child
         if isinstance(child, Mapping):
+            inline = child.get("inlineData")
+            if isinstance(inline, Mapping) and isinstance(inline.get("data"), str):
+                url = f"data:{inline.get('mimeType', 'application/octet-stream')};base64,{inline['data']}"
+                return {"inlineData": walk(url, depth=depth + 1, attachment_context=True)}
+            if child.get("type") == "base64" and isinstance(child.get("data"), str):
+                url = f"data:{child.get('media_type', 'application/octet-stream')};base64,{child['data']}"
+                return walk(url, depth=depth + 1, attachment_context=True)
             item_type = _sanitize_text(child.get("type") or purpose)[:80]
             container_is_attachment = _compact_key(item_type) in {
                 "attachment",
@@ -375,7 +382,11 @@ def _member(source: object, name: str) -> object | None:
 
 def _requested_reasoning_effort(payload: Mapping[str, object]) -> str:
     value = _member(payload.get("reasoning"), "effort") or payload.get("reasoning_effort")
-    if isinstance(value, str) and value in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+    value = value or _member(payload.get("output_config"), "effort")
+    if not value:
+        level = _member(_member(payload.get("generationConfig"), "thinkingConfig"), "thinkingLevel")
+        value = level.lower() if isinstance(level, str) and level in {"MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"} else level
+    if isinstance(value, str) and 0 < len(value) <= 40 and value.isprintable():
         return value
     return ""
 

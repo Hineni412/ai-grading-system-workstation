@@ -19,9 +19,9 @@ from .usage import JsonlUsageSink
 _GATEWAY_CONFIG_SALT = "ai-grading-llm-gateway-config-v1"
 
 
-def normalize_openai_base_url(base_url: str) -> str:
+def normalize_openai_base_url(base_url: str, profile: Mapping | None = None) -> str:
     value = str(base_url or "").strip().rstrip("/")
-    if not value:
+    if not value or (profile or {}).get("provider_id"):
         return value
     parsed = urlparse(value)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -47,12 +47,13 @@ def create_openai_client(
     base_url: str,
     *,
     client_factory=None,
+    profile: Mapping | None = None,
 ) -> object:
     if client_factory is None:
         from openai import OpenAI
 
         client_factory = OpenAI
-    normalized_base_url = normalize_openai_base_url(base_url)
+    normalized_base_url = normalize_openai_base_url(base_url, profile)
     kwargs: dict[str, object] = {
         "api_key": str(api_key or "").strip(),
         "timeout": 120.0,
@@ -92,7 +93,7 @@ class LLMProtocolAdapter:
         self.client = (
             client
             if client is not None
-            else create_openai_client(api_key, base_url)
+            else create_openai_client(api_key, base_url, profile=policy_profile)
         )
         self.gateway = gateway_factory(
             profile=dict(policy_profile or {}),
