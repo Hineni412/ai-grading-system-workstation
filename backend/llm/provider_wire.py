@@ -122,7 +122,7 @@ def prepare_request(provider: str, protocol: LLMProtocol, model: str, payload: d
         if system:
             body["system"] = system
         return "/messages", body
-    limit_field = "max_tokens" if provider in {"zhipu", "qianfan"} else "max_completion_tokens"
+    limit_field = "max_tokens" if provider == "zhipu" else "max_completion_tokens"
     body = {"model": model, "messages": messages, limit_field: maximum}
     if preset.get("schema_in_prompt"):
         schema_text = json.dumps(fmt["schema"], ensure_ascii=False, separators=(",", ":"))
@@ -137,9 +137,7 @@ def prepare_request(provider: str, protocol: LLMProtocol, model: str, payload: d
         if any(part["type"] != "text" for part in system):
             raise ValueError("该服务的系统说明仅支持文字，请求未发送。")
         messages.insert(0, {"role": "system", "content": "\n\n".join(part["text"] for part in system)})
-    if provider == "qianfan" and effort == "none":
-        body["thinking"] = {"type": "disabled"}
-    elif effort:
+    if effort:
         body["reasoning_effort"] = effort
     return "/chat/completions", body
 

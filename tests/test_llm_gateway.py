@@ -356,6 +356,9 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
         qwen = native_client("qwen", "qwen4-max", "https://relay.example/qwen/v1")
         with pytest.raises(ValueError, match="带图请求未发送"):
             qwen.json_from_images_once("TEST-image", [b"sample"], response_format=schema_format)
+        retired = native_client("qianfan", "TEST-old-model", "https://relay.example/retired/v2")
+        with pytest.raises(ValueError, match="服务商预置已移除.*请求未发送"):
+            retired.json_from_text_once("TEST-retired", response_format=schema_format)
         glm = native_client("zhipu", "glm-5.4", "https://relay.example/glm/v4")
         with pytest.raises(llm_client.LLMResponseFormatError, match="严格 JSON"):
             glm.json_from_images_once("TEST-image", [b"sample"], response_format=schema_format)

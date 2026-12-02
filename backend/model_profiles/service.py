@@ -365,6 +365,8 @@ def _validated_endpoint(value: str) -> str:
 def _public_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
     execution = execution_snapshot_from_profile(profile)
     provider = profile_provider(profile)
+    if provider not in PROVIDERS:
+        provider = "custom"
     return {
         "name": _clean_existing_text(profile.get("name")),
         "provider_id": provider,

@@ -76,12 +76,6 @@ PROVIDERS = {
         "name": "腾讯混元", "base_url": "https://tokenhub.tencentmaas.com/v1", "protocol": "chat_completions",
         "models": {"hy4": ("no_think", "high"), "hy4-flash": ("no_think", "high")},
     },
-    "qianfan": {
-        "name": "百度千帆 · 文心", "base_url": "https://qianfan.baidubce.com/v2", "protocol": "chat_completions",
-        "models": {"ernie-5.5-flash-preview": ("none", *STANDARD),
-                   "ernie-light-dt-1.0": ("none", "low", "high", "max")},
-        "schema_text_only": True,
-    },
     "grok": {
         "name": "xAI · Grok", "base_url": "https://api.x.ai/v1", "protocol": "responses",
         "models": {"grok-4.7": EXTENDED, "grok-4.6": EXTENDED},
@@ -104,12 +98,16 @@ def profile_provider(profile: Mapping, host: str = "") -> str:
 
 def profile_protocol(profile: Mapping, provider: str) -> LLMProtocol:
     if provider == "custom":
-        return LLMProtocol(profile.get("api_protocol") or "responses")
-    return LLMProtocol(PROVIDERS[provider]["protocol"])
+        default = LLMProtocol.CHAT if profile.get("provider_id") == "qianfan" else LLMProtocol.RESPONSES
+        return LLMProtocol(profile.get("api_protocol") or default)
+    preset = PROVIDERS.get(provider)
+    if preset is None:
+        raise ValueError("此账号的服务商预置已移除，请在「AI 服务」中为任务选择其他账号。请求未发送。")
+    return LLMProtocol(preset["protocol"])
 
 
 def accepts_effort(profile: Mapping, model: str, effort: str) -> bool:
     provider = profile_provider(profile)
-    if provider == "custom":
+    if provider == "custom" or provider not in PROVIDERS:
         return bool(effort.strip()) and len(effort) <= 40 and effort.isprintable()
     return effort in PROVIDERS[provider]["models"].get(model, ())
