@@ -14,7 +14,6 @@
 .student-import-trigger { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .student-pagination { display: flex; justify-content: flex-end; align-items: center; gap: 8px; border-top: 1px solid var(--color-border-subtle); padding: 6px 12px; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .student-danger { border-top: 1px solid var(--color-border-subtle); padding-top: 14px; margin-top: 5px; display: grid; gap: 10px; justify-items: start; }
-.student-danger h3 { font-size: var(--font-size-caption); color: var(--color-text-muted); margin: 0; }
 .student-danger p { font-size: var(--font-size-caption); line-height: 1.7; margin: 0; color: var(--color-text-secondary); }
 .app-dialog.student-import-dialog { width: min(760px, calc(100vw - 2 * var(--space-5))); --app-control-height: var(--control-height-small); --app-control-padding: 11px; --app-control-font: var(--font-size-caption); }
 .student-import-dialog .app-input.app-input.app-input { min-height: var(--control-height-small); height: var(--control-height-small); padding: 0 10px; font-size: var(--font-size-caption); }
@@ -28,14 +27,11 @@
 .student-import__preview thead { position: sticky; top: 0; background: var(--color-bg-surface); }
 .student-import__preview td { max-width: 180px; overflow-wrap: anywhere; }
 .app-dialog.student-edit-dialog { width: min(440px, calc(100vw - 2 * var(--space-5))); --app-control-height: var(--control-height-small); --app-control-padding: 11px; --app-control-font: var(--font-size-dense); }
-.student-edit-dialog .app-dialog__body { padding: 14px 16px; }
-.student-edit-dialog .app-dialog__header { padding: 12px 16px; }
-.student-edit-dialog .app-dialog__footer { padding: 12px 16px; border-top: 1px solid var(--color-border-subtle); }
 .student-edit-dialog__form { display: grid; gap: 14px; }
 .student-edit-dialog__fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .student-edit-dialog__name { grid-column: 1 / -1; }
 .student-edit-dialog .app-input.app-input.app-input { --app-control-height: var(--control-height-default); min-height: var(--control-height-default); height: var(--control-height-default); padding: 0 10px; font-size: var(--font-size-dense); }
 .student-edit-dialog .app-dialog__footer .app-button { --app-control-height: var(--control-height-default); --app-control-padding: 14px; --app-control-font: var(--font-size-dense); }
-.student-edit-dialog .student-danger { margin-top: 0; padding-top: 12px; gap: 8px; }
+.student-edit-dialog .student-danger { border: 0; margin: 0; padding: 0; gap: var(--space-2); }
 .student-edit-dialog .student-danger .settings-field { width: 100%; }
 @media (max-width: 360px) { .student-edit-dialog__fields { grid-template-columns: minmax(0, 1fr); } }

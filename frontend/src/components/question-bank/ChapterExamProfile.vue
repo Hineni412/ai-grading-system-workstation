@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { preferredScrollBehavior } from '../../lib/utils'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { examPickerKey } from '../../composables/useSessionSwitch'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
@@ -42,6 +43,7 @@ const masteryStore = useMasteryOverviewStore()
 const profile = ref<ChapterExamProfile | null>(null)
 const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const errorMessage = ref('')
+const examPicker = inject(examPickerKey, ref(false))
 let controller: AbortController | null = null
 const scrollEl = ref<HTMLElement | null>(null)
 const drawerOpen = ref(false)
@@ -464,16 +466,20 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
     v-if="!scope.selectedVolumeId"
     kind="empty"
     title="请先选择教学学期"
-    description="在左侧栏“当前考试”中选择教学学期。"
-  />
+    description="按教学学期查看各章在期中、期末卷中的出题情况。"
+  ><template #actions><AppButton @click="examPicker = true">选择教学学期</AppButton></template></StatePanel>
   <StatePanel v-else-if="loadState === 'loading' && !profile" kind="loading" title="正在统计本册期中与期末卷…" />
   <StatePanel
-    v-else-if="loadState === 'error' && !profile"
+    v-else-if="loadState === 'error' && !profile?.chapters.length"
     kind="error"
     :title="errorMessage"
     retry-label="重新加载"
     @retry="loadProfile"
   />
+  <StatePanel v-else-if="loadState === 'ready' && profile && !profile.chapters.length" kind="empty"
+    title="本学期没有可展示的章节" description="可切换教学学期，查看其他册别的章节考情。">
+    <template #actions><AppButton @click="examPicker = true">切换教学学期</AppButton></template>
+  </StatePanel>
   <div v-else-if="profile" class="chapter-exam qb-browse-pane">
     <header class="cep-head">
       <nav class="cep-chapters" aria-label="教材章节">

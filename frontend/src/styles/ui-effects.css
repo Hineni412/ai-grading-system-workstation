@@ -69,29 +69,6 @@
   transform: none;
 }
 
-/* 原生进度条沿用各页面的填充色，流光只在任务运行时显示。 */
-@media screen and (prefers-reduced-motion: no-preference) {
-  :is(.scan-progress, .config-source__progress, .taxonomy-review__suggestion-progress) progress {
-    --progress-stripe: linear-gradient(115deg, transparent 35%, var(--fx-shimmer-stripe) 50%, transparent 65%);
-  }
-  :is(.scan-progress, .config-source__progress, .taxonomy-review__suggestion-progress) progress::-webkit-progress-value {
-    background-image: var(--progress-stripe);
-    background-size: 220% 100%;
-    animation: fx-progress-shimmer 3s linear infinite;
-  }
-  :is(.scan-progress, .config-source__progress, .taxonomy-review__suggestion-progress) progress::-moz-progress-bar {
-    background-image: var(--progress-stripe);
-    background-size: 220% 100%;
-    animation: fx-progress-shimmer 3s linear infinite;
-  }
-}
-
-@keyframes fx-progress-shimmer {
-  from { background-position: 220% 0; }
-  to { background-position: -120% 0; }
-}
-
-
 /* ===== 可点击卡片：hover 阴影加深（不做 translateY，仅限支持悬停的设备） ===== */
 
 .qb-question-card,

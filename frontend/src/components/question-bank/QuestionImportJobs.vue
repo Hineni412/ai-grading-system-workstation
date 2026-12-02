@@ -4,7 +4,6 @@ import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
-import StatePanel from '@/components/design-system/StatePanel.vue'
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -344,24 +343,7 @@ function downloadFailures(job: JobResponse): void {
 </script>
 
 <template>
-  <section class="qb-jobs" aria-labelledby="qb-import-title">
-    <header class="qb-jobs__heading">
-      <div>
-        <h2 id="qb-import-title" class="sr-only">上传试卷与任务</h2>
-              </div>
-      <div class="qb-jobs__heading-actions">
-        <span>{{ jobs.length }} 个历史任务</span>
-        <AppButton variant="secondary"
-          type="button"
-         
-          @click="emit('reviewTaxonomy')"
-        >
-          待审核新词
-          <span class="app-button__count">{{ pendingTaxonomyLabel }}</span>
-        </AppButton>
-      </div>
-    </header>
-
+  <section class="qb-jobs" aria-label="上传试卷与任务">
     <label v-if="volumeOptions.length" class="qb-volume-picker">
       <span>教材册别</span>
       <TSelect v-select-input class="app-select" v-model="importVolumeId" :disabled="busy" aria-label="选择导入试卷的教材册别">
@@ -379,16 +361,16 @@ function downloadFailures(job: JobResponse): void {
           <small>单个文件不超过 200 MB</small>
         </span>
       </label>
-      <AppButton variant="primary"
+      <AppButton v-if="bank.selectedCount" variant="primary"
         type="button"
        
-        :disabled="bank.selectedCount === 0 || busy"
+        :disabled="busy"
         @click="startTagging"
       >
         AI 标注已选 {{ bank.selectedCount }} 题
       </AppButton>
     </div>
-        <FeedbackBanner v-if="feedback" role="status" tone="info" :description="feedback" />
+    <FeedbackBanner v-if="feedback" role="status" tone="info" :description="feedback" />
 
     <ul v-if="queuedFiles.length" class="qb-upload-queue" aria-label="本次文件队列">
       <li v-for="file in queuedFiles" :key="file.name">
@@ -396,9 +378,11 @@ function downloadFailures(job: JobResponse): void {
       </li>
     </ul>
 
-    <details class="qb-job-history">
+    <AppButton v-if="pendingTaxonomyCount || !['ready', 'empty'].includes(pendingTaxonomyState)" class="justify-self-start" variant="secondary"
+      @click="emit('reviewTaxonomy')">待审核新词 <span class="app-button__count">{{ pendingTaxonomyLabel }}</span></AppButton>
+    <details v-if="jobs.length" class="qb-job-history">
       <summary>查看任务记录（{{ jobs.length }}）</summary>
-      <div v-if="jobs.length" class="qb-job-list">
+      <div class="qb-job-list">
         <article v-for="job in jobs" :key="job.id" class="qb-job">
           <header>
             <div>
@@ -559,7 +543,6 @@ function downloadFailures(job: JobResponse): void {
           </div>
         </article>
       </div>
-      <StatePanel v-else kind="empty" compact title="当前浏览器还没有记录题库任务。" />
     </details>
     <QuestionPreviewDialog
       :question-id="previewQuestionId"

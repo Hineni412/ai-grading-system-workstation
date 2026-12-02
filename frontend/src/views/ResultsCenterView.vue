@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { preferredScrollBehavior, vTabIndicator } from '../lib/utils'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { examPickerKey } from '../composables/useSessionSwitch'
 import AppClassFilter from '../components/design-system/AppClassFilter.vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
@@ -119,6 +120,7 @@ function positiveIntegerQuery(value: unknown): number | null {
 }
 
 const exportOpen = ref(false)
+const examPicker = inject(examPickerKey, ref(false))
 const fileCenterRef = ref<InstanceType<typeof FileCenterView> | null>(null)
 
 const activeTab = computed<ResultsTab>(() => {
@@ -133,13 +135,15 @@ const activeTab = computed<ResultsTab>(() => {
 // 否则 PopoverRoot 初始化会把 v-model 回写成 false。
 onMounted(async () => {
   await nextTick()
-  if (stringQuery(route.query.tab) === 'exports') exportOpen.value = true
+  if (sessionStore.selectedSessionId !== null && stringQuery(route.query.tab) === 'exports') exportOpen.value = true
 })
 watch(
-  () => route.query.tab,
-  (tab) => {
-    if (stringQuery(tab) === 'exports') exportOpen.value = true
+  [() => route.query.tab, () => sessionStore.selectedSessionId],
+  ([tab, id]) => {
+    if (id === null) exportOpen.value = false
+    else if (stringQuery(tab) === 'exports') exportOpen.value = true
   },
+  { flush: 'post' },
 )
 
 function guardExportPopoverClose(event: Event): void {
@@ -946,7 +950,7 @@ function closeStudentDrawer(restoreFocus = true): void {
           :status-revision="resultsStore.pipelineRevision"
           :import-session="isImportSession"
         />
-        <PopoverRoot v-model:open="exportOpen">
+        <PopoverRoot v-if="sessionStore.selectedSessionId !== null" v-model:open="exportOpen">
           <PopoverTrigger as-child>
             <AppButton
               variant="secondary"
@@ -985,8 +989,15 @@ function closeStudentDrawer(restoreFocus = true): void {
       @changed="closeStudentDrawer()"
     />
 
+    <StatePanel v-if="sessionStore.selectedSessionId === null && sessionStore.loadState === 'loading'" kind="loading" title="正在读取考试列表" />
+    <StatePanel v-else-if="sessionStore.selectedSessionId === null && sessionStore.loadState === 'error'" kind="error"
+      title="考试列表暂时无法读取" retry-label="重新加载" @retry="sessionStore.initialize()" />
+    <StatePanel v-else-if="sessionStore.selectedSessionId === null" kind="empty" title="请先选择考试"
+      description="选择后可查看这场考试的成绩、诊断和讲评。">
+      <template #actions><AppButton @click="examPicker = true">选择考试</AppButton></template>
+    </StatePanel>
     <ClassAnalysisPanel
-      v-if="activeTab === 'analysis'"
+      v-else-if="activeTab === 'analysis'"
       :session-id="sessionStore.selectedSessionId"
       :pipeline-job="pipelineJob"
       :revision="resultsStore.analysisRevision"
@@ -1003,15 +1014,8 @@ function closeStudentDrawer(restoreFocus = true): void {
     />
 
     <template v-else-if="activeTab === 'lesson'">
-      <StatePanel
-        v-if="sessionStore.selectedSessionId === null"
-        kind="empty"
-        title="请先选择考试"
-        description="在左侧栏“当前考试”中选择。"
-      />
       <ReviewLessonWorkspace
-        v-else
-        :session-id="sessionStore.selectedSessionId!"
+        :session-id="sessionStore.selectedSessionId"
         :class-name="lessonClassName"
         :class-names="lessonClassNames"
         :focus-question="lessonFocusQuestion"
@@ -1026,10 +1030,8 @@ function closeStudentDrawer(restoreFocus = true): void {
     />
 
     <template v-else>
-      <StatePanel v-if="sessionStore.selectedSessionId === null" kind="empty" title="请先选择考试" description="在左侧栏“当前考试”中选择。" />
-
       <StatePanel
-        v-else-if="resultsStore.state === 'loading' && !results"
+        v-if="resultsStore.state === 'loading' && !results"
 
         kind="loading"
         title="正在整理当前考试成绩"

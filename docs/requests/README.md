@@ -8,6 +8,7 @@
 |---|---|---|
 | 系统架构治理 | [工作记录与优化任务池](architecture-governance.md)、[决策与行为基线](architecture-governance-decisions.md)、[技术与重复实现清单](architecture-governance-inventory.md) | 查模块所有权、已选方案和下一批验证范围 |
 | 尚未完成的功能与验证 | [待办](open-items.md) | 当前未完成事项的集中入口 |
+| 桌面阅卷体验 | [逐页走查、实测结果与改进顺序](desktop-ux-audit-20261202.md) | 查工作台、弹窗和空状态的改动，以及成绩导入、总览、组卷和训练的后续验收 |
 | AI 提示词与调用链路优化 | [三轮实验诊断与分批方案](ai-prompt-experiment-diagnosis-and-plan-20261130.md)、[Terra high 全部 70 份首返对照](terra-high-70-case-comparison-20261130.md) | 比较交付、评分与复核、选词、耗时和费用，区分实验改动与正式设置 |
 | AI 服务商配置与严格 JSON | [开源项目做法与本项目建议](ai-provider-structured-output-research-20261202.md) | 对照服务商预置、自定义地址和带图阅卷的格式限制，评估可复用的调用方式与接入顺序 |
 | 解答题按小问分类 | [实施路线与验收场景](essay-task-classification-plan-20261125.md) | 区分整题纯计算、实际应用等类别与含作图、含证明的小问，列出分类口径、旧题试标结果、隔离验收记录与正式库采用结果 |

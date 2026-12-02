@@ -2,7 +2,7 @@
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ListboxContent,
@@ -24,7 +24,7 @@ import { useConfigWorkspaceStore } from '../../stores/config-workspace'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useSessionStore } from '../../stores/session'
 import { useConfirm } from '../../composables/useConfirm'
-import { saveReviewLessonBeforeSwitch, useSessionSwitch } from '../../composables/useSessionSwitch'
+import { examPickerKey, saveReviewLessonBeforeSwitch, useSessionSwitch } from '../../composables/useSessionSwitch'
 import SessionManagementDrawer from '../sessions/SessionManagementDrawer.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 
@@ -44,7 +44,8 @@ const isRail = computed(() => props.mode === 'rail')
 /* 桌面（展开/图标轨）从侧栏右侧弹出，不遮挡触发卡；≤900px 抽屉内向下展开 */
 const popoverSide = computed(() => (props.mode === 'drawer' ? 'bottom' : 'right'))
 
-const open = ref(false)
+const open = inject(examPickerKey, ref(false))
+let externalOpener: HTMLElement | null = null
 const managementOpen = ref(false)
 watch([open, managementOpen], ([popover, management]) => emit('openChange', popover || management))
 const searchQuery = ref('')
@@ -144,9 +145,11 @@ watch(open, (value) => {
     return
   }
   searchQuery.value = ''
+  const active = document.activeElement
+  externalOpener = active instanceof HTMLElement && active !== document.body && !rootRef.value?.contains(active) ? active : null
   listSelection.value = sessionStore.selectedSessionId ?? NONE_VALUE
   if (sessionStore.loadState === 'idle') void sessionStore.initialize()
-})
+}, { flush: 'sync' })
 
 watch(() => sessionStore.selectedSessionId, (value) => {
   listSelection.value = value ?? NONE_VALUE
@@ -228,12 +231,13 @@ function onInteractOutside(): void {
 
 /* Esc 和编程关闭把焦点还给触发按钮，点击外部关闭时保留用户点击的焦点。 */
 function onCloseAutoFocus(event: Event): void {
+  if (event.defaultPrevented) return
   if (!interactedOutside.value) {
     event.preventDefault()
-    rootRef.value
-      ?.querySelector<HTMLElement>('.exam-switcher__card')
-      ?.focus()
+    const target = externalOpener?.isConnected ? externalOpener : rootRef.value?.querySelector<HTMLElement>('.exam-switcher__card')
+    target?.focus({ preventScroll: true })
   }
+  externalOpener = null
   interactedOutside.value = false
 }
 

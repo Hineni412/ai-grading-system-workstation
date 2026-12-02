@@ -807,7 +807,6 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
     />
     <template v-else>
       <div id="config-intake-status-slot" class="config-notice-row" />
-      <StatePanel v-if="sessionStore.sessions.length === 0 && !isImportSession" kind="empty" title="还没有考试" description="先创建草稿。" />
       <Transition :name="transitionName" @after-enter="focusPendingStage">
         <section v-if="activePanel === 'source'" key="source" class="config-workspace__panel" aria-label="试卷准备">
           <div id="config-source-stage" tabindex="-1">

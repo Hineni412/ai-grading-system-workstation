@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 
 import AppSidebar from '../components/shell/AppSidebar.vue'
@@ -13,6 +13,7 @@ import { useConfigWorkspaceStore } from '../stores/config-workspace'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useSessionStore } from '../stores/session'
 import { useJobStore } from '../stores/jobs'
+import { examPickerKey } from '../composables/useSessionSwitch'
 
 const route = useRoute()
 const questionWorkspace = computed(() => ['/question-bank', '/question-assembly'].includes(route.path))
@@ -44,6 +45,9 @@ async function hydrateConfigWorkspace(): Promise<void> {
 const navigationOpen = ref(false)
 const narrowNavigation = ref(false)
 const paletteOpen = ref(false)
+const examPicker = ref(false)
+provide(examPickerKey, examPicker)
+watch(examPicker, open => { if (open && narrowNavigation.value) navigationOpen.value = true })
 /* 桌面默认自动收起，悬停展开不挤动正文；仅固定状态保存在浏览器。 */
 const sidebarPinned = ref(localStorage.getItem(SIDEBAR_PINNED_KEY) === '1')
 const sidebarPreview = ref(false)

@@ -6,7 +6,7 @@ import { compareFocusNodes, shortNodeName } from '../knowledge-overview/model'
 import { volumeItems, nodeLocation } from '../knowledge-overview/metrics'
 
 const props = defineProps<{ overview: TrainingOverview | null; state: string; volumeId: string | null; termLabel: string; scope: string; publicationPending?: boolean }>()
-defineEmits<{ open: [path: string]; retry: [] }>()
+defineEmits<{ open: [path: string]; retry: []; chooseTerm: [] }>()
 const typeMode = computed(() => props.overview?.target_kind === 'type')
 const targets = computed(() => volumeItems(props.overview?.nodes ?? [])
   .filter(node => node.target_kind === 'knowledge' ? node.kind === 'topic'
@@ -35,12 +35,12 @@ const scopeLabel = computed(() => props.scope === 'all' ? '全部学生' : /^\d+
         <span role="status">当前显示上次学情</span>
         <AppButton variant="secondary" :disabled="state === 'loading'" @click="$emit('retry')">更新学情</AppButton>
       </div>
-      <dl class="workbench-insight-stats">
+      <dl v-if="evidenceCount" class="workbench-insight-stats">
         <div><dt>有作答证据</dt><dd>{{ evidenceCount }}<small>/{{ targets.length }} {{ targetLabel }}</small></dd></div>
         <div><dt>需关注{{ targetLabel }}</dt><dd>{{ attention.length }}<small>项</small></dd></div>
       </dl>
       <p v-if="!targets.length" class="workbench-insight-empty">本册暂未设置训练目标</p>
-      <p v-else-if="!evidenceCount" class="workbench-insight-empty">当前范围还没有可用作答证据</p>
+      <p v-else-if="!evidenceCount" class="workbench-insight-empty">本册 {{ targets.length }} 项{{ targetLabel }}在当前范围还没有可用作答证据。</p>
       <p v-else-if="!attention.length" class="workbench-insight-empty">已有证据的{{ targetLabel }}暂无明显薄弱或还不稳</p>
       <template v-else>
         <p class="workbench-insight-caption">优先关注</p>
@@ -54,8 +54,9 @@ const scopeLabel = computed(() => props.scope === 'all' ? '全部学生' : /^\d+
         </button>
         <p class="workbench-insight-caption workbench-insight-definition">需关注包括明显薄弱与还不稳；人数以该项有证据学生为分母。</p>
       </template>
-      <p class="workbench-insight-source">依据本学期考试与已发布训练</p>
+      <p v-if="evidenceCount" class="workbench-insight-source">依据本学期考试与已发布训练</p>
     </template>
-    <AppButton variant="ghost" class="workbench-footer-link" @click="$emit('open', '/knowledge-overview')">查看学情 →</AppButton>
+    <AppButton v-if="volumeId" variant="ghost" class="workbench-footer-link" @click="$emit('open', '/knowledge-overview')">查看学情 →</AppButton>
+    <AppButton v-else size="small" variant="secondary" @click="$emit('chooseTerm')">选择教学学期</AppButton>
   </section>
 </template>

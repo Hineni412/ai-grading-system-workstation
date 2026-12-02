@@ -11,6 +11,11 @@
   margin-inline: var(--page-inset-x);
 }
 
+@media (min-width: 1101px) {
+  .results-center > header.page-header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--space-4); }
+  .results-center .page-header__meta { max-width: 100%; overflow-wrap: anywhere; }
+}
+
 .results-conclusion__line,
 .results-panel__head,
 .results-matrix-collapsible,

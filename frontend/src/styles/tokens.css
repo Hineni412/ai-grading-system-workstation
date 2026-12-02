@@ -6,7 +6,7 @@
   --color-bg-surface: #ffffff;
   --color-bg-subtle: #f0f2f8;
   --color-bg-selected: #efeffc;
-  --color-overlay-mask: rgba(28, 39, 51, 0.42);
+  --color-overlay-mask: rgba(30, 36, 61, 0.32);
 
   --color-border-subtle: #e8ebf3;
   --color-border-default: #dfe2ed;
@@ -118,7 +118,7 @@
   --shell-topbar-z-index: 32;
   --shell-skip-link-z-index: 33;
 
-  --shadow-overlay: 0 16px 48px rgba(37, 41, 71, 0.16);
+  --shadow-overlay: 0 2px 8px rgba(37, 41, 71, 0.08), 0 20px 60px rgba(37, 41, 71, 0.18);
   --shadow-raised: 0 2px 5px rgba(37, 41, 71, 0.035);
   --shadow-floating: 0 6px 20px rgba(37, 41, 71, 0.08);
   --focus-ring: 0 0 0 3px rgba(81, 81, 205, 0.16);
@@ -136,7 +136,6 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* 科技感微特效专用（frontend/src/styles/ui-effects.css） */
-  --fx-shimmer-stripe: rgba(255, 255, 255, 0.14);
   --fx-pulse-accent: rgba(81, 81, 205, 0.22);
   --fx-pulse-accent-soft: rgba(81, 81, 205, 0.08);
   --fx-shadow-primary-rest: none;

@@ -10,7 +10,6 @@ import {
   DialogTitle,
   VisuallyHidden,
 } from 'reka-ui'
-import { Card } from 'tdesign-vue-next'
 import { restoreOverlayFocus } from '../../lib/utils'
 import AppIconButton from './AppIconButton.vue'
 
@@ -73,7 +72,7 @@ function onInteractOutside(event: Event) {
     <DialogPortal>
       <DialogOverlay class="app-dialog-overlay fx-overlay" />
       <DialogContent
-        as-child
+        as="section"
         v-bind="{ ...$attrs, ...(description ? {} : { 'aria-describedby': undefined }) }"
         class="app-dialog fx-dialog"
         :class="[`app-dialog--${layout}`, width === 'wide' && 'app-dialog--wide']"
@@ -82,7 +81,6 @@ function onInteractOutside(event: Event) {
         @escape-key-down="onEscapeKeyDown"
         @interact-outside="onInteractOutside"
       >
-        <Card :bordered="false" :header-bordered="false">
         <header v-if="!hideHeader" class="app-dialog__header">
           <DialogTitle class="app-dialog__title">{{ title }}</DialogTitle>
           <slot name="header-extra" />
@@ -100,7 +98,6 @@ function onInteractOutside(event: Event) {
         <footer v-if="$slots.footer" class="app-dialog__footer">
           <slot name="footer" />
         </footer>
-        </Card>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
@@ -121,22 +118,6 @@ function onInteractOutside(event: Event) {
   flex-direction: column;
   background: var(--color-bg-surface);
   color: var(--color-text-primary);
-}
-
-/* TDesign Card 的 Loading 容器即使不加载也保留，需把高度传到弹窗正文。 */
-.app-dialog.t-card > .t-loading__parent {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  max-height: inherit;
-}
-
-.app-dialog.t-card > .t-loading__parent > .t-card__body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  padding: 0;
 }
 
 .app-dialog--center {
@@ -163,14 +144,16 @@ function onInteractOutside(event: Event) {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-4) var(--space-5);
-  border-bottom: 1px solid var(--color-border-subtle);
+  padding: var(--space-5) var(--space-6) var(--space-2);
   flex: none;
 }
 
 .app-dialog__title {
   margin: 0;
-  font-size: var(--font-size-h3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-h2);
+  line-height: var(--line-height-tight);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -180,7 +163,11 @@ function onInteractOutside(event: Event) {
 
 .app-dialog__description {
   margin: 0;
-  padding: 0 var(--space-5);
+  max-height: 30dvh;
+  overflow: auto;
+  padding: 0 var(--space-6);
+  line-height: var(--line-height-relaxed);
+  overflow-wrap: anywhere;
   color: var(--color-text-secondary);
   font-size: var(--font-size-body);
 }
@@ -189,7 +176,8 @@ function onInteractOutside(event: Event) {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: var(--space-5);
+  padding: var(--space-3) var(--space-6) var(--space-5);
+  overscroll-behavior: contain;
 }
 
 .app-dialog--center:has(.app-dialog__description) .app-dialog__body {
@@ -206,8 +194,11 @@ function onInteractOutside(event: Event) {
 .app-dialog__footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-2);
-  padding: 0 var(--space-5) var(--space-5);
+  padding: var(--space-3) var(--space-6);
+  background: var(--color-bg-app);
+  border-radius: 0 0 var(--radius-overlay) var(--radius-overlay);
   flex: none;
 }
 </style>

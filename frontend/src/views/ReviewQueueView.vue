@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { examPickerKey } from '../composables/useSessionSwitch'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { Play } from '@lucide/vue'
@@ -338,6 +339,7 @@ onBeforeUnmount(() => {
   stopAnswerPanelWatch()
   window.removeEventListener('keydown', onKeydown)
 })
+const examPicker = inject(examPickerKey, ref(false))
 </script>
 
 <template>
@@ -387,12 +389,15 @@ onBeforeUnmount(() => {
       @action="retry"
     />
 
+    <StatePanel v-if="sessionStore.selectedSessionId === null && sessionStore.loadState === 'loading'" kind="loading" title="正在读取考试列表" />
+    <StatePanel v-else-if="sessionStore.selectedSessionId === null && sessionStore.loadState === 'error'" kind="error"
+      title="考试列表暂时无法读取" retry-label="重新加载" @retry="sessionStore.initialize()" />
     <StatePanel
-      v-if="sessionStore.selectedSessionId === null"
+      v-else-if="sessionStore.selectedSessionId === null"
       kind="empty"
       title="请先选择考试"
-      description="在左侧栏“当前考试”中选择。"
-    />
+      description="选择后可继续核对这场考试的作答与评分。"
+    ><template #actions><AppButton @click="examPicker = true">选择考试</AppButton></template></StatePanel>
     <ImportDiagnosisWorkspace v-else-if="isImportSession" :key="sessionStore.selectedSessionId" :session-id="sessionStore.selectedSessionId" />
     <StatePanel
       v-else-if="initialLoading"

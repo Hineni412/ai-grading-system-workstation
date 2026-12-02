@@ -1,9 +1,12 @@
+import type { InjectionKey, Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { SessionKind } from '../api/sessions'
 import { sessionRouteDefinition } from '../navigation'
 import { useConfigWorkspaceStore } from '../stores/config-workspace'
 import { useSessionStore } from '../stores/session'
 import { useConfirm } from './useConfirm'
+
+export const examPickerKey: InjectionKey<Ref<boolean>> = Symbol('examPicker')
 
 // The mounted lesson supplies its save action before a shell control changes the exam.
 let saveActiveLesson: (() => Promise<boolean>) | undefined

@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/design-system/AppButton.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
+import StatePanel from '../components/design-system/StatePanel.vue'
 import KnowledgeTrainingTabs from '../components/knowledge-training/KnowledgeTrainingTabs.vue'
 import TrainingPaperDetail from '../components/training/TrainingPaperDetail.vue'
 import TrainingPaperList from '../components/training/TrainingPaperList.vue'
@@ -27,6 +28,8 @@ const counts = computed(() => ({
   done: items.value.filter(p => p.group === 'done' || p.group === 'older').length,
 }))
 const selected = computed(() => items.value.find(p => p.draft_id === selectedId.value) ?? null)
+const emptyList = computed(() => !loading.value && !error.value && !items.value.length && !olderTotal.value)
+function newPaper() { void router.push({ name: 'training', query: { mode: 'setup' } }) }
 
 async function loadList(keepSelection = false) {
   loading.value = true
@@ -106,24 +109,26 @@ onMounted(() => { void loadList(true) })
 <template>
   <section class="training-workspace knowledge-training-page tps" aria-labelledby="tps-title">
     <PageHeader title="知识与训练" title-id="tps-title" class="knowledge-training-header">
-      <template #meta><span>进行中 {{ counts.active }} 份 · 已完成 {{ counts.done }} 份</span></template>
+      <template v-if="items.length" #meta><span>进行中 {{ counts.active }} 份 · 已完成 {{ counts.done }} 份</span></template>
       <template #navigation><KnowledgeTrainingTabs /></template>
-      <template #actions>
-        <AppButton @click="router.push({ name: 'training', query: { mode: 'setup' } })">新建训练卷</AppButton>
+      <template v-if="!emptyList" #actions>
+        <AppButton @click="newPaper">新建训练卷</AppButton>
       </template>
     </PageHeader>
 
-    <div class="tps__layout">
+    <StatePanel v-if="emptyList" kind="empty" title="还没有训练卷" description="选好学生和训练范围后，可以在这里查看出卷和回收进度。">
+      <template #actions><AppButton variant="primary" @click="newPaper">新建训练卷</AppButton></template>
+    </StatePanel>
+    <div v-else class="tps__layout">
       <TrainingPaperList :items="items" :selected-id="selectedId" :older-total="olderTotal" @select="select" @load-more-older="loadMoreOlder" />
       <section v-content-change="selectedId" class="tps__detail" aria-label="训练卷详情">
-        <p v-if="error" class="tps__error" role="alert">{{ error }}</p>
+        <StatePanel v-if="error" kind="error" :title="error" retry-label="重试" @retry="loadList(true)" />
         <TrainingPaperDetail v-else-if="detail" :detail="detail" :busy="busy"
           @action="openSelected" @view-questions="viewQuestions" @dismiss="dismissSelected" />
         <p v-else-if="detailLoading" class="tps__hint">正在读取…</p>
         <div v-else-if="detailError" class="tps__hint"><p>这份训练卷暂时读不出来</p><AppButton variant="secondary" @click="fetchDetail(selectedId)">重试</AppButton></div>
         <p v-else-if="loading" class="tps__hint">正在加载训练卷…</p>
-        <p v-else-if="!items.length" class="tps__hint">还没有训练卷。点右上角「新建训练卷」开始。</p>
-        <p v-else class="tps__hint">当前筛选没有训练卷。</p>
+        <p v-else class="tps__hint">调整左侧筛选后，可在这里查看训练卷详情。</p>
       </section>
     </div>
   </section>
@@ -133,5 +138,5 @@ onMounted(() => { void loadList(true) })
 .tps__layout { display: flex; gap: 16px; flex: 1; min-height: 0; padding: 16px var(--knowledge-training-inset, 24px) 20px; }
 .tps__detail { flex: 1; min-width: 0; border: 1px solid var(--color-border-subtle); border-radius: 12px; background: var(--color-bg-surface); display: flex; }
 .tps__hint { margin: auto; font-size: 13px; color: var(--color-text-muted); }
-.tps__error { margin: auto; font-size: 13px; color: var(--color-danger); }
+.tps__detail > .state-panel { margin: auto; }
 </style>

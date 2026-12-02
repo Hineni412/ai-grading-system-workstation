@@ -8,6 +8,12 @@ const roster = useStudentRosterStore()
 const form = reactive({ student_code: '', name: '', class_name: '' })
 const deleteConfirmation = ref('')
 const saving = ref(false)
+const nameInput = ref<HTMLInputElement | null>(null)
+function focusName(event: Event) {
+  if (!nameInput.value) return
+  event.preventDefault()
+  nameInput.value.focus()
+}
 watch(() => roster.selectedStudent?.id, () => {
   const student = roster.selectedStudent
   form.student_code = student?.student_code ?? ''; form.name = student?.name ?? ''; form.class_name = student?.class_name ?? ''
@@ -28,16 +34,15 @@ async function save() {
 }
 </script>
 <template>
-  <AppDialog :open="Boolean(roster.selectedStudent)" title="编辑学生" class="student-edit-dialog" :dismissible="!busy" @update:open="value => { if (!value) close() }">
+  <AppDialog :open="Boolean(roster.selectedStudent)" title="编辑学生" class="student-edit-dialog" :dismissible="!busy" @open-auto-focus="focusName" @update:open="value => { if (!value) close() }">
     <form v-if="roster.selectedStudent" id="student-edit-form" class="student-edit-dialog__form" @submit.prevent="save">
       <div class="student-edit-dialog__fields">
         <label class="settings-field"><span>学号</span><input v-model.trim="form.student_code" class="app-input" name="student-code" required :disabled="busy"></label>
         <label class="settings-field"><span>班级</span><input v-model.trim="form.class_name" class="app-input" name="student-class" placeholder="选填" :disabled="busy"></label>
-        <label class="settings-field student-edit-dialog__name"><span>姓名</span><input v-model.trim="form.name" class="app-input" name="student-name" required :disabled="busy"></label>
+        <label class="settings-field student-edit-dialog__name"><span>姓名</span><input ref="nameInput" v-model.trim="form.name" class="app-input" name="student-name" required :disabled="busy"></label>
       </div>
       <section class="student-danger" aria-label="删除学生">
-        <h3>删除学生</h3>
-        <AppButton v-if="roster.deletionState === 'idle' || roster.deletionState === 'error'" variant="ghost" class="settings-danger-ghost is-danger" data-action="review-deletion" @click="roster.loadDeletionImpact()">删除这名学生…</AppButton>
+        <AppButton v-if="roster.deletionState === 'idle' || roster.deletionState === 'error'" variant="disclosure" size="small" data-action="review-deletion" @click="roster.loadDeletionImpact()">查看删除影响</AppButton>
         <p v-else-if="roster.deletionState === 'loading'" role="status">正在核对关联记录…</p>
         <template v-if="roster.deletionImpact">
           <p>将删除 {{ roster.deletionImpact.counts.deleted_results }} 份成绩、{{ roster.deletionImpact.counts.deleted_details }} 条评分明细、{{ roster.deletionImpact.counts.deleted_annotations }} 条批注记录和 {{ roster.deletionImpact.counts.deleted_attendance }} 条考勤记录，并解除 {{ roster.deletionImpact.counts.unlinked_papers }} 份答卷与该生的关联。删除前会自动备份。</p>

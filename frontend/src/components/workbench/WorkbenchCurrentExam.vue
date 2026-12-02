@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Check, ChevronDown, ClipboardList } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import StepProgress, { type StepProgressStep } from '../design-system/StepProgress.vue'
 import type { WorkbenchOverview } from '../../api/workbench'
@@ -11,21 +12,20 @@ const props = defineProps<{
   steps: StepProgressStep[]; current: string
   suggestions: TodoRow[]; reports: TodoRow | null; reportsStale: number; reportsCurrent: number; readinessFailed: boolean
 }>()
-defineEmits<{ open: [path: string]; create: []; select: [step: string]; retry: []; retryReadiness: [] }>()
+defineEmits<{ open: [path: string]; choose: []; select: [step: string]; retry: []; retryReadiness: [] }>()
 const allDone = computed(() => props.steps.length > 0 && props.steps.every(step => step.status === 'done'))
 const notice = computed(() => overviewReadIssue(props.state, '当前考试'))
 const assembly = computed(() => props.suggestions.find(row => row.id === 'assembly'))
 </script>
 <template>
   <section class="workbench-panel workbench-current" aria-labelledby="workbench-current-title">
-    <header class="workbench-panel-heading"><h2 id="workbench-current-title">当前考试</h2></header>
+    <header class="workbench-panel-heading"><ClipboardList :size="17" aria-hidden="true" /><h2 id="workbench-current-title">当前考试</h2></header>
     <div v-if="notice" class="workbench-source-error">
       <span role="status">{{ notice }}</span><AppButton variant="secondary" size="small" aria-label="重试读取当前考试" @click="$emit('retry')">重试</AppButton>
     </div>
     <div v-if="state === 'loading' && !overview" class="workbench-skeleton" role="status" aria-label="正在读取当前考试" aria-busy="true"><span v-for="n in 3" :key="n" /></div>
     <div v-else-if="state !== 'error' && sessionId === null" class="workbench-quiet">
-      <p>尚未选择考试</p><AppButton variant="primary" @click="$emit('create')">新建考试</AppButton>
-      <p class="workbench-meta">可在左侧“当前考试”中切换</p>
+      <p>尚未选择考试</p><AppButton size="small" @click="$emit('choose')">选择考试</AppButton>
     </div>
     <template v-else-if="overview?.current_session">
       <p class="workbench-exam-name" :title="overview.current_session.name">{{ overview.current_session.name }}</p>
@@ -43,12 +43,12 @@ const assembly = computed(() => props.suggestions.find(row => row.id === 'assemb
       </div>
       <template v-if="allDone">
         <div class="workbench-done-line app-notice">
-          <span class="workbench-ok-dot" aria-hidden="true">✓</span>
+          <Check class="workbench-complete-check" :size="19" aria-hidden="true" />
           <span v-if="overview.current_session.kind === 'zhixue_import'">{{ overview.progress?.matched_papers ?? 0 }} 名学生成绩已导入</span>
           <span v-else>{{ overview.progress?.graded_papers ?? 0 }} 份已匹配答卷完成批改与复核</span>
         </div>
         <details class="workbench-steps-more">
-          <summary>查看步骤</summary>
+          <summary><ChevronDown :size="14" aria-hidden="true" />查看步骤</summary>
           <StepProgress :steps="steps" :current="current" orientation="vertical" @select="$emit('select', $event)" />
         </details>
       </template>
@@ -61,9 +61,13 @@ const assembly = computed(() => props.suggestions.find(row => row.id === 'assemb
       </div>
       <div v-if="allDone" class="workbench-card-acts">
         <AppButton variant="primary" @click="$emit('open', '/results')">成绩中心</AppButton>
-        <AppButton variant="secondary" @click="$emit('open', '/question-bank?tab=exam')">章节考情</AppButton>
-        <AppButton v-if="assembly" variant="secondary" @click="$emit('open', assembly.path)">{{ assembly.title }}</AppButton>
-        <AppButton variant="secondary" @click="$emit('open', `/results?tab=paper&session=${sessionId}`)">试卷评价</AppButton>
+        <details class="workbench-steps-more"><summary><ChevronDown :size="14" aria-hidden="true" />更多考试工具</summary>
+          <div class="workbench-card-acts">
+            <AppButton variant="ghost" @click="$emit('open', '/question-bank?tab=exam')">章节考情</AppButton>
+            <AppButton v-if="assembly" variant="ghost" @click="$emit('open', assembly.path)">{{ assembly.title }}</AppButton>
+            <AppButton variant="ghost" @click="$emit('open', `/results?tab=paper&session=${sessionId}`)">试卷评价</AppButton>
+          </div>
+        </details>
       </div>
       <AppButton v-else variant="ghost" class="workbench-footer-link" @click="$emit('open', '/results')">成绩中心 →</AppButton>
     </template>

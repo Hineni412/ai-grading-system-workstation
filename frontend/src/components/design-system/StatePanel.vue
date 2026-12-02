@@ -58,6 +58,7 @@ const markerClass = computed(() =>
     :aria-busy="kind === 'loading' ? 'true' : undefined"
   >
     <div v-if="kind !== 'empty'" :class="markerClass" aria-hidden="true" />
+    <Inbox v-if="kind === 'empty' && !compact" class="state-panel__empty-icon" :size="22" aria-hidden="true" />
     <div class="state-panel__content grid min-w-0 gap-2">
       <div class="flex items-center gap-2" :class="kind === 'empty' && 'justify-center'">
         <component
@@ -71,7 +72,7 @@ const markerClass = computed(() =>
           :class="compact && kind === 'empty' ? 'font-medium text-(--color-text-secondary)' : 'font-semibold'"
         >{{ title }}</h3>
       </div>
-      <p v-if="description" class="m-0 text-xs leading-relaxed text-(--color-text-secondary)">{{ description }}</p>
+      <p v-if="description" class="state-panel__description m-0 text-(--color-text-secondary)">{{ description }}</p>
       <p v-if="detail" class="state-panel__detail m-0 text-xs text-foreground">{{ detail }}</p>
       <div v-if="kind === 'loading'" class="state-panel__skeletons grid gap-2 py-2" aria-hidden="true">
         <span
@@ -97,21 +98,12 @@ const markerClass = computed(() =>
 </template>
 
 <style scoped>
-/* 加载骨架：白纹流光扫过，表示正在读取（有实际进度语义，非装饰闪烁） */
-.state-panel__skeleton {
-  background-image: linear-gradient(
-    90deg,
-    transparent,
-    var(--fx-shimmer-stripe),
-    transparent
-  );
-  background-repeat: no-repeat;
-  background-size: 220% 100%;
-  animation: state-panel-skeleton 1.4s linear infinite;
-}
-
-@keyframes state-panel-skeleton {
-  from { background-position: 120% 0; }
-  to { background-position: -120% 0; }
+.state-panel__empty-icon { box-sizing: content-box; padding: var(--space-2); margin-bottom: var(--space-3); border-radius: var(--radius-overlay); color: var(--color-accent); background: var(--color-accent-subtle); }
+.state-panel__description { max-inline-size: 42em; font-size: var(--font-size-dense); line-height: var(--line-height-relaxed); text-wrap: pretty; overflow-wrap: anywhere; }
+.state-panel[data-kind='empty'] .state-panel__content { justify-items: center; }
+.state-panel__detail { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .state-panel__skeleton { animation: state-panel-breathe 1.6s ease-in-out infinite alternate; }
+  @keyframes state-panel-breathe { to { opacity: .45; } }
 }
 </style>
