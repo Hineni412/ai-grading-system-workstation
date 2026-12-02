@@ -74,6 +74,11 @@ _HTML_QUESTION_SECTION_HEADING = re.compile(
 )
 _RICH_TABLE_PATTERN = re.compile(r"<table\b[^>]*>.*?</table>", re.IGNORECASE | re.DOTALL)
 _WORD_IMAGE_POSITION_WARNING = re.compile(r"嵌图 I[0-9]+ 的内容块号需核对，已按原图编号取图。")
+_OLD_WORD_FLOAT_WARNING = re.compile(
+    r"第 \d+ 题(?:第（\d+）问)?(题面|参考答案)无法确定"
+    r"(?:公式图是否已包含旁边的数式|公式图、数值或分值的先后顺序|第（\d+）问和第（\d+）问之间公式或配图的归属)"
+    r"。请核对原件，尚未发送 AI。"
+)
 _RICH_TABLE_ROW_PATTERN = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
 _RICH_TABLE_CELL_PATTERN = re.compile(
     r"<(?:td|th)\b[^>]*>(.*?)</(?:td|th)>",
@@ -222,6 +227,8 @@ class ConfigSourceRecord:
                 "这份 PDF 来源缺少新版题面、题间裁线或页脚核对记录。请重新上传原文件，再开始新的分析。")
 
     def require_question_count(self, teacher_count: int | None) -> None:
+        if self.suffix == ".docx" and not self.whole_paper_read_token:
+            return  # Local Word input is the set of numbered questions actually split.
         printed = self.private_blocks[0].get("printed_question_count") if self.private_blocks else None
         actual = len(self.questions)
         if printed is None and teacher_count is None:
@@ -1965,7 +1972,18 @@ class ConfigSourceService:
         # Enrich a legacy preview in memory. Its files, revision and saved teacher decisions stay intact.
         from backend.document_parsing.question_blocks import check_saved_material_order
         private_blocks = copy.deepcopy(private_blocks)
+        word_roles = set()
+        if suffix == ".docx":
+            word_roles.add("题面")
+        if (answer_safe_filename or safe_filename).lower().endswith(".docx"):
+            word_roles.add("参考答案")
         for block in private_blocks:
+            if word_roles and block.get("material_issues"):
+                # Old manifests stored the warning text, without a code or source format.
+                block["material_issues"] = [
+                    issue for issue in block["material_issues"]
+                    if not ((match := _OLD_WORD_FLOAT_WARNING.fullmatch(issue)) and match[1] in word_roles)
+                ]
             if suffix == ".docx" and not private_blocks[0].get("whole_paper_read_token") and "word_material_refs" not in block:
                 block["word_material_refs"] = _word_material_refs(block)
             if block.get("material_order_checked") != 2:

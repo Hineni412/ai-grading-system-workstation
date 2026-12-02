@@ -221,7 +221,8 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
       <AppButton :variant="importLayout ? 'ghost' : 'secondary'" :disabled="fileControlsLocked" @click="replacing = true">
         更换文件
       </AppButton>
-      <div v-if="source.printed_question_count == null" class="config-source__question-count app-notice">
+      <div v-if="source.printed_question_count == null && (source.suffix === '.pdf' || source.read_method === 'whole_paper')"
+        class="config-source__question-count app-notice">
         <label for="config-expected-question-count">原卷总题数</label>
         <input id="config-expected-question-count" class="app-input"
           type="number" min="1" max="500" step="1" :value="configStore.expectedQuestionCount"

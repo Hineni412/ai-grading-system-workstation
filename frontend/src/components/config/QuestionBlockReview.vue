@@ -648,12 +648,12 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
       <details v-if="source.questions.length" ref="moreActions" class="question-review__more fx-disclosure-popover"
         @keydown.esc="closeMoreActions(true)">
         <summary>
-          {{ materialBusy ? '正在预演…' : '更多操作' }}
+          {{ materialBusy ? '正在读取材料…' : '更多操作' }}
           <ChevronDown :size="14" aria-hidden="true" />
         </summary>
         <div class="question-review__more-options">
           <AppButton variant="ghost" :disabled="materialBusy" :aria-expanded="!!materials" @click="toggleMaterialPreview">
-            {{ materials ? '收起材料对照' : '预演并对照待发材料' }}
+            {{ materials ? '收起待发材料' : '查看待发材料' }}
           </AppButton>
         </div>
       </details>

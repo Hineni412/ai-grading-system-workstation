@@ -220,7 +220,7 @@ def _check_same_word_pdf_material(client, service, session_id, root):
     first = "（1）已知关系式"
     second = "（2）求当 x=3 时的函数值。"
     doc = Document()
-    doc.add_paragraph("一、解答题（每小题5分）")
+    doc.add_paragraph("一、解答题（共2小题，每小题5分）")
     doc.add_paragraph(stem)
     paragraph = doc.add_paragraph(first)
     assert not SharedWordQuestionRenderer().add_to_paragraph(paragraph, "$y=x+2$", question_id="1")
@@ -274,13 +274,17 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         row = response.json()
         req = {"source_id": row["source_id"], "source_revision": row["source_revision"],
                "sync_to_question_bank": True, "curriculum_volume_id": "bnu24-math-g8-upper"}
-        assert row["printed_question_count"] is None
-        for url in ("generation-preview", "generate-from-source"):
-            for count, reason in (({}, "按原卷"), ({"expected_question_count": 2}, "缺第 2 题")):
-                blocked = client.post(f"/api/sessions/{session_id}/config/{url}", json={**req, **count})
-                assert blocked.status_code == 422 and blocked.json()["error"]["details"]["reason"] == "question_count_unconfirmed", blocked.text
-                assert reason in blocked.json()["error"]["message"]
-        preview = client.post(f"/api/sessions/{session_id}/config/generation-preview", json={**req, "expected_question_count": 1})
+        if kind == "pdf":
+            assert row["printed_question_count"] is None
+            for url in ("generation-preview", "generate-from-source"):
+                for count, reason in (({}, "按原卷"), ({"expected_question_count": 2}, "缺第 2 题")):
+                    blocked = client.post(f"/api/sessions/{session_id}/config/{url}", json={**req, **count})
+                    assert blocked.status_code == 422 and blocked.json()["error"]["details"]["reason"] == "question_count_unconfirmed", blocked.text
+                    assert reason in blocked.json()["error"]["message"]
+            req["expected_question_count"] = 1
+        else:
+            assert row["printed_question_count"] == 2 and len(row["questions"]) == 1
+        preview = client.post(f"/api/sessions/{session_id}/config/generation-preview", json=req)
         assert preview.status_code == 200 and preview.json()["analysis_request_estimate"] == 1, preview.text
         preview = client.post(f"/api/sessions/{session_id}/config/generation-preview?include_material=true",
                               json={**req, "expected_question_count": 1})
@@ -433,7 +437,7 @@ def _check_subpart_material(client, session_id, monkeypatch):
                 intake = {**req, "sync_to_question_bank": True}
                 # The earlier desktop button also supplied the intake flag on a read-only request.
                 preview = client.post(url+"/generation-preview?include_material=true", json=intake if joined else req)
-                if joined:
+                if kind == "pdf" and joined:
                     with_term = {**intake, "curriculum_volume_id": "bnu24-math-g8-upper"}
                     for blocked in (preview, client.post(url+"/generate-from-source", json=with_term)):
                         assert blocked.status_code == 422, (kind, blocked.text)
@@ -549,7 +553,7 @@ def _check_scored_formula_order(client, session_id, monkeypatch):
                 request = {k: uploaded.json()[k] for k in ("source_id", "source_revision")}
                 request["expected_question_count"] = 1
                 preview = client.post(url+"/generation-preview?include_material=true", json=request)
-                if unclear:
+                if kind == "pdf" and unclear:
                     intake = {**request, "curriculum_volume_id":"bnu24-math-g8-upper", "sync_to_question_bank":True}
                     for response in (preview, client.post(url+"/generate-from-source", json=intake)):
                         assert response.status_code == 422, response.text
@@ -681,7 +685,7 @@ def _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch):
                 row = record.json()
                 req = {**{k:row[k] for k in ("source_id","source_revision")},"expected_question_count":1}
                 preview = client.post(url+"/generation-preview?include_material=true",json=req)
-                if fault:
+                if fault == "group" or (kind == "pdf" and fault == "overlap"):
                     formal = client.post(url+"/generate-from-source",json={**req,"curriculum_volume_id":"bnu24-math-g8-upper","sync_to_question_bank":True})
                     owner, cause = ("第（1）问","已包含") if fault=="overlap" else ("第（2）问","大括号")
                     for result in (preview,formal):
@@ -1934,6 +1938,13 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     source_group = Path("config_sources") / f"session-{session_id}"
     moved_upload = tmp_path / "TEST-moved" / "uploaded"
     copytree(tmp_path / "uploaded" / source_group, moved_upload / source_group)
+    # Older Word drafts stored a whole-paper blocker for a floating drawing inside one question.
+    manifest_path = moved_upload / source_group / shared_image.json()["source_id"] / "manifest.json"
+    old_manifest = json.loads(manifest_path.read_bytes())
+    old_manifest["private_blocks"][0]["material_issues"] = [
+        "第 1 题题面无法确定公式图是否已包含旁边的数式。请核对原件，尚未发送 AI。",
+    ]
+    manifest_path.write_text(json.dumps(old_manifest, ensure_ascii=False), encoding="utf-8")
     image_url = f"/api/sessions/{session_id}/config/sources/{shared_image.json()['source_id']}/questions/Q1/assets"
     with monkeypatch.context() as moved:
         moved.setitem(client.app.dependency_overrides, get_config_source_service, lambda: ConfigSourceService(moved_upload))

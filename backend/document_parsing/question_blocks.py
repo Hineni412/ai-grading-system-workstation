@@ -84,12 +84,12 @@ def flag_material_order(block, role, preceding_lines, *, page=None, needs_new_so
 
 
 def check_saved_material_order(block):
-    """Older sources retain Word anchors, but detached PDF runs have lost their coordinates."""
+    """Older Word sources retain equation XML, but detached PDF runs have lost their coordinates."""
     for role in ("question", "answer"):
         paragraphs = [p for p in block.get(role+"_blocks") or [] if isinstance(p, dict)]
         if role not in block.get("pdf_material_roles", ()):
-            from backend.document_parsing.docx import _check_word_material
-            _check_word_material(block, role, paragraphs, saved=True)
+            from backend.document_parsing.docx import _check_word_condition_groups
+            _check_word_condition_groups(block, role, paragraphs, saved=True)
             continue
         lines = [p.get("text", "").strip() for p in paragraphs]
         for i, line in enumerate(lines):
