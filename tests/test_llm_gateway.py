@@ -168,7 +168,7 @@ def test_retry_budget_exhaustion_reraises_last_error():
     assert len(operation.calls) == 3
     assert [event.attempt for event in sink.events] == [1, 2, 3]
 
-    for errors in ([TimeoutError()] * 3, [TimeoutError(), StatusError(503)]):
+    for errors in ([TimeoutError()] * 3, [TimeoutError(), StatusError(503)], [StatusError(520)]):
         operation = FakeCreate(list(errors))
         gateway = _gateway()
         with pytest.raises(type(errors[-1])):
@@ -178,6 +178,25 @@ def test_retry_budget_exhaustion_reraises_last_error():
         assert len(operation.calls) == len(errors)
 
     response = _response()
+    for failures, expected in (([StatusError(520), TimeoutError(), response], 3),
+                               ([StatusError(520)] * 3, 3), ([StatusError(401)], 1)):
+        operation = FakeCreate(list(failures))
+        recorded = []
+        def run_exam():
+            return _gateway().responses(
+                request_kind=LLMRequestKind.TAGGING, client=SimpleNamespace(responses=operation),
+                model="test", kwargs={"input": "TEST-exam", "text": {"format": TEST_FORMAT}},
+                allow_retry=False, retry_timeouts_twice=True, retry_server_errors=True,
+                _record_attempt=recorded.append)
+        if failures[-1] is response:
+            assert run_exam() is response
+        else:
+            with pytest.raises(StatusError) as failure:
+                run_exam()
+            assert failure.value is failures[-1]
+        assert recorded == list(range(1, expected + 1))
+        assert len(operation.calls) == expected
+
     operation = FakeCreate([TimeoutError(), TimeoutError(), response])
     attempts = []
     from backend.jobs.knowledge_link_job import _LinkAuthorizationExhausted, _send_link_request

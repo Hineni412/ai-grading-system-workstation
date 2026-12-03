@@ -284,6 +284,7 @@ class ConfigSourceGenerationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     retry_analysis_timeouts: bool = Field(default=False, strict=True)
+    retry_analysis_transient_errors: bool = Field(default=False, strict=True)
     use_printed_scores: bool = Field(default=False, strict=True)
     source_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     source_revision: str = Field(pattern=r"^[0-9a-f]{64}$")

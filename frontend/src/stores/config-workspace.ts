@@ -32,6 +32,14 @@ import { useJobStore } from './jobs'
 import { chapterTypeCostNote } from '../api/question-bank'
 import { useConfirm } from '../composables/useConfirm'
 
+export type ExamAnalysisPreview = Awaited<ReturnType<typeof fetchConfigGenerationPreview>>
+
+export function authorizeExamLinks(request: ConfigGenerationRequest, preview: ExamAnalysisPreview, retryLinks: boolean): void {
+  const plan = preview.link_plan
+  if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
+  request.link_authorization = { ...plan, confirmed: true, ...(retryLinks && plan.request_limit ? { retry_timeouts_twice: true } : {}) }
+}
+
 export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string): Promise<boolean> {
   const preview = await fetchConfigGenerationPreview(sessionId, request)
   const plan = preview.link_plan
@@ -50,8 +58,7 @@ export async function confirmExamAnalysis(sessionId: number, request: ConfigGene
     } : undefined,
   })) return false
   request.retry_analysis_timeouts = true
-  if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
-  request.link_authorization = { ...plan, confirmed: true, ...(retryTimeouts && plan.request_limit ? { retry_timeouts_twice: true } : {}) }
+  authorizeExamLinks(request, preview, retryTimeouts)
   return true
 }
 

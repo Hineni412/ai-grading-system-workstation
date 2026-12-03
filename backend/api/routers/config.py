@@ -840,6 +840,8 @@ def _request_identity(request: Any) -> dict[str, str]:
         payload.pop("reanalyze_duplicate_ids", None)  # Keep earlier request tokens valid.
     if payload.get("retry_analysis_timeouts") is False:
         payload.pop("retry_analysis_timeouts")  # Preserve request identities created before timeout retries.
+    if payload.get("retry_analysis_transient_errors") is False:
+        payload.pop("retry_analysis_transient_errors")
     canonical = json.dumps(
         payload,
         ensure_ascii=False,
@@ -1359,6 +1361,7 @@ def generate_session_config_from_source(
                 "input_id": input_id,
                 "chapter_type_authorization": request.chapter_type_authorization,
                 **({"retry_analysis_timeouts": True} if request.retry_analysis_timeouts else {}),
+                **({"retry_analysis_transient_errors": True} if request.retry_analysis_transient_errors else {}),
                 "link_authorization": request.link_authorization,
                 "source_id": record.source_id,
                 "source_revision": record.source_revision,

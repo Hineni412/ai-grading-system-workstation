@@ -168,6 +168,7 @@ export interface ConfigSourceDuplicates {
 export interface ConfigGenerationRequest {
   use_printed_scores?: boolean
   retry_analysis_timeouts?: boolean
+  retry_analysis_transient_errors?: boolean
   expected_question_count?: number
   chapter_type_authorization?: ChapterTypeAuthorization & { analysis_request_estimate: number; source_id: string; source_revision: string }
   link_authorization?: KnowledgeLinkAuthorization
@@ -748,9 +749,9 @@ export async function abandonConfigGenerationRequest(
   )
 }
 
-export async function fetchConfigGenerationPreview(sessionId: number, request: ConfigGenerationRequest) {
+export async function fetchConfigGenerationPreview(sessionId: number, request: ConfigGenerationRequest, signal?: AbortSignal) {
   return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/config/generation-preview`, {
-    method: 'POST', readOnly: true, body: request, decode: (value) => {
+    method: 'POST', readOnly: true, body: request, signal, decode: (value) => {
       const plan = decodeChapterTypePlan(value)
       if (!isRecord(value) || !isNonnegativeInteger(value.analysis_request_estimate)
         || typeof value.source_id !== 'string' || typeof value.source_revision !== 'string') throw new Error('分析费用预估格式不正确')

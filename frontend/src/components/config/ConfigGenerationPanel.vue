@@ -1,26 +1,30 @@
 <script setup lang="ts">
 import { preferredScrollBehavior } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { createReusableTemplate } from '@vueuse/core'
 
 import {
   abandonConfigGenerationRequest,
   createClientRequestToken,
   fetchConfigGenerationJobByToken,
+  fetchConfigGenerationPreview,
   fetchConfigGenerationQuestionStates,
   retryConfigGeneration,
   submitConfigGeneration,
   type ConfigGenerationRequest,
-  type GenerationMode,
 } from '../../api/config-workspace'
 import { chapterTypeJobSummary, type JobResponse } from '../../api/jobs'
 import { ApiError, isAmbiguousWriteError, isAuthoritativeNotFoundError } from '../../api/errors'
 import {
+  chapterTypeCostNote,
   type CurriculumCatalog,
   type KnowledgeLinkAuthorization,
 } from '../../api/question-bank'
 import {
+  authorizeExamLinks,
   confirmExamAnalysis,
+  type ExamAnalysisPreview,
   generationConfigSaved,
   publishedGenerationId,
   useConfigWorkspaceStore,
@@ -33,7 +37,7 @@ import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
 import ConfigAnalysisFailureReview from './ConfigAnalysisFailureReview.vue'
 import { taskDetail } from '../shell/task-center-format'
-import { Info, Check, LoaderCircle, CircleAlert, CircleCheck } from '@lucide/vue'
+import { Check, LoaderCircle, CircleAlert, CircleCheck } from '@lucide/vue'
 
 const props = withDefaults(defineProps<{
   curriculumVolumeId?: string | null
@@ -127,6 +131,34 @@ onMounted(() => {
 })
 
 const job = computed(() => configStore.jobId === null ? null : jobStore.jobs[configStore.jobId] ?? null)
+const [DefineAnalysisFees, AnalysisFees] = createReusableTemplate()
+const retryAnalysis = ref(true)
+const retryLinks = ref(true)
+const estimateRetry = ref(0)
+const estimateError = ref('')
+const estimateInput = computed(() => {
+  const sessionId = configStore.sessionId
+  const volume = analysisVolumeId.value
+  if (job.value || sessionId === null || !generationAvailable.value || !volume) return null
+  return { sessionId, request: configStore.sourceRequest('batched', true, volume) }
+})
+const estimate = shallowRef<ExamAnalysisPreview | null>(null)
+watch([estimateInput, estimateRetry], async ([input], _, onCleanup) => {
+  estimate.value = null
+  estimateError.value = ''
+  if (!input) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const plan = await fetchConfigGenerationPreview(input.sessionId, input.request, controller.signal)
+    if (!controller.signal.aborted) estimate.value = plan
+  } catch (error) {
+    if (!controller.signal.aborted) estimateError.value = error instanceof ApiError
+      ? error.message : '费用预估暂时无法读取。'
+  }
+}, { immediate: true, flush: 'sync' })
+const reanalysisIds = computed(() => estimateInput.value?.request.decisions
+  ?.filter(item => !item.excluded && item.bank_match === 'reanalyze').map(item => item.question_id) ?? [])
 const failureSource = computed(() => {
   const source = configStore.source
   const payload = job.value?.payload
@@ -636,10 +668,14 @@ async function abandonMissingRequest(
   }
 }
 
-async function startGeneration(requestedMode: GenerationMode = 'batched'): Promise<void> {
+async function startGeneration(): Promise<void> {
   if (!configStore.canGenerate || submitting.value || active.value || workspacePending.value
     || configStore.sessionId === null) return
   const volumeId = analysisVolumeId.value
+  const input = estimateInput.value
+  const plan = estimate.value
+  const initial = job.value === null
+  if (initial && (!input || !plan)) return
   if (volumeId === null) {
     requestError.value = missingVolumeMessage
     return
@@ -655,13 +691,17 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   const editorContext = configStore.captureEditorContext()
   const requestToken = createClientRequestToken()
   const request: ConfigGenerationRequest = {
-    ...configStore.sourceRequest(requestedMode, true, volumeId),
+    ...(input?.request ?? configStore.sourceRequest('batched', true, volumeId)),
     ...(!props.importLayout && usePrintedScores.value ? { use_printed_scores: true } : {}),
     client_request_token: requestToken,
   }
   submitting.value = true
   try {
-    if (!await confirmExamAnalysis(sessionId, request, '开始分析并入库')) return
+    if (initial && plan) {
+      if (input !== estimateInput.value || plan !== estimate.value) return
+      request.retry_analysis_transient_errors = retryAnalysis.value
+      authorizeExamLinks(request, plan, retryLinks.value)
+    } else if (!await confirmExamAnalysis(sessionId, request, '重新生成')) return
   } catch (error) {
     requestError.value = error instanceof ApiError && error.code === 'config_source_invalid'
       ? error.message : '费用预估暂时无法读取，尚未提交分析。'
@@ -669,7 +709,7 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   }
   finally { submitting.value = false }
   if (configStore.captureGenerationContext() !== context || !configStore.isEditorContextCurrent(editorContext)) return
-  if (!configStore.markJobSubmissionPending(requestToken, 'generate', requestedMode, undefined, editorContext)) return
+  if (!configStore.markJobSubmissionPending(requestToken, 'generate', 'batched', undefined, editorContext)) return
   submitting.value = true
   requestError.value = ''
   try {
@@ -861,6 +901,18 @@ watch(
 </script>
 
 <template>
+  <DefineAnalysisFees>
+    <div v-if="estimateInput" class="config-generation__fees">
+      <template v-if="estimate">
+        <p v-if="reanalysisIds.length">按本卷重新分析 {{ reanalysisIds.join('、') }}，其他可复用题沿用已有分析。</p>
+        <p>按实际请求计费，重试也可能计费。首次分析最多 {{ estimate.analysis_request_estimate * (retryAnalysis ? 3 : 1) }} 次，补关联最多 {{ estimate.link_plan.request_limit * (retryLinks ? 3 : 1) }} 次，查六册词表最多 {{ estimate.link_plan.classification_request_limit * (retryLinks ? 3 : 1) }} 次。{{ chapterTypeCostNote(estimate) }}</p>
+        <label><input v-model="retryAnalysis" type="checkbox"> 首次分析遇到超时或临时服务错误（含 HTTP 520），每批最多重试 2 次</label>
+        <label v-if="estimate.link_plan.request_limit"><input v-model="retryLinks" type="checkbox"> 补关联和查六册词表遇到超时，每批最多重试 2 次</label>
+      </template>
+      <p v-else-if="estimateError" role="alert">{{ estimateError }} <AppButton variant="secondary" @click="estimateRetry++">重新读取费用预估</AppButton></p>
+      <p v-else role="status">正在读取费用预估…</p>
+    </div>
+  </DefineAnalysisFees>
   <section class="config-generation" :class="{ 'import-generation': importLayout, 'config-generation--has-job': job !== null }" aria-labelledby="config-generation-title">
     <header class="config-generation__header">
       <h2 id="config-generation-title" :class="{ 'sr-only': importLayout || completeSuccess }">分析并入库</h2>
@@ -901,12 +953,13 @@ watch(
           v-if="job === null && reusablePreviewCount > 0"
           class="config-generation__console-reuse"
         >{{ reusablePreviewCount }} 题复用题库分析</span>
+        <AnalysisFees v-if="job === null" />
         <AppButton
           v-if="job === null"
           name="开始生成"
           variant="primary"
           class="config-generation__primary"
-          :disabled="!generationAvailable || curriculumLoading || analysisVolumeId === null || submitting || workspacePending"
+          :disabled="!estimate || submitting || workspacePending"
           @click="startGeneration()"
         >{{ submitting ? '正在提交…' : '开始分析并入库' }}</AppButton>
         <AppButton
@@ -1048,7 +1101,7 @@ watch(
       >
         <p>
           <strong>已完成 {{ generatedCount }} / {{ totalQuestionCount }} 道题。</strong>
-          {{ uncertainQuestionIds.join('、') }} 的请求发生超时或连接中断，本机无法确认最终结果。
+          {{ uncertainQuestionIds.join('、') }} 的请求已发出，本机尚未收到可用的分析结果。
         </p>
         <p>
           这次请求可能已经在模型服务端完成。已有成功题目均保存在本机；确认后只会重新分析
@@ -1194,9 +1247,8 @@ watch(
               <AppButton variant="secondary" size="small" @click="loadCurriculum">重试读取教材</AppButton>
             </span>
           </p>
-          <p class="import-sticky-bar__sub" :class="{ 'is-warning': generationBlockReason }">
-            <Info v-if="!generationBlockReason" aria-hidden="true" />{{ generationBlockReason || '开始后先显示费用预估，确认后才发送模型请求' }}
-          </p>
+          <p v-if="generationBlockReason" class="import-sticky-bar__sub is-warning">{{ generationBlockReason }}</p>
+          <AnalysisFees />
         </template>
         <template v-else-if="active">
           <p class="import-sticky-bar__status">
@@ -1240,7 +1292,7 @@ watch(
           v-if="job === null"
           name="开始生成"
           variant="primary"
-          :disabled="!generationAvailable || curriculumLoading || analysisVolumeId === null || submitting || workspacePending"
+          :disabled="!estimate || submitting || workspacePending"
           :loading="submitting"
           @click="startGeneration()"
         >开始分析并入库</AppButton>
@@ -1326,6 +1378,8 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__success .config-generation__primary { flex-shrink: 0; margin-inline-start: auto; }
 .config-generation__console { position: sticky; z-index: 7; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; inline-size: fit-content; max-inline-size: 100%; gap: var(--space-2); margin-block-start: var(--space-3); margin-inline-start: auto; padding: var(--space-2) var(--space-3); border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-control); background: color-mix(in srgb, var(--color-bg-surface) 94%, transparent); box-shadow: 0 -4px 16px color-mix(in srgb, var(--color-accent-active) 8%, transparent); backdrop-filter: blur(8px); }
 .config-generation__console-count { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.config-generation__fees { display: grid; gap: var(--space-1); max-inline-size: 64ch; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.config-generation__fees p { margin: 0; }
 .config-generation__console-reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
 .config-generation__job p { margin: 0 0 var(--space-3); color: var(--color-text-secondary); }
 .config-generation__job .config-generation__retained { padding: var(--space-3); border-radius: var(--radius-control); background: var(--color-success-subtle); color: var(--color-text-primary); }

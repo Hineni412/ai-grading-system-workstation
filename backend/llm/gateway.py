@@ -152,6 +152,7 @@ class LLMGateway:
         operation_id: object | None = None,
         allow_retry: bool = True,
         retry_timeouts_twice: bool = False,
+        retry_server_errors: bool = False,
         receive_raw: bool = False,
         compatibility_fallback: str = "",
         timeout_override_seconds: float | None = None,
@@ -277,7 +278,7 @@ class LLMGateway:
                 response = send_request(client, protocol, path, payload, request_timeout_seconds)
             except Exception as exc:
                 try:
-                    category = classify_llm_error(exc)
+                    category = classify_llm_error(exc, include_http_520=retry_server_errors)
                 except Exception:
                     category = LLMErrorCategory.UNKNOWN
                 provider_delay = self._provider_retry_after_seconds(exc)
@@ -286,7 +287,10 @@ class LLMGateway:
                     retry_after_seconds=provider_delay,
                 )
                 latency_ms = self._latency_ms(started)
-                retryable = category == LLMErrorCategory.TIMEOUT if retry_timeouts_twice else category.retryable
+                retryable = category.retryable
+                if retry_timeouts_twice:
+                    retryable = category == LLMErrorCategory.TIMEOUT or (
+                        retry_server_errors and category == LLMErrorCategory.SERVER_TRANSIENT)
                 should_retry = retry_index < retry_limit and retryable
                 delays = (0.5, 1.5) if retry_timeouts_twice else policy.retry_delays
                 retry_delay = (

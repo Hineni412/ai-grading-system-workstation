@@ -460,6 +460,7 @@ class OpenAICombinedAnalysisGateway:
         max_auto_retries: int = 0,
         response_archive: Any | None = None,
         retry_timeouts_twice: bool = False,
+        retry_server_errors: bool = False,
         type_only_question_ids: Sequence[int] = (),
         deferred_links: bool = False,
         repair_budget: int = 0,
@@ -475,8 +476,8 @@ class OpenAICombinedAnalysisGateway:
             raise ValueError("max_auto_retries must be an integer")
         if not 0 <= max_auto_retries <= 5:
             raise ValueError("max_auto_retries must be between 0 and 5")
-        # Archived analysis permits only the timeout retries confirmed for this operation.
         self.retry_timeouts_twice = retry_timeouts_twice
+        self.retry_server_errors = retry_server_errors
         self.max_auto_retries = 0 if response_archive is not None else max_auto_retries
         self.response_archive = response_archive
         self.criterion_revisions = dict(criterion_revisions) if criterion_revisions is not None else None
@@ -566,6 +567,8 @@ class OpenAICombinedAnalysisGateway:
                 options["receive_raw"] = archive is not None
                 if self.retry_timeouts_twice:
                     options["retry_timeouts_twice"] = True
+                    if self.retry_server_errors:
+                        options["retry_server_errors"] = True
                 if should_stop is not None:
                     options["should_stop"] = should_stop
                 if archive is not None:
@@ -590,7 +593,7 @@ class OpenAICombinedAnalysisGateway:
                     if receipt and archive.state(receipt) == "outcome_unknown":
                         # Cancellation while waiting to retry cannot undo the timed-out send.
                         archive.mark_unknown(operation_id, request_id)
-                        raise TimeoutError("已发送的请求超时，后续重试已取消。") from exc
+                        raise TimeoutError("上次发送未收到可用结果，后续重试已取消。") from exc
                 raise
             except Exception:
                 if archive is not None:

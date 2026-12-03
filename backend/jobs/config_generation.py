@@ -1036,7 +1036,9 @@ def _run_config_generation_job_impl(
             model_name=str(tagging_service.model),
             deferred_links=True,
             response_archive=archive,
-            retry_timeouts_twice=context.payload.get("retry_analysis_timeouts") is True,
+            retry_timeouts_twice=(context.payload.get("retry_analysis_timeouts") is True
+                                  or context.payload.get("retry_analysis_transient_errors") is True),
+            retry_server_errors=context.payload.get("retry_analysis_transient_errors") is True,
         )
         analysis_module = DeferredCombinedQuestionAnalysisModule(
             gateway=gateway,

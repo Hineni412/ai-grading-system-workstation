@@ -121,6 +121,18 @@ const generationJob = computed(() => {
 })
 const configJobActive = computed(() => generationJob.value !== null
   && !['succeeded', 'failed', 'cancelled'].includes(generationJob.value.status))
+// A suspended tab or a silently stalled event stream can miss the terminal update.
+watch(() => configJobActive.value ? generationJob.value : null, (job, _, onCleanup) => {
+  if (!job) return
+  const reconcile = () => { void jobStore.refresh(job.id) }
+  const resume = () => { if (document.visibilityState === 'visible') reconcile() }
+  const timer = window.setInterval(reconcile, 5000)
+  document.addEventListener('visibilitychange', resume)
+  onCleanup(() => {
+    window.clearInterval(timer)
+    document.removeEventListener('visibilitychange', resume)
+  })
+}, { immediate: true })
 const editorRefreshing = ref(false)
 const editorLoadError = ref(false)
 const reloadingLatestEditor = ref(false)

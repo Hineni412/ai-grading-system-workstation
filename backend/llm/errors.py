@@ -55,7 +55,7 @@ def _status_code(error: BaseException) -> int | None:
     return response_status if isinstance(response_status, int) else None
 
 
-def classify_llm_error(error: BaseException) -> LLMErrorCategory:
+def classify_llm_error(error: BaseException, *, include_http_520: bool = False) -> LLMErrorCategory:
     import openai
 
     if isinstance(error, (openai.APITimeoutError, TimeoutError)):
@@ -70,7 +70,7 @@ def classify_llm_error(error: BaseException) -> LLMErrorCategory:
     status_code = _status_code(error)
     if status_code == 429:
         return LLMErrorCategory.RATE_LIMIT
-    if status_code in {500, 502, 503, 504, 529}:
+    if status_code in {500, 502, 503, 504, 529} or (status_code == 520 and include_http_520):
         return LLMErrorCategory.SERVER_TRANSIENT
     if status_code in {401, 403}:
         return LLMErrorCategory.AUTHENTICATION
