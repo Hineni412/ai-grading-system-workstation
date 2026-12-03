@@ -1,11 +1,33 @@
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from typing import Any
 
 OBJECTIVE_TYPES = {"choice", "fill_blank", "judgement", "true_false"}
 SOLUTION_TYPES = {"calculation", "proof", "comprehensive", "solution", "general_solution"}
 MAX_QUESTION_SCORE = 18
+
+
+def three_point_objectives_fit(questions: list[Any], *, target_total: int, max_question_score: int) -> bool:
+    """Can a mixed paper reach the target with every choice and fill-blank worth three?"""
+    counts = Counter(_normalize_type(str(q.get("question_type") or "comprehensive"))
+                     for q in questions if isinstance(q, dict))
+    fixed_count = counts["choice"] + counts["fill_blank"]
+    solution_count = sum(count for kind, count in counts.items() if kind not in OBJECTIVE_TYPES)
+    if not fixed_count or not solution_count or max_question_score < 3:
+        return False
+    remaining = target_total - 3 * fixed_count
+    # Other objective types also share a score within each type. Their largest
+    # score sets the minimum for every solution question.
+    objective_budgets = {(0, 3)}
+    for kind, count in counts.items():
+        if kind in OBJECTIVE_TYPES - {"choice", "fill_blank"}:
+            objective_budgets = {(total + count * score, max(floor, score))
+                                 for total, floor in objective_budgets
+                                 for score in range(1, max_question_score + 1)}
+    # Any integer in this interval can be distributed in step-count order.
+    return any(solution_count * floor <= remaining - total <= solution_count * max_question_score
+               for total, floor in objective_budgets)
 
 
 def enforce_integer_scores_by_type(
@@ -16,7 +38,7 @@ def enforce_integer_scores_by_type(
 ) -> None:
     """Force integer question scores.
 
-    * Mixed papers use 3 points per choice / fill_blank question.
+    * Mixed papers prefer 3 points per choice / fill_blank when feasible.
     * All-objective papers retain a feasible equal score within each type.
     * Solution / proof / comprehensive questions: preserve individual proportional
       scores (scaled to integers) — do NOT force same score across the group.
@@ -43,9 +65,8 @@ def _solve_global_question_scores(
 ) -> list[int]:
     """Find the closest globally feasible integer allocation.
 
-    Mixed papers fix choice and fill-blank scores at three. All-objective
-    papers share a feasible score within each type. Solution questions keep
-    independent scores under the paper's existing score hierarchy.
+    Prefer three for mixed papers, otherwise find a feasible equal score
+    within each objective type. Solution questions keep independent scores.
     """
     if not questions:
         return []
@@ -91,10 +112,12 @@ def _solve_global_question_scores(
     # still violate the paper's teaching hierarchy, so retaining only one path
     # would discard the closest valid alternative before the final check.
     states: dict[int, list[tuple[float, list[int]]]] = {0: [(0.0, [])]}
+    prefer_three = three_point_objectives_fit(
+        questions, target_total=target_total, max_question_score=max_question_score)
     for indexes in units:
         weight = len(indexes)
         qtype = _normalize_type(str(questions[indexes[0]].get("question_type") or ""))
-        allowed_scores = (3,) if solution_units and qtype in {"choice", "fill_blank"} else range(1, max_question_score + 1)
+        allowed_scores = (3,) if prefer_three and qtype in {"choice", "fill_blank"} else range(1, max_question_score + 1)
         next_states: dict[int, list[tuple[float, list[int]]]] = {}
         for total_so_far, candidates in states.items():
             for cost_so_far, path_so_far in candidates:
@@ -131,11 +154,6 @@ def _solve_global_question_scores(
             solved = candidate
             break
     if solved is None:
-        if solution_units and any(qtype in {"choice", "fill_blank"} for qtype in objective_indexes):
-            raise ValueError(
-                f"选择题和填空题每题固定 3 分后，无法在解答题每题 1 至 {max_question_score} 分及现有配分规则内凑成 {target_total} 分。"
-                "请检查试卷题目结构，或由教师手动设置分值。"
-            )
         counts = ", ".join(
             f"{qtype}:{len(indexes)}题" for qtype, indexes in objective_indexes.items()
         )

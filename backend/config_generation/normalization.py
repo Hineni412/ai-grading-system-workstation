@@ -21,6 +21,7 @@ from backend.config_generation.score_policy import (
     _normalize_type,
     apply_integer_question_score,
     enforce_integer_scores_by_type,
+    three_point_objectives_fit,
 )
 
 from .contract import (
@@ -1906,8 +1907,8 @@ def validate_generated_config(
 
     rubric_q_map: dict[str, dict[str, Any]] = {}
     scores_by_type: dict[str, float] = {}
-    mixed_paper = any(isinstance(question, dict) and _normalize_type(str(question.get("question_type") or ""))
-                      not in OBJECTIVE_TYPES for question in rubric_questions)
+    prefer_three = enforce_score_policy and three_point_objectives_fit(
+        rubric_questions, target_total=100, max_question_score=MAX_QUESTION_SCORE)
     for idx, item in enumerate(rubric_questions, start=1):
         if not isinstance(item, dict):
             raise ValueError(f"rubric.questions[{idx - 1}] must be an object, got {type(item).__name__}: {item!r}")
@@ -1918,8 +1919,8 @@ def validate_generated_config(
         rubric_q_map[qid] = item
         qtype = str(item.get("question_type") or "comprehensive")
         max_score = score_number(item["max_score"], f"{qid}.max_score")
-        if enforce_score_policy and mixed_paper and _normalize_type(qtype) in {"choice", "fill_blank"} and max_score != 3:
-            raise ValueError(f"{qid} 的自动配分必须为 3 分。")
+        if prefer_three and _normalize_type(qtype) in {"choice", "fill_blank"} and max_score != 3:
+            raise ValueError(f"本卷选择、填空每题 3 分可以配满 100 分，{qid} 的自动配分应为 3 分。")
         if enforce_score_policy and not max_score.is_integer():
             raise ValueError(f"rubric.questions[{idx - 1}].max_score must be an integer")
         if enforce_score_policy and max_score > MAX_QUESTION_SCORE:

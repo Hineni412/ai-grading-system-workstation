@@ -1000,7 +1000,7 @@ def _write_config(tmp_path: Path, db: DBManager, payload: dict | None = None) ->
 def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
     editor_env, q14_total, choice_score, monkeypatch
 ) -> None:
-    if q14_total == 48 and choice_score == 3:
+    if q14_total == 48:
         from backend.config_generation.score_policy import enforce_integer_scores_by_type
         automatic = [{"question_type": "choice" if index < 6 else "fill_blank" if index < 12 else "calculation",
                       "max_score": 5, "parts": [{"part_id": f"Q{index + 1}", "steps": [
@@ -1011,10 +1011,14 @@ def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
         all_objective = [{"question_type": "choice", "max_score": 1, "parts": []} for _ in range(10)]
         enforce_integer_scores_by_type(all_objective)
         assert [question["max_score"] for question in all_objective] == [10] * 10
-        with pytest.raises(ValueError, match="固定 3 分"):
-            enforce_integer_scores_by_type([
-                {"question_type": "choice", "max_score": 10, "parts": []},
-                *[{"question_type": "calculation", "max_score": 18, "parts": []} for _ in range(5)]])
+        short_paper = copy.deepcopy(automatic[:5] + automatic[6:9] + automatic[12:15])
+        for question, steps in zip(short_paper, [1] * 8 + [6, 12, 7], strict=True):
+            question["max_score"] = steps
+            question["parts"][0]["steps"] = [{"step_score": 1} for _ in range(steps)]
+        enforce_integer_scores_by_type(short_paper)
+        assert [q["max_score"] for q in short_paper] == [5] * 5 + [7] * 3 + [18] * 3
+        with pytest.raises(ValueError):
+            enforce_integer_scores_by_type(short_paper[:5])
     client, db, _manager, tmp_path = editor_env
     payload = _payload()
     question_template = payload["rubric"]["questions"][0]
