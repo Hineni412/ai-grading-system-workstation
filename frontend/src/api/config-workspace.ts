@@ -220,8 +220,6 @@ export interface ConfigEditorRow {
   allow_alternative_methods?: boolean
   equivalent_rules?: string[]
   evidence?: EditorEvidence | null
-  reference_notes?: { id: string; scope: 'step' | 'part' | 'question'; message: string }[]
-  reviewed_reference_notes?: string[]
 }
 
 export interface ConfigEditorIssue {
@@ -251,7 +249,6 @@ export interface ConfigEditorResponse {
 
 export interface ConfigEditorEdit {
   row_id: string
-  reviewed_reference_notes?: string[]
   score?: number | null
   core_goal?: string | null
   equivalent_rules?: string[] | null
@@ -432,7 +429,7 @@ function isEditorRow(value: unknown): value is ConfigEditorRow {
     'score', 'standard_answer', 'accepted_answers', 'match_rule',
     'answer_only_max_score', 'require_final_answer', 'required_elements', 'deduction_rules',
     'part_deduction_rules', 'final_answer_rule',
-    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind', 'question_max_score', 'part_max_score', 'evidence', 'reference_notes', 'reviewed_reference_notes'].filter((key) => key in value),
+    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind', 'question_max_score', 'part_max_score', 'evidence'].filter((key) => key in value),
   ])) return false
   return ['row_id', 'question_id', 'part_id', 'step_id', 'part_label', 'question_type',
     'core_goal', 'standard_answer', 'match_rule', 'final_answer_rule']
@@ -449,10 +446,6 @@ function isEditorRow(value: unknown): value is ConfigEditorRow {
     && (value.response_mode === undefined || typeof value.response_mode === 'string')
     && (value.allow_alternative_methods === undefined || typeof value.allow_alternative_methods === 'boolean')
     && (value.equivalent_rules === undefined || isStringArray(value.equivalent_rules))
-    && (value.reviewed_reference_notes === undefined || isStringArray(value.reviewed_reference_notes))
-    && (value.reference_notes === undefined || (Array.isArray(value.reference_notes)
-      && value.reference_notes.every(note => isRecord(note) && typeof note.id === 'string'
-        && typeof note.message === 'string' && ['step', 'part', 'question'].includes(String(note.scope)))))
     && (value.evidence === undefined || value.evidence === null || isEditorEvidence(value.evidence))
 }
 

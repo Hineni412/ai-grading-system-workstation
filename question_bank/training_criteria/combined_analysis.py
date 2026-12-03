@@ -170,35 +170,6 @@ class ConfirmedQuestionAdoptionLink:
         object.__setattr__(self, "confirmed_by", actor)
 
 
-def locate_reference_process_notes(
-    raw_notes: Sequence[Mapping[str, Any]], evidence: Mapping[str, Any]
-) -> tuple[dict[str, str], ...]:
-    """Bind to the model's original targets before objective-answer normalization."""
-    notes: list[dict[str, str]] = []
-    for raw in raw_notes:
-        label = raw["part_label"].strip()
-        target = raw["step_target"].strip()
-        parts = [part for part in evidence["parts"] if part["label"] == label]
-        if len(parts) != 1:
-            candidates = parts or evidence["parts"]
-            parts = candidates if len(candidates) == 1 else [
-                part for part in candidates if target and any(point["target"] == target for point in part["evidence_points"])
-            ]
-        part = parts[0] if len(parts) == 1 else None
-        points = [p for p in part["evidence_points"] if target and p["target"] == target] if part else []
-        message = raw["message"].strip()
-        if not message:
-            raise ValueError("参考答案过程提醒缺少疑点说明")
-        note = {
-            "part_id": part["part_id"] if part else "",
-            "evidence_point_id": points[0]["evidence_point_id"] if len(points) == 1 else "",
-            "message": message,
-        }
-        if note not in notes:
-            notes.append(note)
-    return tuple(notes)
-
-
 @dataclass(frozen=True, slots=True)
 class DeferredCombinedAnalysisItem:
     source_question_ref: str
@@ -221,7 +192,6 @@ class DeferredCombinedAnalysisItem:
     # stored analysis. Adoption must not write it back onto the canonical.
     reused_from_question_id: int | None = None
     question_type_labels: Mapping[str, Any] | None = None
-    reference_process_notes: tuple[Mapping[str, str], ...] = ()
     essay_tasks: tuple[Mapping[str, Any], ...] = ()
     _checkpoint_resolver: FineTermResolver | None = field(default=None, repr=False, compare=False)
     _checkpoint_data: Mapping[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
@@ -537,9 +507,6 @@ class DeferredCombinedAnalysisItem:
         if self.question_type_labels is not None:
             payload["schema_version"] = "deferred-combined-analysis-item-v8"
             payload["question_type_labels"] = dict(self.question_type_labels)
-        if self.reference_process_notes:
-            payload["schema_version"] = "deferred-combined-analysis-item-v9"
-            payload["reference_process_notes"] = [dict(note) for note in self.reference_process_notes]
         if self.essay_tasks:
             payload["schema_version"] = "deferred-combined-analysis-item-v10"
             payload["essay_tasks"] = list(self.essay_tasks)
@@ -692,7 +659,6 @@ class DeferredCombinedAnalysisItem:
             taxonomy_audit=taxonomy_audit,
             reference_assessment=str(payload.get("reference_assessment") or "insufficient") if not version.endswith("-v2") else "insufficient",
             reference_assessment_reason=str(payload.get("reference_assessment_reason") or "") if not version.endswith("-v2") else "",
-            reference_process_notes=tuple(dict(note) for note in payload.get("reference_process_notes", ())),
             essay_tasks=tuple(payload.get("essay_tasks", ())),
             model_name=str(payload.get("model_name") or ""),
             question_type_suggestion=(
@@ -1128,10 +1094,6 @@ class DeferredCombinedAnalysisBundle:
             for item in self.items
         ]
         meta["reference_assessments"] = assessments
-        notes = {item.source_question_ref: [dict(note, reviewed=False) for note in item.reference_process_notes]
-                 for item in self.items if item.reference_process_notes}
-        if notes:
-            payload["rubric"]["reference_process_notes"] = notes
         for item in assessments:
             if item["assessment"] == "conflict":
                 meta.setdefault("warnings", []).append(
@@ -2010,7 +1972,6 @@ class DeferredCombinedQuestionAnalysisModule:
                 raise ValueError(
                     "combined response solution_evidence is invalid"
                 )
-            process_notes = locate_reference_process_notes(raw.get("reference_process_notes", ()), raw_evidence)
             validation_category = "question_type_labels"
             raw = normalize_question_type_result(question, {**dict(raw), "tag_analysis": raw_tag})
             raw_tag = raw["tag_analysis"]
@@ -2078,7 +2039,6 @@ class DeferredCombinedQuestionAnalysisModule:
             taxonomy_audit=taxonomy_audit,
             reference_assessment=reference_assessment,
             reference_assessment_reason=reference_assessment_reason,
-            reference_process_notes=process_notes,
             question_type_suggestion=suggestion_audit,
             essay_tasks=tuple(r for r in raw.get("essay_tasks", []) if isinstance(r, Mapping))
                         if isinstance(raw.get("essay_tasks"), list) else (),

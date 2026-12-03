@@ -69,13 +69,6 @@ const scrollParent = computed(() => root.value?.closest<HTMLElement>('.main-work
 const scoreErrors = ref<Record<string, string>>({})
 const scoreDrafts = ref<Record<string, string>>({})
 const goalDrafts = ref<Record<string, string>>({})
-function toggleReferenceNote(row: ConfigEditorRow, id: string) {
-  const selected = new Set(row.reviewed_reference_notes)
-  if (selected.has(id)) selected.delete(id)
-  else selected.add(id)
-  emit('edit', { row_id: row.row_id, reviewed_reference_notes: (row.reference_notes ?? [])
-    .filter(note => selected.has(note.id)).map(note => note.id) })
-}
 watch(() => props.rows, () => {
   for (const rowId of Object.keys(scoreDrafts.value)) {
     if (!scoreErrors.value[rowId]) delete scoreDrafts.value[rowId]
@@ -926,18 +919,9 @@ function focusSelectedWarning(): void {
         <span v-if="group.objective">也算达成</span>
         <span v-if="!groupLocked(group)" class="rubric-part__score-label">分值</span>
       </div>
-      <template v-for="row in group.rows" :key="row.row_id">
-      <div v-for="note in row.reference_notes" :key="note.id" class="rubric-reference-note"
-        :class="{ 'rubric-reference-note--pending': !row.reviewed_reference_notes?.includes(note.id) }">
-        <span><strong>{{ note.scope === 'step' ? row.step_id : note.scope === 'part' ? row.part_label : row.question_id }} · 参考答案{{ row.reviewed_reference_notes?.includes(note.id) ? '已核对' : '待核对' }}</strong>
-          {{ note.message }}</span>
-        <TCheckbox :checked="row.reviewed_reference_notes?.includes(note.id) ?? false" :disabled="disabled"
-          :aria-label="note.message + '，已核对'" @change="toggleReferenceNote(row, note.id)">已核对</TCheckbox>
-      </div>
-      <article
+      <article v-for="row in group.rows" :key="row.row_id"
         class="rubric-unit-card"
-        :class="{ 'rubric-unit-card--editing': detailEditing && detailSelected(group.key, row.row_id),
-          'rubric-unit-card--reference-pending': row.reference_notes?.some(note => note.scope === 'step' && !row.reviewed_reference_notes?.includes(note.id)) }"
+        :class="{ 'rubric-unit-card--editing': detailEditing && detailSelected(group.key, row.row_id) }"
         :data-row-id="row.row_id"
       >
         <button
@@ -997,7 +981,6 @@ function focusSelectedWarning(): void {
           :id="`rubric-score-error-${row.row_id}`" role="alert"
         >{{ scoreErrors[row.row_id] }}</small>
       </article>
-      </template>
         </div>
         </template>
       </section>
@@ -1199,23 +1182,3 @@ function focusSelectedWarning(): void {
     </div>
   </section>
 </template>
-
-<style scoped>
-.rubric-reference-note {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-2);
-  overflow-wrap: anywhere;
-  color: var(--color-text-secondary);
-}
-.rubric-reference-note strong { margin-inline-end: var(--space-1); }
-.rubric-reference-note--pending {
-  color: var(--color-danger);
-  border-inline-start: 3px solid currentColor;
-  background: var(--color-danger-subtle);
-}
-.rubric-unit-card--reference-pending .rubric-unit-card__goal { color: var(--color-danger); }
-</style>

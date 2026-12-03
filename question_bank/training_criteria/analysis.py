@@ -3838,10 +3838,6 @@ def combined_response_format(
             "enum": ["consistent", "conflict", "insufficient"],
         }
         item_properties["reference_assessment_reason"] = {"type": "string"}
-        item_properties["reference_process_notes"] = {
-            "type": "array",
-            "items": _output_object({key: {"type": "string"} for key in ("part_label", "step_target", "message")}),
-        }
         item_properties["solution_evidence"] = _solution_evidence_schema(
             knowledge_ids=tuple(
                 term for term in ids.get("knowledge", ()) if not is_type_key(term)
@@ -4138,6 +4134,7 @@ def _materialize_combined_result(
 ) -> dict[str, Any]:
     """Bind validated model references to the same IDs used by local writers."""
     item = copy.deepcopy(dict(raw))
+    item.pop("reference_process_notes", None)
     effective_group = question.question_type_group if question is not None else None
     if "question_type_suggestion" in item:
         suggestion = QuestionTypeSuggestion.from_dict(item["question_type_suggestion"])
@@ -4428,7 +4425,12 @@ def receive_analysis_results(
                 original_for_retry, paths_for_retry = {}, ()
             elif (len(group) == 1 and repair.get("allowed_changes") and repair.get("scopes")
                   and repair.get("previous_result") and not repair.get("validation_issues")):
-                group = [_apply_field_repair(repair["previous_result"], group[0], repair["allowed_changes"])]
+                previous = repair["previous_result"]
+                if schema and "reference_process_notes" not in schema["properties"] and "reference_process_notes" in previous:
+                    # The original reply can predate the schema used for this repair.
+                    previous = dict(previous)
+                    previous.pop("reference_process_notes")
+                group = [_apply_field_repair(previous, group[0], repair["allowed_changes"])]
             if item_schema is None:
                 normalized = [_normalize_legacy_analysis_result(item, question_id) for item in group]
             else:
@@ -4482,6 +4484,7 @@ def _normalize_legacy_analysis_result(raw: Mapping[str, Any], question_id: int) 
                     raise ValueError(f"题目 {question_id} 的内外层题号或结果冲突：{key}")
             item[key] = value
     item["question_id"] = question_id
+    item.pop("reference_process_notes", None)
     tags = item.get("tag_analysis")
     if isinstance(tags, Mapping) and "question_type_labels" in tags:
         labels = tags["question_type_labels"]
@@ -4500,7 +4503,8 @@ def _normalize_legacy_analysis_result(raw: Mapping[str, Any], question_id: int) 
         # Some compatible providers place reference assessment inside evidence.
         # Move metadata without changing any answer or mathematical condition.
         evidence = dict(evidence)
-        for field_name in ("reference_assessment", "reference_assessment_reason", "reference_process_notes"):
+        evidence.pop("reference_process_notes", None)
+        for field_name in ("reference_assessment", "reference_assessment_reason"):
             if field_name in evidence:
                 value = evidence.pop(field_name)
                 if field_name in item and item[field_name] != value:
@@ -4581,10 +4585,6 @@ def _try_merge_duplicate_results(
     ]
     if evidence_copies:
         merged["solution_evidence"] = _merge_solution_evidences(evidence_copies)
-    if any("reference_process_notes" in item for item in group):
-        merged["reference_process_notes"] = _ordered_unique_values(
-            note for item in group for note in item.get("reference_process_notes", [])
-        )
     assessments = [
         str(item.get("reference_assessment") or "").strip()
         for item in group

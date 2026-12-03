@@ -99,14 +99,6 @@ def merge_targeted_regeneration(
         missing_list = "、".join(sorted(missing))
         raise ValueError(f"重新生成结果缺少题目 {missing_list} 的新结构。")
 
-    notes = {qid: items for qid, items in rubric.get("reference_process_notes", {}).items()
-             if canonical_parent_id(qid) not in replaced}
-    notes.update(structure_rubric.get("reference_process_notes", {}))
-    if notes:
-        rubric["reference_process_notes"] = notes
-    else:
-        rubric.pop("reference_process_notes", None)
-
     answer_key = merged.get("answer_key")
     answer_questions = (
         answer_key.get("questions") if isinstance(answer_key, dict) else None

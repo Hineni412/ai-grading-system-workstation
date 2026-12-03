@@ -488,7 +488,6 @@ def test_atomic_criterion_approval_and_revision_conflict_are_public(
                 "question_type_suggestion": {"question_type": "解答题", "reason": "", "essay_subtype": None},
                 "reference_assessment": "consistent",
                 "reference_assessment_reason": "与参考答案一致",
-                "reference_process_notes": [],
                 "solution_evidence": {
                     "parts": [{
                         "label": "第1问", "response_mode": "process_required",

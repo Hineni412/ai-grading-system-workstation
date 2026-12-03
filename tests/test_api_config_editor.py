@@ -2418,26 +2418,9 @@ def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(edito
 
     client, db, _manager, tmp_path = editor_env
     payload = _open_generated_config()
-    # Q20(3): the final ratio is correct. One proof omits a justification;
-    # the radical in the printed working repeats DL instead of subtracting CD².
-    targets = ["建立 CL=PQ=10", "求出 PH=6", "由 DL=6 求出 A′C=2"]
-    notes = ["原解仅写折叠，PQ=CL 还需说明 △CDL≌△QHP。", "求 DL 的根号内应为 CL²−CD²，原解误写为 CL²−DL²。"]
-    q20 = {"question_id": "Q20", "question_type": "proof", "max_score": 6, "parts": [{
-        "part_id": "Q20(P3)", "evidence_part_id": "part-3", "part_score": 6,
-        "steps": [{"step_id": f"S{i}", "step_score": 2, "core_goal": target, "required_elements": [target],
-                   "evidence_point_ids": [f"part-3-step-{i}"]} for i, target in zip((5, 7, 8), targets, strict=True)]}]}
-    other_parts = [{"part_id": f"Q20(P{i})", "evidence_part_id": f"part-{i}", "part_score": 1,
-                    "steps": [{"step_id": "S1", "step_score": 1, "core_goal": "写出结论", "required_elements": ["结论"]}]}
-                   for i in (1, 2)]
-    q20["parts"] = [*other_parts, *q20["parts"]]
-    q20["max_score"] = 8
-    payload["rubric"]["questions"].append(q20)
-    payload["answer_key"]["questions"].append({"question_id": "Q20", "canonical_answer": "133/187",
-        "parts": [{"part_id": p["part_id"], "answer": answer} for p, answer in
-                  zip(q20["parts"], ("证明全等", "3√13", "133/187"), strict=True)]})
-    payload["rubric"]["reference_process_notes"] = {"Q20": [
-        {"part_id": "part-3", "evidence_point_id": f"part-3-step-{i}", "message": text, "reviewed": False}
-        for i, text in zip((5, 8), notes, strict=True)]}
+    payload["rubric"]["reference_process_notes"] = {"Q5": [{
+        "part_id": "part-1", "evidence_point_id": "part-1-step-1", "message": "旧版提醒", "reviewed": True,
+    }]}
     normalize_new_generated_config_payload(payload)
     session_id = _write_config(tmp_path, db, payload)
     first = client.get(f"/api/sessions/{session_id}/config/editor").json()
@@ -2455,24 +2438,10 @@ def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(edito
     assert step["answer_kind"] == "conditions"
     assert step["required_elements"] == ["答案是整数且大于 2"]
     assert db.results.get_session_results(session_id) == []
-    url = f"/api/sessions/{session_id}/config/editor"
-    opened = client.get(url).json()
-    assert all(not r["reference_notes"] for r in opened["rows"] if r["part_id"] != "Q20(P3)")
-    rows = [r for r in opened["rows"] if r["part_id"] == "Q20(P3)"]
-    assert [[n["message"] for n in row["reference_notes"]] for row in rows] == [[notes[0]], [], [notes[1]]]
-    assert all(n["scope"] == "step" for row in rows for n in row["reference_notes"])
-    assert all(row["reviewed_reference_notes"] == [] for row in rows)
-    assert client.put(url, json={"revision": opened["revision"], "commands": [], "edits": [
-        {"row_id": rows[0]["row_id"], "reviewed_reference_notes": ["1"]}]}).status_code == 200
-    reopened = [r for r in client.get(url).json()["rows"] if r["part_id"] == "Q20(P3)"]
-    assert reopened == [{**rows[0], "reviewed_reference_notes": ["1"]}, *rows[1:]]
-    # A different step layout loses the exact link but keeps the right subquestion and text.
-    from backend.config_workspace.editor import project_config_editor
-    for step in payload["rubric"]["questions"][-1]["parts"][-1]["steps"]:
-        step["evidence_point_ids"] = []
-    fallback = [row for row in project_config_editor(payload) if row.question_id == "Q20" and row.reference_notes]
-    assert len(fallback) == 1 and fallback[0].part_id == "Q20(P3)"
-    assert [(n["scope"], n["message"]) for n in fallback[0].reference_notes] == [("part", text) for text in notes]
+    reopened = client.get(f"/api/sessions/{session_id}/config/editor").json()["rows"]
+    assert reopened[0]["standard_answer"] == "100"
+    assert reopened[0]["required_elements"] == ["答案是整数且大于 2"]
+    assert "reference_notes" not in reopened[0] and "reviewed_reference_notes" not in reopened[0]
 
 
 def api_config_generation_jobs__client(
@@ -2878,7 +2847,6 @@ def _exam_flow__a_item(qid):
         "question_type_suggestion": {"question_type": "选择题", "reason": "", "essay_subtype": None},
         "reference_assessment": "consistent",
         "reference_assessment_reason": "与参考答案一致",
-        "reference_process_notes": [],
         "tag_analysis": {
             "method_tags": [], "thought_tags": [],
             "ability_tags": ["ability-551aabf0e3d591c7"], "math_model_tags": [],
@@ -3054,10 +3022,6 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
             for item in items:
                 if item['question_id'] == 1 and not state['regenerate']:
                     item['tag_analysis']['ability_tags'] = []
-                if item['question_id'] == 3:
-                    item['reference_process_notes'] = [
-                        {"part_label": "第1题", "step_target": "选出正确答案", "message": "选项结论正确，原解漏写依据。"},
-                        {"part_label": "第1题", "step_target": "", "message": "本小问的来源说明需要核对。"}]
                 item['question_type_labels'] = {
                     'primary_type_id': '',
                     'secondary_type_ids': [],
@@ -3209,12 +3173,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     question_one = next(item for item in saved.bundle.items if item.source_question_ref == 'Q1')
     assert question_one.taxonomy_audit['tag_quality_status'] == 'complete'
     assert question_one.solution_evidence.parts[0].canonical_answer == 'B'
-    with_notes = next(item for item in saved.bundle.items if item.source_question_ref == 'Q3')
-    part = with_notes.solution_evidence.parts[0]
-    assert with_notes.reference_assessment == "consistent"
-    assert [n["evidence_point_id"] for n in with_notes.reference_process_notes] == [part.evidence_points[0].evidence_point_id, ""]
-    assert saved.bundle.compose_generated_config(exam_title="TEST")["rubric"]["reference_process_notes"]["Q3"] == [
-        dict(note, reviewed=False) for note in with_notes.reference_process_notes]
+    assert saved.bundle.get("Q3").reference_assessment == "consistent"
     qb_path = tmp_path / "data" / "databases" / "question_bank.db"
     with connect(qb_path) as connection:
         assert markers(connection, [1])[1][('ability', '')]['state'] == 'reviewed_empty'

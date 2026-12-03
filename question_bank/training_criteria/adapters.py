@@ -1546,10 +1546,8 @@ def _combined_prompt(
             "reference_assessment 只能是 "
             "consistent、conflict 或 insufficient，并给一句简短 reference_assessment_reason。"
             "核对最终答案或结论。最终答案正确时填 consistent，即使来源解析有笔误或论证缺失。"
-            "在同一次作答中将影响解题过程的具体疑点逐条写入 reference_process_notes，无疑点返回空数组。"
-            "每条 part_label 照抄对应小问的 label，step_target 照抄对应判定点的 target，"
-            "不能明确到一步就填空字符串。message 指出原文疑点及可核对的依据，不记录无关措辞。"
-            "仍按数学上正确的过程生成标签和判定点。最终答案有实质矛盾才填 conflict，依据不足以判断时填 insufficient。"
+            "依据题干、配图和数学推理，在生成的参考解答和判定点中直接纠正可确定的笔误，补全必要依据。"
+            "最终答案有实质矛盾才填 conflict，依据不足以判断时填 insufficient。"
             "conflict 只是教师警告，不得作为省略可用评分结构的理由。"
         )
     if "question_type_suggestion" in output_fields:
