@@ -216,6 +216,14 @@ def read_config_generation_draft(
     return _read_json_object(path) if path.is_file() else None
 
 
+def stage_scoring_candidate(upload_config_dir: Path, candidate: dict[str, Any], source_job_id: int) -> str:
+    candidate_id = uuid.uuid4().hex
+    _write_json_atomic(_input_path(upload_config_dir, candidate_id), {
+        "source_job_id": source_job_id, "candidate": candidate,
+    })
+    return candidate_id
+
+
 def _load_staged_generation_analysis(
     upload_config_dir: Path, inputs: Mapping[str, Any], session_id: int,
 ) -> DeferredAnalysisArtifact | None:
@@ -606,6 +614,12 @@ def _run_config_generation_job_impl(
                 break
             existing_payload = read_config_generation_draft(upload_config_dir, parent.id)
             ancestor = parent
+        candidate_id = context.payload.get("scoring_candidate_id")
+        if candidate_id:
+            staged = load_config_generation_input(upload_config_dir, candidate_id)
+            if staged["source_job_id"] != source_job_id or not source_job.result.get("scoring_draft_available"):
+                raise ValueError("本场赋分草稿已变化。")
+            existing_payload = staged["candidate"]
         resume_step = _generation_resume_step(
             upload_config_dir, source_job, session, existing_payload,
             data_root=config_root,
@@ -704,6 +718,8 @@ def _run_config_generation_job_impl(
         context.raise_if_cancelled()
         with session_config_lock(upload_config_dir, session_id):
             _write_json_atomic(_draft_path(upload_config_dir, context.job_id), existing_payload)
+        if context.payload.get("scoring_candidate_id"):
+            discard_config_generation_input(upload_config_dir, context.payload["scoring_candidate_id"])
         return _publish_config_generation(
             context=context, db=db, upload_config_dir=upload_config_dir,
             data_root=data_root, mapping_output_dir=mapping_output_dir,
@@ -1011,8 +1027,9 @@ def _run_config_generation_job_impl(
         )
         if mode == "retry" and previous_artifact and not targeted_mode:
             bundle = previous_artifact.bundle
+            redo = set(context.payload.get("reanalyze_duplicate_ids") or ())
             blocked = {item.source_question_ref for item in bundle.failures
-                       if item.category == "duplicate_analysis_missing"}
+                       if item.category == "duplicate_analysis_missing" and item.source_question_ref not in redo}
             if blocked:
                 candidates = _reused_analysis_items(
                     question_bank_db_path, data_root=resolved_data_root,
@@ -1250,6 +1267,7 @@ def _run_config_generation_job_impl(
             ),
             local_only=local_only,
             continue_unsent=context.payload.get("continue_unsent") is True,
+            reanalyze_duplicate_ids=context.payload.get("reanalyze_duplicate_ids") or (),
             same_staged_input=True,
             saved_response=JsonlDiagnosticJournal().saved_response,
             checkpoint=evidence_checkpoint,
@@ -1374,9 +1392,12 @@ def _run_config_generation_job_impl(
                 confirmed_duplicates=_intake_confirmed_duplicates(decisions),
                 source_questions=sources,
             )
+            defer_links = not import_mode and not targeted_mode and intake_classified.get("only_link_gaps")
+            if defer_links:
+                intake_classified["message"] = "知识点或关键步骤关联待补，可先核对本场赋分。"
             if not targeted_mode:
                 persist_intake_result(db, session_id, intake_classified)
-            if intake_classified is not None and not intake_classified["complete"]:
+            if not intake_classified["complete"] and not defer_links:
                 payload = (
                     merge_targeted_regeneration(
                         existing_payload=existing_payload or {},
@@ -1500,6 +1521,8 @@ def _run_config_generation_job_impl(
     )
     if intake_classified is not None:
         _apply_intake_summary(summary, intake_classified)
+        if not import_mode and not targeted_mode and intake_classified.get("only_link_gaps"):
+            summary["classification_pending_source_refs"] = summary["exam_intake_failed_source_refs"]
     summary["questions"] = project_question_states(
         [
             str(block.get("question_id") or "").strip()
@@ -1526,7 +1549,15 @@ def _run_config_generation_job_impl(
             and repair_meta.get("exam_intake_incomplete")
         )
     )
-    if (
+    manual_scoring = (
+        not import_mode and not targeted_mode and intake_classified is not None
+        and (intake_classified["complete"] or intake_classified.get("only_link_gaps"))
+        and not failed_ids and not uncertain_ids
+        and (score_allocation["score_allocation_failed"] or intake_incomplete)
+    )
+    if manual_scoring:
+        summary.update(scoring_draft_available=True, outcome="partial", retryable=True)
+    if not manual_scoring and (
         failed_ids
         or uncertain_ids
         or bool(score_allocation["score_allocation_pending"])
@@ -1636,10 +1667,10 @@ def _run_config_generation_job_impl(
         checkpoint(payload)
         return summary
 
-    if intake_classified is None or not intake_classified["complete"] or question_bank_db_path is None:
+    if intake_classified is None or (not manual_scoring and not intake_classified["complete"]) or question_bank_db_path is None:
         raise ValueError("本次入库尚未完成，无法发布评分依据。")
 
-    payload.setdefault("meta", {})["config_publication"] = {
+    payload.setdefault("meta", {})["scoring_draft" if manual_scoring else "config_publication"] = {
         "artifact_hash": artifact.content_hash,
         "adopted": [
             {
@@ -1652,6 +1683,8 @@ def _run_config_generation_job_impl(
         "summary": summary,
     }
     checkpoint(payload)
+    if manual_scoring:
+        return summary
     return _publish_config_generation(
         context=context, db=db, upload_config_dir=upload_config_dir,
         data_root=data_root, mapping_output_dir=mapping_output_dir,
@@ -1751,7 +1784,7 @@ def _publish_config_generation(
                     Path(upload_config_dir),
                     payload,
                     job_id=context.job_id,
-                    preserve_scores=targeted_mode or import_mode,
+                    preserve_scores=targeted_mode or import_mode or prepared.get("teacher_confirmed") is True,
                     allow_unknown_scores=import_mode,
                 )
                 context.raise_if_cancelled()
@@ -1807,6 +1840,7 @@ def _publish_config_generation(
                         "job_id": context.job_id, "config_revision": revision,
                         "source_paper_sha256": archived.sha256 if archived else "",
                         "linked_count": linked_count, "unresolved_question_ids": [],
+                        "classification_pending_source_refs": summary.get("classification_pending_source_refs", []),
                     },
                     result=summary,
                 )
@@ -2163,6 +2197,23 @@ def _run_exam_paper_intake(
             link_items = evaluated['completion']['items']
             link_ids = missing_link_question_ids(link_items)
     classified = classify_intake_result(intake_result)
+    link_only_ids = set()
+    for item in link_items:
+        outstanding = set(item.get("missing") or []) - (item.get("no_match") or {}).keys()
+        if (outstanding and outstanding <= {"knowledge_points", "skills"}
+                and item.get("completion", {}).get("basic") == "complete"
+                and (item.get("blocked_kind") not in {"source", "standard", "review"}
+                     or item.get("supplemental_fields"))):
+            link_only_ids.add(item["id"])
+    failed = set(intake_result.get("failed_question_ids") or [])
+    classified["only_link_gaps"] = bool(
+        failed and classified["category"] == "required_analysis_incomplete"
+        and not intake_result.get("unresolved_question_ids")
+        and not classified["analysis_incomplete_count"]
+        and len(adoption_results) == len(analysis_artifact.bundle.items)
+        and all(row["question_id"] in saved_ids for row in adoption_results)
+        and failed.issubset(link_only_ids)
+    )
     classified["adoption_results"] = adoption_results
     classified["intake_question_ids"] = _intake_question_ids_from_result(
         intake_result)
@@ -2451,7 +2502,7 @@ def _reused_analysis_items(
                 request_id=local_id,
                 batch_hash=local_id,
                 category="duplicate_analysis_missing",
-                validation_error="题库已存在相同题目，但已存分析缺失、失效或无法复用。请先在题库处理该题，再重新生成评分依据；本题未调用模型。",
+                validation_error="旧题分析无法复用。请在本卷题卡选择按本卷材料重新分析，并确认费用。",
             )
     keys: dict[str, str] = {}
     for source in matched_sources:
@@ -2527,8 +2578,8 @@ def _reused_analysis_items(
                 request_id=local_id,
                 batch_hash=local_id,
                 category="duplicate_content_uncertain" if uncertain else "duplicate_analysis_missing",
-                validation_error=("题库存在相同题干的带图题，但图片内容尚不能确定相同。请先核对图中标注、线条和阴影并在题库处理，再重新生成评分依据；本题未自动合并或调用模型。" if uncertain else
-                    "题库已存在相同题目，但已存分析缺失、失效或无法复用。请先在题库处理该题，再重新生成评分依据；本题未调用模型。"),
+                validation_error=("请在本卷题卡对照题图的标注、线条和阴影，确认是否为同一题。" if uncertain else
+                    "旧题分析无法复用。请在本卷题卡选择按本卷材料重新分析，并确认费用。"),
             )
     return result
 

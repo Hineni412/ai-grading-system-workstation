@@ -13,6 +13,7 @@ const props = defineProps<{
   sourceReady: boolean
   generationSubmitted: boolean
   editorReady: boolean
+  scoringDraft?: boolean
   templatePresent?: boolean
   templateReady?: boolean
   importSession?: boolean
@@ -44,14 +45,14 @@ const steps = computed<StepProgressStep[]>(() => {
       id: 'generation', label: '分析并入库',
       status: props.editorReady ? 'done' : props.generationSubmitted ? 'in_progress' : 'todo',
       available: props.sourceReady || props.generationSubmitted || props.editorReady,
-      hint: props.editorReady ? (props.importSession ? '已取得判定依据' : '已入库并赋分')
+      hint: props.scoringDraft ? '评分步骤已就绪' : props.editorReady ? (props.importSession ? '已取得判定依据' : '已入库并赋分')
         : props.generationSubmitted ? '任务已提交' : '待提交',
     },
     {
       id: 'editor', label: props.importSession ? '核对保存状态' : '本场赋分',
-      status: props.editorReady ? 'done' : 'todo',
+      status: props.scoringDraft ? 'in_progress' : props.editorReady ? 'done' : 'todo',
       available: props.editorReady || props.pendingEditorSave === true,
-      hint: props.importSession ? '保存状态待确认' : props.editorReady ? '可检查分值' : '待入库成功',
+      hint: props.scoringDraft ? '可编辑草稿' : props.importSession ? '保存状态待确认' : props.editorReady ? '可检查分值' : '待入库成功',
     },
   ]
   if (props.importSession) {
@@ -70,7 +71,7 @@ const steps = computed<StepProgressStep[]>(() => {
     available: props.editorReady && !props.editorNextBlocked,
     hint: props.templateReady ? '已确认'
       : props.templatePresent ? '标定中'
-        : props.editorReady ? '可开始' : '待本场赋分',
+        : props.scoringDraft ? '待保存本场赋分' : props.editorReady ? '可开始' : '待本场赋分',
   })
   return shared
 })

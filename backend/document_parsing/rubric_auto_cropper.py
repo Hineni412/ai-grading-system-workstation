@@ -530,7 +530,7 @@ def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables, footers
                                 edge = 0
                             else:
                                 location = f"{previous}与{label}之间" if previous else f"{label}上方"
-                                issues.append(f"第 {pg+1} 页{location}找不到能保全文字、公式和配图的裁线。")
+                                issues.append(f"第 {pg+1} 页，{location}找不到安全裁线，可能切断文字、公式或配图。请核对原页。")
                                 edge = box[1]  # Preview only; the issue blocks analysis.
                         edges[pg, col, box[1]] = edge
                     previous = label

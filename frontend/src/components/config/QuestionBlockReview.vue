@@ -527,6 +527,7 @@ watch(() => props.source.source_revision, resetComparison)
 onBeforeUnmount(resetComparison)
 
 async function toggleComparison() {
+  closeMoreActions(true)
   comparisonOpen.value = !comparisonOpen.value
   if (!comparisonOpen.value || comparison.value) return
   comparisonRequest = new AbortController()
@@ -641,10 +642,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
       <span v-if="source.questions.length" class="question-review__count">
         {{ source.questions.length }} 题
       </span>
-      <AppButton v-if="source.suffix === '.docx' && source.read_method !== 'whole_paper'"
-        variant="secondary" :disabled="comparing" :aria-expanded="comparisonOpen" @click="toggleComparison">
-        {{ comparing ? '正在对照…' : comparisonOpen ? '收起归属对照' : '用原卷核对图表归属' }}
-      </AppButton>
+
       <details v-if="source.questions.length" ref="moreActions" class="question-review__more fx-disclosure-popover"
         @keydown.esc="closeMoreActions(true)">
         <summary>
@@ -652,6 +650,10 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
           <ChevronDown :size="14" aria-hidden="true" />
         </summary>
         <div class="question-review__more-options">
+          <AppButton v-if="source.suffix === '.docx' && source.read_method !== 'whole_paper'"
+            variant="ghost" :disabled="comparing" :aria-expanded="comparisonOpen" @click="toggleComparison">
+            {{ comparing ? '正在对照…' : comparisonOpen ? '收起归属对照' : '用原卷核对图表归属' }}
+          </AppButton>
           <AppButton variant="ghost" :disabled="materialBusy" :aria-expanded="!!materials" @click="toggleMaterialPreview">
             {{ materials ? '收起待发材料' : '查看待发材料' }}
           </AppButton>
@@ -827,7 +829,12 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
             class="question-review__asset-between question-review__asset-between--stream"
           >
             <img :src="candidate.asset_url" :alt="`${candidate.asset_id} 待归属图片`" draggable="true" @dragstart="startAssetDrag(candidate.asset_id, $event)">
-            <div><strong>待归属 · 原卷 {{ candidate.candidate_question_ids.join(' 与 ') }} 之间</strong><small>拖到对应题目的题面或答案区</small></div>
+            <div><strong>这张{{ candidate.asset_kind === 'answer' ? '答案图' : '题图' }}属于哪道题？</strong>
+              <span>
+                <AppButton v-for="qid in candidate.candidate_question_ids" :key="qid" variant="secondary" size="small"
+                  @click="bindAsset(candidate.asset_id, qid, candidate.asset_kind)">归到 {{ qid }}</AppButton>
+              </span>
+            </div>
             <AppIconButton
               type="button"
               class="question-review__ignore-button"
@@ -869,7 +876,10 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 class="question-review__flag-more"
                 :title="cardFlags(question).slice(1).map((flag) => `${flag.label}：${flag.title}`).join('\n')"
               >+{{ cardFlags(question).length - 1 }}</span>
-              <p v-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check app-notice" role="alert">
+              <p v-if="generationStateOf(question.question_id)?.reason === 'classification_pending'" class="app-notice" role="status">
+                本题评分步骤已就绪，知识点或关键步骤关联待补。
+              </p>
+              <p v-else-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check app-notice" role="alert">
                 <strong>本题入库未完成。</strong>分析结果已保留，具体原因见「分析结果」。
               </p>
               <p v-for="flag in placementFlags(question)" :key="flag.title" class="question-review__type-check app-notice" role="status">{{ flag.title }}</p>
@@ -902,6 +912,10 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 @click="openDuplicateCompare(question.question_id)"
               >对照</AppButton>
             </div>
+            <AppButton v-if="(duplicateFor(question.question_id)?.kind === 'exact_needs_analysis' || generationStateOf(question.question_id)?.category === 'duplicate_analysis_missing') && !duplicateDecisionRecorded(decisionFor(question.question_id))"
+              variant="secondary" size="small"
+              @click="applyDuplicateDecision({ question_id: question.question_id, excluded: decisionFor(question.question_id)?.excluded ?? false, bank_match: 'reanalyze' })"
+            >按本卷材料重新分析这道题</AppButton>
 
             <template v-if="materials?.[question.question_id] && question.question_id === selectedQuestionId">
               <div v-for="role in materialRoles" :key="role" class="question-review__pair question-review__material">

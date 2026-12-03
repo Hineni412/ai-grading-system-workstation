@@ -32,15 +32,18 @@ import { useJobStore } from './jobs'
 import { chapterTypeCostNote } from '../api/question-bank'
 import { useConfirm } from '../composables/useConfirm'
 
-export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string): Promise<boolean> {
+export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string, includeLinks = true): Promise<boolean> {
   const preview = await fetchConfigGenerationPreview(sessionId, request)
-  const plan = preview.link_plan
+  const plan = includeLinks ? preview.link_plan : undefined
   let retryTimeouts = true
   const { confirm } = useConfirm()
+  const redo = request.decisions?.filter(item => !item.excluded && item.bank_match === 'reanalyze')
+    .map(item => item.question_id) ?? []
+  const redoScope = redo.length ? `按本卷材料重新分析 ${redo.join('、')}，其他可复用题沿用旧分析。` : ''
   const stages = plan ? `补关联最多 ${plan.request_limit} 次。只有还缺分类的题才会自动查六册词表，最多 ${plan.classification_request_limit} 次，无需再次确认。` : ''
   if (!await confirm({
     title: `确认${label}？`, confirmLabel: label,
-    message: `本次${plan ? `共 ${plan.question_count} 道题，` : ''}首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${chapterTypeCostNote(preview)}${stages}按实际请求计费。`,
+    message: `${redoScope}本次${plan ? `共 ${plan.question_count} 道题，` : ''}首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${chapterTypeCostNote(preview)}${stages}按实际请求计费。`,
     option: plan?.request_limit ? {
       label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${plan.request_limit * 3} 和 ${(plan.classification_request_limit ?? 0) * 3} 次。超时请求也可能计费。`,
       checked: true, onChange: (checked) => { retryTimeouts = checked },
@@ -111,6 +114,11 @@ export function generationConfigSaved(job: JobResponse | null): boolean {
 
 export function publishedGenerationId(job: JobResponse | null): number | null {
   return job !== null && TERMINAL_JOB_STATUSES.has(job.status) && generationConfigSaved(job) ? job.id : null
+}
+
+export function editableGenerationId(job: JobResponse | null): number | null {
+  return job?.status === 'succeeded' && job.result.scoring_draft_available === true
+    ? job.id : publishedGenerationId(job)
 }
 
 export function configMappingStatus(value: unknown): ConfigMappingStatus | null {
@@ -914,7 +922,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     const context = captureEditorContext()
     const loaded = await loader(expectedSessionId)
     if (expectedJobId !== jobId.value || hasPendingEditorSave.value
-      || publishedGenerationId(jobStore.jobs[expectedJobId] ?? null) !== expectedJobId) return false
+      || editableGenerationId(jobStore.jobs[expectedJobId] ?? null) !== expectedJobId) return false
     if (loaded.session_id !== expectedSessionId || !loaded.configured) throw new Error('Configuration is unavailable')
     if (!isEditorContextCurrent(context)) {
       if (sessionId.value === context.sessionId && sourceRevision.value === context.sourceRevision
@@ -1327,6 +1335,9 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     saveStatus.value = saved ? 'success' : 'unchanged'
     mappingStatus.value = saved ? mapping : null
     reconciledSave.value = saved && mapping === null
+    if (saved && operation.request.revision.startsWith('scoring-draft:')) {
+      void restoreLatestGenerationJob(hydrationRequest, {}).then(persistSafeIndex)
+    }
     savedStructureQuestionIds.value = saved ? operation.request.commands
       .filter(command => command.kind === 'replace_question_structure').map(command => command.question_id) : []
   }
@@ -1414,7 +1425,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     if (operation !== null) {
       if (!['same_revision', 'bank_saved'].includes(saveStatus.value) || !operationIsCurrent(operation)) return
     } else {
-      if (sessionId.value === null || editor.value === null || !hasDirtyEditor.value || hasPendingSubmission.value) return
+      if (sessionId.value === null || editor.value === null || hasPendingSubmission.value) return
+      if (!hasDirtyEditor.value && !editor.value.revision.startsWith('scoring-draft:')) return
       const request = buildSaveRequest()
       operation = {
         context: captureEditorContext(),

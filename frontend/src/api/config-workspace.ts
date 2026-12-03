@@ -185,6 +185,7 @@ export interface ConfigGenerationRetryRequest {
   continue_unsent?: boolean
   source_job_id: number
   retry_question_ids?: string[]
+  reanalyze_duplicate_ids?: string[]
   confirm_uncertain_retry?: boolean
   client_request_token?: string
   local_only?: boolean
@@ -800,6 +801,7 @@ export async function retryConfigGeneration(
   localOnly = false,
   linkAuthorization?: KnowledgeLinkAuthorization,
   continueUnsent = false,
+  reanalyzeDuplicateIds?: string[],
 ): Promise<JobResponse> {
   const id = requireSessionId(sessionId)
   if (!isPositiveInteger(sourceJobId)) throw new Error('Invalid source Job id')
@@ -813,6 +815,7 @@ export async function retryConfigGeneration(
   }
   if (questionIds.length > 0) request.retry_question_ids = questionIds
   if (localOnly) request.local_only = true
+  if (reanalyzeDuplicateIds?.length) request.reanalyze_duplicate_ids = reanalyzeDuplicateIds
   if (continueUnsent) request.continue_unsent = true
   if (confirmUncertainRetry) request.confirm_uncertain_retry = true
   if (linkAuthorization) request.link_authorization = linkAuthorization
@@ -823,11 +826,12 @@ export async function retryConfigGeneration(
 }
 
 export async function fetchConfigEditor(
-  sessionId: number, signal?: AbortSignal, evidenceOperationId?: string,
+  sessionId: number, signal?: AbortSignal, evidenceOperationId?: string, draftJobId?: number,
 ): Promise<ConfigEditorResponse> {
   const id = requireSessionId(sessionId)
   if (evidenceOperationId === undefined) {
-    return apiClient.request(`/api/sessions/${id}/config/editor`, { decode: decodeEditor, signal })
+    const query = draftJobId === undefined ? '' : `?draft_job_id=${draftJobId}`
+    return apiClient.request(`/api/sessions/${id}/config/editor${query}`, { decode: decodeEditor, signal })
   }
   const query = new URLSearchParams({ evidence_operation_id: evidenceOperationId })
   return apiClient.request(`/api/sessions/${id}/config/editor?${query}`, {

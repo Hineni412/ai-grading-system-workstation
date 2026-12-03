@@ -376,6 +376,7 @@ class ConfigGenerationRetryRequest(BaseModel):
 
     source_job_id: int = Field(gt=0)
     retry_question_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
+    reanalyze_duplicate_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
     confirm_uncertain_retry: bool = False
     continue_unsent: bool = False
     local_only: bool = False
@@ -385,7 +386,7 @@ class ConfigGenerationRetryRequest(BaseModel):
         pattern=r"^[0-9a-f]{32}$",
     )
 
-    @field_validator("retry_question_ids")
+    @field_validator("retry_question_ids", "reanalyze_duplicate_ids")
     @classmethod
     def _normalize_question_ids(cls, value: list[str] | None) -> list[str] | None:
         if value is None:

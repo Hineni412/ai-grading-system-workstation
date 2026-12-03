@@ -1420,6 +1420,7 @@ class DeferredCombinedQuestionAnalysisModule:
         retry_uncertain: bool = False,
         local_only: bool = False,
         continue_unsent: bool = False,
+        reanalyze_duplicate_ids: Sequence[str] = (),
         same_staged_input: bool = False,
         saved_response: Callable[[str, str], str | None] | None = None,
         checkpoint: Callable[[DeferredCombinedAnalysisBundle], None] | None = None,
@@ -1452,8 +1453,10 @@ class DeferredCombinedQuestionAnalysisModule:
         failed_refs = set(previous.failed_source_refs)
         uncertain_refs = set(previous.uncertain_source_refs)
         available_refs = uncertain_refs if retry_uncertain else failed_refs
+        confirmed = set(reanalyze_duplicate_ids).intersection(retry_source_refs or ()) if not local_only else set()
         available_refs -= {failure.source_question_ref for failure in previous.failures
-                           if failure.category in {"duplicate_analysis_missing", "duplicate_content_uncertain"}}
+                           if failure.category == "duplicate_content_uncertain" or
+                           (failure.category == "duplicate_analysis_missing" and failure.source_question_ref not in confirmed)}
         selected_refs: set[str] | None = None
         if retry_source_refs is not None:
             requested = tuple(

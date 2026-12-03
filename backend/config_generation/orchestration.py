@@ -147,6 +147,7 @@ class ConfigGenerationOrchestrator:
             meta["score_allocation_failed"] = True
             meta["score_allocation_failure_category"] = "local_validation"
             meta["score_allocation_error"] = _safe_local_allocation_message(exc)
+            self._policy.attach_reference_answer_images(payload, q_images)
             if self._report:
                 self._report(
                     0.91,

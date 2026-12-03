@@ -3161,7 +3161,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert state['lost_resends'] == 1 and not blocked.get('intake_uncertain_link_question_ids')
     states_url = f"/api/sessions/{session_id}/config/generation-jobs"
     blocked_states = client.get(f"{states_url}/{retry_job.id}/question-states").json()["questions"]
-    assert {item["question_id"] for item in blocked_states if item["reason"] == "question_bank_intake"} == {"Q1", "Q9"}
+    assert blocked["scoring_draft_available"]
+    assert {item["question_id"] for item in blocked_states
+            if item["reason"] == "classification_pending" and item["state"] == "passed"} == {"Q1", "Q9"}
+    draft = client.get(f"/api/sessions/{session_id}/config/editor", params={"draft_job_id": retry_job.id})
+    assert draft.status_code == 200 and len(draft.json()["rows"]) == 10
     assert {item["question_type"] for item in blocked_states} == {"choice"}
     staged = generation.load_config_generation_input(tmp_path / "uploaded", retry_job.payload["input_id"])
     saved = generation._load_staged_generation_analysis(tmp_path / "uploaded", staged, session_id)
@@ -3461,6 +3465,49 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                for q in published.payload["rubric"]["questions"] if q["question_id"] != "Q1")
     assert all(entry == original["questions"][ref] for ref, entry in snapshot["questions"].items() if ref != "Q1")
     assert validate_rubric_evidence_coverage(published.payload["rubric"], snapshot) == []
+
+    # A short ordinary paper can reuse one question and reanalyse only the
+    # other one, then publish teacher scores even with classification pending.
+    from backend.config_workspace.drafts import create_session_draft
+    monkeypatch.setattr(generation, "_run_exam_paper_intake", intake)
+    short_id = create_session_draft(db.sessions, upload_config_dir, name="TEST-short-manual",
+                                    curriculum_volume_id=request["curriculum_volume_id"])
+    short_source = _exam_intake_flow__source(tmp_path, short_id, questions=2)
+    url = f"/api/sessions/{short_id}/config"
+    reusable = generation.reusable_same_question_analysis
+    monkeypatch.setattr(generation, "reusable_same_question_analysis",
+        lambda *args, **kwargs: None if kwargs["target_question"].question_id == 2 else reusable(*args, **kwargs))
+    before = len(calls)
+    created = client.post(url + "/generate-from-source", json={
+        "source_id": short_source.source_id, "source_revision": short_source.source_revision,
+        "sync_to_question_bank": True, "curriculum_volume_id": request["curriculum_volume_id"],
+    })
+    assert created.status_code == 202, created.text
+    first = created.json()["id"]
+    manager.wait(first, timeout=120)
+    assert len(calls) == before
+    assert manager.get(first).result["failed_question_ids"] == ["Q2"]
+    retry = {"source_job_id": first, "retry_question_ids": ["Q2"], "reanalyze_duplicate_ids": ["Q2"]}
+    assert client.post(url + "/generate/retry", json={**retry, "local_only": True}).status_code == 409
+    resumed = client.post(url + "/generate/retry", json=retry)
+    assert resumed.status_code == 202, resumed.text
+    short_job = resumed.json()["id"]
+    manager.wait(short_job, timeout=120)
+    result = manager.get(short_job).result
+    assert result.get("scoring_draft_available") and result["score_allocation_failed"], result
+    assert result["analysis_reused_question_ids"] == ["Q1"]
+    assert [(c["kind"], [q["question_id"] for q in c["prompt"]["questions"]]) for c in calls[before:]] == [("A", [2])]
+    draft = client.get(url + "/editor", params={"draft_job_id": short_job}).json()
+    assert not client.get(url + "/editor").json()["configured"]
+    before_save = len(calls)
+    changes = {"revision": draft["revision"], "commands": [], "edits": []}
+    assert client.put(url + "/editor", json=changes).status_code == 422
+    changes["edits"] = [{"row_id": row["row_id"], "score": i + 3} for i, row in enumerate(draft["rows"])]
+    confirmed = client.put(url + "/editor", json=changes)
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.get(url + "/editor").json()["total_score"] == 7
+    assert client.put(url + "/editor", json=changes).status_code == 409
+    assert len(calls) == before_save
 
 
 def test_stale_job_cannot_overwrite_a_newer_sync_owner(editor_env, monkeypatch):

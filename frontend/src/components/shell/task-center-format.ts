@@ -176,6 +176,12 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label: '已确认', tone: items(result.excluded) ? 'warning' : 'success',
       note: items(result.excluded) ? '所选建议已确认，变化的题目已跳过；其余内容继续储备。' : '所选建议已确认，其余内容继续储备。' }
   }
+  if (job.job_type === 'config_generation' && result.scoring_draft_available === true) {
+    return { label: '待核对分值', tone: 'warning', note: '评分步骤已就绪，请进入本场赋分核对并保存。' }
+  }
+  if (job.job_type === 'config_generation' && result.config_saved === true && items(result.classification_pending_source_refs)) {
+    return { label: '评分依据已保存', tone: 'success', note: '知识点或关键步骤关联可在题库继续补齐。' }
+  }
   const summary = mapping(result.summary)
   const failed = count(result.failed_count) || count(result.failed) || items(result.failed_question_ids)
     || items(result.failed_students) || count(summary.failed)

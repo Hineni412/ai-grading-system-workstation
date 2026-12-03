@@ -43,6 +43,8 @@ from backend.config_workspace.analysis_failure import read_config_analysis_failu
 from backend.config_workspace.editor import (
     ConfigEditorEdit,
     ConfigEditorValidationError,
+    apply_config_editor_changes,
+    validate_config_editor_candidate,
     ManualPartInput,
     ManualEvidenceInput,
     ManualEvidenceLink,
@@ -57,6 +59,9 @@ from backend.config_workspace.evidence_save import evidence_editor_save_status
 from backend.config_workspace.locks import session_config_lock
 from backend.config_workspace.publish import (
     ConfigRevisionConflict,
+    ConfigSaveResult,
+    LoadedEditorConfig,
+    config_save_result,
     editor_response,
     load_editor_config,
     publish_generated_config,
@@ -85,12 +90,14 @@ from backend.jobs.config_generation import (
     load_config_generation_input,
     read_config_generation_draft,
     stage_config_source_generation_input,
+    stage_scoring_candidate,
 )
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from backend.jobs.store import (
     ConfigRequestTokenConflictError,
     ConfigRetryAlreadySubmittedError,
     ConfigSessionBusyError,
+    JobRecord,
     JobStore,
 )
 from backend.repositories.access import GradingRepositoryAccess
@@ -597,6 +604,19 @@ def _editor_api_error(exc: Exception) -> ApiError:
     raise exc
 
 
+def _load_scoring_draft(
+    session: dict[str, Any], job_id: int, manager: JobManager, upload_config_dir: Path,
+) -> tuple[JobRecord, LoadedEditorConfig]:
+    job = manager.get(job_id)
+    if (job is None or job.job_type != "config_generation" or job.payload.get("session_id") != session["id"]
+            or job.status != "succeeded" or not job.result.get("scoring_draft_available")):
+        raise ConfigRevisionConflict("评分草稿已变化")
+    draft = read_config_generation_draft(upload_config_dir, job_id)
+    if not draft or not draft.get("meta", {}).get("scoring_draft"):
+        raise ConfigRevisionConflict("评分草稿已更新")
+    return job, LoadedEditorConfig(session, draft, f"scoring-draft:{job_id}", True, False)
+
+
 @router.get(
     "/sessions/{session_id}/config/editor",
     response_model=ConfigEditorReadResponse,
@@ -606,12 +626,17 @@ def _editor_api_error(exc: Exception) -> ApiError:
 def get_config_editor(
     session_id: int,
     evidence_operation_id: str | None = Query(default=None, pattern=r"^[A-Za-z0-9_-]{1,100}$"),
+    draft_job_id: int | None = Query(default=None, gt=0),
+    manager: JobManager = Depends(get_job_manager),
     db: GradingRepositoryAccess = Depends(get_grading_db),
     upload_config_dir: Path = Depends(get_upload_config_dir),
     bank_db_path: Path = Depends(get_question_bank_db_path),
 ) -> dict[str, Any]:
-    _require_active_session(db, session_id)
+    session = _require_active_session(db, session_id)
     try:
+        if draft_job_id is not None:
+            _, draft = _load_scoring_draft(session, draft_job_id, manager, upload_config_dir)
+            return editor_response(draft)
         current = load_editor_config(db, session_id)
         body = editor_response(current, upload_config_dir=upload_config_dir, bank_db_path=bank_db_path)
         if evidence_operation_id is not None:
@@ -619,12 +644,58 @@ def get_config_editor(
                 upload_config_dir, current.session, evidence_operation_id, bank_db_path,
             )
         return body
+    except ConfigRevisionConflict as exc:
+        raise _editor_api_error(exc) from None
     except (OSError, ValueError, json.JSONDecodeError):
         raise ApiError(
             500,
             "stored_config_invalid",
             "Stored configuration is invalid",
         ) from None
+
+
+def _publish_scoring_draft(
+    request: ConfigEditorSaveRequest, session: dict[str, Any], manager: JobManager, upload_config_dir: Path,
+) -> ConfigSaveResult:
+    session_id = session["id"]
+    job_id = request.revision.removeprefix("scoring-draft:")
+    if not job_id.isdigit():
+        raise ConfigRevisionConflict("评分草稿版本无效")
+    source, draft = _load_scoring_draft(session, int(job_id), manager, upload_config_dir)
+    if request.commands:
+        raise ConfigEditorValidationError(({"code": "draft_structure", "severity": "error",
+            "row_id": None, "field": "commands", "message": "请先保存本场赋分，再调整题库判定点结构。"},))
+    candidate = apply_config_editor_changes(draft.payload, edits=_editor_edits(request.edits), commands=())
+    meta = candidate["meta"]
+    prepared = meta.pop("scoring_draft")
+    meta["config_publication"] = prepared
+    prepared["teacher_confirmed"] = True
+    summary = prepared["summary"]
+    summary.update(outcome="complete", scoring_draft_available=False, score_allocation_pending=False,
+                   score_allocation_failed=False, score_allocation_error="", score_allocation_failure_category="",
+                   retryable=False)
+    meta.update(score_allocation_pending=False, score_allocation_failed=False)
+    validate_config_editor_candidate(candidate)
+    if any(q["max_score"] <= 0 for q in candidate["rubric"]["questions"]):
+        raise ConfigEditorValidationError(({"code": "missing_score", "severity": "error", "row_id": None,
+            "field": "score", "message": "请给每道题填写满分后保存。"},))
+    candidate_id = stage_scoring_candidate(upload_config_dir, candidate, source.id)
+    try:
+        worker = manager.submit_config_retry({
+            "session_id": session_id, "mode": "retry", "generation_mode": "batched",
+            "source_job_id": source.id, "input_id": source.payload["input_id"],
+            "source_id": source.payload["source_id"], "source_revision": source.payload["source_revision"],
+            "local_only": True, "sync_to_question_bank": True, "scoring_candidate_id": candidate_id,
+        })
+    except Exception:
+        discard_config_generation_input(upload_config_dir, candidate_id)
+        raise
+    manager.wait(worker.id)
+    saved = manager.get(worker.id)
+    if saved is None or not saved.result.get("config_saved"):
+        discard_config_generation_input(upload_config_dir, candidate_id)
+        raise ApiError(409, "draft_publication_failed", (saved.error if saved else "") or "未能发布评分草稿。")
+    return config_save_result(saved.result.get("mapping_status") or "not_present")
 
 
 @router.put(
@@ -641,23 +712,32 @@ def save_config_editor(
     templates_dir: Path = Depends(get_config_mapping_output_dir),
     bank_db_path: Path = Depends(get_question_bank_db_path),
 ) -> dict[str, Any]:
-    _require_active_session(db, session_id)
+    session = _require_active_session(db, session_id)
     require_import_config_editable(db, templates_dir, session_id)
     try:
-        current, save_result = save_editor_config_and_refresh_mapping(
-            db,
-            upload_config_dir,
-            session_id=session_id,
-            expected_revision=request.revision,
-            edits=_editor_edits(request.edits),
-            commands=_editor_commands(request.commands),
-            job_store=manager.store,
-            mapping_output_dir=templates_dir,
-            bank_db_path=bank_db_path,
-            mapping_refresher=lambda: refresh_template_mapping_from_session(
-                db, session_id, output_root=templates_dir
-            ),
-        )
+        if request.revision.startswith("scoring-draft:"):
+            _require_ungraded_for_generation(db, session_id)
+            save_result = _publish_scoring_draft(request, session, manager, upload_config_dir)
+            current = load_editor_config(db, session_id)
+        else:
+            current, save_result = save_editor_config_and_refresh_mapping(
+                db,
+                upload_config_dir,
+                session_id=session_id,
+                expected_revision=request.revision,
+                edits=_editor_edits(request.edits),
+                commands=_editor_commands(request.commands),
+                job_store=manager.store,
+                mapping_output_dir=templates_dir,
+                bank_db_path=bank_db_path,
+                mapping_refresher=lambda: refresh_template_mapping_from_session(
+                    db, session_id, output_root=templates_dir
+                ),
+            )
+    except ApiError:
+        raise
+    except ConfigRetryAlreadySubmittedError:
+        raise _editor_api_error(ConfigRevisionConflict("评分草稿已接续处理")) from None
     except ConfigSessionBusyError as exc:
         raise _config_busy_error(session_id) from exc
     except (ConfigRevisionConflict, ConfigEditorValidationError) as exc:
@@ -755,6 +835,8 @@ def _request_identity(request: Any) -> dict[str, str]:
     if not token:
         return {}
     payload = request.model_dump(exclude={"client_request_token"})
+    if payload.get("reanalyze_duplicate_ids") is None:
+        payload.pop("reanalyze_duplicate_ids", None)  # Keep earlier request tokens valid.
     if payload.get("retry_analysis_timeouts") is False:
         payload.pop("retry_analysis_timeouts")  # Preserve request identities created before timeout retries.
     canonical = json.dumps(
@@ -1480,6 +1562,13 @@ def retry_session_config_generation(
         payload["source_revision"] = source_revision
     if request.retry_question_ids is not None:
         payload["retry_question_ids"] = request.retry_question_ids
+    if request.reanalyze_duplicate_ids:
+        missing = {ref for batch in source_failed_batches or [] if batch.get("category") == "duplicate_analysis_missing"
+                   for ref in batch.get("question_ids", [])}
+        if (payload["local_only"] or request.confirm_uncertain_retry
+                or not set(request.reanalyze_duplicate_ids) <= missing.intersection(request.retry_question_ids or [])):
+            raise ApiError(409, "config_generation_retry_not_available", "请重新核对要按本卷材料分析的旧题。")
+        payload["reanalyze_duplicate_ids"] = request.reanalyze_duplicate_ids
     if request.continue_unsent:
         payload["continue_unsent"] = True
     if request.confirm_uncertain_retry:

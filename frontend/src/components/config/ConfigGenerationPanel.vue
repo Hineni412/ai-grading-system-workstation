@@ -51,6 +51,7 @@ const props = withDefaults(defineProps<{
     localOnly?: boolean,
     linkAuthorization?: KnowledgeLinkAuthorization,
     continueUnsent?: boolean,
+    reanalyzeDuplicateIds?: string[],
   ) => Promise<JobResponse>
   generationLoader?: (sessionId: number, requestToken: string) => Promise<JobResponse>
   requestAbandoner?: (sessionId: number, requestToken: string) => Promise<void>
@@ -252,9 +253,10 @@ const questionBankSyncState = computed(() => {
   const value = job.value?.result.question_bank_sync_state
   return typeof value === 'string' ? value : ''
 })
+const scoringDraftAvailable = computed(() => job.value?.status === 'succeeded' && job.value.result.scoring_draft_available === true && !props.importLayout)
 const intakeBlocked = computed(() =>
-  job.value?.result.exam_intake_complete === false
-  || ['partial', 'failed', 'intake_failed'].includes(questionBankSyncState.value),
+  !scoringDraftAvailable.value && job.value?.result.config_saved !== true && (job.value?.result.exam_intake_complete === false
+    || ['partial', 'failed', 'intake_failed'].includes(questionBankSyncState.value)),
 )
 const noBankRecordsSaved = computed(() => intakeBlocked.value
   && safeCount(job.value?.result.question_bank_imported_count) === 0)
@@ -594,7 +596,7 @@ function statusCopy(value: JobResponse): string {
 }
 
 function continueToEditor(): void {
-  if (completeSuccess.value && publishedConfigPresent.value && !props.editorRefreshing && !props.editorLoadError
+  if ((completeSuccess.value || scoringDraftAvailable.value) && publishedConfigPresent.value && !props.editorRefreshing && !props.editorLoadError
     && !configStore.hasPendingEditorSave) emit('continue')
 }
 
@@ -614,19 +616,6 @@ async function retryRedQuestions(): Promise<void> {
       .some((item) => item.question_id === id && ['blocked', 'failed'].includes(item.state))))
     .map((batch) => batch.batch_id)
   await retrySelected()
-}
-
-async function restartAnalysis(): Promise<void> {
-  prepareFreshGeneration()
-  await startGeneration('batched')
-}
-
-function prepareFreshGeneration(): void {
-  const current = job.value
-  if (current === null || !terminal.value || workspacePending.value) return
-  configStore.detachJob(current.id)
-  requestError.value = ''
-  selectedFailed.value = []
 }
 
 async function abandonMissingRequest(
@@ -667,7 +656,7 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   }
   submitting.value = true
   try {
-    if (!await confirmExamAnalysis(sessionId, request, '开始分析并入库')) return
+    if (!await confirmExamAnalysis(sessionId, request, '开始分析并入库', props.importLayout)) return
   } catch (error) {
     requestError.value = error instanceof ApiError && error.code === 'config_source_invalid'
       ? error.message : '费用预估暂时无法读取，尚未提交分析。'
@@ -742,21 +731,33 @@ async function retrySelected(
   if (current === null || submitting.value || workspacePending.value
     || configStore.sessionId === null) return
   const selectedBatches = failedBatches.value.filter((item) => selectedFailed.value.includes(item.batch_id))
-  const resumeIntakeLocally = resumeComplete && (canResumeIntake.value || uncertainQuestionIds.value.length > 0)
   const ids = resumeComplete
     ? []
     : confirmUncertainRetry
       ? uncertainQuestionIds.value
       : [...new Set(selectedBatches.flatMap((item) => item.question_ids))]
   if (!resumeComplete && ids.length === 0) return
+  const redo = selectedBatches.filter(batch => batch.category === 'duplicate_analysis_missing')
+    .flatMap(batch => batch.question_ids).filter(id => ids.includes(id))
+  const unconfirmed = redo.filter(id => !configStore.decisions.some(item => item.question_id === id && item.bank_match === 'reanalyze'))
+  if (unconfirmed.length) {
+    requestError.value = `请在 ${unconfirmed.join('、')} 的题卡选择「按本卷材料重新分析这道题」。`
+    locateQuestion(unconfirmed[0]!)
+    return
+  }
   const continueUnsent = !confirmUncertainRetry && firstBatchPending.value.length > 0
     && firstBatchPending.value.every(id => ids.includes(id)) && notSentIds.value.length > 0
+  if (confirmUncertainRetry && !await confirm({
+    title: '重发没有收到回答的题目？', confirmLabel: '确认重发',
+    message: `${ids.join('、')} 上次请求没有可靠返回。这次只重发这些题，最多 ${ids.length} 次，原请求也可能计费。`,
+  })) return
   if (!resumeComplete && !confirmUncertainRetry) {
+    const oldQuestions = redo.length ? `${redo.join('、')} 的旧分析无法复用，将按本卷材料重新分析。` : ''
     const continuation = continueUnsent
       ? `首批全部通过并保存后，继续首次分析尚未发送的 ${notSentIds.value.length} 题，最多 ${notSentIds.value.length} 次。`
       : ''
     if (!await confirm({ title: '确认处理所选题目？',
-      message: `${ids.join('、')} 先采用可恢复的本地返回。仍需模型时本次最多 ${ids.length} 次请求，按服务商计费。缺少可对应的原返回时会重新分析所选题。${continuation}`,
+      message: `${oldQuestions}${ids.join('、')} 先采用可恢复的本地返回。仍需模型时本次最多 ${ids.length} 次请求，按服务商计费。缺少可对应的原返回时会重新分析所选题。${continuation}`,
       confirmLabel: '确认处理' })) return
   }
   const context = configStore.captureGenerationContext()
@@ -778,7 +779,7 @@ async function retrySelected(
   try {
     const next = await props.retryer(
       configStore.sessionId, current.id, ids, requestToken,
-      confirmUncertainRetry, resumeIntakeLocally, linkAuthorization, continueUnsent,
+      confirmUncertainRetry, resumeComplete, linkAuthorization, continueUnsent, redo.length ? redo : undefined,
     )
     jobStore.track(next)
     configStore.attachJob(next.id, context, retainedSummary)
@@ -808,6 +809,26 @@ async function retrySelected(
     submitting.value = false
   }
 }
+
+const localRecoveryJob = computed(() => {
+  const current = job.value
+  if (!current || !terminal.value || current.status === 'cancelled' || !failureSource.value
+    || outcome.value === 'stale' || scoringDraftAvailable.value || configStore.hasDirtyEditor
+    || (current.payload.local_only === true && !current.payload.link_authorization)) return null
+  const savedBatch = failedBatches.value.some(batch => ![
+    'local_validation', 'duplicate_analysis_missing', 'duplicate_content_uncertain',
+    'not_sent', 'first_batch_rejected',
+  ].includes(batch.category))
+  const recoverable = savedBatch || canResumeIntake.value || uncertainQuestionIds.value.length > 0
+    || publicationPending.value || (scoreAllocationPending.value && failedBatches.value.length === 0)
+  return recoverable ? current.id : null
+})
+let attemptedRecovery: number | null = null
+watch([localRecoveryJob, submitting, workspacePending], ([id, busy, pending]) => {
+  if (id === null || busy || pending || attemptedRecovery === id) return
+  attemptedRecovery = id
+  void retrySelected(true)
+}, { immediate: true })
 
 const chapterTypeSummary = computed(() => chapterTypeJobSummary(job.value, jobStore.jobs))
 
@@ -850,8 +871,7 @@ watch(
         <template v-else>完整生成新评分依据后才替换正式版。替换后需重新确认样卷题框和扫描预检。</template>
       </p>
       <p v-if="!importLayout" class="config-generation__flow app-notice" role="note">
-        <strong>先分析并完整入库，再为本场赋分。</strong>
-        系统会按题分析标签和详细判定点并写入题库。入库失败时会留下失败类别和题号。
+        题目、答案和评分步骤齐全后，即可核对本场赋分。待补的知识点和关键步骤关联会按题列出。
       </p>
     </div>
 
@@ -881,7 +901,7 @@ watch(
           @click="startGeneration()"
         >{{ submitting ? '正在提交…' : '开始分析并入库' }}</AppButton>
         <AppButton
-          v-else-if="terminal && redStateCount > 0 && retryable && !canResumeIntake"
+          v-else-if="terminal && redStateCount > 0 && retryable && !canResumeIntake && !scoringDraftAvailable"
           variant="primary"
           class="config-generation__primary"
           :disabled="submitting || workspacePending"
@@ -901,10 +921,10 @@ watch(
     <div v-if="job !== null" class="config-generation__job" :class="{ 'config-generation__job--success': completeSuccess, 'config-generation__job--blocked': intakeBlocked }" aria-live="polite">
       <div class="config-generation__work">
       <template v-if="!importLayout">
-      <div v-if="completeSuccess" class="config-generation__success" role="status">
+      <div v-if="completeSuccess || scoringDraftAvailable" class="config-generation__success" role="status">
         <Check class="config-generation__success-icon" aria-hidden="true" />
         <span class="config-generation__success-copy">
-          评分依据已保存<template v-if="intakeSummaryCopy"> · {{ intakeSummaryCopy }}</template> · {{ passedStateCount }} 通过 · {{ redStateCount }} 需处理
+          <template v-if="scoringDraftAvailable">评分步骤已就绪，核对分值后保存。</template><template v-else>评分依据已保存</template><template v-if="intakeSummaryCopy"> · {{ intakeSummaryCopy }}</template>
         </span>
         <AppButton
           name="进入评分标准编辑"
@@ -912,7 +932,7 @@ watch(
           class="config-generation__primary"
           :disabled="!publishedConfigPresent || editorRefreshing || editorLoadError || configStore.hasPendingEditorSave"
           @click="continueToEditor"
-        >检查本场赋分</AppButton>
+        >{{ scoringDraftAvailable ? '编辑本场赋分' : '检查本场赋分' }}</AppButton>
       </div>
       <div v-else class="config-generation__status-line">
         <LoaderCircle v-if="active" class="config-generation__state-icon config-generation__state-icon--running" aria-hidden="true" />
@@ -946,7 +966,10 @@ watch(
         <p>以下题目可稍后在题库补判，不影响导入成绩。</p>
         <p v-for="row in supplementalNotes" :key="row.question_id">第 {{ row.question_id.replace(/^Q/, '') }} 题 · {{ row.reason }}</p>
       </div>
-      <div v-if="intakeBlocked" class="config-generation__partial config-generation__intake-alert" role="alert">
+      <p v-if="(scoringDraftAvailable || completeSuccess) && intakeFailedSourceRefs.length" class="app-notice" role="status">
+        {{ intakeFailedSourceRefs.join('、') }} 的知识点或关键步骤关联待补，以后可在题库补齐。
+      </p>
+      <div v-else-if="intakeBlocked" class="config-generation__partial config-generation__intake-alert" role="alert">
         <p v-if="importLayout && generatedCount > 0" class="config-generation__intake-reason">
           分析已通过 {{ generatedCount }} / {{ totalQuestionCount }} 题，结果已保存在本机。下方统计写入题库的题数。
         </p>
@@ -977,8 +1000,7 @@ watch(
         <template v-if="canResumeIntake">
           <div v-if="uncertainLinks.length" class="config-generation__resume">
             <span>{{ uncertainLinks.map(row => row.question_id).join('、') }} 的知识关联没有收到可靠回答。</span>
-            <AppButton variant="secondary" :disabled="submitting || workspacePending" @click="retrySelected(true)">核对本地记录（免费）</AppButton>
-          </div>
+            </div>
           <div class="config-generation__resume">
             <span v-if="intakeLinkPlan || uncertainLinkPlan">复用已保存的分析；缺细项知识点、关键步骤或分类的题按确认上限补齐，会产生费用。</span>
             <span v-else>复用已保存的分析，无需再次调用模型。</span>
@@ -1023,8 +1045,6 @@ watch(
           这次请求可能已经在模型服务端完成。已有成功题目均保存在本机；确认后只会重新分析
           {{ uncertainQuestionIds.join('、') }}，但极端情况下可能产生一次重复调用费用。
         </p>
-        <AppButton variant="secondary" :disabled="submitting || workspacePending"
-          @click="retrySelected(true)">核对本地返回（免费）</AppButton>
         <AppButton
           v-if="uncertainRetryAvailable"
           name="确认重新分析结果不确定题"
@@ -1040,7 +1060,7 @@ watch(
           <template v-if="totalBatchCount">，分为 {{ totalBatchCount }} 个批次</template>；
           <strong :class="{ 'config-generation__confirmed-error': failedCount > 0 }">{{ importLayout ? '分析失败' : '失败' }} {{ failedCount }} 道题</strong>，{{ importLayout ? '分析通过' : '已成功' }} {{ generatedCount }} 道题。
           <template v-if="notSentIds.length">尚未发送 {{ notSentIds.length }} 题（{{ notSentIds.join('、') }}）。</template>
-          <template v-if="retryable && !importLayout">已通过批次保存在本机；失败题补齐并完整入库后才会统一赋分。</template>
+          <template v-if="retryable && !importLayout">已通过的题已保存在本机。补齐剩余题的评分步骤后可核对本场赋分。</template>
           <template v-else-if="retryable && !intakeBlocked">已通过的分析保存在本机。补齐失败题后继续入库。</template>
         </p>
         <component :is="retryable ? 'fieldset' : 'div'" class="config-generation__failure-list">
@@ -1079,13 +1099,11 @@ watch(
           <AppButton v-if="retryable" name="重试所选批次" variant="primary" :disabled="submitting || workspacePending || selectedFailed.length === 0" @click="retrySelected()">
             重试所选失败题
           </AppButton>
-          <AppButton name="重新分析全部题目" variant="secondary" :disabled="submitting || workspacePending" @click="restartAnalysis">
-            重新分析全部题目
-          </AppButton>
         </div>
       </div>
 
-      <div v-if="!importLayout && terminal && outcome === 'partial' && failedBatches.length === 0 && scoreAllocationPending && !intakeBlocked" class="config-generation__partial">
+      <p v-if="scoringDraftAvailable && scoreAllocationFailed" class="app-notice">自动配分未能满足本卷约束。请在「本场赋分」填写各题分值。</p>
+      <div v-if="!scoringDraftAvailable && !importLayout && terminal && outcome === 'partial' && failedBatches.length === 0 && scoreAllocationPending && !intakeBlocked" class="config-generation__partial">
         <p>
           <strong>
             {{ totalQuestionCount || generatedCount }} 道题
@@ -1137,7 +1155,7 @@ watch(
         <AppButton name="重新同步" variant="secondary" @click="configStore.jobId !== null && jobStore.refresh(configStore.jobId)">重新同步</AppButton>
       </div>
       <div v-if="editorLoadError" class="config-generation__warning app-notice" role="alert">
-        <span>评分依据已保存，暂时无法读取。</span>
+        <span>{{ scoringDraftAvailable ? '评分草稿暂时无法读取。' : '评分依据已保存，暂时无法读取。' }}</span>
         <AppButton name="重新读取评分依据" variant="secondary" @click="emit('reloadEditor')">重新读取评分依据</AppButton>
       </div>
       <div v-if="requestError || submissionUnknown" class="config-generation__error app-notice" role="alert">
@@ -1149,6 +1167,8 @@ watch(
           :disabled="submitting"
           @click="reconcileUnknownSubmission"
         >重新核对</AppButton>
+        <AppButton v-else-if="requestError && localRecoveryJob !== null && !canResumeIntake"
+          variant="secondary" :disabled="submitting || workspacePending" @click="retrySelected(true)">重试本地恢复（免费）</AppButton>
       </div>
     </div>
     </div>

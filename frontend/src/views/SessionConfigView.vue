@@ -37,7 +37,7 @@ import { useConfirm } from '../composables/useConfirm'
 import { useConfigQuestionFocus } from '../composables/useConfigQuestionFocus'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import {
-  confirmExamAnalysis, configMappingStatus, generationConfigSaved, publishedGenerationId, useConfigWorkspaceStore,
+  confirmExamAnalysis, configMappingStatus, generationConfigSaved, editableGenerationId, useConfigWorkspaceStore,
 } from '../stores/config-workspace'
 import { useJobStore } from '../stores/jobs'
 import { useSessionStore } from '../stores/session'
@@ -47,7 +47,7 @@ import '../styles/import-exam.css'
 const props = withDefaults(defineProps<{
   workspaceHydrating?: boolean
   editorSaver?: (sessionId: number, request: ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>
-  editorLoader?: (sessionId: number, signal?: AbortSignal, evidenceOperationId?: string) => Promise<ConfigEditorResponse>
+  editorLoader?: (sessionId: number, signal?: AbortSignal, evidenceOperationId?: string, draftJobId?: number) => Promise<ConfigEditorResponse>
   generationSubmitter?: (sessionId: number, request: ConfigGenerationRequest) => Promise<JobResponse>
   generationLoader?: (sessionId: number, requestToken: string) => Promise<JobResponse>
   requestAbandoner?: (sessionId: number, requestToken: string) => Promise<void>
@@ -166,13 +166,14 @@ const blockingQualityQuestionIds = computed(() => {
   }
   return result
 })
-const saveNeeded = computed(() => configStore.hasDirtyEditor)
+const scoringDraft = computed(() => configStore.editor?.revision.startsWith('scoring-draft:') === true)
+const saveNeeded = computed(() => scoringDraft.value || configStore.hasDirtyEditor)
 const pendingScoreReviewQuestions = computed(() => new Set(
   [...scoreReviewRequiredQuestions.value]
     .filter((questionId) => scoringQuestions.value.includes(questionId)
       && !scoreReviewSatisfiedQuestions.value.has(questionId)),
 ))
-const saveBlocked = computed(() => blockingIssues.value || !rubricInputValid.value
+const saveBlocked = computed(() => (!scoringDraft.value && blockingIssues.value) || !rubricInputValid.value
   || pendingScoreReviewQuestions.value.size > 0)
 const solutionQuestionTypes = new Set(['proof', 'calculation', 'comprehensive'])
 const scoringQuestions = computed(() => [...new Set(
@@ -180,7 +181,7 @@ const scoringQuestions = computed(() => [...new Set(
     .filter((row) => solutionQuestionTypes.has(row.question_type))
     .map((row) => row.question_id),
 )])
-const structureEditable = computed(() => scoringQuestions.value.length > 0 && !isImportSession.value)
+const structureEditable = computed(() => scoringQuestions.value.length > 0 && !isImportSession.value && !scoringDraft.value)
 const structureCommands = computed(() => configStore.editorCommands.filter(
   (command): command is Extract<ConfigEditorCommand, { kind: 'replace_question_structure' }> =>
     command.kind === 'replace_question_structure',
@@ -295,7 +296,7 @@ watch(
 
 async function selectStage(stage: StageId): Promise<void> {
   if (!sessionStore.currentSession) stage = 'draft'
-  if (configStore.hasPendingEditorSave && (stage === 'template' || stage === 'import')) return
+  if ((configStore.hasPendingEditorSave || scoringDraft.value) && (stage === 'template' || stage === 'import')) return
   if (stage === 'generation' && !configStore.source && configStore.jobId === null
     && configStore.pendingJobRequestToken === null) stage = 'source'
   if (stage === 'import') {
@@ -641,7 +642,7 @@ async function regenerateEditorQuestions(
   }
 }
 
-const publishedGenerationJobId = computed(() => publishedGenerationId(generationJob.value))
+const publishedGenerationJobId = computed(() => editableGenerationId(generationJob.value))
 let editorLoadId = 0
 async function loadPublishedEditor(): Promise<void> {
   const jobId = publishedGenerationJobId.value
@@ -651,7 +652,10 @@ async function loadPublishedEditor(): Promise<void> {
   editorRefreshing.value = true
   editorLoadError.value = false
   try {
-    const loaded = await configStore.reloadEditorForGeneration(jobId, props.editorLoader)
+    const loader = generationJob.value?.result.scoring_draft_available === true
+      ? (sessionId: number) => props.editorLoader(sessionId, undefined, undefined, jobId)
+      : props.editorLoader
+    const loaded = await configStore.reloadEditorForGeneration(jobId, loader)
     if (loadId !== editorLoadId || publishedGenerationJobId.value !== jobId) return
     if (inline !== null) {
       activeRegenerationMode.value = null
@@ -782,7 +786,8 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
           :template-ready="templateReady"
           :import-session="isImportSession"
           :import-done="importDone"
-          :editor-next-blocked="configStore.hasPendingEditorSave || editorReloadPending"
+          :scoring-draft="scoringDraft"
+          :editor-next-blocked="scoringDraft || configStore.hasPendingEditorSave || editorReloadPending"
           :pending-editor-save="configStore.hasPendingEditorSave"
           @select="selectStage"
         />
@@ -874,6 +879,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
           >
             {{ editorRefreshing ? '正在读取新评分依据…' : regenerationMessage }}
           </p>
+          <p v-if="scoringDraft" class="app-notice" role="status">评分草稿。核对各题和步骤的分值后，点击「保存评分依据」用于本场批改。</p>
           <RubricEditorTable
             v-if="configStore.editor?.configured"
             :rows="configStore.effectiveEditorRows"
@@ -881,7 +887,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             :original-scores="isImportSession"
             :issues="editorIssues"
             :disabled="editorLocked"
-            :show-regeneration-actions="saveBlocked"
+            :show-regeneration-actions="saveBlocked && !scoringDraft"
             :can-regenerate-batched="canRegenerateBatched"
             :regeneration-busy="regenerationBusy"
             :regeneration-mode="activeRegenerationMode"
@@ -938,7 +944,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 class="config-editor__next-link"
                 :href="`/sessions/${sessionStore.currentSession.id}/import`"
               >导入成绩 →</a>
-              <template v-else-if="!isImportSession && !configStore.hasPendingEditorSave && !editorReloadPending">
+              <template v-else-if="!isImportSession && !scoringDraft && !configStore.hasPendingEditorSave && !editorReloadPending">
                 <a
                   class="config-editor__next-link"
                   :href="`/sessions/${sessionStore.currentSession.id}/regions`"
