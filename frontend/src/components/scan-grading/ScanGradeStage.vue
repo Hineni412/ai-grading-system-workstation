@@ -479,7 +479,7 @@ watch(
     <StatePanel v-else-if="store.gradingState && !gradingCanRestart" data-grading-completed-without-run kind="empty" :title="store.gradingPresentation.label" description="本次未生成完整的运行记录，请查看已保存的成绩。">
       <template #actions><AppButton variant="primary" data-open-grading-results @click="openResults">查看成绩</AppButton></template>
     </StatePanel>
-    <div v-else class="scan-grade-start" :class="{ 'scan-grade-start--split': Boolean(store.selectedMode) }">
+    <div v-else class="scan-grade-start">
     <div class="scan-grade-start__intro">
     <TCheckbox v-if="pendingCount && store.matchReady" class="scan-confirm" v-model="confirmPending" data-confirm-pending>
 
@@ -489,9 +489,10 @@ watch(
       本轮可批改 {{ store.preflight.summary.ready_to_grade ?? 0 }} 份；待处理异常 {{ pendingCount }} 份；
       已标无效 {{ invalidCount }} 份；缺反面/孤页 {{ missingBackCount }} 份；缺考候选 {{ store.preflight.summary.absent_candidates ?? 0 }} 人。
     </p>
-    <div class="grading-modes" aria-label="选择批改方式">
+    <div class="grading-modes" role="group" aria-label="选择批改方式">
       <button v-for="option in gradingModes" :key="option.mode" type="button"
         :data-grading-mode="option.mode" :data-selected="store.selectedMode === option.mode"
+        :aria-controls="store.selectedMode ? 'grading-plan' : undefined"
         :aria-pressed="store.selectedMode === option.mode" :disabled="!canPreviewPlan"
         @click="chooseMode(option.mode)">
         <span>{{ option.label }}</span>
@@ -500,7 +501,7 @@ watch(
       </button>
     </div>
     </div>
-    <section v-if="store.selectedMode" class="grading-plan"
+    <section v-if="store.selectedMode" id="grading-plan" class="grading-plan"
       :data-status="store.gradingPlan?.status ?? store.planState"
       aria-labelledby="grading-plan-title" aria-live="polite">
       <header class="grading-plan__header">

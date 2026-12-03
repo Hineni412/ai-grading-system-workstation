@@ -153,10 +153,6 @@
 
 .scan-grade-start { display: grid; gap: var(--space-3); align-items: start; }
 .scan-grade-start__intro { min-width: 0; }
-@media (min-width: 1100px) {
-  .scan-grade-start--split { grid-template-columns: minmax(0, 1fr) minmax(340px, 440px); gap: var(--space-4); }
-  .scan-grade-start--split .grading-plan { margin-top: 0; }
-}
 
 .grading-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
 .grading-modes button { display: grid; align-content: start; justify-items: start; gap: var(--space-1); min-width: 0; padding: var(--space-3); text-align: left; color: var(--color-text-primary); background: var(--card); border: var(--border-width) solid var(--border); border-inline-start: var(--border-selected-width) solid transparent; border-radius: var(--radius); }
@@ -166,7 +162,7 @@
 .grading-modes button > strong { font-size: var(--font-size-h3); line-height: var(--line-height-tight); }
 .grading-modes button > em { color: var(--color-text-muted); font-size: var(--font-size-caption); font-style: normal; line-height: var(--line-height-body); }
 
-.grading-plan { margin-top: var(--space-3); overflow: hidden; border: var(--border-width) solid var(--border); border-inline-start: var(--border-selected-width) solid var(--color-info); border-radius: var(--radius); background: var(--card); }
+.grading-plan { overflow: hidden; border: var(--border-width) solid var(--border); border-inline-start: var(--border-selected-width) solid var(--color-info); border-radius: var(--radius); background: var(--card); }
 .grading-plan[data-status="ready"] { border-inline-start-color: var(--color-success); }
 .grading-plan[data-status="blocked"], .grading-plan[data-status="error"] { border-inline-start-color: var(--color-warning); }
 .grading-plan__header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3); border-bottom: var(--border-width) solid var(--color-border-default); }
