@@ -1546,7 +1546,11 @@ def _combined_prompt(
             "reference_assessment 只能是 "
             "consistent、conflict 或 insufficient，并给一句简短 reference_assessment_reason。"
             "核对最终答案或结论。最终答案正确时填 consistent，即使来源解析有笔误或论证缺失。"
-            "依据题干、配图和数学推理，在生成的参考解答和判定点中直接纠正可确定的笔误，补全必要依据。"
+            "只有题干、配图或原解上下文能唯一确定原意时，才在参考解答和判定点中纠正误写的字、符号或数值。"
+            "解答题已给出解答过程时，full_answer 沿用原方法，逐步保留原解的内容和顺序。不得借纠错增删、拆并、调换推导步骤或换用另一种解法。"
+            "例如原解用代入法写出 x=2×2=5，后文用 x=4 验算，只将 5 改为 4，仍保留代入法。"
+            "原解省略的推导保持省略，无法确定的疑似笔误保留原文。"
+            "此时判定点按原解的推导顺序提取数学目标。学生的等价写法和其他解法仍按题目要求判定。"
             "最终答案有实质矛盾才填 conflict，依据不足以判断时填 insufficient。"
             "conflict 只是教师警告，不得作为省略可用评分结构的理由。"
         )
@@ -1756,7 +1760,7 @@ def _combined_prompt(
         "task": "初中数学题联合分析（标签、解题证据与训练判定点）" if output_fields else "修复解题步骤的前置引用",
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v14"
+        task_payload["prompt_version"] = "combined-v15"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
         task_payload["prompt_version"] = "combined-v7-candidate-tables"
     if single_catalog:
