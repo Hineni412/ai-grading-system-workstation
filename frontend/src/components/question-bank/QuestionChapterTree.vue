@@ -65,7 +65,13 @@ watch(() => props.selection, () => {
 </script>
 
 <template>
-  <header class="qb-chapter-heading"><strong>章节</strong><small>主考题数</small><AppHelpTooltip label="章节题数与学情说明"><p>各章、节按当前筛选结果中的主考小节统计题数。筛选结果总题数见题目清单上方。</p><p>学情按上方所选学生、本学期考试和已发布训练统计，不随题目标签筛选改变。</p><p>百分比为群体掌握度；色条为四档学生人数。需关注 = 明显薄弱人数 + 还不稳人数。</p><p>没有色条表示暂无作答证据，不表示掌握度为 0。</p><p>点击章、节名称只看该项；勾选框可以同时选择多项。</p></AppHelpTooltip></header>
+  <header class="qb-chapter-heading"><strong>章节</strong><small>主考题数</small><AppHelpTooltip label="章节题数与学情">
+    <ul>
+      <li><b>题数</b>　按筛选结果中每道题的主考小节计数。点章节名单选，勾选可多选。</li>
+      <li><b>学情</b>　统计所选学生本学期的考试和已发布训练。题目筛选只改变题数。</li>
+      <li><b>图例</b>　百分比为群体掌握度，色条为四档学生人数。明显薄弱和还不稳都计入需关注。无色条表示暂无作答证据。</li>
+    </ul>
+  </AppHelpTooltip></header>
   <div v-if="error" class="qb-count-error" role="status">题数暂时无法读取 <AppButton size="small" variant="secondary" @click="emit('retry')">重试</AppButton></div>
   <nav class="qb-chapter-options" aria-label="章节范围">
     <div class="qb-chapter-row is-root" :class="{ 'is-active': !selection.length }">

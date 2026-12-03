@@ -270,10 +270,10 @@ function openQuad(row: QuadRow): void {
       <div class="cep-card-title">
         <h3 id="cep-coverage-title" class="cep-block-title">{{ chapter.label }} · 出卷率</h3>
         <AppHelpTooltip label="出卷率统计口径">
-          <p>样本取自本册题库的期中、期末试卷。同源试卷合并为一组，其他试卷各自为一组。某小节的出卷率等于该阶段出现本小节主考题的卷组数除以该阶段卷组总数。</p>
-          <p>右侧显示期末比期中变化了多少个百分点。可点击圆点查看对应题目。</p>
+          <p><b>卷组</b>　本册期中、期末分别统计。同源卷合为一组，其他卷各算一组。</p>
+          <p><b>出卷率</b>　考到本小节主考题的卷组数 ÷ 同阶段卷组总数。右侧为期末较期中的变化（百分点）。</p>
           <template v-if="mergedGroups.length">
-            <p>同源卷合并明细</p>
+            <p><b>同源卷明细</b></p>
             <ul>
               <li v-for="group in mergedGroups" :key="group.papers[0]?.id">
                 {{ stageLabel(group.stage) }} {{ group.papers.length }} 份合为 1 组（{{ group.papers.map(paper => paper.title).join('、') }}）
@@ -406,7 +406,13 @@ function openQuad(row: QuadRow): void {
     <header class="cep-card-head">
       <div class="cep-card-title">
         <h3 id="cep-quad-title" class="cep-block-title">本章优先讲题型</h3>
-        <AppHelpTooltip label="气泡与薄弱占比说明"><p class="cep-note">横轴＝两阶段主考题数 n，纵轴＝本班明显薄弱占比，气泡大小＝出现卷组数。虚线表示“常考且薄弱”规则：n≥3 且明显薄弱占比≥30%。</p><p class="cep-note">同名行按键跨小节合并：n 与各档题数取合计，卷组数取各小节最大值。明显薄弱占比＝明显薄弱÷（明显薄弱＋不稳＋掌握）；证据不足的学生不进分母。</p></AppHelpTooltip>
+        <AppHelpTooltip label="气泡图怎么看">
+          <ul>
+            <li><b>位置</b>　向右主考题更多，向上本班明显薄弱占比更高。气泡越大，出现的卷组越多。</li>
+            <li><b>薄弱占比</b>　明显薄弱人数 ÷ 明显薄弱、还不稳、掌握三档总人数。证据不足的学生不计入。</li>
+            <li><b>跨小节统计</b>　同一标识的题数相加，卷组数取各小节的最大值。</li>
+          </ul>
+        </AppHelpTooltip>
       </div>
       <p class="cep-card-sub">主考 ≥3 题 · 明显薄弱 ≥30%</p>
     </header>

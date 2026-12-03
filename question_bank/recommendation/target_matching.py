@@ -382,7 +382,7 @@ def match_target(target_key: str, source_parts: Sequence[Mapping[str, Any]],
                                 "similarity": float(similarity or 0.),
                                 "source_part_id": str(source.get("part_id") or ""),
                                 "candidate_part_id": str(candidate.get("part_id") or "")})
-        return (min(matches, key=lambda m: (m["match_level"], m["candidate_part_id"], m["source_part_id"]))
+        return (min(matches, key=lambda m: (m["match_level"], not bool(m["matched_topic_keys"]), m["candidate_part_id"], m["source_part_id"]))
                 if matches else None)
     target_parts = [p for p in source_parts if target_key in p.get("direct_keys", ())]
     if target_key.startswith("sk_") and not target_parts:

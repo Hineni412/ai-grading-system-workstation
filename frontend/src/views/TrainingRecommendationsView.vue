@@ -63,6 +63,7 @@ const initialRules = purpose.value === 'handout' ? handoutRules.value : training
 const sourceFilters = ref<TrainingQuestionSourceFilters>(initialRules.sourceFilters ?? EMPTY_SOURCE_FILTERS)
 const maxConsolidationQuestions = ref(initialRules.maxConsolidationQuestions)
 const maxUnmeasuredQuestions = ref(initialRules.maxUnmeasuredQuestions)
+const lossStepMatching = ref(initialRules.lossStepMatching)
 const wrongBookSessionIds = ref<number[] | null>(savedPaperSelection?.wrongBook?.sessionIds ?? null)
 const wrongBookJobId = ref<number | null>(savedPaperSelection?.wrongBook?.jobId ?? null)
 const wrongBookFormat = ref<'pdf' | 'docx'>(savedPaperSelection?.wrongBook?.format ?? 'pdf')
@@ -144,6 +145,13 @@ const sourceReading = computed(() => training.analysisState === 'loading'
   || (trainingMode.value === 'paper' && paperSourceReading.value))
 const targetLabel = computed(() => (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'type' ? '题型' : (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'knowledge' ? '知识点' : (paperDiagnosis.value ?? training.diagnosis)?.target_kind === 'mixed' ? '训练目标' : '关键步骤')
 const pageCopy = computed(() => trainingMode.value === 'paper' ? { title: '出卷与回收' } : { title: '知识与训练' })
+const trainingPageTitle = computed(() => {
+  if (!draftOpen.value) return pageCopy.value.title
+  if (draftWorkspace.value?.current === 'review') return '审核题目'
+  const handout = draftContext.value?.purpose === 'handout'
+  if (draftWorkspace.value?.current === 'print') return handout ? '导出讲义' : '打印试卷'
+  return handout ? '讲义' : '训练卷'
+})
 
 const selectedStudentCount = computed(() => training.diagnosis?.students.length ?? 0)
 const sharedStudentCount = computed(() => adoptedGroup.value?.memberIds.length ?? selectedStudentIds.value.length)
@@ -207,10 +215,10 @@ async function setScoreRange(min: number | null, max: number | null) {
 const paperNumericSettingsValid = computed(() => (
   Number.isInteger(questionCount.value)
   && (purpose.value === 'training' ? questionCount.value >= 8 && questionCount.value <= 12 : questionCount.value >= 1)
-  && Number.isInteger(maxQuestionsPerSkill.value) && maxQuestionsPerSkill.value >= 1 && maxQuestionsPerSkill.value <= questionCount.value
+  && Number.isInteger(maxQuestionsPerSkill.value) && maxQuestionsPerSkill.value >= (purpose.value === 'handout' ? 1 : 0) && maxQuestionsPerSkill.value <= questionCount.value
   && Number.isInteger(maxWrittenQuestions.value) && maxWrittenQuestions.value >= 0 && maxWrittenQuestions.value <= questionCount.value
   && Number.isInteger(recentActivityCount.value) && recentActivityCount.value >= 0
-  && (purpose.value !== 'handout' || paperMode.value !== 'individual' || [maxConsolidationQuestions.value, maxUnmeasuredQuestions.value].every(value => value === null || (Number.isInteger(value) && value >= 0 && value <= questionCount.value)))
+  && (paperMode.value !== 'individual' || [maxUnmeasuredQuestions.value, ...(purpose.value === 'handout' ? [maxConsolidationQuestions.value] : [])].every(value => value === null || (Number.isInteger(value) && value >= 0 && value <= questionCount.value)))
   && Number.isInteger(difficultyMax.value)
   && difficultyMax.value >= 1
   && difficultyMax.value <= 10
@@ -305,11 +313,11 @@ const groupingSettings = computed<TrainingGroupingRequest>(() => ({
   scope_keys: [...individualScope.value.keys],
   ...sourceFilters.value,
   question_count: questionCount.value,
-  purpose: purpose.value === 'wrong_book' ? 'training' : purpose.value, max_questions_per_skill: maxQuestionsPerSkill.value,
+  purpose: purpose.value === 'wrong_book' ? 'training' : purpose.value, max_questions_per_skill: maxQuestionsPerSkill.value || 1,
   max_written_questions: maxWrittenQuestions.value, recent_activity_count: recentActivityCount.value,
   difficulty_max: difficultyMax.value,
   exclude_current_exam_originals: excludeCurrentOriginals.value, curriculum_volume_id: curriculumScope.selectedVolumeId ?? '',
-  teaching_progress_chapter_id: individualScope.value.progressId,
+  teaching_progress_chapter_id: teachingProgressChapterId.value,
 }))
 const activeEvidenceQuery = computed<GraphQueryInput | null>(() => {
   return semesterEvidenceQuery({
@@ -528,7 +536,7 @@ watch([selectedStudentIds, selectedRangeKeys, paperMode, paperSourceKey], (_next
 function currentRules(): PracticeRules { return { questionCount: questionCount.value, difficultyMax: difficultyMax.value,
   maxQuestionsPerSkill: maxQuestionsPerSkill.value, maxWrittenQuestions: maxWrittenQuestions.value,
   recentActivityCount: recentActivityCount.value, maxConsolidationQuestions: maxConsolidationQuestions.value, maxUnmeasuredQuestions: maxUnmeasuredQuestions.value,
-  sourceFilters: sourceFilters.value } }
+  lossStepMatching: lossStepMatching.value, sourceFilters: sourceFilters.value } }
 watch(purpose, (next, previous) => {
   if (previous === 'training') trainingRules.value = currentRules()
   if (previous === 'handout') handoutRules.value = currentRules()
@@ -538,9 +546,10 @@ watch(purpose, (next, previous) => {
   maxQuestionsPerSkill.value = rules.maxQuestionsPerSkill; maxWrittenQuestions.value = rules.maxWrittenQuestions
   recentActivityCount.value = rules.recentActivityCount; maxConsolidationQuestions.value = rules.maxConsolidationQuestions
   maxUnmeasuredQuestions.value = rules.maxUnmeasuredQuestions
+  lossStepMatching.value = rules.lossStepMatching
   sourceFilters.value = rules.sourceFilters ?? EMPTY_SOURCE_FILTERS
 }, { flush: 'sync' })
-watch([questionCount, difficultyMax, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, maxConsolidationQuestions, maxUnmeasuredQuestions, sourceFilters], () => {
+watch([questionCount, difficultyMax, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, maxConsolidationQuestions, maxUnmeasuredQuestions, lossStepMatching, sourceFilters], () => {
   if (purpose.value === 'training') trainingRules.value = currentRules()
   if (purpose.value === 'handout') handoutRules.value = currentRules()
 })
@@ -556,7 +565,7 @@ watch(
     selectedRangeKeys,
     questionCount, purpose, maxQuestionsPerSkill, maxWrittenQuestions, recentActivityCount, selectedStudentIds,
     maxConsolidationQuestions, maxUnmeasuredQuestions, wrongBookSessionIds, wrongBookJobId, wrongBookFormat, includeSourceLabel, includeAnswerSpace, filterCurrentNeeds,
-    difficultyMax, sourceFilters,
+    difficultyMax, lossStepMatching, sourceFilters,
     teachingProgressChapterId,
     scopeMode,
     excludeCurrentOriginals,
@@ -641,12 +650,11 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 
 <template>
   <section ref="workspace" class="training-workspace knowledge-training-page" :class="{ 'is-setup': trainingMode !== 'paper' }" :style="{ '--training-page-header-height': `${pageHeaderHeight}px` }" aria-labelledby="training-title">
-    <PageHeader :title="draftOpen ? draftContext?.purpose === 'handout' ? '讲义' : '训练卷' : pageCopy.title" title-id="training-title" class="knowledge-training-header" :class="{ 'training-draft-header': draftOpen }">
+    <PageHeader :title="trainingPageTitle" title-id="training-title" class="knowledge-training-header" :class="{ 'training-draft-header': draftOpen }">
       <template v-if="draftOpen" #back><BackButton :label="draftBack.label" :to="draftBack.to" /></template>
       <template #meta>
-        <span v-if="draftOpen && draftContext">{{ draftContext.mode === 'individual' ? '一人一卷' : '多人同卷' }} · {{ draftContext.studentCount }} 名学生 · 每卷 {{ draftContext.questionCount }} 题 · 难度 ≤ {{ draftContext.difficultyMax }} 级 · 自动保存 V{{ draftWorkspace?.revision }}</span>
+        <span v-if="draftOpen && draftContext"><template v-if="draftWorkspace?.current === 'review'">{{ draftContext.purpose === 'handout' ? '讲义' : '训练卷' }} · </template>{{ draftContext.mode === 'individual' ? '一人一卷' : '多人同卷' }} · {{ draftContext.studentCount }} 名学生 · 每卷 {{ draftContext.questionCount }} 题 · 难度 ≤ {{ draftContext.difficultyMax }} 级 · 自动保存 V{{ draftWorkspace?.revision }}</span>
         <template v-else><span>{{ curriculumScope.selectedVolume?.label ?? '未选择教学学期' }}</span><template v-if="trainingMode !== 'paper'"><span>本学期 {{ training.diagnosis?.exam_scope.sessions?.length ?? 0 }} 场考试 + 已发布训练</span><span v-if="training.diagnosis">{{ selectedClass ? classLabel(selectedClass) + ' · ' : '' }}{{ selectedStudentCount }} 名学生</span>
-          <AppHelpTooltip label="口径说明"><p>考试作答和已发布训练共同提供掌握度证据。班级与考试得分率条件在学生名单上方设置。</p></AppHelpTooltip>
           <AppHelpTooltip v-if="training.diagnosis?.warnings.length" :label="`数据说明（${training.diagnosis.warnings.length}）`"><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip></template>
           <span v-else-if="training.diagnosis">{{ paperStudentCount }} 名学生</span></template>
       </template>
@@ -683,9 +691,17 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
           v-model:question-count="questionCount" v-model:difficulty-max="difficultyMax" v-model:max-questions-per-skill="maxQuestionsPerSkill"
           v-model:max-written-questions="maxWrittenQuestions" v-model:recent-activity-count="recentActivityCount" v-model:source-filters="sourceFilters"
           v-model:max-consolidation-questions="maxConsolidationQuestions" v-model:max-unmeasured-questions="maxUnmeasuredQuestions"
+          v-model:loss-step-matching="lossStepMatching"
           v-model:wrong-book-session-ids="wrongBookSessionIds" v-model:wrong-book-job-id="wrongBookJobId" v-model:wrong-book-format="wrongBookFormat" v-model:include-source-label="includeSourceLabel" v-model:include-answer-space="includeAnswerSpace" v-model:filter-current-needs="filterCurrentNeeds"
           @go-paper="goPaper(paperMode)" @remove-student="removeSelectedStudent">
           <template #range>
+            <label v-if="purpose !== 'wrong_book' && curriculumScope.selectedVolume" class="paper-caption">
+              已学到
+              <select v-model="teachingProgressChapterId" class="app-input">
+                <option value="">按考试记录判断</option>
+                <option v-for="chapter in curriculumScope.selectedVolume.chapters" :key="chapter.id" :value="chapter.id">{{ chapter.label }}</option>
+              </select>
+            </label>
             <KnowledgeRangeList v-if="training.diagnosis" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"
               :student-ids="rangeBasisIds" :basis-selected="rangeBasisSelected" :purpose="purpose" :progress-id="learnedScope.progressId" :learned-keys="learnedScope.keys"
               :target-names="targetNames" :target-label="targetLabel" :range-keys="selectedRangeKeys" @update:range-keys="setTrainingRanges" @clear-target="selectedTargetKeys = []" />
@@ -718,7 +734,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               <span v-else>{{ draftContext?.studentCount ?? paperStudentCount }} 名学生</span>
               <span>每卷 {{ draftContext?.questionCount ?? questionCount }} 题 · 难度 ≤ {{ draftContext?.difficultyMax ?? difficultyMax }} 级</span>
               <span>{{ (draftContext?.purpose ?? purpose) === 'handout' ? '讲义 · 只打印' : '训练卷 · 可回收' }}</span>
-              <AppHelpTooltip v-if="!draftContext" class="paper-settings-summary" label="选题细则"><p>同{{ targetLabel }}最多 {{ maxQuestionsPerSkill }} 道 · 解答题最多 {{ maxWrittenQuestions }} 道</p><p>{{ recentActivityCount === 0 ? '不排除近期原题' : purpose === 'handout' ? `排除最近 ${recentActivityCount} 次已批改考试原题 · 可复用历史训练题` : `排除最近 ${recentActivityCount} 次已批改考试与训练原题` }}</p></AppHelpTooltip>
+              <AppHelpTooltip v-if="!draftContext" class="paper-settings-summary" label="选题细则"><p>同{{ targetLabel }}{{ maxQuestionsPerSkill ? '最多 ' + maxQuestionsPerSkill + ' 道' : paperMode === 'shared' ? '最多 1 道' : '按失分数自动安排 1–3 道' }} · 解答题最多 {{ maxWrittenQuestions }} 道</p><p>{{ recentActivityCount === 0 ? '不排除近期原题' : purpose === 'handout' ? `排除最近 ${recentActivityCount} 次已批改考试原题 · 可复用历史训练题` : `排除最近 ${recentActivityCount} 次已批改考试与训练原题` }}</p></AppHelpTooltip>
               <RouterLink class="paper-review-bar__back" :to="paperBackTarget">调整出卷设置</RouterLink>
               <AppButton v-if="workflowStage === 'diagnosis'" variant="primary" data-testid="generate-paper-draft" :disabled="!paperSettingsValid || !paperDiagnosis || draftRequestState === 'loading' || groupChecking || publicationPending || sourceReading" :title="publicationPending ? '请先更新学情' : undefined" @click="generatePaperDraft">{{ groupChecking ? '正在核对小组…' : draftRequestState === 'loading' ? '正在生成并核对…' : `生成 ${expectedPaperCount} 份草稿` }}</AppButton>
             </div>
@@ -740,13 +756,14 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               :purpose="purpose === 'wrong_book' ? 'training' : purpose"
               :max-consolidation-questions="maxConsolidationQuestions"
               :max-unmeasured-questions="maxUnmeasuredQuestions"
+              :loss-step-matching="lossStepMatching"
               :max-questions-per-skill="maxQuestionsPerSkill"
               :max-written-questions="maxWrittenQuestions"
               :recent-activity-count="recentActivityCount"
               :source-filters="sourceFilters"
               :question-count="questionCount"
               :difficulty-max="difficultyMax"
-              :teaching-progress-chapter-id="individualScope.progressId"
+              :teaching-progress-chapter-id="teachingProgressChapterId"
 
               :exclude-current-exam-originals="excludeCurrentOriginals"
               :paper-mode="paperMode"

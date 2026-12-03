@@ -23,6 +23,7 @@ from question_bank.mastery.current import CurrentMasteryCalculator, training_sco
 from question_bank.recommendation.personalized import (
     PersonalizedRecommendationConfig,
     PersonalizedRecommendationModule,
+    _config_constructor,
 )
 from question_bank.stored_json import stored_json_text
 
@@ -158,11 +159,13 @@ class TrainingEvidencePublisher:
         sink: TrainingEvidenceSink | None = None,
         clock: Callable[[], datetime] | None = None,
         semester_mastery: Callable | None = None,
+        next_round_profile: Callable | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.data_root = Path(data_root)
         self.outcome_loader = outcome_loader
         self.semester_mastery = semester_mastery
+        self.next_round_profile = next_round_profile
         self.sink = sink or SQLiteTrainingEvidenceSink(self.db_path)
         self.clock = clock or (lambda: datetime.now().astimezone())
         try:
@@ -1054,110 +1057,43 @@ class TrainingEvidencePublisher:
                 "changes": [],
             }
         student_id = str(context["student_id"])
-        students = diagnosis.get("students")
-        selected_students = [
-            deepcopy(item)
-            for item in (students if isinstance(students, list) else [])
-            if isinstance(item, Mapping)
-            and str(item.get("student_id") or "") == student_id
-        ]
-        if not selected_students:
-            return {
-                "status": "source_unavailable",
-                "draft_id": None,
-                "message": "原推荐中找不到该学生，证据已保留；请教师重新选择范围。",
-                "changes": [],
-            }
-        next_diagnosis = {
-            **dict(diagnosis),
-            "students": selected_students,
-        }
-        graded_activities = context.get("graded_activities")
-        if graded_activities is None:
-            graded_activities = next_diagnosis.get("_graded_activities")
-        # The paper keeps its original diagnosis. Only the next draft receives
-        # the mastery just calculated from the published training evidence.
-        current_by_key = {
-            str(item["stable_key"]): item["mastery_after"]
-            for item in mastery_changes
-        }
-        for point in selected_students[0].get("weak_points", []):
-            targets = self.current_knowledge.resolve(
-                point.get("knowledge_key") or point.get("knowledge_point")
-            )
-            if len(targets) != 1:
-                continue
-            current = current_by_key.get(targets[0].stable_key)
-            if current is None:
-                continue
-            point.update(
-                mastery=current.get("value"),
-                evidence_count=int(current.get("evidence_count") or 0),
-                effective_weight=float(current.get("effective_weight") or 0),
-            )
         try:
-            config = PersonalizedRecommendationConfig(
-                **{
-                    field: config_payload[field]
-                    for field in (
-                        "purpose",
-                        "max_questions_per_skill",
-                        "max_written_questions",
-                        "recent_activity_count",
-                        "remediation_only",
-                        "max_unmeasured_questions",
-                        "max_consolidation_questions",
-                        "question_count",
-                        "expected_minutes",
-                        "difficulty_min",
-                        "difficulty_max",
-                        "target_keys",
-                        "scope_keys",
-                        "curriculum_volume_id",
-                        "training_intent",
-                        "teaching_progress_chapter_id",
-                        "exclude_current_exam_originals",
-                        "source_years",
-                        "source_exam_types",
-                        "source_paper_ids",
-                    )
-                    if field in config_payload
-                }
-            )
-            # Requests frozen before graded_activities became a request-level
-            # sibling embed them inside the diagnosis; rebuild that payload so
-            # the idempotency token stays identical for existing papers.
-            token_diagnosis = dict(next_diagnosis)
-            if graded_activities is not None:
-                token_diagnosis["_graded_activities"] = graded_activities
-            token = stable_hash(
-                {
-                    "kind": "training-next-round-draft-v2-current-mastery",
-                    "submission_id": context["submission_id"],
-                    "submission_revision": context[
-                        "submission_revision"
-                    ],
-                    "student_id": student_id,
-                    "evidence_version": evidence_version,
-                    "diagnosis": token_diagnosis,
-                }
-            )[:32]
-            # A new round keeps the frozen exam scope, but recomputes the
-            # activity window so this just-graded training is excluded too.
-            # Only edits of the same draft reuse its frozen exclusion set.
-            draft = PersonalizedRecommendationModule(
-                db_path=self.db_path,
-                data_root=self.data_root,
-                semester_mastery=self.semester_mastery,
-                clock=self.clock,
-            ).create(
-                request_token=token,
-                diagnosis=next_diagnosis,
-                config=config,
-                actor_ref=actor_ref,
-                graded_activities=graded_activities,
-                completed_paper_instance_id=context.get("paper_instance_id"),
-            )
+            previous = self.get_feedback(context["submission_id"], context["submission_revision"])
+            if previous and previous.get("evidence_version") == evidence_version and previous.get("next_round", {}).get("draft_id"):
+                return previous["next_round"]
+            if self.next_round_profile is not None:
+                next_diagnosis, graded_activities = self.next_round_profile(student_id, diagnosis)
+            else:
+                next_diagnosis = deepcopy(diagnosis)
+                graded_activities = context.get("graded_activities", diagnosis.get("_graded_activities"))
+            students = [s for s in next_diagnosis.get("students", ()) if str(s["student_id"]) == student_id]
+            if not students:
+                raise ValueError("下一轮学情中找不到原学生")
+            next_diagnosis = {**next_diagnosis, "students": students}
+            if self.next_round_profile is None:
+                current = {str(item["stable_key"]): item["mastery_after"] for item in mastery_changes}
+                for point in students[0].get("weak_points", ()):
+                    keys = self.current_knowledge.resolve(point.get("knowledge_key") or point.get("knowledge_point"))
+                    if len(keys) == 1 and (result := current.get(keys[0].stable_key)):
+                        point.update(mastery=result.get("value"), evidence_count=result.get("evidence_count", 0),
+                                     effective_weight=result.get("effective_weight", 0))
+            rules = _config_constructor(config_payload)
+            # The feedback belongs to one pupil. Preserve the shared paper's selected
+            # targets and rules, without re-adopting the previous group's roster.
+            rules["scope_keys"] = rules["scope_keys"] or rules["group_scope_keys"]
+            rules["group_scope_keys"] = ()
+            rules["group_source_version"] = ""
+            if rules["inferred_progress"] and self.next_round_profile is not None:
+                rules["teaching_progress_chapter_id"] = ""
+                if rules["inferred_progress"] == "all_learned":
+                    rules["scope_keys"] = ()
+            config = PersonalizedRecommendationConfig(**rules)
+            token = stable_hash({"kind": "training-next-round-v3", "submission_id": context["submission_id"],
+                                 "submission_revision": context["submission_revision"], "evidence_version": evidence_version})[:32]
+            draft = PersonalizedRecommendationModule(db_path=self.db_path, data_root=self.data_root,
+                semester_mastery=self.semester_mastery, clock=self.clock).create(
+                request_token=token, diagnosis=next_diagnosis, config=config, actor_ref=actor_ref,
+                graded_activities=graded_activities, completed_paper_instance_id=context.get("paper_instance_id"))
         except Exception:
             return {
                 "status": "source_unavailable",

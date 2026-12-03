@@ -15,6 +15,7 @@ const props = withDefaults(defineProps<{
   emptyLabel?: string
   imageAlt?: string
   typesetText?: boolean
+  fallbackTables?: boolean
   pairFigureCaptions?: boolean
   paperMediaFlow?: boolean
   /**
@@ -325,6 +326,14 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
   if (!block?.segments?.length) return fallbackText(block?.text ?? props.fallback ?? '')
   return segmentsHtml(block.segments)
 }
+
+const fallbackMarkup = computed(() => {
+  const html = fallbackHtml()
+  if (!props.fallbackTables) return html
+  // Saved stems represent tables with bare tags. Keep surrounding text escaped.
+  return html.replace(/&lt;table&gt;[\s\S]*?&lt;\/table&gt;/gi, table =>
+    table.replace(/&lt;(\/?(?:table|thead|tbody|tfoot|tr|th|td)|br\s*\/?)&gt;/gi, '<$1>'))
+})
 </script>
 
 <template>
@@ -442,9 +451,9 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
     <QuestionHtmlBlock
       v-else-if="fallback"
       class="question-content__fallback"
-      :html="fallbackHtml()"
+      :html="fallbackMarkup"
       :typeset-text="typesetText"
-      calculation-fallback
+      :calculation-fallback="!/<table>/i.test(fallbackMarkup)"
     />
     <p v-else-if="!supplementalImageUrls.length" class="question-content__empty">{{ emptyLabel }}</p>
 

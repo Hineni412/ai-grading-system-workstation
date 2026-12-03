@@ -361,14 +361,16 @@ watch(
               <p v-if="point.answer_kind === 'conditions'" class="review-answer-panel__answer-kind">
                 按条件判对，参考答案只是示例。满足全部条件即可得分。
               </p>
-              <dl v-if="point.required_elements.length" class="review-answer-panel__details">
-                <dt>{{ point.answer_kind === 'conditions' ? '判对条件' : '得分条件' }}</dt>
-                <dd><QuestionHtmlBlock :text="point.required_elements.join('；')" typeset-text /></dd>
+              <dl v-if="point.required_elements.length || point.deduction_rules.length" class="review-answer-panel__details">
+                <template v-if="point.required_elements.length">
+                  <dt>{{ point.answer_kind === 'conditions' ? '判对条件' : '得分条件' }}</dt>
+                  <dd><QuestionHtmlBlock :text="point.required_elements.join('；')" typeset-text /></dd>
+                </template>
+                <template v-if="point.deduction_rules.length">
+                  <dt>扣分例外</dt>
+                  <dd><QuestionHtmlBlock :text="point.deduction_rules.join('；')" typeset-text /></dd>
+                </template>
               </dl>
-              <details v-if="point.deduction_rules.length" class="review-answer-panel__exceptions">
-                <summary>扣分例外</summary>
-                <QuestionHtmlBlock :text="point.deduction_rules.join('；')" typeset-text />
-              </details>
               <p v-if="stats?.counts.independent_confirmed_ai" class="review-answer-panel__step-note">
                 独立失分中有 {{ stats.counts.independent_confirmed_ai }} 人由教师确认总分，步骤沿用 AI 判断。
               </p>

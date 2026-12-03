@@ -254,8 +254,6 @@
 .assembly-settings label:not(.assembly-check) { display: grid; gap: 6px; font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); }
 .assembly-settings .app-input { width: 100%; }
 .assembly-settings .app-input.app-input.app-input { font-size: var(--font-size-caption); }
-.assembly-more-settings summary { cursor: pointer; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.assembly-more-settings label { margin-top: 8px; }
 .assembly-check { display: flex; align-items: center; gap: 7px; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .assembly-check input { accent-color: var(--color-accent); }
 .assembly-section-list button { border: 0; background: transparent; color: var(--color-text-muted); cursor: pointer; width: 24px; height: 24px; min-height: 24px; padding: 0; border-radius: 6px; font-size: var(--font-size-caption); }

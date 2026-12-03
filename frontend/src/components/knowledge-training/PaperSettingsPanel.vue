@@ -5,10 +5,9 @@ import AppButton from '../design-system/AppButton.vue'
 import WrongQuestionBookExport from './WrongQuestionBookExport.vue'
 import { computed, ref, useId } from 'vue'
 import { RouterLink } from 'vue-router'
-import type { TrainingQuestionSourceFilters } from '../../api/training'
+import type { LossStepMatching, TrainingQuestionSourceFilters } from '../../api/training'
 import { EMPTY_SOURCE_FILTERS, questionSourceSummary } from '../../features/training/paper-selection-session'
 import { useQuestionBankStore } from '../../stores/question-bank'
-import { paperFullTitle } from '../question-bank/paper-labels'
 const props = defineProps<{ studentIds: string[]; selectedStudents: { id: string; name: string }[]; summary: string; volumeId: string; scopeKeys: string[]; valid: boolean; blockedReason?: string; generating?: boolean; targetKind?: 'skill' | 'type' | 'knowledge' | 'mixed' }>()
 const targetLabel = computed(() => (props.targetKind === 'type' ? '题型' : props.targetKind === 'knowledge' ? '知识点' : props.targetKind === 'mixed' ? '训练目标' : '关键步骤'))
 const emit = defineEmits<{ goPaper: []; 'remove-student': [id: string] }>()
@@ -22,6 +21,7 @@ const recentActivityCount = defineModel<number>('recentActivityCount', { default
 const sourceFilters = defineModel<TrainingQuestionSourceFilters>('sourceFilters', { required: true })
 const maxConsolidationQuestions = defineModel<number | null>('maxConsolidationQuestions', { default: null })
 const maxUnmeasuredQuestions = defineModel<number | null>('maxUnmeasuredQuestions', { default: null })
+const lossStepMatching = defineModel<LossStepMatching>('lossStepMatching', { required: true })
 const wrongBookSessionIds = defineModel<number[] | null>('wrongBookSessionIds', { default: null })
 const wrongBookJobId = defineModel<number | null>('wrongBookJobId', { default: null })
 const wrongBookFormat = defineModel<'pdf' | 'docx'>('wrongBookFormat', { default: 'pdf' })
@@ -35,7 +35,6 @@ const namesExpanded = ref(false)
 const shownStudents = computed(() => namesExpanded.value ? props.selectedStudents : props.selectedStudents.slice(0, namePreviewCount))
 const hiddenCount = computed(() => props.selectedStudents.length - shownStudents.value.length)
 const bank = useQuestionBankStore()
-const sourceSearch = ref('')
 const sourceYears = computed(() => [...new Set([
   ...sourceFilters.value.source_years, ...bank.papers.map(paper => paper.year?.trim() || '').filter(Boolean),
 ])].sort((a, b) => b.localeCompare(a, 'zh-CN', { numeric: true })))
@@ -43,20 +42,8 @@ const sourceTypes = computed(() => [...new Set([
   ...sourceFilters.value.source_exam_types, ...bank.papers.map(paper => paper.exam_type?.trim() || '').filter(Boolean),
 ])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const sourceSummary = computed(() => questionSourceSummary(sourceFilters.value))
-const visibleSources = computed(() => {
-  const { source_years: years, source_exam_types: types, source_paper_ids: ids } = sourceFilters.value
-  const selected = new Set(ids)
-  const query = sourceSearch.value.trim().toLowerCase()
-  const priority = (paper: (typeof bank.papers)[number]) =>
-    selected.has(paper.id) ? 0 : paper.curriculum_volume_id === props.volumeId ? 1 : 2
-  return bank.papers.filter(paper =>
-    (selected.has(paper.id) || ((!years.length || years.includes(paper.year?.trim() ?? ''))
-      && (!types.length || types.includes(paper.exam_type?.trim() ?? ''))))
-    && (!query || paperFullTitle(paper).toLowerCase().includes(query)),
-  ).sort((a, b) => priority(a) - priority(b))
-})
-function toggleSource<T extends keyof TrainingQuestionSourceFilters>(key: T, value: TrainingQuestionSourceFilters[T][number]) {
-  const current: (string | number)[] = sourceFilters.value[key]
+function toggleSource(key: 'source_years' | 'source_exam_types', value: string) {
+  const current = sourceFilters.value[key]
   sourceFilters.value = { ...sourceFilters.value, [key]: current.includes(value)
     ? current.filter(item => item !== value)
     : [...current, value] }
@@ -117,7 +104,20 @@ function optionalQuestionLimit(event: Event): number | null {
               <button type="button" :aria-pressed="paperMode === 'shared'" @click="paperMode = 'shared'">多人同卷</button>
             </div>
           </div>
-          <p v-if="paperMode === 'shared'" class="paper-note">按成员的共同需要选题。要按失分点配题，可前往<RouterLink to="/question-assembly">班级组卷</RouterLink>。</p>
+          <p v-if="paperMode === 'shared'" class="paper-note">同卷优先照顾成员各自的失分题型。手动选题可前往<RouterLink to="/question-assembly">班级组卷</RouterLink>。</p>
+
+          <template v-if="purpose === 'handout' && paperMode === 'individual'">
+            <div class="paper-choice paper-loss-step-choice">
+              <span class="paper-caption">失分步骤</span>
+              <div class="app-segmented" role="group" aria-label="失分步骤匹配" :aria-describedby="hintId + '-loss-step'">
+                <button type="button" :aria-pressed="lossStepMatching === 'preferred'" @click="lossStepMatching = 'preferred'">优先匹配</button>
+                <button type="button" :aria-pressed="lossStepMatching === 'required'" @click="lossStepMatching = 'required'">必须匹配</button>
+              </div>
+            </div>
+            <p :id="hintId + '-loss-step'" class="paper-note">{{ lossStepMatching === 'preferred'
+              ? '同题型中先选能练到失分步骤的题，其次选同一知识点的题。'
+              : '有明确失分任务时，只选能练到该任务的题。' }}</p>
+          </template>
 
           <div class="paper-settings-grid">
             <label>
@@ -145,19 +145,19 @@ function optionalQuestionLimit(event: Event): number | null {
                 <label>
                   <span>新练习最多</span>
                   <input :value="maxUnmeasuredQuestions ?? ''" @input="maxUnmeasuredQuestions = optionalQuestionLimit($event)"
-                    class="app-input" aria-label="新练习最多" :aria-describedby="`${hintId}-composition`" type="number" min="0" :max="questionCount" step="1" placeholder="随总题量">
+                    class="app-input" aria-label="新练习最多" :aria-describedby="`${hintId}-composition`" type="number" min="0" :max="questionCount" step="1" placeholder="不限">
                   <span class="paper-unit">道</span>
                 </label>
                 <label>
                   <span>巩固题最多</span>
                   <input :value="maxConsolidationQuestions ?? ''" @input="maxConsolidationQuestions = optionalQuestionLimit($event)"
-                    class="app-input" aria-label="巩固题最多" :aria-describedby="`${hintId}-composition`" type="number" min="0" :max="questionCount" step="1" placeholder="随总题量">
+                    class="app-input" aria-label="巩固题最多" :aria-describedby="`${hintId}-composition`" type="number" min="0" :max="questionCount" step="1" placeholder="不限">
                   <span class="paper-unit">道</span>
                 </label>
               </template>
             </div>
             <p v-if="paperMode === 'individual'" :id="`${hintId}-composition`" class="paper-note">
-              新练习和巩固题留空时随总题量，填 0 跳过该类。同一{{ targetLabel }}上限对三类题合计生效。
+              默认留空，该类题数不单独设限。填 0 表示不安排该类题。三类题共用总题数和同一{{ targetLabel }}上限。
             </p>
           </section>
 
@@ -172,7 +172,14 @@ function optionalQuestionLimit(event: Event): number | null {
                 <div class="paper-number-rows">
                   <label v-if="purpose === 'training'">
                     <span>同一{{ targetLabel }}最多</span>
-                    <input v-model.number="maxQuestionsPerSkill" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number" min="1" :max="questionCount" step="1">
+                    <input :value="maxQuestionsPerSkill || ''" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number"
+                      min="1" :max="questionCount" step="1" :placeholder="paperMode === 'shared' ? '1' : '自动'"
+                      @input="maxQuestionsPerSkill = optionalQuestionLimit($event) ?? 0">
+                    <span class="paper-unit">道</span>
+                  </label>
+                  <label v-if="purpose === 'training' && paperMode === 'individual'">
+                    <span>未测新题最多</span>
+                    <input :value="maxUnmeasuredQuestions ?? 0" @input="maxUnmeasuredQuestions = optionalQuestionLimit($event) ?? 0" class="app-input" aria-label="未测新题最多" type="number" min="0" :max="questionCount" step="1">
                     <span class="paper-unit">道</span>
                   </label>
                   <label>
@@ -186,6 +193,7 @@ function optionalQuestionLimit(event: Event): number | null {
                     <span class="paper-unit">次</span>
                   </label>
                 </div>
+                <p v-if="purpose === 'training' && paperMode === 'individual'" class="paper-note">同一目标留空时，按个人失分目标数安排 1–3 道。未测新题填 0 时只出补弱题。</p>
                 <p :id="`${hintId}-recent`" class="paper-note">{{ purpose === 'handout'
                   ? '只排除考试原题，可复用历史训练题。填 0 不排除。'
                   : '排除近期考试与训练原题。填 0 不排除。' }}</p>
@@ -200,7 +208,7 @@ function optionalQuestionLimit(event: Event): number | null {
               </summary>
               <div class="paper-disclosure-content paper-source-fields">
                 <div class="paper-source-tools">
-                  <p class="paper-note">每项可多选，留空为不限。已选的各项条件须由同一份试卷同时满足。</p>
+                  <p class="paper-note">年份和试卷类型都可多选，留空为不限。两项都选时，同一份来源卷须同时满足。</p>
                   <AppButton v-if="sourceSummary" size="small" variant="ghost" @click="sourceFilters = { ...EMPTY_SOURCE_FILTERS }">清除来源筛选</AppButton>
                 </div>
                 <p v-if="bank.papersState === 'loading'" class="paper-note" role="status">正在读取题库试卷…</p>
@@ -217,14 +225,6 @@ function optionalQuestionLimit(event: Event): number | null {
                     <div class="paper-source-options">
                       <label v-for="kind in sourceTypes" :key="kind"><input type="checkbox" :checked="sourceFilters.source_exam_types.includes(kind)" @change="toggleSource('source_exam_types', kind)">{{ kind }}</label>
                     </div>
-                  </fieldset>
-                  <fieldset>
-                    <legend>指定试卷</legend>
-                    <label class="paper-source-search">搜索试卷名称<input v-model="sourceSearch" type="search" class="app-input"></label>
-                    <div v-if="visibleSources.length" class="paper-source-list">
-                      <label v-for="paper in visibleSources" :key="paper.id"><input type="checkbox" :checked="sourceFilters.source_paper_ids.includes(paper.id)" @change="toggleSource('source_paper_ids', paper.id)"><span>{{ paperFullTitle(paper) }}</span></label>
-                    </div>
-                    <p v-else class="paper-note">没有符合条件的试卷。</p>
                   </fieldset>
                 </template>
               </div>
@@ -303,6 +303,7 @@ function optionalQuestionLimit(event: Event): number | null {
   align-items: center;
   gap: var(--space-2);
 }
+.paper-loss-step-choice { grid-template-columns: max-content minmax(0, 1fr); }
 .paper-caption,
 .paper-settings-grid label {
   font-size: var(--font-size-dense);
@@ -422,8 +423,7 @@ function optionalQuestionLimit(event: Event): number | null {
 }
 .paper-source-fields legend { padding: 0; font-weight: var(--font-weight-semibold); }
 .paper-source-options { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
-.paper-source-options label,
-.paper-source-list label {
+.paper-source-options label {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
@@ -431,18 +431,6 @@ function optionalQuestionLimit(event: Event): number | null {
   cursor: pointer;
 }
 .paper-source-fields input[type="checkbox"] { flex: none; accent-color: var(--color-accent); }
-.paper-source-search {
-  display: grid;
-  gap: var(--space-1);
-  margin-block: var(--space-2);
-  color: var(--color-text-secondary);
-}
-.paper-source-list {
-  max-height: 12rem;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  padding-inline: var(--space-1);
-}
 .paper-sheet-foot {
   border-top: 1px solid var(--color-border-default);
   background: var(--color-bg-surface);

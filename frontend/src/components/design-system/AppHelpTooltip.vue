@@ -1,5 +1,12 @@
+<script lang="ts">
+import { shallowRef } from 'vue'
+
+const activeHelp = shallowRef<symbol>()
+</script>
+
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
+import { attachControlPopup } from '../../lib/utils'
 import { CircleHelp } from '@lucide/vue'
 import { Button } from '../ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip'
@@ -7,20 +14,26 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/
 withDefaults(defineProps<{
   label?: string
 }>(), { label: '口径说明' })
-const open = ref(false)
+const id = Symbol()
+function setOpen(open: boolean) {
+  if (open) activeHelp.value = id
+  else if (activeHelp.value === id) activeHelp.value = undefined
+}
+onBeforeUnmount(() => setOpen(false))
+const anchor = ref<HTMLElement>()
 </script>
 
 <template>
-  <span class="app-help-tooltip">
+  <span ref="anchor" class="app-help-tooltip">
     <TooltipProvider :delay-duration="120">
-      <Tooltip v-model:open="open" disable-closing-trigger :ignore-non-keyboard-focus="false">
+      <Tooltip :open="activeHelp === id" @update:open="setOpen" disable-closing-trigger :ignore-non-keyboard-focus="false">
         <TooltipTrigger as-child>
-          <Button class="app-icon-button" variant="ghost" size="icon" data-variant="ghost"
-            type="button" :aria-label="label" @click.stop="open = true">
+          <Button class="app-icon-button" variant="ghost" size="icon" data-size="compact" data-variant="ghost"
+            type="button" :aria-label="label" @click.stop="setOpen(true)">
             <CircleHelp :size="18" :stroke-width="1.8" aria-hidden="true" />
           </Button>
         </TooltipTrigger>
-        <TooltipContent class="app-help-tooltip__content" align="end" :side-offset="6" :collision-padding="12">
+        <TooltipContent :portal-to="anchor && attachControlPopup(anchor)" class="app-help-tooltip__content" align="end" :side-offset="6" :collision-padding="12">
           <strong class="app-help-tooltip__title">{{ label }}</strong>
           <slot />
         </TooltipContent>
@@ -49,10 +62,15 @@ const open = ref(false)
   text-align:left;
   text-wrap:pretty;
 }
+.app-help-tooltip__content[data-state="closed"] { display:none; }
 .app-help-tooltip__title { display:block; margin-bottom:var(--space-2); font-weight:var(--font-weight-semibold); }
 .app-help-tooltip__content p { margin:0; }
 .app-help-tooltip__content p + p,
 .app-help-tooltip__content li + li { margin-top:var(--space-2); }
-.app-help-tooltip__content ul { margin:0; padding-left:var(--space-4); list-style:disc; }
+.app-help-tooltip__content :is(ul, ol) { margin:0; padding-left:var(--space-4); }
+.app-help-tooltip__content ul { list-style:disc; }
+.app-help-tooltip__content ol { list-style:decimal; }
+.app-help-tooltip__content :is(ul, ol) + p,
+.app-help-tooltip__content p + :is(ul, ol) { margin-top:var(--space-2); }
 .app-help-tooltip__content svg { background:var(--color-bg-surface); fill:var(--color-bg-surface); }
 </style>

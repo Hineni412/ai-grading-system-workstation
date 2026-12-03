@@ -251,8 +251,8 @@ class SemesterMasteryUpdates:
                     service._compute_assembly_cause_availability_index(session_ids),
                     cause_index,
                 )
-                from backend.api.routers.training import _key_step_type_evidence
-                key_step_data = _key_step_type_evidence(
+                from integration.practice_steps import key_step_type_evidence
+                key_step_data = key_step_type_evidence(
                     service, profile, assessment_rows=assessment_rows, volume_id=volume)
                 # Format pages from this same prepared publication, before any
                 # compression or write. No fresh profile reads or second publish.

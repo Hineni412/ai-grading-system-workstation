@@ -378,10 +378,12 @@ def get_training_submission_module() -> TrainingSubmissionModule:
 
 def get_training_assessment_module() -> TrainingAssessmentModule:
     paths = get_path_manager()
+    diagnosis = get_diagnosis_profile_service()
     return TrainingAssessmentModule(
         db_path=paths.qb_db_path,
         data_root=paths.data_root,
-        semester_mastery=get_diagnosis_profile_service().semester_mastery,
+        semester_mastery=diagnosis.semester_mastery,
+        next_round_profile=diagnosis.next_round_profile,
         gateway=_LazyTrainingAssessmentGateway(),
     )
 

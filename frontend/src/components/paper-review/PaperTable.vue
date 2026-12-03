@@ -71,26 +71,25 @@ defineExpose({go})
 </script>
 <template>
   <section class="pr-card pr-table-card">
-    <header><h2>逐题评价</h2><span class="pr-hint">全部 {{ count }} 题（{{ review.items.length }} 个小问）</span></header>
+    <header><h2>逐题评价</h2>
+      <AppHelpTooltip label="逐题指标说明">
+        <ul>
+          <li><b>题型</b>　按整题的主题型，小问随整题。</li>
+          <li><b>得分率</b>　整题按小问分值加权。条上的刻度是各班得分率。</li>
+          <li><b>预估难度</b>　取题库难度。小问优先取已关联的小问，其次按小问顺序对应，仍缺难度时取整题值。</li>
+        </ul>
+      </AppHelpTooltip>
+      <span class="pr-hint">全部 {{ count }} 题（{{ review.items.length }} 个小问）</span></header>
     <nav class="pr-filters" aria-label="逐题筛选"><button v-for="tab in tabs" :key="tab.id" :class="{on:filter===tab.id}" :aria-pressed="filter===tab.id" @click="filter=tab.id;expanded=null">{{ tab.label }} <small>{{ tabCount(tab.id) }}</small></button></nav>
     <div class="pr-table-scroll"><table>
       <colgroup><col class="pr-col-id" /><col class="pr-col-type" /><col class="pr-col-rate" /><col class="pr-col-disc" /><col class="pr-col-category" /><col class="pr-col-prediction" /><col /></colgroup>
       <thead><tr>
         <th scope="col">题号</th>
-        <th scope="col"><span class="pr-method-trigger">题型
-          <AppHelpTooltip label="题型口径"><p>整题显示题库中的主题型，小问沿用所属整题的题型。</p></AppHelpTooltip>
-        </span></th>
-        <th scope="col"><span class="pr-method-trigger">得分率
-          <AppHelpTooltip label="得分率口径"><p>大题得分率按小问分值加权。条上的刻度标出各班得分率。</p></AppHelpTooltip>
-        </span></th>
+        <th scope="col">题型</th>
+        <th scope="col">得分率</th>
         <th scope="col">区分度</th>
         <th scope="col">类别</th>
-        <th scope="col"><span class="pr-method-trigger">预估
-          <AppHelpTooltip label="预估难度口径">
-            <p>整题用题库整题难度。小问优先用已关联的题库小问，无关联时按小问顺序对应。</p>
-            <p>没有小问难度时沿用整题难度。</p>
-          </AppHelpTooltip>
-        </span></th>
+        <th scope="col">预估难度</th>
         <th scope="col">错法</th>
       </tr></thead>
       <TransitionGroup tag="tbody" name="fx-disclosure"><template v-for="row in rows" :key="row.value.id">

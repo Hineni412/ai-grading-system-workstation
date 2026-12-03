@@ -102,12 +102,14 @@ class TrainingAssessmentModule:
         evidence_sink: TrainingEvidenceSink | None = None,
         clock: Any | None = None,
         semester_mastery: Any | None = None,
+        next_round_profile=None,
     ) -> None:
         self.db_path = Path(db_path)
         self.data_root = Path(data_root)
         self.gateway = gateway
         self.evidence_sink = evidence_sink
         self.semester_mastery = semester_mastery
+        self.next_round_profile = next_round_profile
         self.clock = clock or (lambda: datetime.now().isoformat(timespec="seconds"))
         self.artifact_root = (
             self.data_root / "question_bank" / "training_submissions"
@@ -744,6 +746,7 @@ class TrainingAssessmentModule:
             semester_mastery=self.semester_mastery,
             sink=self.evidence_sink,
             clock=lambda: _aware_clock(self.clock()),
+            next_round_profile=self.next_round_profile,
         ).sync(clean_id, clean_revision, command)
 
     def replay_evidence_outbox(
@@ -762,6 +765,7 @@ class TrainingAssessmentModule:
             semester_mastery=self.semester_mastery,
             sink=self.evidence_sink,
             clock=lambda: _aware_clock(self.clock()),
+            next_round_profile=self.next_round_profile,
         ).replay(max_items)
 
     def get_feedback(
@@ -782,6 +786,7 @@ class TrainingAssessmentModule:
             semester_mastery=self.semester_mastery,
             sink=self.evidence_sink,
             clock=lambda: _aware_clock(self.clock()),
+            next_round_profile=self.next_round_profile,
         ).get_feedback(clean_id, clean_revision)
 
     def review_point(

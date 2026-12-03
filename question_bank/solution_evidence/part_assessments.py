@@ -425,11 +425,7 @@ def historical_source_matches(db_path: Path, profile: Mapping[str, Any], rubric:
         return False
 
 
-def training_part_observations(profile: Mapping[str, Any], criteria: Mapping[str, Any],
-                               final_points: Sequence[Mapping[str, Any]],
-                               links: Mapping[str, Sequence[Any]]) -> list[dict[str, Any]] | None:
-    """Read frozen, final step facts without changing the publication or its locks."""
-    from question_bank.solution_evidence.knowledge_links import direct_links_for_part
+def _training_point_layout(profile, criteria):
     embedded = criteria.get("solution_evidence") or {}
     if not isinstance(embedded, Mapping):
         return None
@@ -466,6 +462,34 @@ def training_part_observations(profile: Mapping[str, Any], criteria: Mapping[str
     source_points = dict(zip(point_ids, embedded_points))
     if not source_points:
         return None
+    return embedded, point_ids, source_points
+
+
+def observable_training_skills(profile, criteria):
+    """Skills recoverable from the criterion's own identifiable marking points."""
+    from question_bank.solution_evidence.knowledge_links import direct_links_for_part, links_from_embedded
+    layout = _training_point_layout(profile, criteria)
+    if layout is None:
+        return set()
+    _, ids, points = layout
+    flat_ids = [str(p.get("point_id") or "") for p in criteria.get("points", ())]
+    if len(set(flat_ids)) != len(flat_ids) or set(flat_ids) != set(ids):
+        return set()
+    links = links_from_embedded(criteria.get("solution_evidence") or {})
+    return {link.stable_key for point in points.values()
+            for link in direct_links_for_part({"evidence_points": [point]}, links)
+            if link.stable_key.startswith("sk_")}
+
+
+def training_part_observations(profile: Mapping[str, Any], criteria: Mapping[str, Any],
+                               final_points: Sequence[Mapping[str, Any]],
+                               links: Mapping[str, Sequence[Any]]) -> list[dict[str, Any]] | None:
+    """Read frozen, final step facts without changing the publication or its locks."""
+    from question_bank.solution_evidence.knowledge_links import direct_links_for_part
+    layout = _training_point_layout(profile, criteria)
+    if layout is None:
+        return None
+    embedded, point_ids, source_points = layout
     states = {str(p.get("point_id")): p.get("state") for p in final_points}
     impacts = {str(p.get("point_id")): p.get("learning_impact") for p in final_points}
     if len(states) != len(final_points) or set(states) != set(source_points) or any(s not in {"met", "not_met"} for s in states.values()):

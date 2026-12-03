@@ -154,21 +154,6 @@
   font-size: var(--font-size-dense);
 }
 
-.review-answer-panel__exceptions {
-  min-width: 0;
-  margin-block: var(--space-2);
-  font-size: var(--font-size-caption);
-}
-
-.review-answer-panel__exceptions > summary {
-  color: var(--color-text-secondary);
-  cursor: pointer;
-}
-
-.review-answer-panel__exceptions[open] > summary {
-  margin-block-end: var(--space-2);
-}
-
 .review-answer-panel__point {
   padding: var(--space-2) 0;
   border-block-start: var(--border-width) solid var(--color-border-subtle);

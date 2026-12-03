@@ -6,7 +6,6 @@ import { vSelectInput } from '../../lib/utils'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
-import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import StatePanel from '../design-system/StatePanel.vue'
@@ -188,11 +187,8 @@ function selectStage(id: ScanStageId): void {
           <TCheckbox v-model="store.enhanceImages" :disabled="!store.canUploadAction(store.draftUploadAction) && !store.canUploadAction('preflight')" aria-describedby="scan-enhancement-help">
             图像增强（可选）
           </TCheckbox>
-          <AppHelpTooltip label="图像增强的适用情况">
-            <p>转为灰度，增强浅线对比并减轻底纹。浅线仍可能变弱，透印可能残留；姓名识别和批改效果不保证改善，清晰扫描件建议不勾选。</p>
-          </AppHelpTooltip>
         </div>
-        <p id="scan-enhancement-help">清晰扫描件建议关闭；浅线仍可能变弱。</p>
+        <p id="scan-enhancement-help">底纹较重时可尝试灰度增强。清晰扫描件建议关闭，以免浅线变淡。</p>
         <small>本批姓名识别、AI 批改、继续、重试和补批会沿用本次选择。原卷保留。</small>
     </div>
     <div v-if="store.replacementBatch" class="scan-stage__actions">
@@ -279,7 +275,7 @@ function selectStage(id: ScanStageId): void {
                 :disabled="!selectedMatches.length || !store.canEditDecisions || Boolean(store.busyAction)" @click="submitDecisions(selectedMatches, true)">
                 {{ store.busyAction === 'decisions' ? '正在保存…' : selectedMatches.length ? `一键匹配（${selectedMatches.length} 项）` : '一键匹配' }}
               </AppButton>
-              <AppHelpTooltip label="一键匹配说明"><p>重复归属的项会保留待处理。</p></AppHelpTooltip>
+              <small>归属重复的答卷留待手动匹配。</small>
             </div>
             <div class="scan-match-feedback" :tabindex="savingDecisionCount || decisionNotice ? 0 : undefined">
               <p v-if="savingDecisionCount" class="scan-decision-state" role="status">正在保存 {{ savingDecisionCount }} 项，请稍候…</p>

@@ -17,7 +17,7 @@
 .ca-head{display:flex;align-items:center;gap:8px;padding:12px 14px 10px;border-bottom:1px solid var(--color-border-subtle)}.ca-head h2{font-size:var(--font-size-dense);font-weight:var(--font-weight-semibold);margin:0;flex:1}
 .ca-body{padding:12px 14px}
 .ca-muted,.class-assembly small{font-size:var(--font-size-caption);color:var(--color-text-muted)}
-/* 左栏筛选：章节 chips / 排序 segmented / 只看未配题 + 更多门槛 */
+/* 左栏筛选：章节 chips / 排序 segmented / 原题得分率 / 只看未配题 */
 .need-filters{display:grid;gap:7px;padding-bottom:10px;border-bottom:1px solid var(--color-border-subtle);margin-bottom:8px}
 .nf-row{display:flex;align-items:center;gap:6px}
 .nf-row>.nf-label{color:var(--color-text-muted);width:44px;flex:none}
@@ -25,13 +25,6 @@
 .nf-opts button{border:0;background:transparent;padding:2px 5px;border-radius:6px;font-size:var(--font-size-caption);color:var(--color-text-secondary);white-space:nowrap;cursor:pointer}
 .nf-opts button[aria-pressed='true']{background:var(--color-accent-subtle);color:var(--color-accent)}
 .nf-opts--wrap{flex-wrap:wrap}
-.nf-more{position:relative;margin-left:auto}
-.nf-more>summary{list-style:none;cursor:pointer;padding:2px 8px;border:1px solid var(--color-border-default);border-radius:8px;background:var(--card);font-size:var(--font-size-caption);color:var(--color-text-secondary);white-space:nowrap}
-.nf-more>summary::-webkit-details-marker{display:none}
-.nf-more[open]>summary{border-color:var(--color-accent);color:var(--color-accent)}
-.nf-more__pop{position:absolute;top:calc(100% + 4px);right:0;z-index:30;width:240px;padding:9px 10px;border:1px solid var(--color-border-default);border-radius:10px;background:var(--card);box-shadow:var(--shadow-overlay)}
-.nf-pop-label{margin:0 0 6px;font-size:var(--font-size-caption);color:var(--color-text-secondary);font-weight:var(--font-weight-semibold)}
-.nf-pop-note{margin:7px 0 0;font-size:var(--font-size-caption);color:var(--color-text-muted);line-height:1.5}
 .need-note { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); color: var(--color-text-secondary); }
 .ca-need-groups { flex-wrap: wrap; }
 .ca-need-context { margin: 0; color: var(--color-text-secondary); }

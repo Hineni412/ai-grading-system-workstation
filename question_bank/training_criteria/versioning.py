@@ -218,6 +218,17 @@ def usable_training_criterion(
     return None
 
 
+def criterion_for_paper(workspace, expected_version, source_hash):
+    """Resolve the version a recommended question will actually adopt."""
+    compatible = {str(source_hash or ""), *map(str, workspace.get("compatible_source_hashes", ()))}
+    recorded = next((v for v in workspace.get("versions", ()) if isinstance(v, dict)
+                     and str(v.get("version_id")) == str(expected_version)
+                     and v.get("status") in {"approved", "proposed"} and v.get("quality_status") == "passed"
+                     and str(v.get("source_content_hash") or "") in compatible), None)
+    version = recorded or usable_training_criterion(workspace)
+    return version if version and str(version["source_content_hash"]) in compatible else None
+
+
 def _with_availability(workspace: dict[str, Any], usable: Mapping[str, Any] | None) -> dict[str, Any]:
     current = workspace.get("current_version")
     state = "missing"

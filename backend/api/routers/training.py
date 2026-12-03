@@ -104,6 +104,7 @@ from backend.training_assessment import (
     TrainingAssessmentModule,
     TrainingEvidenceError,
 )
+from integration.practice_steps import key_step_type_evidence
 from integration.data_generation import commit_generation, data_version_token
 from integration.diagnosis_profile_service import DiagnosisProfileService
 from integration.mastery_overview import build_mastery_overview, overview_payload
@@ -762,89 +763,6 @@ def _parent_question_label(question_id: str) -> str:
     return question_id.rsplit("(P", 1)[0] if "(P" in question_id else question_id
 
 
-def _key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=None):
-    """Prepare the existing step diagnosis once in the semester publish job."""
-    student_ids = [int(student["student_id"]) for student in profile.get("students") or []]
-    sessions = profile.get("exam_scope", {}).get("sessions") or []
-    session_ids = [int(session["session_id"]) for session in sessions]
-    if not student_ids or not session_ids:
-        return {"students": profile.get("students") or [], "sessions": sessions, "rows": {}}
-    from backend.step_diagnosis import build_session_step_diagnosis
-    by_session = {}
-    if assessment_rows is not None:
-        for row in assessment_rows:
-            by_session.setdefault(int(row["session_id"]), []).append(row)
-    diagnoses = [
-        build_session_step_diagnosis(
-            service.db, session_id, student_ids=student_ids,
-            question_bank_path=service.question_bank_db_path,
-            assessment_rows=by_session.get(session_id, []) if assessment_rows is not None else None,
-        )
-        for session_id in session_ids
-    ]
-    from backend.students.exam_evidence import confirmed_bank_question_links, lookup_bank_question_id
-    links = confirmed_bank_question_links(service.question_bank_db_path, session_ids)
-    bank_ids = sorted({bank_id for session_id in session_ids for diagnosis in diagnoses
-                       if diagnosis.session_id == session_id
-                       for student_items in diagnosis.students.values()
-                       for qid in student_items
-                       if (bank_id := lookup_bank_question_id(links, session_id, qid)) is not None})
-    type_by_bank: dict[int, str] = {}
-    if bank_ids:
-        marks = ",".join("?" for _ in bank_ids)
-        tag_sql = (
-            "SELECT question_id,tag_value FROM question_tags "
-            "WHERE tag_type='knowledge_point' AND tag_value LIKE 'kp\\_%' ESCAPE '\\' "
-            f"AND question_id IN ({marks}) ORDER BY id"
-        )
-        if service.question_bank_connection is not None:
-            tag_rows = service.question_bank_connection.execute(tag_sql, bank_ids).fetchall()
-        else:
-            from contextlib import closing
-            from question_bank.services.question_read_service import _open_direct_read_connection
-            with closing(_open_direct_read_connection(service.question_bank_db_path)) as bank:
-                tag_rows = bank.execute(tag_sql, bank_ids).fetchall()
-        for row in tag_rows:
-            type_by_bank.setdefault(int(row["question_id"]), str(row["tag_value"]))
-    rows = {}
-    steps = {}
-    order = 0
-    for diagnosis in diagnoses:
-        for student_id, student_items in diagnosis.students.items():
-            for qid, item in student_items.items():
-                bank_id = lookup_bank_question_id(links, diagnosis.session_id, str(qid))
-                type_key = type_by_bank.get(bank_id or -1)
-                if not type_key:
-                    continue
-                for step in item.get("steps") or []:
-                    state = str(step.get("state") or "")
-                    if state not in {"independent", "met"}:
-                        continue
-                    step_id = str(step.get("step_id") or "")
-                    uid = (diagnosis.session_id, str(qid), step_id)
-                    if uid not in steps:
-                        steps[uid] = (
-                            type_key,
-                            tuple((str(target["key"]), str(target.get("name") or target["key"]))
-                                  for target in step.get("key_steps") or [] if target.get("key")),
-                            tuple((str(node["key"]), str(node["name"]), bool(node["direct"]))
-                                  for node in diagnosis.linked_nodes.get((qid, step_id), ())))
-                    if steps[uid][1] or steps[uid][2]:
-                        rows.setdefault(str(student_id), []).append((order, *uid, state))
-                        order += 1
-    from backend.step_diagnosis import collect_student_stuck_chains
-    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
-    volume = curriculum_volume(volume_id=volume_id) if volume_id else None
-    stuck_order = int(volume["order"]) if volume else None
-    stuck_counts = {}
-    for student_id in student_ids:
-        chains = collect_student_stuck_chains(diagnoses, student_id, stuck_order)
-        stuck_counts[str(student_id)] = len({
-            node["key"] for node in chains["nodes"] if node["fails"] >= 2})
-    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows,
-            "steps": steps, "stuck_counts": stuck_counts}
-
-
 def _key_step_type_stats(evidence, volume_id=None):
     """Aggregate only selected students' saved observations, preserving sets and groups.
 
@@ -1008,7 +926,7 @@ def build_key_step_type_stats(
         if result is None:
             profile = service.build_profiles(scope=scope, exam_scope=exam_scope)
             result = _key_step_type_stats(
-                _key_step_type_evidence(
+                key_step_type_evidence(
                     service, profile, volume_id=exam_scope.get("curriculum_volume_id")),
                 exam_scope.get("curriculum_volume_id"))
         return _display_response(result.model_dump_json().encode(), service.stale_semester_publication)
@@ -1044,6 +962,7 @@ def create_personalized_recommendation_draft(
         diagnosis = diagnosis_service.build_profiles(
             scope=body.scope.model_dump(exclude_none=True),
             exam_scope=body.exam_scope.model_dump(exclude_none=True),
+            include_practice_steps=body.paper_mode == "individual",
         )
         # Fetch before the weak-points filter: the stored activities cover every
         # scope student, matching the list build_profiles used to embed.
@@ -1069,6 +988,8 @@ def create_personalized_recommendation_draft(
             config=PersonalizedRecommendationConfig(
                 paper_mode=body.paper_mode,
                 remediation_only=body.remediation_only and body.paper_mode == "individual",
+                loss_step_matching=body.loss_step_matching,
+                adaptive_training_quota="max_questions_per_skill" not in body.model_fields_set,
                 max_unmeasured_questions=body.max_unmeasured_questions if body.paper_mode == "individual" else 0,
                 max_consolidation_questions=body.max_consolidation_questions if body.paper_mode == "individual" and body.purpose == "handout" else 0,
                 question_count=body.question_count,

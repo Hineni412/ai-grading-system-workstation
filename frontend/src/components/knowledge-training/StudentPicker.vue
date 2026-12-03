@@ -10,7 +10,6 @@ import { STANDING_TIER_META } from '../knowledge-overview/model'
 import AppButton from '../design-system/AppButton.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { formatClassName as classLabel } from '../../utils/class-label'
-import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import StudentSearchInput from '../students/StudentSearchInput.vue'
 import type { StudentSummary } from '../../api/students'
@@ -137,8 +136,8 @@ function codeText(student: TrainingReadStudent, showClass: boolean) {
   <section class="practice-box student-picker" aria-label="选学生">
     <header class="picker-head">
       <strong>学生</strong>
-      <AppHelpTooltip label="勾选方式"><p>点击一行勾选；按住 Shift 点击可连续勾选或取消。“勾选这 N 人”只作用于当前筛选结果。</p></AppHelpTooltip>
       <span class="picker-head-count">筛出 {{ filtered.length }} 人<template v-if="selected.length"> · 已选 {{ selected.length }}</template></span>
+      <small class="picker-head-count">Shift 连选</small>
       <span class="picker-head-actions">
         <AppButton variant="ghost" size="small" :disabled="!filtered.length" @click="toggleFiltered">{{ allFilteredSelected ? '取消勾选这 ' : '勾选这 ' }}{{ filtered.length }} 人</AppButton>
         <AppButton variant="ghost" size="small" :disabled="!selected.length" @click="selected = []; anchor = null">清空</AppButton>

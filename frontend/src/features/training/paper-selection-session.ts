@@ -1,18 +1,19 @@
 import { normalizeGraphQuery, type GraphQueryInput } from '../../api/graph-query'
 import type { CurriculumVolume } from '../../api/question-bank'
-import { trainingSourceReferenceCount, type TrainingQuestionSourceFilters, type TrainingReadDiagnosis } from '../../api/training'
+import { trainingSourceReferenceCount, type LossStepMatching, type TrainingQuestionSourceFilters, type TrainingReadDiagnosis } from '../../api/training'
 import { loadEvidenceScope, saveEvidenceScope } from '../evidence-scope/session'
 
 const STORAGE_KEY = 'ai-grading:personalized-paper-selection:v1'
-const RULES_VERSION = 9
+const RULES_VERSION = 10
 
 export interface PracticeRules {
   questionCount: number; difficultyMax: number; maxQuestionsPerSkill: number
   maxWrittenQuestions: number; recentActivityCount: number
   maxConsolidationQuestions: number | null; maxUnmeasuredQuestions: number | null
+  lossStepMatching: LossStepMatching
   sourceFilters?: TrainingQuestionSourceFilters
 }
-export const EMPTY_SOURCE_FILTERS: TrainingQuestionSourceFilters = { source_years: [], source_exam_types: [], source_paper_ids: [] }
+export const EMPTY_SOURCE_FILTERS: TrainingQuestionSourceFilters = { source_years: [], source_exam_types: [] }
 
 export function questionSourceSummary(filters: TrainingQuestionSourceFilters | Record<string, unknown>): string {
   const { source_years: years, source_exam_types: types, source_paper_ids: papers } = filters
@@ -23,9 +24,9 @@ export function questionSourceSummary(filters: TrainingQuestionSourceFilters | R
   ].filter(Boolean).join(' · ')
 }
 export const DEFAULT_TRAINING_RULES: PracticeRules = { questionCount: 10, difficultyMax: 8,
-  maxQuestionsPerSkill: 1, maxWrittenQuestions: 2, recentActivityCount: 3, maxConsolidationQuestions: 0, maxUnmeasuredQuestions: 4 }
+  maxQuestionsPerSkill: 0, maxWrittenQuestions: 2, recentActivityCount: 3, maxConsolidationQuestions: 0, maxUnmeasuredQuestions: 0, lossStepMatching: 'preferred' }
 export const DEFAULT_HANDOUT_RULES: PracticeRules = { questionCount: 60, difficultyMax: 8,
-  maxQuestionsPerSkill: 3, maxWrittenQuestions: 8, recentActivityCount: 3, maxConsolidationQuestions: null, maxUnmeasuredQuestions: null }
+  maxQuestionsPerSkill: 3, maxWrittenQuestions: 8, recentActivityCount: 3, maxConsolidationQuestions: null, maxUnmeasuredQuestions: null, lossStepMatching: 'preferred' }
 
 export type ChapterGroupSort = 'size' | 'weakness' | 'similarity'
 
@@ -105,7 +106,12 @@ export function loadPaperSelectionSession(): PaperSelectionSession | null {
       return null
     }
     const handoutRules = restoreRules(parsed.handoutRules, parsed.purpose === 'handout' ? parsed : {}, DEFAULT_HANDOUT_RULES)
-    if ((parsed.rulesVersion ?? 0) < RULES_VERSION) {
+    const trainingRules = restoreRules(parsed.trainingRules, parsed.purpose !== 'handout' ? parsed : {}, DEFAULT_TRAINING_RULES)
+    if ((parsed.rulesVersion ?? 0) < 10) {
+      if (trainingRules.maxQuestionsPerSkill === 1) trainingRules.maxQuestionsPerSkill = 0
+      if (trainingRules.maxUnmeasuredQuestions === 4) trainingRules.maxUnmeasuredQuestions = 0
+    }
+    if ((parsed.rulesVersion ?? 0) < 9) {
       // Older selections stored the defaults as numbers indistinguishable from explicit edits.
       if (handoutRules.questionCount === 30) handoutRules.questionCount = DEFAULT_HANDOUT_RULES.questionCount
       if (handoutRules.maxUnmeasuredQuestions === 6) handoutRules.maxUnmeasuredQuestions = null
@@ -119,7 +125,7 @@ export function loadPaperSelectionSession(): PaperSelectionSession | null {
       questionCount: parsed.purpose === 'handout' ? handoutRules.questionCount : questionCount,
       purpose: parsed.purpose === 'wrong_book' ? 'wrong_book' : parsed.purpose === 'handout' ? 'handout' : 'training',
       selectedStudentIds: strings(parsed.selectedStudentIds) ? [...new Set(parsed.selectedStudentIds)] : [],
-      trainingRules: restoreRules(parsed.trainingRules, parsed.purpose !== 'handout' ? parsed : {}, DEFAULT_TRAINING_RULES),
+      trainingRules,
       handoutRules,
       wrongBook: { sessionIds: Array.isArray(parsed.wrongBook?.sessionIds) && parsed.wrongBook.sessionIds.every(id => Number.isSafeInteger(id) && id > 0) ? parsed.wrongBook.sessionIds : null,
         jobId: Number.isSafeInteger(parsed.wrongBook?.jobId) && Number(parsed.wrongBook?.jobId) > 0 ? parsed.wrongBook!.jobId : null,
@@ -172,7 +178,7 @@ export function resolvePaperScope(volume: CurriculumVolume | null, diagnosis: Tr
   const observed = new Set(rangeKeys)
   for (const student of mode === 'comprehensive' ? diagnosis?.students ?? [] : []) {
     for (const point of student.weak_points) {
-      if (!trainingSourceReferenceCount(point) && !point.evidence_count) continue
+      if (!trainingSourceReferenceCount(point) && !('exam_evidence_count' in point && Number(point.exam_evidence_count) > 0)) continue
       let key: string | null | undefined = point.knowledge_key
       const visited = new Set<string>()
       while (key && !visited.has(key)) { visited.add(key); observed.add(key); key = parents.get(key) }
@@ -195,13 +201,15 @@ function restoreRules(value: Partial<PracticeRules> | undefined, legacy: Partial
   const source = value ?? legacy
   const rules = Object.fromEntries(Object.entries(defaults).map(([key, fallback]) => {
     const candidate = source[key as keyof typeof source]
-    return [key, typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : fallback]
+    return [key, typeof fallback !== 'string' && typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : fallback]
   })) as unknown as PracticeRules
+  if (value?.lossStepMatching === 'required' || value?.lossStepMatching === 'preferred') {
+    rules.lossStepMatching = value.lossStepMatching
+  }
   const filters = value?.sourceFilters
   if (filters) rules.sourceFilters = {
     source_years: strings(filters.source_years) ? filters.source_years : [],
     source_exam_types: strings(filters.source_exam_types) ? filters.source_exam_types : [],
-    source_paper_ids: Array.isArray(filters.source_paper_ids) ? filters.source_paper_ids.filter(id => Number.isSafeInteger(id) && id > 0) : [],
   }
   return rules
 }

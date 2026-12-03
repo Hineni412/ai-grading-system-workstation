@@ -33,8 +33,10 @@ export interface TrainingExamScopeRequest {
 export interface TrainingQuestionSourceFilters {
   source_years: string[]
   source_exam_types: string[]
-  source_paper_ids: number[]
+  source_paper_ids?: number[]
 }
+
+export type LossStepMatching = 'required' | 'preferred'
 
 export interface TrainingDiagnosisRequest {
   scope: TrainingStudentScopeRequest
@@ -103,6 +105,7 @@ export interface TrainingGrouping {
 export interface PersonalizedRecommendationCreateRequest
   extends TrainingDiagnosisRequest, Partial<TrainingQuestionSourceFilters> {
   remediation_only?: boolean
+  loss_step_matching?: LossStepMatching
   max_unmeasured_questions?: number
   max_consolidation_questions?: number
   purpose?: 'training' | 'handout'
@@ -172,7 +175,7 @@ export interface PersonalizedRecommendationItem {
   criterion_point_count: number
   difficulty: number
   difficulty_band?: 'starter' | 'consolidation' | 'stretch'
-  practice_role?: 'step_practice' | 'full_response' | 'supplement'
+  practice_role?: 'step_practice' | 'full_response' | 'type_practice' | 'supplement'
   part_assessment?: {
     profile_revision: string | number
     evidence_version_id: string

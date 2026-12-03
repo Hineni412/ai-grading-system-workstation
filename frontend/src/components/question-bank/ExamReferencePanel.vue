@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleHelp, Star, TrendingUp } from '@lucide/vue'
+import { Star, TrendingUp } from '@lucide/vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -10,7 +10,6 @@ import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
-import AppIconButton from '../design-system/AppIconButton.vue'
 import EntranceQuestionDetail from './EntranceQuestionDetail.vue'
 
 const EntranceTrendReport = defineAsyncComponent(() => import('./EntranceTrendReport.vue'))
@@ -290,7 +289,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
           <span><strong>参照卷 {{ years.length }} 套</strong><template v-if="years.length"> · {{ years.join('、') }}</template></span>
           <PopoverRoot>
             <PopoverTrigger as-child>
-              <AppIconButton label="参照来源与统计口径" size="small"><CircleHelp :size="18" aria-hidden="true" /></AppIconButton>
+              <AppButton variant="ghost" size="small">参照卷明细</AppButton>
             </PopoverTrigger>
             <PopoverPortal>
               <PopoverContent class="entrance-sources fx-popover" align="start" :side-offset="6" :collision-padding="12" aria-label="参照来源与统计口径" tabindex="0">
@@ -374,10 +373,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
           <section class="entrance-block">
             <header class="entrance-heading">
               <h3>卷面地图</h3>
-              <AppHelpTooltip label="卷面地图图例">
-                <p v-if="multi">↔ 表示与前一年的参照卷同题位、同题型。</p>
-                <p>筛选已学情况时，其他题位淡化显示。</p>
-              </AppHelpTooltip>
+              <span><template v-if="multi">↔ 与上年同题位、同题型。 </template>淡色题位在筛选范围外。</span>
             </header>
             <div class="entrance-table-wrap">
               <table class="entrance-table entrance-map">
@@ -474,7 +470,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
                 <header class="entrance-heading">
                   <h4 id="entrance-changes-title">{{ newestYear }} 年题型变化</h4>
                   <span v-if="multi">对比 {{ years.slice(0, -1).join('、') }} 年</span>
-                  <AppHelpTooltip v-if="multi" label="题型变化图例"><p>圆点表示该年出现，横线表示未出现。</p></AppHelpTooltip>
+                  <span v-if="multi">● 出现　— 未出现</span>
                 </header>
                 <div v-if="multi" class="entrance-change-groups" :style="{ '--entrance-year-count': years.length }">
                   <section v-for="group in typeChanges" :key="group.key" class="entrance-change-group" :class="`is-${group.key}`" :aria-label="group.label">

@@ -299,7 +299,6 @@ const COLORS=['var(--color-accent)','var(--color-info)','var(--color-warning)','
 const thresholdOpts:[number,string][]=[[60,'<60%'],[70,'<70%'],[80,'<80%'],[100,'全部']]
 const causeHint=computed(()=>{const c=currentOriginal.value&&causeTop(currentOriginal.value)[0]?.category;return !c?'':c==='未作答'?'可能偏难或时间不够，建议配更基础的题':c==='计算与化简'?'适合配同类型计算变式':'以「'+c+'」为主，建议配同'+targetLabel.value+'变式'})
 const nzCauses=computed(()=>(currentOriginal.value?.cause_category_counts??[]).map((c,i)=>({category:c.category,count:c.count,color:i})).filter(c=>c.count))
-const moreFilterLabel=computed(()=>assistant.threshold===70?'更多 ▾':`更多 · ${assistant.threshold===100?'全部':'<'+assistant.threshold+'%'} ▾`)
 function context():AssemblyContext{return {class_ids:[...selectedClasses.value],session_ids:[...(assistant.filters.session_ids??[])],curriculum_volume_id:assistant.filters.curriculum_volume_id,title_generated:!assembly.draft.title||assembly.draft.assembly_context?.title_generated,target_kind:targetKind.value,sources:{...sources.value}}}
 function skillSource(){const item=activeItem.value;return item?{key:'skill:'+item.key,label:item.name,skill_keys:[item.key]}:undefined}
 function examSource(q:AssemblyExamQuestion){return{key:q.key,label:examTitle(q.session_id)+'·'+q.question_id,skill_keys:q.skill_keys,original:true}}
@@ -444,7 +443,6 @@ function switchSource(id:number){const source=sources.value[id]
   if(q.skills.find(s=>s.key===key)?.in_volume===false){selectedOutSkillKey.value=key;return}
   selectedOutSkillKey.value='';void assistant.selectSkill(key);replacingId.value=id}
 }
-function closePops(){relMoreOpen.value=false;document.querySelectorAll('.nf-more[open]').forEach(d=>{if(!(d instanceof HTMLElement))return;d.removeAttribute('open')})}
 function focusOriginalClose(event: Event) {
   const closeButton = event.target instanceof HTMLElement
     ? event.target.querySelector<HTMLButtonElement>(':scope > .app-icon-button')
@@ -453,11 +451,13 @@ function focusOriginalClose(event: Event) {
   event.preventDefault()
   closeButton.focus({ preventScroll: true })
 }
-function onDocPointer(e:Event){const t=e.target;if(!(t instanceof Element))return;if(!t.closest('.ca-rel-more'))relMoreOpen.value=false;if(!t.closest('.nf-more'))document.querySelectorAll('.nf-more[open]').forEach(d=>d.removeAttribute('open'))}
+function onDocPointer(event: Event) {
+  if (event.target instanceof Element && !event.target.closest('.ca-rel-more')) relMoreOpen.value = false
+}
 async function keys(event: KeyboardEvent) {
   const target = event.target instanceof Element ? event.target : null
   if (originalOpen.value || target?.closest('.ca-original-sheet, .question-answer-dialog, .question-image-dialog')) return
-  if (event.key === 'Escape') { closePops(); return }
+  if (event.key === 'Escape') { relMoreOpen.value = false; return }
   if (event.ctrlKey || event.metaKey || event.altKey || target?.closest('input,select,textarea,[contenteditable]')) return
   const key = event.key.toLowerCase()
   if (key === 'b') { basketOpen.value = !basketOpen.value; return }
@@ -527,7 +527,14 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <div class="need-filters">
      <div v-if="chapterOptions.length" class="nf-row"><span class="nf-label">章节</span><div class="nf-opts nf-opts--wrap"><button type="button" :aria-pressed="!needChapters.length" @click="needChapters=[]">全部</button><button v-for="c in chapterOptions" :key="c" type="button" :aria-pressed="needChapters.includes(c)" @click="toggleChapter(c)">{{c}}</button></div></div>
      <div class="nf-row"><span class="nf-label">排序</span><div class="app-segmented" role="group" :aria-label="`${targetLabel}排序`"><button type="button" :aria-pressed="assistant.sort==='weak'" @click="assistant.sort='weak'">薄弱人数</button><button type="button" :aria-pressed="assistant.sort==='rate'" @click="assistant.sort='rate'">原题得分率</button></div></div>
-     <div class="nf-row"><span class="nf-label">筛选</span><button type="button" class="ca-chip" :class="{selected:uncoveredOnly}" :aria-pressed="uncoveredOnly" @click="uncoveredOnly=!uncoveredOnly">只看未配题</button><details class="nf-more fx-disclosure-popover"><summary>{{moreFilterLabel}}</summary><div class="nf-more__pop"><p class="nf-pop-label">失分原题门槛</p><div class="nf-opts"><button v-for="t in thresholdOpts" :key="t[0]" type="button" :aria-pressed="assistant.threshold===t[0]" @click="assistant.threshold=t[0]">{{t[1]}}</button></div><p class="nf-pop-note">相关原题得分率低于门槛才算失分题，决定{{targetLabel}}是否进入清单。</p></div></details></div>
+     <div class="nf-row">
+       <span class="nf-label">得分率</span>
+       <div class="nf-opts" role="group" aria-label="失分原题得分率">
+         <button v-for="[value, label] in thresholdOpts" :key="value" type="button"
+           :aria-pressed="assistant.threshold === value" @click="assistant.threshold = value">{{ label }}</button>
+       </div>
+     </div>
+     <div class="nf-row"><span class="nf-label">筛选</span><button type="button" class="ca-chip" :class="{selected:uncoveredOnly}" :aria-pressed="uncoveredOnly" @click="uncoveredOnly=!uncoveredOnly">只看未配题</button></div>
      <div class="need-note">
        <div v-if="extraSkills.length || needGroup === 'extra'" class="app-segmented ca-need-groups" role="group" :aria-label="`${targetLabel}分组`">
          <button type="button" :aria-pressed="needGroup === 'exam'" @click="setNeedGroup('exam')">有失分题 {{ visibleInSkills.length }} 个{{ targetLabel }}</button>
@@ -561,7 +568,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <p v-else class="ca-muted">本学期考试中无相关失分题</p></template>
     <template v-else-if="selectedNoSkill"><div class="ca-pt-head"><strong>{{examShortTitle(selectedNoSkill.session_id)}} · {{questionLabel(selectedNoSkill.question_id)}} · {{selectedNoSkill.question_type}}</strong><span class="ca-muted">未挂{{targetLabel}} · 只能加入原题</span></div></template>
     <article v-if="currentOriginal" class="ca-original">
-      <Sheet v-model:open="originalOpen" @update:open="value => { if (value) closePops() }">
+      <Sheet v-model:open="originalOpen" @update:open="value => { if (value) relMoreOpen = false }">
         <header class="ca-orig-head">
           <div class="ca-orig-id">
             <strong>{{ originalLabel }}</strong>
@@ -663,11 +670,12 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       <span v-else-if="assistant.examState === 'loading'" class="ca-muted" role="status">正在读取考试依据…</span>
       <template v-if="showCandidates">
         <AppHelpTooltip v-if="candidateCountReady && assistant.result?.selection_summary" label="候选筛选说明">
-          <p>按所选目标、整题已学范围、有效资料和难度上限，预筛 {{assistant.result.selection_summary.scope_candidate_count}} 道题。近期原题随后按学生排除。</p>
-          <p>深圳参考原题保留 {{assistant.result.selection_summary.reference_reserved_count}} 道。其他中考题不因地区或深圳参照未匹配而排除。</p>
-          <p>核对目标、近期原题和学生适合难度后，{{assistant.result.selection_summary.student_fit_count}} 道题至少适合 1 名所选学生。</p>
-          <p>当前作答形式及难度范围保留 {{assistant.result.selection_summary.form_and_level_count}} 道；合并相似题 {{assistant.result.selection_summary.similar_folded_count}} 道，剩余 {{assistant.result.candidate_total}} 道。</p>
-          <p>其中 {{assistant.result.selection_summary.preferred_count}} 道符合深圳考情。同等补弱覆盖和匹配层次下优先；中考真题题卡以暖色浅底标出，符合深圳考情的再加主题色边框。当前卷的题数、同目标及解答题上限在加入时检查。</p>
+          <ol>
+            <li><b>初筛 {{ assistant.result.selection_summary.scope_candidate_count }} 题</b>　按目标、整题已学范围、有效资料和难度上限筛选。其中 {{ assistant.result.selection_summary.reference_reserved_count }} 道深圳参照原题留作参照，排除在自动候选外。其他地区中考题可入选。</li>
+            <li><b>适合学生 {{ assistant.result.selection_summary.student_fit_count }} 题</b>　核对目标、逐人排除近期原题后，难度至少适合一名所选学生。</li>
+            <li><b>最终 {{ assistant.result.candidate_total }} 题</b>　作答形式与难度筛后有 {{ assistant.result.selection_summary.form_and_level_count }} 题，合并相似题 {{ assistant.result.selection_summary.similar_folded_count }} 道。</li>
+          </ol>
+          <p>其中 {{ assistant.result.selection_summary.preferred_count }} 题符合深圳考情，补弱覆盖和匹配层次相同时优先。加入试卷时核对总题数、同目标及解答题上限。</p>
         </AppHelpTooltip>
         <div v-if="originalDifficulty" class="app-segmented" role="group" aria-label="相对原题">
           <button v-for="label in ['','更基础','相当','更难']" :key="label" type="button" :aria-pressed="relative===label" @click="relative=label">{{label||'全部'}}</button>

@@ -25,6 +25,7 @@ from question_bank.services.exam_reference import reference_priority
 from question_bank.mastery.current import (
     CURRENT_MASTERY_PARAMETERS,
     CurrentMasteryCalculator,
+    _parse_datetime,
 )
 from question_bank.mastery.model import sigmoid
 from question_bank.question_types import (
@@ -34,6 +35,7 @@ from question_bank.question_types import (
     training_keys,
 )
 from question_bank.recommendation.recommendation_engine import normalize_question_text, text_similarity
+from question_bank.recommendation.step_selection import StepSlot, select_step_paper
 from question_bank.recommendation.target_matching import (
     MATCH_LABELS,
     TYPE_NEAR_MATCH_SIMILARITY,
@@ -144,6 +146,9 @@ class PersonalizedRecommendationConfig:
     source_years: tuple[str, ...] = ()
     source_exam_types: tuple[str, ...] = ()
     source_paper_ids: tuple[int, ...] = ()
+    loss_step_matching: Literal["required", "preferred"] = "preferred"
+    adaptive_training_quota: bool = False
+    inferred_progress: Literal["", "focused", "all_learned"] = ""
 
     def __post_init__(self) -> None:
         if self.paper_mode not in {"individual", "shared"}:
@@ -152,6 +157,10 @@ class PersonalizedRecommendationConfig:
             raise ValueError("training_intent is invalid")
         if self.purpose not in {"training", "handout"}:
             raise ValueError("purpose is invalid")
+        if self.loss_step_matching not in {"required", "preferred"}:
+            raise ValueError("loss_step_matching is invalid")
+        if self.adaptive_training_quota and (self.purpose != "training" or self.paper_mode != "individual" or not self.remediation_only):
+            object.__setattr__(self, "adaptive_training_quota", False)
         for field, minimum in (("question_count", 1), ("max_questions_per_skill", 1),
                                ("max_written_questions", 0), ("recent_activity_count", 0),
                                ("max_unmeasured_questions", 0), ("max_consolidation_questions", 0)):
@@ -207,11 +216,18 @@ class PersonalizedRecommendationConfig:
                 "shared paper mode requires teacher-selected targets"
             )
 
+    def for_new_paper(self) -> PersonalizedRecommendationConfig:
+        if self.loss_step_matching == "required" and (self.purpose == "training" or self.paper_mode == "shared"):
+            return replace(self, loss_step_matching="preferred")
+        return self
+
     def to_dict(self) -> dict[str, Any]:
         return {
             **{key: value for key, value in asdict(self).items()
                if key not in {"expected_minutes", "difficulty_min", "training_intent", "group_source_version"}
-               and not key.startswith("source_")},
+               and not key.startswith("source_")
+               and (key != "loss_step_matching" or value != "required")
+               and (key not in {"adaptive_training_quota", "inferred_progress"} or value)},
             **{key: list(getattr(self, key)) for key in ("source_years", "source_exam_types", "source_paper_ids")
                if getattr(self, key)},
             "target_keys": list(self.target_keys),
@@ -269,6 +285,9 @@ def _allowed_keys_for_config(config: PersonalizedRecommendationConfig, resolver:
     if progress is None:
         return _allowed_keys_for_volume(config.curriculum_volume_id, resolver)
     volume, chapter = progress
+    focus = _single_chapter(config)
+    if focus and volume["id"] == config.curriculum_volume_id and int(focus["order"]) < int(chapter["order"]):
+        chapter = focus
     chapter_keys = [item["knowledge_id"] for item in volume["chapters"] if int(item["order"]) <= int(chapter["order"])]
     keys = frozenset(str(node["id"]) for node in eligible_curriculum_knowledge_nodes(volume["id"])
                      if node["volume_id"] != volume["id"] or any(
@@ -280,10 +299,12 @@ def _allowed_keys_for_config(config: PersonalizedRecommendationConfig, resolver:
 def resolve_practice_scope(config: PersonalizedRecommendationConfig, diagnosis: Mapping[str, Any],
                            resolver: CurrentKnowledgeResolver) -> PersonalizedRecommendationConfig:
     """An explicit scope is a focused exercise; otherwise cover learned chapters."""
-    if config.scope_keys or config.group_scope_keys or config.target_keys or not config.curriculum_volume_id:
+    focused = bool(config.scope_keys or config.group_scope_keys or config.target_keys)
+    if not config.curriculum_volume_id or (focused and config.teaching_progress_chapter_id):
         return config
-    evidence_keys = {str(p['knowledge_key']) for student in diagnosis.get('students', ())
-        for p in student.get('weak_points', ()) if p.get('source_question_refs') or p.get('evidence_count', 0) > 0}
+    evidence_keys = {str(p.get('knowledge_key') or '') for student in diagnosis.get('students', ())
+        for p in student.get('weak_points', ()) if p.get('exam_evidence_count', 0)
+        or any(r.get('source_kind') != 'training' for r in p.get('source_question_refs', ()) if isinstance(r, Mapping))}
     evidence_keys.update(r.target_key for r in resolver.relations
                          if r.relation_type == 'parent' and r.source_key in evidence_keys)
     volume = curriculum_volume(volume_id=config.curriculum_volume_id)
@@ -291,11 +312,16 @@ def resolve_practice_scope(config: PersonalizedRecommendationConfig, diagnosis: 
     # before constructing a request config; its target limit is for UI input.
     observed_chapters = tuple(c['knowledge_id'] for c in volume['chapters'] if any(
         k == c['knowledge_id'] or k.startswith(c['knowledge_id'] + '_') for k in evidence_keys))
-    progress = _progress_chapter(replace(config, target_keys=observed_chapters), resolver)
+    progress = _progress_chapter(config, resolver) if config.teaching_progress_chapter_id else None
+    if progress is None and observed_chapters:
+        progress = _progress_chapter(replace(config, scope_keys=observed_chapters, target_keys=()), resolver)
     if progress is None or progress[0]['id'] != config.curriculum_volume_id:
         raise ValueError('请选择已学到的章节，再生成综合训练')
     volume, chapter = progress
-    return replace(config, teaching_progress_chapter_id=chapter['id'],
+    inferred = "" if config.teaching_progress_chapter_id else ("focused" if focused else "all_learned")
+    if focused:
+        return replace(config, teaching_progress_chapter_id=chapter['id'], inferred_progress=inferred)
+    return replace(config, teaching_progress_chapter_id=chapter['id'], inferred_progress=inferred,
                    scope_keys=tuple(c['knowledge_id'] for c in volume['chapters'] if int(c['order']) <= int(chapter['order'])))
 
 
@@ -323,6 +349,14 @@ def _current_volume_keys(volume_id: str, resolver: CurrentKnowledgeResolver | No
     return _include_published_skills(keys, resolver)
 
 
+@lru_cache(maxsize=64)
+def _single_chapter(config):
+    if len(config.scope_keys) == 1 and config.curriculum_volume_id:
+        volume = curriculum_volume(volume_id=config.curriculum_volume_id)
+        return next((c for c in (volume or {}).get("chapters", ()) if c["knowledge_id"] == config.scope_keys[0]), None)
+    return None
+
+
 def _question_scope_allowed(candidate: Mapping[str, Any], config: PersonalizedRecommendationConfig,
                             allowed_keys: frozenset[str] | None,
                             resolver: CurrentKnowledgeResolver | None = None) -> bool:
@@ -342,8 +376,15 @@ def _question_scope_allowed(candidate: Mapping[str, Any], config: PersonalizedRe
         # Known same-part topics locate the exercise in the teacher's scope.
         # A reusable, already-learned skill can have its catalog home elsewhere.
         direct_scope = context_keys if facets and all(part.get("topic_keys") for part in facets) else set(candidate["stable_keys"])
-        if not direct_scope.issubset(selected):
-            return False
+        chapter = _single_chapter(config)
+        if chapter:
+            tags = candidate.get("practice_tags", {})
+            core = candidate.get("core_scope_key") or next((key for key in tags.get("knowledge_point", ()) if is_type_key(key)), None)
+            core = core or next(iter(tags.get("curriculum_section", ())), None)
+            if core:
+                return bool(direct_scope.intersection(selected)) and (
+                    core in selected or core in {s["display_name"] for s in chapter["sections"]})
+        return direct_scope.issubset(selected)
     return True
 
 
@@ -427,10 +468,8 @@ def _repeated_local_tasks(target: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _training_tasks(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Translate attributable losses into practice requirements, not new diagnoses."""
-    references = [ref for ref in evidence.get("source_question_refs", []) if isinstance(ref, Mapping)]
-    current = [ref for ref in references if ref.get("source_kind") == "current_exam"]
     tasks: dict[str, dict[str, Any]] = {}
-    for ref in current or references:
+    for ref in _loss_refs(evidence):
         assessment = ref.get("assessment") or {}
         if (assessment.get("eligible") is False or assessment.get("granularity") not in {"part", "step"}
                 or assessment.get("loss_scope") == "local_only"
@@ -472,18 +511,20 @@ def _training_tasks(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
             error_clauses.append(clause)
         problem = "；".join(str(p.get("target") or "") for p in failed) if points else "；".join(error_clauses)
         codes: list[tuple[str, str]] = []
-        # Localised obligations are admission requirements, not soft preferences.
-        # Keep their original point identities and observable demands together.
+        # Keep the original point identities and observable demands together.
         for part in source_parts:
             for point in part.get("evidence_points", []):
                 goal = point_task({**point, "task_context": ref.get("question_text")})
                 if part.get("response_mode") == "exact_objective" and not (goal["action"] and goal["family"]):
                     continue  # A result letter alone is not a specific task.
                 signature = _json(goal)
+                confirmed_loss = point.get("evidence_point_id") in part.get("loss_point_ids", ())
                 task = tasks.setdefault("point:" + signature, {
                     "code": "point_task", "label": str(point.get("target") or "完成失分步骤"),
                     "goal": goal, "source_refs": [], "response_modes": [],
-                    "basis": "observed_step" if part.get("loss_point_ids") else "source_part"})
+                    "basis": "source_part"})
+                if confirmed_loss:
+                    task["basis"] = "observed_step"
                 task["response_modes"] = sorted(set(task["response_modes"]) | {str(part.get("response_mode") or "unknown")})
                 source = {field: deepcopy(ref.get(field)) for field in ("session_id", "question_id", "bank_question_id", "assessment")}
                 if source not in task["source_refs"]:
@@ -581,19 +622,55 @@ def _is_core(entry: Mapping[str, Any]) -> bool:
     return entry.get("selection_kind") in {"direct", "task_matched"}
 
 
+def _matches_loss_step(entry: Mapping[str, Any]) -> bool:
+    return (_is_core(entry) and entry.get("practice_purpose") == "remediation"
+            and entry.get("task_evidence_level") == "observed_step")
+
+
 def _remediation_keys(entries: Iterable[Mapping[str, Any]]) -> set[str]:
     return {str(entry["key"]) for entry in entries
             if _is_core(entry) and entry.get("practice_purpose") == "remediation"}
 
 
 def _loss_refs(target: Mapping[str, Any]) -> list[dict[str, Any]]:
-    all_refs = [ref for ref in target.get("source_question_refs", []) if isinstance(ref, Mapping)]
-    has_current = any(ref.get("source_kind") == "current_exam" for ref in all_refs)
-    refs = [dict(ref) for ref in _effective_target_refs(target)
-            if float(ref["score_awarded"]) < float(ref["full_score"])
-            and (ref.get("assessment") or {}).get("loss_scope") != "local_only"]
-    current = [ref for ref in refs if ref.get("source_kind") == "current_exam"]
-    return current if has_current else refs
+    refs = _effective_target_refs(target)
+    exams = [r for r in refs if r.get("source_kind") != "training"]
+    current = [r for r in exams if r.get("source_kind") == "current_exam"]
+    exams = current or exams
+    def failures(rows):
+        return [dict(r) for r in rows if float(r["score_awarded"]) < float(r["full_score"])
+                and (r.get("assessment") or {}).get("loss_scope") != "local_only"]
+
+    training = [r for r in refs if r.get("source_kind") == "training"]
+    if not training:
+        return failures(exams)
+
+    def observed_at(ref):
+        try:
+            return datetime.fromisoformat(str(ref.get("occurred_at")).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError, OSError):
+            return float("-inf")
+
+    activities = {}
+    for ref in [*exams, *training]:
+        is_training = ref.get("source_kind") == "training"
+        identity = (ref.get("training_activity") if is_training else ref.get("session_id"))
+        identity = identity or ref.get("activity_id") or ref.get("question_id") or observed_at(ref)
+        activities.setdefault((is_training, str(identity)), []).append(ref)
+    ordered = sorted(activities.items(), key=lambda item: (
+        max(map(observed_at, item[1])), item[0]))
+    open_losses, complete_trainings = [], 0
+    for (is_training, _), rows in ordered:
+        if lost := failures(rows):
+            open_losses, complete_trainings = lost, 0
+        elif not is_training and all(float(r["score_awarded"]) >= float(r["full_score"]) for r in rows):
+            open_losses, complete_trainings = [], 0
+        elif is_training:
+            fully_correct = all(float(r["score_awarded"]) >= float(r["full_score"]) for r in rows)
+            complete_trainings = complete_trainings + 1 if fully_correct else 0
+            if complete_trainings >= 2 and target.get("tier") == "stable":
+                open_losses = []
+    return open_losses
 
 
 def _effective_target_refs(target: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -681,6 +758,8 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
     own_count = len(rows)
     correct_count = sum(rate >= 1.0 for _, rate in rows)
     failed = [difficulty for difficulty, rate in rows if rate < 1.] if anchor_losses else []
+    if anchor_losses and any(r.get("source_kind") == "training" for r in (target or {}).get("source_question_refs", ())):
+        failed = [difficulty for difficulty, rate in observations(_loss_refs(target)) if rate < 1.]
     logit_mean = (target or {}).get("logit_mean")
     slope = (target or {}).get("difficulty_slope")
     has_student_evidence = any((point.get("evidence_count") or 0) > 0
@@ -853,16 +932,18 @@ def _match_facets_input(parts: Sequence[Mapping[str, Any]]) -> tuple:
                   *(tuple(part.get(field, ())) for field in _MATCH_FACET_FIELDS)) for part in parts)
 
 
-@lru_cache(maxsize=8192)
-def _stem_similarity(source_text: str, candidate_text: str) -> float:
-    """Dice similarity of template grams over two printed stems (§3.5 相近题)."""
-    if not source_text or not candidate_text:
-        return 0.0
-    # similar_question_ranker -> target_matching reaches this module, and
-    # chapter_exam_profile imports the ranker back; top-level imports cycle.
+def _stem_comparison():
+    """Reuse token sets and stem pairs for one selection or replacement."""
     from question_bank.services.chapter_exam_profile import _template_grams
     from question_bank.services.similar_question_ranker import dice
-    return dice(_template_grams(source_text), _template_grams(candidate_text))
+
+    grams = lru_cache(maxsize=2048)(_template_grams)
+
+    @lru_cache(maxsize=32768)
+    def compare(source: str, candidate: str) -> float:
+        return dice(grams(source), grams(candidate)) if source and candidate else 0.0
+
+    return compare
 
 
 @lru_cache(maxsize=65536)
@@ -1047,23 +1128,36 @@ def paper_task_duplicates(candidate: Mapping[str, Any], selected: Sequence[Mappi
     return duplicates
 
 
+def _worked_solution(answer: str) -> str:
+    return (re.split(r"【分析】|【解答】", answer, maxsplit=1)[-1]
+            if "【分析】" in answer or "【解答】" in answer else "")
+
+
+def _reprint_texts(question: Mapping[str, Any]) -> tuple[str, str]:
+    return (_practice_stem_literal(str(question.get("question_text") or "")),
+            normalize_question_text(_practice_literal(str(question.get("solution_observable") or ""))))
+
+
+def _same_reprint(left: tuple[str, str], right: tuple[str, str]) -> bool:
+    stem, solution = left
+    other_stem, other_solution = right
+    return (min(len(stem), len(other_stem)) >= 20 and min(len(solution), len(other_solution)) >= 20
+            and min(len(stem), len(other_stem)) >= .9 * max(len(stem), len(other_stem))
+            and min(len(solution), len(other_solution)) >= .8 * max(len(solution), len(other_solution))
+            and text_similarity(stem, other_stem) >= .95
+            and text_similarity(solution, other_solution) >= .9)
+
+
 def paper_similarity_allowed(candidate: Mapping[str, Any], selected: Sequence[Mapping[str, Any]]) -> bool:
     """Compare question content only; candidate folding must not apply paper quotas."""
     template = _practice_template(str(candidate.get("question_text") or ""))
-    stem = _practice_stem_literal(str(candidate.get("question_text") or ""))
-    solution = normalize_question_text(_practice_literal(str(candidate.get("solution_observable") or "")))
+    reprint_texts = _reprint_texts(candidate)
     for other in selected:
         if same_question(candidate, other):
             return False
-        other_stem = _practice_stem_literal(str(other.get("question_text") or ""))
-        other_solution = normalize_question_text(_practice_literal(str(other.get("solution_observable") or "")))
         # Reprints imported as separate records may carry different picture
         # encodings or skill tags; matching stem and worked solution still repeat.
-        if (min(len(stem), len(other_stem)) >= 20 and min(len(solution), len(other_solution)) >= 20
-                and min(len(stem), len(other_stem)) >= .9 * max(len(stem), len(other_stem))
-                and min(len(solution), len(other_solution)) >= .8 * max(len(solution), len(other_solution))
-                and text_similarity(stem, other_stem) >= .95
-                and text_similarity(solution, other_solution) >= .9):
+        if _same_reprint(reprint_texts, _reprint_texts(other)):
             return False
         if not set(candidate.get("stable_keys", [])).intersection(other.get("stable_keys", [])):
             continue
@@ -1138,6 +1232,15 @@ def repeated_consolidation_only(entries: Sequence[Mapping[str, Any]]) -> bool:
     )
 
 
+def _estimated_success(plan, difficulty):
+    level = standard_difficulty.difficulty_level(difficulty)
+    if level is None or plan.get("logit_mean") is None or not plan.get("difficulty_slope"):
+        return None
+    scale = 1. - float(CURRENT_MASTERY_PARAMETERS.slip)
+    reference = float(CURRENT_MASTERY_PARAMETERS.reference_difficulty)
+    return scale * sigmoid(plan["logit_mean"] - plan["difficulty_slope"] * (level - reference))
+
+
 def _practice_reason_summary(entries: Sequence[Mapping[str, Any]]) -> str:
     """Explain only this student's evaluated matches, deduplicated by target."""
     by_key = {}
@@ -1158,6 +1261,8 @@ def _practice_reason_summary(entries: Sequence[Mapping[str, Any]]) -> str:
                 detail = "旧综合题只有总分，未定位具体失分环节；用可独立判定的短题确认，不认定为已知薄弱点"
         else:
             label = "补弱" if purpose == "remediation" else "巩固"
+            if entry.get("practice_role") == "type_practice":
+                label = "同题型练习"
             if entry.get("local_practice"):
                 reasons.append(f"{name}：局部短练。同一关键步骤在至少两个不同小问出现同类局部失分，且未见后续同任务达成；本题检查具体缺漏，不据此认定题型薄弱。")
                 continue
@@ -1181,18 +1286,20 @@ def _practice_reason_summary(entries: Sequence[Mapping[str, Any]]) -> str:
                 if plan.get("reference_class_rate") is not None:
                     class_label = "全班" if plan.get("class_baseline_scope") == "full_class" else "选中群体"
                     detail += f"；{class_label}在参照题上的加权得分率 {plan['reference_class_rate']:.0%}"
-        if plan.get("logit_mean") is not None and plan.get("difficulty_slope"):
-            candidate_difficulty = standard_difficulty.difficulty_level(entry["candidate"]["difficulty"])
-            if candidate_difficulty is not None:
-                scale = 1. - float(CURRENT_MASTERY_PARAMETERS.slip)
-                reference = float(CURRENT_MASTERY_PARAMETERS.reference_difficulty)
-                chance = scale * sigmoid(float(plan["logit_mean"]) - float(plan["difficulty_slope"])
-                                         * (float(candidate_difficulty) - reference))
-                detail += f"；按掌握度估计本题做对可能性约{round(100 * chance)}%"
+        chance = _estimated_success(plan, entry["candidate"]["difficulty"])
+        if chance is not None:
+            detail += f"；按掌握度估计本题做对可能性约{round(100 * chance)}%"
         if purpose == "remediation":
-            detail += {"observed_step": "；已定位失分判定点",
-                       "observed_task": "；已知原题任务要求，未定位具体失分步骤",
-                       "target_only": "；仅有目标作答依据，不能确认完整任务覆盖"}.get(entry.get("task_evidence_level"), "")
+            if entry.get("prefer_type_match") and entry.get("matched_topic_keys"):
+                detail += "。原小问和本题小问命中同一具体知识点"
+            if entry.get("written_source") and not _is_written_question(entry["candidate"]):
+                detail += "。原题要求书写，本题只检查结果"
+            if entry.get("practice_role") == "type_practice":
+                detail += "。本题用于补练该题型，与原失分步骤的对应尚未确认"
+            else:
+                detail += {"observed_step": "；已定位失分判定点",
+                           "observed_task": "；已知原题任务要求，未定位具体失分步骤",
+                           "target_only": "；仅有目标作答依据，不能确认完整任务覆盖"}.get(entry.get("task_evidence_level"), "")
         reasons.append(f"{label}·{name}：{detail}。")
     return " ".join(reasons)
 
@@ -1206,6 +1313,7 @@ def _member_entries(
             return stored[1]
     members: dict[str, dict[str, Any]] = {}
     for entry in sorted(group, key=lambda e: (not _is_core(e), e.get("practice_purpose") != "remediation",
+        _type_match_priority(e), e.get("practice_role") == "type_practice",
         (e.get("match_level", 2), *_entry_fit_rank(e)) if e.get("reference_radius") is not None
         else (e["distance"], e.get("match_level", 2)), _need_id(e, memo))):
         members.setdefault(entry["student_id"], entry)
@@ -1365,7 +1473,8 @@ def _type_reference_plan(ref, target, cap, radius):
     if difficulty is None:
         return None
     stats = target.get("need_stats") or {}
-    basis = f"围绕本人失分参照题难度 {difficulty:g} 级，上下 {radius} 级"
+    source_label = "最近训练失分小问" if ref.get("source_kind") == "training" else "本人失分参照题"
+    basis = f"围绕{source_label}难度 {difficulty:g} 级，上下 {radius} 级"
     if radius == 2:
         basis += "；上下 1 级内可入卷候选不足时补充"
     return {"level": "foundation" if difficulty < 3 else "developing" if difficulty < 6 else "secure",
@@ -1374,7 +1483,8 @@ def _type_reference_plan(ref, target, cap, radius):
             "correct_count": stats.get("attempted", 0) - stats.get("lost", 0),
             "confidence": "repeated" if stats.get("attempted", 0) > 1 else "sparse",
             "model_based": False, "reference_difficulty": difficulty,
-            "reference_class_rate": stats.get("reference_class_rate"), "reference_radius": radius,
+            "reference_class_rate": stats.get("reference_class_rate") if ref.get("source_kind") != "training" else None,
+            "reference_radius": radius,
             "class_baseline_scope": stats.get("class_baseline_scope", "selected_group"),
             "minimum": max(1.0, difficulty - radius), "maximum": min(float(cap), difficulty + radius),
             "uncapped_maximum": difficulty + radius,
@@ -1388,26 +1498,40 @@ def _type_reference_plans(ref, target, cap, profile):
     if plan.get("model_based"):
         plan = {**plan, "basis": str(plan["basis"]).replace("技能", "题型")}
         return {1: plan, 2: plan}
+    # Old returned papers sometimes hold an outcome without a calibrated part difficulty.
+    if ref.get("source_kind") == "training" and not (ref.get("assessment") or {}).get("part_difficulty"):
+        return {1: plan, 2: plan}
     return {radius: _type_reference_plan(ref, target, cap, radius) for radius in (1, 2)}
+
+
+def _type_match_priority(entry):
+    if not entry.get("prefer_type_match"):
+        return (0, False, False)
+    return (0 if _matches_loss_step(entry) else 1 if entry.get("matched_topic_keys") else 2,
+            bool(entry.get("written_source") and not _is_written_question(entry["candidate"])),
+            bool(entry.get("target", {}).get("difficulty_plan", {}).get("foundation_first") and
+                 (entry["candidate"]["difficulty"] > 2.5 or len(entry["candidate"].get("target_facets", ())) > 1)))
 
 
 def _entry_fit_rank(entry):
     if entry.get("reference_stem_similarity") is not None:
-        return (entry.get("reference_radius", 1), -entry["reference_stem_similarity"], entry["distance"])
+        return (*_type_match_priority(entry), entry.get("reference_radius", 1), -entry["reference_stem_similarity"], entry["distance"])
     return (0, entry["distance"], -entry["preference"])
 
 
 def _match_layer_band(entry):
     radius = entry.get("reference_radius")
     if radius is not None:
-        return entry.get("match_level", 4), radius
+        return (*_type_match_priority(entry), entry.get("practice_role") == "type_practice", entry.get("match_level", 4), radius)
     if entry.get("target", {}).get("target_kind") == "knowledge":
-        return entry.get("match_level", 4), 0
+        return 0, False, False, False, entry.get("match_level", 4), 0
     return None
 
 
-def _prefer_type_candidate_layers(groups):
+def _prefer_type_candidate_layers(groups, *, prefer_loss_steps=False, step_choices=None):
     """Open a later target layer only when earlier candidates cannot enter."""
+    if prefer_loss_steps:
+        groups = [group for group in groups if any(_matches_loss_step(e) for e in group)] or groups
     available = {}
     for group in groups:
         for entry in group:
@@ -1419,7 +1543,9 @@ def _prefer_type_candidate_layers(groups):
         return any(band > available[(entry["student_id"], entry["key"])]
                    for entry in group if (band := _match_layer_band(entry)) is not None)
     if any(any(_match_layer_band(e) is not None for e in group) and not later(group) for group in groups):
-        return [group for group in groups if not later(group)]
+        groups = [group for group in groups if not later(group)]
+    if step_choices:
+        groups = [g for g in groups if any((e["candidate"]["question_id"], e["key"]) in step_choices for e in g)] or groups
     return groups
 
 
@@ -1587,10 +1713,17 @@ def _add_typical_handout_variants(groups, first_choices, selected, *, config, li
         groups.pop(identity)
 
 
+def _personal_paper_rules(config, loss_count):
+    if config.adaptive_training_quota:
+        limit = 3 if 0 < loss_count < 4 else 2 if loss_count == 4 else 1
+        return replace(config, max_questions_per_skill=limit)
+    return config
+
+
 def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: int,
                              config: PersonalizedRecommendationConfig | None = None, *,
                              selection_audit: list[dict[str, Any]] | None = None,
-                             pair_memo: dict | None = None) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+                             pair_memo: dict | None = None, step_choices=None) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     pair_memo = {} if pair_memo is None else pair_memo
     rank_memo = {}
     groups = {}
@@ -1629,7 +1762,11 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
             break
         # Open later type-match layers and the ±2 band only after the earlier
         # alternatives for those member/target pairs cannot enter this paper.
-        usable = _prefer_type_candidate_layers(usable)
+        if config and config.adaptive_training_quota:
+            first_practice = [group for group in usable if group_needs[group[0]["candidate"].get("duplicate_identity") or group[0]["candidate"]["question_id"]] - covered]
+            usable = first_practice or usable
+        usable = _prefer_type_candidate_layers(usable,
+            prefer_loss_steps=config is not None and config.loss_step_matching == "preferred", step_choices=step_choices)
         ranked = [(group, _group_rank(
             group, group_needs[group[0]["candidate"].get("duplicate_identity") or group[0]["candidate"]["question_id"]],
             priorities, members=members, covered=covered, practiced=practiced,
@@ -1652,6 +1789,7 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
         anchored_group = any(e.get("reference_stem_similarity") is not None for e in group)
         best = min(group, key=lambda e: (not _is_core(e),
             anchored_group and e.get("practice_purpose") != "remediation",
+            _type_match_priority(e), e.get("practice_role") == "type_practice",
             _type_section_penalty(e, section_counts, remediation_count),
             *_entry_fit_rank(e), e["student_id"], e["key"]))
         selected.append((best, group))
@@ -1665,7 +1803,7 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
         members.update(e["student_id"] for e in group if _is_core(e) and e.get("practice_purpose") == "remediation")
         groups.pop(best["candidate"].get("duplicate_identity") or best["candidate"]["question_id"])
     if personal_remediation:
-        selected = _improve_personal_selection(all_groups, selected, question_count, config, selection_audit, task_memo, pair_memo)
+        selected = _improve_personal_selection(all_groups, selected, question_count, config, selection_audit, task_memo, pair_memo, step_choices)
         # Method needs take priority. Local practice never increases paper size
         # or falls back to a full solution question when no short task fits.
         local_students = set()
@@ -1741,9 +1879,10 @@ def _choose_practice_entries(entries: Sequence[dict[str, Any]], question_count: 
     return selected
 
 
-def _improve_personal_selection(groups, selected, question_count, config, audit, task_memo=None, pair_memo=None):
+def _improve_personal_selection(groups, selected, question_count, config, audit, task_memo=None, pair_memo=None, step_choices=None):
     """Bounded one/two-question exchanges; every move retains whole-paper rules."""
     task_memo = {} if task_memo is None else task_memo
+    prefer_loss_steps = config.loss_step_matching == "preferred"
     coverage = {qid: set().union(*(_task_need_ids(e, task_memo) for e in group
                       if _is_core(e) and e.get("practice_purpose") == "remediation"))
                 for qid, group in groups.items()}
@@ -1751,18 +1890,20 @@ def _improve_personal_selection(groups, selected, question_count, config, audit,
                   if _is_core(e) and e.get("practice_purpose") == "remediation"
                   and e.get("practice_role") == "full_response"))
             for qid, group in groups.items()}
+    steps = {qid: {_loss_need_id(e) for e in group if _matches_loss_step(e)}
+             for qid, group in groups.items()} if prefer_loss_steps else {}
     priorities = _task_priorities(groups, task_memo)
     def identity(entry):
         return entry["candidate"].get("duplicate_identity") or entry["candidate"]["question_id"]
     def covered(paper, values):
-        return set().union(*(values[identity(e)] for e, _ in paper)) if paper else set()
+        return set().union(*(values[identity(e)] for e, _ in paper)) if values else set()
     @lru_cache(maxsize=8192)
-    def quality_value(needs, complete):
-        return (round(sum(priorities[n] for n in needs), 12),
+    def quality_value(needs, complete, step_targets):
+        return (len(step_targets), round(sum(priorities[n] for n in needs), 12),
                 round(sum(priorities[n] for n in complete), 12), len(needs), len(complete))
-    def quality(needs, complete):
+    def quality(needs, complete, step_targets):
         # Keep set iteration order because floating-point sums depend on it.
-        return quality_value(tuple(needs), tuple(complete))
+        return quality_value(tuple(needs), tuple(complete), frozenset(step_targets))
     def associated(paper, complete=False):
         return {_loss_need_id(e) for _, group in paper for e in group
                 if _is_core(e) and e.get("practice_purpose") == "remediation"
@@ -1779,17 +1920,19 @@ def _improve_personal_selection(groups, selected, question_count, config, audit,
         if "preferred" not in layer_choices:
             usable = [other for other in groups.values() if _paper_diversity_allowed(
                 other[0]["candidate"], printed, config, pair_memo=pair_memo, quota_state=quota_state)]
-            layer_choices["preferred"] = {id(other) for other in _prefer_type_candidate_layers(usable)}
+            layer_choices["preferred"] = {id(other) for other in _prefer_type_candidate_layers(
+                usable, prefer_loss_steps=prefer_loss_steps, step_choices=step_choices)}
         return id(groups[qid]) in layer_choices["preferred"]
     representatives = {qid: min(group, key=lambda e: (not _is_core(e),
-        e.get("practice_purpose") != "remediation", *_entry_fit_rank(e), e["student_id"], e["key"]))
+        e.get("practice_purpose") != "remediation", _type_match_priority(e), e.get("practice_role") == "type_practice",
+        *_entry_fit_rank(e), e["student_id"], e["key"]))
         for qid, group in groups.items()}
     fit_ranks = {qid: _entry_fit_rank(entry) for qid, entry in representatives.items()}
     joint_checks = 0
     while True:
         current = covered(selected, coverage)
         current_full = covered(selected, full)
-        current_quality = quality(current, current_full)
+        current_quality = quality(current, current_full, covered(selected, steps))
         current_section_excess = section_excess(selected)
         selected_ids = {identity(e) for e, _ in selected}
         best = None
@@ -1798,6 +1941,7 @@ def _improve_personal_selection(groups, selected, question_count, config, audit,
             remaining = [value for i, value in enumerate(selected) if i != position]
             kept = covered(remaining, coverage)
             kept_full = covered(remaining, full)
+            kept_steps = covered(remaining, steps)
             printed = [e["candidate"] for e, _ in remaining]
             quota_state = _paper_quota_state(printed, pair_memo) if pair_memo is not None else None
             layer_choices = {}
@@ -1805,7 +1949,8 @@ def _improve_personal_selection(groups, selected, question_count, config, audit,
             for qid, group in groups.items():
                 if qid in selected_ids:
                     continue
-                new_quality = quality(kept | coverage[qid], kept_full | full[qid])
+                new_quality = quality(kept | coverage[qid], kept_full | full[qid],
+                                      kept_steps.union(steps.get(qid, ())))
                 if new_quality <= current_quality:
                     continue
                 entry = representatives[qid]
@@ -1837,6 +1982,7 @@ def _improve_personal_selection(groups, selected, question_count, config, audit,
             for positions in combinations(range(len(selected)), 2):
                 remaining = [value for i, value in enumerate(selected) if i not in positions]
                 kept, kept_full = covered(remaining, coverage), covered(remaining, full)
+                kept_steps = covered(remaining, steps)
                 printed = [e["candidate"] for e, _ in remaining]
                 quota_state = _paper_quota_state(printed, pair_memo) if pair_memo is not None else None
                 layer_choices, extended_papers = {}, {}
@@ -1845,7 +1991,8 @@ def _improve_personal_selection(groups, selected, question_count, config, audit,
                     if joint_checks >= 8000:
                         break
                     joint_checks += 1
-                    new_quality = quality(kept | coverage[left] | coverage[right], kept_full | full[left] | full[right])
+                    new_quality = quality(kept | coverage[left] | coverage[right], kept_full | full[left] | full[right],
+                                          kept_steps.union(steps.get(left, ()), steps.get(right, ())))
                     if new_quality <= current_quality:
                         continue
                     additions = [(representatives[qid], groups[qid]) for qid in (left, right)]
@@ -1972,6 +2119,98 @@ class RecommendationEditCommand:
             raise ValueError("replacement_question_id must be positive")
 
 
+def _personal_step_needs(profile, training_targets):
+    evidence = profile.get("practice_evidence") or {}
+    losses = set(evidence.get("loss_types", ()))
+    latest = {(typ, key): (when, result[1]) for typ, skills in evidence.get("step_results", {}).items()
+              for key, result in skills.items() if (when := _parse_datetime(result[0])) is not None}
+    # A frozen training part links its type and skill observations by the very
+    # same activity/part id, even if the bank question has since been retagged.
+    part_types = {}
+    for typ, target in training_targets.items():
+        if not is_type_key(typ):
+            continue
+        if _loss_refs(target):
+            losses.add(typ)
+        else:
+            losses.discard(typ)
+        for ref in target.get("source_question_refs", ()):
+            if ref.get("source_kind") == "training" and ref.get("activity_id"):
+                part_types.setdefault(ref["activity_id"], set()).add(typ)
+    for skill, target in training_targets.items():
+        if not skill.startswith("sk_"):
+            continue
+        for ref in target.get("source_question_refs", ()):
+            if ref.get("source_kind") != "training":
+                continue
+            types = part_types.get(ref.get("activity_id"), ())
+            if len(types) != 1 or not ref.get("task_evidence_version_matches"):
+                continue
+            at = _parse_datetime(ref.get("occurred_at"))
+            if at is None:
+                continue
+            typ = next(iter(types))
+            for point in ref["assessment"].get("point_observations", ()):
+                failed = point["achieved"] < 1
+                if failed and point.get("learning_impact") == "local":
+                    continue
+                outcome = (at, failed)
+                latest[typ, skill] = max(latest.get((typ, skill), outcome), outcome)
+    steps = {}
+    for (typ, key), (_, failed) in latest.items():
+        if failed and typ in losses:
+            steps.setdefault(typ, set()).add(key)
+    return losses, steps
+
+
+def _step_preferred_selection(selected, entries, profile, rules, needs, facts, seen, pair_memo, audit):
+    losses, skills = needs
+    if not selected or not skills:
+        return selected
+    sid = profile["student_id"]
+    def make_slot(group):
+        entry = _member_entries(group)[sid]
+        q = entry["candidate"]
+        typ, keys = facts.get(q["question_id"], ("", frozenset()))
+        return StepSlot(entry, group, typ, _remediation_keys(group), keys.intersection(skills.get(typ, ())),
+                        _is_written_question(q), _matches_loss_step(entry))
+
+    groups = {}
+    for entry in entries:
+        qid = entry["candidate"]["question_id"]
+        typ, keys = facts.get(qid, ("", frozenset()))
+        if qid not in seen and not keys.isdisjoint(skills.get(typ, ())):
+            groups.setdefault(qid, []).append(entry)
+    options = [make_slot(g) for g in groups.values()]
+    options = [v for v in options if v.entry["key"] == v.typ and v.purpose == "remediation"
+               and _is_core(v.entry) and not v.entry.get("local_practice")]
+    if not options:
+        return selected
+    old = [make_slot(g) for _, g in selected]
+    old_ids = {v.qid for v in old}
+    if all(v.qid in old_ids for v in options):
+        return selected
+    rate = profile.get("score_rate")
+    foundation = rate is not None and rate <= .25
+    choices = {(v.qid, v.typ) for v in options if not foundation or v.difficulty <= 3}
+    preferred = (_choose_practice_entries(entries, rules.question_count, rules, step_choices=choices, pair_memo=pair_memo)
+                 if choices else selected)
+    winner = select_step_paper(old, options, [make_slot(g) for _, g in preferred], losses, foundation, rules, seen,
+                               lambda q, kept: _paper_diversity_allowed(q, kept, rules, pair_memo=pair_memo))
+    if winner is old:
+        return selected
+    final_ids = {v.qid for v in winner}
+    removed = [v.qid for v in old if v.qid not in final_ids]
+    added = [v.qid for v in winner if v.qid not in old_ids]
+    before = {key for v in old for key in v.needs}
+    after = {key for v in winner for key in v.needs}
+    audit.append({"removed_question_id": removed[0], "added_question_id": added[0],
+                  "removed_question_ids": removed, "added_question_ids": added,
+                  "removed_target_keys": sorted(before - after), "added_target_keys": sorted(after - before),
+                  "covered_before": len(before), "covered_after": len(after)})
+    return [(v.entry, v.group) for v in winner]
+
+
 class PersonalizedRecommendationModule:
     """Own deterministic recommendation, persistence and teacher adjustments."""
 
@@ -2064,6 +2303,7 @@ class PersonalizedRecommendationModule:
         _selection_only: bool = False,
     ) -> dict[str, Any]:
         """Read-only preview using the same source and eligibility rules as drafts."""
+        config = config.for_new_paper()
         students = diagnosis.get("students", [])
         if not students:
             return {"groups": [], "unassigned": [], "selection": None,
@@ -2306,20 +2546,25 @@ class PersonalizedRecommendationModule:
         if graded_activities is None:
             graded_activities = diagnosis.get("_graded_activities")
         config = resolve_practice_scope(config, normalized_diagnosis, self.current_knowledge)
+        existing = self._by_request_token(token)
+        # An existing strict draft must still accept a replay of its original request.
+        if existing is None or existing["_request"].get("config", {}).get("loss_step_matching") == "preferred":
+            config = config.for_new_paper()
         request = {
-            "diagnosis": normalized_diagnosis,
+            "diagnosis": {**normalized_diagnosis, "students": [
+                {k: v for k, v in student.items() if k != "practice_evidence"}
+                for student in normalized_diagnosis["students"]]},
             "config": config.to_dict(),
         }
         if assembly_snapshot is not None:
             request['assembly_snapshot'] = dict(assembly_snapshot)
         if graded_activities is not None:
             request["graded_activities"] = graded_activities
-        existing = self._by_request_token(token)
         if existing is not None:
             saved = existing.pop("_request")
             # Compare the saved request directly. Local generation has no
             # independent fingerprint or legacy hash variants.
-            if any(saved.get(key) != value for key, value in request.items()):
+            if not completed_paper_instance_id and any(saved.get(key) != value for key, value in request.items()):
                 raise RecommendationRequestConflict("recommendation request token was reused")
             return existing
 
@@ -2359,6 +2604,7 @@ class PersonalizedRecommendationModule:
             draft = self._build_draft(
                 diagnosis=normalized_diagnosis, config=config, candidates=candidates,
                 relations=relations, mastery=mastery, recent=recent, excluded_question_ids=excluded,
+                graded_activities=graded_activities,
             )
         draft_id = secrets.token_hex(32)
         stored = {
@@ -2397,7 +2643,7 @@ class PersonalizedRecommendationModule:
             ).fetchone()
             if row is not None:
                 saved = load_stored_json(row["request_json"])
-                if any(saved.get(key) != value for key, value in request.items() if key != "recent_question_ids"):
+                if not completed_paper_instance_id and any(saved.get(key) != value for key, value in request.items() if key != "recent_question_ids"):
                     raise RecommendationRequestConflict(
                         "recommendation request token was reused"
                     )
@@ -2639,7 +2885,8 @@ class PersonalizedRecommendationModule:
             )
         return draft
 
-    def _source_practice_metadata(self, diagnosis: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
+    def _source_practice_metadata(self, diagnosis: Mapping[str, Any], *,
+                                  include_solutions: bool = False) -> dict[int, dict[str, Any]]:
         """Keep frozen exam sources; current-bank reads only support compatibility inputs."""
         result: dict[int, dict[str, Any]] = {}
         ids: set[int] = set()
@@ -2658,7 +2905,7 @@ class PersonalizedRecommendationModule:
                               and (ref.get("assessment") or {}).get("evidence_version_id")):
                         ids.add(qid)
         ordered_ids = sorted(ids)
-        if not ordered_ids:
+        if not ordered_ids and not include_solutions:
             return result
         facets_index = target_index(self.current_knowledge)
         from question_bank.solution_evidence.part_assessments import load_profiles
@@ -2698,6 +2945,8 @@ class PersonalizedRecommendationModule:
                                "difficulty_features": _active_difficulty_features([f for f in features if f["question_id"] == qid]),
                                "parts": source_parts,
                                "evidence_version_id": source_version_id}
+                if include_solutions:
+                    result[qid]["solution_observable"] = _worked_solution(str(row["answer_text"] or ""))
         # Frozen exam sources keep their frozen links, but the bank question's
         # stem and secondary types are whole-question properties used by
         # type-mode matching and anchored similarity (§3.5).
@@ -2706,7 +2955,8 @@ class PersonalizedRecommendationModule:
             batch = missing[start:start + 64]
             marks = ",".join("?" for _ in batch)
             with connect(self.db_path) as conn:
-                texts = conn.execute(f"SELECT id, question_text FROM questions WHERE id IN ({marks}) AND is_deleted=0", batch).fetchall()
+                columns = "id, question_text, answer_text" if include_solutions else "id, question_text"
+                texts = conn.execute(f"SELECT {columns} FROM questions WHERE id IN ({marks}) AND is_deleted=0", batch).fetchall()
                 tags = conn.execute(f"SELECT question_id, tag_value FROM question_tags WHERE tag_type='secondary_type' AND question_id IN ({marks})", batch).fetchall()
             secondary: dict[int, list[str]] = {}
             for tag in tags:
@@ -2717,6 +2967,8 @@ class PersonalizedRecommendationModule:
                 qid = int(row["id"])
                 result[qid]["question_text"] = str(row["question_text"] or "")
                 result[qid]["secondary_type_keys"] = sorted(secondary.get(qid, []))
+                if include_solutions:
+                    result[qid]["solution_observable"] = _worked_solution(str(row["answer_text"] or ""))
         return result
 
     def _links_for_metadata(
@@ -2744,7 +2996,8 @@ class PersonalizedRecommendationModule:
         # Internal selectors only read nested source fields. Public callers keep
         # independent copies; draft serialization also copies at its boundary.
         clone = deepcopy if copy_fields else lambda value: value
-        if ref.get("source_kind") == "training" and ref.get("frozen_training_task"):
+        if ref.get("source_kind") == "training":
+            # Only the returned paper's frozen criteria describe this response.
             return clone(ref)
         source = metadata.get(int(ref.get("bank_question_id") or 0), {})
         assessment = ref.get("assessment") or {}
@@ -2825,6 +3078,11 @@ class PersonalizedRecommendationModule:
         core_only: bool = False,
     ) -> tuple[list[dict[str, Any]], list[str]]:
         """Shared per-student evaluation for draft, group, teacher shortlist and edit."""
+        compare_stems = (fixed_candidate_inputs or {}).get("compare_stems")
+        if compare_stems is None:
+            compare_stems = _stem_comparison()
+            if fixed_candidate_inputs is not None:
+                fixed_candidate_inputs["compare_stems"] = compare_stems
         eligibility_key = (id(candidates), config, frozenset(recent | excluded))
         eligible = eligibility_cache.get(eligibility_key) if eligibility_cache is not None else None
         if eligible is None:
@@ -2849,16 +3107,21 @@ class PersonalizedRecommendationModule:
             str(profile["student_id"])
             if target_evaluation_cache is not None else None
         )
+        rate = _rate(profile.get("score_rate"))
+        standing = profile.get("exam_standing_tier")
+        foundation = standing == "support" or (rate is not None and rate <= .30)
+        advanced = not foundation and (standing == "top" or (not standing and rate is not None and rate >= .80))
         for position, target in enumerate(targets):
             key = str(target.get("stable_key") or target.get("knowledge_key"))
             target_kind = target_kind_for_key(key, self.current_knowledge, config.curriculum_volume_id)
             layered_target = target_kind in {"type", "knowledge"}
             cache_key = ((id(candidates), id(metadata), profile_key,
                           target_identities[position] if target_identities is not None else id(target),
-                          config.difficulty_max, tuple(supplement_keys), direct_only, core_only)
+                          config.difficulty_max, config.loss_step_matching, tuple(supplement_keys), direct_only, core_only)
                          if target_evaluation_cache is not None else None)
             cached = target_evaluation_cache.get(cache_key) if target_evaluation_cache is not None else None
-            if cached is not None and eligible_ids <= cached["eligible_ids"]:
+            if cached is not None and (eligible_ids == cached["eligible_ids"] if advanced else eligible_ids <= cached["eligible_ids"]):
+                # The sparse advanced window depends on the exact eligible set.
                 # Shared mode removes the members' recent-original union. Keep
                 # the original candidate order and recalculate warning counts.
                 entries.extend(dict(cached["entries"][candidate["question_id"]]) for candidate in eligible
@@ -2885,6 +3148,11 @@ class PersonalizedRecommendationModule:
             ref = (losses or refs or [{}])[0]
             valid_refs = _effective_target_refs(enriched)
             purpose = "remediation" if losses else "consolidation" if valid_refs else "new"
+            allow_type_practice = (config.loss_step_matching == "preferred" and target_kind == "type"
+                                   and purpose == "remediation")
+            recent_sources = {int(r.get("bank_question_id") or 0) for r in refs} & recent if allow_type_practice else set()
+            recent_reprints = [_reprint_texts(metadata[qid]) for qid in recent_sources
+                               if metadata.get(qid, {}).get("solution_observable")]
             diagnostic = not valid_refs and _coarse_loss(enriched)
             enriched["diagnostic_check"] = diagnostic
             type_reference = (_type_reference_loss(losses, enriched.get("need_stats") or {})
@@ -2904,6 +3172,33 @@ class PersonalizedRecommendationModule:
                 plan = _difficulty_plan({}, profile.get("score_rate"), config.difficulty_max, enriched, profile)
                 anchor_refs = losses or refs
                 task_target = enriched
+            if foundation:
+                demonstrated = [d for r in valid_refs if float(r["score_awarded"]) >= .75 * float(r["full_score"])
+                                and (d := _difficulty((r.get("assessment") or {}).get("part_difficulty") or r.get("question_difficulty"))) is not None]
+                ceiling = min(config.difficulty_max, max(2.5, median(demonstrated) if demonstrated else 0.))
+                aim = min(ceiling, max(1., min(2.5, plan["aim"])))
+                plan = {**plan, "minimum": 1., "maximum": ceiling, "aim": aim, "starter": min(aim, 1.5),
+                        "consolidation": aim, "foundation_first": True,
+                        "basis": "结合历史得分与本目标实际作答，优先单问基础题"}
+                if type_reference is not None:
+                    reference_plans = {1: plan, 2: plan}
+            written_source = bool(type_reference and (_is_written_question(type_reference) or
+                any(part.get("response_mode") == "process_required" for part in _loss_practice_parts(type_reference, key))))
+            easier_plan = None
+            easier_entries = []
+            if advanced and losses and plan.get("model_based"):
+                # The displayed probability uses the nearest whole difficulty level.
+                levels = [n for n in range(1, 11) if .55 <= _estimated_success(plan, n) <= .90]
+                if levels:
+                    lo = max(1., levels[0] - .5)
+                    hi = min(config.difficulty_max, math.nextafter(levels[-1] + .5, 0.))
+                    if lo <= hi:
+                        easier_plan = {**plan, "minimum": lo, "maximum": hi, "aim": min(hi, max(lo, plan["aim"])),
+                                       "basis": "常规候选不足三题，按该目标模型预计做对可能性 55%–90% 补充"}
+            elif (config.purpose == "handout" and allow_type_practice and type_reference is not None
+                    and plan["model_based"] and plan["minimum"] > 1.0):
+                easier_plan = {**plan, "minimum": max(1.0, plan["minimum"] - 1.0),
+                               "basis": plan["basis"] + "，常规难度内无合适候选，下限放宽 1 级"}
             tasks = _training_tasks(task_target)
             local_tasks = _repeated_local_tasks(enriched) if not losses else []
             if local_tasks:
@@ -2913,6 +3208,7 @@ class PersonalizedRecommendationModule:
                 selected_local = False
             loss_parts = [(r, _loss_practice_parts(r, key)) for r in (anchor_refs if type_reference else losses)]
             source_practice_parts = [part for _, parts in loss_parts for part in parts]
+            step_tasks = [task for task in tasks if task.get("basis") == "observed_step"]
             task_level = (_task_evidence_level(source_practice_parts)
                           if any(task["code"] == "point_task" for task in tasks) else "target_only")
             preference_refs = [(r, _training_tasks({"stable_key": key, "source_question_refs": [r]}))
@@ -2929,12 +3225,9 @@ class PersonalizedRecommendationModule:
                 for r, tasks in preference_refs]
 
             def preference(candidate):
-                if type_reference is not None:
-                    return _stem_similarity(str(type_reference.get("question_text") or ""),
-                                            str(candidate.get("question_text") or ""))
                 scores = []
                 for ref, tasks, signature, task_signature in preference_inputs:
-                    similarity = (_stem_similarity(str(ref.get("question_text") or ""),
+                    similarity = (compare_stems(str(ref.get("question_text") or ""),
                                                    str(candidate.get("question_text") or ""))
                                   if layered_target else 0.)
                     identity = (id(candidate), key, signature, task_signature, similarity)
@@ -2955,11 +3248,15 @@ class PersonalizedRecommendationModule:
                 return max(scores, default=0.)
             sources = [part for r in anchor_refs for part in r.get("target_facets", [])]
             # A new exercise uses the selected target, never a fictional wrong answer.
-            if not sources and key in index and not any(r.get("assessment", {}).get("evidence_version_id") for r in refs):
+            frozen_source = any((r.get("assessment") or {}).get("evidence_version_id") for r in anchor_refs)
+            if not sources and key in index and not frozen_source:
                 anchor = index[key]
+                frozen_topics = {term for ref in anchor_refs if ref.get("source_kind") == "training"
+                                 for part in _loss_practice_parts(ref, key) for point in part.get("evidence_points", ())
+                                 for term in point.get("task_terms", ()) if index.get(term, {}).get("kind") == "topic"}
                 sources = [{"direct_keys": [key], "skill_keys": [key] if key.startswith("sk_") else [],
                             "type_keys": [key] if is_type_key(key) else [],
-                            "topic_keys": [key] if anchor["kind"] == "topic" else [],
+                            "topic_keys": [key] if anchor["kind"] == "topic" else sorted(frozen_topics),
                             "section_keys": [anchor["section"]] if anchor["section"] else [],
                             "chapter_keys": [anchor["chapter"]] if anchor["chapter"] else []}]
             # Type targets anchor on the bank text of the student's source
@@ -2987,13 +3284,27 @@ class PersonalizedRecommendationModule:
             # Resolve the source signature once per target, not per question.
             match_rows = (target_match_cache.setdefault(("rows", id(candidates), source_match_key), {})
                           if target_match_cache is not None else None)
-            frozen_source = any(r.get("assessment", {}).get("evidence_version_id") for r in refs)
+            pool_index = fixed_candidate_inputs if fixed_candidate_inputs is not None else {}
+
             def fixed_relationships():
                 for candidate in eligible:
-                    similarity = (max((_stem_similarity(text, str(candidate.get("question_text") or ""))
-                                       for text in source_texts), default=0.) if layered_target else 0.)
                     if direct_only and key not in candidate["stable_keys"]:
                         continue
+                    if layered_target and sources and candidate.get("target_facets"):
+                        # A stem score can only promote a question within the same section.
+                        facet_key = ("locations", id(candidate))
+                        if facet_key not in pool_index:
+                            facets = candidate["target_facets"]
+                            pool_index[facet_key] = (
+                                {k for part in facets for k in part.get("section_keys", ())},
+                                {k for part in facets for k in (*part.get("type_keys", ()), *part.get("topic_keys", ()))},
+                                set(candidate.get("secondary_type_keys", ())))
+                        sections, direct_keys, secondary_keys = pool_index[facet_key]
+                        if (key not in direct_keys and location.get("section") not in sections
+                                and not (is_type_key(key) and (key in secondary_keys or direct_keys.intersection(source_secondary)))):
+                            continue
+                    similarity = (max((compare_stems(text, str(candidate.get("question_text") or ""))
+                                       for text in source_texts), default=0.) if layered_target else 0.)
                     if sources and candidate.get("target_facets"):
                         qid = candidate["question_id"]
                         candidate_secondary = tuple(sorted(
@@ -3029,7 +3340,7 @@ class PersonalizedRecommendationModule:
                                 direct_matches = [m for m in matches if m["match_level"] <= 2
                                                   and key in candidate["stable_keys"]]
                             direct = bool(direct_matches)
-                            match = (min(direct_matches or matches, key=lambda m: (m["match_level"], m["candidate_part_id"]))
+                            match = (min(direct_matches or matches, key=lambda m: (m["match_level"], not bool(m.get("matched_topic_keys")), m["candidate_part_id"]))
                                      if matches else None)
                             if match_rows is not None:
                                 match_rows[row_key] = direct, match
@@ -3091,6 +3402,8 @@ class PersonalizedRecommendationModule:
                 target_matched.add(candidate["question_id"])
                 candidate_plan = plan
                 if direct and type_reference is not None:
+                    if allow_type_practice and match["match_level"] != 1:
+                        continue
                     radius = 1 if abs(candidate["difficulty"] - plan["aim"]) <= 1 else 2
                     candidate_plan = reference_plans[radius]
                 if not direct:
@@ -3101,7 +3414,11 @@ class PersonalizedRecommendationModule:
                              for r in point.get("source_question_refs", [])]}, profile)
                     candidate_plan = auxiliary_plans[matched_key]
                 if not candidate_plan["minimum"] <= candidate["difficulty"] <= candidate_plan["maximum"]:
-                    continue
+                    if (easier_plan is None or not direct or (layered_target and match["match_level"] != 1)
+                            or key not in candidate["stable_keys"]
+                            or not easier_plan["minimum"] <= candidate["difficulty"] <= easier_plan["maximum"]):
+                        continue
+                    candidate_plan = easier_plan
                 # Per-student classification must not mutate the shared row.
                 match = dict(match)
                 # Task expansion cannot affect difficulty or warning counts.
@@ -3109,29 +3426,41 @@ class PersonalizedRecommendationModule:
                 if direct:
                     all_parts = [{**part, "task_context": candidate.get("question_text")} for part in candidate.get("practice_observations_by_key", {}).get(key, [])]
                     parts = [part for part in all_parts if not match.get("candidate_part_id") or part.get("part_id") == match["candidate_part_id"]]
-                    if any(task["code"] == "point_task" for task in tasks) and not any(_practice_part_fits(part, tasks) for part in parts):
-                        qualified = {part["part_id"] for part in all_parts if _practice_part_fits(part, tasks)}
+                    specific_tasks = step_tasks or [task for task in tasks if task["code"] == "point_task"]
+                    if specific_tasks and not any(_practice_part_fits(part, specific_tasks) for part in parts):
+                        qualified = {part["part_id"] for part in all_parts if _practice_part_fits(part, specific_tasks)}
                         alternatives = [match_target(key, sources, [facet], index, similarity=similarity,
                             source_secondary=source_secondary, candidate_secondary=candidate.get("secondary_type_keys", ()))
                             for facet in candidate.get("target_facets", ()) if facet.get("part_id") in qualified]
-                        alternatives = [row for row in alternatives if row and row["match_level"] <= (3 if layered_target else 2)]
+                        alternatives = [row for row in alternatives if row and row["match_level"] <= (1 if allow_type_practice else 3 if layered_target else 2)]
                         if alternatives:
-                            match.update(min(alternatives, key=lambda row: (row["match_level"], row["candidate_part_id"])))
+                            match.update(min(alternatives, key=lambda row: (row["match_level"], not bool(row.get("matched_topic_keys")), row["candidate_part_id"])))
                             parts = [part for part in all_parts if part["part_id"] == match["candidate_part_id"]]
                     if selected_local and (candidate.get("criterion_point_count", 0) not in {1, 2}
                                            or not any(_practice_part_fits(part, tasks) for part in parts)):
                         continue
+                    role = "step_practice"
                     if purpose == "remediation":
+                        if recent_reprints:
+                            reprint_texts = _reprint_texts(candidate)
+                            if any(_same_reprint(reprint_texts, source) for source in recent_reprints):
+                                continue
                         if any(task["code"] != "diagnostic_check" for task in tasks) and not any(_practice_part_fits(part, tasks) for part in parts):
-                            continue
-                        full_response = task_level != "target_only" and any(_full_response_supported(part, tasks, source_practice_parts,
-                            solution=str(candidate.get("solution_observable") or "") if len(candidate.get("target_facets", [])) == 1 else "")
-                            for part in parts)
-                    else:
-                        full_response = not tasks or any(_practice_part_fits(part, tasks) for part in parts)
-                    match["practice_role"] = "full_response" if full_response else "step_practice"
-                    match["task_evidence_level"] = task_level
-                target_suitable.add(candidate["question_id"])
+                            if not (allow_type_practice and match["match_level"] == 1 and key in candidate["stable_keys"]):
+                                continue
+                            role = "type_practice"
+                        elif task_level != "target_only":
+                            solution = str(candidate.get("solution_observable") or "") if len(candidate.get("target_facets", [])) == 1 else ""
+                            if any(_full_response_supported(part, tasks, source_practice_parts, solution=solution) for part in parts):
+                                role = "full_response"
+                    elif not tasks or any(_practice_part_fits(part, tasks) for part in parts):
+                        role = "full_response"
+                    evidence_level = task_level
+                    if evidence_level == "observed_step" and not (step_tasks and any(_practice_part_fits(p, step_tasks) for p in parts)):
+                        evidence_level = "observed_task"
+                    match.update(practice_role=role, task_evidence_level="target_only" if role == "type_practice" else evidence_level)
+                if candidate_plan is not easier_plan:
+                    target_suitable.add(candidate["question_id"])
                 if target_loss is None:
                     target_loss = max((1-float(r.get("score_awarded") or 0)/float(r["full_score"]) for r in losses), default=0.)
                 if _borrow_inputs:
@@ -3143,8 +3472,9 @@ class PersonalizedRecommendationModule:
                 else:
                     entry_target = {**selected_target, "target_difficulty": candidate_plan["aim"],
                                     "difficulty_plan": candidate_plan}
-                entries.append({"candidate": candidate, "key": key, **match,
-                    "local_practice": selected_local,
+                destination = easier_entries if candidate_plan is easier_plan else entries
+                destination.append({"candidate": candidate, "key": key, **match,
+                    "local_practice": selected_local, "prefer_type_match": allow_type_practice, "written_source": written_source,
                     **({"reference_radius": radius, "reference_stem_similarity": similarity}
                        if direct and type_reference is not None else {}),
                     "target": entry_target,
@@ -3153,8 +3483,11 @@ class PersonalizedRecommendationModule:
                     "practice_purpose": purpose if direct else "new",
                     "difficulty_basis": candidate_plan["basis"], "evidence_confidence": candidate_plan["confidence"],
                     "student_id": str(profile["student_id"]), "distance": abs(candidate["difficulty"] - candidate_plan["aim"]),
-                    "preference": preference(candidate),
+                    "preference": similarity if type_reference is not None else preference(candidate),
                     "loss": target_loss})
+            if len(target_suitable) < (3 if advanced else 1):
+                entries.extend(easier_entries)
+                target_suitable.update(entry["candidate"]["question_id"] for entry in easier_entries)
             matched_ids.update(target_matched)
             suitable_ids.update(target_suitable)
             if target_evaluation_cache is not None:
@@ -3172,7 +3505,7 @@ class PersonalizedRecommendationModule:
         if targets and len(suitable_ids) < config.question_count:
             recent_count = sum(c["question_id"] in recent | excluded for c in candidates)
             target_word = _target_word(targets)
-            warnings.append(f"当前已具备有效训练资料的候选中：近期原题排除 {recent_count} 道；范围和难度上限检查后 {len(eligible)} 道；目标匹配后 {len(matched_ids)} 道；学生适合难度检查后 {len(suitable_ids)} 道。卷内同{target_word}最多{config.max_questions_per_skill}道、相似题和解答题限制另行检查。")
+            warnings.append(f"当前已具备有效训练资料的候选中：近期原题排除 {recent_count} 道；范围和难度上限检查后 {len(eligible)} 道；目标匹配后 {len(matched_ids)} 道；学生适合难度检查后 {len(suitable_ids)} 道。卷内同目标题量、相似题和解答题限制另行检查。")
         return entries, warnings
 
     def _candidate_scope(self, diagnosis: Mapping[str, Any], config: PersonalizedRecommendationConfig) -> tuple[str, ...]:
@@ -3201,7 +3534,8 @@ class PersonalizedRecommendationModule:
         excluded = set(excluded or ())
         if config.paper_mode == "shared":
             excluded.update(q for ids in recent.values() for q in ids)
-        metadata = source_metadata if source_metadata is not None else self._source_practice_metadata(diagnosis)
+        metadata = source_metadata if source_metadata is not None else self._source_practice_metadata(
+            diagnosis, include_solutions=config.loss_step_matching == "preferred")
         matching_keys = None
         secondary_targets = ()
         matching_texts = None
@@ -3341,11 +3675,85 @@ class PersonalizedRecommendationModule:
             fallback = section_placements(connection, [qid for qid, key in primary.items() if not key], config.curriculum_volume_id)
         return {qid: skills.get(key) if key else fallback.get(qid) for qid, key in primary.items()}
 
+    def _step_candidate_facts(self, candidates, purpose, needs):
+        from question_bank.solution_evidence.part_assessments import observable_training_skills
+        from question_bank.training_criteria.versioning import criterion_for_paper
+        wanted = {}
+        for _, skills in needs.values():
+            for typ, keys in skills.items():
+                wanted.setdefault(typ, set()).update(keys)
+        facts = {}
+        to_verify = {}
+        for q in candidates:
+            typ = next((k for k in q.get("practice_tags", {}).get("knowledge_point", ()) if is_type_key(k)), "")
+            direct = frozenset(k for part in q.get("target_facets", ()) if typ in part.get("type_keys", ())
+                               for k in part.get("direct_keys", ()) if k in wanted.get(typ, ()))
+            qid = q["question_id"]
+            facts[qid] = typ, direct
+            if direct and purpose == "training":
+                to_verify[qid] = q, direct
+                facts[qid] = typ, frozenset()
+        if to_verify:
+            ids = sorted(to_verify)
+            loader = QuestionAnalysisInputLoader(db_path=self.db_path, data_root=self.data_root)
+            criteria = TrainingCriterionModule(self.db_path, data_root=self.data_root)
+            for i in range(0, len(ids), 24):
+                questions = loader.load(ids[i:i+24], load_failures={})
+                try:
+                    workspaces = criteria.read_many(questions, verify_source=True)
+                except (ValueError, KeyError, OSError):
+                    workspaces = {}
+                    for question in questions:
+                        try:
+                            workspaces.update(criteria.read_many([question], verify_source=True))
+                        except (ValueError, KeyError, OSError):
+                            continue
+                for question in questions:
+                    qid = question.question_id
+                    q, direct = to_verify[qid]
+                    version = criterion_for_paper(workspaces.get(qid, {}), q["criterion_version_id"],
+                                                  question.criterion_source_content_hash)
+                    if version:
+                        typ = facts[qid][0]
+                        keys = observable_training_skills(q.get("part_assessment") or {}, version["criteria"])
+                        facts[qid] = typ, frozenset(keys & direct)
+        return facts
+
+    def _step_seen_questions(self, profiles, session_ids, graded_activities):
+        seen = {s["student_id"]: set() for s in profiles}
+        sessions = {sid: set() for sid in seen}
+        for p in profiles:
+            sid = p["student_id"]
+            for point in p.get("weak_points", ()):
+                for ref in point.get("source_question_refs", ()):
+                    if ref.get("bank_question_id"):
+                        seen[sid].add(int(ref["bank_question_id"]))
+                    if ref.get("session_id"):
+                        sessions[sid].add(str(ref["session_id"]))
+        for row in graded_activities or ():
+            sid = str(row["student_id"])
+            if sid in sessions:
+                sessions[sid].add(str(row["session_id"]))
+        with connect(self.db_path) as conn:
+            links = {}
+            for session, qid in conn.execute("SELECT grading_session_id,bank_question_id FROM grading_question_links "
+                    "WHERE status='confirmed' AND grading_session_id IN (SELECT value FROM json_each(?))", (_json(session_ids),)):
+                links.setdefault(str(session), set()).add(qid)
+            for sid, exams in sessions.items():
+                for session in exams:
+                    seen[sid].update(links.get(session, ()))
+            for sid, qid in conn.execute("SELECT p.student_id,i.bank_question_id FROM personalized_paper_instances p "
+                    "JOIN personalized_paper_items i USING(paper_instance_id) WHERE p.frozen_at IS NOT NULL "
+                    "AND p.student_id IN (SELECT value FROM json_each(?))", (_json(list(seen)),)):
+                seen[str(sid)].add(qid)
+            equivalents = same_question_ids(conn, set().union(*seen.values()), data_root=self.data_root, db_path=self.db_path)
+        return {sid: ids.union(*(equivalents.get(q, ()) for q in ids)) for sid, ids in seen.items()}
+
     def _build_draft(
         self, *, diagnosis: dict[str, Any], config: PersonalizedRecommendationConfig,
         candidates: tuple[dict[str, Any], ...], relations: tuple[dict[str, Any], ...],
         mastery: dict[tuple[str, str], dict[str, Any]], recent: dict[str, set[int]],
-        excluded_question_ids: set[int],
+        excluded_question_ids: set[int], graded_activities=None,
     ) -> dict[str, Any]:
         profiles = diagnosis["students"]
         evaluated = self.evaluate_candidates(diagnosis=diagnosis, config=config, candidates=candidates,
@@ -3353,6 +3761,21 @@ class PersonalizedRecommendationModule:
                                             _borrow_inputs=True)
         targets_by_student, pools, warnings_by_student = evaluated["targets"], evaluated["pools"], evaluated["warnings"]
         pair_memo = {}
+        needs = {}
+        if config.paper_mode == "individual" and config.loss_step_matching == "preferred":
+            training = {}
+            for (sid, key), target in mastery.items():
+                if any(r.get("source_kind") == "training" and r.get("activity_id") for r in target.get("source_question_refs", ())):
+                    training.setdefault(sid, {})[key] = target
+            for profile in profiles:
+                sid = profile["student_id"]
+                loss_types, skills = _personal_step_needs(profile, training.get(sid, {}))
+                if skills:
+                    needs[sid] = loss_types, skills
+        if needs:
+            facts = self._step_candidate_facts(evaluated["candidates"], config.purpose, needs)
+            seen = self._step_seen_questions([p for p in profiles if p["student_id"] in needs],
+                                             diagnosis["exam_scope"]["session_ids"], graded_activities)
 
         shared = _choose_practice_entries(_common_entries([entry for entries in pools.values() for entry in entries],
                                           [str(profile["student_id"]) for profile in profiles]), config.question_count, config, pair_memo=pair_memo) if config.paper_mode == "shared" else None
@@ -3360,8 +3783,13 @@ class PersonalizedRecommendationModule:
         for profile in profiles:
             sid = str(profile["student_id"])
             adjustments = []
+            loss_target_count = sum(bool(_loss_refs(t)) for t in targets_by_student[sid])
+            personal_rules = _personal_paper_rules(config, loss_target_count)
             selected = shared if shared is not None else _choose_practice_entries(
-                pools[sid], config.question_count, config, selection_audit=adjustments, pair_memo=pair_memo)
+                pools[sid], config.question_count, personal_rules, selection_audit=adjustments, pair_memo=pair_memo)
+            if sid in needs:
+                selected = _step_preferred_selection(selected, pools[sid], profile, personal_rules, needs[sid],
+                                                     facts, seen[sid], pair_memo, adjustments)
             items = []
             for order, (entry, group) in enumerate(selected, 1):
                 beneficiaries = sorted({member["student_id"] for member in group})
@@ -3373,6 +3801,14 @@ class PersonalizedRecommendationModule:
                                    selection_kind=entry["selection_kind"], match_details=entry, practice_entries=own)
                 item.update(item_order=order, beneficiary_student_ids=beneficiaries,
                             covered_loss_keys=sorted(_remediation_keys(own)))
+                if sid in needs:
+                    typ, keys = facts.get(item["question_id"], ("", frozenset()))
+                    matches = keys.intersection(needs[sid][1].get(typ, ()))
+                    if matches:
+                        names = [node.display_name for key in sorted(matches) for node in self.current_knowledge.resolve(key)]
+                        if names:
+                            verb = "回收后可逐点核对" if config.purpose == "training" else "本题直接练习"
+                            item["reason"] += f" {verb}本人同题型中失分的步骤（{'、'.join(names)}）。"
                 if shared is not None:
                     names = "、".join(str(member.get("student_name") or member["student_id"]) for member in profiles if str(member["student_id"]) in beneficiaries)
                     item["reason"] = (f"公共卷：本题主要对应 {names} 的训练需求。" if _is_core(entry)
@@ -3409,7 +3845,7 @@ class PersonalizedRecommendationModule:
             if missing:
                 target_word = _target_word(targets_by_student[sid])
                 source_limit = "题目来源、" if config.source_years or config.source_exam_types or config.source_paper_ids else ""
-                warnings.append(f"符合{source_limit}范围、适合难度、近期原题排除与整卷限制的题目不足；同{target_word}最多{config.max_questions_per_skill}道、解答题最多{config.max_written_questions}道，相似题受限，保留 {missing} 道缺口。")
+                warnings.append(f"符合{source_limit}范围、适合难度、近期原题排除与整卷限制的题目不足；同{target_word}最多{personal_rules.max_questions_per_skill}道、解答题最多{config.max_written_questions}道，相似题受限，保留 {missing} 道缺口。")
             covered = {key for item in items for key in item["covered_loss_keys"]}
             missing_targets = [target for target in targets_by_student[sid]
                                if _loss_refs(target) and target["stable_key"] not in covered]
@@ -3425,7 +3861,6 @@ class PersonalizedRecommendationModule:
                 uncovered.append({"stable_key": key, "display_name": display,
                                   "reason": "capacity" if had_candidate else "no_candidate"})
             warnings.extend(_loss_coverage_warnings(uncovered))
-            loss_target_count = sum(1 for target in targets_by_student[sid] if _loss_refs(target))
             coverage = {"loss_target_count": loss_target_count,
                         "covered_count": loss_target_count - len(missing_targets),
                         "uncovered": uncovered}
@@ -3583,13 +4018,14 @@ class PersonalizedRecommendationModule:
         from question_bank.services.question_projection import candidate_question_ids
 
         source_paper_groups: dict[str, str] = {}
+        core_scope_keys = {}
         with connect(self.db_path) as connection:
             selected = candidate_question_ids(
                 connection, self.db_path, self.data_root,
                 knowledge_keys=knowledge_keys, config=candidate_config,
                 resolver=self.current_knowledge, question_ids=question_ids,
                 excluded=excluded_question_ids or set(), deferred=deferred_question_ids or set(),
-                matching_keys=matching_keys, secondary_targets=secondary_targets,
+                matching_keys=matching_keys, secondary_targets=secondary_targets, core_scope_keys=core_scope_keys,
             )
             if source_texts is not None and candidate_config is not None:
                 # Exact/secondary hits survive without a text comparison.
@@ -3605,8 +4041,9 @@ class PersonalizedRecommendationModule:
                         "AND TRIM(qt.tag_value) IN (SELECT value FROM json_each(?))) "
                         "FROM questions q WHERE q.id IN (SELECT value FROM json_each(?))",
                         (json.dumps(sorted(secondary_targets)), json.dumps(nearby_ids)))
+                    compare_stems = _stem_comparison()
                     near_matches = {int(qid) for qid, text, secondary in rows
-                                    if secondary or any(_stem_similarity(source, str(text or ""))
+                                    if secondary or any(compare_stems(source, str(text or ""))
                                                         >= TYPE_NEAR_MATCH_SIMILARITY for source in source_texts)}
                 # Retain the original representative and candidate order.
                 selected = [(qid, deferred, keys, source) for qid, deferred, keys, source in selected
@@ -3636,6 +4073,8 @@ class PersonalizedRecommendationModule:
                     continue
                 item["training_target_keys"] = sorted(training_keys(
                     item["stable_keys"], self.current_knowledge, candidate_config.curriculum_volume_id))
+                if qid in core_scope_keys:
+                    item["core_scope_key"] = core_scope_keys[qid]
                 if source is not None:
                     item["source_paper"], item["question_number"] = source
                 if source_paper_groups:
@@ -3976,8 +4415,7 @@ class PersonalizedRecommendationModule:
                                 "question_text": str(row["question_text"] or ""),
                                 "solution_template": _practice_template(re.split(r"【解答】", str(row["answer_text"] or ""))[-1].split("【点评】")[0])
                                                      if "【解答】" in str(row["answer_text"] or "") else "",
-                                "solution_observable": re.split(r"【分析】|【解答】", str(row["answer_text"] or ""), maxsplit=1)[-1]
-                                                       if any(mark in str(row["answer_text"] or "") for mark in ("【分析】", "【解答】")) else "",
+                                "solution_observable": _worked_solution(str(row["answer_text"] or "")),
                                 "image_identity": (),
                                 "source_paper": str(row["paper_title"] or ""),
                                 "paper_level_rank": _paper_level_rank(
@@ -4129,10 +4567,11 @@ class PersonalizedRecommendationModule:
         for identity, records in observed.items():
             if identity not in snapshot:
                 continue
+            for ref in snapshot[identity]["source_question_refs"]:
+                if not ref.get("occurred_at") and ref.get("session_id"):
+                    ref["occurred_at"] = diagnosis.get("_mastery_session_times", {}).get(str(ref["session_id"]))
             parts = {}
             for observation in records:
-                if observation.part_difficulty is None:
-                    continue
                 part_id = observation.evidence_id.split(":target:")[0]
                 part = parts.setdefault(part_id, {"achieved": 0., "total": 0., "record": observation, "points": []})
                 part["achieved"] += observation.achieved_points
@@ -4144,8 +4583,8 @@ class PersonalizedRecommendationModule:
                 observation = part["record"]
                 snapshot[identity]["source_question_refs"].append({
                     "source_kind": "training", "activity_id": part_id, "observation_id": part_id,
+                    "training_activity": str(observation.activity or part_id),
                     "bank_question_id": observation.item_key[1] if observation.item_key else None,
-                    "frozen_training_task": bool(observation.practice_part),
                     "task_evidence_version_matches": bool(observation.practice_part),
                     "practice_observations_by_key": {identity[1]: [observation.practice_part]} if observation.practice_part else {},
                     "question_id": part_id, "occurred_at": observation.occurred_at.isoformat(),
@@ -4396,8 +4835,9 @@ class PersonalizedRecommendationModule:
                 "excluded": True,
             }
         else:
+            personal_rules = _personal_paper_rules(source_config, student.get("coverage", {}).get("loss_target_count", 0))
             replacement = self._replace_item(
-                item, kept, by_id, request=request, config=source_config, draft_id=draft_id,
+                item, kept, by_id, request=request, config=personal_rules, draft_id=draft_id,
                 command=command, next_revision=int(draft["revision"]) + 1,
             )
             student["items"][student["items"].index(item)] = replacement
@@ -4423,7 +4863,7 @@ class PersonalizedRecommendationModule:
         recent = self._request_recent(request, (sid,), draft_id=draft_id)
         entries, _ = self._candidate_entries(
             profile=profile, targets=student["targets"], candidates=retained,
-            metadata=self._source_practice_metadata(diagnosis), config=config,
+            metadata=self._source_practice_metadata(diagnosis, include_solutions=config.loss_step_matching == "preferred"), config=config,
             supplement_keys=self._candidate_scope(diagnosis, config), recent=recent.get(sid, set()),
             excluded=set(), core_only=True,
         )
@@ -4444,9 +4884,10 @@ class PersonalizedRecommendationModule:
         scope = _scope_leaves(config.group_scope_keys or config.scope_keys or config.target_keys,
                               diagnosis=request["diagnosis"], relations=relations,
                               resolver=self.current_knowledge, volume_id=config.curriculum_volume_id)
+        metadata = self._source_practice_metadata(request["diagnosis"], include_solutions=config.loss_step_matching == "preferred")
         entries, _ = self._candidate_entries(
             profile=source_profile, targets=(item["target"],), candidates=tuple(by_id.values()),
-            metadata=self._source_practice_metadata(request["diagnosis"]),
+            metadata=metadata,
             config=config, supplement_keys=scope or (str(item["matched_key"]),),
             recent=recent.get(sid, set()), excluded=set(),
         )
@@ -4476,13 +4917,15 @@ class PersonalizedRecommendationModule:
                          or entry["candidate"]["question_id"] == command.replacement_question_id)]
         if not eligible:
             raise RecommendationEditInvalid("no approved replacement is available")
-        selected = min(eligible, key=lambda entry: (not _is_core(entry), entry.get("match_level", 2),
+        if config.loss_step_matching == "preferred":
+            eligible = [entry for entry in eligible if _matches_loss_step(entry)] or eligible
+        selected = min(eligible, key=lambda entry: (not _is_core(entry), _type_match_priority(entry), entry.get("practice_role") == "type_practice", entry.get("match_level", 2),
                                                    *_entry_fit_rank(entry), entry["candidate"]["question_id"]))
         selected_for_slot = selected
         matched_entries = self.evaluate_candidates(
             diagnosis={**request["diagnosis"], "students": [source_profile]}, config=config,
             candidates=(selected["candidate"],), graded_activities=request.get("graded_activities"),
-            recent=recent)["pools"].get(sid, [])
+            recent=recent, source_metadata=metadata)["pools"].get(sid, [])
         if config.remediation_only and config.paper_mode == "individual":
             matched_entries = [entry for entry in matched_entries if allowed_purpose(entry)]
         if matched_entries:
@@ -4528,6 +4971,9 @@ def _normalize_diagnosis(value: Mapping[str, Any]) -> dict[str, Any]:
                 "class_id": str(raw.get("class_id") or "").strip(),
                 "score_rate": _rate(raw.get("score_rate")),
                 "score_rate_source": str(raw.get("score_rate_source") or "none"),
+                **({"practice_evidence": raw["practice_evidence"]} if isinstance(raw.get("practice_evidence"), Mapping) else {}),
+                **({"exam_standing_tier": tier} if (tier := raw.get("exam_standing_tier")
+                    or value.get("_exam_standing_tiers", {}).get(student_id)) else {}),
                 "weak_points": [
                     dict(item)
                     for item in (
@@ -4542,6 +4988,8 @@ def _normalize_diagnosis(value: Mapping[str, Any]) -> dict[str, Any]:
         "students": sorted(
             normalized_students, key=lambda item: item["student_id"]
         ),
+        **({"scope": {"use_historical_fallback": bool(value["scope"]["use_historical_fallback"])}}
+           if isinstance(value.get("scope"), Mapping) and "use_historical_fallback" in value["scope"] else {}),
         "knowledge_associations": [dict(item) for item in value.get("knowledge_associations", ())
                                    if isinstance(item, Mapping)],
         "exam_scope": (
@@ -4903,7 +5351,7 @@ def _draft_item(
     elif aim is not None:
         reason += f" {(target.get('difficulty_plan') or {}).get('basis', '')}，目标难度 {float(aim):g} 级，本题 {candidate['difficulty']} 级。"
     tasks = [task for task in (practice_tasks if practice_tasks is not None else target.get("training_tasks") or [])
-             if selection_kind == "direct" and _practice_matches(
+             if selection_kind == "direct" and (match_details or {}).get("practice_role") != "type_practice" and _practice_matches(
                  candidate, matched_key, [task], part_id=(match_details or {}).get("candidate_part_id"))]
     if tasks:
         reason += " 本题训练任务：" + "；".join(str(task["label"]) for task in tasks) + "。"
@@ -5090,6 +5538,9 @@ def _config_constructor(value: Mapping[str, Any]) -> dict[str, Any]:
         "source_years": tuple(value.get("source_years") or ()),
         "source_exam_types": tuple(value.get("source_exam_types") or ()),
         "source_paper_ids": tuple(value.get("source_paper_ids") or ()),
+        "loss_step_matching": value.get("loss_step_matching", "required"),
+        "adaptive_training_quota": bool(value.get("adaptive_training_quota", False)),
+        "inferred_progress": value.get("inferred_progress", ""),
     }
 
 

@@ -862,15 +862,11 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               <span v-else-if="data && loadState === 'ready' && causeStatus" class="class-analysis__scope-note" data-testid="cause-analysis-status">
                 {{ causeStatus.label }}
               </span>
-              <AppHelpTooltip v-if="data || analysis.small_sample" label="统计口径">
-                <template v-if="data">
-                  <p>试卷满分 {{ formatScore(data.exam.full_score) }} 分<template v-if="data.exam.graded_at"> · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template></p>
-                  <p v-if="data.roster_absent.length">名册内另有 {{ data.roster_absent.length }} 人{{ importSession ? '在成绩表中没有成绩' : '未检测到答卷' }}。</p>
-                  <p v-if="data.step_diagnosis" data-testid="step-diagnosis-scope">有逐步记录 {{ data.step_diagnosis.students }} 人。{{ data.step_diagnosis.confirmed_ai_rows }} 条记录为教师确认总分，步骤沿用 AI 判断。{{ data.step_diagnosis.excluded_teacher_total_only }} 条记录只有教师最终分，未计入关键步骤统计。记录按学生与题计数。</p>
-                  <p>错因人数按当前班级的学生去重。同一学生同类只计一次，不同类可重复出现。点错因可查看学生本题的作答与批语。</p>
-                  <p v-if="causeStatus">{{ causeStatus.description }}</p>
-                </template>
-                <p v-if="analysis.small_sample">当前范围参考人数较少，比率指标解读需谨慎。</p>
+              <AppHelpTooltip v-if="data" label="统计口径">
+                <p><b>本场考试</b>　满分 {{ formatScore(data.exam.full_score) }} 分<template v-if="data.exam.graded_at"> · {{ importSession ? '导入完成' : '批改完成' }} {{ formatShortDate(data.exam.graded_at) }}</template></p>
+                <p v-if="data.step_diagnosis" data-testid="step-diagnosis-scope"><b>步骤记录</b>　共 {{ data.step_diagnosis.students }} 人有逐步记录，每人每题计一条。<template v-if="data.step_diagnosis.confirmed_ai_rows">其中 {{ data.step_diagnosis.confirmed_ai_rows }} 条由教师确认总分，步骤沿用 AI 判断。</template><template v-if="data.step_diagnosis.excluded_teacher_total_only">另有 {{ data.step_diagnosis.excluded_teacher_total_only }} 条只有教师最终分，未计入关键步骤统计。</template></p>
+                <p><b>错因人数</b>　当前班级内，每名学生在同一类错因中只计一次，可计入多个类别。</p>
+                <p v-if="causeStatus">{{ causeStatus.description }}</p>
               </AppHelpTooltip>
             </div>
             <span class="class-analysis__privacy">含学生姓名，请勿直接外发</span>

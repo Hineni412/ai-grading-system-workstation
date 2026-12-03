@@ -251,8 +251,46 @@ class DiagnosisProfileService:
         *,
         scope: Mapping[str, Any],
         exam_scope: Mapping[str, Any],
+        include_practice_steps: bool = False,
     ) -> DiagnosisSnapshot:
-        return self.build_tag_profiles(scope=scope, exam_scope=exam_scope)
+        result = self.build_tag_profiles(scope=scope, exam_scope=exam_scope)
+        volume = exam_scope.get("curriculum_volume_id")
+        if volume and exam_scope.get("mode") == "semester" and "_exam_standing_tiers" not in result:
+            # Older publications already store the standing in each pupil's overview.
+            ids = [s["student_id"] for s in result["students"]]
+            saved = self._read_semester_publication(lambda store, revision: store.read_profile(
+                volume, revision, lambda header: ids, view_kind="overview", include_mastery=False,
+                include_unobserved=False, allow_stale=self.materialized_mastery), volume_id=volume)
+            if saved:
+                result["_exam_standing_tiers"] = {s["student_id"]: (s.get("standing", {}).get("semester") or {}).get("tier")
+                                                 for s in saved[0]["students"]}
+        if include_practice_steps and result.get("students"):
+            from integration.practice_steps import key_step_type_evidence, personal_exam_steps
+            ids = [str(p["student_id"]) for p in result["students"]]
+            evidence = (self._read_semester_publication(
+                lambda store, revision: store.read_key_step_evidence(volume, revision, lambda _: ids),
+                volume_id=volume) if volume and exam_scope.get("mode") == "semester" else None)
+            if evidence is None:
+                evidence = key_step_type_evidence(self, result, include_chains=False)
+            metadata = result.get("_exam_source_metadata") or {}
+            bank_ids = {ref["bank_question_id"] for p in result["students"] for point in p.get("weak_points", ())
+                        for ref in point.get("source_question_refs", ()) if ref.get("bank_question_id")}
+            from question_bank.services.question_read_service import _read_connection
+            with (nullcontext(self.question_bank_connection) if self.question_bank_connection is not None
+                  else _read_connection(self.question_bank_db_path)) as connection:
+                forms = dict(connection.execute("SELECT id,question_type FROM questions WHERE id IN (SELECT value FROM json_each(?))",
+                                                (json.dumps(sorted(bank_ids)),)))
+            result = {**result, "students": [{**p, "practice_evidence": personal_exam_steps(p, evidence, metadata, forms)}
+                                             for p in result["students"]]}
+        return result
+
+    def next_round_profile(self, student_id, original):
+        """Refresh the original exam selection and this pupil's graded activities."""
+        exam_scope = original.get("exam_scope") or {}
+        scope = {"mode": "student", "student_ids": [student_id],
+                 "use_historical_fallback": original.get("scope", {}).get("use_historical_fallback", True)}
+        profile = self.build_profiles(scope=scope, exam_scope=exam_scope, include_practice_steps=True)
+        return profile, self.graded_activities([student_id])
 
     def build_assembly_profiles(self, *, scope, exam_scope) -> DiagnosisSnapshot:
         """Keep every observed target and source; omit unused prior-only rows."""
@@ -1045,8 +1083,12 @@ class DiagnosisProfileService:
         if not any(item["weak_points"] for item in student_profiles):
             warnings.append("所选范围内没有已关联且带知识点标签的诊断证据。")
 
+        from integration.mastery_overview import compute_exam_standings
+        standings = compute_exam_standings(resolved.exam_positions)
         normalized_scope = resolved.normalized_scope(scope)
         result = {
+            "_exam_standing_tiers": {sid: row["semester"]["tier"] for sid, row in standings.items()
+                                    if row["semester"]["tier"]},
             "scope": normalized_scope,
             "exam_scope": {
                 "mode": str(exam_scope.get("mode") or "current"),

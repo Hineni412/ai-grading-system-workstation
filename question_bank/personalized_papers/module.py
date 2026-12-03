@@ -39,12 +39,12 @@ from question_bank.recommendation.personalized import (
     RecommendationSourceChanged,
 )
 from question_bank.stored_json import encode_stored_json, load_stored_json
+from question_bank.training_criteria.versioning import criterion_for_paper
 from question_bank.training_criteria import (
     CriterionVersionNotFound,
     QuestionAnalysisInput,
     QuestionAnalysisInputLoader,
     TrainingCriterionModule,
-    usable_training_criterion,
 )
 
 from .rendering import (
@@ -1591,36 +1591,8 @@ class PersonalizedPaperModule:
                 raise PaperSourceChanged(
                     "a recommended criterion version is unavailable"
                 ) from exc
-            compatible = {
-                str(question.criterion_source_content_hash or ""),
-                *(
-                    str(value)
-                    for value in workspace.get(
-                        "compatible_source_hashes", ()
-                    )
-                ),
-            }
-            recorded = next(
-                (
-                    item
-                    for item in workspace.get("versions", ())
-                    if isinstance(item, dict)
-                    and str(item.get("version_id"))
-                    == expected_version
-                    and str(item.get("status") or "")
-                    in {"proposed", "approved"}
-                    and str(item.get("quality_status") or "")
-                    == "passed"
-                    and str(item.get("source_content_hash") or "")
-                    in compatible
-                ),
-                None,
-            )
-            version = recorded or usable_training_criterion(workspace)
-            if (
-                version is None
-                or str(version["source_content_hash"]) not in compatible
-            ):
+            version = criterion_for_paper(workspace, expected_version, question.criterion_source_content_hash)
+            if version is None:
                 raise PaperSourceChanged(
                     "a recommended criterion version changed "
                     f"for question {order}"

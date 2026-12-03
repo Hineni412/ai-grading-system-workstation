@@ -304,7 +304,7 @@ onBeforeUnmount(() => controller.abort())
     <section class="settings-panel settings-maintenance" aria-labelledby="settings-maintenance-title">
       <header class="settings-panel__heading">
         <h2 id="settings-maintenance-title">数据与备份</h2>
-        <div v-if="storage" class="settings-data-total"><span>业务数据共</span><strong>{{ formatBytes(storage.total_bytes) }}</strong><AppHelpTooltip label="空间统计范围"><p>仅统计业务数据，不含程序和开发临时文件。</p></AppHelpTooltip></div>
+        <div v-if="storage" class="settings-data-total"><span>业务数据共</span><strong>{{ formatBytes(storage.total_bytes) }}</strong></div>
       </header>
       <div class="settings-maintenance-layout">
         <p v-if="!storage" class="settings-note">{{ loading ? '正在统计空间…' : '空间占用暂时无法读取' }}</p>
@@ -324,7 +324,11 @@ onBeforeUnmount(() => controller.abort())
           <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog"
             v-bind="unknownResultNotice" @action="refreshBackupStatus" />
           <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
-          <div class="settings-backup-policy"><span class="settings-note">手动与自动备份默认共留最新 1 份</span><AppHelpTooltip label="备份保留规则"><p>手动与自动备份默认共留最新 1 份。新备份成功后清理旧备份；待执行操作、原图恢复、备份依赖或其他数据库仍需要的文件继续保留。专项数据库压缩快照按库各留最新 1 份。</p></AppHelpTooltip></div>
+          <div class="settings-backup-policy"><span class="settings-note">手动与自动备份默认共留最新 1 份</span><AppHelpTooltip label="哪些旧备份会保留"><ul>
+            <li>新备份成功后才清理旧备份。</li>
+            <li>待执行操作、原图恢复、其他备份或数据库仍需使用的文件继续保留。</li>
+            <li>数据库压缩快照按库各留最新 1 份。</li>
+          </ul></AppHelpTooltip></div>
           <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
           <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
         </section>
@@ -347,7 +351,7 @@ onBeforeUnmount(() => controller.abort())
           <td><TCheckbox :checked="selected.includes(row.session_id)" @change="checked => selected = checked ? [...selected, row.session_id] : selected.filter(value => value !== row.session_id)" :value="row.session_id" :aria-label="`选择 ${row.name}`" :disabled="busy || !(row.can_release_scans || row.can_clear)" /></td>
           <td><strong>{{ row.name }}</strong><small>{{ time(row.created_at).slice(0, 10) }} · {{ row.status_label }}</small></td>
           <td class="settings-num is-num">{{ row.scan_bytes + row.page_bytes ? formatBytes(row.scan_bytes + row.page_bytes) : '—' }}</td>
-          <td><span class="settings-inline">{{ savedContent(row).text }}<AppHelpTooltip v-if="savedContent(row).tip" label="说明"><p>{{ savedContent(row).tip }}</p></AppHelpTooltip></span></td>
+          <td><span class="settings-inline">{{ savedContent(row).text }}<AppHelpTooltip v-if="savedContent(row).tip" label="已保存的内容"><p>{{ savedContent(row).tip }}</p></AppHelpTooltip></span></td>
           <td><div class="settings-row-actions"><AppButton v-if="row.originals_state === 'clearing'" variant="secondary" :disabled="!row.can_clear || busy" @click="beginCleanup('clear', [row])">继续清除</AppButton><AppButton v-else-if="row.originals_state !== 'cleared'" variant="secondary" :disabled="busy" @click="beginFree(row)">腾出空间</AppButton></div><small v-if="row.blocked_reason">{{ row.blocked_reason }}</small></td>
         </tr></tbody>
       </table></div>

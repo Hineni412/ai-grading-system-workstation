@@ -1168,10 +1168,10 @@ def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path |
 
 def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: Path | None, *,
                            knowledge_keys, config, resolver, question_ids=(), excluded=(), deferred=(),
-                           matching_keys=None, secondary_targets=()) -> list[tuple[int, bool, list[str], tuple[str, str] | None]]:
+                           matching_keys=None, secondary_targets=(), core_scope_keys=None) -> list[tuple[int, bool, list[str], tuple[str, str] | None]]:
     """Filter all eligible identities in SQL; never cap the candidate set."""
     from question_bank.recommendation.personalized import (
-        _allowed_keys_for_config, _progress_chapter, _scope_descendants)
+        _allowed_keys_for_config, _progress_chapter, _scope_descendants, _single_chapter)
     attach_projection(bank, db_path, data_root)
     conditions, parameters = [], []
     source_conditions = []
@@ -1186,6 +1186,7 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
                 parameters.append(json.dumps(values))
     source_ctes, source_join = "", ""
     source_columns = "NULL AS source_title, NULL AS source_number"
+    core_column, core_keys = "NULL", set()
     if source_conditions:
         # All dimensions must match the same active paper. Within that set,
         # prefer the canonical occurrence, then the earliest paper ID.
@@ -1240,17 +1241,26 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
             if _progress_chapter(config, resolver) is not None:
                 conditions.append("c.scope_complete=1")
         if config.scope_keys:
-            conditions.append("NOT EXISTS (SELECT 1 FROM json_each(c.direct_scope) "
-                              "WHERE value NOT IN (SELECT value FROM json_each(?)))")
-            parameters.append(json.dumps(sorted(_scope_descendants(frozenset(config.scope_keys), resolver))))
+            selected = _scope_descendants(frozenset(config.scope_keys), resolver)
+            direct = "NOT EXISTS (SELECT 1 FROM json_each(c.direct_scope) WHERE value NOT IN (SELECT value FROM json_each(?)))"
+            parameters.append(json.dumps(sorted(selected)))
+            if chapter := _single_chapter(config):
+                core_keys = set(selected) | {s["display_name"] for s in chapter["sections"]}
+                core_column = ("COALESCE((SELECT json_extract(payload,'$.card_types.primary') FROM proj.question_projection "
+                               "WHERE question_id=c.question_id), (SELECT tag_value FROM question_tags WHERE "
+                               "question_id=c.question_id AND tag_type='curriculum_section' ORDER BY id LIMIT 1))")
+                direct = ("((" + direct + " AND core_key IS NULL) OR (core_key IN (SELECT value FROM json_each(?)) AND EXISTS "
+                          "(SELECT 1 FROM json_each(c.direct_scope) WHERE value IN (SELECT value FROM json_each(?)))))")
+                parameters.extend((json.dumps(sorted(core_keys)), json.dumps(sorted(selected))))
+            conditions.append(direct)
     where = " AND ".join(conditions) or "1"
     # The original source reader folds exact duplicates after scope/difficulty,
     # before recent-original exclusions. Preserve that representative and order.
     sql = ("WITH " + source_ctes + "qualified AS (SELECT c.question_id, c.stable_keys, c.target_keys, "
-           + source_columns + ", ROW_NUMBER() OVER "
+           + source_columns + ", " + core_column + " AS core_key, ROW_NUMBER() OVER "
            "(PARTITION BY c.duplicate_identity ORDER BY c.question_id) AS position "
            "FROM proj.question_candidate_filter c" + source_join + " WHERE " + where + ") "
-           "SELECT question_id, question_id IN (SELECT value FROM json_each(?)), stable_keys, source_title, source_number "
+           "SELECT question_id, question_id IN (SELECT value FROM json_each(?)), stable_keys, source_title, source_number, core_key "
            "FROM qualified WHERE position=1")
     parameters.append(json.dumps(sorted(deferred)))
     if matching_keys is not None:
@@ -1263,8 +1273,12 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
                 "(SELECT value FROM json_each(?))))")
         parameters.extend((json.dumps(sorted(matching_keys)), json.dumps(sorted(secondary_targets))))
     sql += " ORDER BY question_id"
-    return [(int(qid), bool(skip), json.loads(keys), (title, str(number or qid)) if title is not None else None)
-            for qid, skip, keys, title, number in bank.execute(sql, parameters)]
+    result = []
+    for qid, skip, keys, title, number, core in bank.execute(sql, parameters):
+        if core_scope_keys is not None and core:
+            core_scope_keys[int(qid)] = core
+        result.append((int(qid), bool(skip), json.loads(keys), (title, str(number or qid)) if title is not None else None))
+    return result
 
 
 def load_parts(bank: sqlite3.Connection, question_ids) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:

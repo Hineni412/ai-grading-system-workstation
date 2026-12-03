@@ -232,7 +232,7 @@ async function deleteRecord(recordId: string): Promise<void> {
               @change="assembly.updateSettings({ header_text: ($event.target as HTMLInputElement).value })"
             >
           </label>
-          <details class="assembly-more-settings"><summary>更多设置</summary>          <label>
+          <label>
             <span>预览版本</span>
             <TSelect v-select-input class="app-select"
               :value="assembly.draft.preview_mode"
@@ -257,13 +257,10 @@ async function deleteRecord(recordId: string): Promise<void> {
               <TOption value="sections" label="按手动分节" />
             </TSelect>
           </label>
-          <TCheckbox class="assembly-check" :checked="assembly.draft.include_answer" @change="checked => assembly.updateSettings({
-                include_answer: checked,
-              })">
-
-            <span>导出时包含答案</span>
+          <TCheckbox class="assembly-check" :checked="assembly.draft.include_answer"
+            @change="checked => assembly.updateSettings({ include_answer: checked })">
+            导出时包含答案
           </TCheckbox>
-          </details>
         </div>
 
         <details

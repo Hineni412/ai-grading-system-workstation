@@ -657,10 +657,12 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     personalized_papers_paper_workspace,
     monkeypatch,
 ) -> None:
+    import json
     import os
     import time
     import zipfile
     from backend.api.dependencies import get_personalized_paper_module
+    from question_bank.stored_json import encode_stored_json, load_stored_json
 
     paper, draft, batch_draft, db_path, data_root = personalized_papers_paper_workspace
     download_app = create_app()
@@ -944,10 +946,37 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     paper_row = next(p for p in papers["items"] if p["draft_id"] == str(draft["draft_id"]))
     assert paper_row["stage"] in ("to_review", "to_publish")
 
+    # A new graded exam arrived after the original paper was frozen.
+    def latest_profile(student_id, original):
+        from copy import deepcopy
+        current_profile = deepcopy(original)
+        current_profile["exam_scope"] = {"mode": "cross_exam", "session_ids": [1, 2]}
+        return current_profile, [{"student_id": student_id, "activity_id": "exam:2",
+                                  "session_id": "2", "occurred_at": NOW.isoformat()}]
+
+    # Legacy training papers stored no step-matching option in their request.
+    with connect(db_path) as conn:
+        original = load_stored_json(conn.execute(
+            "SELECT request_json FROM personalized_recommendation_drafts WHERE draft_id=?", (draft["draft_id"],),
+        ).fetchone()[0])
+        original["config"].pop("loss_step_matching")
+        conn.execute("UPDATE personalized_recommendation_drafts SET request_json=? WHERE draft_id=?",
+                     (encode_stored_json(json.dumps(original)), draft["draft_id"]))
+
+    assessment.next_round_profile = latest_profile
     feedback = assessment.sync_evidence(submission_id, 1, command)
     assert feedback["summary"]["published_question_count"] == len(outcome.questions)
     assert feedback["summary"]["published_question_count"] > 0
     assert assessment.sync_evidence(submission_id, 1, command) == feedback
+    with connect(db_path) as conn:
+        request = load_stored_json(conn.execute(
+            "SELECT request_json FROM personalized_recommendation_drafts WHERE draft_id=?",
+            (feedback["next_round"]["draft_id"],),
+        ).fetchone()[0])
+    assert request["diagnosis"]["exam_scope"]["session_ids"] == [1, 2]
+    assert [a["activity_id"] for a in request["graded_activities"]] == ["exam:2"]
+    assert request["config"]["loss_step_matching"] == "preferred"
+    assert request["config"]["paper_mode"] == draft["config"]["paper_mode"]
     papers = assessment.paper_summaries()
     paper_row = next(p for p in papers["items"] if p["draft_id"] == str(draft["draft_id"]))
     assert paper_row["stage"] == "done"

@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { fetchGraphEvidence, type GraphEvidenceItem, type GraphQueryInput } from '../api/graph'
 import { formatScore } from '../lib/format'
-import { knowledgeLeafLabel } from '../api/question-bank'
+import { knowledgeLeafLabel, questionBankApi, type QuestionBankDetail } from '../api/question-bank'
+import AppButton from '../components/design-system/AppButton.vue'
 import BackButton from '../components/design-system/BackButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
+import QuestionAnswerPreview from '../components/question-bank/QuestionAnswerPreview.vue'
+import QuestionContentRenderer from '../components/question-bank/QuestionContentRenderer.vue'
 import BankQuestionSheet from '../components/students/BankQuestionSheet.vue'
 import EvidencePreviewDialog from '../components/students/EvidencePreviewDialog.vue'
 import { loadEvidenceScope, semesterEvidenceQuery } from '../features/evidence-scope/session'
@@ -29,12 +32,6 @@ interface KnowledgeRow {
   reason: string
   evidenceUrl: string
   assessment: string
-}
-
-interface KnowledgeSessionGroup {
-  sessionId: number
-  sessionName: string
-  items: KnowledgeRow[]
 }
 
 interface QuestionGroup {
@@ -78,11 +75,25 @@ const backDestination = '学情'
 const loadState = ref<'loading' | 'ready' | 'error'>('loading')
 const publicationPending = ref(false)
 const preview = ref<{ url: string; label: string } | null>(null)
-const knowledgeSessions = ref<KnowledgeSessionGroup[]>([])
 const questionSessions = ref<QuestionSessionGroup[]>([])
 const knowledgeStudentName = ref('')
 const groupStudentCount = ref(0)
-const expandedQuestions = ref<string[]>([])
+const selectedQuestionKey = ref('')
+const selectedRowKey = ref('')
+const evidenceTab = ref<'work' | 'original'>('work')
+const detailBody = ref<HTMLElement | null>(null)
+const questions = computed(() => questionSessions.value.flatMap(session => session.questions.map(question => ({
+  ...question, sessionName: session.sessionName, key: `${session.sessionId}:${question.questionId}`,
+}))))
+const selectedQuestion = computed(() => questions.value.find(question => question.key === selectedQuestionKey.value)
+  ?? questions.value[0] ?? null)
+const selectedRow = computed(() => selectedQuestion.value?.rows.find(row => row.key === selectedRowKey.value)
+  ?? selectedQuestion.value?.rows[0] ?? null)
+const visibleBankQuestionId = computed(() => evidenceTab.value === 'original'
+  ? selectedRow.value?.bankQuestionId ?? selectedQuestion.value?.bankQuestionId ?? null : null)
+const original = shallowRef<QuestionBankDetail | null>(null)
+const originalLoad = ref<'loading' | 'ready' | 'error'>('loading')
+const originalRetry = ref(0)
 let controller: AbortController | null = null
 
 // 场次排序：按考试列表的创建时间由新到旧，列表外的场次数值大的（通常是新的）排前。
@@ -152,43 +163,24 @@ async function loadKnowledgeEvidence(): Promise<void> {
     if (active.signal.aborted) return
     // 只保留答错项。
     const wrong = items.filter((item) => item.score_awarded < item.full_score).map(toRow)
-    if (groupMode.value) {
-      groupStudentCount.value = new Set(wrong.map((row) => row.studentId)).size
-      const bySessionMap = new Map<number, QuestionSessionGroup>()
-      for (const row of wrong) {
-        let group = bySessionMap.get(row.sessionId)
-        if (!group) {
-          group = { sessionId: row.sessionId, sessionName: '', questions: [] }
-          bySessionMap.set(row.sessionId, group)
-        }
-        let question = group.questions.find((entry) => entry.questionId === row.questionId)
-        if (!question) {
-          question = { questionId: row.questionId, bankQuestionId: row.bankQuestionId, rows: [] }
-          group.questions.push(question)
-        }
-        question.rows.push(row)
+    groupStudentCount.value = new Set(wrong.map(row => row.studentId)).size
+    knowledgeStudentName.value = groupMode.value ? '' : wrong[0]?.studentName ?? ''
+    const names = new Map(items.map(item => [item.session_id, item.session_name]))
+    const bySession = new Map<number, QuestionSessionGroup>()
+    for (const row of wrong) {
+      let group = bySession.get(row.sessionId)
+      if (!group) {
+        group = { sessionId: row.sessionId, sessionName: names.get(row.sessionId) ?? `考试 ${row.sessionId}`, questions: [] }
+        bySession.set(row.sessionId, group)
       }
-      const names = new Map(items.map((item) => [item.session_id, item.session_name]))
-      for (const group of bySessionMap.values()) {
-        group.sessionName = names.get(group.sessionId) ?? `考试 ${group.sessionId}`
+      let question = group.questions.find(entry => entry.questionId === row.questionId)
+      if (!question) {
+        question = { questionId: row.questionId, bankQuestionId: row.bankQuestionId, rows: [] }
+        group.questions.push(question)
       }
-      questionSessions.value = sortSessions([...bySessionMap.values()])
-      knowledgeSessions.value = []
-    } else {
-      knowledgeStudentName.value = wrong[0]?.studentName ?? ''
-      const bySessionMap = new Map<number, KnowledgeSessionGroup>()
-      for (const row of wrong) {
-        const group = bySessionMap.get(row.sessionId)
-        if (group) group.items.push(row)
-        else bySessionMap.set(row.sessionId, { sessionId: row.sessionId, sessionName: '', items: [row] })
-      }
-      const names = new Map(items.map((item) => [item.session_id, item.session_name]))
-      for (const group of bySessionMap.values()) {
-        group.sessionName = names.get(group.sessionId) ?? `考试 ${group.sessionId}`
-      }
-      knowledgeSessions.value = sortSessions([...bySessionMap.values()])
-      questionSessions.value = []
+      question.rows.push(row)
     }
+    questionSessions.value = sortSessions([...bySession.values()])
     publicationPending.value = pending
     loadState.value = 'ready'
   } catch {
@@ -209,11 +201,28 @@ useSemesterPublication(
   retry,
 )
 
-function toggleQuestion(key: string): void {
-  expandedQuestions.value = expandedQuestions.value.includes(key)
-    ? expandedQuestions.value.filter((item) => item !== key)
-    : [...expandedQuestions.value, key]
+function selectQuestion(key: string): void {
+  selectedQuestionKey.value = key
+  selectedRowKey.value = ''
 }
+
+watch([selectedRow, evidenceTab], () => { detailBody.value?.scrollTo({ top: 0 }) })
+watch([visibleBankQuestionId, originalRetry], async ([id], _, onCleanup) => {
+  original.value = null
+  if (!id) return
+  const active = new AbortController()
+  onCleanup(() => active.abort())
+  originalLoad.value = 'loading'
+  try {
+    const detail = await questionBankApi.getQuestion(id, active.signal)
+    if (!active.signal.aborted) {
+      original.value = detail
+      originalLoad.value = 'ready'
+    }
+  } catch {
+    if (!active.signal.aborted) originalLoad.value = 'error'
+  }
+})
 
 function openPreview(url: string, label: string): void {
   preview.value = { url, label }
@@ -223,12 +232,7 @@ function closePreview(): void {
   preview.value = null
 }
 
-// 「原题」右侧面板：复用题库详情接口与富文本渲染，只读展示，不跳路由。
 const questionId = ref<number | null>(null)
-
-function openQuestionPanel(bankQuestionId: number): void {
-  questionId.value = bankQuestionId
-}
 
 function redirectToOverview(): void {
   void router.replace({
@@ -240,8 +244,10 @@ function reloadSemester(): void {
   publicationPending.value = false
   controller?.abort()
   if (curriculumScope.loadState !== 'ready') return
-  knowledgeSessions.value = []
   questionSessions.value = []
+  selectedQuestionKey.value = ''
+  selectedRowKey.value = ''
+  evidenceTab.value = 'work'
   if (knowledgeMode.value || groupMode.value) void loadKnowledgeEvidence()
 }
 watch([() => curriculumScope.loadState, () => curriculumScope.selectedVolumeId, studentId, knowledgeKey, groupMode], reloadSemester)
@@ -261,132 +267,94 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="student-evidence" :class="{ 'student-evidence--group': groupMode }" aria-labelledby="student-evidence-title">
-    <PageHeader
-      :title="groupMode ? groupTitle : (knowledgeStudentName || '学生作答证据')"
-      title-id="student-evidence-title"
-    >
+  <section class="student-evidence" aria-labelledby="student-evidence-title">
+    <PageHeader title="错题作答证据" title-id="student-evidence-title">
       <template #back><BackButton :to="backTarget" :label="backDestination" /></template>
       <template #meta>
-        <template v-if="groupMode">
-          <p v-if="groupLocation" class="student-evidence__meta-line">{{ groupLocation }}</p>
-          <p class="student-evidence__meta-line">群体 {{ groupStudentCount }} 人答错 · 按考试与题目归类</p>
-        </template>
-        <p v-else-if="knowledgeMode" class="student-evidence__meta-line">{{ knowledgeLabel || knowledgeKey }} · 只看答错记录</p>
+        <span v-if="groupMode">{{ [groupLocation, groupTitle, `${questionSessions.length} 场考试`, `${groupStudentCount} 人失分`].filter(Boolean).join(' · ') }}</span>
+        <span v-else>{{ [knowledgeStudentName, knowledgeLabel || knowledgeKey, `${questionSessions.length} 场考试`].filter(Boolean).join(' · ') }}</span>
       </template>
     </PageHeader>
-
 
     <FeedbackBanner v-if="publicationPending" :tone="loadState === 'error' ? 'warning' : 'info'"
       :description="loadState === 'error' ? '更新作答证据暂时失败，当前显示上次结果。' : loadState === 'loading' ? '正在读取作答证据，当前显示上次结果。' : '当前显示上次作答证据。发布后会更新，也可以手动更新。'"
       :action-label="loadState === 'loading' ? undefined : '更新作答证据'" @action="retry" />
     <StatePanel v-if="loadState === 'loading' && !publicationPending" kind="loading" title="正在读取学生的作答证据……" />
-    <StatePanel
-      v-else-if="loadState === 'error' && !publicationPending"
-      kind="error"
-      title="作答证据暂时无法读取。请检查服务后重试。"
-      retry-label="重新加载"
-      @retry="retry"
-    />
-
-    <template v-else-if="groupMode">
-      <StatePanel v-if="!questionSessions.length" kind="empty" title="当前群体在该知识点下没有答错记录。" />
-      <article v-for="session in questionSessions" :key="session.sessionId" class="student-evidence__session">
-        <header>
-          <div><strong>{{ session.sessionName }}</strong></div>
-          <b>{{ session.questions.length }} 道题</b>
-        </header>
-        <div v-for="question in session.questions" :key="question.questionId" class="student-evidence__question">
-          <div class="student-evidence__question-bar">
-            <button
-              type="button"
-              class="student-evidence__question-heading app-disclosure app-disclosure--row"
-              :aria-expanded="expandedQuestions.includes(`${session.sessionId}:${question.questionId}`)"
-              @click="toggleQuestion(`${session.sessionId}:${question.questionId}`)"
-            >
-              <strong class="app-disclosure-label">{{ question.questionId }}</strong>
-              <span>{{ question.rows.length }} 人答错</span>
+    <StatePanel v-else-if="loadState === 'error' && !publicationPending" kind="error"
+      title="作答证据暂时无法读取。请检查服务后重试。" retry-label="重新加载" @retry="retry" />
+    <StatePanel v-else-if="!selectedQuestion || !selectedRow" kind="empty"
+      :title="groupMode ? '当前群体在该范围内没有答错记录。' : '该学生在该范围内没有答错记录。'" />
+    <div v-else class="student-evidence__workspace">
+      <nav class="student-evidence__column" aria-label="考试与题号">
+        <header class="student-evidence__head"><h2>考试与题号</h2></header>
+        <div class="student-evidence__scroll">
+          <section v-for="session in questionSessions" :key="session.sessionId" class="student-evidence__exam">
+            <h3>{{ session.sessionName }}</h3>
+            <button v-for="question in session.questions" :key="question.questionId" type="button"
+              class="student-evidence__row" :aria-pressed="selectedQuestion.key === `${session.sessionId}:${question.questionId}`"
+              @click="selectQuestion(`${session.sessionId}:${question.questionId}`)">
+              <strong>第 {{ question.questionId }} 题</strong>
+              <span v-if="groupMode" class="student-evidence__meta">{{ question.rows.length }} 人失分</span>
             </button>
-            <button
-              v-if="question.bankQuestionId"
-              type="button"
-              class="student-evidence__original"
-              :aria-label="`查看 ${question.questionId} 的题库原题`"
-              @click="openQuestionPanel(question.bankQuestionId)"
-            >原题</button>
-          </div>
-          <Transition name="fx-disclosure">
-            <ul v-if="expandedQuestions.includes(`${session.sessionId}:${question.questionId}`)">
-              <li v-for="row in question.rows" :key="row.key">
-                <span class="student-evidence__question-student"><b>{{ row.studentName }}</b><small>{{ row.studentCode }}</small></span>
-                <span>{{ formatScore(row.scoreAwarded) }} / {{ formatScore(row.fullScore) }}</span>
-                <span class="student-evidence__question-reason">{{ row.reason || '—' }}<br><small>{{ row.assessment }}</small></span>
-                <button
-                  v-if="row.evidenceUrl"
-                  type="button"
-                  class="student-evidence__thumb"
-                  :aria-label="`放大查看 ${row.studentName} ${row.questionId} 的作答图像`"
-                  @click="openPreview(row.evidenceUrl, `${row.studentName} · ${row.questionId}`)"
-                >
-                  <img :src="row.evidenceUrl" :alt="`${row.studentName} ${row.questionId} 作答图像`" loading="lazy">
-                </button>
-                <span v-else>—</span>
-              </li>
-            </ul>
-          </Transition>
+          </section>
         </div>
-      </article>
-    </template>
+      </nav>
 
-    <template v-else-if="knowledgeMode">
-      <StatePanel v-if="!knowledgeSessions.length" kind="empty" title="该学生在该知识点下没有答错记录。" />
-      <article v-for="session in knowledgeSessions" :key="session.sessionId" class="student-evidence__session">
-        <header>
-          <div><strong>{{ session.sessionName }}</strong></div>
-          <b>{{ session.items.length }} 道错题</b>
+      <nav class="student-evidence__column" aria-label="失分学生">
+        <header class="student-evidence__head">
+          <h2>第 {{ selectedQuestion.questionId }} 题</h2>
+          <span class="student-evidence__meta">得分 / 满分</span>
         </header>
-        <table class="app-table">
-          <thead>
-            <tr>
-              <th scope="col">题号</th>
-              <th scope="col" class="is-num">得分 / 满分</th>
-              <th scope="col">扣分原因</th>
-              <th scope="col">作答图像</th>
-              <th scope="col">原题</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in session.items" :key="row.key">
-              <td>{{ row.questionId }}</td>
-              <td class="is-num">{{ formatScore(row.scoreAwarded) }} / {{ formatScore(row.fullScore) }}</td>
-              <td>{{ row.reason || '—' }}<br><small>{{ row.assessment }}</small></td>
-              <td>
-                <button
-                  v-if="row.evidenceUrl"
-                  type="button"
-                  class="student-evidence__thumb"
-                  :aria-label="`放大查看 ${row.questionId} 的作答图像`"
-                  @click="openPreview(row.evidenceUrl, `${row.studentName} · ${row.questionId}`)"
-                >
-                  <img :src="row.evidenceUrl" :alt="`${row.questionId} 作答图像`" loading="lazy">
-                </button>
-                <span v-else>—</span>
-              </td>
-              <td>
-                <button
-                  v-if="row.bankQuestionId"
-                  type="button"
-                  class="student-evidence__original"
-                  :aria-label="`查看 ${row.questionId} 的题库原题`"
-                  @click="openQuestionPanel(row.bankQuestionId)"
-                >原题</button>
-                <span v-else>—</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </article>
-    </template>
+        <div class="student-evidence__scroll">
+          <button v-for="row in selectedQuestion.rows" :key="row.key" type="button"
+            class="student-evidence__row" :aria-pressed="selectedRow.key === row.key" @click="selectedRowKey = row.key">
+            <span class="student-evidence__person">
+              <strong>{{ row.studentName }}</strong>
+              <small v-if="row.studentCode" class="student-evidence__meta">{{ row.studentCode }}</small>
+            </span>
+            <span class="student-evidence__score">{{ formatScore(row.scoreAwarded) }} / {{ formatScore(row.fullScore) }}</span>
+          </button>
+        </div>
+      </nav>
+
+      <section class="student-evidence__column" aria-label="作答与原题">
+        <header class="student-evidence__head">
+          <h2>{{ selectedRow.studentName }} <span class="student-evidence__meta">· {{ formatScore(selectedRow.scoreAwarded) }}/{{ formatScore(selectedRow.fullScore) }} 分</span></h2>
+          <div class="app-segmented" role="group" aria-label="证据内容">
+            <button type="button" :aria-pressed="evidenceTab === 'work'" @click="evidenceTab = 'work'">学生作答</button>
+            <button type="button" :aria-pressed="evidenceTab === 'original'" @click="evidenceTab = 'original'">原题</button>
+          </div>
+        </header>
+        <div ref="detailBody" class="student-evidence__scroll student-evidence__detail" tabindex="0" aria-label="证据正文">
+          <p class="student-evidence__meta">{{ selectedQuestion.sessionName }} · 第 {{ selectedQuestion.questionId }} 题</p>
+          <template v-if="evidenceTab === 'work'">
+            <p v-if="selectedRow.reason" class="student-evidence__reason">{{ selectedRow.reason }}</p>
+            <p class="student-evidence__meta">{{ selectedRow.assessment }}</p>
+            <template v-if="selectedRow.evidenceUrl">
+              <img class="student-evidence__image" :src="selectedRow.evidenceUrl"
+                :alt="`${selectedRow.studentName} 第 ${selectedRow.questionId} 题作答图像`" loading="lazy">
+              <AppButton variant="preview" size="small" aria-haspopup="dialog"
+                @click="openPreview(selectedRow.evidenceUrl, `${selectedRow.studentName} · ${selectedRow.questionId}`)">放大作答</AppButton>
+            </template>
+            <p v-else class="student-evidence__meta">暂无作答图像。</p>
+          </template>
+          <template v-else>
+            <StatePanel v-if="!visibleBankQuestionId" kind="empty" compact title="当前记录未关联题库原题。" />
+            <StatePanel v-else-if="originalLoad === 'error'" kind="error" compact
+              title="题库原题暂时无法读取。" retry-label="重试" @retry="originalRetry++" />
+            <StatePanel v-else-if="!original" kind="loading" compact title="正在读取题库原题…" />
+            <template v-else>
+              <QuestionContentRenderer :blocks="original.rich_content.question_blocks" :fallback="original.question_text"
+                image-alt="题目配图" fallback-tables />
+              <div class="student-evidence__actions">
+                <QuestionAnswerPreview :question="original" :title="`第 ${original.question_number || original.id} 题`" />
+                <AppButton variant="ghost" size="small" aria-haspopup="dialog" @click="questionId = original.id">题库详情</AppButton>
+              </div>
+            </template>
+          </template>
+        </div>
+      </section>
+    </div>
 
     <EvidencePreviewDialog :preview="preview" @close="closePreview" />
     <BankQuestionSheet :question-id="questionId" @close="questionId = null" />
@@ -394,44 +362,71 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.student-evidence { padding-block-end: var(--page-inset-bottom); }
+.student-evidence { display: grid; gap: var(--page-inset-top); padding-block-end: var(--page-inset-bottom); }
 .student-evidence > :not(.page-header):not(.page-header__sentinel) { margin-inline: var(--page-inset-x); }
-.student-evidence__meta-line { margin: 0; }
-.student-evidence--group :deep(.page-header__lead) {
+.student-evidence__workspace {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: var(--space-1) var(--space-4);
+  grid-template-columns: minmax(188px, .8fr) minmax(200px, .9fr) minmax(0, 1.7fr);
+  min-height: 360px;
+  height: calc(100dvh - 72px - var(--page-inset-top) - var(--page-inset-bottom));
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-panel);
+  background: var(--color-bg-surface);
+  overflow: hidden;
+}
+.student-evidence__column { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.student-evidence__column + .student-evidence__column { border-left: 1px solid var(--color-border-subtle); }
+.student-evidence__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--control-height-large);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.student-evidence__head h2 { margin: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
+.student-evidence__scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.student-evidence__exam h3 {
+  padding: var(--space-2) var(--space-4);
+  margin: 0;
+  background: var(--color-bg-subtle);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  overflow-wrap: anywhere;
+}
+.student-evidence__row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
   width: 100%;
+  min-height: var(--control-height-default);
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  text-align: left;
+  font: inherit;
+  font-size: var(--font-size-dense);
+  cursor: pointer;
 }
-.student-evidence--group :deep(.page-header__title) { grid-column: 2; }
-.student-evidence--group :deep(.page-header__meta) {
-  grid-column: 2;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
+.student-evidence__row:hover { background: var(--color-bg-subtle); }
+.student-evidence__row[aria-pressed="true"] { background: var(--color-bg-selected); box-shadow: inset 3px 0 var(--color-accent); }
+.student-evidence__row:focus-visible, .student-evidence__detail:focus-visible { outline-offset: -2px; }
+.student-evidence__person { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.student-evidence__meta { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.student-evidence__score { flex: none; font-variant-numeric: tabular-nums; }
+.student-evidence__detail { padding: var(--space-3) var(--space-4) var(--space-5); }
+.student-evidence__detail > * { margin: 0 0 var(--space-2); }
+.student-evidence__reason { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.student-evidence__image { display: block; max-width: 100%; max-height: 420px; object-fit: contain; }
+.student-evidence__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+@media (max-width: 900px) {
+  .student-evidence__workspace { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .student-evidence__column + .student-evidence__column { border-left: 0; border-top: 1px solid var(--color-border-subtle); }
+  .student-evidence__scroll { max-height: 48vh; }
 }
-@media (max-width: 600px) {
-  .student-evidence--group :deep(.page-header__lead) { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
-  .student-evidence--group :deep(.page-header__title),
-  .student-evidence--group :deep(.page-header__meta) { grid-column: 1; }
-}
-.student-evidence__session { margin-top: var(--space-4); border: 1px solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-surface); overflow: hidden; }
-.student-evidence__session > header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border-default); background: var(--color-bg-subtle); }
-.student-evidence__session > header span { margin-left: var(--space-2); color: var(--color-text-secondary); font-size: var(--font-size-dense); }
-.student-evidence__session > header b { font-size: var(--font-size-h3); }
-.student-evidence__question { border-bottom: 1px solid var(--color-border-default); }
-.student-evidence__question:last-child { border-bottom: 0; }
-.student-evidence__question-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-4); border: 0; background: transparent; color: var(--color-text-primary); cursor: pointer; }
-.student-evidence__question-heading span { color: var(--color-text-secondary); font-size: var(--font-size-dense); }
-.student-evidence__question ul { display: grid; gap: var(--space-2); margin: 0; padding: 0 var(--space-4) var(--space-3); list-style: none; }
-.student-evidence__question li { display: grid; grid-template-columns: minmax(120px, 1fr) auto minmax(140px, 1.2fr) auto; align-items: center; gap: var(--space-3); }
-.student-evidence__question-student { display: grid; line-height: 1.2; }
-.student-evidence__question-student small { color: var(--color-text-muted); }
-.student-evidence__question-reason { color: var(--color-text-secondary); }
-.student-evidence__thumb { padding: 0; border: 1px solid var(--color-border-default); border-radius: calc(var(--radius) - 2px); background: var(--color-bg-subtle); cursor: zoom-in; }
-.student-evidence__thumb img { display: block; width: clamp(112px, 16vw, 224px); height: 96px; object-fit: contain; }
-.student-evidence__question-bar { display: flex; align-items: center; gap: var(--space-2); padding-right: var(--space-3); }
-.student-evidence__question-bar .student-evidence__question-heading { flex: 1; min-width: 0; }
-.student-evidence__original { flex: none; padding: 3px 10px; border: 1px solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-surface); color: var(--color-accent-active); font-size: var(--font-size-caption); cursor: pointer; }
-.student-evidence__original:hover { border-color: var(--color-accent); background: var(--color-bg-selected); }
 </style>

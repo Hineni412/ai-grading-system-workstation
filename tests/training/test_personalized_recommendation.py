@@ -860,7 +860,8 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatc
     assert direct_module.get(probe["draft_id"]) == changed
 
     one_question = _make_direct(direct_module, token="2", purpose="handout", question_count=1,
-                                max_questions_per_skill=1, max_written_questions=1, difficulty_max=8)
+                                max_questions_per_skill=1, max_written_questions=1, difficulty_max=8,
+                                remediation_only=True, loss_step_matching="preferred")
     student = one_question["students"][0]
     assert len(student["items"]) == student["coverage"]["covered_count"] == 1
     empty = direct_module.edit(one_question["draft_id"], RecommendationEditCommand(
@@ -869,6 +870,7 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatc
     assert empty["students"][0]["items"] == []
     assert empty["students"][0]["coverage"]["covered_count"] == 0
     assert empty["students"][0]["coverage"]["loss_target_count"] == 1
+    assert empty["config"]["loss_step_matching"] == "preferred"
     missing = empty["students"][0]["coverage"]["uncovered"]
     assert [entry["stable_key"] for entry in missing] == [BNU_TARGET]
     assert any(missing[0]["display_name"] in warning for warning in empty["students"][0]["warnings"])
@@ -996,7 +998,9 @@ def test_printed_duplicates_are_excluded_from_generation_and_replacement(
         direct_module,
         diagnosis=diagnosis,
         paper_mode="shared" if shared else "individual",
+        loss_step_matching="required",
     )
+    assert draft["config"]["loss_step_matching"] == "preferred"
     for student in draft["students"]:
         chosen = {q["question_id"] for q in student["items"]}
         assert len(chosen & {910, 911, 912}) == 1
