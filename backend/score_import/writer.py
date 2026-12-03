@@ -266,7 +266,7 @@ def save_import_config(
         return False
     with session_config_lock(Path(upload_config_dir), int(session_id)):
         if job_store is not None:
-            job_store.assert_config_session_idle(session_id)
+            job_store.assert_config_session_idle(session_id, allow_saved_classification=True)
         current = load_editor_config(db, session_id)
         if not current.configured:
             raise ScoreImportWriteError("评分依据尚未配置，无法写入导入结构。")
@@ -558,7 +558,7 @@ def confirm_import(
                 reviews = ReviewRepository(repository_session)
                 sessions_repo = SessionRepository(repository_session)
                 connection = repository_session.connection
-                active = sessions_repo.session_active_work_counts(int(session_id))
+                active = sessions_repo.session_active_work_counts(int(session_id), allow_exam_classification=True)
                 if active['active_jobs'] or active['active_grading_runs']:
                     from backend.repositories.sessions import SessionDeletionActiveWork
                     raise SessionDeletionActiveWork(**active)

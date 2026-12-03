@@ -305,6 +305,7 @@ class ConfigSourceGenerationRequest(BaseModel):
         default_factory=list,
         max_length=5_000,
     )
+    reanalyze_duplicate_ids: list[str] | None = Field(default=None, max_length=500)
     sync_to_question_bank: bool = False
     chapter_type_authorization: dict[str, Any] | None = None
     link_authorization: dict[str, Any] | None = None

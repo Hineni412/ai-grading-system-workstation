@@ -14,6 +14,7 @@ from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from question_bank.parsers.word_layout import apply_drawing_positions, drawing_id, read_drawing_positions
 from docx.text.run import Run
 
 from question_bank.database.paths import project_data_root
@@ -122,6 +123,7 @@ def import_docx(
     asset_root: str | Path | None = None,
     asset_root_is_output_dir: bool = False,
     answer_document: bool = False,
+    use_page_layout: bool = False,
     register_created_file: Callable[[Path], None] | None = None,
     write_created_file: Callable[[Path, bytes], None] | None = None,
 ) -> ExtractedDocument:
@@ -138,7 +140,8 @@ def import_docx(
         else _image_output_dir(path, asset_root=asset_root)
     )
     saved_images: dict[str, str] = {}
-    state: dict = {"counters": {}, "mathtype": read_equations(document)}
+    drawing_positions = read_drawing_positions(document, answer_document=answer_document) if use_page_layout else {}
+    state: dict = {"counters": {}, "mathtype": read_equations(document), "drawing_positions": drawing_positions}
     rich_paragraphs = [
         record
         for record in _iter_document_records(
@@ -151,6 +154,8 @@ def import_docx(
         )
         if record["text"]
     ]
+    if drawing_positions:
+        rich_paragraphs = apply_drawing_positions(rich_paragraphs, drawing_positions)
     if not answer_document:
         rich_paragraphs = _move_floating_image_paragraphs_to_following_question(rich_paragraphs)
     rich_paragraphs = warn_ambiguous_floating_images(rich_paragraphs)
@@ -187,6 +192,8 @@ def _paragraph_record(
     image_relationships: dict[str, str] = {}
     floating_paths: list[str] = []
     floating_indexes: list[int] = []
+    drawing_indexes: dict[str, list[int]] = {}
+    drawing_positions = (state or {}).get("drawing_positions", {})
     image_count = 0
     warnings = replace_equations(display_element, (state or {}).get("mathtype", {}))
 
@@ -226,12 +233,34 @@ def _paragraph_record(
             if any(_local_name(parent) == "anchor" or (_local_name(parent) == "shape" and "position:absolute" in parent.get("style", "").replace(" ", "")) for parent in element.iterancestors()):
                 floating_paths.append(image_path)
                 floating_indexes.append(image_count)
+            anchor = next((parent for parent in element.iterancestors() if parent.tag == qn("wp:anchor")), None)
+            key = drawing_id(anchor) if anchor is not None else ""
+            if key in drawing_positions:
+                drawing_indexes.setdefault(key, []).append(image_count)
             image_count += 1
             return f"[[IMAGE:{image_path}]]"
         warnings.append("有一张配图无法读取或转换，请核对原文件中的图片格式。")
         return "[图片未能读取]"
 
-    text = _get_paragraph_rich_text(display_paragraph, render_image=render_image).strip()
+    def render_drawing(element) -> str | None:
+        nonlocal image_count
+        key = drawing_id(element)
+        position = drawing_positions.get(key)
+        if position is None or position.rendered is None:
+            return None
+        image_path = _save_image_bytes(
+            image_dir, f"word-figure-{key}", position.rendered, ".png",
+            register_created_file=register_created_file, write_created_file=write_created_file,
+        )
+        saved_images[f"word-figure-{key}"] = image_path
+        drawing_indexes[key] = [image_count]
+        floating_paths.append(image_path)
+        floating_indexes.append(image_count)
+        image_count += 1
+        return f"[[IMAGE:{image_path}]]"
+
+    text = _get_paragraph_rich_text(display_paragraph, render_image=render_image,
+                                    render_drawing=render_drawing if drawing_positions else None).strip()
     prefix, numbering_level = _numbering_prefix(paragraph, document, state if state is not None else {}) if text else ("", None)
     if prefix and not _has_printed_number(text):
         text = f"{prefix} {text}"
@@ -242,6 +271,7 @@ def _paragraph_record(
         "numbering_level": numbering_level,
         "floating_image_paths": list(dict.fromkeys(floating_paths)),
         **({"floating_image_indexes": floating_indexes} if floating_indexes else {}),
+        **({"word_drawing_indexes": drawing_indexes} if drawing_indexes else {}),
         "images_in_text_order": True,
         "parse_warnings": warnings,
     }
@@ -338,11 +368,17 @@ def _image_relationship_id(element) -> str | None:
     return None
 
 
-def _get_paragraph_rich_text(paragraph, *, render_image: Callable | None = None) -> str:
+def _get_paragraph_rich_text(paragraph, *, render_image: Callable | None = None,
+                             render_drawing: Callable | None = None) -> str:
     parts = []
 
     def traverse(element):
         local_name = _local_name(element)
+        if render_drawing is not None and element.tag in (qn("wp:anchor"), qn("wp:inline")):
+            marker = render_drawing(element)
+            if marker is not None:
+                parts.append(marker)
+                return
 
         if element.tag == qn("w:r"):
             run = Run(element, paragraph)
@@ -665,8 +701,16 @@ def _save_related_image(
             picture_image.save(output, format="PNG")
             blob = output.getvalue()
             suffix = ".png"
+    saved_images[cache_key] = _save_image_bytes(
+        image_dir, relationship_id, bytes(blob), suffix,
+        register_created_file=register_created_file, write_created_file=write_created_file,
+    )
+    return saved_images[cache_key]
+
+
+def _save_image_bytes(image_dir, name, blob, suffix, *, register_created_file, write_created_file):
     digest = hashlib.sha1(blob).hexdigest()[:12]
-    output_path = image_dir / f"{relationship_id}_{digest}{suffix}"
+    output_path = image_dir / f"{name}_{digest}{suffix}"
     if write_created_file is not None:
         write_created_file(output_path, bytes(blob))
     else:
@@ -677,8 +721,7 @@ def _save_related_image(
             from backend.files.storage_ledger import track_storage_files
             with track_storage_files(output_path):
                 output_path.write_bytes(blob)
-    saved_images[cache_key] = str(output_path)
-    return saved_images[cache_key]
+    return str(output_path)
 
 
 def _image_output_dir(

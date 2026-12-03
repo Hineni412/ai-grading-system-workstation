@@ -121,6 +121,7 @@ const generationJob = computed(() => {
 })
 const configJobActive = computed(() => generationJob.value !== null
   && !['succeeded', 'failed', 'cancelled'].includes(generationJob.value.status))
+const scoringJobActive = computed(() => configJobActive.value && generationJob.value?.result.classification_running !== true)
 // A suspended tab or a silently stalled event stream can miss the terminal update.
 watch(() => configJobActive.value ? generationJob.value : null, (job, _, onCleanup) => {
   if (!job) return
@@ -138,7 +139,7 @@ const editorLoadError = ref(false)
 const reloadingLatestEditor = ref(false)
 const latestEditorLoadError = ref(false)
 const editorReloadPending = computed(() => editorRefreshing.value || editorLoadError.value || reloadingLatestEditor.value)
-const editorLocked = computed(() => configJobActive.value || submissionPending.value || editorRefreshing.value || editorLoadError.value)
+const editorLocked = computed(() => scoringJobActive.value || submissionPending.value || editorRefreshing.value || editorLoadError.value)
 const inlineRegenerationJob = computed(() => inlineRegenerationJobId.value === null
   ? null
   : jobStore.jobs[inlineRegenerationJobId.value] ?? null)
@@ -406,7 +407,7 @@ async function confirmSourceUpload(): Promise<boolean> {
 }
 
 async function saveEditor(): Promise<void> {
-  if (configJobActive.value || editorReloadPending.value
+  if (scoringJobActive.value || editorReloadPending.value
     || (!configStore.hasPendingEditorSave && (!saveNeeded.value || saveBlocked.value))) return
   await configStore.saveEditorChanges(props.editorSaver, props.editorLoader)
 }

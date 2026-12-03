@@ -188,7 +188,7 @@ def _check_pdf_answer_reuse(db, bank_ids, prepared, *, text_inputs=()):
     answer.paste("white", (0, 0, answer.width, answer.height))
     ImageDraw.Draw(answer).text((1, 1), "38", fill="black")
     blocked = reuse_with(answer)
-    assert isinstance(blocked, DeferredAnalysisFailure) and blocked.category == "duplicate_analysis_missing"
+    assert isinstance(blocked, DeferredAnalysisFailure) and blocked.category == "duplicate_content_uncertain"
     assert isinstance(reuse_with(None), DeferredAnalysisFailure)
     for modern, ref, can_reuse, second_cell_changed in text_inputs:
         second = next(b for b in modern.confirmed_blocks if b["question_id"] == "Q2")
@@ -476,6 +476,72 @@ def _check_subpart_material(client, session_id, monkeypatch):
                     assert any(b-r > 80 for r, g, b in pixels) == (i == 1)
 
     _check_scored_formula_order(client, session_id, monkeypatch)
+
+
+def _check_word_floating_ownership(client, session_url, tmp_path, monkeypatch):
+    from io import BytesIO
+
+    import fitz
+    from docx import Document
+    from PIL import Image, ImageDraw
+
+    from question_bank.document_pipeline.word_renderer import add_floating_picture
+
+    picture = tmp_path / "TEST-word-ownership.png"
+    image = Image.new("RGB", (120, 64), "white")
+    ImageDraw.Draw(image).polygon([(4, 60), (70, 3), (115, 60)], outline="black", width=3)
+    image.save(picture)
+
+    def upload(*, shared):
+        doc = Document()
+        if shared:
+            doc.add_paragraph("第1、2题共用下图。")
+        first = "1. 如图，求三角形的面积。" if shared else "1. 计算三加五的值。"
+        second = "2. 如图，求三角形的周长。"
+        third = "3. 写出九的平方根。"
+        assert add_floating_picture(doc.add_paragraph(first), picture, width_inches=.85)
+        doc.add_paragraph(second)
+        doc.add_paragraph(third)
+        source = BytesIO()
+        doc.save(source)
+
+        def marked_pdf(_doc, drawings, _composite):
+            key, = drawings
+            with fitz.open() as pdf:
+                page = pdf.new_page(width=612, height=792)
+                page.insert_text((44, 92), first, fontsize=11, fontname="china-s")
+                x = 44 if shared else 324
+                page.insert_text((x, 185 if shared else 94), second, fontsize=11, fontname="china-s")
+                page.insert_text((x, 253 if shared else 160), third, fontsize=11, fontname="china-s")
+                if shared:
+                    page.insert_text((44, 67), "第1、2题共用下图。", fontsize=11, fontname="china-s")
+                    box = fitz.Rect(280, 120, 341, 152)
+                else:
+                    top = page.search_for("2.")[0].y0 - 2.4
+                    box = fitz.Rect(465, top, 526, top + 32)
+                page.insert_image(box, filename=str(picture))
+                page.insert_link({"kind": fitz.LINK_URI, "from": box,
+                                  "uri": f"https://word-layout.invalid/drawing/{key}"})
+                return pdf.tobytes()
+
+        with monkeypatch.context() as office:
+            office.setattr("question_bank.parsers.word_layout._marked_pdf", marked_pdf)
+            response = client.post(f"{session_url}/config/sources", content=source.getvalue(),
+                                   headers={"x-upload-filename": "TEST-word-ownership.docx"})
+        assert response.status_code == 201, response.text
+        reopened = client.get(f"{session_url}/config/sources/active")
+        assert reopened.json() == response.json()
+        return reopened.json()
+
+    shared = upload(shared=True)
+    candidate, = shared["ambiguous_assets"]
+    assert (candidate["previous_question_id"], candidate["next_question_id"]) == ("Q1", "Q2")
+    assert not any(q["has_question_asset"] for q in shared["questions"])
+    assert any("共用配图" in warning for q in shared["questions"] for warning in q["parse_warnings"])
+
+    columns = upload(shared=False)
+    assert columns["ambiguous_assets"] == []
+    assert [q["question_id"] for q in columns["questions"] if q["has_question_asset"]] == ["Q2"]
 
 
 def _check_scored_formula_order(client, session_id, monkeypatch):
@@ -1282,10 +1348,12 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         legacy_template_content_hash,
     )
     from backend.api.dependencies import get_templates_dir
+    from question_bank.database.schema import initialize_database
 
     templates_dir = tmp_path / "templates"
     monkeypatch.setitem(client.app.dependency_overrides, get_templates_dir, lambda: templates_dir)
     monkeypatch.setattr(path_manager.get_path_manager(), "_data_root", tmp_path)
+    initialize_database(tmp_path / "databases" / "question_bank.db")
     session_url = f"/api/sessions/{session_id}"
     draft_file = templates_dir / f"session_{session_id}" / "region_draft.json"
     upload_headers = {"Content-Type": "application/pdf", "X-Upload-Filename": "TEST-template.pdf"}
@@ -2025,6 +2093,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     unchanged = client.get(f"{session_url}/config/sources/{request['source_id']}/word-material-comparison")
     assert unchanged.status_code == 200 and unchanged.json()["moves"] == []
     assert unchanged.json()["warnings"] == ["Q2 的原卷重拆题面仍缺题图。", "Q3 的原卷重拆题面仍缺表格。"]
+    _check_word_floating_ownership(client, session_url, tmp_path, monkeypatch)
 
 
 def _seed_linked_editor_evidence(client, db, tmp_path):
@@ -2975,15 +3044,20 @@ def _exam_flow__b_reply(kind, kwargs, prompt):
 
 def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         tmp_path: Path, monkeypatch):
-    """Failed A batch -> retry -> B gap blocks -> free resume -> paid resume."""
+    """Recover analysis and classification around a published exam and a manual scoring draft."""
     from backend.jobs import knowledge_link_job
     from backend.jobs import config_generation as generation
     from backend.llm.errors import LLMRequestDeferred
     from question_bank.training_criteria.repository import AnalysisResponseArchive
     from question_bank.database.schema import connect
+    from question_bank.models.tag_schema import predicted_pattern_categories
     from question_bank.services.intake_classification import markers
+    from question_bank.training_criteria.analysis import QuestionAnalysisInput, receive_analysis_results
 
     state = {'a': 0, 'regenerate': False}
+    clear_exam_result = QuestionAnalysisInput.clear_exam_result
+    monkeypatch.setattr(QuestionAnalysisInput, "clear_exam_result",
+                        lambda q: clear_exam_result(q) if state.get("short") else "")
     gap_ids = {1, 9}
     send_link_request = knowledge_link_job._send_link_request
 
@@ -2998,6 +3072,29 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         if kind == 'A':
             state['a'] += 1
             questions = prompt['questions']
+            if state.get("short"):
+                assert "evidence_examples" not in prompt
+                results = []
+                response_schema = (kwargs.get("kwargs") or kwargs)["text"]["format"]["schema"]
+                sent_schema = response_schema["properties"]["results"]["items"]
+                for question in questions:
+                    qid = question["question_id"]
+                    assert question["source_result"] == "B"
+                    item = _exam_flow__a_item(qid)
+                    tags = item["tag_analysis"]
+                    features = tags["part_features"][0]
+                    results.append({
+                        "question_id": qid, "canonical_answer": "ｂ", "reference_assessment": "consistent",
+                        "reference_assessment_reason": "与参考答案一致",
+                        "question_type_labels": {"primary_type_id": "", "secondary_type_ids": [], "reason": "合成分类"},
+                        "tag_analysis": {**{k: v for k, v in tags.items()
+                                            if k not in {"special_type_tags", "proposed_tags", "part_features"}},
+                                         "part_features": {k: v for k, v in features.items() if k != "part_id"}},
+                    })
+                assert not {"solution_evidence", "question_type_suggestion", "essay_tasks"} & sent_schema["properties"].keys()
+                state["short_schema"] = response_schema
+                state["short_reply"] = results[0]
+                return json.dumps({"results": results})
             if all(q['question_id'] in {7, 8} and q.get('repair_context') for q in questions):
                 from copy import deepcopy
                 corrected = []
@@ -3149,8 +3246,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     manager.wait(retry_job.id, timeout=120)
     assert [[q['question_id'] for q in call['prompt']['questions']] for call in calls[before_dependency_repair:]
             if call['kind'] == 'A'] == [[7, 8]]
-    blocked = manager.get(retry_job.id).result
-    assert blocked.get('exam_intake_complete') is False
+    completed_analysis = manager.get(retry_job.id)
+    blocked = completed_analysis.result
+    assert blocked.get('exam_intake_complete') is False, (completed_analysis.error, blocked)
+    assert blocked["config_saved"] and not blocked.get("scoring_draft_available")
+    scoring_revision = client.get(f"/api/sessions/{session_id}/config/editor").json()["revision"]
     plan = blocked.get('intake_link_plan')
     assert plan and int(plan.get('request_limit') or 0) >= 1
     assert set(blocked['exam_intake_failed_source_refs']) == {'Q1', 'Q9'}
@@ -3158,11 +3258,8 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert state['lost_resends'] == 1 and not blocked.get('intake_uncertain_link_question_ids')
     states_url = f"/api/sessions/{session_id}/config/generation-jobs"
     blocked_states = client.get(f"{states_url}/{retry_job.id}/question-states").json()["questions"]
-    assert blocked["scoring_draft_available"]
     assert {item["question_id"] for item in blocked_states
             if item["reason"] == "classification_pending" and item["state"] == "passed"} == {"Q1", "Q9"}
-    draft = client.get(f"/api/sessions/{session_id}/config/editor", params={"draft_job_id": retry_job.id})
-    assert draft.status_code == 200 and len(draft.json()["rows"]) == 10
     assert {item["question_type"] for item in blocked_states} == {"choice"}
     staged = generation.load_config_generation_input(tmp_path / "uploaded", retry_job.payload["input_id"])
     saved = generation._load_staged_generation_analysis(tmp_path / "uploaded", staged, session_id)
@@ -3180,7 +3277,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         assert not connection.execute(
             "SELECT 1 FROM question_tags WHERE question_id=1 AND tag_type='ability'").fetchone()
 
-    # Free local resume: zero model calls, still blocked, plan unchanged.
+    # Free local resume: zero model calls, same open scoring and pending plan.
     calls_before = len(calls)
     free = client.post(
         f"/api/sessions/{session_id}/config/generate/retry",
@@ -3191,6 +3288,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     free_result = manager.get(free_job.id).result
     assert len(calls) == calls_before
     assert free_result.get('exam_intake_complete') is False
+    assert free_result["config_saved"]
     assert free_result.get('intake_link_plan')
 
     # A mismatched authorization is rejected with 409.
@@ -3209,7 +3307,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     def stop_before_publish(**_kwargs):
         raise OSError("TEST-publication-interrupted")
 
-    monkeypatch.setattr(generation, "_publish_config_generation", stop_before_publish)
+    monkeypatch.setattr(generation, "_publish_config_generation", lambda **_: pytest.fail("补分类重新发布了评分依据"))
     monkeypatch.setattr(knowledge_link_job, "_send_link_request", send_link_request)
     actual_receive = intake_classification.apply_completion
     received_questions = set()
@@ -3271,10 +3369,15 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         assert markers(connection, [1])[1][('ability', '')]['state'] == 'reviewed_empty'
         assert not connection.execute(
             "SELECT 1 FROM question_tags WHERE question_id=1 AND tag_type='ability'").fetchone()
-    assert completed.status == "failed" and completed.result["outcome"] == "complete"
-    assert not completed.result.get("config_saved")
-
+    assert completed.status == "succeeded" and completed.result["outcome"] == "complete"
+    assert completed.result["config_saved"]
+    assert client.get(f"/api/sessions/{session_id}/config/editor").json()["revision"] == scoring_revision
     monkeypatch.setattr(generation, "_publish_config_generation", real_publish)
+    reopened_states = client.get(f"{states_url}/{received_job_id}/question-states").json()["questions"]
+    assert [(item["question_id"], item["state"], item["question_type"]) for item in reopened_states] == [
+        (f"Q{index}", "passed", "choice") for index in range(1, 11)
+    ]
+    assert reopened_states == completed.result["questions"]
     finalizer = generation._refresh_mapping_and_finalize_job
 
     def stop_after_binding(*, store, job_id, **_kwargs):
@@ -3282,35 +3385,6 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         assert running.status == "running" and running.stage == "config_mapping"
         assert running.result["config_saved"] is True
         raise OSError("TEST-stop-after-config-binding")
-
-    monkeypatch.setattr(generation, "_refresh_mapping_and_finalize_job", stop_after_binding)
-    calls_before_publish = len(calls)
-    publication = client.post(
-        f"/api/sessions/{session_id}/config/generate/retry",
-        json={"source_job_id": received_job_id, "local_only": True},
-    )
-    assert publication.status_code == 202, publication.text
-    published_id = publication.json()["id"]
-    manager.wait(published_id, timeout=120)
-    assert len(calls) == calls_before_publish
-    bound = manager.get(published_id)
-    assert bound.status == "failed" and bound.stage == "config_mapping"
-    assert bound.result["config_saved"] is True
-    assert bound.error == "TEST-stop-after-config-binding"
-
-    monkeypatch.setattr(generation, "_refresh_mapping_and_finalize_job", finalizer)
-    restarted_manager = JobManager(manager.store, interrupted_input_root=tmp_path / "uploaded")
-    settled = restarted_manager.get(published_id)
-    assert settled.status == "succeeded", settled.error
-    assert settled.result["mapping_status"] == "not_present"
-    assert settled.result["config_saved"] is True
-    assert len(calls) == calls_before_publish
-    reopened_states = client.get(f"{states_url}/{published_id}/question-states").json()["questions"]
-    assert [(item["question_id"], item["state"], item["question_type"]) for item in reopened_states] == [
-        (f"Q{index}", "passed", "choice") for index in range(1, 11)
-    ]
-    assert reopened_states == settled.result["questions"]
-    restarted_manager.shutdown()
 
     from backend.config_workspace.publish import load_editor_config
     loaded = load_editor_config(db, session_id)
@@ -3333,12 +3407,13 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     )
     request.pop("link_authorization")
     intake = generation._run_exam_paper_intake
+    classify = generation._classify_exam_paper_intake
 
     def stop_before_target_intake(**_kwargs):
         raise OSError("TEST-target-analysis-saved-before-intake")
 
     def stop_after_target_intake(**kwargs):
-        result = intake(**kwargs)
+        result = classify(**kwargs)
         assert result["complete"], result
         raise OSError("TEST-target-analysis-saved-before-publication-checkpoint")
 
@@ -3382,7 +3457,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert adopted["evidence"]["auxiliary_rules"] == saved_evidence["auxiliary_rules"]
     assert adopted["evidence_version_id"] != old_q1["source_evidence_version_id"]
 
-    monkeypatch.setattr(generation, "_run_exam_paper_intake", stop_after_target_intake)
+    monkeypatch.setattr(generation, "_classify_exam_paper_intake", stop_after_target_intake)
     calls_before_target_links = len(calls)
     plan = partial.result["intake_link_plan"]
     assert plan["question_count"] == 1
@@ -3405,7 +3480,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert interrupted.error == "TEST-target-analysis-saved-before-publication-checkpoint", interrupted.error
     assert load_snapshot(upload_config_dir, session_id) == original
 
-    monkeypatch.setattr(generation, "_run_exam_paper_intake", intake)
+    monkeypatch.setattr(generation, "_classify_exam_paper_intake", classify)
     monkeypatch.setattr(generation, "_publish_config_generation", stop_before_publish)
     calls_before_target_publish = len(calls)
     target_candidate = client.post(
@@ -3426,6 +3501,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert latest.status_code == 200 and latest.json()["id"] == target_candidate_id
 
     monkeypatch.setattr(generation, "_publish_config_generation", real_publish)
+    monkeypatch.setattr(generation, "_refresh_mapping_and_finalize_job", stop_after_binding)
     monkeypatch.setattr(generation, "_run_exam_paper_intake", lambda **_kwargs:
                         pytest.fail("complete targeted candidate must only publish"))
     published_target = client.post(
@@ -3436,9 +3512,18 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     published_target_id = published_target.json()["id"]
     manager.wait(published_target_id, timeout=120)
     assert len(calls) == calls_before_target_publish
-    regenerated = manager.get(published_target_id)
-    assert regenerated.status == "succeeded", (regenerated.error, regenerated.result)
-    assert regenerated.result.get("config_saved") is True, regenerated.result
+    bound = manager.get(published_target_id)
+    assert bound.status == "failed" and bound.stage == "config_mapping"
+    assert bound.result["config_saved"] is True and bound.error == "TEST-stop-after-config-binding"
+    monkeypatch.setattr(generation, "_refresh_mapping_and_finalize_job", finalizer)
+    restarted_manager = JobManager(manager.store, interrupted_input_root=tmp_path / "uploaded")
+    try:
+        regenerated = restarted_manager.get(published_target_id)
+        assert regenerated.status == "succeeded", (regenerated.error, regenerated.result)
+        assert regenerated.result["mapping_status"] == "not_present"
+        assert regenerated.result["config_saved"] is True
+    finally:
+        restarted_manager.shutdown()
     after_target = client.get(f"{states_url}/{published_target_id}/question-states").json()["questions"]
     assert [item for item in after_target if item["question_id"] != "Q1"] == reopened_states[1:]
 
@@ -3461,6 +3546,18 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     # A short ordinary paper can reuse one question and reanalyse only the
     # other one, then publish teacher scores even with classification pending.
     from backend.config_workspace.drafts import create_session_draft
+    from threading import Event
+
+    state["short"] = True
+    waiting_for_links = Event()
+    release_links = Event()
+
+    def hold_short_link_reply(context, gateway, request, summary, **options):
+        waiting_for_links.set()
+        assert release_links.wait(25), "等待教师保存合成赋分超时"
+        return send_link_request(context, gateway, request, summary, **options)
+
+    monkeypatch.setattr(knowledge_link_job, "_send_link_request", hold_short_link_reply)
     monkeypatch.setattr(generation, "_run_exam_paper_intake", intake)
     short_id = create_session_draft(db.sessions, upload_config_dir, name="TEST-short-manual",
                                     curriculum_volume_id=request["curriculum_volume_id"])
@@ -3470,36 +3567,181 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     monkeypatch.setattr(generation, "reusable_same_question_analysis",
         lambda *args, **kwargs: None if kwargs["target_question"].question_id == 2 else reusable(*args, **kwargs))
     before = len(calls)
-    created = client.post(url + "/generate-from-source", json={
+    short_request = {
         "source_id": short_source.source_id, "source_revision": short_source.source_revision,
         "sync_to_question_bank": True, "curriculum_volume_id": request["curriculum_volume_id"],
+    }
+    preview = client.post(url + "/generation-preview", json=short_request)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["duplicate_reanalysis_question_ids"] == ["Q2"]
+    stale = client.post(url + "/generate-from-source", json={**short_request, "reanalyze_duplicate_ids": ["Q1", "Q2"]})
+    assert stale.status_code == 409 and len(calls) == before
+    created = client.post(url + "/generate-from-source", json={
+        **short_request, "reanalyze_duplicate_ids": ["Q2"],
+        "link_authorization": {**preview.json()["link_plan"], "confirmed": True},
     })
     assert created.status_code == 202, created.text
-    first = created.json()["id"]
-    manager.wait(first, timeout=120)
-    assert len(calls) == before
-    assert manager.get(first).result["failed_question_ids"] == ["Q2"]
-    retry = {"source_job_id": first, "retry_question_ids": ["Q2"], "reanalyze_duplicate_ids": ["Q2"]}
-    assert client.post(url + "/generate/retry", json={**retry, "local_only": True}).status_code == 409
-    resumed = client.post(url + "/generate/retry", json=retry)
-    assert resumed.status_code == 202, resumed.text
-    short_job = resumed.json()["id"]
-    manager.wait(short_job, timeout=120)
-    result = manager.get(short_job).result
-    assert result.get("scoring_draft_available") and result["score_allocation_failed"], result
-    assert result["analysis_reused_question_ids"] == ["Q1"]
-    assert [(c["kind"], [q["question_id"] for q in c["prompt"]["questions"]]) for c in calls[before:]] == [("A", [2])]
-    draft = client.get(url + "/editor", params={"draft_job_id": short_job}).json()
-    assert not client.get(url + "/editor").json()["configured"]
-    before_save = len(calls)
-    changes = {"revision": draft["revision"], "commands": [], "edits": []}
-    assert client.put(url + "/editor", json=changes).status_code == 422
-    changes["edits"] = [{"row_id": row["row_id"], "score": i + 3} for i, row in enumerate(draft["rows"])]
-    confirmed = client.put(url + "/editor", json=changes)
-    assert confirmed.status_code == 200, confirmed.text
+    short_job = created.json()["id"]
+    try:
+        assert waiting_for_links.wait(18), manager.get(short_job)
+        result = manager.get(short_job).result
+        assert result["classification_running"] and result["scoring_draft_available"] and result["score_allocation_failed"]
+        assert result["analysis_reused_question_ids"] == ["Q1"]
+        assert [[q["question_id"] for q in c["prompt"]["questions"]]
+                for c in calls[before:] if c["kind"] == "A"] == [[2]]
+        draft = client.get(url + "/editor", params={"draft_job_id": short_job}).json()
+        assert draft["revision"] == f"scoring-draft:{short_job}"
+        assert not client.get(url + "/editor").json()["configured"]
+        changes = {"revision": draft["revision"], "commands": [], "edits": []}
+        assert client.put(url + "/editor", json=changes).status_code == 422
+        changes["edits"] = [{"row_id": row["row_id"], "score": i + 3} for i, row in enumerate(draft["rows"])]
+        confirmed = client.put(url + "/editor", json=changes)
+        assert confirmed.status_code == 200, confirmed.text
+        frozen = load_snapshot(upload_config_dir, short_id)
+        revision = client.get(url + "/editor").json()["revision"]
+    finally:
+        release_links.set()
+        manager.wait(short_job, timeout=60)
+    finished = manager.get(short_job).result
+    assert finished["config_saved"] and not finished["scoring_draft_available"]
+    assert client.get(url + "/editor").json()["revision"] == revision
+    after_links = load_snapshot(upload_config_dir, short_id)["questions"]
+    assert {ref: v["evidence"] for ref, v in after_links.items()} == {
+        ref: v["evidence"] for ref, v in frozen["questions"].items()
+    }
+    assert not frozen["questions"]["Q2"]["links"] and after_links["Q2"]["links"]
+    assert frozen["questions"]["Q2"]["evidence"]["parts"][0]["canonical_answer"] == "B"
     assert client.get(url + "/editor").json()["total_score"] == 7
     assert client.put(url + "/editor", json=changes).status_code == 409
-    assert len(calls) == before_save
+
+    prepared = ConfigSourceService(upload_config_dir).prepare_generation_input(short_source, (), "batched")
+    inputs, _ = generation.config_analysis_source_questions(
+        prepared.confirmed_blocks, prepared.question_images,
+        curriculum_volume_id=request["curriculum_volume_id"], volume={},
+    )
+    questions = [item.question for item in inputs]
+    original_reply = state["short_reply"]
+    agreed, errors, _ = receive_analysis_results(
+        {"results": [{**original_reply, "result_answer": "B"}]}, (2,),
+        output_schema=state["short_schema"], questions=questions,
+    )
+    assert not errors and agreed[2]["solution_evidence"]["parts"][0]["canonical_answer"] == "B"
+    invalid_step_reply = {
+        **original_reply,
+        "tag_analysis": {
+            **original_reply["tag_analysis"],
+            "predicted_error_patterns": [{
+                "category": predicted_pattern_categories()[0], "pattern": "漏看条件", "explanation": "合成错法",
+                "trigger_kind": "step", "trigger_value": "part-1-step-2",
+            }],
+        },
+    }
+    for reply, reason in (
+        ({**original_reply, "result_answer": "C"}, "冲突"),
+        ({**original_reply, "canonical_answer": "C"}, "参考答案"),
+        ({**original_reply, "question_id": "Q2 或 Q3"}, "题目编号"),
+        ({**original_reply, "answer": "B"}, "多出字段"),
+        (invalid_step_reply, "必须引用本题的判定点"),
+    ):
+        items, errors, _ = receive_analysis_results(
+            {"results": [reply]}, (2,), output_schema=state["short_schema"], questions=questions,
+        )
+        assert not items and reason in errors[2].detail
+
+    _check_exam_source_task_conflicts(tmp_path / "TEST-source-task-conflicts")
+
+
+def _check_exam_source_task_conflicts(tmp_path):
+    from copy import deepcopy
+    from io import BytesIO
+
+    from docx import Document
+
+    from backend.config_workspace.drafts import create_session_draft
+
+    stems_and_keys = (
+        ("计算：2＋2＝____，3＋3＝____。", "4，6"),
+        ("已知等边三角形ABC，证明角A等于角B，并写出证明过程。", "AC＝BC，所以角A＝角B。"),
+        ("尺规作图：作一条长4厘米的线段AB，并标出中点M。", "作AB并用垂直平分线确定中点M。"),
+        ("任写一组相邻偶数，填出 a＝____，b＝____。", "2，4"),
+        ("下面是示例：证明奇数相加的奇偶性。请直接写出2＋4的结果。", "6"),
+        ("选出正确说明 A. 在几何推理中，证明不用依据 B. 推理须有依据 C. 任意结论都成立 D. 无法判断", "B"),
+        ("（1）只写出2＋2的结果；（2）已知AC＝BC，证明角A等于角B。", "（1）4 （2）等边对等角。"),
+        ("根据给出的等边三角形判断角A与角B的关系。", "角A＝角B。"),
+    )
+    paper, key = Document(), Document()
+    paper.add_paragraph(f"八年级数学试卷（全卷共{len(stems_and_keys)}题）")
+    paper.add_paragraph("一、解答题")
+    key.add_paragraph("参考答案")
+    for index, (stem, answer) in enumerate(stems_and_keys, 1):
+        paper.add_paragraph(f"{index}. {stem}")
+        key.add_paragraph(f"{index}. 【答案】{answer}")
+    paper_bytes, key_bytes = BytesIO(), BytesIO()
+    paper.save(paper_bytes)
+    key.save(key_bytes)
+
+    def set_part(part, mode, answer, target, *, answer_kind="fixed"):
+        part.update(response_mode=mode, canonical_answer=answer, full_answer=target)
+        part["evidence_points"][0].update(target=target, answer_kind=answer_kind,
+            answer_anchor=answer, observable_evidence=target, justification=target, counterexamples=[])
+
+    def reply(kind, kwargs, prompt):
+        assert kind == "A", "评分要求冲突时应先停在出错题"
+        items = []
+        for question in prompt["questions"]:
+            qid = question["question_id"]
+            item = _exam_flow__a_item(qid)
+            item["question_type_labels"] = {
+                "primary_type_id": "", "secondary_type_ids": [], "reason": "合成分类"}
+            part = item["solution_evidence"]["parts"][0]
+            if qid in {4, 5, 7}:
+                item["question_type_suggestion"].update(question_type="解答题")
+            if qid == 4:
+                set_part(part, "short_answer_points", "2，4", "两个数均为偶数且相差2", answer_kind="conditions")
+            if qid == 5:
+                set_part(part, "short_answer_points", "6", "写出6")
+            if qid == 7:
+                proof = deepcopy(part)
+                part["label"], proof["label"] = "（1）", "（2）"
+                set_part(part, "short_answer_points", "4", "写出4")
+                set_part(proof, "process_required", "角A＝角B", "由AC＝BC用等边对等角得到结论")
+                proof["proof_obligations"] = ["说明两等边所对的角相等"]
+                item["solution_evidence"]["parts"].append(proof)
+                features = item["tag_analysis"]["part_features"]
+                features.append({**features[0], "part_id": "part-2"})
+            items.append(item)
+        return json.dumps({"results": items}, ensure_ascii=False)
+
+    volume = "bnu24-math-g8-upper"
+    client, db, manager, calls = _exam_intake_flow__env(tmp_path, a_reply=reply)
+    try:
+        session = create_session_draft(db.sessions, tmp_path / "uploaded", name="TEST-明确作答要求",
+                                       curriculum_volume_id=volume)
+        url = f"/api/sessions/{session}/config"
+        uploaded = client.post(url + "/sources", content=paper_bytes.getvalue() + key_bytes.getvalue(),
+            headers={"x-upload-filename": "TEST-paper.docx", "x-answer-filename": "TEST-key.docx",
+                     "x-answer-size": str(len(key_bytes.getvalue()))})
+        assert uploaded.status_code == 201, uploaded.text
+        source = uploaded.json()
+        request = {"source_id": source["source_id"], "source_revision": source["source_revision"],
+                   "curriculum_volume_id": volume, "sync_to_question_bank": True,
+                   "decisions": [{"question_id": "Q8", "excluded": False, "question_type": "proof"}]}
+        preview = client.post(url + "/generation-preview", json=request)
+        assert preview.status_code == 200, preview.text
+        started = client.post(url + "/generate-from-source", json={**request,
+            "link_authorization": {**preview.json()["link_plan"], "confirmed": True}})
+        assert started.status_code == 202, started.text
+        job_id = started.json()["id"]
+        manager.wait(job_id, timeout=30)
+        result = manager.get(job_id).result
+        assert result["failed_question_ids"] == ["Q1", "Q2", "Q3", "Q8"], result
+        errors = {entry["question_ids"][0]: entry["error"] for entry in result["failed_batches"]}
+        assert "每个空" in errors["Q1"] and "过程判定点" in errors["Q2"] and "作图判定点" in errors["Q3"]
+        assert [q["question_id"] for q in result["questions"] if q["state"] == "passed"] == ["Q4", "Q5", "Q6", "Q7"]
+        assert sorted(q["question_id"] for call in calls for q in call["prompt"]["questions"]) == list(range(1, 9))
+        assert client.get(url + "/editor", params={"draft_job_id": job_id}).status_code == 409
+    finally:
+        manager.shutdown()
 
 
 def test_stale_job_cannot_overwrite_a_newer_sync_owner(editor_env, monkeypatch):

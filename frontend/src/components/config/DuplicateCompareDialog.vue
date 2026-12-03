@@ -227,11 +227,7 @@ function decideBankAnswer(): void {
               </template>
               <template v-else>
                 <template v-if="item.kind === 'exact_needs_analysis'">
-                  <button
-                    type="button"
-                    class="dup-compare__action"
-                    @click="decideBankMatch('reanalyze')"
-                  >重新分析这道题</button>
+                  <span class="dup-compare__action-note">补做评分资料的题号在费用确认处一起核对。</span>
                 </template>
                 <template v-else-if="item.kind === 'image_uncertain'">
                   <button

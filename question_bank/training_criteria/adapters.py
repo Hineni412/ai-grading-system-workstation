@@ -1464,7 +1464,11 @@ def _combined_prompt(
 ) -> list[dict[str, Any]]:
     item_schema = output_schema["properties"]["results"]["items"]
     variants = [option["properties"] for option in item_schema.get("anyOf", [item_schema])]
-    output_fields = next((fields for fields in variants if "dependencies" not in fields), {})
+    regular_fields = [fields for fields in variants if "dependencies" not in fields]
+    output_fields = next((fields for fields in regular_fields if "result_answer" not in fields),
+                         regular_fields[0] if regular_fields else {})
+    compact_ids = {qid for fields in variants if "result_answer" in fields
+                   for qid in fields["question_id"]["enum"]}
     dependency_choices = {
         qid: {step: rule["items"].get("enum", []) for step, rule in fields["dependencies"]["properties"].items()}
         for fields in variants if "dependencies" in fields for qid in fields["question_id"]["enum"]
@@ -1499,6 +1503,16 @@ def _combined_prompt(
             "本小问前面的哪些步骤，从该步提供的编号中选取。直接使用题设或独立完成时返回空数组。"
             "原有引用正确的部分要保留，不要为通过检查而删去真实依据。"
         )
+    if compact_ids:
+        instructions += (
+            "带 source_result 的题按精简格式：先独立核对唯一的选项或这一空的完整答案。"
+            "一致时 result_answer 原样填写 source_result，reference_assessment 填 consistent；"
+            "有冲突或无法判断时分别填 conflict 或 insufficient，并说明原因。"
+            "填空的 accepted_forms 只写可以替代该完整结果的等价写法，没有则留空。"
+            "part_features 用一个对象给出本题难度特征，省去 part_id。"
+            "只按该题格式返回，不输出解答过程、扣分规则、判定点、解答任务或题型建议。"
+            "选择题的错法可按真实错误选项写；填空用 wrong_answer 或 observation。"
+        )
     if "tag_analysis" in output_fields:
         instructions += (
             "tag_analysis 的 method_tags、thought_tags、ability_tags、"
@@ -1508,10 +1522,6 @@ def _combined_prompt(
             f"{ABILITY_TAG_INSTRUCTIONS}其他维度没有依据时也留空。"
             "不再输出整题知识点、前置知识、易错点、章与小节归属、学生层次、教学阶段与 "
             "canonical_knowledge_id：题目知识点与前置知识归属全部由判定点关联派生。"
-            "有依据的新标签放在 proposed_tags，每字段最多1个，之后由教师确认。"
-            "解答题的 special_type 子类（画图/计算/证明）按题目要求学生产出的形式"
-            "重新判定，不因题干出现“求证”等字样就标“证明”；并判断是否属于"
-            "“综合与实践”考法。"
             "tag_analysis.predicted_error_patterns：选择题必须逐一分析题干真实出现的每个"
             "错误选项，每个错误选项各写一条 option 触发，正确选项不写；非选择题预测"
             "0–3 种最可能的具体错法。category 只能取 7 个错误大类之一"
@@ -1521,9 +1531,7 @@ def _combined_prompt(
             "学生真实心理过程或人数；trigger_kind 只能取 option、wrong_answer、step、observation，"
             "trigger_value 对应填选项字母、错误答案、出错判定点编号或空串（observation 时留空）。"
             "拿不准就留空，不要硬凑。"
-            f"step 触发须引用{point_id_source}。"
-            f"tag_analysis.part_features 逐小问评估难度特征：part_id 必须与 "
-            f"{part_id_source}完全一致；每问按序给 solo"
+            "tag_analysis.part_features 的难度特征包括 solo"
             "（1 单点/2 多点/3 关联/4 拓展抽象）、reasoning（0 直接识别或代公式/"
             "1 三步以内推理或转化/2 超过三步或多次连续转化）、computation"
             "（0 无或口算/1 常规数值或简单符号运算/2 复杂符号运算）、context"
@@ -1536,6 +1544,12 @@ def _combined_prompt(
             "多小问逐问评估，不把一问难度复制给其余问。"
             "只报告逐小问难度特征；整题难度由程序使用统一公式计算。"
         )
+        if "result_answer" not in output_fields:
+            instructions += (
+                "完整格式题的有依据新标签放在 proposed_tags，每字段最多1个。"
+                "解答题的 special_type 子类按学生实际产出的形式判定，另判断是否属于综合与实践。"
+                f"step 触发须引用{point_id_source}。逐小问难度的 part_id 必须与{part_id_source}完全一致。"
+            )
     instructions += (
         "按 trust_level 对待 reference_solution：teacher_confirmed 是教师确认依据；"
         "source_extracted 是未确认参考，可能不完整或自相矛盾，应以题干、配图和数学推理"
@@ -1646,6 +1660,15 @@ def _combined_prompt(
             continue
         context = item.tagging_context.to_dict()
         material = model_question_material(item)
+        if item.question_id in compact_ids:
+            questions.append({
+                "question_id": item.question_id, "source_result": item.clear_exam_result(),
+                "question": material, "reference_solution": dict(item.reference_solution),
+                "candidate_contract": _prompt_candidate_contract(
+                    item.taxonomy_contract, include_knowledge=False, include_tags=True,
+                ),
+            })
+            continue
         context.update({key: value for key, value in material.items() if key != "image_refs"})
         context.pop("existing_tags", None)
         context.pop("existing_tags_by_dimension", None)
@@ -1761,6 +1784,8 @@ def _combined_prompt(
     }
     if include_evidence:
         task_payload["prompt_version"] = "combined-v15"
+    elif compact_ids:
+        task_payload["prompt_version"] = "exam-result-v1"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
         task_payload["prompt_version"] = "combined-v7-candidate-tables"
     if single_catalog:

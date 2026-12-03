@@ -54,7 +54,8 @@ def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_c
     from question_bank.parsers.word_rich_content import map_rich_content_by_number, partition_ambiguous_floating_images
 
     extracted = import_docx(io.BytesIO(file_bytes), source_name="answer.docx",
-        asset_root=asset_root, asset_root_is_output_dir=True, answer_document=True, write_created_file=write_created_file)
+        asset_root=asset_root, asset_root_is_output_dir=True, answer_document=True, use_page_layout=True,
+        write_created_file=write_created_file)
     paragraphs, candidates = partition_ambiguous_floating_images(split_word_question_paragraphs(extracted.rich_paragraphs))
     answers = map_rich_content_by_number(paragraphs, source_file="answer.docx", answer_document=True)["answer"]
     numbers = {question_number_key(str(b["question_id"]).lstrip("Qq")) for b in paper_blocks}
@@ -209,6 +210,7 @@ def _extract_rich_question_blocks(
         source_name=source_path,
         asset_root=asset_root,
         asset_root_is_output_dir=write_created_file is not None,
+        use_page_layout=True,
         register_created_file=register_created_file,
         write_created_file=(
             controlled_writer if write_created_file is not None else None

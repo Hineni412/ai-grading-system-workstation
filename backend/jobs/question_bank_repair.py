@@ -20,11 +20,12 @@ from .manager import JobCancellationRequested, JobContext
 def run_missing_link_requests(*, context: JobContext, question_bank_db_path: Path,
         data_root: Path, link_runner: Callable, link_gateway_factory: Callable,
         taxonomy_governance: Any, items, link_ids: list[int],
-        authorization: dict[str, Any], source_materials=None) -> dict[str, Any]:
+        authorization: dict[str, Any], source_materials=None, expected_versions=None) -> dict[str, Any]:
     """Send the B missing-links batches for the selected question ids."""
     link_bound = link_request_bound((item for item in items if item['id'] in link_ids),
         uncertain_ids=set(authorization.get('uncertain_question_ids') or ()))
     child = replace(context, payload={'question_ids': link_ids, 'mode': 'missing_links',
+        **({"expected_evidence_versions": expected_versions} if expected_versions else {}),
         'authorization': {**authorization,
             'request_limit': min(link_bound, int(authorization.get('request_limit', link_bound)))}})
     return link_runner(context=child, question_bank_db_path=question_bank_db_path,

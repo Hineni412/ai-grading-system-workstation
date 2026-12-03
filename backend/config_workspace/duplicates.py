@@ -31,7 +31,7 @@ _SAME_SESSION_REASON = "题库中的相同题目来自本场考试此前的入�
 
 _REASON_BY_KIND = {
     "exact_reusable": "题库已有相同题目，生成时将复用已有分析，不调用 AI。",
-    "exact_needs_analysis": "题库已有同题，但旧分析无法复用。请在本题选择按本卷材料重新分析，确认本次费用后发送。",
+    "exact_needs_analysis": "题库已有同题。旧评分资料需补做时，会列入本次费用确认。",
     "image_uncertain": "题库存在相同题干的带图题，图片内容需人工核对。",
     "answer_conflict": "参考答案与题库候选不同。请先对照题目，确认是否为同一题。",
     "same_session": _SAME_SESSION_REASON,

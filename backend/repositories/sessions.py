@@ -271,7 +271,7 @@ class SessionRepository:
         ).fetchone()
         return dict(row) if row else None
 
-    def session_active_work_counts(self, session_id: int) -> dict[str, int]:
+    def session_active_work_counts(self, session_id: int, *, allow_exam_classification: bool = False) -> dict[str, int]:
         active_grading_runs = int(
             self.session.connection.execute(
                 """
@@ -292,8 +292,11 @@ class SessionRepository:
                   AND json_valid(payload_json) = 1
                   AND json_type(payload_json, '$.session_id') IN ('integer', 'text')
                   AND CAST(json_extract(payload_json, '$.session_id') AS TEXT) = ?
+                  AND NOT (? AND job_type = 'config_generation'
+                           AND (COALESCE(json_extract(result_json, '$.classification_running'), 0) = 1
+                                OR COALESCE(json_extract(payload_json, '$.classification_only'), 0) = 1))
                 """,
-                (str(int(session_id)),),
+                (str(int(session_id)), allow_exam_classification),
             ).fetchone()[0]
         )
         return {

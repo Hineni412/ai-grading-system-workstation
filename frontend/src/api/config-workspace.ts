@@ -167,6 +167,7 @@ export interface ConfigSourceDuplicates {
 
 export interface ConfigGenerationRequest {
   use_printed_scores?: boolean
+  reanalyze_duplicate_ids?: string[]
   retry_analysis_timeouts?: boolean
   retry_analysis_transient_errors?: boolean
   expected_question_count?: number
@@ -749,11 +750,16 @@ export async function fetchConfigGenerationPreview(sessionId: number, request: C
       if (!isRecord(value) || !isNonnegativeInteger(value.analysis_request_estimate)
         || typeof value.source_id !== 'string' || typeof value.source_revision !== 'string') throw new Error('分析费用预估格式不正确')
       const links = value.link_plan
+      const duplicateIds = value.duplicate_reanalysis_question_ids
+      if (!Array.isArray(duplicateIds) || !duplicateIds.every((id): id is string => typeof id === 'string' && /^Q\d+$/.test(id))) {
+        throw new Error('无法读取待重新分析的同题题号')
+      }
       if (!isRecord(links) || links.completion_version !== 1 || !isNonnegativeInteger(links.question_count)
         || !isNonnegativeInteger(links.request_limit) || !isNonnegativeInteger(links.classification_request_limit)) {
         throw new Error('补关联或查六册词表的费用预估不完整')
       }
-      return { ...plan, analysis_request_estimate: value.analysis_request_estimate, source_id: value.source_id,
+      return { ...plan, duplicate_reanalysis_question_ids: duplicateIds,
+        analysis_request_estimate: value.analysis_request_estimate, source_id: value.source_id,
         source_revision: value.source_revision, link_plan: { question_count: links.question_count,
           request_limit: links.request_limit, classification_request_limit: links.classification_request_limit,
           completion_version: 1 as const } }

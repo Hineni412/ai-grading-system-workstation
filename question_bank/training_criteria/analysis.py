@@ -9,6 +9,7 @@ import math
 import re
 import sqlite3
 import threading
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -41,6 +42,8 @@ from question_bank.parsers.type_detector import (
     source_question_tasks,
     subq_mark_labels,
 )
+from question_bank.parsers.paper_markup import strip_inline_html
+from question_bank.parsers.paper_numbering import MAIN_QUESTION_MARKER
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.contracts import QuestionSolutionEvidence
 from question_bank.solution_evidence.normalization import SourceTaskContractError, model_question_id
@@ -454,6 +457,44 @@ class QuestionAnalysisInput:
         empty_brackets = re.findall(r"[（(]\s*[）)]", text)
         blank_count = max(len(named), len(underscores) + len(empty_brackets), 1)
         return "single_blank" if blank_count == 1 else "multiple_blank"
+
+    def exam_reference_answer(self) -> str:
+        if self.answer_semantic_source != "text" or any(i.role == "answer" for i in self.images):
+            return ""
+        segments = self.reference_solution.get("source_segments") or ()
+        answers = [str(segment.get("text") or "") for segment in segments if segment.get("kind") == "answer"]
+        if len(answers) != 1:
+            return ""
+        answer = strip_inline_html(answers[0]).strip()
+        numbered = MAIN_QUESTION_MARKER.match(answer)
+        if numbered and (numbered.group("number").lstrip("0")
+                         == self.tagging_context.question_number.lstrip("Qq0")):
+            answer = answer[numbered.end():].lstrip()
+        answer = re.sub(r"^(?:【答案】|答案\s*[:：])\s*", "", answer)
+        answer = re.split(r"【(?:解析|分析|解答|详解|点评|点睛)】", answer, maxsplit=1)[0]
+        return answer.strip().rstrip("。．").strip()
+
+    def clear_exam_result(self) -> str:
+        """Read one explicit answer for an exam question with a known response shape."""
+        if self.exam_source_type is None or self.repair_context or self.semantic_source != "text":
+            return ""
+        stem = strip_inline_html(self.tagging_context.question_text)
+        if subq_mark_labels(stem) or re.search(r"证明|说明理由|写出.{0,8}过程|尺规作图", stem):
+            return ""
+        answer = self.exam_reference_answer()
+        if self.question_type_group == "single_choice":
+            if re.search(r"多项选择|不定项|multiple|多选", self.tagging_context.question_type + stem):
+                return ""
+            option = unicodedata.normalize("NFKC", answer).upper()
+            return option if re.fullmatch(r"[A-D]", option) else ""
+        if self.question_type_group != "fill_blank":
+            return ""
+        if len(re.findall(r"_{2,}|＿{2,}|　{2,}|[（(]\s*[）)]", stem)) != 1:
+            return ""
+        if (len(answer) <= 100 and re.fullmatch(r"[\w\s$\\{}().+\-−×÷/^=√π<>≤≥|]+", answer)
+                and re.search(r"\d|[a-zA-Zπ]", answer) and not re.search(r"[\u3400-\u9fff\n]", answer)):
+            return answer
+        return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -3856,9 +3897,17 @@ def combined_response_format(
             "reason": {"type": "string"},
         })
     item_schema = _output_object(item_properties)
+    compact = {}
+    if deferred_links and projection == "both" and not type_only:
+        for question in questions:
+            if question.clear_exam_result():
+                compact.setdefault(question.question_type_group, []).append(question.question_id)
+    compact_ids = {qid for group in compact.values() for qid in group}
     repairs = []
     regular_ids = []
     for question in questions:
+        if question.question_id in compact_ids:
+            continue
         choices = _dependency_repair_choices(question.repair_context)
         if not choices:
             regular_ids.append(question.question_id)
@@ -3871,12 +3920,31 @@ def combined_response_format(
                 for step, earlier in choices.items()
             }),
         }))
-    if repairs:
+    if repairs or compact:
         if regular_ids:
             item_properties["question_id"]["enum"] = regular_ids
             repairs.append(item_schema)
-        else:
+        elif not compact:
             defs.clear()
+        for kind, question_ids in compact.items():
+            fields = {
+                "question_id": {"type": "integer", "enum": question_ids},
+                "result_answer": {"type": "string", "pattern": r"\S"},
+                "reference_assessment": item_properties["reference_assessment"],
+                "reference_assessment_reason": item_properties["reference_assessment_reason"],
+                "tag_analysis": _output_object({
+                    name: rule for name, rule in item_properties["tag_analysis"]["properties"].items()
+                    if name not in {"special_type_tags", "proposed_tags", "part_features"}
+                } | {"part_features": _output_object({
+                    name: rule for name, rule in _part_features_schema()["items"]["properties"].items()
+                    if name != "part_id"
+                })}),
+            }
+            if kind == "fill_blank":
+                fields["accepted_forms"] = {"type": "array", "items": {"type": "string", "pattern": r"\S"}}
+            if "question_type_labels" in item_properties:
+                fields["question_type_labels"] = item_properties["question_type_labels"]
+            repairs.append(_output_object(fields))
         item_schema = repairs[0] if len(repairs) == 1 else {"anyOf": repairs}
     schema = _output_object({"results": {"type": "array", "items": item_schema}})
     if defs:
@@ -4200,6 +4268,56 @@ def _materialize_combined_result(
     return item
 
 
+def _exam_result_text(text: str, *, choice: bool) -> str:
+    text = text.strip()
+    if choice:
+        text = unicodedata.normalize("NFKC", text).upper()
+    return text.strip("$").strip()
+
+
+def _normalize_exam_result_alias(item: Mapping[str, Any], *, choice: bool) -> Mapping[str, Any]:
+    if "canonical_answer" not in item:
+        return item
+    normalized = dict(item)
+    alias = normalized.pop("canonical_answer")
+    if "result_answer" in normalized:
+        answer = normalized["result_answer"]
+        if (not isinstance(answer, str) or not isinstance(alias, str)
+                or _exam_result_text(answer, choice=choice) != _exam_result_text(alias, choice=choice)):
+            raise _InvalidAnalysisValues({"result_answer": "精简答复的 result_answer 与 canonical_answer 冲突。"})
+    else:
+        normalized["result_answer"] = alias
+    return normalized
+
+
+def _expand_exam_result(item: Mapping[str, Any], question: QuestionAnalysisInput) -> dict[str, Any]:
+    answer = question.clear_exam_result()
+    choice = question.question_type_group == "single_choice"
+    expected = _exam_result_text(answer, choice=choice)
+    if (not answer or item["reference_assessment"] != "consistent"
+            or _exam_result_text(item["result_answer"], choice=choice) != expected):
+        raise _InvalidAnalysisValues({"result_answer": "本卷答案与模型核对结果不一致，请核对参考答案。"})
+    equivalents = list(dict.fromkeys(value.strip() for value in item.get("accepted_forms", ())
+                                     if _exam_result_text(value, choice=choice) != expected))
+    target = "选出正确选项" if choice else "填出正确结果"
+    condition = "选项完整且正确" if choice else "结果正确或与标准答案等价"
+    tags = {**item["tag_analysis"], "special_type_tags": [], "proposed_tags": []}
+    tags["part_features"] = [{**tags["part_features"], "part_id": "part-1"}]
+    expanded = {key: value for key, value in item.items() if key not in {"result_answer", "accepted_forms"}}
+    expanded.update(tag_analysis=tags, essay_tasks=[], question_type_suggestion={
+        "question_type": "选择题" if choice else "填空题", "reason": "卷面题型与作答位置明确", "essay_subtype": None,
+    }, solution_evidence={
+        "parts": [{"label": "", "response_mode": "exact_objective", "canonical_answer": answer,
+                   "full_answer": answer, "accepted_forms": equivalents, "proof_obligations": [],
+                   "visual_requirements": [], "deduction_policy": [condition], "allow_alternative_methods": False,
+                   "evidence_points": [{"target": target, "answer_kind": "fixed", "justification": condition,
+                                        "answer_anchor": answer, "observable_evidence": answer, "depends_on": [],
+                                        "equivalent_rules": equivalents, "counterexamples": []}]}],
+        "auxiliary_rules": [], "rationale": condition, "confidence": tags["confidence"],
+    })
+    return expanded
+
+
 @dataclass(frozen=True, slots=True)
 class _RejectedAnalysisResult:
     detail: str
@@ -4378,8 +4496,8 @@ def receive_analysis_results(
 ) -> tuple[dict[int, Mapping[str, Any]], dict[int, _RejectedAnalysisResult], dict[int, str]]:
     """Assign results once, before either import or question-bank persistence.
 
-    Current requests validate with the sent schema before assigning local
-    fields. Historical returns alone use the legacy representation fixes.
+    Current requests validate with the sent schema after recognizing the
+    compact answer's known alias and before assigning local fields.
     An identifiable bad result cannot discard sibling questions.
     """
     raw = payload.get("results")
@@ -4436,9 +4554,15 @@ def receive_analysis_results(
             else:
                 if len(group) > 1:
                     raise _DuplicateMergeUnsafeError("当前格式的每道题必须只返回一次")
+                raw_item = group[0]
                 if not compact:
-                    validate_combined_output(group[0], schema, definitions=definitions, path="")
-                normalized = [_materialize_combined_result(group[0], inputs.get(question_id))]
+                    properties = schema["properties"]
+                    if "result_answer" in properties:
+                        raw_item = _normalize_exam_result_alias(raw_item, choice="accepted_forms" not in properties)
+                    validate_combined_output(raw_item, schema, definitions=definitions, path="")
+                    if question is not None and "result_answer" in properties:
+                        raw_item = _expand_exam_result(raw_item, question)
+                normalized = [_materialize_combined_result(raw_item, question)]
             items[question_id], note = _merge_duplicate_results(normalized)
             if note:
                 merge_notes[question_id] = note

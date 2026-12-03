@@ -1,10 +1,12 @@
 param(
     [string]$InputPath,
     [string]$OutputPath,
-    [switch]$BatchMode
+    [switch]$BatchMode,
+    [switch]$WordOnly
 )
 
 $ErrorActionPreference = 'Stop'
+$officePrograms = if ($WordOnly) { @('Word.Application') } else { @('kwps.Application', 'wps.Application', 'Word.Application') }
 function Convert-OfficeDocument($Application, [string]$SourcePath, [string]$DestinationPath) {
     $source = [IO.Path]::GetFullPath($SourcePath)
     $destination = [IO.Path]::GetFullPath($DestinationPath)
@@ -82,13 +84,14 @@ if ([IO.Path]::GetExtension($destination).ToLowerInvariant() -ne '.pdf') {
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
 
 $lastError = $null
-foreach ($programId in @('kwps.Application', 'wps.Application', 'Word.Application')) {
+foreach ($programId in $officePrograms) {
     $application = $null
     $document = $null
     try {
         $application = New-Object -ComObject $programId
         $application.Visible = $false
         try { $application.DisplayAlerts = 0 } catch {}
+        if ($WordOnly) { $application.AutomationSecurity = 3 }
         Convert-OfficeDocument $application $source $destination
         exit 0
     }

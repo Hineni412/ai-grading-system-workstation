@@ -344,7 +344,7 @@ def save_editor_config_and_refresh_mapping(
     mapping_refresher: Callable[[], MappingStatus] | None = None,
 ) -> tuple[LoadedEditorConfig, ConfigSaveResult]:
     with session_config_lock(Path(upload_config_dir), int(session_id)):
-        job_store.assert_config_session_idle(session_id)
+        job_store.assert_config_session_idle(session_id, allow_saved_classification=True)
         current, saved, needs_refresh = _save_editor_config_locked(
             db,
             upload_config_dir,

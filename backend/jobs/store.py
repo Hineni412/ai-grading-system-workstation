@@ -704,6 +704,7 @@ class JobStore:
                 if self._find_active_config_session_row(
                     conn,
                     session_id=session_id,
+                    allow_saved_classification=True,
                 ) is not None:
                     raise GradingSessionBusyError(
                         f"configuration work is already active for session {session_id}"
@@ -1299,6 +1300,8 @@ class JobStore:
         conn: sqlite3.Connection,
         *,
         session_id: int,
+        allow_saved_classification: bool = False,
+        scoring_parent_id: int | None = None,
     ) -> sqlite3.Row | None:
         rows = conn.execute(
             "SELECT * FROM jobs WHERE job_type = 'config_generation' "
@@ -1312,6 +1315,13 @@ class JobStore:
             if not isinstance(payload, dict):
                 continue
             if _positive_int_or_zero(payload.get("session_id")) == session_id:
+                if allow_saved_classification or scoring_parent_id == row["id"]:
+                    job = _job_record(row)
+                    if (job.result.get("classification_running") is True or payload.get("classification_only") is True) and (
+                        allow_saved_classification
+                        or (scoring_parent_id == job.id and job.result.get("scoring_draft_available") is True)
+                    ):
+                        continue
                 return row
         return None
 
@@ -1441,14 +1451,14 @@ class JobStore:
                         raise ConfigRetryAlreadySubmittedError(
                             f"retry already submitted for config generation job {source_job_id}"
                         )
+                scoring_parent_id = source_job_id if clean_payload.get("scoring_candidate_id") else None
                 if self._find_active_config_session_row(
-                    conn,
-                    session_id=session_id,
+                    conn, session_id=session_id, scoring_parent_id=scoring_parent_id,
                 ) is not None:
                     raise ConfigSessionBusyError(
                         f"configuration work is already active for session {session_id}"
                     )
-                if self._has_active_grading_session(
+                if not clean_payload.get("classification_only") and self._has_active_grading_session(
                     conn,
                     session_id=session_id,
                 ):
@@ -2014,12 +2024,13 @@ class JobStore:
             )
         return interrupted
 
-    def assert_config_session_idle(self, session_id: int) -> None:
+    def assert_config_session_idle(self, session_id: int, *, allow_saved_classification: bool = False) -> None:
         clean_session_id = _positive_int(session_id)
         with self._connect() as conn:
             if self._find_active_config_session_row(
                 conn,
                 session_id=clean_session_id,
+                allow_saved_classification=allow_saved_classification,
             ) is not None:
                 raise ConfigSessionBusyError(
                     f"configuration work is already active for session {clean_session_id}"
@@ -2097,6 +2108,7 @@ class JobStore:
                 if self._find_active_config_session_row(
                     conn,
                     session_id=clean_session_id,
+                    allow_saved_classification=preserve_question_bank_sync,
                 ) is not None:
                     raise ConfigSessionBusyError(
                         f"configuration work is already active for session {clean_session_id}"
@@ -2449,6 +2461,7 @@ class JobStore:
                 record.status != "succeeded"
                 or record.payload.get("mode") != "retry"
                 or record.result.get("outcome") != "complete"
+                or (record.result.get("classification_deferred") and record.result.get("classification_pending_source_refs"))
             ):
                 continue
             try:
@@ -2551,6 +2564,7 @@ class JobStore:
         source_paper_path: str | None = None,
         source_paper_sha256: str | None = None,
         question_bank_sync_details: dict[str, Any] | None = None,
+        scoring_parent_job_id: int | None = None,
         result: dict[str, Any],
     ) -> bool:
         clean_source_path = (
@@ -2722,8 +2736,20 @@ class JobStore:
                 if job_update.rowcount != 1:
                     conn.rollback()
                     return False
+                if scoring_parent_job_id is not None:
+                    conn.execute(
+                        "UPDATE jobs SET result_json=json_patch(result_json, ?) "
+                        "WHERE id=? AND job_type='config_generation'",
+                        (json.dumps({
+                            "config_saved": True, "scoring_draft_available": False, "outcome": "complete",
+                            "score_allocation_pending": False, "score_allocation_failed": False,
+                            "score_allocation_error": "", "score_allocation_failure_category": "",
+                        }), scoring_parent_job_id),
+                    )
                 conn.commit()
                 self.updates.publish(("job", int(job_id)))
+                if scoring_parent_job_id is not None:
+                    self.updates.publish(("job", scoring_parent_job_id))
                 return True
             except Exception:
                 conn.rollback()

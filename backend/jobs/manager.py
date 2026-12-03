@@ -484,7 +484,9 @@ class JobManager:
                 notify_storage_job_finished(self.store.db_path, job, result)
 
         try:
-            future = self._executor_for(job.job_type).submit(run)
+            executor = (self._interactive_executor if job.payload.get("scoring_candidate_id")
+                        else self._executor_for(job.job_type))
+            future = executor.submit(run)
         except Exception as exc:
             self.store.finish(job.id, "failed", "job scheduling failed")
             notify_storage_job_finished(self.store.db_path, job)

@@ -12,7 +12,14 @@ from typing import Any, Literal
 from backend.llm.errors import LLMRequestDeferred, classify_transport_error
 from question_bank.canonical_hash import canonical_hash
 from question_bank.models.tag_schema import TagAnalysis
-from question_bank.parsers.type_detector import question_type_from_rubric, split_legacy_question_type
+from question_bank.parsers.paper_markup import strip_inline_html
+from question_bank.parsers.paper_numbering import MAIN_QUESTION_MARKER
+from question_bank.parsers.type_detector import (
+    explicit_choice_labels,
+    question_type_from_rubric,
+    source_question_tasks,
+    split_legacy_question_type,
+)
 from question_bank.question_types import is_type_key
 from question_bank.services.ai_tagging_service import converge_tag_analysis
 from question_bank.solution_evidence.contracts import (
@@ -3431,6 +3438,68 @@ def _confirmed_exam_type(question: QuestionAnalysisInput) -> str | None:
     return question_type_from_rubric(question.tagging_context.question_type, include_subtype=True)
 
 
+_EXAM_WORK_REQUEST = re.compile(
+    r"(?:^|[，,；;]|并且?)\s*(?:请|试)?\s*"
+    r"(?:(?P<proof>求证|证明(?!题|了|如下|示例|过程|方法|中)|说明(?:理由|原因)"
+    r"|(?:写出|写明|给出)(?:你的|其)?(?:证明|推导|计算|解答)?过程)"
+    r"|(?P<visual>(?:尺规作图|作图|画图)\s*(?:[：:]|$)|用尺规作(?:出|一)"
+    r"|(?:在[^，,；;。！？!?]{1,16}(?:中|上))?(?:画出|绘制图形|作出(?:线段|直线|圆|图形))))"
+)
+_FIXED_CALCULATION_BLANK = re.compile(
+    r"(?:^|[：:])\s*\$?(?=[^=＝]*\d)[\d.． +＋−－×÷*/()（）-]+[=＝]\s*"
+    r"(?:_{2,}|＿{2,}|﹏{2,})[\s$。．]*$"
+)
+
+
+def _validate_exam_source_requirements(
+    question: QuestionAnalysisInput, parts: Sequence[Mapping[str, Any]],
+) -> None:
+    """Reject clear source conflicts before adopting the returned scoring evidence."""
+    confirmed = _confirmed_exam_type(question)
+    if confirmed in {"选择题", "多选题"}:
+        return
+
+    requirements = {"proof"} if confirmed == "解答题（证明）" else set()
+    if question.semantic_source == "text":
+        stem = strip_inline_html(question.tagging_context.question_text).strip()
+        marker = MAIN_QUESTION_MARKER.match(stem)
+        tasks = source_question_tasks(stem[marker.end():] if marker else stem)
+        for task in tasks:
+            if len(explicit_choice_labels(task.text)) >= 2:
+                continue
+            final = re.split(r"[。！？!?\n]+", task.text.rstrip("。！？!?\n "))[-1]
+            if not re.search(r"例如|(?:示例|例题|例)[：:]", final):
+                requirements.update(match.lastgroup for match in _EXAM_WORK_REQUEST.finditer(final))
+    else:
+        tasks = ()
+
+    if "proof" in requirements and not any(
+        part["response_mode"] == "process_required" or part["proof_obligations"] for part in parts
+    ):
+        raise ValueError("原题要求提供证明或说明过程，评分依据须保留过程判定点。")
+    if "visual" in requirements and not any(
+        part["response_mode"] == "visual_construction" or part["visual_requirements"] for part in parts
+    ):
+        raise ValueError("原题明确要求作图，评分依据须保留作图判定点。")
+
+    if len(tasks) != 1 or tasks[0].response_mode != "short_answer_points":
+        return
+    task = tasks[0]
+    blanks = task.answer_count or 0
+    if blanks < 2 or len(explicit_choice_labels(task.text)) >= 2:
+        return
+    fixed_positions = sum(bool(_FIXED_CALCULATION_BLANK.search(clause))
+                          for clause in re.split(r"[,，;；\n]", task.text))
+    if fixed_positions != blanks:
+        return
+    answers = re.split(r"\s*[、,，;；]\s*", question.exam_reference_answer())
+    if len(answers) != blanks or not all(re.fullmatch(r"[+−-]?\d+(?:[.．]\d+)?", value) for value in answers):
+        return
+    result_parts = [part for part in parts if part["response_mode"] in {"exact_objective", "short_answer_points"}]
+    if sum(len(part["evidence_points"]) for part in result_parts) < blanks:
+        raise ValueError(f"原题有 {blanks} 个独立填空，评分依据须保留每个空的结果判定点。")
+
+
 def _govern_deferred_analysis_item(
     *,
     raw_tag: object,
@@ -3516,8 +3585,10 @@ def _govern_deferred_analysis_item(
             else None
         ),
     )
+    parts = evidence_normalization.payload["parts"]
+    if exam_source:
+        _validate_exam_source_requirements(question, parts)
     if exam_source and resolved_type:
-        parts = evidence_normalization.payload["parts"]
         if effective_group == "single_choice" and (
             len(parts) != 1 or parts[0]["response_mode"] != "exact_objective"
             or len(parts[0]["evidence_points"]) != 1

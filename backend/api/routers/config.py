@@ -86,8 +86,10 @@ from backend.config_workspace.sources import (
 )
 from backend.exam_intake import session_intake_details
 from backend.jobs.config_generation import (
+    can_resume_exam_classification,
     can_resume_saved_intake,
     discard_config_generation_input,
+    exam_classification_result,
     load_config_generation_input,
     read_config_generation_draft,
     stage_config_source_generation_input,
@@ -609,11 +611,15 @@ def _load_scoring_draft(
 ) -> tuple[JobRecord, LoadedEditorConfig]:
     job = manager.get(job_id)
     if (job is None or job.job_type != "config_generation" or job.payload.get("session_id") != session["id"]
-            or job.status != "succeeded" or not job.result.get("scoring_draft_available")):
+            or not job.result.get("scoring_draft_available")):
         raise ConfigRevisionConflict("评分草稿已变化")
     draft = read_config_generation_draft(upload_config_dir, job_id)
     if not draft or not draft.get("meta", {}).get("scoring_draft"):
         raise ConfigRevisionConflict("评分草稿已更新")
+    inputs = load_config_generation_input(upload_config_dir, job.payload["input_id"])
+    if any(str(session.get(field) or "") != str(inputs.get(f"expected_{field}") or "")
+           for field in ("rubric_path", "answer_key_path")):
+        raise ConfigRevisionConflict("本场评分依据已保存或更新")
     return job, LoadedEditorConfig(session, draft, f"scoring-draft:{job_id}", True, False)
 
 
@@ -906,7 +912,9 @@ def get_latest_config_generation_job(
             "config_generation_job_not_found",
             "Config generation job not found",
         )
-    return _job_response(job)
+    response = _job_response(job)
+    response.result = exam_classification_result(job, manager.store)
+    return response
 
 
 def _config_generation_draft_has_questions(draft: Any) -> bool:
@@ -973,7 +981,7 @@ def get_config_generation_question_states(
         or int(job.payload.get("session_id") or 0) != int(session_id)
     ):
         raise ApiError(404, "config_generation_job_not_found", "Config generation job not found")
-    result = job.result
+    result = exam_classification_result(job, manager.store)
     result_questions = result.get("questions") or []
     draft = None
     if not result_questions or not all(isinstance(row, dict) and "question_type" in row for row in result_questions):
@@ -1184,16 +1192,23 @@ def _prepare_analysis_request(request, record, source_service, *, material_previ
 
 
 def _config_type_plan(*, request, session_id, source_service, db_path, data_root, prepared=None):
+    from backend.jobs.config_generation import preview_config_duplicate_reanalysis
     from question_bank.services.chapter_type_service import preview_chapter_type_plan
     if prepared is None:
         record = source_service.load_for_generation(session_id=session_id,
             source_id=request.source_id, source_revision=request.source_revision)
         prepared = _prepare_analysis_request(request, record, source_service)
     count = len(prepared.confirmed_blocks)
+    duplicate_ids = preview_config_duplicate_reanalysis(
+        prepared, [QuestionDecision(**item.model_dump(exclude_defaults=True)) for item in request.decisions],
+        bank_path=db_path, data_root=data_root, volume_id=str(request.curriculum_volume_id or ""),
+        question_ids=request.regenerate_question_ids,
+    )
     plan = preview_chapter_type_plan(db_path=db_path, data_root=data_root,
         volume_id=str(request.curriculum_volume_id or ''), pending_question_count=count)
     from question_bank.services.repair_preview import intake_link_plan
     return {**plan, 'link_plan': intake_link_plan(count),
+            'duplicate_reanalysis_question_ids': duplicate_ids,
             'analysis_request_estimate': count,
             'source_id': request.source_id, 'source_revision': request.source_revision}
 
@@ -1266,11 +1281,19 @@ def generate_session_config_from_source(
             "Config generation request is invalid",
         ) from None
 
-    if request.chapter_type_authorization is not None:
-        plan = _config_type_plan(request=request, session_id=session_id, source_service=source_service,
-            db_path=question_bank_db_path, data_root=data_root, prepared=prepared)
+    if request.chapter_type_authorization is not None or request.reanalyze_duplicate_ids is not None:
+        try:
+            plan = _config_type_plan(request=request, session_id=session_id, source_service=source_service,
+                db_path=question_bank_db_path, data_root=data_root, prepared=prepared)
+        except ConfigSourceError as exc:
+            raise _source_api_error(exc) from None
+        except (TypeError, ValueError) as exc:
+            raise ApiError(409, "duplicate_preview_changed", str(exc)) from None
+        duplicate_ids = plan.pop("duplicate_reanalysis_question_ids")
+        if request.reanalyze_duplicate_ids is not None and set(request.reanalyze_duplicate_ids) != set(duplicate_ids):
+            raise ApiError(409, "duplicate_preview_changed", "待重新分析的同题范围已变化，请重新确认费用。")
         expected = {**plan, 'confirmed': True, 'request_limit': int(plan['planned_requests'])}
-        if request.chapter_type_authorization != expected:
+        if request.chapter_type_authorization is not None and request.chapter_type_authorization != expected:
             raise ApiError(409, 'chapter_type_preview_changed', '整理题型的预计范围已变化，请重新确认费用')
     if request.link_authorization is not None:
         from question_bank.services.repair_preview import intake_link_plan
@@ -1362,6 +1385,7 @@ def generate_session_config_from_source(
                 **({"retry_analysis_timeouts": True} if request.retry_analysis_timeouts else {}),
                 **({"retry_analysis_transient_errors": True} if request.retry_analysis_transient_errors else {}),
                 "link_authorization": request.link_authorization,
+                **({"reanalyze_duplicate_ids": request.reanalyze_duplicate_ids} if request.reanalyze_duplicate_ids else {}),
                 "source_id": record.source_id,
                 "source_revision": record.source_revision,
                 "sync_to_question_bank": bool(
@@ -1404,6 +1428,7 @@ def retry_session_config_generation(
             "Config generation job not found",
             {"source_job_id": int(request.source_job_id)},
         )
+    source_result = exam_classification_result(source, manager.store)
     source_failed_batches = source.result.get("failed_batches")
     retry_failed_batches = (
         source.result.get("outcome") == "partial"
@@ -1451,7 +1476,9 @@ def retry_session_config_generation(
         and request.retry_question_ids is None
     )
     mapping_only = resume_complete_draft and source.stage == "config_mapping"
-    if not mapping_only:
+    classification_only = (not mapping_only and can_resume_exam_classification(source_result) and request.local_only
+                           and request.retry_question_ids is None and not request.confirm_uncertain_retry)
+    if not mapping_only and not classification_only:
         require_import_config_editable(db, templates_dir, session_id)
         _require_ungraded_for_generation(db, session_id)
     targeted = (
@@ -1480,6 +1507,7 @@ def retry_session_config_generation(
             or retry_score_allocation
             or resume_complete_draft
             or resume_saved_intake
+            or classification_only
         )
         or int(source.payload.get("session_id") or 0) != int(session_id)
     ):
@@ -1541,6 +1569,8 @@ def retry_session_config_generation(
     }
     if targeted:
         payload["resume_regenerate_questions"] = True
+    if classification_only:
+        payload["classification_only"] = True
     source_id = str(source.payload.get("source_id") or "").strip()
     source_revision = str(source.payload.get("source_revision") or "").strip()
     if source_id and source_revision:
@@ -1572,20 +1602,20 @@ def retry_session_config_generation(
         payload["continue_unsent"] = True
     if request.confirm_uncertain_retry:
         payload["confirm_uncertain_retry"] = True
-    if resume_saved_intake:
+    if resume_saved_intake or classification_only:
         if request.link_authorization is not None:
             from question_bank.services.repair_preview import intake_link_plan
             uncertain = request.link_authorization.get("uncertain_question_ids")
-            if uncertain is not None and (not uncertain or uncertain != source.result.get("intake_uncertain_link_question_ids")):
+            if uncertain is not None and (not uncertain or uncertain != source_result.get("intake_uncertain_link_question_ids")):
                 raise ApiError(409, "link_preview_changed", "结果未知的题目已变化，请重新核对题号")
-            pending_ids = source.result.get("intake_link_question_ids") or []
+            pending_ids = source_result.get("intake_link_question_ids") or []
             together = request.link_authorization.get("include_pending_links") is True
-            if together and not (uncertain and pending_ids and source.result.get("intake_link_plan")):
+            if together and not (uncertain and pending_ids and source_result.get("intake_link_plan")):
                 raise ApiError(409, "link_preview_changed", "续办范围已变化，请重新核对题号")
             link_ids = uncertain or pending_ids
             plan_key = "intake_uncertain_link_plan" if uncertain else "intake_link_plan"
             if (
-                not isinstance(source.result.get(plan_key), dict)
+                not isinstance(source_result.get(plan_key), dict)
                 or not isinstance(link_ids, list)
                 or not link_ids
                 or request.link_authorization

@@ -23,6 +23,7 @@ import {
 } from '../../api/question-bank'
 import {
   authorizeExamLinks,
+  duplicateReanalysisNote,
   confirmExamAnalysis,
   type ExamAnalysisPreview,
   generationConfigSaved,
@@ -289,7 +290,7 @@ const questionBankSyncState = computed(() => {
   const value = job.value?.result.question_bank_sync_state
   return typeof value === 'string' ? value : ''
 })
-const scoringDraftAvailable = computed(() => job.value?.status === 'succeeded' && job.value.result.scoring_draft_available === true && !props.importLayout)
+const scoringDraftAvailable = computed(() => job.value?.result.scoring_draft_available === true && !props.importLayout)
 const intakeBlocked = computed(() =>
   !scoringDraftAvailable.value && job.value?.result.config_saved !== true && (job.value?.result.exam_intake_complete === false
     || ['partial', 'failed', 'intake_failed'].includes(questionBankSyncState.value)),
@@ -323,9 +324,11 @@ const intakeQuestionIds = computed(() => {
   const value = job.value?.result.exam_intake_failed_question_ids
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && /^Q\d+$/.test(id)) : []
 })
-const canResumeIntake = computed(() => terminal.value && intakeBlocked.value
-  && failedBatches.value.length === 0 && generatedCount.value > 0
-  && generatedCount.value === totalQuestionCount.value && retryable.value)
+const canResumeIntake = computed(() => terminal.value && (
+  (job.value?.result.classification_deferred === true && intakeFailedSourceRefs.value.length > 0)
+  || (intakeBlocked.value && failedBatches.value.length === 0 && generatedCount.value > 0
+    && generatedCount.value === totalQuestionCount.value && retryable.value)
+))
 const legacyIntake = computed(() => canResumeIntake.value && !Array.isArray(job.value?.result.intake_question_notes))
 const intakeNotes = computed(() => {
   const rows = job.value?.result.intake_question_notes
@@ -904,6 +907,7 @@ watch(
   <DefineAnalysisFees>
     <div v-if="estimateInput" class="config-generation__fees">
       <template v-if="estimate">
+        <p v-if="estimate.duplicate_reanalysis_question_ids.length">{{ duplicateReanalysisNote(estimate.duplicate_reanalysis_question_ids, retryAnalysis ? 3 : 1) }}</p>
         <p v-if="reanalysisIds.length">按本卷重新分析 {{ reanalysisIds.join('、') }}，其他可复用题沿用已有分析。</p>
         <p>按实际请求计费，重试也可能计费。首次分析最多 {{ estimate.analysis_request_estimate * (retryAnalysis ? 3 : 1) }} 次，补关联最多 {{ estimate.link_plan.request_limit * (retryLinks ? 3 : 1) }} 次，查六册词表最多 {{ estimate.link_plan.classification_request_limit * (retryLinks ? 3 : 1) }} 次。{{ chapterTypeCostNote(estimate) }}</p>
         <label><input v-model="retryAnalysis" type="checkbox"> 首次分析遇到超时或临时服务错误（含 HTTP 520），每批最多重试 2 次</label>
@@ -1028,8 +1032,16 @@ watch(
         <p>以下题目可稍后在题库补判，不影响导入成绩。</p>
         <p v-for="row in supplementalNotes" :key="row.question_id">第 {{ row.question_id.replace(/^Q/, '') }} 题 · {{ row.reason }}</p>
       </div>
-      <p v-if="(scoringDraftAvailable || completeSuccess) && intakeFailedSourceRefs.length" class="app-notice" role="status">
-        {{ intakeFailedSourceRefs.join('、') }} 的知识点或关键步骤关联待补，以后可在题库补齐。
+      <p v-if="job.result.classification_running === true" class="app-notice" role="status">
+        正在后台补分类，可继续{{ importLayout ? '导入成绩' : '本场赋分' }}。
+      </p>
+      <p v-else-if="(scoringDraftAvailable || completeSuccess) && intakeFailedSourceRefs.length" class="app-notice" role="status">
+        {{ intakeFailedSourceRefs.join('、') }} 的分类待补，可在题库补齐。
+        <AppButton v-if="canResumeIntake && (intakeLinkPlan || uncertainLinkPlan)" name="补齐入库资料"
+          variant="secondary" size="small" :disabled="submitting || workspacePending"
+          @click="completeIntakeMaterials()">补齐入库资料</AppButton>
+        <AppButton v-else-if="canResumeIntake" name="核对本地记录" variant="secondary" size="small"
+          :disabled="submitting || workspacePending" @click="retrySelected(true)">核对本地记录（免费）</AppButton>
       </p>
       <div v-else-if="intakeBlocked" class="config-generation__partial config-generation__intake-alert" role="alert">
         <p v-if="importLayout && generatedCount > 0" class="config-generation__intake-reason">

@@ -1213,7 +1213,7 @@ def _extract_paper(
             from backend.document_parsing.pdf_material import add_scan_lines
             add_scan_lines(path, layout)
         return replace(extracted, pdf_layout=layout)
-    extracted = import_docx(path, asset_root=asset_root)
+    extracted = import_docx(path, asset_root=asset_root, use_page_layout=True)
     paragraphs = split_word_question_paragraphs(extracted.rich_paragraphs)
     return replace(extracted, rich_paragraphs=paragraphs, text="\n".join(str(p["text"]) for p in paragraphs))
 

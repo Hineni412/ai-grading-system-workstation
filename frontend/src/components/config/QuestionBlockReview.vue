@@ -912,7 +912,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 @click="openDuplicateCompare(question.question_id)"
               >对照</AppButton>
             </div>
-            <AppButton v-if="(duplicateFor(question.question_id)?.kind === 'exact_needs_analysis' || generationStateOf(question.question_id)?.category === 'duplicate_analysis_missing') && !duplicateDecisionRecorded(decisionFor(question.question_id))"
+            <AppButton v-if="generationStateOf(question.question_id)?.category === 'duplicate_analysis_missing' && !duplicateDecisionRecorded(decisionFor(question.question_id))"
               variant="secondary" size="small"
               @click="applyDuplicateDecision({ question_id: question.question_id, excluded: decisionFor(question.question_id)?.excluded ?? false, bank_match: 'reanalyze' })"
             >按本卷材料重新分析这道题</AppButton>

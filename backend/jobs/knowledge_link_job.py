@@ -693,9 +693,11 @@ def _run_knowledge_link_job(
             reason = str(profile.get('reason') or 'evidence_unavailable')
             if mode != 'missing_skills' or reason != 'part_assessment_source_changed':
                 load_failures.setdefault(qid, reason)
+    expected = context.payload.get("expected_evidence_versions") or {}
     versions = [{'question_id': qid, 'evidence_version_id': profile['evidence_version_id'],
                  'evidence': profile['evidence']} for qid, profile in profiles.items()
-                if profile.get('available') and profile['evidence_version_id'] not in protected]
+                if profile.get('available') and profile['evidence_version_id'] not in protected
+                and (qid not in expected or expected[qid] == profile["evidence_version_id"])]
     if question_ids is not None:
         order = {int(qid): index for index, qid in enumerate(question_ids)}
         versions.sort(key=lambda item: order.get(item["question_id"], len(order)))

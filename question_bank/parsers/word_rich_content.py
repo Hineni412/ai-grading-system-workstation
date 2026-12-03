@@ -423,6 +423,10 @@ def partition_ambiguous_floating_images(
     positions = rich_question_positions(rich_paragraphs)
 
     for index, paragraph in enumerate(rich_paragraphs):
+        placed_candidate = paragraph.get("word_layout_candidates")
+        if placed_candidate and (only_paths is None or placed_candidate["path"] in only_paths):
+            candidates.append(placed_candidate)
+            continue
         text = str(paragraph.get("text") or "").strip()
         if question_section_type(boundary_text(text)) is not None and IMAGE_MARKER.search(text):
             # Word often anchors the preceding diagram to the next section
@@ -514,7 +518,10 @@ def warn_ambiguous_floating_images(paragraphs):
     positions = rich_question_positions(paragraphs)
     for item in candidates:
         previous, following = item['previous_question_id'], item['next_question_id']
-        warning = f'{prefix}{previous} 与 {following} 之间的图片挂靠段落不能确定实际归属。'
+        if item.get("shared_in_source"):
+            warning = f"{prefix}原卷注明 {previous} 与 {following} 共用配图，请点选归属。"
+        else:
+            warning = f'{prefix}{previous} 与 {following} 之间的图片挂靠段落不能确定实际归属。'
         for at, (section, number) in positions.items():
             if section == item['source_section'] and f'Q{number}' in {previous, following}:
                 if warning not in paragraphs[at]['parse_warnings']:
