@@ -299,6 +299,9 @@ def _check_same_word_pdf_material(client, service, session_id, root):
             assert row["printed_question_count"] == 2 and len(row["questions"]) == 1
         preview = client.post(f"/api/sessions/{session_id}/config/generation-preview", json=req)
         assert preview.status_code == 200 and preview.json()["analysis_request_estimate"] == 1, preview.text
+        assert preview.json()["link_plan"] == {
+            "question_count": 1, "request_limit": 2, "completion_version": 1, "classification_request_limit": 1,
+        }
         preview = client.post(f"/api/sessions/{session_id}/config/generation-preview?include_material=true",
                               json={**req, "expected_question_count": 1})
         assert preview.status_code == 200, preview.text

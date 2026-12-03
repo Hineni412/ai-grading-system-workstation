@@ -1,10 +1,11 @@
 import { apiClient } from './client'
 import { isEditorEvidence, type EditorEvidence, type ScoringEvidenceInput } from './config-evidence'
 import { decodeJobResponse, type JobResponse } from './jobs'
-import { decodeChapterTypePlan, type ChapterTypePlan, type ChapterTypeAuthorization, type KnowledgeLinkAuthorization, type QuestionBankRichContent } from './question-bank'
+import { decodeChapterTypePlan, type ChapterTypeAuthorization, type KnowledgeLinkAuthorization, type QuestionBankRichContent } from './question-bank'
 import {
   hasExactKeys,
   isFiniteNumber,
+  isNonnegativeInteger,
   isNullableString,
   isPositiveInteger,
   isRecord,
@@ -746,13 +747,21 @@ export async function abandonConfigGenerationRequest(
   )
 }
 
-export async function fetchConfigGenerationPreview(sessionId: number, request: ConfigGenerationRequest): Promise<ChapterTypePlan & { analysis_request_estimate: number; source_id: string; source_revision: string; link_plan?: Omit<KnowledgeLinkAuthorization, 'confirmed'> }> {
+export async function fetchConfigGenerationPreview(sessionId: number, request: ConfigGenerationRequest) {
   return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/config/generation-preview`, {
     method: 'POST', readOnly: true, body: request, decode: (value) => {
       const plan = decodeChapterTypePlan(value)
-      if (!isRecord(value) || !Number.isSafeInteger(value.analysis_request_estimate) || Number(value.analysis_request_estimate) < 0
+      if (!isRecord(value) || !isNonnegativeInteger(value.analysis_request_estimate)
         || typeof value.source_id !== 'string' || typeof value.source_revision !== 'string') throw new Error('分析费用预估格式不正确')
-      return { ...plan, analysis_request_estimate: Number(value.analysis_request_estimate), source_id: value.source_id, source_revision: value.source_revision }
+      const links = value.link_plan
+      if (!isRecord(links) || links.completion_version !== 1 || !isNonnegativeInteger(links.question_count)
+        || !isNonnegativeInteger(links.request_limit) || !isNonnegativeInteger(links.classification_request_limit)) {
+        throw new Error('补关联或查六册词表的费用预估不完整')
+      }
+      return { ...plan, analysis_request_estimate: value.analysis_request_estimate, source_id: value.source_id,
+        source_revision: value.source_revision, link_plan: { question_count: links.question_count,
+          request_limit: links.request_limit, classification_request_limit: links.classification_request_limit,
+          completion_version: 1 as const } }
     },
   })
 }

@@ -656,7 +656,7 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   }
   submitting.value = true
   try {
-    if (!await confirmExamAnalysis(sessionId, request, '开始分析并入库', props.importLayout)) return
+    if (!await confirmExamAnalysis(sessionId, request, '开始分析并入库')) return
   } catch (error) {
     requestError.value = error instanceof ApiError && error.code === 'config_source_invalid'
       ? error.message : '费用预估暂时无法读取，尚未提交分析。'

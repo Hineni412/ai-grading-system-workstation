@@ -32,26 +32,26 @@ import { useJobStore } from './jobs'
 import { chapterTypeCostNote } from '../api/question-bank'
 import { useConfirm } from '../composables/useConfirm'
 
-export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string, includeLinks = true): Promise<boolean> {
+export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string): Promise<boolean> {
   const preview = await fetchConfigGenerationPreview(sessionId, request)
-  const plan = includeLinks ? preview.link_plan : undefined
+  const plan = preview.link_plan
   let retryTimeouts = true
   const { confirm } = useConfirm()
   const redo = request.decisions?.filter(item => !item.excluded && item.bank_match === 'reanalyze')
     .map(item => item.question_id) ?? []
   const redoScope = redo.length ? `按本卷材料重新分析 ${redo.join('、')}，其他可复用题沿用旧分析。` : ''
-  const stages = plan ? `补关联最多 ${plan.request_limit} 次。只有还缺分类的题才会自动查六册词表，最多 ${plan.classification_request_limit} 次，无需再次确认。` : ''
+  const stages = `首次分析后自动补关联，最多 ${plan.request_limit} 次。仍缺分类时自动查六册词表，最多 ${plan.classification_request_limit} 次。`
   if (!await confirm({
     title: `确认${label}？`, confirmLabel: label,
-    message: `${redoScope}本次${plan ? `共 ${plan.question_count} 道题，` : ''}首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${chapterTypeCostNote(preview)}${stages}按实际请求计费。`,
-    option: plan?.request_limit ? {
-      label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${plan.request_limit * 3} 和 ${(plan.classification_request_limit ?? 0) * 3} 次。超时请求也可能计费。`,
+    message: `${redoScope}本次共 ${plan.question_count} 道题，首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${stages}${chapterTypeCostNote(preview)}按实际请求计费。`,
+    option: plan.request_limit ? {
+      label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${plan.request_limit * 3} 和 ${plan.classification_request_limit * 3} 次。超时请求也可能计费。`,
       checked: true, onChange: (checked) => { retryTimeouts = checked },
     } : undefined,
   })) return false
   request.retry_analysis_timeouts = true
   if (preview.planned_requests) request.chapter_type_authorization = { ...preview, confirmed: true, request_limit: preview.planned_requests }
-  if (plan) request.link_authorization = { ...plan, confirmed: true, ...(retryTimeouts && plan.request_limit ? { retry_timeouts_twice: true } : {}) }
+  request.link_authorization = { ...plan, confirmed: true, ...(retryTimeouts && plan.request_limit ? { retry_timeouts_twice: true } : {}) }
   return true
 }
 
