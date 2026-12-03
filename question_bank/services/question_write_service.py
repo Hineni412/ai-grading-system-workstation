@@ -1902,12 +1902,15 @@ class QuestionBankWriteService:
             "import_staging",
             *parts,
         )
-        try:
-            target.resolve(strict=False).relative_to(canonical_root)
-        except ValueError as exc:
+        resolved = target.resolve(strict=False)
+        # Concurrent directory creation can leave a Windows extended-length
+        # prefix on only one of the two paths. Compare directory identity then.
+        if not resolved.is_relative_to(canonical_root) and not (
+            os.name == "nt" and any(parent.is_dir() and parent.samefile(canonical_root) for parent in resolved.parents)
+        ):
             raise QuestionImportStorageForbidden(
                 "Question import storage is outside the data root"
-            ) from exc
+            )
         return target
 
 

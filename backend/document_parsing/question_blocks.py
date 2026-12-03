@@ -411,7 +411,12 @@ def _parse_inline_segment(
 
 
 _EACH_QUESTION_SCORE = re.compile(r"每\s*(?:小|道)?\s*题\s*(?:为|计)?\s*(\d+(?:\.\d+)?)\s*分")
-_ITEM_SCORE = re.compile(r"^(?:\d+\s*[.．、]\s*)?[（(]\s*(?:本题\s*)?\d+(?:\.\d+)?\s*分\s*[)）]")
+_ITEM_SCORE = re.compile(
+    r"^(?:\d+\s*[.．、]\s*)?(?:(?:计算|化简|证明|作图|解方程|解答)\s*[：:]?\s*)?"
+    r"(?:[（(【]\s*|(?=本[小道]?题))"
+    r"(?:每(?:小|道)?题\s*\d+(?:\.\d+)?\s*分\s*[,，、]\s*(?=共))?"
+    r"(?:本[小道]?题\s*)?(?:满分|共计|共)?\s*(\d+(?:\.\d+)?)\s*分(?:\s*[)）】]|(?=[，,：:。\s]|$))"
+)
 
 
 def printed_paper_question_count(document_text: str) -> int | None:
@@ -471,10 +476,33 @@ def _question_type_hints_from_section_headings(
     return hints
 
 
+def printed_question_scores(blocks: list[dict[str, Any]]) -> dict[str, float]:
+    """Read per-question marks from the confirmed stem, including section marks added during parsing."""
+    scores = {}
+    for block in blocks:
+        match = _printed_item_score(str(block.get("question_text") or "").strip())
+        if match:
+            scores[block["question_id"]] = float(match[1])
+    return scores
+
+
+_TRAILING_ITEM_SCORE = re.compile(r"[（(【]\s*(?:本题\s*)?(?:满分|共计|共)?\s*(\d+(?:\.\d+)?)\s*分\s*[)）】]\s*[。.:：]?$")
+
+
+def _printed_item_score(stem: str) -> re.Match[str] | None:
+    leading = _ITEM_SCORE.match(stem)
+    if leading or not stem:
+        return leading
+    first_line = stem.splitlines()[0]
+    if not subq_mark_labels(first_line):
+        return _TRAILING_ITEM_SCORE.search(first_line)
+    return None
+
+
 def apply_printed_section_score(block: dict[str, Any], points: str) -> None:
     """Keep a printed per-item score with the material when its section heading is removed."""
     stem = str(block.get("question_text") or "").strip()
-    if not points or not stem or _ITEM_SCORE.match(stem):
+    if not points or not stem or _printed_item_score(stem):
         return
     label = f"（{points}分）"
     for key in ("question_text", "text", "question_html"):

@@ -73,6 +73,10 @@ const jobStore = useJobStore()
 const curriculumScope = useCurriculumScopeStore()
 const { confirm } = useConfirm()
 const submitting = ref(false)
+const usePrintedScores = ref(false)
+watch([() => configStore.source?.source_id, () => configStore.source?.source_revision], () => {
+  usePrintedScores.value = false
+})
 const requestError = ref('')
 const selectedFailed = ref<string[]>([])
 const openFailureBatch = ref<string | null>(null)
@@ -652,6 +656,7 @@ async function startGeneration(requestedMode: GenerationMode = 'batched'): Promi
   const requestToken = createClientRequestToken()
   const request: ConfigGenerationRequest = {
     ...configStore.sourceRequest(requestedMode, true, volumeId),
+    ...(!props.importLayout && usePrintedScores.value ? { use_printed_scores: true } : {}),
     client_request_token: requestToken,
   }
   submitting.value = true
@@ -888,6 +893,10 @@ watch(
         <span v-if="job === null && generationBlockReason && generationBlockReason !== curriculumError"
           class="config-generation__blocking-reason app-notice" role="status">{{ generationBlockReason }}</span>
         <span class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理<template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template></span>
+        <label v-if="job === null" class="inline-flex items-center gap-2">
+          <input v-model="usePrintedScores" type="checkbox" :disabled="submitting || workspacePending">
+          按原卷标分赋分，未标分的题自动分配
+        </label>
         <span
           v-if="job === null && reusablePreviewCount > 0"
           class="config-generation__console-reuse"

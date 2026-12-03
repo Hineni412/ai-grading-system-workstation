@@ -137,6 +137,18 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     filesystem.write_json_atomic(path, payload)
 
 
+def can_resume_saved_intake(result: Mapping[str, Any]) -> bool:
+    return (
+        (result.get("outcome") == "partial"
+         or (result.get("outcome") == "failed" and result.get("exam_intake_retryable") is True))
+        and result.get("exam_intake_complete") is False
+        and int(result.get("total_questions") or 0) > 0
+        and result.get("generated_questions") == result.get("total_questions")
+        and not result.get("failed_batches")
+        and not result.get("uncertain_question_ids")
+    )
+
+
 def stage_config_source_generation_input(
     upload_config_dir: Path,
     *,
@@ -148,6 +160,7 @@ def stage_config_source_generation_input(
     source_revision: str,
     decisions: list[dict[str, Any]],
     expected_question_count: int | None = None,
+    use_printed_scores: bool = False,
     asset_decisions: list[dict[str, Any]] | None = None,
     sync_to_question_bank: bool = False,
     curriculum_volume_id: str | None = None,
@@ -170,6 +183,7 @@ def stage_config_source_generation_input(
             "source_revision": str(source_revision),
             "decisions": list(decisions),
             "expected_question_count": expected_question_count,
+            "use_printed_scores": use_printed_scores,
             "asset_decisions": list(asset_decisions or []),
             "sync_to_question_bank": bool(sync_to_question_bank),
             "curriculum_volume_id": str(curriculum_volume_id or "").strip(),
@@ -663,7 +677,12 @@ def _run_config_generation_job_impl(
             source_outcome == "complete"
             and source_job.status in {"failed", "cancelled"}
         )
-        if not (retry_failed_batches or retry_uncertain_results or retry_score_allocation or resume_complete_draft):
+        resume_saved_intake = (
+            local_only and not requested_retry_ids and not context.payload.get("confirm_uncertain_retry")
+            and can_resume_saved_intake(source_job.result)
+        )
+        if not (retry_failed_batches or retry_uncertain_results or retry_score_allocation
+                or resume_complete_draft or resume_saved_intake):
             raise ValueError("config generation source job is not retryable")
         input_id = str(source_job.payload.get("input_id") or "")
         if existing_payload is None:
@@ -1446,6 +1465,9 @@ def _run_config_generation_job_impl(
                     if import_mode:
                         payload = structure
                     else:
+                        if inputs.get("use_printed_scores"):
+                            from backend.document_parsing.question_blocks import printed_question_scores
+                            meta["printed_question_scores"] = printed_question_scores(confirmed_blocks)
                         payload = allocate_grading_config_scores(
                             structure, confirmed_blocks, document_text, report=report,
                             q_images=question_images or None, checkpoint=checkpoint,
@@ -2038,7 +2060,8 @@ def _run_exam_paper_intake(
         )
     except JobCancellationRequested:
         raise
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning("Exam intake failed for session_id=%s (%s)", session_id, type(exc).__name__)
         classified = classify_intake_result(
             {
                 "outcome": "failed",
@@ -2046,6 +2069,7 @@ def _run_exam_paper_intake(
                 "retryable": True,
             }
         )
+        classified["message"] = f"本地入库失败（{type(exc).__name__}）。分析结果已保留，可以继续保存入库资料。"
         return classified
     from question_bank.services.repair_preview import (
         intake_link_plan,

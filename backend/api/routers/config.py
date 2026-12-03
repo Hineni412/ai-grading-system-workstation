@@ -86,6 +86,7 @@ from backend.config_workspace.sources import (
 )
 from backend.exam_intake import session_intake_details
 from backend.jobs.config_generation import (
+    can_resume_saved_intake,
     discard_config_generation_input,
     load_config_generation_input,
     read_config_generation_draft,
@@ -1325,6 +1326,7 @@ def generate_session_config_from_source(
         source_id=record.source_id,
         source_revision=record.source_revision,
         expected_question_count=request.expected_question_count,
+        use_printed_scores=request.use_printed_scores,
         decisions=[
             decision.model_dump(exclude_defaults=True)
             for decision in request.decisions
@@ -1436,12 +1438,7 @@ def retry_session_config_generation(
         and request.retry_question_ids is None
     )
     resume_saved_intake = (
-        source.result.get("outcome") == "partial"
-        and source.result.get("exam_intake_complete") is False
-        and int(source.result.get("total_questions") or 0) > 0
-        and source.result.get("generated_questions") == source.result.get("total_questions")
-        and not source_failed_batches
-        and not uncertain_ids
+        can_resume_saved_intake(source.result)
         and request.local_only
         and request.retry_question_ids is None
         and not request.confirm_uncertain_retry

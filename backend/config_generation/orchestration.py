@@ -106,9 +106,8 @@ class ConfigGenerationOrchestrator:
     ) -> dict[str, Any]:
         """Local step-weighted allocation; no whole-paper AI scoring request.
 
-        本场配分只使用本卷判分结构的步骤数作权重：原卷分值前缀不作为依据，
-        重复题也不会再被送给模型赋分。约束无解时按旧的配分失败契约
-        保留批次结果，交给教师调整后重试，不丢弃已生成结构。
+        未固定分值的题按本卷判分结构的步骤数分配。约束无解时保留评分结构，
+        交给教师在本场赋分中调整。
         """
         if failed_grading_config_batches(existing_payload):
             raise ValueError("仍有失败批次，不能完成本地配分。")
@@ -122,26 +121,30 @@ class ConfigGenerationOrchestrator:
         ):
             if bool(incoming_meta.get("score_allocation_ai_success")) or str(
                 incoming_meta.get("score_allocation_mode") or ""
-            ) == "local_step_weighted":
+            ) in {"local_step_weighted", "printed_question_scores"}:
                 return copy.deepcopy(existing_payload)
+        use_printed = isinstance(incoming_meta, dict) and bool(incoming_meta.get("printed_question_scores"))
+        allocation_mode = "printed_question_scores" if use_printed else "local_step_weighted"
         if self._report:
             self._report(
                 0.88,
                 "本地统一配分",
-                "正在根据评分步骤结构为整卷配置 100 分。",
+                "正在按原卷标分和评分步骤为本场赋分。" if use_printed else "正在根据评分步骤结构为整卷配置 100 分。",
             )
+        payload = copy.deepcopy(existing_payload)
         try:
-            payload = self._finalize_completed_draft(
-                existing_payload,
+            self._finalize_completed_draft(
+                payload,
                 question_blocks,
                 q_images=q_images,
             )
         except Exception as exc:
-            payload = copy.deepcopy(existing_payload)
+            if not use_printed:
+                payload = copy.deepcopy(existing_payload)
             meta = payload.setdefault("meta", {})
             if not isinstance(meta, dict):
                 payload["meta"] = meta = {}
-            meta["score_allocation_mode"] = "local_step_weighted"
+            meta["score_allocation_mode"] = allocation_mode
             meta["score_allocation_ai_success"] = False
             meta["score_allocation_pending"] = True
             meta["score_allocation_failed"] = True
@@ -160,7 +163,7 @@ class ConfigGenerationOrchestrator:
         meta = payload.setdefault("meta", {})
         if not isinstance(meta, dict):
             payload["meta"] = meta = {}
-        meta["score_allocation_mode"] = "local_step_weighted"
+        meta["score_allocation_mode"] = allocation_mode
         meta["score_allocation_ai_success"] = False
         meta["score_allocation_pending"] = False
         meta["score_allocation_failed"] = False
@@ -178,12 +181,11 @@ class ConfigGenerationOrchestrator:
 
     def _finalize_completed_draft(
         self,
-        existing_payload: dict[str, Any],
+        payload: dict[str, Any],
         question_blocks: list[dict[str, Any]],
         *,
         q_images: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        payload = copy.deepcopy(existing_payload)
+    ) -> None:
         if failed_grading_config_batches(payload):
             raise ValueError("仍有失败批次，不能完成本地发布。")
         _validate_unique_question_ids(question_blocks)
@@ -203,7 +205,6 @@ class ConfigGenerationOrchestrator:
         self._policy.attach_reference_answer_images(payload, q_images)
         self._policy.refresh_quality_warnings(payload)
         self._policy.validate_final_payload(payload)
-        return payload
 
 
 def failed_grading_config_batches(

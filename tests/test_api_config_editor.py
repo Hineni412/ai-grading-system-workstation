@@ -1011,6 +1011,36 @@ def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
                      for index in range(20)]
         enforce_integer_scores_by_type(automatic)
         assert [question["max_score"] for question in automatic] == [3] * 12 + [8] * 8
+        from backend.config_generation.normalization import force_payload_total_score
+        from backend.document_parsing.question_blocks import apply_printed_section_score, printed_question_scores
+
+        blocks = [
+            {"question_id": "Q1", "question_text": "1．求面积。（6分）"},
+            {"question_id": "Q2", "question_text": "判断下列说法。"},
+            {"question_id": "Q3", "question_text": "（1）求边长。（4分）"},
+            {"question_id": "Q13", "question_text": "计算（每小题6分，共24分）："},
+        ]
+        for block in blocks[:2]:
+            apply_printed_section_score(block, "3")
+        printed = printed_question_scores(blocks)
+        assert printed == {"Q1": 6, "Q2": 3, "Q13": 24}
+        mixed = {"rubric": {"questions": copy.deepcopy(automatic)}, "meta": {"printed_question_scores": printed}}
+        for idx, q in enumerate(mixed["rubric"]["questions"], 1):
+            q["question_id"] = f"Q{idx}"
+        force_payload_total_score(mixed)
+        distributed = {q["question_id"]: q["max_score"] for q in mixed["rubric"]["questions"]}
+        assert {qid: distributed[qid] for qid in printed} == printed
+        assert sum(distributed.values()) == 100
+        assert all(1 <= score <= 18 for qid, score in distributed.items() if qid not in printed)
+        mixed["rubric"]["questions"] = mixed["rubric"]["questions"][:2]
+        mixed["meta"]["printed_question_scores"] = {"Q1": 7.5, "Q2": 12}
+        force_payload_total_score(mixed)
+        assert [q["max_score"] for q in mixed["rubric"]["questions"]] == [7.5, 12]
+        assert mixed["rubric"]["total_score"] == 19.5
+        del mixed["meta"]["printed_question_scores"]["Q2"]
+        with pytest.raises(ValueError, match="原卷已标 7.5 分"):
+            force_payload_total_score(mixed)
+        assert [q["max_score"] for q in mixed["rubric"]["questions"]] == [7.5, 0]
         all_objective = [{"question_type": "choice", "max_score": 1, "parts": []} for _ in range(10)]
         enforce_integer_scores_by_type(all_objective)
         assert [question["max_score"] for question in all_objective] == [10] * 10
@@ -2601,7 +2631,7 @@ def test_config_generation_retry_separates_paid_confirmation_and_local_intake_re
     # paid-retry confirmation to authorize another model request.
     intake = manager.store.create_job("config_generation", dict(source.payload))
     manager.store.finish(intake.id, "succeeded", result={
-        "session_id": session_id, "outcome": "partial", "failed_batches": [],
+        "session_id": session_id, "outcome": "failed", "exam_intake_retryable": True, "failed_batches": [],
         "total_questions": 2, "generated_questions": 2, "failed_count": 0,
         "exam_intake_complete": False,
     })

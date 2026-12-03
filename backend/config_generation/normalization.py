@@ -525,23 +525,46 @@ def force_payload_total_score(payload: dict[str, Any], target_total: float = 100
         rubric["total_score"] = target_total
         return
 
-    # 原卷分值不进入本场配分：先按每题有效评分步骤数播种本地权重，
-    # 再由整数分配器在题型约束下把总分落到每道题。
+    printed = payload.get("meta", {}).get("printed_question_scores") or {}
+    remaining_questions = []
+    remaining_score = target_total
     for question in questions:
         if isinstance(question, dict):
             _seed_question_scores_from_steps(question)
-    enforce_integer_scores_by_type(
-        questions,
-        target_total=int(target_total),
-        max_question_score=MAX_QUESTION_SCORE,
-    )
-    # Second pass: fix any +-1 rounding drift produced by integer allocation
-    _fix_question_sum(questions, target_total)
+            score = printed.get(question.get("question_id"))
+            if score is None:
+                remaining_questions.append(question)
+            else:
+                _apply_printed_score(question, score)
+                remaining_score -= score
+    if remaining_questions:
+        remaining_score = round(remaining_score, 2)
+        try:
+            if not float(remaining_score).is_integer():
+                raise ValueError("剩余分值不是整数")
+            enforce_integer_scores_by_type(remaining_questions, target_total=int(remaining_score))
+        except ValueError as exc:
+            if not printed:
+                raise
+            for question in remaining_questions:
+                apply_integer_question_score(question, 0)
+            rubric["total_score"] = round(target_total - remaining_score, 2)
+            raise ValueError(f"原卷已标 {rubric['total_score']:g} 分，剩余 {remaining_score:g} 分无法按现有规则"
+                             f"分给 {len(remaining_questions)} 道未标分题。请在本场赋分中填写。") from exc
+    elif printed:
+        target_total = round(target_total - remaining_score, 2)
     for question in questions:
         if isinstance(question, dict):
             _ensure_solution_hard_rules(question)
     rubric["total_score"] = target_total
     payload.setdefault("meta", {}).setdefault("warnings", [])
+
+
+def _apply_printed_score(question: dict[str, Any], score: float) -> None:
+    if float(score).is_integer():
+        apply_integer_question_score(question, int(score))
+    else:
+        _scale_question_to_score(question, score)
 
 
 def _seed_question_scores_from_steps(question: dict[str, Any]) -> None:
@@ -719,17 +742,6 @@ def _scale_deduction_policy(question: dict[str, Any], ratio: float) -> None:
         for policy in policies:
             if isinstance(policy, dict) and "max_deduction" in policy:
                 policy["max_deduction"] = round(_safe_float(policy.get("max_deduction"), 0.0) * ratio, 2)
-
-def _fix_question_sum(questions: list[Any], target_total: float) -> None:
-    valid_questions = [q for q in questions if isinstance(q, dict)]
-    if not valid_questions:
-        return
-    total = sum(_safe_float(q.get("max_score"), 0.0) for q in valid_questions)
-    diff = round(target_total - total, 2)
-    if abs(diff) > 0.001:
-        last = valid_questions[-1]
-        last["max_score"] = round(_safe_float(last.get("max_score"), 0.0) + diff, 2)
-        _force_part_total(last)
 
 def _normalize_answer_item(answer_item: dict[str, Any], rubric_question: dict[str, Any]) -> None:
     _coerce_answer_item_aliases(answer_item)
@@ -1907,8 +1919,11 @@ def validate_generated_config(
 
     rubric_q_map: dict[str, dict[str, Any]] = {}
     scores_by_type: dict[str, float] = {}
+    printed = meta.get("printed_question_scores") or {}
+    automatic = [q for q in rubric_questions if isinstance(q, dict) and q.get("question_id") not in printed]
+    remaining = round(100 - sum(printed.values()), 2) if enforce_score_policy else 0
     prefer_three = enforce_score_policy and three_point_objectives_fit(
-        rubric_questions, target_total=100, max_question_score=MAX_QUESTION_SCORE)
+        automatic, target_total=remaining, max_question_score=MAX_QUESTION_SCORE)
     for idx, item in enumerate(rubric_questions, start=1):
         if not isinstance(item, dict):
             raise ValueError(f"rubric.questions[{idx - 1}] must be an object, got {type(item).__name__}: {item!r}")
@@ -1919,18 +1934,21 @@ def validate_generated_config(
         rubric_q_map[qid] = item
         qtype = str(item.get("question_type") or "comprehensive")
         max_score = score_number(item["max_score"], f"{qid}.max_score")
-        if prefer_three and _normalize_type(qtype) in {"choice", "fill_blank"} and max_score != 3:
+        automatic_score = enforce_score_policy and qid not in printed
+        if enforce_score_policy and qid in printed and max_score != printed[qid]:
+            raise ValueError(f"{qid} 的整题分值与原卷标分不符。")
+        if automatic_score and prefer_three and _normalize_type(qtype) in {"choice", "fill_blank"} and max_score != 3:
             raise ValueError(f"本卷选择、填空每题 3 分可以配满 100 分，{qid} 的自动配分应为 3 分。")
-        if enforce_score_policy and not max_score.is_integer():
+        if automatic_score and not max_score.is_integer():
             raise ValueError(f"rubric.questions[{idx - 1}].max_score must be an integer")
-        if enforce_score_policy and max_score > MAX_QUESTION_SCORE:
+        if automatic_score and max_score > MAX_QUESTION_SCORE:
             raise ValueError(
                 f"rubric.questions[{idx - 1}].max_score must not exceed {MAX_QUESTION_SCORE}"
             )
         # 同类同分仅约束客观题（choice/fill_blank/judgement/true_false）；
         # 解答类大题（calculation/proof/comprehensive）允许各题分值不同。
         if (
-            enforce_score_policy and _normalize_type(qtype) in OBJECTIVE_TYPES
+            automatic_score and _normalize_type(qtype) in OBJECTIVE_TYPES
             and is_simple_objective_question(item)
         ):
             if qtype in scores_by_type and abs(scores_by_type[qtype] - max_score) > 1e-6:
@@ -1948,7 +1966,7 @@ def validate_generated_config(
                 if key not in part:
                     raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}] is missing field: {key}")
             part_score = score_number(part["part_score"], f"{qid}/{part['part_id']}.part_score")
-            if enforce_score_policy and not part_score.is_integer():
+            if automatic_score and not part_score.is_integer():
                 raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}].part_score must be an integer")
             part_total = None if part_total is None or part_score is None else part_total + part_score
             steps = part.get("steps")
@@ -1970,7 +1988,7 @@ def validate_generated_config(
                     if not str(step.get("core_goal") or "").strip() or not _string_list(step.get("required_elements")):
                         raise ValueError("conditions answers require explicit mathematical conditions")
                 step_score = score_number(step["step_score"], f"{qid}/{part['part_id']}/{step['step_id']}.step_score")
-                if enforce_score_policy and not step_score.is_integer():
+                if automatic_score and not step_score.is_integer():
                     raise ValueError(f"rubric.questions[{idx - 1}].parts[{pidx - 1}].steps[{sidx - 1}].step_score must be an integer")
                 step_total = None if step_total is None or step_score is None else step_total + step_score
             if step_total is not None and part_score is not None and abs(step_total - part_score) > 1e-6:
@@ -2058,9 +2076,9 @@ def validate_generated_config(
         raise ValueError("rubric.questions and answer_key.questions must have identical question_id sets")
     maxima = [score_number(item["max_score"], f"{qid}.max_score") for qid, item in rubric_q_map.items()]
     total_score = None if any(value is None for value in maxima) else sum(maxima)
-    if enforce_score_policy and abs(total_score - 100.0) > 0.02:
+    if enforce_score_policy and automatic and abs(total_score - 100.0) > 0.02:
         raise ValueError(f"rubric question total must be 100, got {total_score:.2f}")
-    rubric["total_score"] = 100.0 if enforce_score_policy else total_score
+    rubric["total_score"] = total_score
 
 
     if "warnings" not in meta or not isinstance(meta["warnings"], list):

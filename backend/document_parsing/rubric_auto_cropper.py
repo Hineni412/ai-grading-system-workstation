@@ -768,7 +768,7 @@ def parse_pdf_question_blocks(
 ) -> list[dict]:
     """Project question text from accepted anchors without re-detecting numbers."""
     from backend.document_parsing.question_blocks import (
-        _ANSWER_BLOCK_LABEL, _ITEM_SCORE, _parse_inline_segment, _question_type_hints_from_section_headings,
+        _ANSWER_BLOCK_LABEL, _printed_item_score, _parse_inline_segment, _question_type_hints_from_section_headings,
         _local_answer_blocks,
     )
 
@@ -823,7 +823,7 @@ def parse_pdf_question_blocks(
         block = _parse_inline_segment(number, lines, {}, section_type=hints.get(str(number), ""),
                                       source_only=source_only)
         if block:
-            if str(number) in section_scores and not _ITEM_SCORE.match(lines[0].strip()):
+            if str(number) in section_scores and not _printed_item_score(lines[0].strip()):
                 block["section_item_points"] = section_scores[str(number)]
             block["source_position"] = {"page": pos[0] + 1, "column": pos[1] + 1,
                                         "bbox": list(records[record_index][1]),
