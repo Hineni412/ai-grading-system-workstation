@@ -193,6 +193,7 @@ def build_personal_payload(
     student: StudentReportData,
     *,
     class_comparison: dict[str, Any] | None = None,
+    error_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     info_by_qid = {info.question_id: info for info in data.questions}
     questions: list[dict[str, Any]] = []
@@ -239,6 +240,12 @@ def build_personal_payload(
             item["knowledge_focus"] = focus
         if record.lost:
             item["work_status"] = state
+            known_errors = list(dict.fromkeys(
+                p for row in (error_map or {}).get(qid, ())
+                if row.get("kind") != "response_state" and (p := _wrong_way_text(row))
+            ))
+            if known_errors:
+                item["known_error_patterns"] = known_errors
             if rate is not None:
                 item["class_rate"] = round(rate, 4)
                 item["class_attempts"] = info.attempts
@@ -874,33 +881,48 @@ def load_session_regions(
 # HTML 渲染（版面结构与视觉按已确认原型，自包含、截图 base64 内嵌）
 # ---------------------------------------------------------------------------
 
-# 学生与家长个人报告：成绩卡 → 历次成绩 → 答题一览 → 重点跟进 →
-# 考查点 → 失分题详解附录。
+# 学生与家长个人报告：第1屏成绩与班内位置 → 第2屏本次错题快览 →
+# 第3屏本学期长期薄弱点 → 第4屏重点题型共性卡点 → 打印专用失分题详解。
 _PERSONAL_CSS = """
-:root{--ink:#1f2d3d;--muted:#6b7a8c;--line:#e3e8ef;--bg:#f4f6f9;--card:#fff;
---good:#2f855a;--good-soft:#e8f5ee;--warn:#b7791f;--warn-soft:#fdf3e1;
---bad:#c0392b;--bad-soft:#fbeaea;--gray:#8a97a8;--gray-soft:#eef1f5;--accent:#2b6cb0}
+:root{--ink:#1f2d3d;--muted:#64748b;--line:#e2e8f0;--bg:#f4f6f9;--card:#fff;
+--good:#2f855a;--good-soft:#eaf6ef;--warn:#b7791f;--warn-soft:#fdf4e3;
+--bad:#c0392b;--bad-soft:#fbeceb;--gray:#8a97a8;--gray-soft:#eef2f6;--accent:#2b6cb0;--accent-soft:#edf4fc}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
-color:var(--ink);background:var(--bg);line-height:1.7;font-size:15px;
+color:var(--ink);background:var(--bg);line-height:1.65;font-size:15px;
 font-variant-numeric:tabular-nums}
-.page{max-width:760px;margin:0 auto;padding:18px 14px 40px}
-.card{background:var(--card);border-radius:12px;box-shadow:0 1px 2px rgba(31,45,61,.06);
-padding:20px 22px;margin-bottom:16px}
-h2{font-size:17px;margin-bottom:12px}
-h2 .aitag{font-size:11px;font-weight:400;color:var(--warn);background:var(--warn-soft);
-border:1px solid #ecd9b0;border-radius:999px;padding:1px 9px;margin-left:8px;vertical-align:2px}
+.page{max-width:560px;margin:0 auto;padding:12px 10px 36px}
+@media(min-width:700px){.page{max-width:680px;padding:18px 14px 40px}}
+.card{background:var(--card);border:1px solid #e9eef5;border-radius:12px;
+box-shadow:0 1px 2px rgba(31,45,61,.04);padding:16px 15px;margin-bottom:12px}
+.v2-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+h2{font-size:16px;font-weight:700;margin-bottom:10px}
+.v2-card-head h2{margin-bottom:0}
+.v2-sub{font-size:12px;color:var(--muted)}
+.v2-tag-ai{font-size:11px;font-weight:500;color:var(--warn);background:var(--warn-soft);
+border:1px solid #ecd9b0;border-radius:999px;padding:1px 8px;white-space:nowrap}
 .note{font-size:12px;color:var(--muted)}
-.meta{font-size:12.5px;color:var(--muted)}
+.meta{font-size:12px;color:var(--muted)}
 .review-banner{background:var(--warn-soft);color:var(--warn);border-radius:8px;
-padding:8px 12px;font-size:13px;margin-bottom:12px}
-.name{font-size:24px;font-weight:700;margin-top:6px}
-.score-line{display:flex;align-items:baseline;gap:4px;margin:8px 0 14px}
-.score-line.has-heat{align-items:center;gap:16px}
-.score-line .big{font-size:44px;font-weight:800;line-height:1}
-.score-line .of{font-size:16px;color:var(--muted)}
-.pheat{flex:1 1 auto;min-width:0;max-width:430px}
-.pheat-strip{position:relative;display:flex;gap:2px;height:30px;margin:18px 0 16px}
+padding:8px 12px;font-size:13px;margin-bottom:10px}
+.v2-top-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0 10px}
+.name{font-size:21px;font-weight:800;line-height:1.2;min-width:0}
+.v2-score-wrap{display:flex;align-items:baseline;gap:3px;flex:none}
+.v2-score-big{font-size:38px;font-weight:800;line-height:1;color:var(--ink)}
+.v2-score-of{font-size:14px;color:var(--muted)}
+.v2-pos-pill{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;
+color:var(--accent);background:var(--accent-soft);border-radius:8px;padding:5px 10px;margin-bottom:10px}
+.stat3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.stat3 .cell{display:flex;flex-direction:column;justify-content:center;min-height:62px;
+border:1px solid var(--line);border-radius:10px;padding:7px 6px;text-align:center;min-width:0;background:#fbfcfe}
+.stat3 .l{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.stat3 .v{font-size:18px;font-weight:800;white-space:nowrap;line-height:1.3;margin-top:2px}
+.stat3 .v.up{color:var(--good)} .stat3 .v.down{color:var(--bad)}
+.stat3 .v.muted{font-size:14px;font-weight:600;color:var(--gray)}
+.stat3 .sub{font-size:11px;color:var(--muted);margin-top:2px;line-height:1.3}
+/* 独占整行的10等分班内分布条 */
+.pheat{width:100%;margin-top:4px;padding-top:10px;border-top:1px dashed var(--line)}
+.pheat-strip{position:relative;display:flex;gap:2px;height:28px;margin:18px 0 18px}
 .pheat-cell{position:relative;flex:1;border-radius:4px;display:flex;align-items:center;
 justify-content:center;font-size:11px;background:var(--gray-soft);color:var(--gray)}
 .pheat-cell.me{outline:2px solid var(--accent);outline-offset:-1px}
@@ -908,47 +930,67 @@ justify-content:center;font-size:11px;background:var(--gray-soft);color:var(--gr
 font-style:normal;font-size:11px;font-weight:700;color:var(--accent);white-space:nowrap}
 .pheat-me::after{content:'';position:absolute;top:100%;left:50%;transform:translateX(-50%);
 border:3px solid transparent;border-top-color:var(--accent)}
-.pheat-avg{position:absolute;top:-4px;bottom:-4px;width:0;z-index:1}
-.pheat-avg i{position:absolute;left:-1px;top:0;bottom:0;width:2px;background:var(--gray)}
-.pheat-avglb{position:absolute;top:calc(100% + 2px);transform:translateX(-50%);
-font-style:normal;font-size:10px;color:var(--gray);white-space:nowrap}
-.pheat-ends{display:flex;justify-content:space-between;font-size:10px;color:var(--gray)}
-.pheat-cap{font-size:11px;color:var(--gray);margin-top:3px}
-.stat3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:4px}
-.stat3 .cell{display:flex;flex-direction:column;justify-content:center;min-height:66px;
-border:1px solid var(--line);border-radius:10px;padding:8px 10px;text-align:center;min-width:0}
-.stat3 .l{font-size:11.5px;color:var(--muted);white-space:nowrap}
-.stat3 .v{font-size:22px;font-weight:800;white-space:nowrap;line-height:1.3}
-.stat3 .v.up{color:var(--good)} .stat3 .v.down{color:var(--bad)}
-.stat3 .v.muted{font-size:15px;font-weight:600;color:var(--gray)}
-.stat3 .sub{font-size:11px;color:var(--muted);white-space:nowrap;margin-top:2px}
-/* C 答题一览 */
-.qgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
-@media(min-width:700px){.qgrid{grid-template-columns:repeat(10,1fr)}}
-.qcell{border:1px solid var(--line);border-radius:8px;background:#fff;padding:6px 2px 4px;
+.pheat-mark{position:absolute;top:-4px;bottom:-4px;width:0;z-index:1}
+.pheat-mark i{position:absolute;left:-1px;top:0;bottom:0;width:2px;background:var(--gray)}
+.pheat-mark.med i{background:var(--warn)}
+.pheat-marklb{position:absolute;top:calc(100% + 2px);transform:translateX(-50%);
+font-style:normal;font-size:10px;color:var(--muted);white-space:nowrap}
+.pheat-ends{display:flex;justify-content:space-between;font-size:10.5px;color:var(--gray)}
+.pheat-cap{font-size:11.5px;color:var(--muted);margin-top:2px}
+/* 第2屏：本次错题快览 */
+.qgrid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+@media(min-width:700px){.qgrid{grid-template-columns:repeat(8,minmax(0,1fr))}}
+.qcell{border:1px solid var(--line);border-radius:8px;background:#fff;padding:6px 2px 4px;min-height:48px;
 text-align:center;cursor:pointer;position:relative;font-family:inherit}
-.qcell .qn{display:block;font-size:13px;font-weight:700}
-.qcell .qs{display:block;font-size:11px;color:var(--muted)}
+.qcell .qn{display:block;font-size:13px;font-weight:700;line-height:1.25}
+.qcell .qs{display:block;font-size:10.5px;color:var(--muted);margin-top:1px}
 .teacher-score-change{font-size:11px;font-weight:600;color:var(--accent)}
 .qcell .teacher-score-change{display:block;font-size:10px}
-.qcell .sym{position:absolute;left:4px;top:3px;font-size:11px;line-height:1}
+.qcell .sym{position:absolute;left:4px;top:3px;font-size:10px;line-height:1}
 .qcell .hard{position:absolute;right:3px;top:2px;font-size:9px;color:var(--warn);line-height:1}
 .qcell.full{border-color:#bfe3d2;background:var(--good-soft)} .qcell.full .sym{color:var(--good)}
 .qcell.part{border-color:#f0d9ab;background:var(--warn-soft)} .qcell.part .sym{color:var(--warn)}
 .qcell.zero{border-color:#eec6c0;background:var(--bad-soft)} .qcell.zero .sym{color:var(--bad)}
 .qcell.blank{border-style:dashed;background:var(--gray-soft)} .qcell.blank .sym{color:var(--gray)}
 .qcell[aria-expanded="true"]{outline:2px solid var(--accent);outline-offset:1px}
-.plegend{margin-top:10px;font-size:12px;color:var(--muted)}
-.psw{display:inline-flex;align-items:center;gap:6px;color:var(--ink)}
-.psw i{width:12px;height:12px;border-radius:4px;flex:none}
+.plegend{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:8px;font-size:11.5px;color:var(--muted)}
+.psw{display:inline-flex;align-items:center;gap:4px;color:var(--ink)}
+.psw i{width:10px;height:10px;border-radius:3px;flex:none}
 .psw.g i{background:var(--good)} .psw.a i{background:var(--warn)}
 .psw.r i{background:var(--bad)} .psw.gr i{background:var(--gray-soft);border:1px dashed #aeb8c4}
-.plegend-hard{color:var(--muted);margin-top:4px}
-.pstrength{display:flex;align-items:baseline;gap:7px;margin-top:8px;
-font-size:14px;color:var(--ink);line-height:1.6}
-.pstrength-tag{flex:none;font-size:11px;font-weight:600;color:var(--good);
-background:var(--good-soft);border:1px solid #b7d9c7;border-radius:4px;padding:0 5px}
-.phint{color:var(--muted);margin-top:6px;font-size:12px}
+.pstrength{display:flex;align-items:baseline;gap:7px;margin-top:10px;padding:8px 10px;
+background:var(--good-soft);border-radius:8px;font-size:13px;line-height:1.55}
+.pstrength-tag{flex:none;font-size:11px;font-weight:700;color:var(--good);background:#fff;
+border:1px solid #b7d9c7;border-radius:4px;padding:0 5px}
+.v2-list{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.v2-mcard{border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fcfdfe}
+.v2-mhead{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.v2-mtitle{font-size:14px;font-weight:700;color:var(--ink);flex:1 1 auto;min-width:140px}
+.v2-peer{font-size:11px;color:var(--muted);background:var(--gray-soft);border-radius:999px;padding:1px 7px;white-space:nowrap}
+.v2-mfact{font-size:13.5px;color:var(--ink);line-height:1.55;margin-bottom:6px}
+.v2-mact{display:flex;align-items:flex-start;gap:6px;background:var(--accent-soft);border-radius:8px;
+padding:7px 9px;font-size:13px;line-height:1.5;color:#1e3a5f}
+.v2-msq{flex:none;width:12px;height:12px;border:1.5px solid var(--accent);border-radius:3px;margin-top:4px}
+.v2-mhelp{font-size:12.5px;color:var(--muted);margin-top:5px}
+.v2-qpills{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+.v2-qpill{font:inherit;font-size:12px;min-height:32px;border-radius:999px;padding:3px 10px;
+border:1px solid #cbd5e1;background:#fff;color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.v2-qpill.part{border-color:#e6c486;background:var(--warn-soft);color:#8a5a14}
+.v2-qpill.zero{border-color:#e5b2ab;background:var(--bad-soft);color:var(--bad)}
+.v2-qpill.blank{border-style:dashed;background:var(--gray-soft);color:var(--muted)}
+.v2-fold{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.v2-fold>summary{cursor:pointer;font-size:13px;color:var(--accent);font-weight:500;min-height:36px;
+display:flex;align-items:center;list-style:none}
+.v2-fold>summary::before{content:'▸';margin-right:6px;font-size:12px}
+.v2-fold[open]>summary::before{content:'▾'}
+.v2-fold-body{padding:6px 0 2px;display:flex;flex-direction:column;gap:8px}
+.v2-mini-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;
+padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.v2-mini-note{font-size:12px;color:var(--muted);background:#f8fafc;border-radius:8px;padding:7px 10px;line-height:1.5}
+.pmissed{display:inline-block;font-size:11px;color:var(--bad);font-weight:500;
+border:1px solid #e5b2ab;background:var(--bad-soft);border-radius:999px;padding:0 7px;white-space:nowrap}
+.dgreen{background:var(--good-soft);border:1px solid #bfe3d2;border-radius:10px;
+padding:12px 14px;color:var(--good);font-size:14px;margin-top:10px}
 /* 共享题目详情抽屉：手机底部弹出，桌面右侧滑出 */
 html.psheet-lock,html.psheet-lock body{overflow:hidden}
 .psheet-backdrop{position:fixed;inset:0;background:rgba(20,28,36,.45);z-index:900}
@@ -959,137 +1001,97 @@ html.psheet-lock,html.psheet-lock body{overflow:hidden}
 box-shadow:0 -6px 28px rgba(0,0,0,.28)}
 .psheet-head{border-radius:14px 14px 0 0}}
 @media screen and (min-width:561px){
-.psheet{top:0;right:0;bottom:0;width:520px;box-shadow:-6px 0 28px rgba(0,0,0,.2)}}
-.psheet-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none;
-padding:10px 14px;border-bottom:1px solid var(--line);background:#fff}
-.psheet-title{flex:1 1 auto;font-size:16px;font-weight:700;min-width:0}
-.psheet-pos{font-size:14px;color:var(--muted);white-space:nowrap}
-.psheet-nav,.psheet-close{font:inherit;font-size:14px;min-height:36px;padding:4px 12px;
+.psheet{top:0;right:0;bottom:0;width:500px;box-shadow:-6px 0 28px rgba(0,0,0,.2)}}
+.psheet-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:none;
+padding:10px 12px;border-bottom:1px solid var(--line);background:#fff}
+.psheet-title{flex:1 1 auto;font-size:15px;font-weight:700;min-width:0}
+.psheet-pos{font-size:13px;color:var(--muted);white-space:nowrap}
+.psheet-nav,.psheet-close{font:inherit;font-size:13px;min-height:40px;padding:4px 10px;
 border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);cursor:pointer}
 .psheet-nav[disabled]{opacity:.35;cursor:default}
 .psheet-close{color:var(--accent)}
-.psheet-body{flex:1 1 auto;overflow-y:auto;padding:14px 16px;min-height:0;
+.psheet-body{flex:1 1 auto;overflow-x:hidden;overflow-y:auto;padding:14px;min-height:0;
 -webkit-overflow-scrolling:touch}
 .psheet .qdetail-box{border:0;background:transparent;padding:0}
 .psheet .qmore-btn{display:none}
 .qdetail-box{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:#fcfdfe}
 .qdetail-box .qd-head{font-size:14px;font-weight:700}
 .qdetail-box .pt-tag{display:inline-block;background:var(--gray-soft);border-radius:6px;
-padding:0 8px;margin:2px 4px 2px 0;font-size:12px;color:var(--ink)}
-.qd-fb{font-size:13.5px;margin-top:8px}
+padding:0 7px;margin:2px 4px 2px 0;font-size:12px;color:var(--ink)}
+.qd-fb{font-size:13.5px;margin-top:8px;background:var(--accent-soft);padding:8px 10px;border-radius:8px}
 .errline{font-size:12.5px;color:var(--warn);margin-top:5px}
 .qmore-btn{margin-top:10px;border:1px solid var(--accent);color:var(--accent);background:#fff;
 border-radius:8px;padding:5px 14px;min-height:44px;font-size:14px;cursor:pointer;font-family:inherit}
 .qmore{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px}
-/* 共用题干/截图/分析 */
+/* 共用题干/截图/错误定位框/参考解法 */
 .stem{white-space:normal;overflow-wrap:anywhere;font-size:13.5px;color:var(--ink)}
 .stem table{border-collapse:collapse;width:100%;margin:8px 0}
-.stem td,.stem th{border:1px solid #cbd5e1;padding:5px 8px;text-align:center}
-.reference-figures{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}
-.reference-figures img{max-width:100%;max-height:180px;object-fit:contain}
-.shot{border:1px solid var(--line);border-radius:8px;padding:8px;margin:10px 0 2px;background:#fcfcfd}
+.stem td,.stem th{border:1px solid #cbd5e1;padding:4px 7px;text-align:center}
+.reference-figures{display:flex;flex-wrap:wrap;gap:12px;margin:8px 0}
+.reference-figures img{max-width:100%;max-height:170px;object-fit:contain}
+.shot{border:1px solid var(--line);border-radius:8px;padding:7px;margin:8px 0 2px;background:#fcfcfd}
 .shot img,.shot svg{max-width:100%;display:block;margin:0 auto;border-radius:4px}
 .shot svg{height:auto}
-.shot .cap{font-size:11.5px;color:var(--muted);margin-top:6px;text-align:center}
+.shot .cap{font-size:11.5px;color:var(--muted);margin-top:5px;text-align:center}
 .shot-frame{position:relative;display:inline-block;max-width:100%;line-height:0}
-.step-box{position:absolute;border:2px solid;border-radius:3px;pointer-events:none}
-.step-box b{position:absolute;left:-2px;top:-1.5em;max-width:240px;overflow:hidden;
-text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:700;line-height:1.4;
-padding:0 5px;border-radius:4px 4px 4px 0;color:#fff}
-.step-box.tone-red{border-color:var(--bad)} .step-box.tone-red b{background:var(--bad)}
-.step-box.tone-orange{border-color:var(--warn);border-style:dashed}
-.step-box.tone-orange b{background:var(--warn)}
-.step-box.tone-green{border-color:var(--good)} .step-box.tone-green b{background:var(--good)}
+.step-box{position:absolute;border:2px solid;border-radius:4px;pointer-events:none}
+.step-box b{position:absolute;left:-2px;top:-1.55em;max-width:170px;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;font-weight:700;line-height:1.4;
+padding:0 5px;border-radius:4px 4px 4px 0;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.step-box.pos-below b{top:calc(100% + 2px);border-radius:0 4px 4px 4px}
+.step-box.pos-right b{left:auto;right:-2px;border-radius:4px 4px 0 4px}
+.step-box.pos-below.pos-right b{border-radius:4px 0 4px 4px}
+.step-box.tone-red{border-color:#dc2626;background:rgba(220,38,38,.06)} .step-box.tone-red b{background:#dc2626}
+.step-box.tone-orange{border-color:var(--warn);border-style:dashed;background:rgba(183,121,31,.05)} .step-box.tone-orange b{background:var(--warn)}
 .steplist{display:flex;flex-direction:column;gap:3px;font-size:12.5px;margin-top:2px}
 .steplist .stp{line-height:1.6}
 .steplist .stp .mark{font-weight:700}
 .steplist .stp.met .mark{color:var(--good)}
 .steplist .stp:not(.met) .mark{color:var(--bad)}
 .steplist .stp .score{color:var(--muted);white-space:nowrap}
-.steplist .stp .note{display:block;color:var(--muted);font-size:12px;padding-left:1.7em}
+.steplist .stp .note{display:block;color:var(--muted);font-size:12px;padding-left:1.5em}
 .question-stem>summary{cursor:pointer;font-size:13px;color:var(--accent)}
 .shot-reference{font-size:12.5px;margin-top:8px}
-.shot-reference a{color:var(--accent)}
+.shot-reference a,.review-link{color:var(--accent)}
+.review-link{display:inline-block;font-size:13px;margin-top:4px}
 .shot-reference button{border:0;padding:0;background:none;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline}
-.shot-preview{margin-top:12px}
-.shot-preview-title{font-size:12.5px;color:var(--muted);margin-bottom:6px}
+.shot-preview{margin-top:8px}
+.shot-preview-title{font-size:12px;color:var(--muted);margin-bottom:4px}
 .shot-enlarge{display:block;max-width:100%;margin:auto;border:0;padding:0;background:none;cursor:zoom-in}
 .shot-enlarge:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 .report-print-only{display:none}
-.shot-viewer{max-width:96vw;max-height:96vh;padding:12px;border:1px solid var(--line);border-radius:8px}
+.shot-viewer{max-width:96vw;max-height:96vh;padding:10px;border:1px solid var(--line);border-radius:8px}
 .shot-viewer::backdrop{background:rgba(0,0,0,.65)}
-.shot-viewer-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px;font-size:14px}
-.shot-viewer-head button{font:inherit;padding:6px 12px;min-height:44px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
-.shot-viewer-scroll{max-width:calc(96vw - 28px);max-height:calc(96vh - 70px);overflow:auto}
+.shot-viewer-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;font-size:13px}
+.shot-viewer-head button{font:inherit;padding:6px 12px;min-height:40px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
+.shot-viewer-scroll{max-width:calc(96vw - 24px);max-height:calc(96vh - 66px);overflow:auto}
 .shot-viewer-scroll img{display:block;max-width:none;width:auto;height:auto}
 .objective-answers{margin:8px 0}
 .question-stem{margin-top:8px}
 .question-stem .stem{margin-top:6px}
-.kv{display:grid;grid-template-columns:88px 1fr;gap:4px 10px;font-size:13px}
+.kv{display:grid;grid-template-columns:72px minmax(0,1fr);gap:4px 8px;font-size:13px;margin:8px 0}
 .kv dt{color:var(--muted)} .kv dd{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .kv dd b.ans{color:var(--good)}
-.compact-analysis{font-size:13.5px;line-height:1.75}
+.compact-analysis{font-size:13.5px;line-height:1.7}
 .compact-analysis p{margin:3px 0}
 .compact-analysis b{color:#334155}
-.feedback,.solution,.revision{margin:10px 0}
-.solution{border-left:3px solid #b8cde9;padding:2px 12px}
-.solution ol{margin:4px 0;padding-left:22px}
-.compact-analysis details{margin:8px 0;color:#475569}
+.feedback,.solution,.revision{margin:8px 0}
+.solution{border-left:3px solid #b8cde9;padding:2px 10px;font-size:13px}
+.solution ol{margin:4px 0;padding-left:20px}
+.compact-analysis details{margin:6px 0;color:#475569}
 .compact-analysis summary{cursor:pointer;color:var(--accent)}
-.aidraft{margin-top:10px;background:var(--warn-soft);border:1px dashed #f5d08c;border-radius:8px;
-padding:10px 12px;font-size:13px}
+.aidraft{margin-top:8px;background:var(--warn-soft);border:1px dashed #f5d08c;border-radius:8px;
+padding:9px 12px;font-size:13px}
 .aidraft .cap{font-size:11.5px;color:var(--warn);font-weight:700;margin-bottom:4px}
 .aidraft p+p{margin-top:6px}
-.qm{display:inline-block;max-width:100%;vertical-align:baseline;padding:3px 2px 6px}
+.qm{display:inline-block;max-width:100%;vertical-align:baseline;padding:2px 1px}
 .qm-display{display:block;text-align:center;margin:8px 0}
 .qm-error{color:#9a3412}
-.katex{font-size:1.04em}
+.katex{font-size:1.03em}
 .stem,.kv dd,.compact-analysis p{overflow-x:auto;overflow-y:hidden;overflow-wrap:anywhere}
-/* D 问题卡片 */
-.dcard{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
-.dcard .dhead{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
-.dcard .no{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
-border-radius:50%;background:var(--accent);color:#fff;font-size:12px;font-weight:700;flex:none;margin-top:2px}
-.dcard .ttl{flex:1 1 calc(100% - 40px);font-size:14.5px;font-weight:700;min-width:0;overflow-wrap:anywhere}
-.dcard .help{font-size:13.5px;margin-top:7px}
-.dhead-r{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none}
-.dcard .when{font-size:11.5px;font-weight:400;color:var(--accent);white-space:nowrap}
-.plost{font-size:12px;font-weight:700;color:var(--bad);background:var(--bad-soft);
-border-radius:999px;padding:2px 8px;white-space:nowrap}
-.pmissed{display:inline-block;font-size:11px;color:var(--bad);font-weight:400;
-border:1px solid var(--bad);border-radius:999px;padding:0 7px;margin-left:8px;
-vertical-align:1px;white-space:nowrap}
-.dcard .pfind{font-size:14px;color:var(--muted);line-height:1.6;margin:6px 0 10px}
-.ptask{background:#eef4fb;border-radius:10px;padding:10px 12px;margin:2px 0 8px}
-.ptask-do{display:flex;gap:8px;align-items:flex-start;font-size:15px;font-weight:500;line-height:1.55}
-.ptask-sq{flex:none;width:13px;height:13px;border:1.6px solid var(--accent);border-radius:3px;margin-top:6px}
-.ptask-done{display:flex;gap:8px;align-items:flex-start;font-size:14px;line-height:1.55;margin-top:6px}
-.ptask-ok{flex:none;font-style:normal;margin-top:1px}
-.ptask-ok::before{content:'✓';color:var(--good);font-weight:700}
-.dcard .pparent{font-size:13.5px;color:var(--muted);line-height:1.6;margin:2px 0 8px}
-.dcard .pparent b{color:inherit;font-weight:600}
-.prel{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.prel .qtag{font:inherit;font-size:12.5px;min-height:32px;border-radius:999px;
-padding:4px 12px;border:0;background:var(--gray-soft);color:var(--ink);cursor:pointer}
-.prel .qtag:hover,.prel .qtag:focus-visible{outline:1px solid var(--accent)}
-.prel .qtag.qtag-full{background:var(--good-soft);color:var(--good)}
-.prel .qtag.qtag-part{background:var(--warn-soft);color:var(--warn)}
-.prel .qtag.qtag-zero{background:var(--bad-soft);color:var(--bad)}
-.prel .qtag.qtag-blank{background:var(--gray-soft);color:var(--gray);border:1px dashed #aeb8c4}
-.prel .qtag .qtag-s{margin-left:5px;font-weight:600;opacity:.85}
-.dgreen{background:var(--good-soft);border:1px solid #bfe3d2;border-radius:10px;
-padding:14px 16px;color:var(--good);font-size:14px}
-/* F 附录 */
 details.appendix summary{cursor:pointer;font-size:13px;color:var(--accent)}
 @media screen and (prefers-reduced-motion:no-preference){
  :where(button,summary,a[href]){transition:background-color 100ms ease-out,color 100ms ease-out,box-shadow 100ms ease-out}
- @supports (interpolate-size:allow-keywords) and selector(details::details-content){
-  details::details-content{display:flow-root;block-size:0;overflow:clip;interpolate-size:allow-keywords;
-  transition:block-size 100ms ease-in-out,content-visibility 100ms allow-discrete,overflow 100ms step-start allow-discrete}
-  details:not([open])::details-content{interactivity:inert}
-  details[open]::details-content{block-size:auto;overflow:visible;
-  transition-duration:160ms;transition-timing-function:ease-in-out,ease,step-end}
- }
  @supports (transition-behavior:allow-discrete){
   .psheet,.psheet-backdrop{--report-disclosure-duration:160ms;
   transition:display var(--report-disclosure-duration) allow-discrete,
@@ -1114,38 +1116,16 @@ gap:6px;margin-bottom:8px}
 .qpart+.qpart{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
 .qpart h3{display:flex;justify-content:space-between;gap:12px;font-size:13px;margin-bottom:8px}
 .qpart h3 span{color:var(--muted);font-weight:400}
-/* footer */
-footer{font-size:12px;color:var(--muted);padding:6px 4px;line-height:1.8}
-@media screen and (max-width:560px){
- body{font-size:16px}
- .page{padding:10px 8px 28px}
- .card{padding:16px 14px}
- .dcard .help,.dcard .pfind{font-size:16px;line-height:1.8}
- .dcard .ttl{font-size:16px;line-height:1.6}
- .ptask-do,.ptask-done{font-size:16px}
- .qgrid{grid-template-columns:repeat(6,1fr)}
- .qcell{min-height:54px}
- .qcell .qn{font-size:14px}
- .qcell .qs{font-size:12px}
- .pheat-cell,.pheat-me{font-size:12px}
- .pheat-avglb,.pheat-ends,.pheat-cap{font-size:12px;color:#637086}
- .stat3 .l,.stat3 .sub{font-size:12px;white-space:normal}
- .psheet-nav,.psheet-close{min-height:44px}
- .kv{grid-template-columns:70px minmax(0,1fr)}
-}
-@media screen and (max-width:360px){
- .qgrid{grid-template-columns:repeat(5,1fr)}
-}
+footer{font-size:11.5px;color:var(--muted);padding:6px 4px;line-height:1.7;text-align:center}
+@media screen and (max-width:360px){.qgrid{grid-template-columns:repeat(5,minmax(0,1fr))}}
 @page{size:A4;margin:13mm 14mm}
 @media print{
  body{background:#fff}
  .page{max-width:none;padding:0}
  .card{box-shadow:none;border:1px solid var(--line);border-radius:0;padding:16px 18px;margin-bottom:12px}
  details:not([open])>*:not(summary){display:block}
- details::details-content{content-visibility:visible}
- #qpanel,.psheet,.psheet-backdrop,.phint{display:none!important}
+ #qpanel,.psheet,.psheet-backdrop,.shot-viewer{display:none!important}
  .report-print-only{display:block}
- .shot-viewer{display:none!important}
  .qcell{outline:none!important}
  .shot img,.shot svg{max-height:95mm;width:auto;object-fit:contain}
  .shot-reference{display:none}
@@ -1154,10 +1134,9 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px;line-height:1.8}
  .qcard.objective .qpart+.qpart{margin-top:8px;padding-top:8px}
  .qcard.objective .shot{padding:5px;margin-top:6px}
  .question-stem>summary{display:none}
- .pheat,.pheat-cell,.pheat-avg i,.psw i{-webkit-print-color-adjust:exact;print-color-adjust:exact}
- .qpart,.shot,.dcard .help,.dcard .qd-fb,.qgrid,.pvchap,footer{break-inside:avoid}
- .dcard{break-inside:avoid}
- .card h2,.dcard .dhead,.qcard .head,.qpart h3{break-after:avoid}
+ .pheat,.pheat-cell,.pheat-mark i,.psw i{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ .qpart,.shot,.v2-mcard,.v2-wcard,.v2-ccard,.qgrid,footer{break-inside:avoid}
+ .card h2,.qcard .head,.qpart h3{break-after:avoid}
  p,dd,li{orphans:3;widows:3}
 }
 """
@@ -2313,20 +2292,22 @@ def _rect_iou(
 
 
 def _merge_step_rects(
-    candidates: list[tuple[str, tuple[float, float, float, float]]],
-) -> list[tuple[list[str], tuple[float, float, float, float]]]:
-    """IoU>0.8 的笔迹框合并为一个覆盖矩形；返回 (states, union_rect)。"""
+    candidates: list[tuple[str, str, tuple[float, float, float, float]]],
+) -> list[tuple[list[str], list[str], tuple[float, float, float, float]]]:
+    """IoU>0.8 的失分笔迹框合并为一个覆盖矩形；返回 (states, briefs, union_rect)。"""
     clusters: list[dict[str, Any]] = []
-    for state, (x, y, w, h) in candidates:
+    for state, brief, (x, y, w, h) in candidates:
         target = None
         for cluster in clusters:
             if _rect_iou((x, y, w, h), cluster["rect"]) > 0.8:
                 target = cluster
                 break
         if target is None:
-            clusters.append({"states": [state], "rect": (x, y, w, h)})
+            clusters.append({"states": [state], "briefs": [brief] if brief else [], "rect": (x, y, w, h)})
         else:
             target["states"].append(state)
+            if brief and brief not in target["briefs"]:
+                target["briefs"].append(brief)
             ox, oy, ow, oh = target["rect"]
             left, top = min(ox, x), min(oy, y)
             target["rect"] = (
@@ -2334,7 +2315,18 @@ def _merge_step_rects(
                 max(ox + ow, x + w) - left,
                 max(oy + oh, y + h) - top,
             )
-    return [(cluster["states"], cluster["rect"]) for cluster in clusters]
+    return [(c["states"], c["briefs"], c["rect"]) for c in clusters]
+
+
+def _step_overlay_brief(step: dict[str, Any], state: str) -> str:
+    brief = _personal_report_text(str(step.get("brief") or "")).strip()
+    if not brief:
+        reason = _personal_report_text(str(step.get("reason") or "")).strip()
+        if reason and not _STEP_REASON_BOILERPLATE_RE.match(reason):
+            brief = re.sub(r"^卷面依据未达到本步要求[：:]\s*", "", reason).strip()
+    if not brief:
+        brief = "待核对" if state == "uncertain" else "此步失分"
+    return (brief[:15] + "…") if len(brief) > 16 else brief
 
 
 def _step_overlay_rects(
@@ -2343,7 +2335,7 @@ def _step_overlay_rects(
     student: StudentReportData,
     step_diagnoses: dict[str, dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
-    """逐小问把笔迹框换算成截图窗口内的覆盖矩形；无框步骤不产生覆盖。"""
+    """只为做错/受前错影响/存疑的笔迹生成定位框与错因角标；正确步骤与无框步骤不绘制。"""
     crop = shot.get("crop_box")
     if not isinstance(crop, dict):
         return []
@@ -2366,7 +2358,7 @@ def _step_overlay_rects(
             candidates = []
             for step in diagnosis.get("steps") or []:
                 state = str(step.get("state") or "")
-                if not state or state in {"blank", "unknown"}:
+                if state not in {"independent", "carried", "uncertain"}:
                     continue
                 box = step.get("box")
                 if not isinstance(box, dict) or str(box.get("page") or "") != page:
@@ -2380,32 +2372,29 @@ def _step_overlay_rects(
                     continue
                 if not (cx <= x + w / 2 <= cx + cw and cy <= y + h / 2 <= cy + ch):
                     continue
-                candidates.append((state, rect))
-            coordinates = question_id_coordinates(record.question_id)
-            part = coordinates[1] if coordinates is not None else None
-            label = (f"({part})" if part is not None
-                     else _question_cell_label(record.question_id))
-            label += f" {fmt_num(record.score)}/{fmt_num(record.max_score)}"
-            for states, rect in _merge_step_rects(candidates):
-                tone = ("red" if any(s in {"independent", "carried"} for s in states)
-                        else "orange" if "uncertain" in states else "green")
-                overlays.append({"rect": rect, "tone": tone, "label": label})
+                candidates.append((state, _step_overlay_brief(step, state), rect))
+            for states, briefs, rect in _merge_step_rects(candidates):
+                has_err = any(s in {"independent", "carried"} for s in states)
+                tone = "red" if has_err else "orange"
+                mark = "✗ " if has_err else "? "
+                text = briefs[0] if briefs else ("此步失分" if has_err else "待核对")
+                overlays.append({"rect": rect, "tone": tone, "label": mark + text})
     return overlays
 
 
 def _step_overlay_style(
     rect: tuple[float, float, float, float],
     crop: dict[str, Any],
-) -> str:
+) -> tuple[str, float, float]:
     """页内比例矩形 → 截图窗口内的百分比定位（钳制在 0–100）。"""
     cx, cy, cw, ch = (float(crop[key]) for key in ("x", "y", "w", "h"))
     x, y, w, h = rect
-    left = min(100.0, max(0.0, (x - cx) / cw * 100))
-    top = min(100.0, max(0.0, (y - cy) / ch * 100))
-    width = min(100.0 - left, max(0.0, w / cw * 100))
-    height = min(100.0 - top, max(0.0, h / ch * 100))
+    left = min(98.0, max(0.0, (x - cx) / cw * 100))
+    top = min(98.0, max(0.0, (y - cy) / ch * 100))
+    width = min(100.0 - left, max(1.0, w / cw * 100))
+    height = min(100.0 - top, max(1.0, h / ch * 100))
     return (f"left:{left:.2f}%;top:{top:.2f}%;"
-            f"width:{width:.2f}%;height:{height:.2f}%;")
+            f"width:{width:.2f}%;height:{height:.2f}%;"), left, top
 
 
 def _shot_overlay_marks(shot: dict[str, Any]) -> str:
@@ -2413,12 +2402,15 @@ def _shot_overlay_marks(shot: dict[str, Any]) -> str:
     crop = shot.get("crop_box")
     if not overlays or not isinstance(crop, dict):
         return ""
-    return "".join(
-        f'<span class="step-box tone-{overlay["tone"]}" '
-        f'style="{_step_overlay_style(overlay["rect"], crop)}">'
-        f'<b>{esc(overlay["label"])}</b></span>'
-        for overlay in overlays
-    )
+    marks = []
+    for overlay in overlays:
+        style, left, top = _step_overlay_style(overlay["rect"], crop)
+        pos_cls = (" pos-below" if top < 20.0 else "") + (" pos-right" if left > 52.0 else "")
+        marks.append(
+            f'<span class="step-box tone-{overlay["tone"]}{pos_cls}" style="{style}">'
+            f'<b>{esc(overlay["label"])}</b></span>'
+        )
+    return "".join(marks)
 
 
 def _shot_sources_html(shots: dict[str, dict[str, Any]], *, hidden: bool = True) -> str:
@@ -2444,7 +2436,7 @@ def _shot_sources_html(shots: dict[str, dict[str, Any]], *, hidden: bool = True)
         images = "".join(
             f'<div class="shot"><button type="button" class="shot-enlarge" aria-label="放大{esc(label)}作答截图">'
             f'{_shot_visual(shot)}</button>'
-            f'<div class="cap">{esc(shot.get("caption") or "学生作答（原卷截图）")}</div></div>'
+            f'<div class="cap">{esc("红框标出失分步骤位置 · 点击截图可放大" if shot.get("step_overlays") else (shot.get("caption") or "学生作答（原卷截图）"))}</div></div>'
             for shot in group["items"]
         )
         note = '<div class="note">区域只部分重叠，保留各张截图，避免遗漏边缘作答。</div>' if group["objective"] and len(group["items"]) > 1 else ""
@@ -2497,6 +2489,27 @@ def _grading_fallback_html(
     return f'<div class="qd-fb">{head}{body}</div>'
 
 
+def _clean_reference_solution(reference_analysis: str, stem: str) -> str:
+    """去掉题库解析开头的重复题干、选项行与冗余标签，只留直白解题步骤。"""
+    text = _strip_repeated_stem(reference_analysis, stem)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    cleaned = []
+    skipping_prefix = True
+    for ln in lines:
+        if skipping_prefix:
+            if ln == "[图片]" or re.match(r"^[A-D][．.、]", ln):
+                continue
+            if re.match(r"^(?:【(?:分析|解析|详解|解答|答案)】\s*)+", ln):
+                ln = re.sub(r"^(?:【(?:分析|解析|详解|解答|答案)】\s*)+", "", ln).strip()
+                if not ln:
+                    continue
+            skipping_prefix = False
+        ln = re.sub(r"^(?:【(?:解答|详解|答案)】\s*)+", "", ln).strip()
+        if ln and ln != "[图片]":
+            cleaned.append(ln)
+    return "\n".join(cleaned).strip()
+
+
 def _analysis_or_fallback_html(
     record: StudentQuestionRecord,
     info: QuestionInfo | None,
@@ -2506,7 +2519,14 @@ def _analysis_or_fallback_html(
     show_comment: bool = True,
     include_feedback: bool = True,
 ) -> str:
-    """AI 叙述项为空或没有可展示内容时退化为老师批语/参考答案，不显示生成失败提示。"""
+    """AI 叙述项为空时退化为老师批语/参考答案；已有参考解法时不再重复展示参考答案。"""
+    reference = ""
+    if info is not None and info.reference_analysis and not _narrative_items(analysis, "solution_steps"):
+        reference = _clean_reference_solution(
+            info.reference_analysis,
+            (info.question_text or info.stem_summary) or "",
+        )
+    has_solution = bool(reference or _narrative_items(analysis, "solution_steps"))
     rendered = ""
     if analysis:
         rendered = _question_analysis_html(analysis, include_feedback=include_feedback)
@@ -2514,15 +2534,10 @@ def _analysis_or_fallback_html(
             rendered = ""
     if not rendered:
         rendered = _grading_fallback_html(
-            record, info, show_answer=show_answer, show_comment=show_comment
+            record, info, show_answer=(show_answer and not has_solution), show_comment=show_comment
         )
-    if info is not None and info.reference_analysis and not _narrative_items(analysis, "solution_steps"):
-        reference = _strip_repeated_stem(
-            info.reference_analysis,
-            (info.question_text or info.stem_summary) or "",
-        )
-        if reference:
-            rendered += f'<div class="solution"><b>参考解法</b>{_report_paragraphs(reference)}</div>'
+    if reference:
+        rendered += f'<div class="solution"><b>参考解法</b>{_report_paragraphs(reference)}</div>'
     return rendered
 
 
@@ -2760,7 +2775,14 @@ def _lost_appendix_html(
                 elif objective:
                     kv.append("<dt>学生作答</dt><dd>未记录</dd>")
             answer = part_info.canonical_answer if part_info is not None else ""
-            if answer and (objective or not (analysis and analysis.get("solution_steps"))):
+            has_ref = bool(
+                (analysis and analysis.get("solution_steps"))
+                or (part_info and part_info.reference_analysis and _clean_reference_solution(
+                    part_info.reference_analysis,
+                    (part_info.question_text or part_info.stem_summary) or "",
+                ))
+            )
+            if answer and (objective or not has_ref):
                 kv.append(f'<dt>标准答案</dt><dd><b class="ans">{_report_inline_math(answer)}</b></dd>')
             elif objective and not answer:
                 kv.append("<dt>标准答案</dt><dd>未记录</dd>")
@@ -2840,9 +2862,11 @@ def _load_student_histories(
                 continue
             if (
                 sid != data.session_id
-                and data.graded_at
-                and session_data.graded_at
-                and session_data.graded_at > data.graded_at
+                and (
+                    not session_data.students
+                    or session_data.full_score <= 0
+                    or (data.graded_at and session_data.graded_at and session_data.graded_at > data.graded_at)
+                )
             ):
                 continue
             by_student = {
@@ -2971,6 +2995,9 @@ def _render_personal_html(
     narrative_saved_at: str | None = None,
     step_diagnoses: dict[str, dict[str, Any]] | None = None,
     page_assets: dict[str, dict[str, Any]] | None = None,
+    class_step_diagnosis: Any = None,
+    student_key_steps: dict[str, Any] | None = None,
+    error_state: dict[str, Any] | None = None,
 ) -> str:
     return _personal_report_opening(
         data, student, narrative, history, online=online,
@@ -2980,6 +3007,9 @@ def _render_personal_html(
         online=online, review_links=review_links, originals_released=originals_released,
         ai_placeholder=ai_placeholder, narrative_saved_at=narrative_saved_at,
         step_diagnoses=step_diagnoses,
+        class_step_diagnosis=class_step_diagnosis,
+        student_key_steps=student_key_steps,
+        error_state=error_state,
     )
 
 
@@ -2994,39 +3024,32 @@ def _personal_report_opening(
     page_assets: dict[str, dict[str, Any]] | None = None,
     streaming: bool = False,
 ) -> str:
-    from backend.reporting.personal_portrait import PORTRAIT_CSS
+    from backend.reporting.personal_portrait import PORTRAIT_CSS, clean_student_history, rank_trend_html
 
     pending_ai = (online if ai_placeholder is None else ai_placeholder) and narrative is None
     info_by_qid = {info.question_id: info for info in data.questions}
-    history = [entry for entry in (history or []) if isinstance(entry, dict)]
+    history = clean_student_history(history)
     meta = (
         f"{esc(data.session_name)} · {esc(data.subject)} · "
         f"{esc(_report_class_label(student.class_name))} · {esc(student.graded_at)}"
     )
-    # 名次格：主值 名次/参考人数；仅当本次与上次参考人数不同才加一行小注。
     prior = [
-        e
-        for e in history
+        e for e in history
         if e["session_id"] != data.session_id and e.get("score") is not None
     ]
     prev = prior[-1] if prior else None
-    rank_sub = ""
+    rank_sub = f'<div class="sub">{esc(_report_class_label(student.class_name))}实考</div>'
     if prev is not None and prev.get("present") and prev["present"] != data.present:
         rank_sub = f'<div class="sub">参考人数 {fmt_num(prev["present"])}→{data.present}</div>'
 
-    # 较上次格：主值是名次变化（名次数小是进步），分数只作小注；规则不变。
     if prev is None:
         change_cell = '<div class="v muted">暂无对比</div>'
     else:
         if prev.get("full") == data.full_score and data.full_score > 0:
             delta = student.student_score - float(prev["score"])
-            if delta == 0:
-                score_sub = "分数持平"
-            else:
-                sign = "+" if delta > 0 else "−"
-                score_sub = f"分数 {sign}{fmt_num(abs(delta))}分"
+            score_sub = "分数持平" if delta == 0 else f"分数 {'+' if delta > 0 else '−'}{fmt_num(abs(round(delta, 1)))}"
         else:
-            score_sub = "满分不同，分数不直接比"
+            score_sub = "满分不同，分数不比"
         if prev.get("rank") and student.rank:
             delta_rank = int(prev["rank"]) - student.rank
             if delta_rank > 0:
@@ -3038,15 +3061,37 @@ def _personal_report_opening(
         else:
             change_v = '<div class="v muted">暂无对比</div>'
         change_cell = f'{change_v}<div class="sub">{esc(score_sub)}</div>'
+
     avg = data.stats.get("avg")
     avg_text = f"{float(avg):.1f}" if avg is not None else "—"
-
-    # 班级分数分布：与班级统计同一份学生总分，10 等分；孩子所在格描边。
-    def _score_bin(score_value: float) -> int:
-        # 先按 6 位小数取整再取整格，避免满分比例的浮点误差把孩子错落到前一格。
-        return min(9, max(0, int(round(score_value * 10 / data.full_score, 6))))
-    heatmap = ""
     class_scores = [float(s.student_score) for s in data.students]
+    ref_sub = ""
+    if class_scores:
+        med = statistics.median(class_scores)
+        top_s = max(class_scores)
+        ref_sub = f'<div class="sub">中位{fmt_num(med)} · 最高{fmt_num(top_s)}</div>'
+
+    pos_pill = ""
+    if data.present >= 2 and not data.small_sample and student.rank:
+        pct = max(1, round(student.rank / max(data.present, 1) * 100))
+        pos_text = "班内第 1 名" if student.rank == 1 else (
+            f"班内前 {pct}%" if pct <= 50 else f"班内第 {student.rank}/{data.present} 名"
+        )
+        if avg is not None:
+            diff_avg = round(float(student.student_score) - float(avg), 1)
+            diff_text = (
+                f"高于班均 {fmt_num(diff_avg)} 分" if diff_avg > 0
+                else f"低于班均 {fmt_num(abs(diff_avg))} 分" if diff_avg < 0
+                else "与班均持平"
+            )
+            pos_pill = f'<div class="v2-pos-pill">{esc(pos_text)} · {esc(diff_text)}</div>'
+        else:
+            pos_pill = f'<div class="v2-pos-pill">{esc(pos_text)}</div>'
+
+    def _score_bin(score_value: float) -> int:
+        return min(9, max(0, int(round(score_value * 10 / data.full_score, 6))))
+
+    heatmap = ""
     if data.full_score > 0 and class_scores:
         bins = [0] * 10
         for score_value in class_scores:
@@ -3062,55 +3107,54 @@ def _personal_report_opening(
                 style = (f' style="background:rgba(43,108,176,{0.15 + 0.72 * ratio:.2f});'
                          f'color:{color}"')
             me = " me" if i == my_bin else ""
-            marker = (f'<em class="pheat-me">{fmt_num(student.student_score)}</em>'
+            marker = (f'<em class="pheat-me">孩子 {fmt_num(student.student_score)}</em>'
                       if i == my_bin else "")
-            text = str(count) if count else ""
-            heat_cells.append(f'<div class="pheat-cell{me}"{style}>{marker}{text}</div>')
-        avg_marker = ""
-        if data.stats.get("avg") is not None:
-            pct = max(0.0, min(100.0, float(data.stats["avg"]) / data.full_score * 100))
-            label_pct = max(7.0, min(93.0, pct))
-            avg_marker = (
-                f'<span class="pheat-avg" style="left:{pct:.1f}%"><i></i></span>'
-                f'<em class="pheat-avglb" style="left:{label_pct:.1f}%">班均</em>'
-            )
+            heat_cells.append(f'<div class="pheat-cell{me}"{style}>{marker}{count if count else ""}</div>')
+        marks = []
+        avg_pct = None
+        if avg is not None:
+            avg_pct = max(4.0, min(96.0, float(avg) / data.full_score * 100))
+            marks.append(f'<span class="pheat-mark" style="left:{avg_pct:.1f}%"><i></i>'
+                         f'<em class="pheat-marklb">班均{float(avg):.0f}</em></span>')
+        med_pct = max(4.0, min(96.0, float(statistics.median(class_scores)) / data.full_score * 100))
+        if avg_pct is None or abs(med_pct - avg_pct) > 9.0:
+            marks.append(f'<span class="pheat-mark med" style="left:{med_pct:.1f}%"><i></i>'
+                         f'<em class="pheat-marklb">中位{fmt_num(statistics.median(class_scores))}</em></span>')
         heatmap = (
-            '<div class="pheat"><div class="pheat-strip">'
-            + "".join(heat_cells) + avg_marker
-            + '</div>'
-            + f'<div class="pheat-ends"><span>0</span><span>{fmt_num(data.full_score)}</span></div>'
-            + '<div class="pheat-cap">全班分数分布（每格是人数）</div></div>'
+            '<div class="pheat"><div class="pheat-strip">' + "".join(heat_cells) + "".join(marks) + '</div>'
+            f'<div class="pheat-ends"><span>0分</span><span>满分 {fmt_num(data.full_score)}</span></div>'
+            '<div class="pheat-cap">全班分数分布（每格数字为该分数段人数）</div></div>'
         )
+    trend_html = rank_trend_html(history)
     review = (
         '<div class="review-banner">有题目等待老师复核，分数可能微调</div>'
-        if student.needs_review
-        else ""
+        if student.needs_review else ""
     )
     strengths = [
-        _narrative_text(i)
-        for i in _narrative_items(narrative, "strengths")
-        if _narrative_text(i)
+        _narrative_text(i) for i in _narrative_items(narrative, "strengths") if _narrative_text(i)
     ]
     small_sample_note = (
         '<div class="note" style="margin-top:6px">本场参考人数较少，班级对比仅供参考。</div>'
-        if data.small_sample
-        else ""
+        if data.small_sample else ""
     )
     card_a = f"""
 <div class="card">
   {review}
   <div class="meta">{meta}</div>
-  <div class="name">{esc(student.student_name)}</div>
-  <div class="score-line{' has-heat' if heatmap else ''}"><span class="big">{fmt_num(student.student_score)}</span><span class="of">/ {fmt_num(data.full_score)}</span>{heatmap}</div>
+  <div class="v2-top-row">
+    <div class="name">{esc(student.student_name)}</div>
+    <div class="v2-score-wrap"><span class="v2-score-big">{fmt_num(student.student_score)}</span><span class="v2-score-of">/ {fmt_num(data.full_score)}</span></div>
+  </div>
+  {pos_pill}
   <div class="stat3">
     <div class="cell"><div class="l">班级名次</div><div class="v">{student.rank}/{data.present}</div>{rank_sub}</div>
-    <div class="cell"><div class="l">较上次</div>{change_cell}</div>
-    <div class="cell"><div class="l">班级平均</div><div class="v">{avg_text}</div></div>
+    <div class="cell"><div class="l">较上次名次</div>{change_cell}</div>
+    <div class="cell"><div class="l">本班参照</div><div class="v">{avg_text}</div>{ref_sub}</div>
   </div>
-  {small_sample_note}
+  {small_sample_note}{heatmap}{trend_html}
 </div>"""
 
-    # ---- C 这次考试对错 ----
+    # ---- 第2屏：本次错题快览 ----
     scored_records = [r for r in student.records if r.max_score > 0]
     counts = {"full": 0, "part": 0, "zero": 0, "blank": 0}
     any_hard = False
@@ -3134,30 +3178,28 @@ def _personal_report_opening(
             f'<span class="qs">{fmt_num(record.score)}/{fmt_num(record.max_score)}</span>'
             f'{change}</button>'
         )
-    legend_html = " · ".join(
+    legend_html = "".join(
         f'<span class="psw {cls}"><i></i>{esc(label)} {counts[key]}</span>'
         for cls, key, label in (
             ("g", "full", "满分"), ("a", "part", "部分得分"),
             ("r", "zero", "零分"), ("gr", "blank", "未作答"),
-        )
+        ) if counts.get(key, 0) > 0
     )
     if any_hard:
-        legend_html += '<div class="plegend-hard">▲ 全班平均得分不到一半</div>'
+        legend_html += '<span class="v2-sub">▲ 班均&lt;50%</span>'
     strength_line = (
-        f'<div class="pstrength"><span class="pstrength-tag">亮点</span>{_report_inline_math(strengths[0])}</div>'
+        f'<div class="pstrength"><span class="pstrength-tag">亮点</span><span>{_report_inline_math(strengths[0])}</span></div>'
         if strengths else ""
     )
     card_c = f"""
 <div class="card">
-  <h2>这次考试对错</h2>
+  <div class="v2-card-head"><h2>本次错题快览</h2><span class="v2-sub">点题号看原卷与解法</span></div>
   <div class="qgrid"{' inert' if streaming else ''}>{''.join(cells)}</div>
   <div class="plegend">{legend_html}</div>
   {strength_line}
-  <div class="phint">点题号看题目、作答和解法</div>
-  {''.join(f'<div class="note">{esc(note)}</div>' for note in student.material_notes)}
+  {''.join(f'<div class="note" style="margin-top:6px">{esc(note)}</div>' for note in student.material_notes)}
   <div id="qpanel" hidden></div>
 """
-
     pending_ai_note = (
         '<div class="card"><div class="review-banner">AI 分析部分尚未整理，整理后自动显示；'
         '分数、名次与老师批语为当前数据。</div></div>'
@@ -3197,7 +3239,15 @@ def _personal_report_details(
     narrative_saved_at: str | None = None,
     step_diagnoses: dict[str, dict[str, Any]] | None = None,
     streaming: bool = False,
+    class_step_diagnosis: Any = None,
+    student_key_steps: dict[str, Any] | None = None,
+    error_state: dict[str, Any] | None = None,
 ) -> str:
+    from backend.reporting.personal_portrait import (
+        PORTRAIT_JS, build_portrait_view, clean_student_history,
+        common_bottlenecks_card_html, long_term_weakness_card_html, question_pill_html,
+    )
+
     pending_ai = (online if ai_placeholder is None else ai_placeholder) and narrative is None
     info_by_qid = {info.question_id: info for info in data.questions}
     shots = _display_shot_groups(shots, info_by_qid)
@@ -3207,7 +3257,7 @@ def _personal_report_details(
                 shot["step_overlays"] = _step_overlay_rects(
                     shot, shot_group["parents"], student, step_diagnoses)
     analysis_by_qid = _narrative_analysis_index(narrative, info_by_qid)
-    history = [e for e in (history or []) if isinstance(e, dict)]
+    history = clean_student_history(history)
     error_map = error_map or {}
     error_history = error_history or {}
 
@@ -3238,31 +3288,10 @@ def _personal_report_details(
             return "同一错法再次出现", matches
         return "", []
 
-    def question_tags(question_ids: list[str]) -> str:
-        """失分题号小片：按作答状态着色、带当前得分；点击在本卡题号范围内翻详情。"""
-        record_by_qid = {r.question_id: r for r in student.records}
-        ordered = sorted(question_ids, key=lambda q: question_id_coordinates(q) or (10**9, 0))
-        ctx = esc(",".join(ordered))
-        tags = []
-        for qid in ordered:
-            rec = record_by_qid.get(qid)
-            status = _personal_cell_status(rec) if rec is not None else "blank"
-            label = _question_display_label(qid)
-            score = (
-                f'<span class="qtag-s">{fmt_num(rec.score)}/{fmt_num(rec.max_score)}</span>'
-                if rec is not None else ""
-            )
-            tags.append(
-                f'<button type="button" class="qtag qtag-{status}" data-open-q="{esc(qid)}" '
-                f'data-open-ctx="{ctx}" aria-label="查看{esc(label)}的作答证据">'
-                f'{esc(label)}{score}</button>')
-        return "".join(tags)
-
     points = _personal_exam_points(
         _personal_knowledge_view(data, student), student, info_by_qid, data.session_id,
         {int(entry["session_id"]) for entry in history if entry.get("session_id") != data.session_id},
     )
-
     templates = []
     for record in student.records:
         if record.max_score <= 0:
@@ -3278,32 +3307,68 @@ def _personal_report_details(
             )
             + "</template>"
         )
-    # ---- D 重点跟进 ----
+
+    # ---- 第2屏下半部：优先 3 项错题/重点 + 折叠其余失分题 ----
     points_by_qid: dict[str, list[dict[str, Any]]] = {}
     for p in points:
         for q in p["questions"]:
             points_by_qid.setdefault(q["id"], []).append(p)
-    problem_pairs = [
-        (idx, item) for idx, item in enumerate(_narrative_items(narrative, "problems"))
-        if isinstance(item, dict) and _narrative_text(item.get("title")) and _narrative_text(item.get("detail"))
-    ][:3]
+    scored_records = [r for r in student.records if r.max_score > 0]
+    rec_by_qid = {r.question_id: r for r in scored_records}
+    class_n = len(data.students)
+    peer_lost_by_qid: dict[str, set[int]] = {}
+    for s in data.students:
+        for r in s.records:
+            if r.lost:
+                peer_lost_by_qid.setdefault(r.question_id, set()).add(s.student_id)
+    error_records = (error_state or {}).get("error_records") or {}
+
+    def peer_badge_for(qids: list[str], lost_sum: float) -> str:
+        if class_n >= 3 and len(qids) == 1:
+            qid = qids[0]
+            peers = peer_lost_by_qid.get(qid, set())
+            own_patterns = {
+                _wrong_way_text(row) for row in question_errors(qid)
+                if row.get("kind") != "response_state" and row.get("pattern")
+            }
+            if own_patterns:
+                same_cnt = len({
+                    int(row.get("student_id") or 0)
+                    for row in (error_records.get(qid) or {}).get("records") or []
+                    if int(row.get("student_id") or 0) in peers
+                    and row.get("kind") != "response_state" and row.get("pattern")
+                    and _wrong_way_text(row) in own_patterns
+                })
+                if same_cnt >= 2:
+                    return f'<span class="v2-peer">本班 {same_cnt}/{class_n} 人同错</span>'
+            if len(peers) >= 2:
+                return f'<span class="v2-peer">本班 {len(peers)}/{class_n} 人本题失分</span>'
+        if qids and lost_sum > 0:
+            return f'<span class="v2-peer">关联题失 {fmt_num(lost_sum)} 分</span>'
+        return ""
+
+    def render_mistake_pills(qids: list[str]) -> str:
+        ordered = sorted(qids, key=lambda q: question_id_coordinates(q) or (10**9, 0))
+        return "".join(question_pill_html(q, rec_by_qid, ordered) for q in ordered)
+
+    suggestions = _narrative_items(narrative, "suggestions")
+    problem_pairs = []
+    for idx, problem in enumerate(_narrative_items(narrative, "problems")):
+        if not isinstance(problem, dict) or not all(
+            _narrative_text(problem.get(field)) for field in ("title", "detail")
+        ):
+            continue
+        suggestion = suggestions[idx] if idx < len(suggestions) and isinstance(suggestions[idx], dict) else None
+        if qids := _follow_up_question_ids(problem, suggestion, student, info_by_qid):
+            problem_pairs.append((problem, suggestion, qids))
+        if len(problem_pairs) == 3:
+            break
+    covered_qids: set[str] = set()
+    mcards: list[str] = []
     if problem_pairs:
-        suggestions = _narrative_items(narrative, "suggestions")
-        dcards = []
-        linked_questions: set[str] = set()
-        overlapping = False
-        for idx, problem in problem_pairs:
-            suggestion = suggestions[idx] if idx < len(suggestions) and isinstance(suggestions[idx], dict) else None
-            qids = _follow_up_question_ids(problem, suggestion, student, info_by_qid)
-            overlapping = overlapping or bool(linked_questions.intersection(qids))
-            linked_questions.update(qids)
-            lost_sum = sum(
-                r.lost_points for r in student.records if r.question_id in qids
-            )
-            lost_pill = (
-                f'<span class="plost">关联题目失 {fmt_num(lost_sum)} 分</span>'
-                if qids and lost_sum > 0 else ""
-            )
+        for problem, suggestion, qids in problem_pairs:
+            covered_qids.update(qids)
+            lost_sum = sum(r.lost_points for r in scored_records if r.question_id in qids)
             recurrence_rows: list[Any] = []
             _, error_recur = error_recurrence(qids)
             for q in qids:
@@ -3314,88 +3379,107 @@ def _personal_report_details(
             if error_recur:
                 recurrence_rows = error_recur
             badge = '<span class="pmissed">以前也错过</span>' if recurrence_rows else ""
-            timeframe = _narrative_text((suggestion or {}).get("timeframe"))
-            when = f'<span class="when">{esc(timeframe)}</span>' if timeframe in {"本周", "长期"} else ""
-            dcards.append(
-                f'<div class="dcard"><div class="dhead"><span class="no">{len(dcards) + 1}</span>'
-                f'<span class="ttl">{esc(_report_display_text(_narrative_text(problem.get("title"))))}</span>{badge}'
-                f'<span class="dhead-r">{when}{lost_pill}</span></div>'
-                f'<div class="pfind">{_report_inline_math(_report_display_text(_narrative_text(problem.get("parent_summary")) or _narrative_text(problem.get("detail"))))}</div>'
-                f'{_follow_up_action_html(suggestion)}'
-                f'<div class="prel">{question_tags(qids)}</div></div>'
+            fact = _narrative_text(problem.get("parent_summary")) or _narrative_text(problem.get("detail"))
+            action = (
+                _narrative_text((suggestion or {}).get("first_action"))
+                or _narrative_text((suggestion or {}).get("detail"))
+                or "先重看相关失分题，再对照解法独立订正。"
             )
-        overlap_note = '<div class="note">题目有重叠，各项失分不能相加。</div>' if overlapping else ""
-        card_d = f"""
-<div class="card">
-  <h2>这次暴露的问题<span class="aitag">{esc(AI_DISCLAIMER)}</span></h2>
-  {''.join(dcards)}
-  {overlap_note}
-</div>"""
+            parent_help = _narrative_text((suggestion or {}).get("parent_help"))
+            help_html = (
+                f'<div class="v2-mhelp"><b>家长：</b>{_report_inline_math(_report_display_text(parent_help))}</div>'
+                if parent_help else ""
+            )
+            pills = render_mistake_pills(qids)
+            mcards.append(
+                f'<div class="v2-mcard">'
+                f'<div class="v2-mhead"><span class="v2-mtitle">{esc(_report_display_text(_narrative_text(problem.get("title"))))}</span>'
+                f'{badge}{peer_badge_for(qids, lost_sum)}</div>'
+                f'<div class="v2-mfact">{_report_inline_math(_report_display_text(fact))}</div>'
+                f'<div class="v2-mact"><i class="v2-msq"></i><div><b>先改：</b>{_report_inline_math(_report_display_text(action))}</div></div>'
+                f'{help_html}'
+                + (f'<div class="v2-qpills">{pills}</div>' if pills else "")
+                + '</div>'
+            )
     else:
-        lost = [r for r in student.records if r.lost]
+        lost = [r for r in scored_records if r.lost]
         if not lost:
-            inner = '<div class="dgreen">这次没有失分，保持现在的做题习惯。</div>'
+            mcards.append('<div class="dgreen">这次没有失分，保持现在的做题习惯。</div>')
         else:
             by_parent: dict[str, list[StudentQuestionRecord]] = {}
             for r in lost:
                 by_parent.setdefault(parent_question_id(r.question_id), []).append(r)
-            ordered = sorted(
+            ordered_groups = sorted(
                 by_parent.items(),
-                key=lambda kv: (
-                    -sum(r.lost_points for r in kv[1]),
-                    question_id_coordinates(kv[0]) or (10**9, 0),
-                ),
+                key=lambda kv: (-sum(r.lost_points for r in kv[1]), question_id_coordinates(kv[0]) or (10**9, 0)),
             )
-            cards = []
-            for parent, recs in ordered[:3]:
-                comments = []
-                for r in recs:
-                    text = _real_teacher_comment(r)
-                    if text and text not in comments:
-                        comments.append(text)
-                lost_sum = sum(r.lost_points for r in recs)
-                error_labels = [
-                    error_label(r.question_id) for r in recs if error_label(r.question_id)
-                ]
+            for parent, recs in ordered_groups[:3]:
                 qids = [r.question_id for r in recs]
+                covered_qids.update(qids)
+                lost_sum = sum(r.lost_points for r in recs)
                 _, recurrence_rows = error_recurrence(qids)
                 badge = '<span class="pmissed">以前也错过</span>' if recurrence_rows else ""
-                evidence = []
-                if error_labels:
-                    evidence.append(
-                        f'<div class="errline">错在：{esc("；".join(dict.fromkeys(error_labels)))}（AI 辅助）</div>')
-                if comments:
-                    evidence.append(
-                        f'<div class="help">老师批语：{_report_inline_math("；".join(comments[:2]))}</div>')
-                cards.append(
-                    f'<div class="dcard"><div class="dhead"><span class="no">{len(cards) + 1}</span>'
-                    f'<span class="ttl">{esc(_lost_group_label(parent, student, info_by_qid))}</span>{badge}'
-                    f'<span class="dhead-r"><span class="plost">失 {fmt_num(lost_sum)} 分</span></span></div>'
-                    f'<div class="pfind">{len(recs)}个小问有失分，先看原卷确认错在哪里。</div>'
-                    + "".join(evidence)
-                    + _follow_up_action_html(None)
-                    + f'<div class="prel">{question_tags(qids)}</div></div>'
+                errs = list(dict.fromkeys(error_label(r.question_id) for r in recs if error_label(r.question_id)))
+                comments = list(dict.fromkeys(c for r in recs if (c := _real_teacher_comment(r))))
+                if errs:
+                    fact = f"错在：{'；'.join(errs)}（AI 辅助）。"
+                elif comments:
+                    fact = f"老师批语：{'；'.join(comments[:2])}"
+                else:
+                    fact = f"{len(recs)}个小问有失分，点题号查看原卷与解析。"
+                pills = render_mistake_pills(qids)
+                mcards.append(
+                    f'<div class="v2-mcard">'
+                    f'<div class="v2-mhead"><span class="v2-mtitle">{esc(_lost_group_label(parent, student, info_by_qid))}</span>'
+                    f'{badge}{peer_badge_for(qids, lost_sum)}</div>'
+                    f'<div class="v2-mfact">{_report_inline_math(fact)}</div>'
+                    f'<div class="v2-mact"><i class="v2-msq"></i><div><b>先改：</b>对照原卷和参考解法独立重做失分步骤。</div></div>'
+                    f'<div class="v2-qpills">{pills}</div></div>'
                 )
-            inner = "".join(cards)
-        card_d = f"""
-<div class="card">
-  <h2>这次暴露的问题</h2>
-  {'<div class="note">以下按失分排序；AI 跟进建议整理后显示。</div>' if pending_ai else ""}
-  {inner}
-</div>"""
 
-    # ---- 学情肖像（问题卡之后、失分题附录之前；本学期有成绩的考试≥2场才显示） ----
-    from backend.reporting.personal_portrait import (
-        PORTRAIT_JS, build_portrait_view, portrait_card_html)
+    extra_lost = [r for r in scored_records if r.lost and r.question_id not in covered_qids]
+    fold_html = ""
+    if extra_lost:
+        extra_ids = [r.question_id for r in extra_lost]
+        mini_rows = []
+        for r in extra_lost:
+            hint = error_label(r.question_id) or _real_teacher_comment(r) or "点击题号查看原卷与解法"
+            mini_rows.append(
+                f'<div class="v2-mini-row"><div><b>{esc(_question_display_label(r.question_id))}</b> '
+                f'<span class="v2-sub">{_report_inline_math(_personal_report_text(hint))}</span></div>'
+                f'{question_pill_html(r.question_id, rec_by_qid, extra_ids)}</div>'
+            )
+        fold_html = (
+            f'<details class="v2-fold"><summary>展开其余 {len(extra_lost)} 道失分题与原卷</summary>'
+            f'<div class="v2-fold-body">{"".join(mini_rows)}</div></details>'
+        )
+    pending_sort_note = (
+        '<div class="note" style="margin-top:8px">以下按失分排序；AI 重点建议整理后显示。</div>'
+        if pending_ai and not problem_pairs else ""
+    )
+
+    # ---- 第3屏：本学期长期薄弱点 ----
     try:
-        card_portrait = portrait_card_html(
-            build_portrait_view(data, student, history))
+        portrait_view = build_portrait_view(data, student, history)
+        card_weakness = long_term_weakness_card_html(
+            portrait_view, student_key_steps, history, student=student, current_sid=data.session_id,
+        )
     except Exception as exc:
         logging.getLogger(__name__).warning(
-            "optional operation unavailable: portrait card (%s)", type(exc).__name__)
-        card_portrait = ""
+            "optional operation unavailable: long_term_weakness (%s)", type(exc).__name__)
+        card_weakness = ""
 
-    # ---- F 附录 ----
+    # ---- 第4屏：重点题型共性卡点 ----
+    try:
+        card_bottlenecks = common_bottlenecks_card_html(
+            data, student, class_step_diagnosis, error_state, error_map,
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "optional operation unavailable: common_bottlenecks (%s)", type(exc).__name__)
+        card_bottlenecks = ""
+
+    # ---- 打印专用附录 ----
     appendix = _lost_appendix_html(
         student, info_by_qid, analysis_by_qid, shots, error_map=error_map, review_links=review_links,
         step_diagnoses=step_diagnoses,
@@ -3415,14 +3499,14 @@ def _personal_report_details(
         'document.getElementById("report-details-loading").remove();document.querySelector(".qgrid").inert=false;'
         if streaming else ""
     )
-    return f"""{_report_math_assets() if streaming else ''}{''.join(templates)}
+    return f"""{_report_math_assets() if streaming else ''}{pending_sort_note}<div class="v2-list">{''.join(mcards)}</div>{fold_html}{''.join(templates)}
 </div>
 {released_note}
-{card_d}
-{card_portrait}
+{card_weakness}
+{card_bottlenecks}
 {card_f}
 <footer>
-<p>标“{esc(AI_DISCLAIMER)}”的内容由 AI 辅助生成。班级对比只用匿名统计。{time_label}：{esc(generated_at)}。</p>
+<p>标“{esc(AI_DISCLAIMER)}”或“AI 辅助”的内容由 AI 辅助生成，仅供参考。班级对比只用匿名统计。{time_label}：{esc(generated_at)}。</p>
 </footer>
 </div>
 {_shot_sources_html(remaining_sources)}
@@ -3675,17 +3759,29 @@ class AnalysisReportGenerator:
             raise ValueError("所选学生没有可生成个人报告的成绩。")
         session_data = data
         bank_path = question_bank_db_path(Path(self.repositories.db_path))
-        batch_student_ids = [student.student_id for _group, student in scoped_students]
-        current_step_diagnosis = None
-        step_diagnoses = {}
+        class_step_diagnoses: dict[str, Any] = {}
+        step_diagnoses: dict[str, Any] = {}
+        student_key_steps_by_id: dict[int, dict[str, Any]] = {}
         if bank_path is not None:
+            from backend.reporting.personal_portrait import read_student_key_steps
             from backend.step_diagnosis import build_session_step_diagnosis
-            current_step_diagnosis = build_session_step_diagnosis(
-                self.repositories, data.session_id,
-                student_ids=batch_student_ids,
-                question_bank_path=bank_path,
-            )
-            step_diagnoses = current_step_diagnosis.students
+            class_step_diagnoses = {
+                name: build_session_step_diagnosis(
+                    self.repositories, data.session_id,
+                    student_ids=[s.student_id for s in group.students],
+                    question_bank_path=bank_path,
+                )
+                for name, group in groups.items()
+            }
+            for diag in class_step_diagnoses.values():
+                step_diagnoses.update(diag.students)
+            session_row = self.repositories.sessions.get_grading_session(data.session_id) or {}
+            volume = str(session_row.get("curriculum_volume_id") or "").strip()
+            if volume:
+                student_key_steps_by_id = {
+                    student.student_id: read_student_key_steps(bank_path, volume, student.student_id)
+                    for _group, student in scoped_students
+                }
         # Resolve once on the caller thread. Only model work runs in workers;
         # repository access, result-store writes, image preparation and rendering
         # stay on this thread.
@@ -3759,7 +3855,11 @@ class AnalysisReportGenerator:
             images, image_map = ([], []) if cached is not None else _personal_image_inputs(
                 data, student, shots, paper_context, self.data_root,
             )
-            payload = build_personal_payload(data, student, class_comparison=class_comparisons[student.class_name])
+            payload = build_personal_payload(
+                data, student,
+                class_comparison=class_comparisons[student.class_name],
+                error_map=error_maps.get(student.student_id),
+            )
             payload["image_map"] = image_map
             payload["material_notes"] = student.material_notes
             future = executor.submit(lambda value=cached: value) if cached is not None else executor.submit(
@@ -3867,6 +3967,9 @@ class AnalysisReportGenerator:
                             originals_released=self.data_root is not None and originals_state(self.data_root, data.session_id) in {"clearing", "cleared"},
                             page_assets=display_assets,
                             narrative_saved_at=(stored_entry or {}).get("generated_at"),
+                            class_step_diagnosis=class_step_diagnoses.get(data.class_name),
+                            student_key_steps=student_key_steps_by_id.get(student.student_id),
+                            error_state=error_state,
                         )
                         with track_storage_paths(self.data_root or self.output_dir, report_path):
                             report_path.write_text(html_text, encoding="utf-8")
@@ -4068,7 +4171,9 @@ def build_analysis_preflight(
         data = assemble_session_analysis(repositories, int(session_id))
         # 预估只统计文字提示词。题图和公式预览在实际报告渲染时读取。
         enrich_personal_questions(repositories, data, None, include_images=False, include_markup=False)
+    from backend.class_analysis import ClassAnalysisStateStore, student_error_map
     personal_store = PersonalReportStore(reports_dir)
+    error_state = ClassAnalysisStateStore(reports_dir).load(int(session_id)) or {}
     groups = split_session_analysis_by_class(data)
     class_comparisons = {name: _personal_class_comparison(group) for name, group in groups.items()}
     entries = [
@@ -4076,7 +4181,11 @@ def build_analysis_preflight(
             student.student_id,
             build_report_prompt(
                 PERSONAL_SYSTEM_PROMPT,
-                build_personal_payload(group, student, class_comparison=class_comparisons[name]),
+                build_personal_payload(
+                    group, student,
+                    class_comparison=class_comparisons[name],
+                    error_map=student_error_map(error_state, student, None, group),
+                ),
             ),
             personal_output_token_limit(),
         )

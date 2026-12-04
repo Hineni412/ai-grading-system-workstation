@@ -1,94 +1,162 @@
-"""学情肖像：个人报告中默认展开的本学期汇总卡。
+"""学情汇总与共性卡点：个人报告中的排名走势、本学期长期薄弱点与重点题型共性卡点。
 
 掌握度按本场考试时间截取（见 session_analysis.enrich_personal_knowledge）。
-两块内容：「成绩走势」折线（孩子实线与班级平均虚线对照）和
-「学过的题型」题片图（按章列出，隐藏待观察，都做对了默认折叠；
-同类题多次失分带 ↻ 徽标，最近一次做对带 ↑ 徽标并用浅绿底色提示）。
+1）成绩走势只画班级排名变化（倒置纵轴、第1名线、仅标名次与缺考，过滤未出分空场次）；
+2）本学期长期薄弱点只列跨场多次失分项与近期见效项，省略表现稳定与都做对了的题型；
+3）重点题型共性卡点按解答题逐点失分率与选填典型错法分别对照全班共性与孩子表现。
 """
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections import defaultdict
 from typing import Any
 
-STATE_LABEL = {"stable": "较稳定", "allright": "都做对了", "weak": "明显薄弱",
-               "unsteady": "还不稳", "watch": "待观察"}
-BAR_ORDER = ("weak", "unsteady", "watch", "allright", "stable")
-STATE_SORT = {"weak": 0, "unsteady": 1, "watch": 2, "allright": 3, "stable": 4}
 CELL_SYM = {"full": "✓", "part": "△", "zero": "✗"}
-TRACK_LABEL = {"repeat": "同类题多次失分", "new": "这次新出现",
-               "pending": "还没再考", "fixed": "最近一次做对"}
+TRACK_LABEL = {
+    "repeat": "同类题多次失分",
+    "new": "这次新出现",
+    "pending": "还没再考",
+    "fixed": "最近一次做对",
+}
 
 PORTRAIT_CSS = """
-/* ---- 学情肖像 ---- */
-.pv-sub{font-size:12.5px;color:var(--muted);margin:-6px 0 4px}
-.pblock{padding:12px 0 4px}
-.pblock+.pblock{border-top:1px solid var(--line)}
-.pb-t{font-size:15px;font-weight:700;margin:0 0 8px}
-.pvguide{font-size:12px;color:var(--muted);margin:-4px 0 6px}
-.pv-svgbox{width:100%;overflow:hidden}
-.pv-svg{display:block;max-width:100%}
-.pvbar{display:flex;height:12px;border-radius:6px;overflow:hidden;
-background:var(--gray-soft);margin:2px 0 8px}
-.pvseg{display:block;height:100%}
-.pvseg.pv-weak{background:var(--bad)} .pvseg.pv-unsteady{background:var(--warn)}
-.pvseg.pv-watch{background:#aeb8c4} .pvseg.pv-allright{background:#7cc4a0}
-.pvseg.pv-stable{background:var(--good)}
-.pvlg-row{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;
-color:var(--muted);margin-bottom:10px}
-.pvlg{display:inline-flex;align-items:center;gap:5px}
-.pvsw{width:10px;height:10px;border-radius:3px;flex:none}
-.pvsw.pv-weak{background:var(--bad)} .pvsw.pv-unsteady{background:var(--warn)}
-.pvsw.pv-allright{background:#7cc4a0} .pvsw.pv-stable{background:var(--good)}
-.pvsw.pv-watch{background:#fff;border:1px dashed #aeb8c4}
-.pvchap{margin:4px 0 8px}
-.pvchap-n{font-size:13px;font-weight:600;margin-bottom:5px}
-.pvchips{display:flex;flex-wrap:wrap;gap:6px}
-.pv-chip{font:inherit;font-size:13px;border-radius:999px;padding:4px 10px;
-cursor:pointer;display:inline-flex;align-items:center;gap:4px;
-border:1px solid transparent;background:#fff}
-.pv-chip.pv-stable,.pv-chip.pv-allright{background:var(--good-soft);color:var(--good);
-border-color:#b7d9c7}
-.pv-chip.pv-unsteady{background:var(--warn-soft);color:var(--warn);border-color:#ecd3a8}
-.pv-chip.pv-weak{background:var(--bad-soft);color:var(--bad);border-color:#e4b3ab}
-.pv-chip.pv-watch{background:#fff;color:var(--muted);border:1px dashed #aeb8c4}
-.pv-chip.pv-fixed{background:#e9f6ee}
-.pv-chip.on{outline:2px solid var(--accent);outline-offset:1px}
-.pv-cb{display:inline-flex;align-items:center;justify-content:center;
-font-style:normal;font-size:10px;font-weight:700;width:14px;height:14px;
-border-radius:50%;flex:none}
-.pv-cb.cb-repeat{background:var(--bad);color:#fff}
-.pv-cb.cb-fixed{background:var(--good);color:#fff}
-.pvlg .pv-cb{width:13px;height:13px;font-size:9px}
-.pvlg .pv-cb.cb-fixed{background:#e9f6ee;color:var(--good)}
-.pv-chipinfo{font-size:13px;margin:7px 0 2px;line-height:1.6}
-.pv-chiptrail{color:var(--muted);margin-top:2px}
-.pv-chiplinks{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}
-.pv-qpill{font:inherit;font-size:12px;border-radius:999px;padding:2px 10px;
-border:1px solid var(--accent);color:var(--accent);background:#fff;
-cursor:pointer;min-height:26px}
-.pv-allright-group{margin-top:10px;border-top:1px solid var(--line)}
-.pv-allright-group>summary{cursor:pointer;min-height:40px;padding:8px 0;
-font-size:13px;color:var(--good)}
-.pv-allright-body{padding:2px 0 4px}
-@media screen and (max-width:560px){
-.pvguide,.pv-sub,.pvlg-row{font-size:13px}
-.pv-chip,.pv-qpill{min-height:44px}
-.pv-allright-group>summary{min-height:44px;font-size:14px}
-}
+/* ---- 成绩走势、长期薄弱点与共性卡点 ---- */
+.v2-trend-wrap{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.v2-trend-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px;gap:8px}
+.v2-trend-title{font-size:13.5px;font-weight:700}
+.v2-trend-box{width:100%;overflow:hidden}
+.v2-trend-svg{display:block;max-width:100%}
+.v2-wcard{border:1px solid var(--line);border-left:3px solid var(--bad);border-radius:10px;padding:10px 12px;background:#fff}
+.v2-wcard.unsteady{border-left-color:var(--warn)}
+.v2-whead{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.v2-wkind{font-size:11px;font-weight:600;border-radius:4px;padding:1px 6px;background:var(--bad-soft);color:var(--bad)}
+.v2-wcard.unsteady .v2-wkind{background:var(--warn-soft);color:var(--warn)}
+.v2-wname{font-size:14px;font-weight:700;flex:1 1 auto;min-width:140px}
+.v2-wcnt{font-size:12px;font-weight:700;color:var(--bad);white-space:nowrap}
+.v2-wcard.unsteady .v2-wcnt{color:var(--warn)}
+.v2-wtrail{font-size:12.5px;color:var(--muted);margin-top:4px;line-height:1.5}
+.v2-fixed-line{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--good-soft);
+color:var(--good);font-size:13px;line-height:1.5}
+.v2-ccard{border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fcfdfe}
+.v2-ctitle{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
+.v2-ctitle b{font-size:14px}
+.v2-crow{display:flex;align-items:baseline;gap:7px;font-size:13px;line-height:1.55;margin-top:4px}
+.v2-cbadge{flex:none;font-size:11px;font-weight:600;border-radius:4px;padding:1px 6px}
+.v2-cbadge.all{background:#e2e8f0;color:#334155}
+.v2-cbadge.hit{background:var(--bad-soft);color:var(--bad)}
+.v2-cbadge.basic{background:var(--warn-soft);color:var(--warn)}
+.v2-cbadge.passed{background:var(--good-soft);color:var(--good)}
 @media print{
-.pv-chipinfo,.pv-chiplinks{display:none!important}
-.pvchap{break-inside:avoid}
-.pv-chip,.pvseg,.pvsw,.pv-cb{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.v2-wcard,.v2-ccard{break-inside:avoid}
+.v2-wkind,.v2-cbadge,.v2-fixed-line{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
 """
+
+_CN_NUMERALS = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+                "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 
 
 def _num(value: Any) -> float | None:
     try:
-        return float(value)
+        v = float(value)
+        return v if math.isfinite(v) else None
     except (TypeError, ValueError):
         return None
+
+
+def _parse_cn_num(raw: str) -> str:
+    if raw.isdigit():
+        return str(int(raw))
+    if raw in _CN_NUMERALS:
+        return str(_CN_NUMERALS[raw])
+    if raw.startswith("十"):
+        tail = _CN_NUMERALS.get(raw[1:], 0) if len(raw) > 1 else 0
+        return str(10 + tail)
+    if len(raw) >= 2 and raw[1] == "十" and raw[0] in _CN_NUMERALS:
+        tens = _CN_NUMERALS[raw[0]] * 10
+        ones = _CN_NUMERALS.get(raw[2:], 0) if len(raw) > 2 else 0
+        return str(tens + ones)
+    return raw
+
+
+def short_week_label(name: Any) -> str:
+    """第14周学情反馈 / 第十周测试 → 14周 / 10周；其它场次取前5字。"""
+    text = str(name or "").strip()
+    m = re.match(r"^第([0-9一二三四五六七八九十]+)周", text)
+    if m:
+        return f"{_parse_cn_num(m.group(1))}周"
+    return text[:5] if len(text) > 5 else text
+
+
+def read_student_key_steps(
+    bank_path: Any,
+    volume_id: str,
+    student_id: int,
+) -> dict[str, Any]:
+    """只读读取后台已发布的个人卡点链路（student-key-steps:{id}）；缺失或未发布返回空字典。"""
+    from pathlib import Path
+    import pickle
+    import sqlite3
+
+    path = Path(bank_path) if bank_path else None
+    vol = str(volume_id or "").strip()
+    if path is None or not vol or not path.is_file():
+        return {}
+    try:
+        from integration.semester_mastery_store import SemesterMasteryStore
+
+        res = SemesterMasteryStore(path).read_response(
+            vol, f"student-key-steps:{int(student_id)}", "", allow_stale=True,
+        )
+        if not res:
+            return {}
+        data = pickle.loads(res[0][0])
+        return data if isinstance(data, dict) else {}
+    except (OSError, sqlite3.Error, ValueError, TypeError, pickle.PickleError):
+        return {}
+
+
+def clean_student_history(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """过滤未出分的空场次（如尚未导入成绩的空壳考试），避免混入趋势和基数。"""
+    out: list[dict[str, Any]] = []
+    for entry in history or []:
+        if not isinstance(entry, dict):
+            continue
+        full = _num(entry.get("full"))
+        if full is None or full <= 0:
+            continue
+        if entry.get("score") is None and entry.get("avg") is None:
+            continue
+        out.append(entry)
+    return out
+
+
+def rank_trend_html(history: list[dict[str, Any]] | None) -> str:
+    """只展示班级排名的走势块；有效排名不足2场时省略。"""
+    clean = clean_student_history(history)
+    ranked_count = sum(1 for e in clean if e.get("rank") is not None)
+    if ranked_count < 2:
+        return ""
+    from backend.session_analysis import esc
+
+    trend = [
+        {
+            "short": short_week_label(e.get("name")),
+            "rank": e.get("rank"),
+            "present": e.get("present"),
+            "missed": e.get("score") is None,
+        }
+        for e in clean
+    ]
+    trend_json = esc(json.dumps(trend, ensure_ascii=False))
+    return (
+        '<div class="v2-trend-wrap">'
+        f'<div class="v2-trend-head"><span class="v2-trend-title">本学期班级排名走势（{len(clean)}场）</span>'
+        '<span class="v2-sub">越靠上名次越前</span></div>'
+        f'<div class="v2-trend-box" data-trend="{trend_json}"></div></div>'
+    )
 
 
 def _state(tier: Any, obs: int, full: int) -> str:
@@ -103,14 +171,9 @@ def _state(tier: Any, obs: int, full: int) -> str:
     return "watch"
 
 
-def _week_name(name: Any) -> str:
-    m = re.match(r"^(第[0-9一二三四五六七八九十百]+周)", str(name or ""))
-    return m.group(1) if m else str(name or "")
-
-
 def _clean_label(name: Any) -> str:
     leaf = str(name or "").split("｜")[-1].split("|")[-1]
-    return re.sub(r"^(?:技能|题型)[·・：:]\s*", "", leaf).strip()
+    return re.sub(r"^(?:技能|题型|知识点)[·・：:]\s*", "", leaf).strip()
 
 
 def _lineage(catalog: dict[str, dict], key: str) -> tuple[str, str]:
@@ -128,13 +191,13 @@ def _lineage(catalog: dict[str, dict], key: str) -> tuple[str, str]:
 
 def build_portrait_view(data, student, history):
     """本学期截至本场的汇总；有成绩的考试少于两场时不显示。"""
-    sessions = [e for e in history if e.get("score") is not None]
+    clean = clean_student_history(history)
+    sessions = [e for e in clean if e.get("score") is not None]
     if len(sessions) < 2:
         return None
     mastery = getattr(student, "portrait_mastery", None) or {}
     catalog = {str(i.get("knowledge_key")): i
                for i in data.knowledge_structure.get("catalog", [])}
-    session_ids = {int(e["session_id"]) for e in sessions}
     name_by_sid = {int(e["session_id"]): str(e.get("name") or "") for e in sessions}
     targets: list[dict[str, Any]] = []
     for item in data.knowledge_structure.get("catalog", []):
@@ -164,24 +227,6 @@ def build_portrait_view(data, student, history):
                               for s, ts in sec_map.items()]}
                 for chapter, sec_map in by_chapter.items()]
 
-    # 成绩走势：全部历史场次都在横轴上，未参加的场次标 missed。
-    trend = []
-    for e in history:
-        score, full_s, avg = e.get("score"), _num(e.get("full")), _num(e.get("avg"))
-        trend.append({
-            "short": _week_name(e.get("name")),
-            "score": score,
-            "rate": (float(score) / full_s
-                     if isinstance(score, (int, float)) and full_s and full_s > 0
-                     else None),
-            "avg_rate": (avg / full_s if avg is not None and full_s and full_s > 0
-                         else None),
-            "rank": e.get("rank"),
-            "missed": score is None,
-        })
-
-    # 题片徽标与历次轨迹：同一题型在每场是失分、部分得分还是全对；
-    # 从未失分过的题型不进轨迹，「这次新出现」也不挂徽标。
     scored_ids = [int(e["session_id"]) for e in sessions]
     scored_set = set(scored_ids)
     current_sid = int(data.session_id)
@@ -240,8 +285,7 @@ def build_portrait_view(data, student, history):
         "target_label": {"type": "题型", "mixed": "训练目标"}.get(
             data.knowledge_structure.get("target_kind"), "知识点"),
         "counts": counts, "targets": targets, "chapters": chapters,
-        "trend": trend,
-        "exams": [{"sid": sid, "short": _week_name(name_by_sid[sid])}
+        "exams": [{"sid": sid, "short": short_week_label(name_by_sid[sid])}
                   for sid in scored_ids],
         "current_sid": current_sid,
         "track": track,
@@ -268,183 +312,377 @@ def _trail_text(cells: list[dict[str, Any]], exams: list[dict[str, Any]],
     return text
 
 
-def portrait_card_html(view: dict | None) -> str:
-    if not view:
+def question_pill_html(qid: str, rec_by_qid: dict[str, Any], ctx_ids: list[str]) -> str:
+    """可点题号小片：按作答状态着色，点击打开题目详情抽屉并在 ctx_ids 间翻题。"""
+    from backend.reporting.analysis_report_exporter import _question_display_label
+    from backend.session_analysis import esc, fmt_num, student_cell_status
+
+    rec = rec_by_qid.get(qid)
+    status = student_cell_status(rec) if rec is not None else "blank"
+    score_str = f" {fmt_num(rec.score)}/{fmt_num(rec.max_score)}" if rec is not None else ""
+    label = _question_display_label(qid)
+    return (
+        f'<button type="button" class="v2-qpill {status}" data-open-q="{esc(qid)}" '
+        f'data-open-ctx="{esc(",".join(ctx_ids))}" aria-label="查看{esc(label)}原卷与解答">'
+        f'{esc(label)}{score_str}</button>'
+    )
+
+
+def long_term_weakness_card_html(
+    view: dict | None,
+    key_steps: dict | None = None,
+    history: list[dict[str, Any]] | None = None,
+    *,
+    student=None,
+    current_sid: int = 0,
+) -> str:
+    """第3屏：本学期长期薄弱点（跨场多次失分 + 近期见效；不展示表现稳定/都做对了）。"""
+    clean = clean_student_history(history)
+    scored = [e for e in clean if e.get("score") is not None]
+    allowed_sids = {int(e["session_id"]) for e in scored}
+    if len(allowed_sids) < 2:
+        return ""
+    if view is None and not (key_steps or {}).get("repeated"):
         return ""
     from backend.session_analysis import esc
-    from backend.reporting.analysis_report_exporter import _question_display_label
 
-    tl = view["target_label"]
-    n = view["n_sessions"]
-    visible_targets = [t for t in view["targets"] if t["state"] != "watch"]
-    counts = {s: sum(t["state"] == s for t in visible_targets) for s in BAR_ORDER}
-    track = view.get("track") or {}
-    exams = view.get("exams") or []
-    current_sid = view.get("current_sid")
-    n_targets = len(visible_targets)
+    cur_sid = int(current_sid or (view.get("current_sid") if view else 0) or 0)
+    rec_by_qid = (
+        {r.question_id: r for r in student.records if r.max_score > 0}
+        if student is not None else {}
+    )
+    items: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
 
-    trend_json = esc(json.dumps(view.get("trend") or [], ensure_ascii=False))
-    block_a = (
-        '<div class="pblock pv-a"><h3 class="pb-t">成绩走势</h3>'
-        '<div class="pvguide">实线是孩子，虚线是班级平均</div>'
-        f'<div class="pv-svgbox" data-trend="{trend_json}"></div></div>'
+    for r in (key_steps or {}).get("repeated") or []:
+        raw_items = [
+            it for it in (r.get("items") or [])
+            if int(it.get("session_id") or 0) in allowed_sids
+        ]
+        attempt_sids = {int(it["session_id"]) for it in raw_items}
+        if len(attempt_sids) < 2:
+            continue
+        name = _clean_label(r.get("name"))
+        key = str(r.get("key") or "")
+        if not name or key in seen_keys:
+            continue
+        sessions: list[str] = []
+        cur_qids: list[str] = []
+        for it in raw_items:
+            w = short_week_label(it.get("session_name") or "")
+            if w and w not in sessions:
+                sessions.append(w)
+            if cur_sid and int(it.get("session_id") or 0) == cur_sid:
+                qid = str(it.get("question_id") or "")
+                if qid and qid in rec_by_qid and qid not in cur_qids:
+                    cur_qids.append(qid)
+        items.append({
+            "priority": (0, -len(attempt_sids), -len(raw_items)),
+            "kind": "步骤卡点",
+            "tone": "weak",
+            "name": name,
+            "badge": f"{len(attempt_sids)} 场 · {len(raw_items)} 个小问失分",
+            "trail": f"涉及 {'、'.join(sessions[:4])} · 解答步骤独立失分",
+            "qids": cur_qids,
+        })
+        seen_keys.add(key)
+
+    fixed_names: list[str] = []
+    if view:
+        track = view.get("track") or {}
+        exams = [{"short": short_week_label(e.get("short") or "")} for e in (view.get("exams") or [])]
+        for chap in view.get("chapters") or []:
+            for sec in chap.get("sections") or []:
+                for t in sec.get("targets") or []:
+                    st = t["state"]
+                    tr = track.get(t["key"])
+                    tr_status = (tr or {}).get("status")
+                    if tr_status == "fixed" and t["label"] not in fixed_names:
+                        fixed_names.append(t["label"])
+                    if tr_status != "repeat" or st not in ("weak", "unsteady") or t["key"] in seen_keys:
+                        continue
+                    cur_cell = next(
+                        (c for c in (tr or {}).get("cells") or []
+                         if c["sid"] == cur_sid and c["state"] in ("part", "zero")),
+                        None,
+                    )
+                    cur_qids = [
+                        str(q["q"]) for q in ((cur_cell or {}).get("qs") or [])
+                        if str(q["q"]) in rec_by_qid
+                    ]
+                    loss_count = sum(c["state"] in ("part", "zero") for c in tr["cells"])
+                    items.append({
+                        "priority": (1 if st == "weak" else 2, -loss_count, -t["obs"]),
+                        "kind": "薄弱题型" if st == "weak" else "还不稳题型",
+                        "tone": "weak" if st == "weak" else "unsteady",
+                        "name": t["label"],
+                        "badge": f"{loss_count} 场失分",
+                        "trail": _trail_text(tr["cells"], exams, tr_status),
+                        "qids": cur_qids,
+                    })
+                    seen_keys.add(t["key"])
+
+    items.sort(key=lambda x: x["priority"])
+    if not items and not fixed_names:
+        return ""
+    top3, extra = items[:3], items[3:]
+
+    def wcard_html(it: dict[str, Any]) -> str:
+        cls = " unsteady" if it["tone"] == "unsteady" else ""
+        pills = (
+            f'<div class="v2-qpills">{"".join(question_pill_html(q, rec_by_qid, it["qids"]) for q in it["qids"])}</div>'
+            if it["qids"] and rec_by_qid else ""
+        )
+        return (
+            f'<div class="v2-wcard{cls}"><div class="v2-whead">'
+            f'<span class="v2-wkind">{esc(it["kind"])}</span>'
+            f'<span class="v2-wname">{esc(it["name"])}</span>'
+            f'<span class="v2-wcnt">{esc(it["badge"])}</span></div>'
+            f'<div class="v2-wtrail">{esc(it["trail"])}</div>{pills}</div>'
+        )
+
+    top_html = (
+        "".join(wcard_html(it) for it in top3)
+        or '<div class="v2-mini-note">本学期暂未发现跨场反复薄弱项。</div>'
+    )
+    extra_html = ""
+    if extra:
+        extra_html = (
+            f'<details class="v2-fold"><summary>展开其余 {len(extra)} 项待巩固内容</summary>'
+            f'<div class="v2-fold-body">{"".join(wcard_html(it) for it in extra)}</div></details>'
+        )
+    fixed_html = (
+        f'<div class="v2-fixed-line">↑ 近期巩固见效：{"、".join(esc(n) for n in fixed_names[:3])}'
+        '（此前失分，最近一次已全对）</div>'
+        if fixed_names else ""
+    )
+    return (
+        '<div class="card">'
+        '<div class="v2-card-head"><h2>本学期长期薄弱点</h2>'
+        '<span class="v2-sub">仅列跨场多次失分 · 单次失分不混入</span></div>'
+        f'<div class="v2-list">{top_html}</div>{fixed_html}{extra_html}</div>'
     )
 
-    bar = "".join(
-        f'<i class="pvseg pv-{s}" '
-        f'style="width:{counts.get(s, 0) / n_targets * 100:.1f}%"></i>'
-        for s in BAR_ORDER if counts.get(s))
-    legend = "".join(
-        f'<span class="pvlg"><i class="pvsw pv-{s}"></i>{STATE_LABEL[s]} {counts[s]}</span>'
-        for s in BAR_ORDER if counts.get(s))
-    for status, css_class, symbol in (("repeat", "cb-repeat", "↻"),
-                                      ("fixed", "cb-fixed", "↑")):
-        if any((track.get(t["key"]) or {}).get("status") == status
-               for t in visible_targets):
-            legend += (f'<span class="pvlg"><i class="pv-cb {css_class}">{symbol}</i>'
-                       f'{TRACK_LABEL[status]}</span>')
 
-    def _rank(key: str) -> int:
-        st = (track.get(key) or {}).get("status")
-        return 0 if st == "repeat" else (1 if st == "fixed" else 2)
-
-    chap_html, allright_chapters = [], []
-    for chap in view["chapters"]:
-        cname = (re.sub(r"^第[0-9一二三四五六七八九十百]+章[　\s]*", "", chap["chapter"])
-                 or chap["chapter"])
-        targets = [t for sec in chap["sections"] for t in sec["targets"]]
-        targets.sort(key=lambda t: (STATE_SORT.get(t["state"], 9), _rank(t["key"])))
-        chips, infos, allright_chips, allright_infos = [], [], [], []
-        for t in targets:
-            if t["state"] == "watch":
+def _question_type_group(tags: list[dict[str, Any]]) -> tuple[str, str] | None:
+    for preferred_kind in ("type", "skill", "knowledge", ""):
+        for tag in tags:
+            kind = str(tag.get("target_kind") or "")
+            if kind != preferred_kind:
                 continue
-            target_chips = allright_chips if t["state"] == "allright" else chips
-            target_infos = allright_infos if t["state"] == "allright" else infos
-            tr = track.get(t["key"])
-            status = (tr or {}).get("status")
-            badge = ('<i class="pv-cb cb-repeat">↻</i>' if status == "repeat"
-                     else '<i class="pv-cb cb-fixed">↑</i>' if status == "fixed" else "")
-            fixed = " pv-fixed" if status == "fixed" else ""
-            target_chips.append(
-                f'<button type="button" class="pv-chip pv-{t["state"]}{fixed}" '
-                f'data-tkey="{esc(t["key"])}">{esc(t["label"])}{badge}</button>')
-            detail = (f'{esc(t["label"])} · {esc(STATE_LABEL.get(t["state"], t["state"]))}'
-                      f' · 做过{t["obs"]}次，全对{t["full"]}次')
-            if t.get("trend"):
-                detail += f' · {esc(t["trend"])}'
-            if tr:
-                detail += f'<div class="pv-chiptrail">{esc(_trail_text(tr["cells"], exams, status))}</div>'
-                cur_cell = next(
-                    (c for c in tr["cells"]
-                     if c["sid"] == current_sid and c["state"] in ("part", "zero")),
-                    None)
-                if cur_cell and cur_cell["qs"]:
-                    ids = ",".join(q["q"] for q in cur_cell["qs"])
-                    pills = "".join(
-                        f'<button type="button" class="pv-qpill" '
-                        f'data-open-q="{esc(q["q"])}" data-open-ctx="{esc(ids)}">'
-                        f'{esc(_question_display_label(q["q"]))}</button>'
-                        for q in cur_cell["qs"])
-                    detail += f'<div class="pv-chiplinks">{pills}</div>'
-            target_infos.append(
-                f'<div class="pv-chipinfo" data-tkey="{esc(t["key"])}" hidden>{detail}</div>')
-        for group_chips, group_infos, chapters in (
-                (chips, infos, chap_html),
-                (allright_chips, allright_infos, allright_chapters)):
-            if group_chips:
-                chapters.append(
-                    f'<div class="pvchap"><div class="pvchap-n">{esc(cname)}</div>'
-                    f'<div class="pvchips">{"".join(group_chips)}</div>{"".join(group_infos)}</div>')
+            path = str(tag.get("path") or tag.get("label") or "")
+            key = str(tag.get("stable_key") or path)
+            label = _clean_label(tag.get("label") or path)
+            if key and label:
+                return key, label
+    return None
 
-    allright_html = (
-        f'<details class="pv-allright-group"><summary>都做对了 · {counts["allright"]}个{esc(tl)}</summary>'
-        f'<div class="pv-allright-body">{"".join(allright_chapters)}</div></details>'
-        if allright_chapters else ""
+
+def _common_step(class_step_diagnosis, qids: list[str]):
+    """同一关键步骤只计算当前题组，分母为有明确达成或独立失分的学生。"""
+    skills = defaultdict(lambda: {"met": set(), "independent": set()})
+    labels = {}
+    for sid, questions in class_step_diagnosis.students.items():
+        for qid in qids:
+            for step in questions.get(qid, {}).get("steps", []):
+                state = step["state"]
+                if state not in ("met", "independent"):
+                    continue
+                for target in step["key_steps"]:
+                    key = target["key"]
+                    labels[key] = target["name"]
+                    skills[key][state].add(sid)
+    candidates = []
+    for key, states in skills.items():
+        failed = states["independent"]
+        met = states["met"]
+        observed = len(met | failed)
+        if len(failed) >= 2 and observed >= 3:
+            candidates.append((len(failed) / observed, len(failed), key, observed, failed, met))
+    if not candidates:
+        return None
+    ratio, count, key, observed, failed, met = max(candidates, key=lambda row: row[:3])
+    return f"解答步骤「{labels[key]}」本班 {count}/{observed} 人独立失分", ratio, failed, met
+
+
+def _student_type_comparison(
+    qids: list[str], rec_by_qid: dict[str, Any], *, same_bottleneck: bool, passed_bottleneck: bool,
+) -> tuple[str, str, str]:
+    from backend.reporting.analysis_report_exporter import _personal_work_status
+    from backend.session_analysis import fmt_num
+
+    recs = [rec_by_qid[q] for q in qids if q in rec_by_qid]
+    if not recs:
+        return "basic", "证据不足", "本场该题型暂无可核对得分。"
+    score_sum = sum(r.score for r in recs)
+    max_sum = sum(r.max_score for r in recs)
+    points = f"该题型得 {fmt_num(score_sum)}/{fmt_num(max_sum)} 分。"
+    if len(recs) == len(qids) and all(_personal_work_status(r) == "blank" for r in recs):
+        return "basic", "尚未作答", points
+    if same_bottleneck and passed_bottleneck:
+        return "basic", "部分跨过", points
+    if same_bottleneck:
+        return "hit", "同样卡点", points
+    if passed_bottleneck or (len(recs) == len(qids) and all(not r.lost for r in recs)):
+        return "passed", "已跨过共性卡点", points
+    return "basic", "本次表现", points
+
+
+def common_bottlenecks_card_html(
+    data,
+    student,
+    class_step_diagnosis=None,
+    error_state: dict[str, Any] | None = None,
+    error_map: dict[str, list[dict[str, Any]]] | None = None,
+) -> str:
+    """第4屏：本卷重点题型的全班共性卡点 vs 孩子表现（解答看逐点失分率，选填看共性错法/失分人数）。"""
+    from backend.session_analysis import esc
+    from backend.reporting.analysis_report_exporter import _objective_question, _report_inline_math, _wrong_way_text
+
+    backfill = getattr(data, "knowledge_backfill", None) or {}
+    if not backfill or len(data.students) < 3:
+        return ""
+    class_student_ids = {int(s.student_id) for s in data.students}
+    class_n = len(class_student_ids)
+    info_by_qid = {q.question_id: q for q in data.questions if q.max_score > 0}
+    rec_by_qid = {r.question_id: r for r in student.records if r.max_score > 0}
+
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for qid in info_by_qid:
+        if target := _question_type_group(backfill.get(qid) or []):
+            grouped.setdefault(target, []).append(qid)
+    if not grouped:
+        return ""
+
+    error_records = (error_state or {}).get("error_records") or {}
+    lost_students_by_question = defaultdict(set)
+    for peer in data.students:
+        for record in peer.records:
+            if record.lost:
+                lost_students_by_question[record.question_id].add(peer.student_id)
+    candidates: list[dict[str, Any]] = []
+
+    for (_key, tname), qids in grouped.items():
+        objective = [qid for qid in qids if _objective_question(info_by_qid[qid])]
+        subjective = [qid for qid in qids if qid not in objective]
+        step = _common_step(class_step_diagnosis, subjective) if class_step_diagnosis and subjective else None
+        same_students, passed_students = set(), set()
+        if step:
+            class_common, ratio, same_students, passed_students = step
+        elif objective:
+            pattern_students = defaultdict(set)
+            for qid in objective:
+                for row in (error_records.get(qid) or {}).get("records") or []:
+                    sid = int(row.get("student_id") or 0)
+                    if sid in lost_students_by_question[qid] and row.get("kind") != "response_state" and row.get("pattern"):
+                        pattern_students[_wrong_way_text(row)].add(sid)
+            pattern, same_students = max(pattern_students.items(), key=lambda pair: len(pair[1]), default=("", set()))
+            if pattern and len(same_students) >= 2:
+                ratio = len(same_students) / class_n
+                class_common = f"选填常见错法「{pattern}」（本班 {len(same_students)}/{class_n} 人）"
+            else:
+                lost = set().union(*(lost_students_by_question[qid] for qid in objective))
+                if len(lost) < max(3, math.ceil(class_n * 0.25)):
+                    continue
+                same_students = set()
+                ratio = len(lost) / class_n
+                class_common = f"本班 {len(lost)}/{class_n} 人在此题型的选填题失分"
+        else:
+            continue
+
+        st_status, st_label, st_text = _student_type_comparison(
+            qids, rec_by_qid,
+            same_bottleneck=student.student_id in same_students,
+            passed_bottleneck=student.student_id in passed_students,
+        )
+        student_lost = any(r.lost for q in qids if (r := rec_by_qid.get(q)) is not None)
+        if error_map and student_lost:
+            own_errs = [
+                _wrong_way_text(row) for q in qids for row in (error_map.get(q) or [])
+                if row.get("kind") != "response_state" and _wrong_way_text(row)
+            ]
+            if own_errs:
+                st_text += f"主要卡在「{own_errs[0]}」。"
+        candidates.append({
+            "type_name": tname,
+            "qids": qids,
+            "class_common": class_common,
+            "student_status": st_status,
+            "student_label": st_label,
+            "student_text": st_text,
+            "priority": ratio * (1.25 if student_lost else 0.9),
+        })
+
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda c: (-c["priority"], c["type_name"]))
+    cards = []
+    for cb in candidates[:3]:
+        qids = cb["qids"]
+        pills = "".join(question_pill_html(q, rec_by_qid, qids) for q in qids if q in rec_by_qid)
+        cards.append(
+            f'<div class="v2-ccard"><div class="v2-ctitle"><b>{esc(cb["type_name"])}</b></div>'
+            f'<div class="v2-crow"><span class="v2-cbadge all">全班共性</span><div>{_report_inline_math(cb["class_common"])}</div></div>'
+            f'<div class="v2-crow"><span class="v2-cbadge {esc(cb["student_status"])}">{esc(cb["student_label"])}</span>'
+            f'<div>{_report_inline_math(cb["student_text"])}</div></div>'
+            + (f'<div class="v2-qpills">{pills}</div>' if pills else "")
+            + '</div>'
+        )
+    return (
+        '<div class="card">'
+        '<div class="v2-card-head"><h2>重点题型共性卡点</h2>'
+        '<span class="v2-sub">全班高频卡点与孩子表现</span></div>'
+        f'<div class="v2-list">{"".join(cards)}</div></div>'
     )
-    empty_note = '<div class="note">暂无可展示的题型状态。</div>' if not n_targets else ""
-
-    return f"""<div class="card">
-<h2>本学期学情肖像</h2>
-<div class="pv-sub">本学期 {n} 场考试，截至 {esc(view["session_name"])}</div>
-{block_a}
-<div class="pblock pv-map"><h3 class="pb-t">学过的{esc(tl)} · 展示{n_targets}个</h3>
-<div class="pvbar">{bar}</div>
-<div class="pvlg-row">{legend}</div>
-{''.join(chap_html)}
-{allright_html}{empty_note}
-</div>
-</div>"""
 
 
-# 题片点击展开详情（同一张图上同时只开一个）+ 成绩走势 SVG 按容器宽度绘制。
 PORTRAIT_JS = """
 (function(){
-  document.addEventListener('click', function(e){
-    var chip = e.target.closest && e.target.closest('.pv-chip');
-    if(!chip) return;
-    var blk = chip.closest('.pv-map') || document;
-    var was = chip.classList.contains('on');
-    Array.prototype.forEach.call(blk.querySelectorAll('.pv-chip.on'),
-      function(c){c.classList.remove('on');});
-    Array.prototype.forEach.call(blk.querySelectorAll('.pv-chipinfo'),
-      function(i){i.hidden=true;});
-    if(was) return;
-    chip.classList.add('on');
-    var info = Array.prototype.filter.call(
-      blk.querySelectorAll('.pv-chipinfo'),
-      function(i){return i.dataset.tkey === chip.dataset.tkey;})[0];
-    if(info) info.hidden = false;
-  });
-  function fmtScore(v){var n=parseFloat(v);if(!isFinite(n))return '';
-    return n%1?String(Math.round(n*10)/10):String(Math.round(n));}
-  function escT(s){return String(s).replace(/&/g,'&amp;')
-    .replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-  Array.prototype.forEach.call(
-    document.querySelectorAll('.pv-svgbox[data-trend]'), function(box){
-    var trend=[];
-    try{trend=JSON.parse(box.dataset.trend||'[]');}catch(_){}
+  function escT(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+  document.querySelectorAll('.v2-trend-box[data-trend]').forEach(function(box){
+    var trend=[];try{trend=JSON.parse(box.dataset.trend||'[]');}catch(_){}
     if(!trend.length) return;
     function draw(){
-      var w=Math.max(300, box.clientWidth||300);
-      var H=150, padL=42, padR=42, padT=18, padB=42;
+      var w=Math.max(280, box.clientWidth||320);
+      var H=132, padL=24, padR=24, padT=24, padB=28;
       var iw=w-padL-padR, ih=H-padT-padB, nx=trend.length;
+      var maxP=10;
+      trend.forEach(function(e){
+        var p=Number(e.present||0), r=Number(e.rank||0);
+        if(p>maxP)maxP=p; if(r>maxP)maxP=r;
+      });
       var X=function(i){return nx===1?padL+iw/2:padL+iw*i/(nx-1);};
-      var Y=function(r){return padT+ih*(1-Math.max(0,Math.min(1,r)));};
-      var svg='<svg class="pv-svg" width="'+w+'" height="'+H+
-        '" viewBox="0 0 '+w+' '+H+'" role="img">';
-      var avgs=[];
-      trend.forEach(function(e,i){
-        if(e.avg_rate!=null)avgs.push(X(i).toFixed(1)+','+Y(e.avg_rate).toFixed(1));});
-      if(avgs.length>1) svg+='<polyline points="'+avgs.join(' ')+
-        '" fill="none" stroke="#9aa7b8" stroke-width="1.5" stroke-dasharray="4 3"/>';
+      var Y=function(rk){return padT+ih*((rk-1)/Math.max(1,maxP-1));};
+      var svg='<svg class="v2-trend-svg" width="'+w+'" height="'+H+'" viewBox="0 0 '+w+' '+H+'" role="img" aria-label="本学期班级排名走势">';
+      var topY=Y(1).toFixed(1), midY=(padT+ih*0.5).toFixed(1);
+      svg+='<line x1="'+padL+'" y1="'+topY+'" x2="'+(w-padR)+'" y2="'+topY+'" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3"/>';
+      svg+='<line x1="'+padL+'" y1="'+midY+'" x2="'+(w-padR)+'" y2="'+midY+'" stroke="#eef2f6" stroke-width="1"/>';
+      svg+='<text x="'+(w-padR)+'" y="'+(padT-6)+'" text-anchor="end" font-size="10" fill="#94a3b8">第1名线</text>';
       var seg=[];
-      var flush=function(){
-        if(seg.length>1) svg+='<polyline points="'+seg.join(' ')+
-          '" fill="none" stroke="#2f6fd6" stroke-width="2"/>';
-        seg=[];};
-      trend.forEach(function(e,i){
-        if(e.rate==null)flush();else seg.push(X(i).toFixed(1)+','+Y(e.rate).toFixed(1));});
+      var flush=function(){if(seg.length>1)svg+='<polyline points="'+seg.join(' ')+'" fill="none" stroke="#2b6cb0" stroke-width="2.2"/>';seg=[];};
+      trend.forEach(function(e,i){if(e.rank==null)flush();else seg.push(X(i).toFixed(1)+','+Y(e.rank).toFixed(1));});
       flush();
+      var step=nx>9?Math.ceil(nx/7):1;
       trend.forEach(function(e,i){
-        var x=X(i).toFixed(1);
-        if(e.rate!=null){
-          var y=Y(e.rate).toFixed(1);
-          svg+='<circle cx="'+x+'" cy="'+y+'" r="3.5" fill="#2f6fd6"/>';
-          svg+='<text x="'+x+'" y="'+(y-7)+'" text-anchor="middle" font-size="11" font-weight="700" fill="#2f6fd6">'+escT(fmtScore(e.score))+'</text>';
+        var x=X(i).toFixed(1), isLast=(i===nx-1);
+        var anchor=i===0?'start':(isLast?'end':'middle');
+        if(e.rank!=null){
+          var y=Y(e.rank);
+          if(isLast) svg+='<circle cx="'+x+'" cy="'+y.toFixed(1)+'" r="6" fill="#2b6cb0" fill-opacity="0.16"/>';
+          svg+='<circle cx="'+x+'" cy="'+y.toFixed(1)+'" r="'+(isLast?'3.8':'3.2')+'" fill="#2b6cb0"/>';
+          var ty=(y>padT+ih-14)?(y-9):(y>padT+12?y-8:y+15);
+          svg+='<text x="'+x+'" y="'+ty.toFixed(1)+'" text-anchor="'+anchor+'" font-size="11" font-weight="'+(isLast?'800':'700')+'" fill="#2b6cb0">'+escT(e.rank+'名')+'</text>';
         }
-        var ly=padT+ih+17;
-        var anchor=i===0?'start':(i===nx-1?'end':'middle');
-        svg+='<text x="'+x+'" y="'+ly+'" text-anchor="'+anchor+
-          '" font-size="12" fill="#3d4756">'+escT(e.short)+'</text>';
-        var sub=e.missed?'未参加':(e.rank!=null?'第'+e.rank+'名':'');
-        svg+='<text x="'+x+'" y="'+(ly+15)+'" text-anchor="'+anchor+
-          '" font-size="11" fill="#8a94a6">'+escT(sub)+'</text>';
+        var ly=padT+ih+16;
+        if(i===0||isLast||i%step===0){
+          svg+='<text x="'+x+'" y="'+ly+'" text-anchor="'+anchor+'" font-size="11" font-weight="'+(isLast?'700':'400')+'" fill="'+(isLast?'#1f2d3d':'#475569')+'">'+escT(e.short)+'</text>';
+        }
+        if(e.missed) svg+='<text x="'+x+'" y="'+(ly-14)+'" text-anchor="'+anchor+'" font-size="10" fill="#94a3b8">缺考</text>';
       });
       box.innerHTML=svg+'</svg>';
     }
-    var t=null;
-    window.addEventListener('resize',function(){
-      clearTimeout(t);t=setTimeout(draw,250);});
+    var timer=null;
+    window.addEventListener('resize',function(){clearTimeout(timer);timer=setTimeout(draw,200);});
     draw();
   });
 })();

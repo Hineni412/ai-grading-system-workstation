@@ -319,6 +319,7 @@ def personal_report_html_parts(repositories, session_id: int, student_id: int, r
 
 
 def _prepare_personal_knowledge(repositories, session_id, group, student_id, root):
+    from backend.reporting.personal_portrait import read_student_key_steps
     from backend.repositories.reporting import load_session_report_knowledge
     from backend.session_analysis import enrich_personal_knowledge, question_bank_db_path
     from backend.step_diagnosis import build_session_step_diagnosis
@@ -326,7 +327,8 @@ def _prepare_personal_knowledge(repositories, session_id, group, student_id, roo
     from question_bank.solution_evidence.part_assessments import reading
 
     bank_path = question_bank_db_path(Path(repositories.db_path))
-    step_diagnoses = None
+    class_step_diagnosis = None
+    student_key_steps: dict = {}
     if bank_path is not None:
         with reading(bank_path) as connection:
             projection = QuestionTagProjectionService(bank_path, external_connection=connection).project_session(
@@ -335,12 +337,17 @@ def _prepare_personal_knowledge(repositories, session_id, group, student_id, roo
         group.knowledge_backfill, group.question_assessments = load_session_report_knowledge(
             bank_path, session_id, group.rubric, projection=projection,
         )
-        step_diagnoses = build_session_step_diagnosis(
-            repositories, session_id, student_ids=[student_id], question_bank_path=bank_path,
-            question_projection=projection,
-        ).students.get(student_id)
+        class_step_diagnosis = build_session_step_diagnosis(
+            repositories, session_id,
+            student_ids=[s.student_id for s in group.students],
+            question_bank_path=bank_path,
+        )
+        session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
+        volume = str(session_row.get("curriculum_volume_id") or "").strip()
+        if volume:
+            student_key_steps = read_student_key_steps(bank_path, volume, student_id)
     enrich_personal_knowledge(repositories, group, root, student_ids={student_id})
-    return step_diagnoses
+    return class_step_diagnosis, student_key_steps
 
 
 def _render_current_personal_report(
@@ -360,8 +367,14 @@ def _render_current_personal_report(
     # These read the source paper and the knowledge publication independently.
     with ThreadPoolExecutor(max_workers=1) as reader:
         questions_ready = reader.submit(enrich_personal_questions, repositories, group, root)
-        step_diagnoses = _prepare_personal_knowledge(repositories, session_id, group, student_id, root)
+        class_step_diagnosis, student_key_steps = _prepare_personal_knowledge(
+            repositories, session_id, group, student_id, root,
+        )
         questions_ready.result()
+    step_diagnoses = (
+        class_step_diagnosis.students.get(student_id)
+        if class_step_diagnosis is not None else None
+    )
     released = originals_state(root, session_id) in {"clearing", "cleared"}
     page_assets: dict | None = None
     kwargs = dict(regions=context["regions"], data_root=root, include_full=True)
@@ -402,7 +415,9 @@ def _render_current_personal_report(
     render_options = dict(
         history=histories.get(student_id, []), error_map=error_map, error_history=error_history,
         online=online, review_links=review_links, originals_released=released,
-        step_diagnoses=step_diagnoses, narrative_saved_at=narrative_saved_at,
+        step_diagnoses=step_diagnoses, class_step_diagnosis=class_step_diagnosis,
+        student_key_steps=student_key_steps, error_state=error_state,
+        narrative_saved_at=narrative_saved_at,
     )
     if streaming:
         return _personal_report_details(group, student, narrative, shots, **render_options, streaming=True)
