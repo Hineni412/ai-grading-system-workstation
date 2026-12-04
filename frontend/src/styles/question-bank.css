@@ -1717,8 +1717,8 @@
   gap: 2px;
 }
 
-.taxonomy-candidate__ai-suggestion span,
-.taxonomy-candidate__ai-suggestion p {
+.taxonomy-candidate__ai-suggestion > div > :is(span, p),
+.taxonomy-candidate__ai-suggestion > span {
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
   margin: 0;

@@ -31,6 +31,16 @@ const REVIEW_CONFIRMED_PLACEHOLDERS = new Set([
   '人工复核已确认', '人工复核', '教师已确认', '教师已确认最终分', '已复核',
 ])
 
+export function displayStepEvidence(value: unknown): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  // 旧批改把判定点原文抄进扣分原因，实际判定点由评分表展示。
+  return /^卷面依据未达到本步要求\s*(?:[：:]|[。.]?$)/u.test(text) ? '' : text
+}
+
+export function isRubricOnlyDeduction(value: string | null | undefined): boolean {
+  return value?.trimStart().startsWith('未达成的判定点为') ?? false
+}
+
 export function displayErrorCategory(value: string | null | undefined): string {
   const text = value?.trim() ?? ''
   return REVIEW_CONFIRMED_PLACEHOLDERS.has(text) ? '' : text

@@ -175,6 +175,10 @@ const activeFilter = computed<DetailFilter>(() => {
 })
 
 const results = computed(() => resultsStore.sessionId === sessionStore.selectedSessionId ? resultsStore.results : null)
+const lessonStudentNames = computed(() => new Map(
+  (results.value?.students ?? []).map(student => [student.student_id, student.student_name]),
+))
+const lessonStudentName = (id: number) => lessonStudentNames.value.get(id)
 const classOptions = computed(() => [...new Set(
   (results.value?.students ?? []).map((student) => student.class_name ?? ''),
 )].sort((left, right) => left.localeCompare(right, 'zh-CN', { numeric: true })))
@@ -1019,6 +1023,7 @@ function closeStudentDrawer(restoreFocus = true): void {
         :class-name="lessonClassName"
         :class-names="lessonClassNames"
         :focus-question="lessonFocusQuestion"
+        :student-name="lessonStudentName"
         @change-class="changeLessonClass"
       />
     </template>

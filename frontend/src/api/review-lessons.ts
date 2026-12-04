@@ -35,7 +35,7 @@ export interface LessonCard {
   type_key: string; type_display: string; key_steps: string[]
   key_names: Record<string, string>; kind: string; links: string[]
   figures_q: { role: string; src: string }[]; figures_a: { role: string; src: string }[]
-  assets?: Record<string, string>; has_solution?: boolean; solution_html?: string
+  stem_html?: string; assets?: Record<string, string>; has_solution?: boolean; solution_html?: string
 }
 export interface LessonBlock { id: string; volume: string; title: string; cards: string[]; rate: number | null; kind: string }
 export interface LessonDeck {
@@ -54,7 +54,9 @@ export interface LessonState {
   draft: LessonDraft | null; deck: LessonDeck | null
   source_changed: boolean; legacy_draft: boolean; sample_review: string[]
 }
-export interface LessonCardContent { figures_q: { role: string; src: string }[]; figures_a: { role: string; src: string }[]; assets?: Record<string, string> }
+export interface LessonCardContent extends Pick<LessonCard, 'figures_q' | 'figures_a' | 'assets'> {
+  stem_html: string
+}
 
 /* ---------- plan ---------- */
 
@@ -125,7 +127,8 @@ function decodeExport(value: unknown) {
   return { job, lesson }
 }
 function decodeContent(value: unknown): LessonCardContent {
-  if (!isRecord(value) || !Array.isArray(value.figures_q) || !Array.isArray(value.figures_a)) throw new Error('Invalid card content')
+  if (!isRecord(value) || typeof value.stem_html !== 'string'
+    || !Array.isArray(value.figures_q) || !Array.isArray(value.figures_a)) throw new Error('Invalid card content')
   if (value.assets !== undefined && (!isRecord(value.assets)
     || !Object.values(value.assets).every(v => typeof v === 'string'))) throw new Error('Invalid card content')
   return value as unknown as LessonCardContent

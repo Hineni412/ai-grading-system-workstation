@@ -15,7 +15,7 @@ from .exporter import render_deck
 from .store import LessonError, LessonStore, read_json
 
 
-_EXPORT_LAYOUT_VERSION = 2
+_EXPORT_LAYOUT_VERSION = 3
 
 
 def submit_export(store, draft, manager, file_service):
@@ -52,7 +52,7 @@ def run_export(context, *, db_path, reports_dir, data_root, bank_path):
     store.source_root(input_id)
     draft = read_json(store.root / "exports" / f"{input_id}.json")
     context.raise_if_cancelled()
-    context.report(.1, "review_lesson_export", "正在装配已保存的题面与所选原卷")
+    context.report(.1, "review_lesson_export", "正在装配题面、答案与高频错答")
     db = open_grading_repositories(Path(db_path))
     try:
         media = ReviewMediaService(db, data_root=Path(data_root), exams_dir=Path(data_root) / "exams",

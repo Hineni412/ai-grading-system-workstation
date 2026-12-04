@@ -1235,7 +1235,9 @@ class ResultRepositoryGateway:
         grading_result: GradingResult,
         *,
         scan_batch_id: str | None = None,
+        expected_result_id: int | None = None,
     ) -> int | None:
+        """Publish if the assignment and any expected prior result still match."""
         with self._sessions.session() as session, ExitStack() as storage_lifecycle:
             with session.transaction(immediate=True):
                 repository = ResultRepository(session)
@@ -1245,6 +1247,13 @@ class ResultRepositoryGateway:
                     paper_id,
                 ):
                     return None
+                if expected_result_id is not None:
+                    prior = session.connection.execute(
+                        "SELECT id FROM session_results WHERE session_id=? AND student_id=?",
+                        (session_id, student_id),
+                    ).fetchone()
+                    if (int(prior["id"]) if prior is not None else 0) != expected_result_id:
+                        return None
                 if repository.has_student_annotation_paths(session_id, student_id):
                     from backend.files.storage_ledger import track_storage_reference_update
                     storage_lifecycle.enter_context(track_storage_reference_update(self._sessions))
@@ -1530,6 +1539,7 @@ class ResultRepositoryGateway:
         session_ids: list[int] | tuple[int, ...] = (),
         include_diagnostics: bool = True,
         question_ids: tuple[str, ...] | None = None,
+        usable_imports_only: bool = False,
     ) -> list[dict[str, Any]]:
         normalized_students = [int(value) for value in student_ids]
         normalized_sessions = [int(value) for value in session_ids]
@@ -1551,7 +1561,9 @@ class ResultRepositoryGateway:
             for row in rows:
                 row["full_score"] = _safe_float(row.get("max_score"), 0.0)
         from backend.score_import.evidence import attach_import_diagnoses
-        rows = attach_import_diagnoses(self._db_path, rows, session_ids=normalized_sessions, student_ids=normalized_students)
+        rows = attach_import_diagnoses(self._db_path, rows, session_ids=normalized_sessions,
+                                       student_ids=normalized_students, usable_only=usable_imports_only,
+                                       session_factory=self._sessions)
         if question_ids is None:
             return rows
         return [row for row in rows if row["question_id"] in question_ids]

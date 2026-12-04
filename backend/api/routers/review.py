@@ -362,18 +362,6 @@ def _launch_report_pipeline_trigger(**kwargs) -> threading.Thread:
     return thread
 
 
-def _has_step_evidence_boxes(metadata: object) -> bool:
-    if not isinstance(metadata, dict):
-        return False
-    steps = metadata.get("step_assessments")
-    if not isinstance(steps, list):
-        return False
-    return any(
-        isinstance(step, dict) and isinstance(step.get("evidence_box"), dict)
-        for step in steps
-    )
-
-
 def _review_item_response(
     item: object,
     *,
@@ -411,33 +399,20 @@ def _review_item_response(
             source_region_id = int(metadata.get("source_region_id") or 0)
         except (TypeError, ValueError):
             source_region_id = 0
-        crop_url = (
+        crop_root = (
             f"/api/sessions/{session_id}/review/preflight/"
-            f"{target_type}/{target_id}/{question_id}/crop"
+            f"{target_type}/{target_id}/{question_id}"
         )
-        crop_layout_url = None
-        if _has_step_evidence_boxes(metadata):
-            crop_layout_url = (
-                f"/api/sessions/{session_id}/review/preflight/"
-                f"{target_type}/{target_id}/{question_id}/crop-layout"
-            )
-        if source_region_id > 0:
-            crop_url = (
-                f"{crop_url}?source_region_id={source_region_id}"
-            )
-            if crop_layout_url is not None:
-                crop_layout_url = (
-                    f"{crop_layout_url}?source_region_id={source_region_id}"
-                )
+        region_query = f"?source_region_id={source_region_id}" if source_region_id > 0 else ""
         values["media"] = ReviewMediaLinksResponse(
-            crop_url=crop_url,
+            crop_url=f"{crop_root}/crop{region_query}",
             original_front_url=str(
                 metadata.get("preflight_front_media_url") or ""
             ),
             original_back_url=metadata.get(
                 "preflight_back_media_url"
             ),
-            crop_layout_url=crop_layout_url,
+            crop_layout_url=f"{crop_root}/crop-layout{region_query}",
         )
     else:
         result_id = int(values["result_id"])
@@ -448,10 +423,6 @@ def _review_item_response(
             crop_url=f"{detail_root}/crop" if detail_root else None,
             original_front_url=f"{result_root}/pages/front",
             original_back_url=f"{result_root}/pages/back",
-            crop_layout_url=(
-                f"{detail_root}/crop-layout"
-                if detail_root and _has_step_evidence_boxes(metadata)
-                else None
-            ),
+            crop_layout_url=f"{detail_root}/crop-layout" if detail_root else None,
         )
     return ReviewItemResponse.model_validate(values)

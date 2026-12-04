@@ -2,8 +2,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import {
   reviewLessonsApi as api, extractPlan,
-  type LessonDeck, type LessonDraft, type LessonErrorCard, type LessonItem,
-  type LessonState,
+  type LessonDeck, type LessonDraft, type LessonState,
 } from '../../api/review-lessons'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { registerReviewLessonSave } from '../../composables/useSessionSwitch'
@@ -11,19 +10,15 @@ import { useJobStore } from '../../stores/jobs'
 
 export interface ReviewLessonProps { sessionId: number; className: string; focusQuestion?: string | null; classNames?: string[] }
 const TIERS = ['精讲', '略讲', '不讲'] as const
-const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 function message(error: unknown) { return error instanceof ApiError || error instanceof Error ? error.message : '操作未完成，请保留当前编辑并重试。' }
-export function itemErrorCards(item: LessonItem): LessonErrorCard[] {
-  return [...item.parts.flatMap(p => p.steps.flatMap(s => s.errors)), ...item.errors_unplaced]
-}
 
 export function useReviewLesson(props: ReviewLessonProps) {
   const draft = ref<LessonDraft | null>(null), deck = ref<LessonDeck | null>(null)
   const loading = ref(false), creating = ref(false), error = ref(''), saving = ref(false), saveError = ref('')
-  const sourceChanged = ref(false), legacyDraft = ref(false), sampleReview = ref<string[]>([])
+  const sourceChanged = ref(false), legacyDraft = ref(false)
   const syncingScores = ref(false), pendingExport = ref(false)
   const exportJob = ref<number | null>(null), notice = ref('')
-  const structureVersion = ref(0), editText = ref(false)
+  const structureVersion = ref(0)
   const selected = ref<{ type: 'block' | 'card'; id: string } | null>(null)
   const sid = ref(props.sessionId), cls = ref(props.className), jobs = useJobStore()
   const contentRequests = new Map<string, Promise<boolean>>()
@@ -38,9 +33,23 @@ export function useReviewLesson(props: ReviewLessonProps) {
   const hasLocalEdits = computed(() => planSignature.value !== savedSignature.value)
   const dirty = computed(() => hasLocalEdits.value || saveUnconfirmed.value !== null)
   const actionBusy = computed(() => syncingScores.value || pendingExport.value)
-  const entries = computed(() => deck.value?.views[deck.value.view] ?? [])
-  const cardCount = computed(() => Object.keys(deck.value?.cards ?? {}).length)
-  const arrangedCount = computed(() => Object.values(deck.value?.cards ?? {}).filter(c => c.arranged).length)
+  const outlineBlocks = computed(() => {
+    const current = deck.value
+    if (!current) return []
+    return current.views[current.view].flatMap(block => {
+      const cards = block.cards.flatMap(id => {
+        const candidate = current.cards[id]
+        return candidate && candidate.tier !== '不讲' ? [candidate] : []
+      })
+      return cards.length ? [{ block, cards }] : []
+    })
+  })
+  const outlineCards = computed(() => outlineBlocks.value.flatMap(entry => entry.cards))
+  const cardCount = computed(() => outlineCards.value.length)
+  const arrangedCards = computed(() => Object.values(deck.value?.cards ?? {}).filter(card =>
+    card.arranged && card.tier !== '不讲' && card.items.some(item => item.parts.some(part => part.included)),
+  ))
+  const arrangedCount = computed(() => arrangedCards.value.length)
   const classNames = computed(() => draft.value?.class_names ?? props.classNames ?? [])
   const saveStatus = computed(() => {
     if (saving.value) return '保存中…'
@@ -49,11 +58,6 @@ export function useReviewLesson(props: ReviewLessonProps) {
     return dirty.value ? '有修改待保存' : draft.value ? '已保存' : ''
   })
   const exportState = computed(() => exportJob.value ? jobs.jobs[exportJob.value] : null)
-  const tierCounts = computed(() => {
-    const out: Record<string, [number, number]> = { 精讲: [0, 0], 略讲: [0, 0], 不讲: [0, 0] }
-    for (const c of Object.values(deck.value?.cards ?? {})) { out[c.tier]![1] += 1; if (c.arranged) out[c.tier]![0] += 1 }
-    return out
-  })
 
   function card(id: string) { return deck.value?.cards[id] ?? null }
   function touch() { structureVersion.value += 1 }
@@ -74,7 +78,6 @@ export function useReviewLesson(props: ReviewLessonProps) {
   }
   function accept(state: LessonState) {
     applyDraftState(state)
-    sampleReview.value = state.sample_review
     contentRequests.clear()
     contentError.value = ''
     deck.value = state.deck
@@ -215,10 +218,10 @@ export function useReviewLesson(props: ReviewLessonProps) {
     if (!deck.value) return
     const focus = props.focusQuestion
     if (focus) {
-      const hit = Object.values(deck.value.cards).find(c => c.items.some(i => i.id === focus))
+      const hit = outlineCards.value.find(c => c.items.some(i => i.id === focus))
       if (hit) { selectEntry('card', hit.id); return }
     }
-    const first = entries.value[0]
+    const first = outlineBlocks.value[0]?.block
     selected.value = first ? { type: 'block', id: first.id } : null
   }
   async function create() {
@@ -238,20 +241,24 @@ export function useReviewLesson(props: ReviewLessonProps) {
     const c = card(cardId); if (!c) return
     const prev = c.tier
     c.tier = TIERS[(TIERS.indexOf(c.tier) + 1) % TIERS.length]!
-    if (c.tier === '不讲') c.arranged = false
-    else if (prev === '不讲') c.arranged = true
+    if (c.tier === '不讲') return setArranged(cardId, false)
+    if (prev === '不讲') return setArranged(cardId, true)
     touch()
   }
   function setArranged(cardId: string, value: boolean) {
     const c = card(cardId); if (!c) return
-    if (value && c.tier === '不讲') c.tier = '略讲'
+    if (value) {
+      if (c.tier === '不讲') c.tier = '略讲'
+      const parts = c.items.flatMap(item => item.parts)
+      if (!parts.some(part => part.included)) parts.forEach(part => { part.included = true })
+    }
     c.arranged = value; touch()
   }
   function batchTier(tier: '精讲' | '略讲') {
     const targets = Object.values(deck.value?.cards ?? {}).filter(c => c.tier === tier)
     if (!targets.length) return
     const value = !targets.every(c => c.arranged)
-    targets.forEach(c => { c.arranged = value }); touch()
+    targets.forEach(c => setArranged(c.id, value))
   }
   function moveCard(view: 'chapter' | 'paper', blockId: string, cardId: string, anchorId: string | null, before: boolean) {
     const block = deck.value?.views[view].find(b => String(b.id) === blockId)
@@ -282,45 +289,6 @@ export function useReviewLesson(props: ReviewLessonProps) {
     const part = hit.item.parts.find(p => p.key === partKey); if (!part) return
     part.included = value; touch()
   }
-  function setErrorIncluded(itemId: string, errorId: string, value: boolean) {
-    const hit = findItem(itemId); if (!hit) return
-    const ec = itemErrorCards(hit.item).find(e => e.id === errorId); if (!ec) return
-    ec.included = value; touch()
-  }
-  function setDefaultSample(itemId: string, errorId: string, key: string) {
-    const hit = findItem(itemId); if (!hit) return
-    const ec = itemErrorCards(hit.item).find(e => e.id === errorId); if (!ec) return
-    const at = ec.samples.findIndex(s => s.key === key)
-    if (at > 0) { ec.samples.unshift(ec.samples.splice(at, 1)[0]!); touch() }
-  }
-  function setFocus(itemId: string, errorId: string, rect: number[] | null) {
-    const hit = findItem(itemId); if (!hit) return
-    const ec = itemErrorCards(hit.item).find(e => e.id === errorId); if (!ec) return
-    ec.focus = rect ? [...rect] : null
-    touch()
-  }
-  function addPoolCard(itemId: string, stepId: string, key: string) {
-    const hit = findItem(itemId); if (!hit) return
-    const item = hit.item
-    const sample = item.crop_pool.find(x => x.key === key); if (!sample) return
-    const step = item.parts.flatMap(p => p.steps).find(s => s.id === stepId); if (!step) return
-    const id = `${itemId}::${stepId}::pool::${key}`
-    if (step.errors.some(e => e.id === id)) return
-    step.errors.push({
-      id, source: '原卷（原因待确认）', predicted: false,
-      title: '原卷（原因待确认）', category: '', count: null, denominator: item.lost,
-      details: [], transcript_html: '', fix_html: '', samples: [copy(sample)],
-      included: true, focus: null, added: true, step: stepId,
-    })
-    touch()
-  }
-  function removeAdded(itemId: string, errorId: string) {
-    const hit = findItem(itemId); if (!hit) return
-    for (const p of hit.item.parts) for (const s of p.steps) {
-      const at = s.errors.findIndex(e => e.id === errorId && e.added)
-      if (at >= 0) { s.errors.splice(at, 1); touch(); return }
-    }
-  }
   async function loadContent(cardId: string) {
     const workingDeck = deck.value
     const currentCard = card(cardId)
@@ -331,12 +299,10 @@ export function useReviewLesson(props: ReviewLessonProps) {
     const request = api.cardContent(scope.sessionId, scope.className, cardId, scope.sourceId)
       .then(value => {
         if (!isCurrentSource(scope) || deck.value !== workingDeck) return false
+        currentCard.stem_html = value.stem_html
         currentCard.figures_q = value.figures_q
         currentCard.figures_a = value.figures_a
-        if (value.assets) {
-          currentCard.assets = { ...value.assets }
-          Object.assign(workingDeck.assets ??= {}, value.assets)
-        }
+        currentCard.assets = value.assets
         touch()
         return true
       })
@@ -357,8 +323,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
     const workingDeck = deck.value
     if (!workingDeck) return false
     contentError.value = ''
-    const wanted = Object.values(workingDeck.cards).filter(c => c.arranged)
-    const loaded = await Promise.all(wanted.map(c => loadContent(c.id)))
+    const loaded = await Promise.all(arrangedCards.value.map(c => loadContent(c.id)))
     return deck.value === workingDeck && loaded.every(Boolean)
   }
   function selectEntry(type: 'block' | 'card', id: string) {
@@ -370,8 +335,8 @@ export function useReviewLesson(props: ReviewLessonProps) {
   function acceptSynced(state: LessonState) {
     const entry = selected.value
     accept(state)
-    if (entry?.type === 'card' && card(entry.id)) selectEntry('card', entry.id)
-    else if (entry?.type !== 'block' || !entries.value.some(b => b.id === entry.id)) chooseInitial()
+    if (entry?.type === 'card' && outlineCards.value.some(c => c.id === entry.id)) selectEntry('card', entry.id)
+    else if (entry?.type !== 'block' || !outlineBlocks.value.some(({ block }) => block.id === entry.id)) chooseInitial()
   }
 
   function exportLesson() {
@@ -428,13 +393,11 @@ export function useReviewLesson(props: ReviewLessonProps) {
     window.removeEventListener('beforeunload', unload)
   })
   return reactive({ draft, deck, loading, creating, error, contentError, saving, saveError, dirty, sourceChanged, legacyDraft,
-    entries, cardCount, arrangedCount, classNames, saveStatus, tierCounts, selected, structureVersion, editText,
-    syncingScores, sampleReview, actionBusy, pendingExport, exportJob, exportState, notice, sid, cls,
-    card, itemErrorCards, cycleTier, setArranged, batchTier, moveCard, setPartIncluded, setErrorIncluded,
-    setDefaultSample, setFocus, addPoolCard, removeAdded, selectEntry, ensureContents,
+    outlineBlocks, cardCount, arrangedCount, classNames, saveStatus, selected, structureVersion,
+    syncingScores, actionBusy, pendingExport, exportJob, exportState, notice, sid, cls,
+    cycleTier, setArranged, batchTier, moveCard, setPartIncluded, selectEntry, ensureContents,
     flush, load, create, exportLesson, cancelExport,
     htmlUrl: (jobId: number) => api.htmlUrl(sid.value, cls.value, jobId),
-    assetUrl: (name: string) => api.assetUrl(sid.value, name),
     terminal: (status: string) => ['succeeded', 'failed', 'cancelled'].includes(status),
   })
 }

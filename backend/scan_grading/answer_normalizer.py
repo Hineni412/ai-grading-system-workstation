@@ -52,6 +52,19 @@ def normalize_answer_text(answer: str | list | None) -> str | list[str] | None:
     return ans
 
 
+def numeric_variable_assignment(answer: str) -> tuple[str, str] | None:
+    """Read one variable and one numeric expression on either side of an equality."""
+    sides = (normalize_answer_text(answer) or "").split("=")
+    if len(sides) != 2:
+        return None
+    left, right = sides
+    if re.fullmatch(r"[A-Za-z]", left) and _numeric_expression_value(right) is not None:
+        return left, right
+    if re.fullmatch(r"[A-Za-z]", right) and _numeric_expression_value(left) is not None:
+        return right, left
+    return None
+
+
 def contains_prompt_injection_or_score_bait(answer: str | None) -> bool:
     text = normalize_answer_text(answer)
     if not isinstance(text, str) or not text:

@@ -34,8 +34,10 @@ const anchor = ref<HTMLElement>()
           </Button>
         </TooltipTrigger>
         <TooltipContent :portal-to="anchor && attachControlPopup(anchor)" class="app-help-tooltip__content" align="end" :side-offset="6" :collision-padding="12">
-          <strong class="app-help-tooltip__title">{{ label }}</strong>
-          <slot />
+          <div class="app-help-tooltip__body">
+            <strong class="app-help-tooltip__title">{{ label }}</strong>
+            <slot />
+          </div>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
@@ -45,13 +47,13 @@ const anchor = ref<HTMLElement>()
 <style>
 .app-help-tooltip { display:inline-flex; flex:none; vertical-align:middle; }
 .app-help-tooltip__content.app-help-tooltip__content {
+  display:flex;
   z-index:80;
   width:max-content;
   max-width:min(440px,calc(100vw - 24px));
   max-height:min(480px,60vh,var(--reka-tooltip-content-available-height));
-  overflow-y:auto;
   overflow-wrap:anywhere;
-  padding:var(--space-3) var(--space-4);
+  padding:0;
   border:1px solid var(--color-border-default);
   border-radius:var(--radius-control);
   background:var(--color-bg-surface);
@@ -63,6 +65,10 @@ const anchor = ref<HTMLElement>()
   text-wrap:pretty;
 }
 .app-help-tooltip__content[data-state="closed"] { display:none; }
+.app-help-tooltip__body {
+  overflow-y:auto;
+  padding:var(--space-3) var(--space-4);
+}
 .app-help-tooltip__title { display:block; margin-bottom:var(--space-2); font-weight:var(--font-weight-semibold); }
 .app-help-tooltip__content p { margin:0; }
 .app-help-tooltip__content p + p,

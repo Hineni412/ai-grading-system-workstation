@@ -129,6 +129,11 @@ export interface ClassAnswerDistribution {
   groups: ClassAnswerDistributionGroup[]
 }
 
+interface ClassWrongChoiceOption {
+  option: string
+  student_ids: number[]
+}
+
 export interface ClassAnalysisQuestion {
   question_id: string
   /** 题型标识（choice/fill_blank/…）；合并给分行为 combined。 */
@@ -157,6 +162,8 @@ export interface ClassAnalysisQuestion {
   cause_review?: { positive: ClassCauseEvidence[]; uncertain: ClassCauseEvidence[] }
   /** 选择/填空题失分学生按识别出的作答文字归组；未识别到作答文字时缺省。 */
   answer_distribution?: ClassAnswerDistribution
+  /** 成绩总览中的单选题错误选项，含无人错选的选项。 */
+  wrong_choice_options?: ClassWrongChoiceOption[]
 }
 
 export interface ClassQuestionPreview {
@@ -381,6 +388,11 @@ function decodeCauseAnalysis(value: unknown): ClassCauseAnalysis | null {
   }
 }
 
+function isWrongChoiceOption(value: unknown): value is ClassWrongChoiceOption {
+  return isRecord(value) && typeof value.option === 'string' && /^[A-F]$/.test(value.option)
+    && Array.isArray(value.student_ids) && value.student_ids.every(isNonnegativeInteger)
+}
+
 function decodeQuestion(value: unknown): ClassAnalysisQuestion {
   if (
     !isRecord(value)
@@ -394,6 +406,8 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     || !(value.primary_type === undefined || isNullableString(value.primary_type))
     || !(value.question_type === undefined || typeof value.question_type === 'string')
     || !(value.answer_distribution === undefined || isRecord(value.answer_distribution))
+    || !(value.wrong_choice_options === undefined || (Array.isArray(value.wrong_choice_options)
+      && value.wrong_choice_options.every(isWrongChoiceOption)))
     || !Array.isArray(value.records)
     || !(value.causes_grouped === undefined || typeof value.causes_grouped === 'boolean')
     || !(value.causes_legacy === undefined || typeof value.causes_legacy === 'boolean')
@@ -433,6 +447,7 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
       : [],
     ...(value.answer_distribution === undefined
       ? {} : { answer_distribution: decodeAnswerDistribution(value.answer_distribution) }),
+    ...(value.wrong_choice_options === undefined ? {} : { wrong_choice_options: value.wrong_choice_options }),
     ...(isRecord(value.cause_review) ? { cause_review: {
       positive: decodeCauseEvidence(value.cause_review.positive),
       uncertain: decodeCauseEvidence(value.cause_review.uncertain),

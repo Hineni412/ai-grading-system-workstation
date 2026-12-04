@@ -4,14 +4,17 @@ from __future__ import annotations
 import json
 import pickle
 import sqlite3
+from collections import defaultdict
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import blake2b
 from itertools import chain
 from pathlib import Path
 
 from integration.data_generation import source_file_write_state
-from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS, CurrentMastery
+from question_bank.mastery.current import (
+    CURRENT_MASTERY_PARAMETERS, CurrentMastery, CurrentMasteryCalculator, mastery_fit_basis, training_scope,
+)
 from question_bank.mastery.model import week_of
 from question_bank.stored_json import encode_stored_blob, stored_blob
 
@@ -19,7 +22,7 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 _VALUE_PREFIX = b"SMV1\0"
 _KEY_STEP_EVIDENCE = "key-step-evidence-v3:"
 # Bump when the published projections change. Fitting uses the model's formula version.
-_PUBLICATION_VERSION = "semester-mastery-v6"
+_PUBLICATION_VERSION = "semester-mastery-v7"
 _PAGE_PREFIX = b"SMP1\0"
 _SCOPE_FIELD = b'"scope_revision":'
 
@@ -121,8 +124,8 @@ def _publish_student_views(connection, volume_id, kind, students, changes):
         ((volume_id, kind, student["student_id"], _student_blob(student)) for student in selected))
 
 
-def _publish_responses(connection, volume_id, rows, *, replace_prefixes=None, obsolete=()):
-    written = []
+def _publish_responses(connection, volume_id, rows, *, replace_prefixes=None, obsolete=(), retained=()):
+    written = list(retained)
     for request_key, validity, content in rows:
         written.append(str(request_key))
         connection.execute(
@@ -149,53 +152,52 @@ class PublicationChanges:
     classes: set[str]
     removed_classes: set[str]
     keep_step_rows: bool
-    keep_portraits: bool
-    keep_causes: bool
+    cause_sessions: set[int]
     shared_score_profiles_changed: bool
 
 
-def _student_changes(grading, revision, old_revision, basis, old_basis, exam_positions):
-    # Compare the same source revision used to request publication. Only roster
-    # and individually tracked assessment writes can use the narrow path.
+def _student_changes(revision, old_revision, roster, old_roster, exam_positions):
     old, current = json.loads(old_revision), json.loads(revision)
     if (old[:2] != current[:2] or old[2][:2] != current[2][:2]
-            or old[4:] != current[4:] or old_basis[0] != basis[0]):
+            or old[4] != current[4]):
         return None
     current_sessions, old_sessions = dict(current[3]), dict(old[3])
     if current_sessions.keys() != old_sessions.keys():
         return None
-    score_ids, changed_sessions = set(), set()
-    for sid, current_version in current_sessions.items():
-        coarse = current_version - old_sessions[sid]
-        if coarse == 0:
-            continue
-        before, after = old_basis[1][str(sid)], basis[1][str(sid)]
-        if coarse <= 0 or coarse != after - before:
-            return None
-        changed_sessions.add(sid)
-        score_ids.update(str(row[0]) for row in grading.execute(
-            "SELECT student_id FROM semester_student_revisions WHERE session_id=? AND revision>?",
-            (sid, before)))
-
-    roster, old_roster = basis[2], old_basis[2]
+    score_ids, rank_sessions, cause_sessions, cause_students = set(), set(), set(), set()
+    exam_labels_changed = False
+    for sid, exam in current_sessions.items():
+        before = old_sessions[sid]
+        people, old_people = exam[4], before[4]
+        students = people.keys() | old_people.keys()
+        if exam[:4] != before[:4]:
+            score_ids.update(students)
+            exam_labels_changed |= exam[:2] != before[:2]
+        else:
+            score_ids.update(student for student in students if people.get(student) != old_people.get(student))
+        if any(people.get(student, [None])[0] != old_people.get(student, [None])[0] for student in students):
+            rank_sessions.add(sid)
+        if exam[5:] != before[5:]:
+            cause_sessions.add(sid)
+            cause_students.update(student for student in exam[5].keys() | before[5].keys()
+                                  if exam[5].get(student) != before[5].get(student))
     removed = old_roster.keys() - roster.keys()
     roster_edits = {sid for sid in roster if roster[sid] != old_roster.get(sid)}
     identities = {sid for sid in roster if (sid not in old_roster
                                            or roster[sid][0] != old_roster[sid][0])}
-    student_ids = score_ids | roster_edits
+    student_ids = score_ids | cause_students | roster_edits
     # One result can change the ranks/denominator of everyone who sat that exam.
     overview_ids = student_ids | {sid for sid, rows in exam_positions.items()
-        if any(row["session_id"] in changed_sessions and row["status"] == "taken" for row in rows)}
+        if any(row["session_id"] in rank_sessions and row["status"] == "taken" for row in rows)}
     touched = overview_ids | removed
     roster_shape_changed = bool(removed or identities)
     return PublicationChanges(
-        student_ids, overview_ids, score_ids | identities, removed,
+        student_ids, overview_ids, score_ids | cause_students | identities, removed,
         {entry[2] for index in (old_roster, roster) for sid in touched if (entry := index.get(sid))},
         {entry[2] for entry in old_roster.values()} - {entry[2] for entry in roster.values()},
-        not (changed_sessions or roster_shape_changed),
-        not roster_shape_changed,
-        not (changed_sessions or roster_shape_changed),
-        bool(changed_sessions or roster_shape_changed),
+        not (score_ids or roster_shape_changed),
+        cause_sessions,
+        bool(rank_sessions or exam_labels_changed or roster_shape_changed),
     )
 
 
@@ -208,7 +210,7 @@ def _cause_revision(directory: Path) -> str:
     return blake2b(json.dumps(states).encode(), digest_size=16).hexdigest()
 
 
-def source_revision(service, volume_id=None) -> str:
+def source_revision(service, volume_id=None, *, for_display=False) -> str:
     from integration.diagnosis_profile_service import _QB_VERSION_DOMAINS, _session_error_file_state
 
     # Publications survive processes. Read durable domain revisions from the
@@ -239,8 +241,8 @@ def source_revision(service, volume_id=None) -> str:
     database_revision = json.dumps((_PUBLICATION_VERSION, identity, files), separators=(",", ":"))
     if volume_id is None:
         return json.dumps((database_revision, _cause_revision(directory)), separators=(",", ":"))
-    # Reads only consult the classified target. A new global write remains
-    # visibly refreshing until the worker classifies it, even when no fit is needed.
+    # Display follows the last classified target. Exact historical reads also
+    # verify that it describes the same source snapshot as the request.
     store = SemesterMasteryStore(service.question_bank_db_path,
                                  read_connection=getattr(service, "question_bank_connection", None))
     with store._read_transaction() as connection:
@@ -248,6 +250,8 @@ def source_revision(service, volume_id=None) -> str:
             "SELECT source_revision,observed_revision FROM semester_mastery_updates WHERE volume_id=?",
             (str(volume_id),)).fetchone()
     if row is not None:
+        if for_display:
+            return str(row[0])
         try:
             observed = json.loads(row[1])
         except (TypeError, ValueError):
@@ -256,18 +260,53 @@ def source_revision(service, volume_id=None) -> str:
             watched, file_write = source_file_write_state(directory)
             # Offline readers have no in-process signal. Check only files in
             # this saved semester target, with no directory enumeration.
-            if file_write is None and (watched or all(
+            if len(observed) == 3 and file_write is None and (watched or all(
                 _session_error_file_state(Path(state[0])) == tuple(state)
-                for state in json.loads(row[0])[-1]
+                for state in observed[2]["cause_files"]
             )):
                 return str(row[0])
     return json.dumps(("unclassified", database_revision), separators=(",", ":"))
 
 
-def semester_source_revisions(service, volumes):
-    """Classify source metadata once in the background, never in page reads."""
-    from question_bank.mastery.current import training_scope
+def _digest(value):
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return blake2b(data.encode("utf-8"), digest_size=16).hexdigest()
+
+
+def _exam_source(service, sid, name, occurred_at):
+    """Capture the assessment and display fields consumed by the publication."""
+    scores = {str(row["student_id"]): [row["student_score"], row["total_score"]]
+              for row in service.db.results.get_session_results(sid, include_raw_json=False)}
+    attendance = {str(row["student_id"]): row["attendance_status"]
+                  for row in service.db.sessions.get_session_attendance(sid)
+                  if row["attendance_status"] == "absent"}
+    assessments = defaultdict(list)
+    for row in service.db.results.get_active_assessment_evidence(session_ids=(sid,), usable_imports_only=True):
+        record = {key: value for key, value in row.items() if key not in {
+            "exam_created_at", "session_name", "student_name", "class_name", "student_code", "graded_at",
+            "student_score", "total_score", "front_image", "back_image",
+            "teacher_final_revision", "teacher_final_scan_batch_id",
+        }}
+        record["teacher_final"] = row.get("teacher_final_revision") is not None
+        assessments[str(row["student_id"])].append(record)
+    projection = service._tag_projections([sid])[sid] if scores else None
+    students = scores.keys() | attendance.keys() | assessments.keys()
+    people = {student: [_digest([scores.get(student), attendance.get(student)]), _digest(assessments.get(student))]
+              for student in sorted(students)}
+    causes = defaultdict(list)
+    if scores:
+        for (_sid, student, qid), records in sorted(service._error_cause_index([sid]).items()):
+            causes[str(student)].append([qid, records])
+    availability = sorted(service._compute_assembly_cause_availability_index([sid]).items()) if scores else []
+    return [name, occurred_at, bool(scores), _digest(asdict(projection)) if projection else None,
+            people, {student: _digest(rows) for student, rows in causes.items()}, _digest(availability)]
+
+
+def semester_source_revisions(service, volumes, previous, observed_revision):
+    """Advance a target only for evidence or display inputs that have changed."""
     from integration.diagnosis_profile_service import _session_error_file_state
+    from question_bank.current_knowledge import CurrentKnowledgeResolver
+    from question_bank.solution_evidence.evidence_snapshot import snapshot_path
 
     with ExitStack() as stack:
         grading = stack.enter_context(closing(service.db._connect()))
@@ -276,23 +315,26 @@ def semester_source_revisions(service, volumes):
             bank = stack.enter_context(closing(sqlite3.connect(
                 service.question_bank_db_path.resolve().as_uri() + "?mode=ro", uri=True)))
         grading_versions = dict(grading.execute("SELECT domain,version FROM data_versions"))
-        bank_versions = dict(bank.execute("SELECT domain,version FROM data_versions"))
-        sessions = {str(volume): [] for volume in volumes}
-        for sid, volume in grading.execute(
-                "SELECT id,curriculum_volume_id FROM grading_sessions WHERE is_deleted=0 ORDER BY id"):
-            if volume in sessions:
-                sessions[volume].append(int(sid))
-        linked = {str(volume): [] for volume in volumes}
-        owners = {str(sid): volume for volume, ids in sessions.items() for sid in ids}
+        if grading_versions.get("mastery-tracking") != 1:
+            raise RuntimeError("按学期更新需要先完成考试数据库升级。")
+        sessions, graded, linked, training = (defaultdict(list) for _ in range(4))
+        for sid, volume, name, date, rubric, has_results, has_absence in grading.execute(
+            "SELECT g.id,g.curriculum_volume_id,g.session_name,g.created_at,g.rubric_path,"
+            "EXISTS(SELECT 1 FROM session_results r WHERE r.session_id=g.id),"
+            "EXISTS(SELECT 1 FROM session_attendance a WHERE a.session_id=g.id AND a.attendance_status='absent') "
+            "FROM grading_sessions g WHERE g.is_deleted=0 AND g.curriculum_volume_id IS NOT NULL ORDER BY g.id"
+        ):
+            sessions[volume].append(sid)
+            if has_results or has_absence:
+                graded[volume].append((sid, name, date, rubric))
         rows = bank.execute(
-            "SELECT l.grading_session_id,l.source_question_id,l.bank_question_id,l.status,COALESCE(v.version,0) "
+            "SELECT l.grading_session_id,l.source_question_id,l.bank_question_id,COALESCE(v.version,0) "
             "FROM grading_question_links l LEFT JOIN question_versions v ON v.question_id=l.bank_question_id "
-            "WHERE l.grading_session_id IN (SELECT value FROM json_each(?)) "
+            "WHERE l.status='confirmed' AND l.grading_session_id IN (SELECT value FROM json_each(?)) "
             "ORDER BY l.grading_session_id,l.source_question_id,l.bank_question_id",
-            (json.dumps(list(owners)),))
+            (json.dumps([str(sid) for exams in graded.values() for sid, *_ in exams]),))
         for row in rows:
-            linked[owners[str(row[0])]].append(tuple(row))
-        training = {str(volume): [] for volume in volumes}
+            linked[int(row[0])].append(list(row[1:]))
         frozen = {}
         for evidence, revision, payload, draft in bank.execute(
                 "SELECT evidence_id,source_review_revision,payload_hash,json_extract(source_json,'$.draft_id') "
@@ -300,21 +342,59 @@ def semester_source_revisions(service, volumes):
             if draft not in frozen:
                 frozen[draft] = training_scope(bank, str(draft or ""))
             volume, old_sessions = frozen[draft]
-            for current, ids in sessions.items():
+            for current in volumes:
+                ids = sessions[current]
                 if volume == current or (not volume and old_sessions.intersection(ids)):
-                    training[current].append((evidence, int(revision), payload))
-        identity = [(str(path.resolve()), path.stat().st_dev, path.stat().st_ino)
-                    for path in (service.grading_db_path, service.question_bank_db_path)]
-        shared = (identity, bank_versions.get("materials_global", 0),
-                  grading_versions.get("mastery-global", 0))
-        if grading_versions.get("mastery-tracking") != 1:
-            raise RuntimeError("按学期更新需要先完成考试数据库升级。")
+                    training[current].append([evidence, int(revision), payload])
+        identity = json.loads(json.loads(observed_revision)[0])[-1]
+        active_graph = [list(row) for row in bank.execute(
+            "SELECT content_hash,taxonomy_revision FROM knowledge_graph_releases WHERE status='active' ORDER BY release_id"
+        )]
+        roster = _digest([tuple(row) for row in grading.execute(
+            "SELECT id,student_code,name,class_name,created_at FROM students ORDER BY id"
+        )])
         directory = service.data_root / "reports" / ".class_analysis"
-        return {volume: json.dumps((_PUBLICATION_VERSION, volume, shared,
-                    [(sid, grading_versions.get(f"mastery-session:{sid}", 0)) for sid in ids],
-                    linked[volume], training[volume],
-                    [_session_error_file_state(directory / f"{sid}.json") for sid in ids]),
-                    separators=(",", ":")) for volume, ids in sessions.items()}
+        global_observation = json.loads(observed_revision)
+        revisions, classified = {}, {}
+        for volume in sorted(volumes):
+            old_source, old_hint = previous.get(volume, (None, None))
+            old_source = json.loads(old_source) if old_source else []
+            prior = json.loads(old_hint) if old_hint else []
+            compatible = (old_source and old_source[0] == _PUBLICATION_VERSION and old_source[2][0] == identity
+                          and len(prior) == 3)
+            previous_hints = prior[2] if compatible else {}
+            previous_exams = dict(old_source[3]) if compatible else {}
+            exams, hints, cause_files = [], {}, []
+            for sid, name, date, rubric in graded[volume]:
+                cause_file = list(_session_error_file_state(directory / f"{sid}.json"))
+                cause_files.append(cause_file)
+                snapshot_file = snapshot_path(service.data_root / "config" / "uploaded", sid)
+                hint = [active_graph, name, date, rubric, grading_versions.get(f"mastery-students:{sid}", 0),
+                        list(_session_error_file_state(snapshot_file)), linked[sid], cause_file]
+                key = str(sid)
+                hints[key] = hint
+                inputs = (previous_exams[sid] if sid in previous_exams and hint == previous_hints.get("exams", {}).get(key)
+                          else _exam_source(service, sid, name, date))
+                exams.append([sid, inputs])
+            training_hint = [active_graph, training[volume]]
+            if training_hint == previous_hints.get("training"):
+                training_inputs = old_source[4]
+            elif training[volume]:
+                resolver = CurrentKnowledgeResolver.from_connection(bank)
+                calculator = CurrentMasteryCalculator(service.question_bank_db_path, resolver, read_connection=bank)
+                evidence = calculator.training_observations(exclude_evidence_ids=frozenset(), allowed_student_ids=None,
+                                                            curriculum_volume_id=volume,
+                                                            semester_session_ids=frozenset(sessions[volume]))
+                training_inputs = _digest([(key, [asdict(row) for row in records]) for key, records in sorted(evidence.items())])
+            else:
+                training_inputs = _digest([])
+            revisions[volume] = json.dumps(
+                [_PUBLICATION_VERSION, volume, [identity, active_graph, roster], exams, training_inputs],
+                separators=(",", ":"))
+            classified[volume] = json.dumps(
+                [*global_observation, {"exams": hints, "training": training_hint, "cause_files": cause_files}],
+                separators=(",", ":"))
+        return revisions, classified
 
 
 def publication_identity(db_path, volume_id, *, read_connection=None):
@@ -400,18 +480,20 @@ class SemesterMasteryStore:
         inputs = pickle.loads(stored_blob(row[0]))
         return inputs[4] if inputs is not None else None
 
+    def classified_sources(self):
+        with self._read_transaction() as connection:
+            return {row[0]: tuple(row[1:]) for row in connection.execute(
+                "SELECT volume_id,source_revision,observed_revision FROM semester_mastery_updates")}
+
     def request(self, volumes, revision, as_of, *, observed_revision=None):
-        """Classify the sources and return semesters whose publication is already current."""
+        """Record the accepted sources for each semester."""
         rows = []
         for volume in sorted(set(volumes)):
             source = revision[volume] if isinstance(revision, dict) else revision
-            rows.append((volume, source, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version,
-                         observed_revision if observed_revision is not None else source))
+            observed = observed_revision[volume] if isinstance(observed_revision, dict) else observed_revision
+            rows.append((volume, source, week_of(as_of), CURRENT_MASTERY_PARAMETERS.version, observed or source))
         with closing(self._connect(writable=True)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            publications = {row[0]: tuple(row[1:]) for row in connection.execute(
-                "SELECT volume_id,source_revision,natural_week,parameter_version "
-                "FROM semester_mastery_publications")}
             connection.executemany(
                 "INSERT INTO semester_mastery_updates "
                 "(volume_id,source_revision,natural_week,parameter_version,observed_revision) VALUES(?,?,?,?,?) "
@@ -427,42 +509,30 @@ class SemesterMasteryStore:
                 "OR parameter_version<>excluded.parameter_version",
                 rows,
             )
-        return [volume for volume, source, _, parameters, _ in rows
-                if _matches_target(publications.get(volume), source, parameters)]
 
-    def reusable_fit(self, volume_id, inputs):
-        """Exact input comparison during publication work; no hashing or page-time scan."""
+    def previous_fit(self, volume_id, inputs):
+        """Read previous observations and reuse estimates with the same numerical basis."""
         with closing(self._connect()) as connection:
             connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT fit_inputs_blob,source_revision,natural_week,parameter_version,published_at,value_contexts_blob "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,)).fetchone()
             if row is None or row[0] is None:
-                return None
+                return None, None
             saved = pickle.loads(stored_blob(row[0]))
-            # Older static fits stored the calendar week in the first slot.
-            start = 0 if inputs[1].varies_by_week else 1
-            if saved is None or saved[start:] != inputs[start:]:
-                return None
+            if saved is None or mastery_fit_basis(saved) != mastery_fit_basis(inputs):
+                return saved, None
             contexts = _value_contexts(row[5])
             values = {(str(student), str(key)): _read_value(blob, contexts) for student, key, blob in connection.execute(
                 "SELECT student_id,stable_key,result_blob FROM semester_mastery_values "
                 "WHERE volume_id=? ORDER BY student_id,stable_key", (volume_id,))}
-            return values, tuple(row[1:5])
+            return saved, (values, tuple(row[1:5]))
 
-    def student_changes(self, volume_id, revision, grading, resolved, reused_from):
-        """Use durable source counters and the already resolved roster."""
-        current = json.loads(revision)
-        sessions = [sid for sid, _version in current[3]]
-        domains = {f"mastery-students:{sid}": str(sid) for sid in (0, *sessions)}
-        versions = dict(grading.execute(
-            "SELECT domain,version FROM data_versions WHERE domain IN (SELECT value FROM json_each(?))",
-            (json.dumps(list(domains)),)))
-        revisions = {sid: versions.get(domain, 0) for domain, sid in domains.items()}
-        basis = (current[2][2] - revisions.pop("0"), revisions,
-                 {str(s["id"]): [s["student_code"], s["name"], s["class_name"], s["created_at"]]
-                  for s in resolved.students})
-        source = json.dumps(basis, ensure_ascii=False, separators=(",", ":"))
+    def student_changes(self, volume_id, revision, resolved, reused_from):
+        """Update only student views affected by the new evidence or roster."""
+        roster = {str(s["id"]): [s["student_code"], s["name"], s["class_name"], s["created_at"]]
+                  for s in resolved.students}
+        source = json.dumps(roster, ensure_ascii=False, separators=(",", ":"))
         if reused_from is None:
             return source, None
         with self._read_transaction() as connection:
@@ -472,7 +542,7 @@ class SemesterMasteryStore:
         if row is None or tuple(row[:4]) != reused_from or row[4] is None or row[5] is None:
             return source, None
         try:
-            changes = _student_changes(grading, revision, row[0], basis, json.loads(row[4]),
+            changes = _student_changes(revision, row[0], roster, json.loads(row[4]),
                                        resolved.exam_positions)
         except (IndexError, KeyError, TypeError, ValueError):
             changes = None  # An older or incomplete basis requires a full publication.
@@ -610,6 +680,13 @@ class SemesterMasteryStore:
                 return None
             return (_response_body(saved[0], row[3]), saved[1]), stale
 
+    def portrait_index(self, volume_id):
+        with self._read_transaction() as connection:
+            row = connection.execute(
+                "SELECT content FROM semester_mastery_responses WHERE volume_id=? AND request_key='personal-portrait:index'",
+                (str(volume_id),)).fetchone()
+        return pickle.loads(stored_blob(row[0])) if row is not None else None
+
     def read_personal_portrait(self, volume_id, session_id):
         """Published per-exam portrait rows for one session, or None.
 
@@ -657,7 +734,7 @@ class SemesterMasteryStore:
 
     def publish(self, volume_id, revision, as_of, values, *, profile, overview, assembly_data,
                 mastery_inputs=None, reused_from=None, key_step_data=None, page_responses=(),
-                student_source=None, changes=None, obsolete_pages=()):
+                student_source=None, changes=None, obsolete_pages=(), retained_portraits=()):
         from integration.wrong_question_selection import SUMMARY_PREFIX, prepare_summaries
 
         wrong_book_rows = ()
@@ -711,16 +788,15 @@ class SemesterMasteryStore:
                 "value_contexts_blob=excluded.value_contexts_blob,assembly_ready=1,"
                 "student_source=excluded.student_source,scope_revision=excluded.scope_revision,"
                 "published_at=datetime('now')", (volume_id, *expected, *metadata,
-                    None if keep_values else encode_stored_blob(pickle.dumps(mastery_inputs, pickle.HIGHEST_PROTOCOL)),
+                     encode_stored_blob(pickle.dumps(mastery_inputs, pickle.HIGHEST_PROTOCOL))
+                     if mastery_inputs is not None else None,
                     contexts_blob, student_source, profile["scope"]["scope_revision"]),
             )
-            prefixes, obsolete = None, ()
+            prefixes, obsolete = None, obsolete_pages
             if changes is not None:
                 prefixes = ["assembly-"]
                 if not changes.keep_step_rows:
                     prefixes.append(_KEY_STEP_EVIDENCE)
-                if not changes.keep_portraits:
-                    prefixes.append("personal-portrait:")
                 obsolete = chain(obsolete_pages, (prefix + sid for sid in changes.removed
                                   for prefix in (SUMMARY_PREFIX, "student-key-steps:")))
                 connection.executemany(
@@ -729,7 +805,8 @@ class SemesterMasteryStore:
             _publish_responses(connection, volume_id, chain(
                 _key_step_responses(profile, key_step_data,
                     header_only=changes is not None and changes.keep_step_rows),
-                page_responses, wrong_book_rows), replace_prefixes=prefixes, obsolete=obsolete)
+                page_responses, wrong_book_rows), replace_prefixes=prefixes, obsolete=obsolete,
+                retained=retained_portraits)
             for kind, result in (("diagnosis", profile), ("overview", overview)):
                 _publish_student_views(connection, volume_id, kind, result["students"], changes)
             if not keep_values:
@@ -745,13 +822,20 @@ class SemesterMasteryStore:
                     "(volume_id,student_id,stable_key,observation_count,result_blob) VALUES(?,?,?,?,?)",
                     value_rows(),
                 )
-            if changes is not None and changes.keep_causes:
+            if changes is not None and not changes.cause_sessions:
                 return True
             availability, errors = assembly_data
-            connection.execute(
-                "DELETE FROM semester_assembly_cause_questions WHERE volume_id=?", (volume_id,))
-            connection.execute(
-                "DELETE FROM semester_assembly_error_records WHERE volume_id=?", (volume_id,))
+            if changes is None:
+                connection.execute("DELETE FROM semester_assembly_cause_questions WHERE volume_id=?", (volume_id,))
+                connection.execute("DELETE FROM semester_assembly_error_records WHERE volume_id=?", (volume_id,))
+            else:
+                sessions = changes.cause_sessions
+                args = (volume_id, json.dumps(sorted(sessions)))
+                for table in ("semester_assembly_cause_questions", "semester_assembly_error_records"):
+                    connection.execute(f"DELETE FROM {table} WHERE volume_id=? AND session_id IN "
+                                       "(SELECT value FROM json_each(?))", args)
+                availability = {key: value for key, value in availability.items() if key[0] in sessions}
+                errors = {key: value for key, value in errors.items() if key[0] in sessions}
             connection.executemany(
                 "INSERT INTO semester_assembly_cause_questions "
                 "(volume_id,session_id,question_id,status) VALUES(?,?,?,?)",

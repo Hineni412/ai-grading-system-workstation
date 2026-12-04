@@ -1,4 +1,5 @@
 import type { CauseOverview, CauseTheme, CauseThemeStudent } from '../../api/cause-overview'
+import type { ClassAnalysisQuestion } from '../../api/class-analysis'
 import type { ResultsCenterItem, ResultsCenterStudent } from '../../api/results-center'
 import { resolveReviewItem, type ReviewItemLike, type ReviewRubricSection } from '../../api/review'
 import { isRecord } from '../../api/validation'
@@ -9,6 +10,7 @@ export interface FindingsQuestion {
   combinedGroup: boolean
   primaryType: string | null
   questionType: string | null
+  wrongChoiceOptions?: ClassAnalysisQuestion['wrong_choice_options']
   rate: number | null
   structure: ScoreStructure
 }
@@ -54,13 +56,29 @@ export function firstLossSteps(rubric: ReviewRubricSection, items: ReviewItemLik
   return steps
 }
 
-export function questionCauses(themes: CauseTheme[], qid: string, students: ResultsCenterStudent[]) {
+function studentsWithQuestionLoss(qid: string, students: ResultsCenterStudent[]) {
   const scored = new Map<number, ResultsCenterStudent>()
   for (const student of students) {
     const item = student.items.find(entry => entry.question_id === qid)
     const score = resolvedItemScore(item)
     if (item && score !== null && score < item.max_score) scored.set(student.student_id, student)
   }
+  return scored
+}
+
+export function wrongChoiceRosters(row: FindingsQuestion, students: ResultsCenterStudent[]) {
+  if (!row.wrongChoiceOptions?.length) return []
+  const scored = studentsWithQuestionLoss(row.questionId, students)
+  const entries = row.wrongChoiceOptions.map(({ option, student_ids }) => ({
+    key: option,
+    reason: `错选 ${option}`,
+    members: student_ids.flatMap(id => scored.get(id) ?? []),
+  }))
+  return entries.some(entry => entry.members.length) ? entries : []
+}
+
+export function questionCauses(themes: CauseTheme[], qid: string, students: ResultsCenterStudent[]) {
+  const scored = studentsWithQuestionLoss(qid, students)
   return themes.flatMap(theme => theme.manifestations.flatMap(m => {
     const q = m.questions.find(entry => entry.question_id === qid)
     if (!q) return []

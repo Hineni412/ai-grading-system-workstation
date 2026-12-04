@@ -874,12 +874,13 @@ def apply_cause_results(
 
 
 def apply_answer_distribution(
-    page: dict[str, Any] | None, data: Any, state: Any,
+    page: dict[str, Any] | None, data: Any, state: Any, *, choice_overview: bool = False,
 ) -> None:
     """选择/填空题失分学生按识别出的作答文字归组；本地统计，不调用模型。
 
     写法相同才合并；填空题可沿用已存整理结果里的同义写法（answer_aliases）
     再合并一层。失分记录没有识别到作答文字时不写出该字段，页面沿用分数段。
+    成绩总览只返回单选题的错误选项及学生编号。
     """
     from backend.error_patterns import (
         CHOICE_TYPES,
@@ -898,19 +899,26 @@ def apply_answer_distribution(
         if isinstance(item, dict)
     }
     stored = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
+    question_types = CHOICE_TYPES if choice_overview else CHOICE_TYPES | FILL_TYPES
+    question_ids = {info.question_id for info in data.questions
+                    if info.question_type in question_types and info.question_id in question_pages}
+    rubric_questions = {}
+    if choice_overview:
+        from backend.scan_grading.objective_batch_recognition_service import _choice_option_labels
+
+        rubric_questions = {item.get("question_id"): item for item in (data.rubric.get("questions") or [])
+                            if isinstance(item, dict)}
     records: dict[str, list[tuple[int, Any]]] = {}
     for student in data.students:
         for record in student.records:
-            if isinstance(record.score, (int, float)):
+            if record.question_id in question_ids and isinstance(record.score, (int, float)):
                 records.setdefault(record.question_id, []).append(
                     (int(student.student_id), record))
     for info in data.questions:
         qtype = str(info.question_type or "")
-        if qtype not in CHOICE_TYPES | FILL_TYPES:
+        if info.question_id not in question_ids:
             continue
-        question = question_pages.get(info.question_id)
-        if question is None:
-            continue
+        question = question_pages[info.question_id]
         entries = records.get(info.question_id) or []
         if not entries:
             continue
@@ -928,11 +936,26 @@ def apply_answer_distribution(
             if is_blank_answer(raw):
                 keyed.append((student_id, "", ""))
                 continue
-            key = (
-                normalize_option_answer(raw) or normalize_wrong_answer(raw)
-            ) if qtype in CHOICE_TYPES else normalize_wrong_answer(raw)
+            option = normalize_option_answer(raw) if qtype in CHOICE_TYPES else ""
+            key = option or ("" if choice_overview else normalize_wrong_answer(raw))
             keyed.append((student_id, key, raw))
         if not any(key for _sid, key, _raw in keyed):
+            continue
+        if choice_overview:
+            if len(canonical) != 1:
+                continue
+            members_by_option: dict[str, set[int]] = {}
+            for student_id, option, _raw in keyed:
+                if len(option) == 1 and option != canonical:
+                    members_by_option.setdefault(option, set()).add(student_id)
+            labels = _choice_option_labels(rubric_questions.get(info.question_id, {}))
+            if not labels:
+                labels = sorted(set("ABCD").union(canonical, members_by_option))
+            if canonical in labels and any(option in members_by_option for option in labels):
+                question["wrong_choice_options"] = [
+                    {"option": option, "student_ids": sorted(members_by_option.get(option) or ())}
+                    for option in labels if option != canonical
+                ]
             continue
         # 填空题沿用已存整理结果的同义写法归并；有重叠的组并成一组。
         merged_of: dict[str, str] = {}

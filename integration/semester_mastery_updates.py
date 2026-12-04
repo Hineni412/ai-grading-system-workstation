@@ -9,7 +9,8 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import ExitStack, closing
+from collections import defaultdict
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -19,13 +20,100 @@ from integration.data_generation import (
     source_file_write_state,
 )
 from integration.semester_mastery_store import SemesterMasteryStore, semester_source_revisions, source_revision
-from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
-from question_bank.mastery.model import week_of
+from question_bank.mastery.current import (
+    CURRENT_MASTERY_PARAMETERS,
+    _parse_datetime,
+    mastery_fit_basis,
+    observations_through,
+    refresh_mastery_values,
+)
+from question_bank.mastery.model import classify
 
 _LOG = logging.getLogger(__name__)
 JOB_TYPE = "semester_mastery_update"
 _COALESCE_DELAY = 5.0
 _RETRY_DELAY = 30.0
+
+_PORTRAIT_PREFIX = "personal-portrait:"
+
+
+def _portrait_scope(inputs, cutoff):
+    parents = {target for _source, target, kind in inputs[6] if kind == "parent"}
+    keys = {key for row in observations_through(inputs[4], cutoff) for key in row["links"]}
+    targets = inputs[7] if len(inputs) > 7 else {}
+    return {key: targets.get(key) for key in keys - parents}
+
+
+def _retier_portrait(portrait, parameters):
+    if portrait is None:
+        return None
+    for entries in portrait.values():
+        for entry in entries.values():
+            mean, sd = entry.get("logit_mean"), entry.get("logit_sd")
+            if mean is None or sd is None:
+                return None
+            entry["tier"] = classify(mean, sd, parameters)
+    return portrait
+
+
+def _portrait_updates(context, store, volume, session_times, calculator, profile, inputs, previous, values, *, same_fit):
+    from backend.session_analysis import personal_portrait_items
+
+    old_index = store.portrait_index(volume)
+    if isinstance(old_index, list):
+        old_observations = previous[4] if previous else ()
+        old_times = {int(row["session"]): row["occurred_at"] for row in old_observations
+                     if row.get("source") == "exam" and row.get("occurred_at") is not None}
+        old_index = {str(sid): old_times.get(int(sid)) for sid in old_index}
+    old_index = old_index or {}
+    active = {str(sid): cutoff for sid, cutoff in session_times.items() if cutoff is not None}
+    rows, retained = [], []
+    previous_calculation = None
+    same_population = same_fit and _portrait_scope(inputs, None) == _portrait_scope(previous, None)
+    for sid, cutoff in sorted(active.items(), key=lambda entry: entry[1]):
+        context.raise_if_cancelled()
+        key = _PORTRAIT_PREFIX + sid
+        old_cutoff = _parse_datetime(old_index.get(sid))
+        same_cutoff = same_population and cutoff == old_cutoff
+        basis = None if same_cutoff else mastery_fit_basis(inputs, cutoff=cutoff, observed_only=True)
+        reusable = same_cutoff or (
+            previous is not None and old_cutoff is not None
+            and basis == mastery_fit_basis(previous, cutoff=old_cutoff, observed_only=True)
+            and _portrait_scope(inputs, cutoff) == _portrait_scope(previous, old_cutoff)
+        )
+        if reusable:
+            if inputs[1].version == previous[1].version:
+                retained.append(key)
+                continue
+            portrait = _retier_portrait(store.read_personal_portrait(volume, sid), inputs[1])
+            if portrait is not None:
+                rows.append((key, "", pickle.dumps(portrait, pickle.HIGHEST_PROTOCOL)))
+                continue
+            if same_cutoff:
+                basis = mastery_fit_basis(inputs, cutoff=cutoff, observed_only=True)
+        if len(observations_through(inputs[4], cutoff)) == len(inputs[4]) and (
+                inputs[1].prediction_week(cutoff) == inputs[0]):
+            mastery = values
+        elif previous_calculation is not None and basis == previous_calculation[0]:
+            mastery = previous_calculation[1]
+        else:
+            mastery = calculator.calculate(profile, as_of=cutoff, evidence_until=cutoff,
+                                           include_unobserved=False, prepared_observations=inputs[4])
+            previous_calculation = basis, mastery
+        students = defaultdict(dict)
+        for (student, target), item in mastery.items():
+            if item.observation_count:
+                students[student][student, target] = item
+        portrait = {student: personal_portrait_items(items, student, calculator.resolver)
+                    for student, items in students.items()}
+        rows.append((key, "", pickle.dumps({sid: items for sid, items in portrait.items() if items},
+                                           pickle.HIGHEST_PROTOCOL)))
+    index_key = _PORTRAIT_PREFIX + "index"
+    if active == old_index and old_index and not rows:
+        retained.append(index_key)
+    else:
+        rows.append((index_key, "", pickle.dumps(active, pickle.HIGHEST_PROTOCOL)))
+    return rows, retained, [_PORTRAIT_PREFIX + sid for sid in old_index.keys() - active.keys()]
 
 
 class SemesterMasteryUpdates:
@@ -135,15 +223,12 @@ class SemesterMasteryUpdates:
                 volumes.update(str(s["curriculum_volume_id"]) for s in read.grading_db.sessions.list_grading_sessions()
                                if s.get("curriculum_volume_id"))
                 revision = source_revision(service)
-                revisions = semester_source_revisions(service, volumes)
-                current = self.store.request(volumes, revisions, now, observed_revision=revision)
+                revisions, observed_sources = semester_source_revisions(
+                    service, volumes, self.store.classified_sources(), revision)
+                self.store.request(volumes, revisions, now, observed_revision=observed_sources)
             # Consume only the snapshot actually classified, never a later live token.
             self._observed = revision, CURRENT_MASTERY_PARAMETERS.version
             acknowledge_source_file_write(self._cause_directory, file_write)
-            # Readers can be waiting for classification even when their own
-            # semester's publication is still current.
-            for volume in current:
-                self.manager.store.updates.publish(("semester-mastery", volume))
 
     def tick(self):
         if self._stop.is_set() or self.manager.is_shutdown:
@@ -202,7 +287,9 @@ class SemesterMasteryUpdates:
                     return {"published_semesters": completed, "superseded": True}
                 exam_scope = {"mode": "semester", "curriculum_volume_id": volume}
                 scope = {"mode": "all", "use_historical_fallback": False}
-                resolved = EvidenceScopeResolver(service.db).resolve(scope=scope, exam_scope=exam_scope)
+                graded = {sid: item[2] for sid, item in json.loads(revision)[3]}
+                resolved = EvidenceScopeResolver(service.db).resolve(
+                    scope=scope, exam_scope=exam_scope, evidence_sessions=set(graded))
                 session_ids = [int(session["id"]) for session in resolved.sessions]
                 student_ids = [str(student["id"]) for student in resolved.students]
                 projections = service._tag_projections(session_ids)
@@ -211,7 +298,7 @@ class SemesterMasteryUpdates:
                 # Each is read once; the fit, overview and step statistics share it.
                 overview_rows = service._projected_tag_evidence(
                     student_ids=student_ids, session_ids=session_ids,
-                    projection_by_session=projections, include_diagnostics=False)
+                    projection_by_session=projections, include_diagnostics=False, usable_imports_only=True)
                 exam_observations = build_exam_observations(
                     overview_rows, resolver, service.mastery_session_times(exam_scope=exam_scope))
                 calculator, fit_profile = service._semester_mastery_calculation(
@@ -225,18 +312,22 @@ class SemesterMasteryUpdates:
                           [(node.stable_key, node.display_name) for node in calculator.resolver.nodes],
                           [(r.source_key, r.target_key, r.relation_type) for r in calculator.resolver.relations],
                           target_index(calculator.resolver))
-                reusable = self.store.reusable_fit(volume, inputs)
+                previous, reusable = self.store.previous_fit(volume, inputs)
                 reused_from = None
-                if reusable is None:
+                values = None
+                if reusable is not None:
+                    saved_values, saved_from = reusable
+                    values = refresh_mastery_values(saved_values, observations, calculator.resolver,
+                                                     CURRENT_MASTERY_PARAMETERS)
+                    if values is not None:
+                        reused += 1
+                        if values is saved_values:
+                            reused_from = saved_from
+                if values is None:
                     values = calculator.calculate(fit_profile, prepared_observations=observations)
-                else:
-                    values, reused_from = reusable
-                    reused += 1
-                with closing(service.db._connect()) as grading:
-                    student_source, changes = self.store.student_changes(
-                        volume, revision, grading, resolved, reused_from)
+                student_source, changes = self.store.student_changes(volume, revision, resolved, reused_from)
                 assessment_rows = service.db.results.get_active_assessment_evidence(
-                    student_ids=student_ids, session_ids=session_ids) if session_ids else []
+                    student_ids=student_ids, session_ids=session_ids, usable_imports_only=True) if session_ids else []
                 cause_index = service._error_cause_index(session_ids)
                 prepared = {"resolved": resolved, "projections": projections,
                     "overview_rows": overview_rows, "mastery": values, "causes": cause_index,
@@ -261,7 +352,7 @@ class SemesterMasteryUpdates:
                 from backend.students.exam_evidence import student_key_step_pages
                 rows = list(semester_assembly_responses(
                     service, volume, profile=profile, mastery=values,
-                    projections=projections, causes=assembly_data, publication_week=week_of(now)))
+                    projections=projections, causes=assembly_data, revision=revision))
                 detail_students, detail_rows = resolved.students, assessment_rows
                 if changes is not None:
                     detail_students = [student for student in detail_students
@@ -282,41 +373,12 @@ class SemesterMasteryUpdates:
                     if self._stop.is_set():
                         return {"published_semesters": completed, "interrupted": True}
                     rows.append(row)
-                # 学情肖像按各场考试时间预计算，随发布一起存储；报告渲染直接读取。
-                from backend.session_analysis import personal_portrait_items
-                from question_bank.current_knowledge import CurrentKnowledgeUnavailable
-                from question_bank.mastery.current import _parse_datetime
-                if changes is None or not changes.keep_portraits:
-                    covered = []
-                    try:
-                        session_times = service.mastery_session_times(exam_scope=exam_scope)
-                        for item in resolved.sessions:
-                            context.raise_if_cancelled()
-                            if self._stop.is_set():
-                                return {"published_semesters": completed, "interrupted": True}
-                            sid = int(item["id"])
-                            cutoff = _parse_datetime(session_times.get(str(sid)))
-                            if cutoff is None:
-                                continue
-                            try:
-                                mastery = service.semester_mastery(
-                                    profile, as_of=cutoff, evidence_until=cutoff)
-                            except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
-                                    ValueError, TypeError):
-                                continue  # 肖像缺失不阻断发布；该场报告留空。
-                            portrait = {}
-                            for student in resolved.students:
-                                items = personal_portrait_items(mastery, student["id"], resolver)
-                                if items:
-                                    portrait[str(student["id"])] = items
-                            rows.append((f"personal-portrait:{sid}", "personal-portrait",
-                                         pickle.dumps(portrait, pickle.HIGHEST_PROTOCOL)))
-                            covered.append(sid)
-                    except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error,
-                            ValueError, TypeError):
-                        pass
-                    rows.append(("personal-portrait:index", "personal-portrait",
-                                 pickle.dumps(sorted(covered), pickle.HIGHEST_PROTOCOL)))
+                session_times = {str(item["id"]): _parse_datetime(item.get("created_at"))
+                                 for item in resolved.sessions if graded[item["id"]]}
+                portraits, retained_portraits, obsolete_portraits = _portrait_updates(
+                    context, self.store, volume, session_times, calculator, fit_profile, inputs, previous, values,
+                    same_fit=reusable is not None)
+                rows.extend(portraits)
                 context.raise_if_cancelled()
                 if self._stop.is_set():
                     return {"published_semesters": completed, "interrupted": True}
@@ -326,11 +388,13 @@ class SemesterMasteryUpdates:
                     self._refresh_targets(datetime.now(UTC))
                     published = self.store.publish(
                         volume, revision, now, values, profile=profile, overview=overview,
-                        assembly_data=assembly_data, mastery_inputs=inputs, reused_from=reused_from,
+                        assembly_data=assembly_data, mastery_inputs=inputs if previous != inputs else None,
+                        reused_from=reused_from,
                         key_step_data=key_step_data, page_responses=rows,
                         student_source=student_source, changes=changes,
-                        obsolete_pages=obsolete_semester_page_keys(volume, changes.removed_classes)
-                        if changes is not None else ())
+                        retained_portraits=retained_portraits,
+                        obsolete_pages=[*obsolete_portraits, *(obsolete_semester_page_keys(volume, changes.removed_classes)
+                                         if changes is not None else ())])
                 if not published:
                     return {"published_semesters": completed, "superseded": True}
                 self.manager.store.updates.publish(("semester-mastery", volume))

@@ -351,16 +351,27 @@ def get_class_analysis(
         display_cause_inputs,
     )
     from backend.session_analysis import (
-        assemble_session_analysis, session_analysis_class_names, split_session_analysis_by_class,
+        assemble_session_analysis, infer_data_root, load_rubric, question_bank_db_path,
+        session_analysis_class_names, split_session_analysis_by_class,
     )
 
-    _require_session(db.sessions, session_id)
+    session = _require_session(db.sessions, session_id)
+    db_path = Path(db.db_path)
     store = ClassAnalysisStateStore(reports_dir)
     state = store.load(session_id)
     results_overview = view == "results_overview"
     overview = view == "overview" or results_overview
     evidence_question_ids = (question_id,) if question_id is not None else None
-    if view == "overview":
+    if results_overview:
+        from backend.analytics.service import score_type_maps_from_rubric
+        from backend.error_patterns import CHOICE_TYPES
+
+        _, question_types = score_type_maps_from_rubric(load_rubric(session, infer_data_root(db_path)))
+        evidence_question_ids = tuple(
+            qid for qid, qtype in question_types.items()
+            if qtype in CHOICE_TYPES and (question_id is None or qid == question_id)
+        )
+    elif view == "overview":
         saved_questions = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
         # 已存成员直接按编号展示；旧输入仍补读本题及前问的作答证据。
         evidence_question_ids = tuple(sorted(
@@ -376,11 +387,9 @@ def get_class_analysis(
     # 页面数据按当前成绩实时装配；无成绩数据时整体降级为 no_data。
     data = assemble_session_analysis(
         db, int(session_id), page_only=True,
-        include_answer_evidence=not overview or (not results_overview and bool(evidence_question_ids)),
-        evidence_question_ids=None if results_overview else evidence_question_ids,
+        include_answer_evidence=not overview or bool(evidence_question_ids),
+        evidence_question_ids=evidence_question_ids,
     )
-    from backend.session_analysis import question_bank_db_path
-
     cause_inputs = [] if results_overview else display_cause_inputs(
         data, state, question_ids={question_id} if question_id is not None else None,
     )
@@ -408,19 +417,17 @@ def get_class_analysis(
         data, compact=view != "full", include_records=not overview, include_causes=not results_overview,
     ) if has_data else None
     from backend.score_import.context import is_import_session_data_root
-    from backend.session_analysis import infer_data_root
 
+    bank_path = question_bank_db_path(db_path)
     cause_analysis = None if results_overview else apply_cause_results(
         page_data, data, cause_inputs, state,
         session_id=int(session_id),
-        question_bank_path=question_bank_db_path(Path(db.db_path)),
-        option_only=is_import_session_data_root(
-            infer_data_root(Path(db.db_path)), int(session_id)),
+        question_bank_path=bank_path,
+        option_only=is_import_session_data_root(infer_data_root(db_path), int(session_id)),
         include_evidence_details=not overview,
     )
-    if not overview:
-        apply_answer_distribution(page_data, data, state)
-    bank_path = question_bank_db_path(Path(db.db_path))
+    if not overview or (results_overview and evidence_question_ids):
+        apply_answer_distribution(page_data, data, state, choice_overview=results_overview)
     if page_data is not None:
         from backend.error_patterns import session_primary_types
         from backend.session_analysis import parent_question_id

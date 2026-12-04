@@ -14,7 +14,7 @@ import {
   type ReviewTarget, stepNeedsReview, stepNumber,
 } from '../../stores/review-drafts'
 import { useReviewQueueStore } from '../../stores/review-queue'
-import { displayErrorCategory, translateGradingReason } from '../../utils/grading-reasons'
+import { displayErrorCategory, displayStepEvidence, isRubricOnlyDeduction, translateGradingReason } from '../../utils/grading-reasons'
 import { formatPercent, formatScore } from '../../lib/format'
 import { invalidateSessionResults } from '../results-center/session-results-cache'
 import {
@@ -26,7 +26,6 @@ import {
 import {
   buildStepMarks,
   draftStepsToScoreMap,
-  hasStepMarks,
   teacherStepsFor,
   type StepMark,
 } from '../results-center/step-marks'
@@ -75,7 +74,7 @@ watch([
 
 const stepMarks = computed<StepMark[]>(() => {
   const it = item.value
-  if (!it || !hasStepMarks(it)) return []
+  if (!it) return []
   return buildStepMarks(
     it,
     rubric.value,
@@ -146,11 +145,11 @@ const stepAssessments = computed(() => {
       ? record.score_awarded
       : null
     const achievement = typeof record.achievement === 'string' ? record.achievement.trim() : ''
-    const reason = typeof record.reason === 'string' ? record.reason.trim() : ''
-    const studentEvidence = typeof record.student_evidence === 'string' ? record.student_evidence.trim() : ''
-    const missingOrError = typeof record.missing_or_error === 'string' ? record.missing_or_error.trim() : ''
+    const reason = displayStepEvidence(record.reason) || displayStepEvidence(record.brief)
+    const studentEvidence = displayStepEvidence(record.student_evidence)
+    const missingOrError = displayStepEvidence(record.missing_or_error)
     const partId = typeof record.part_id === 'string' ? record.part_id.trim() : ''
-    return [{ stepId, partId, score, achievement, reason, studentEvidence, missingOrError }]
+    return [{ stepId, partId, score, achievement, reason: reason === missingOrError ? '' : reason, studentEvidence, missingOrError }]
   })
 })
 const canReviewSteps = computed(() => Boolean(item.value && supportsStepReview(item.value, rubric.value)))
@@ -258,6 +257,7 @@ const riskText = computed(() => {
     else if (current.score_status === 'ai_review') parts.push('当前 AI 结果需要教师复核')
     else if (current.score_status === 'failed') parts.push('自动处理失败，请教师直接评分')
     for (const value of [current.deduction_reason, displayErrorCategory(current.error_category), current.error_summary]) {
+      if (rubric.value?.points.length && isRubricOnlyDeduction(value)) continue
       const text = typeof value === 'string' ? translateGradingReason(value).trim() : ''
       if (text) parts.push(text)
     }
@@ -536,7 +536,6 @@ onBeforeUnmount(() => {
                       class="step-mark-badge"
                       :class="`is-${stepMarkFor(point)!.tone}`"
                     >{{ stepMarkFor(point)!.index }}</span>
-                    <i v-if="stepMarkFor(point) && !stepMarkFor(point)!.box" class="step-mark-missing-tag">卷面未找到</i>
                     <template v-if="!stepMarkFor(point)">{{ stepNumber(pointIndex) }} </template><QuestionHtmlBlock :text="point.core_goal || point.part_label" inline typeset-text />
                     <i v-if="stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).red" class="review-red-tag">{{ stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).label }}</i>
                   </span>

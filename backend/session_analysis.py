@@ -1615,7 +1615,7 @@ def personal_portrait_items(mastery, student_id, resolver) -> dict[str, dict[str
     parents = {r.target_key for r in resolver.relations if r.relation_type == 'parent'}
     return {
         key: {field: getattr(item, field) for field in
-              ('tier', 'observation_count', 'full_correct_count', 'recent_trend')}
+              ('tier', 'observation_count', 'full_correct_count', 'recent_trend', 'logit_mean', 'logit_sd')}
         for (sid, key), item in mastery.items()
         if sid == str(student_id) and key not in parents
         and int(item.observation_count or 0) > 0

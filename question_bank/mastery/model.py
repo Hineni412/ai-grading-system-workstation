@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import math
 from collections import defaultdict
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 
@@ -45,6 +45,11 @@ class MasteryParameters:
     @cached_property
     def version(self):
         return json.dumps(astuple(self), separators=(",", ":"))
+
+    @cached_property
+    def fit_parameters(self):
+        return tuple(getattr(self, field.name) for field in fields(self)
+                     if field.name not in {"stable_threshold", "weak_threshold", "confidence"})
 
     @property
     def varies_by_week(self) -> bool:

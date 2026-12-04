@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -13,7 +13,7 @@ from typing import Any
 from question_bank.current_knowledge import CurrentKnowledgeResolver
 from question_bank.question_types import is_training_target, question_type_key, target_kind_for_key
 from question_bank.mastery.model import (
-    MasteryModel, MasteryParameters, build_exam_observations, lineage, week_of, method_observations,
+    MasteryModel, MasteryParameters, build_exam_observations, classify, lineage, week_of, method_observations,
 )
 from question_bank.stored_json import load_stored_json
 
@@ -118,6 +118,69 @@ class CurrentMastery:
         }
 
 
+def _semester_roots(volume_id):
+    from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
+
+    return next(({str(chapter["knowledge_id"]) for chapter in volume["chapters"]}
+                 for volume in load_curriculum_catalog()["volumes"] if volume["id"] == volume_id), None)
+
+
+def observations_through(observations, cutoff):
+    if cutoff is None:
+        return observations
+    return [observation for observation in observations
+            if not isinstance(observation.get("occurred_at"), datetime) or observation["occurred_at"] <= cutoff]
+
+
+def mastery_fit_basis(inputs, *, cutoff=None, observed_only=False):
+    """Compare numerical inputs independent of their order and presentation metadata."""
+    week, parameters, _, volume, observations, nodes, relations = inputs[:7]
+    observations = observations_through(observations, cutoff)
+    if not observations:
+        return None
+    parent = {child: ancestor for child, ancestor, kind in relations if kind == "parent"}
+    identities = {key for observation in observations for key in observation["links"]}
+    paths = {key: tuple(lineage(key, parent)) for key in identities}
+    if not observed_only:
+        roots = _semester_roots(volume)
+        if roots is None:
+            roots = {path[-1] for path in paths.values()}
+        for key, _name in nodes:
+            path = tuple(lineage(key, parent))
+            if path[-1] in roots:
+                paths[key] = path
+    evidence = Counter(
+        (row["student"], row["item"], row["activity"], row.get("qkey"), row.get("source"),
+         row.get("occurred_at"), row["week"], row["d"], row["y"],
+         tuple(sorted(row["links"].items())), tuple(sorted(row.get("neutral_targets", ()))))
+        for row in observations
+    )
+    prediction_week = parameters.prediction_week(cutoff) if cutoff else (week if parameters.varies_by_week else None)
+    return parameters.fit_parameters, prediction_week, paths, evidence
+
+
+def refresh_mastery_values(values, observations, resolver, parameters):
+    """Apply current labels and tier boundaries to saved numerical estimates."""
+    training_names = {}
+    for row in reversed(observations):
+        for key, name in row.get("display_names", {}).items():
+            if name:
+                training_names[row["student"], key] = name
+    names = {node.stable_key: node.display_name for node in resolver.nodes}
+    updated = {}
+    for (student, key), value in values.items():
+        name = names.get(key, training_names.get((student, key), key))
+        if name == value.display_name and parameters.version == value.parameter_version:
+            continue
+        tier = value.tier
+        if value.observation_count and parameters.version != value.parameter_version:
+            if value.logit_mean is None or value.logit_sd is None:
+                return None  # Old rows may lack the numerical estimates needed to reclassify tiers.
+            tier = classify(value.logit_mean, value.logit_sd, parameters)
+        updated[student, key] = replace(value, display_name=name, tier=tier, parameter_version=parameters.version)
+    return {**values, **updated} if updated else values
+
+
 class CurrentMasteryCalculator:
     """Compute the sole current mastery formula for current core identities."""
 
@@ -130,12 +193,14 @@ class CurrentMasteryCalculator:
         clock: Callable[[], datetime] | None = None,
         data_root: Path | None = None,
         semester_mastery: Callable | None = None,
+        read_connection: sqlite3.Connection | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.data_root = Path(data_root) if data_root is not None else self.db_path.parent.parent
         self.resolver = resolver
         self.parameters = parameters
         self.semester_mastery = semester_mastery
+        self.read_connection = read_connection
         self.clock = clock or (lambda: datetime.now(UTC))
 
     def calculate(
@@ -143,13 +208,14 @@ class CurrentMasteryCalculator:
         exclude_training_evidence_ids: frozenset[str] = frozenset(),
         allowed_student_ids: frozenset[str] | None = None,
         evidence_until: datetime | None = None,
+        as_of: datetime | None = None,
         include_unobserved: bool = True,
         prepared_observations: list | None = None,
         target_keys: frozenset[str] = frozenset(),
     ) -> dict[tuple[str, str], CurrentMastery]:
         if self.parameters is None:
             raise ValueError("current mastery parameters are unavailable")
-        as_of = self.clock()
+        as_of = self.clock() if as_of is None else as_of
         if not isinstance(as_of, datetime) or as_of.tzinfo is None:
             raise ValueError("mastery clock must include a timezone")
         if self.semester_mastery is not None:
@@ -192,11 +258,9 @@ class CurrentMasteryCalculator:
         if include_unobserved:
             roots = {path_for(key)[-1] for o in observations for key in o["links"]}
             volume_id = (profile.get("exam_scope") or {}).get("curriculum_volume_id")
-            if volume_id:
-                from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
-                for volume in load_curriculum_catalog()["volumes"]:
-                    if volume["id"] == volume_id:
-                        roots = {str(c["knowledge_id"]) for c in volume["chapters"]}
+            semester_roots = _semester_roots(volume_id) if volume_id else None
+            if semester_roots is not None:
+                roots = semester_roots
             active_keys = [node.stable_key for node in self.resolver.nodes if path_for(node.stable_key)[-1] in roots]
             for student in {o["student"] for o in observations}:
                 for key in active_keys:
@@ -273,10 +337,7 @@ class CurrentMasteryCalculator:
     def _calculation_observations(self, profile, excluded, until, prepared):
         observations = (prepared if prepared is not None else
                         self.model_observations(profile, exclude_training_evidence_ids=excluded))
-        if until is not None:
-            observations = [o for o in observations
-                            if not isinstance(o.get("occurred_at"), datetime) or o["occurred_at"] <= until]
-        return method_observations(observations)
+        return method_observations(observations_through(observations, until))
 
     def _fit_model(self, observations, *, laplace=True):
         from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
@@ -352,8 +413,10 @@ class CurrentMasteryCalculator:
         if not self.db_path.is_file():
             raise sqlite3.OperationalError("question bank database is missing")
         uri = self.db_path.resolve(strict=True).as_uri() + "?mode=ro"
-        connection = sqlite3.connect(uri, uri=True)
-        connection.row_factory = sqlite3.Row
+        connection = self.read_connection
+        if connection is None:
+            connection = sqlite3.connect(uri, uri=True)
+            connection.row_factory = sqlite3.Row
         try:
             rows = connection.execute(
                 """
@@ -414,7 +477,8 @@ class CurrentMasteryCalculator:
                             links=links_from_embedded(embedded))["practice_observations_by_key"]
                     practice_by_evidence[str(row["evidence_id"])] = practice_by_item[material_key]
         finally:
-            connection.close()
+            if self.read_connection is None:
+                connection.close()
         result: dict[tuple[str, str], list[TrainingEvidence]] = defaultdict(list)
         seen: set[tuple[str, str, str]] = set()
         for row in rows:

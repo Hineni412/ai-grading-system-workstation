@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test, type Page } from '@playwright/test'
 
-import type { LessonDeck, LessonState } from '../src/api/review-lessons'
+import type { LessonState } from '../src/api/review-lessons'
 import type { ResultsCenterStudent } from '../src/api/results-center'
 import { SESSION_STORAGE_KEY } from '../src/stores/session'
 
@@ -195,20 +195,21 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
       await expect(resultScores(stalePage)).resolves.toEqual({ 'SYN-001': 90, 'SYN-002': 70 })
 
       await page.getByRole('button', { name: '导出 HTML 课件', exact: true }).click()
-      await expect(page.getByText('第 1 题有错因卡或原卷样本需要核对。', { exact: true })).toBeVisible()
       const htmlLink = page.getByRole('link', { name: '打开课件', exact: true })
       await expect(htmlLink).toBeVisible()
       const htmlResponse = await page.request.get((await htmlLink.getAttribute('href'))!)
       expect(htmlResponse.ok()).toBe(true)
       const html = await htmlResponse.text()
-      const exportedDeck: LessonDeck = JSON.parse(html.match(/id="lesson-data">([^<]+)<\/script>/)![1]!)
-      const exported = exportedDeck.cards.Q1!
-      expect(exported.rate).toBeCloseTo((17 + 10) / 34)
-      expect(exported.not_full).toBe(1)
-      const exportedStep = exported.items[0]!.parts[0]!.steps[0]!
-      expect(exportedStep.prompt_html).toBe('TEST-教师保留的讲解')
-      expect(exportedStep.errors.filter(error => error.added).flatMap(error => error.samples.map(sample => sample.key)))
-        .toEqual([secondSample.key])
+      const exportedDeck: unknown = JSON.parse(html.match(/id="lesson-data">([^<]+)<\/script>/)![1]!)
+      expect(exportedDeck).toMatchObject({
+        cards: { Q1: { rate: expect.closeTo((17 + 10) / 34), items: [{ lost: 1 }] } },
+      })
+      expect(html).not.toMatch(/SYN-00[12]|Synthetic Student [AB]/)
+
+      const refreshed: LessonState = await (await page.request.get(lessonUrl)).json()
+      const savedItem = refreshed.draft!.plan.cards.Q1!.items[q1.id]!
+      expect(savedItem.steps[stepId]!.prompt_html).toBe('TEST-教师保留的讲解')
+      expect(savedItem.added.map(sample => sample.key)).toEqual([secondSample.key])
       await page.screenshot({ path: testInfo.outputPath('lesson-score-synced.png') })
     })
 

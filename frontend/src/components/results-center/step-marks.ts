@@ -4,6 +4,8 @@ import type {
   ReviewRubricPoint,
   ReviewRubricSection,
 } from '../../api/review'
+import { isFiniteNumber, isRecord } from '../../api/validation'
+import { displayStepEvidence } from '../../utils/grading-reasons'
 
 export interface StepEvidenceBox {
   page: 'front' | 'back'
@@ -11,6 +13,13 @@ export interface StepEvidenceBox {
   y: number
   w: number
   h: number
+}
+
+export interface AnswerMark {
+  kind: 'ink' | 'area' | 'question'
+  box: StepEvidenceBox
+  label: string
+  tone: 'neutral' | StepMark['tone']
 }
 
 interface StepAssessmentLike {
@@ -48,20 +57,91 @@ export interface StepMark {
 const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩'
 export const circledStep = (n: number) => CIRCLED[n - 1] ?? String(n)
 
+export function reviewAnswerText(item: ResolvedReviewItem | null | undefined): string {
+  for (const answer of [item?.metadata.recognized_answer, item?.metadata.observed_answer]) {
+    if (typeof answer === 'string' && answer.trim()) return answer.trim()
+  }
+  return ''
+}
+
+const OBJECTIVE_TYPES = new Set(['choice', 'fill_blank', 'judgement', 'true_false', 'direct_answer'])
+
+function isObjectiveAnswer(item: ResolvedReviewItem, rubric?: ReviewRubricSection | null): boolean {
+  return rubric?.question_type ? OBJECTIVE_TYPES.has(rubric.question_type) : typeof item.metadata.answer_state === 'string'
+}
+
+export function hasAnswerLocation(item: ResolvedReviewItem, rubric?: ReviewRubricSection | null): boolean {
+  const regions = item.metadata.answer_regions
+  return asStepBox(item.metadata.answer_evidence_box) !== null
+    || (Array.isArray(regions) && regions.length > 0)
+    || isObjectiveAnswer(item, rubric)
+}
+
+export function answerMarksFor(
+  item: ResolvedReviewItem,
+  rubric: ReviewRubricSection | null | undefined,
+  layout: CropLayoutSegment[] | null,
+  view: StepEvidenceBox['page'] | 'crop',
+): AnswerMark[] {
+  const ink = asStepBox(item.metadata.answer_evidence_box)
+  const objective = isObjectiveAnswer(item, rubric)
+  let tone: AnswerMark['tone'] = 'neutral'
+  if (objective && item.score_status === 'ai_review') tone = 'warning'
+  else if (objective && item.score_awarded !== null && item.max_score > 0) {
+    tone = item.score_awarded >= item.max_score ? 'success' : 'danger'
+  }
+  const mapBox = (box: StepEvidenceBox) => view === 'crop'
+    ? pageBoxToCropRect(box, layout ?? []) : box.page === view ? box : null
+  const answer = reviewAnswerText(item)
+  const marks: AnswerMark[] = []
+  const inkBox = ink && mapBox(ink)
+  if (inkBox) {
+    const evidence = (objective ? answer : displayStepEvidence(item.metadata.answer_evidence)) || answer
+    const label = evidence ? `作答 ${evidence}` : '作答笔迹'
+    marks.push({ kind: 'ink', box: inkBox, label, tone })
+  }
+  const regions = item.metadata.answer_regions
+  if (Array.isArray(regions) && regions.length) {
+    for (const region of regions) {
+      if (!isRecord(region)) continue
+      const stored = asStepBox(region.box)
+      const box = stored && mapBox(stored)
+      if (!box) continue
+      if (region.kind === 'work' && !(inkBox && sameEvidenceBox(inkBox, box))) {
+        marks.push({ kind: 'ink', box, label: answer && objective ? `作答 ${answer}` : '本题作答', tone })
+      }
+      if (region.kind === 'slot') marks.push({ kind: 'area', box, label: '作答位', tone })
+      if (region.kind === 'question') marks.push({ kind: 'question', box, label: '题目位置', tone: 'neutral' })
+    }
+    return marks
+  }
+  if (marks.length) return marks
+  if (!objective || !layout?.length) return []
+  const state = item.metadata.answer_state
+  const text = state === 'blank' ? '空白' : state === 'discarded_only' ? '作答已划去' : answer
+  const label = text ? `作答区 · ${text}` : '作答区'
+  return layout.filter(segment => view === 'crop' || segment.page === view).map(segment => ({
+    kind: 'area', label, tone,
+    box: view === 'crop'
+      ? { page: segment.page, x: segment.left, y: segment.top, w: segment.width, h: segment.height }
+      : segment,
+  }))
+}
+
+export const sameEvidenceBox = (first: StepEvidenceBox, second: StepEvidenceBox) =>
+  first.page === second.page && first.x === second.x && first.y === second.y
+  && first.w === second.w && first.h === second.h
+
 export const stepMarkKey = (step: StepAssessmentLike) =>
   `${String(step.part_id ?? '')}::${String(step.step_id ?? '')}`
 
 export function asStepBox(value: unknown): StepEvidenceBox | null {
-  if (value === null || typeof value !== 'object') return null
-  const v = value as Record<string, unknown>
-  if (v.page !== 'front' && v.page !== 'back') return null
-  for (const k of ['x', 'y', 'w', 'h'] as const) {
-    if (typeof v[k] !== 'number' || !Number.isFinite(v[k] as number)) return null
-  }
-  const w = v.w as number
-  const h = v.h as number
+  if (!isRecord(value)) return null
+  const { page, x, y, w, h } = value
+  if (page !== 'front' && page !== 'back') return null
+  if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(w) || !isFiniteNumber(h)) return null
   if (w <= 0 || h <= 0) return null
-  return { page: v.page, x: v.x as number, y: v.y as number, w, h }
+  return { page, x, y, w, h }
 }
 
 /** 深度复核草稿步骤分 → 与教师分同构的键值表（键 `${partId}::${stepId}`）。 */
@@ -102,11 +182,11 @@ export function buildStepMarks(
   teacherSteps?: Record<string, number> | null,
 ): StepMark[] {
   const raw = item.metadata?.step_assessments
-  if (!Array.isArray(raw) || !raw.length) return []
-  const steps = raw as StepAssessmentLike[]
+  if (!Array.isArray(raw)) return []
+  const steps = raw.filter(isRecord).filter(step => String(step.step_id ?? '').trim())
   const points: ReviewRubricPoint[] = Array.isArray(rubric?.points) ? rubric.points : []
   // 与评分步骤表 ①②③ 同序：命中评分点时取其在 points 中的序号，否则保持 AI 返回顺序。
-  const matchPoint = (step: StepAssessmentLike) => {
+  const matchPoint = (step: Record<string, unknown>) => {
     const partId = String(step.part_id ?? '')
     const stepId = String(step.step_id ?? '')
     return points.find(
@@ -117,7 +197,7 @@ export function buildStepMarks(
     const point = matchPoint(step)
     return point ? points.indexOf(point) + 1 : i + 1
   })
-  return steps.map((step, i) => {
+  const marks = steps.map((step, i): StepMark => {
     const stepId = String(step.step_id ?? '')
     const partId = String(step.part_id ?? '')
     const point = matchPoint(step)
@@ -137,6 +217,7 @@ export function buildStepMarks(
     if (teacherOverride) tone = teacherScore! >= maxScore ? 'success' : 'danger'
     else if (achievement === 'uncertain') tone = 'warning'
     else if (achievement === 'none' || carriedFrom !== null) tone = 'danger'
+    const evidence = displayStepEvidence(step.student_evidence)
     return {
       key: `${String(point?.part_id || partId)}::${stepId}`,
       index: pointIndex[i]!,
@@ -146,8 +227,9 @@ export function buildStepMarks(
       maxScore,
       aiScore,
       achievement,
-      brief: typeof step.brief === 'string' ? step.brief.trim() : '',
-      fullText: String(step.missing_or_error || step.reason || ''),
+      brief: displayStepEvidence(step.brief),
+      fullText: displayStepEvidence(step.missing_or_error) || displayStepEvidence(step.reason)
+        || (evidence ? `作答 ${evidence}` : ''),
       carriedFrom,
       box: asStepBox(step.evidence_box),
       tone,
@@ -155,12 +237,20 @@ export function buildStepMarks(
       displayScore: teacherOverride ? Number(teacherScore) : aiScore,
     }
   })
+  // 一题只有一处笔迹框时，可以在该框旁显示简短的整题作答。
+  const positioned = marks.filter(mark => mark.box)
+  const [mark] = positioned
+  if (positioned.length === 1 && mark && mark.tone !== 'success' && !mark.brief && !mark.fullText) {
+    const answer = reviewAnswerText(item)
+    if (answer && answer.length <= 24 && !/[\r\n。；;？！?!]/u.test(answer)) mark.fullText = `作答 ${answer}`
+  }
+  return marks
 }
 
 export function hasStepMarks(item: ResolvedReviewItem | null | undefined): boolean {
   const raw = item?.metadata?.step_assessments
   return Array.isArray(raw) && raw.some(
-    (s) => asStepBox((s as StepAssessmentLike | null | undefined)?.evidence_box) !== null,
+    (step) => isRecord(step) && asStepBox(step.evidence_box) !== null,
   )
 }
 
@@ -196,11 +286,15 @@ export function pageBoxToCropRect(
     return cx >= s.x && cx <= s.x + s.w && cy >= s.y && cy <= s.y + s.h
   })
   if (!seg || seg.w <= 0 || seg.h <= 0) return null
+  const left = Math.max(box.x, seg.x)
+  const top = Math.max(box.y, seg.y)
+  const right = Math.min(box.x + box.w, seg.x + seg.w)
+  const bottom = Math.min(box.y + box.h, seg.y + seg.h)
   return {
     page: seg.page,
-    x: seg.left + ((box.x - seg.x) / seg.w) * seg.width,
-    y: seg.top + ((box.y - seg.y) / seg.h) * seg.height,
-    w: (box.w / seg.w) * seg.width,
-    h: (box.h / seg.h) * seg.height,
+    x: seg.left + ((left - seg.x) / seg.w) * seg.width,
+    y: seg.top + ((top - seg.y) / seg.h) * seg.height,
+    w: ((right - left) / seg.w) * seg.width,
+    h: ((bottom - top) / seg.h) * seg.height,
   }
 }

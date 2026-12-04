@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 import json
 import re
@@ -29,8 +30,10 @@ from backend.scan_grading.objective_batch_recognition_service import (
 from backend.question_id_contract import canonical_parent_id, question_id_coordinates
 from backend.scan_grading.scoring_prompt_rules import MAJOR_GRADING_RULES, major_response_format
 from backend.scan_grading.solution_answer_guard import (
+    answer_location_metadata,
     answer_only_correct_flag,
     apply_solution_substance_rules,
+    evidence_box_on_page,
     extract_observed_text,
     final_simplification_deduction,
     integer_business_score,
@@ -699,6 +702,22 @@ class FullPageEvidenceBuilder:
         return {"atlas_bytes": atlas_bytes, "focus_images": focus_images, "manifest": manifest}
 
 
+def _major_reference_image(encoded: str | None, folder: Path | None, name: str) -> bytes | None:
+    if encoded:
+        try:
+            decoded = base64.b64decode(encoded)
+            if decoded:
+                return decoded
+        except (TypeError, ValueError):
+            pass
+    if folder is not None:
+        for suffix in (".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"):
+            path = folder / f"{name}{suffix}"
+            if path.is_file():
+                return path.read_bytes()
+    return None
+
+
 def _scale_bbox_records(records: list[dict[str, Any]], scale: float) -> None:
     for record in records:
         for key in ("composite_bbox",):
@@ -747,41 +766,13 @@ def grade_major_question_batch(
         ),
     )
     
-    rubric_image_bytes = None
-    
-    b64 = spec.answer_key.get("answer_image_base64")
-    if b64:
-        import base64
-        try:
-            rubric_image_bytes = base64.b64decode(b64)
-        except (ValueError, TypeError):
-            pass
+    rubric_image_bytes = _major_reference_image(
+        spec.answer_key.get("answer_image_base64"), rubric_images_dir, spec.question_id,
+    )
+    question_stem_image_bytes = _major_reference_image(
+        spec.rubric.get("question_image_base64"), rubric_images_dir, f"{spec.question_id}_stem",
+    )
 
-    if not rubric_image_bytes and rubric_images_dir and rubric_images_dir.exists():
-        for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
-            img_path = rubric_images_dir / f"{spec.question_id}{ext}"
-            if img_path.exists():
-                with img_path.open("rb") as f:
-                    rubric_image_bytes = f.read()
-                break
-
-    question_stem_image_bytes = None
-    q_b64 = spec.rubric.get("question_image_base64")
-    if q_b64:
-        import base64
-        try:
-            question_stem_image_bytes = base64.b64decode(q_b64)
-        except (ValueError, TypeError):
-            pass
-
-    if not question_stem_image_bytes and rubric_images_dir and rubric_images_dir.exists():
-        for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
-            img_path = rubric_images_dir / f"{spec.question_id}_stem{ext}"
-            if img_path.exists():
-                with img_path.open("rb") as f:
-                    question_stem_image_bytes = f.read()
-                break
-                
     system_prompt, static_prompt, dynamic_prompt = build_ai_major_prompt(
         spec,
         atlas["manifest"],
@@ -1059,7 +1050,10 @@ def build_ai_major_prompt(
         "secondary_errors": [],
         "answer_discarded_by_smudge": False,
         "answer_is_blank_or_no_valid_work": False,
-        "observed_answer": "x=2",
+        "observed_answer": "2x=4，x=2",
+        "answer_evidence": "",
+        "answer_evidence_box": None,
+        "answer_regions": [{"kind": "work", "box": {"x1": 120, "y1": 250, "x2": 320, "y2": 300}}],
         "evidence_steps": ["由 2x=4 得 x=2"],
         "missing_steps": [],
         "scoring_conflicts": [],
@@ -1384,6 +1378,10 @@ def _detail_from_ai_item(
                 deduction_reason = substance_reason
                 needs_review = False
                 confidence = 100.0
+    observed_answer = next(
+        (str(detail[key]).strip() for key in ("observed_answer", "student_answer", "answer_observed") if detail.get(key)),
+        "",
+    )
     step_assessments_error: str | None = None
     uncertain_ids: list[str] = []
     if spec is not None:
@@ -1393,6 +1391,7 @@ def _detail_from_ai_item(
             question_id=qid,
             score_awarded=float(score),
             answer_only_correct=answer_only_correct_flag(detail.get("answer_only_correct")) is True,
+            observed_answer=observed_answer,
         )
         if normalized_assessments is not None:
             _convert_step_evidence_boxes(normalized_assessments, manifest or {})
@@ -1469,17 +1468,27 @@ def _detail_from_ai_item(
         error_summary = error_summary or "uncertain_step_points"
         uncertain_note = (
             f"判定点 {'、'.join(uncertain_ids)} 无法确定是否达成，"
-            "已按最优判断给分，请教师确认"
+            "保留候选分，请教师确认"
         )
         deduction_reason = (
             f"{deduction_reason}；{uncertain_note}" if deduction_reason else uncertain_note
         )
     if alternative_method:
-        alternative_note = "使用参考答案之外的方法，已按各步骤数学目标整步判定"
+        alternative_note = "使用参考答案之外的方法"
         deduction_reason = (
             f"{deduction_reason}；{alternative_note}" if deduction_reason else alternative_note
         )
-    detail_metadata = _subjective_detail_metadata(detail, qid)
+    detail_metadata = _subjective_detail_metadata(detail, qid, observed_answer)
+    has_work = not (blank_or_no_work or prompt_injection_seen or _truthy(detail.get("answer_discarded_by_smudge")))
+    if has_work:
+        answer_box = evidence_box_on_page(detail.get("answer_evidence_box"), manifest or {})
+        if answer_box is not None:
+            detail_metadata["answer_evidence_box"] = answer_box
+            detail_metadata["answer_evidence"] = str(detail.get("answer_evidence") or "").strip()
+    detail_metadata.update(answer_location_metadata(
+        detail, manifest or {}, has_work=has_work,
+        has_ink_box="answer_evidence_box" in detail_metadata,
+    ))
     detail_metadata["needs_human_review"] = bool(needs_review or step_assessments_error or detail.get("score_contract_error"))
     return (
         QuestionGradingDetail(
@@ -1498,13 +1507,10 @@ def _detail_from_ai_item(
     )
 
 
-def _subjective_detail_metadata(detail: dict[str, Any], qid: str) -> dict[str, Any]:
-    observed = next((str(detail[key]).strip()
-                     for key in ("observed_answer", "student_answer", "answer_observed")
-                     if detail.get(key)), "")
+def _subjective_detail_metadata(detail: dict[str, Any], qid: str, observed_answer: str) -> dict[str, Any]:
     metadata: dict[str, Any] = {
         "question_id": qid,
-        "observed_answer": observed or extract_observed_text(detail),
+        "observed_answer": observed_answer or extract_observed_text(detail),
         "presentation_deduction": detail.get("presentation_deduction", 0),
         "final_answer_simplification": detail.get("final_answer_simplification"),
         "presentation_deduction_pending_review": bool(detail.get("presentation_deduction_pending_review")),
@@ -1792,81 +1798,7 @@ def _convert_step_evidence_boxes(
     steps: list[dict[str, Any]] | None,
     manifest: dict[str, Any],
 ) -> None:
-    """把 step_assessments 里的 0–1000 原始框换算成整页比例框（就地修改）。
-
-    原始框相对合成图（pages[*].composite_bbox 拼成的整幅）：按框中心落页，
-    裁剪到该页；裁剪后面积不足原框 50% 的（跨页缝居多）丢弃。
-    """
-    if not isinstance(steps, list):
-        return
-    pages = manifest.get("pages")
-    if not isinstance(pages, list) or not pages:
-        for step in steps:
-            if isinstance(step, dict):
-                step.pop("evidence_box", None)
-        return
-    bboxes: list[tuple[str, float, float, float, float]] = []
-    for page in pages:
-        bbox = page.get("composite_bbox") if isinstance(page, dict) else None
-        name = str(page.get("page") or "").strip().lower() if isinstance(page, dict) else ""
-        if not isinstance(bbox, dict) or name not in {"front", "back"}:
-            bboxes = []
-            break
-        try:
-            bboxes.append((
-                name,
-                float(bbox["x"]), float(bbox["y"]),
-                float(bbox["w"]), float(bbox["h"]),
-            ))
-        except (KeyError, TypeError, ValueError):
-            bboxes = []
-            break
-    if not bboxes:
-        for step in steps:
-            if isinstance(step, dict):
-                step.pop("evidence_box", None)
-        return
-    composite_w = max(bx + bw for _, bx, _, bw, _ in bboxes)
-    composite_h = max(by + bh for _, _, by, _, bh in bboxes)
-    for step in steps:
-        if composite_w <= 0 or composite_h <= 0:
-            if isinstance(step, dict):
-                step.pop("evidence_box", None)
-            continue
-        if not isinstance(step, dict):
-            continue
-        raw = step.pop("evidence_box", None)
-        if not isinstance(raw, dict):
-            continue
-        try:
-            rx1 = float(raw["x1"]) / 1000.0 * composite_w
-            ry1 = float(raw["y1"]) / 1000.0 * composite_h
-            rx2 = float(raw["x2"]) / 1000.0 * composite_w
-            ry2 = float(raw["y2"]) / 1000.0 * composite_h
-        except (KeyError, TypeError, ValueError):
-            continue
-        if rx2 <= rx1 or ry2 <= ry1:
-            continue
-        cx = (rx1 + rx2) / 2
-        cy = (ry1 + ry2) / 2
-        hit = next(
-            (b for b in bboxes if b[1] <= cx <= b[1] + b[3] and b[2] <= cy <= b[2] + b[4]),
-            None,
-        )
-        if hit is None:
-            continue
-        page_name, bx, by, bw, bh = hit
-        ix1 = max(rx1, bx)
-        iy1 = max(ry1, by)
-        ix2 = min(rx2, bx + bw)
-        iy2 = min(ry2, by + bh)
-        clipped = (ix2 - ix1) * (iy2 - iy1)
-        if ix2 <= ix1 or iy2 <= iy1 or clipped < 0.5 * (rx2 - rx1) * (ry2 - ry1):
-            continue
-        step["evidence_box"] = {
-            "page": page_name,
-            "x": round((ix1 - bx) / bw, 4),
-            "y": round((iy1 - by) / bh, 4),
-            "w": round((ix2 - ix1) / bw, 4),
-            "h": round((iy2 - iy1) / bh, 4),
-        }
+    for step in steps or []:
+        box = evidence_box_on_page(step.pop("evidence_box", None), manifest)
+        if box is not None:
+            step["evidence_box"] = box

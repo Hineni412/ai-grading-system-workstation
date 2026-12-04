@@ -110,8 +110,8 @@ class personalized_papers_SyntheticLatexCompiler:
 def personalized_papers_paper_workspace(
     tmp_path: Path,
 ) -> tuple[PersonalizedPaperModule, dict[str, object], dict[str, object], Path, Path]:
-    db_path = tmp_path / "question_bank.db"
     data_root = tmp_path / "data"
+    db_path = data_root / "databases" / "question_bank.db"
     initialize_database(db_path)
     _install_release_with_skills(db_path, revision=3, skill_parents=SK_PARENTS)
     _seed_recommendation_sources(db_path, data_root)
@@ -962,8 +962,43 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         conn.execute("UPDATE personalized_recommendation_drafts SET request_json=? WHERE draft_id=?",
                      (encode_stored_json(json.dumps(original)), draft["draft_id"]))
 
-    assessment.next_round_profile = latest_profile
-    feedback = assessment.sync_evidence(submission_id, 1, command)
+    from types import SimpleNamespace
+    from backend.jobs.manager import JobManager
+    from backend.jobs.store import JobStore
+    from backend.repositories.grading_database import open_grading_repositories
+    from integration.semester_mastery_updates import SemesterMasteryUpdates
+    from tests.api_e2e.harness import settle_semester_mastery
+
+    grading = open_grading_repositories(db_path.with_name("grading_system.db"))
+    grading.initialize()
+    volume = "bnu24-math-g8-lower"
+    assert grading.sessions.create_grading_session("Synthetic training scope", "", "", curriculum_volume_id=volume) == 1
+    manager = JobManager(JobStore(grading.db_path), max_workers=1)
+    try:
+        worker = SemesterMasteryUpdates(SimpleNamespace(db_path=grading.db_path, qb_db_path=db_path), manager)
+        assert settle_semester_mastery(worker)["published_semesters"] > 0
+        before_revision = worker.store.publication_identity(volume)[0]
+        assert worker.store.read_model_observations(volume, before_revision) == []
+        assessment.next_round_profile = latest_profile
+        feedback = assessment.sync_evidence(submission_id, 1, command)
+        assert settle_semester_mastery(worker) == {"published_semesters": 1, "reused_fits": 0}
+        revision = worker.store.publication_identity(volume)[0]
+        observations = worker.store.read_model_observations(volume, revision)
+        assert observations and {row["source"] for row in observations} == {"training"}
+        with connect(db_path) as conn:
+            conn.execute("UPDATE training_evidence_outbox SET attempt_count=attempt_count+1 WHERE submission_id=?",
+                         (submission_id,))
+        assert settle_semester_mastery(worker) is None
+        with connect(db_path) as conn:
+            conn.execute("UPDATE training_evidence_records SET source_review_revision=source_review_revision+1 "
+                         "WHERE submission_id=?", (submission_id,))
+        assert settle_semester_mastery(worker) is None
+        with connect(db_path) as conn:
+            conn.execute("UPDATE training_evidence_records SET source_review_revision=source_review_revision-1 "
+                         "WHERE submission_id=?", (submission_id,))
+        assert settle_semester_mastery(worker) is None
+    finally:
+        manager.shutdown()
     assert feedback["summary"]["published_question_count"] == len(outcome.questions)
     assert feedback["summary"]["published_question_count"] > 0
     assert assessment.sync_evidence(submission_id, 1, command) == feedback

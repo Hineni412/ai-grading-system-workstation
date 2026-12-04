@@ -14,7 +14,7 @@ import CauseDetailDrawer, { type AnswerRoster, type CauseDetailTarget } from './
 import FindingsRoster from './FindingsRoster.vue'
 import { classDisplayLabel, compareByRate, formatRate, formatScore, resolvedItemScore } from './results-overview'
 import {
-  firstLossSteps, questionCauses, repeatedThemes, standoutAnswers,
+  firstLossSteps, questionCauses, repeatedThemes, standoutAnswers, wrongChoiceRosters,
   type AnswerSample, type FindingsQuestion,
 } from './overview-findings'
 
@@ -53,10 +53,16 @@ const withLoss = computed(() => props.rows.filter(q => q.structure.partial + q.s
 const themes = computed(() => data.value?.categories.flatMap(c => c.themes) ?? [])
 const byQuestion = computed(() => new Map(withLoss.value.map(row => [row.questionId,
   row.combinedGroup || !themes.value.length ? [] : questionCauses(themes.value, row.questionId, props.students)])))
-const incidents = computed(() => forReview.value.map(row => ({
-  row,
-  causes: byQuestion.value.get(row.questionId) ?? [],
-})))
+const incidents = computed(() => forReview.value.map(row => {
+  if (row.questionType === 'choice' || row.questionType === 'single_choice') {
+    const entries = wrongChoiceRosters(row, props.students)
+    const uncounted = row.structure.zero + row.structure.partial
+      - entries.reduce((sum, entry) => sum + entry.members.length, 0)
+    return { row, entries, choice: true, uncounted }
+  }
+  const entries = row.questionType === null ? [] : byQuestion.value.get(row.questionId) ?? []
+  return { row, entries, choice: false, uncounted: 0 }
+}))
 const coverageOptions = computed(() => questionsByRate.value.filter(q => byQuestion.value.get(q.questionId)?.length))
 const coverageId = ref('')
 const coverage = computed(() => coverageOptions.value.find(q => q.questionId === coverageId.value) ?? coverageOptions.value[0])
@@ -180,21 +186,21 @@ function openRepeat(group: ReturnType<typeof repeatedThemes>[number], entry: typ
   openRoster(event, { title: group.label, reason: entry.theme.theme, students, initialId: id })
 }
 function openQuestionRoster(
-  event: MouseEvent, source: 'review' | 'steps' | 'coverage', questionId: string, reason: string,
+  event: MouseEvent, source: 'review' | 'choice' | 'steps' | 'coverage', questionId: string, reason: string,
   members: ResultsCenterStudent[], initialId: number,
 ) {
   const options = source === 'steps' ? stepsOptions.value : source === 'coverage' ? coverageOptions.value : forReview.value
   const ordered = options.filter(q => !q.combinedGroup).map(q => q.questionId)
   const paper = currentPaper(ordered)
   const students = members.map(student => {
-    if (source !== 'review') return { ...student, papers: [paper] }
+    if (source === 'steps' || source === 'coverage') return { ...student, papers: [paper] }
     const eligible = new Set(student.items.filter(item => {
       const score = resolvedItemScore(item)
       return score !== null && score < item.max_score
     }).map(item => item.question_id))
     return { ...student, papers: [currentPaper(ordered.filter(qid => qid === questionId || eligible.has(qid)))] }
   })
-  const kind = source === 'steps' ? '首次失分' : '错因作答'
+  const kind = source === 'steps' ? '首次失分' : source === 'choice' ? '错选作答' : '错因作答'
   openRoster(event, { title: `${questionId} · ${kind}`, questionId, reason, students, initialId })
 }
 function openRoster(event: MouseEvent, roster: AnswerRoster) {
@@ -233,7 +239,7 @@ function restoreFocus() {
       <div id="findings-question-track" ref="track" class="findings__questions" role="region"
         aria-label="失分题，按得分率从低到高" :tabindex="lastStart ? 0 : undefined"
         @scroll.passive="syncPosition" @keydown.left.self.prevent="pageBy(-1)" @keydown.right.self.prevent="pageBy(1)">
-        <article v-for="({ row, causes }, index) in incidents" :key="row.questionId" class="findings__question" :inert="index < first || index >= first + 2">
+        <article v-for="({ row, entries, choice, uncounted }, index) in incidents" :key="row.questionId" class="findings__question" :inert="index < first || index >= first + 2">
           <header class="findings__line">
             <h4><strong>{{ row.questionId }}</strong><span v-if="row.combinedGroup">合并给分</span><span v-else-if="row.primaryType">{{ row.primaryType }}</span></h4>
             <AppButton variant="ghost" size="small" :aria-label="`表中看这题 ${row.questionId}`" @click="emit('locate', row.questionId)">表中看这题</AppButton>
@@ -242,21 +248,26 @@ function restoreFocus() {
             <span class="findings__rate"><strong>{{ formatRate(row.rate) === '60%' ? '低于 60%' : formatRate(row.rate) }}</strong> 得分率</span>
             <span>已给分 {{ row.structure.resolved }} 人中，<strong>{{ row.structure.partial + row.structure.zero }} 人</strong>未满分</span>
           </p>
-          <ul v-if="causes.length" class="findings__causes">
-            <li v-for="cause in causes" :key="cause.key">
-              <FindingsRoster :members="cause.members" :label="cause.reason"
-                @open="(id, event) => openQuestionRoster(event, 'review', row.questionId, cause.reason, cause.members, id)">
-                <QuestionHtmlBlock class="findings__description" :text="cause.reason" inline typeset-text />
+          <ul v-if="entries.length" class="findings__causes">
+            <li v-for="entry in entries" :key="entry.key">
+              <FindingsRoster :members="entry.members" :label="entry.reason"
+                @open="(id, event) => openQuestionRoster(event, choice ? 'choice' : 'review', row.questionId, entry.reason, entry.members, id)">
+                <span v-if="choice">{{ entry.reason }}</span>
+                <QuestionHtmlBlock v-else class="findings__description" :text="entry.reason" inline typeset-text />
               </FindingsRoster>
             </li>
           </ul>
           <p v-else class="findings__meta findings__fallback">
             {{ row.structure.zero }} 人得 0 分 · {{ row.structure.partial }} 人部分得分
-            <small v-if="!row.combinedGroup && !failed && visible">{{ data ? '暂无可对应作答的错因' : '正在读取已整理错因…' }}</small>
+            <small v-if="choice">暂无可统计的错选记录</small>
+            <small v-else-if="!row.combinedGroup && !failed && visible">{{ data ? '暂无可对应作答的数学或过程错因' : '正在读取已整理错因…' }}</small>
+          </p>
+          <p v-if="choice && entries.length && uncounted > 0" class="findings__meta">
+            另有 {{ uncounted }} 人未归入以上选项
           </p>
         </article>
       </div>
-      <small v-if="incidents.some(e => e.causes.length > 1)" class="findings__meta">同一学生可能出现在多个错因名单里。</small>
+      <small v-if="incidents.some(e => !e.choice && e.entries.length > 1)" class="findings__meta">同一学生可能出现在多个错因名单里。</small>
     </div>
     <div v-if="withLoss.length" class="findings__pair">
       <article class="findings__followup" aria-label="学生从哪一步开始失分" data-findings-navigation="steps">

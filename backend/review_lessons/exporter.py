@@ -6,11 +6,12 @@ from html import escape
 from pathlib import Path
 
 from backend.reporting.analysis_report_exporter import _report_math_assets
+from question_bank.services.calculation_layout import CALCULATION_CSS
 
 
 def render_deck(deck):
     assets = Path(__file__).parent / "assets"
-    css = (assets / "player.css").read_text(encoding="utf-8")
+    css = (assets / "player.css").read_text(encoding="utf-8") + CALCULATION_CSS
     dom_js = (assets / "player_dom.js").read_text(encoding="utf-8")
     player_js = (assets / "player.js").read_text(encoding="utf-8")
     payload = json.dumps(deck, ensure_ascii=False)

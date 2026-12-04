@@ -3648,7 +3648,8 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         )
         assert not items and reason in errors[2].detail
 
-    _check_exam_source_task_conflicts(tmp_path / "TEST-source-task-conflicts")
+    # Leave room for atomic-write file names under Windows pytest paths.
+    _check_exam_source_task_conflicts(tmp_path / "TEST-tasks")
 
 
 def _check_exam_source_task_conflicts(tmp_path):

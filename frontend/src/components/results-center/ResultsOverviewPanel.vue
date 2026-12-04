@@ -25,6 +25,7 @@ import {
 } from './class-analysis-cache'
 import { comparisonResultsRevision, loadComparisonResults } from './comparison-results-cache'
 import OverviewFindings from './OverviewFindings.vue'
+import type { FindingsQuestion } from './overview-findings'
 import {
   OVERVIEW_BANDS,
   classDelta,
@@ -273,20 +274,14 @@ const scopeAnalysisQuestions = computed(() => (
     : null
 ))
 
-interface QuestionRow {
-  questionId: string
-  questionType: string | null
+interface QuestionRow extends FindingsQuestion {
   maxScore: number
-  combinedGroup: boolean
-  rate: number | null
   stem: string | null
   stemTitle: string | null
-  primaryType: string | null
   title: string | null
   subIndex: number | null
   answer: string | null
   answerFull: string | null
-  structure: { full: number; partial: number; zero: number; resolved: number }
   zeroShare: number | null
   classRates: { key: string; label: string; rate: number | null; isLow: boolean }[]
   classRateGap: number | null
@@ -367,6 +362,7 @@ const questionsInOrder = computed<QuestionRow[]>(() => {
     return {
       questionId: question.question_id,
       questionType: analysisQuestion?.question_type ?? null,
+      wrongChoiceOptions: analysisQuestion?.wrong_choice_options,
       maxScore: question.max_score,
       combinedGroup: members !== undefined,
       rate: members !== undefined

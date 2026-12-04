@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -308,6 +309,21 @@ def normalize_candidate_scores(value: Any) -> list[dict[str, Any]]:
     return normalized
 
 
+def _only_repeats_scoring_requirement(evidence: str, step: dict[str, Any], observed: str) -> bool:
+    quote = (normalize_answer_text(evidence) or "").strip('。！“”"')
+    quote = re.sub(r"^(?:有效|学生)?作答体现[:：]?", "", quote).strip('“”"')
+    if not quote or quote in observed:
+        return False
+    requirements = [step.get("core_goal")]
+    elements = step.get("required_elements")
+    if isinstance(elements, list):
+        requirements.extend(elements)
+    return any(
+        quote == (normalize_answer_text(requirement) or "").strip('。！“”"')
+        for requirement in requirements if isinstance(requirement, str)
+    )
+
+
 def validate_step_assessments(
     value: Any,
     *,
@@ -315,12 +331,14 @@ def validate_step_assessments(
     question_id: str,
     score_awarded: float,
     answer_only_correct: bool = False,
+    observed_answer: str | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Validate the model's step_assessments against this rubric scoring unit.
 
     契约：每个有效步骤恰好一项、step_id 来自本单元 rubric、完成状态在
     full/equivalent/none/uncertain，每个步骤是整点有无的判定点、
     各步得分之和等于该单元 score_awarded。
+    提供作答摘录时，缺少卷面引用的评分要求复述转为不确定，保留候选分。
     返回 (规范化明细, None)；契约不满足时返回 (None, 原因)。
     """
     steps = rubric_scoring_unit_steps(rubric, question_id)
@@ -355,6 +373,8 @@ def validate_step_assessments(
     seen: set[tuple[str, str]] = set()
     normalized: list[dict[str, Any]] = []
     process_targets: list[str] = []
+    steps_to_review: list[dict[str, Any]] = []
+    observed = normalize_answer_text(observed_answer)
     total = 0
     for item in value:
         if not isinstance(item, dict):
@@ -400,22 +420,27 @@ def validate_step_assessments(
             return None, f"步骤 {step_id} 缺少评分理由"
         brief = str(item.get("brief") or "").strip()[:24]
         raw_box = _sanitize_raw_evidence_box(item.get("evidence_box"))
-        normalized.append(
-            {
-                "step_id": step_id,
-                **({"part_id": part_id} if part_id else {}),
-                "achievement": achievement,
-                "score_awarded": awarded,
-                "student_evidence": str(item.get("student_evidence") or "").strip(),
-                "missing_or_error": str(item.get("missing_or_error") or "").strip(),
-                "reason": reason,
-                **({"brief": brief} if brief else {}),
-                **({"evidence_box": raw_box} if raw_box is not None else {}),
-            }
-        )
-        process_targets.append(
-            str(step.get("part_id") or part_id or "").strip() or question_id
-        )
+        process_target = str(step.get("part_id") or part_id or "").strip() or question_id
+        record = {
+            "step_id": step_id,
+            **({"part_id": part_id} if part_id else {}),
+            "achievement": achievement,
+            "score_awarded": awarded,
+            "student_evidence": evidence,
+            "missing_or_error": missing,
+            "reason": reason,
+            **({"brief": brief} if brief else {}),
+            **({"evidence_box": raw_box} if raw_box is not None else {}),
+        }
+        normalized.append(record)
+        if (
+            achievement in {"full", "equivalent"}
+            and observed is not None
+            and part_requires_process(rubric, process_target)
+            and _only_repeats_scoring_requirement(evidence, step, observed)
+        ):
+            steps_to_review.append(record)
+        process_targets.append(process_target)
         total += awarded
     missing = [identity for identity in step_by_id if identity not in seen]
     if missing:
@@ -477,11 +502,18 @@ def validate_step_assessments(
         )):
             impact = "unknown"
         record["learning_impact"] = impact
+    for record in steps_to_review:
+        record.update(
+            achievement="uncertain",
+            missing_or_error="作答摘录中找不到这段引用",
+            reason="引用的文字复述了评分要求，请核对该步实际笔迹。",
+            brief="待核对步骤笔迹",
+        )
     return normalized, None
 
 
 def _sanitize_raw_evidence_box(value: Any) -> dict[str, float] | None:
-    """宽容清洗 0–1000 原始步骤框；不可用返回 None，绝不产生校验错误。"""
+    """清洗 0–1000 的卷面证据框。"""
     if not isinstance(value, dict):
         return None
     coords: list[float] = []
@@ -497,6 +529,90 @@ def _sanitize_raw_evidence_box(value: Any) -> dict[str, float] | None:
     if x2 <= x1 or y2 <= y1:
         return None
     return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+
+
+def evidence_box_on_page(value: Any, manifest: dict[str, Any]) -> dict[str, Any] | None:
+    """将最后一张合成图上的证据框换算成原卷单页比例。"""
+    box = _sanitize_raw_evidence_box(value)
+    pages = manifest.get("pages")
+    if box is None or not isinstance(pages, list) or not pages:
+        return None
+    bounds: list[tuple[str, float, float, float, float]] = []
+    source_windows: dict[str, dict[str, Any]] = {}
+    for page in pages:
+        if not isinstance(page, dict):
+            return None
+        name = str(page.get("page") or "").strip().lower()
+        if name not in {"front", "back"}:
+            return None
+        rect = page.get("composite_bbox")
+        if not isinstance(rect, dict):
+            return None
+        try:
+            px, py, width, height = (float(rect[key]) for key in ("x", "y", "w", "h"))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not all(math.isfinite(number) for number in (px, py, width, height)) or width <= 0 or height <= 0:
+            return None
+        bounds.append((name, px, py, width, height))
+        if "source_bbox" in page:
+            source_windows[name] = page
+
+    composite_width = max(px + width for _, px, _, width, _ in bounds)
+    composite_height = max(py + height for _, _, py, _, height in bounds)
+    if composite_width <= 0 or composite_height <= 0:
+        return None
+    left, right = (box[key] * composite_width / 1000 for key in ("x1", "x2"))
+    top, bottom = (box[key] * composite_height / 1000 for key in ("y1", "y2"))
+    center_x, center_y = (left + right) / 2, (top + bottom) / 2
+    for page, px, py, width, height in bounds:
+        if not (px <= center_x <= px + width and py <= center_y <= py + height):
+            continue
+        x, y = max(left, px), max(top, py)
+        clipped_width, clipped_height = min(right, px + width) - x, min(bottom, py + height) - y
+        if clipped_width * clipped_height < (right - left) * (bottom - top) / 2:
+            return None
+        rect_x, rect_y = (x - px) / width, (y - py) / height
+        rect_w, rect_h = clipped_width / width, clipped_height / height
+        source = source_windows.get(page)
+        if source is not None:
+            crop, size = source.get("source_bbox"), source.get("source_size")
+            if not isinstance(crop, dict) or not isinstance(size, dict):
+                return None
+            try:
+                full_w, full_h = size["w"], size["h"]
+                rect_x = (crop["x"] + rect_x * crop["w"]) / full_w
+                rect_y = (crop["y"] + rect_y * crop["h"]) / full_h
+                rect_w, rect_h = rect_w * crop["w"] / full_w, rect_h * crop["h"] / full_h
+            except (KeyError, TypeError, ZeroDivisionError):
+                return None
+        if not (0 <= rect_x < rect_x + rect_w <= 1.000001 and 0 <= rect_y < rect_y + rect_h <= 1.000001):
+            return None
+        return {"page": page, "x": round(rect_x, 4), "y": round(rect_y, 4),
+                "w": round(rect_w, 4), "h": round(rect_h, 4)}
+    return None
+
+
+def answer_location_metadata(
+    answer: dict[str, Any], manifest: dict[str, Any], *, has_work: bool, has_ink_box: bool,
+) -> dict[str, Any]:
+    regions = answer.get("answer_regions")
+    if not isinstance(regions, list):
+        return {"answer_regions": [], "answer_location_pending": True}
+    locations = []
+    for region in regions:
+        if not isinstance(region, dict) or region.get("kind") not in ("work", "slot", "question"):
+            continue
+        if region["kind"] == "work" and not has_work:
+            continue
+        box = evidence_box_on_page(region.get("box"), manifest)
+        if box is not None:
+            locations.append({"kind": region["kind"], "box": box})
+    located_work = has_ink_box or any(region["kind"] == "work" for region in locations)
+    return {
+        "answer_regions": locations,
+        "answer_location_pending": not locations or len(locations) != len(regions) or (has_work and not located_work),
+    }
 
 
 def uncertain_step_ids(normalized: list[dict[str, Any]] | None) -> list[str]:

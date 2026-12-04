@@ -5,13 +5,15 @@ import json
 from backend.repositories.base import SQLiteConnectionFactory
 
 
-def attach_import_diagnoses(db_path, rows, *, session_ids=(), student_ids=()):
+def attach_import_diagnoses(db_path, rows, *, session_ids=(), student_ids=(), usable_only=False, session_factory=None):
     clauses, args = ['g.is_deleted=0'], []
+    if usable_only:
+        clauses.append('d.usable=1')
     for column, values in (('d.session_id', session_ids), ('d.student_id', student_ids)):
         if values:
             clauses.append(column + ' IN (SELECT value FROM json_each(?))')
             args.append(json.dumps([int(v) for v in values]))
-    with SQLiteConnectionFactory(db_path).session(read_only=True) as session:
+    with (session_factory or SQLiteConnectionFactory(db_path)).session(read_only=True) as session:
         diagnoses = session.connection.execute(
             'SELECT d.*,s.name AS student_name,s.student_code,s.class_name,g.session_name,g.created_at AS exam_created_at,r.id AS result_id,r.student_score,r.total_score,r.graded_at '
             'FROM import_answer_diagnostics d JOIN grading_sessions g ON g.id=d.session_id '

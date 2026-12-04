@@ -402,6 +402,14 @@ button:disabled .app-action-label { color: var(--color-text-muted); }
   opacity: var(--opacity-disabled);
 }
 
+.app-button.app-button.app-button:is([data-variant='primary'], [data-variant='danger']):disabled {
+  border-color: var(--color-border-default);
+  background: var(--color-bg-subtle);
+  color: var(--color-text-muted);
+  box-shadow: none;
+  opacity: 1;
+}
+
 /* 原生字段只接入同一外观类，保留 v-model.number、校验与保存事件。 */
 .app-input.app-input.app-input {
   padding: 0 var(--space-3);

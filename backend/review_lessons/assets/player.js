@@ -1,11 +1,8 @@
-/* Classroom player controller for the read-only lesson deck. */
+/* Navigation and presentation state for the shared classroom player. */
 (function () {
   "use strict";
   var DOM = window.LessonPlayerDOM;
 
-  /* Bank answer HTML carries full-width punctuation inside data-latex
-     (e.g. (\frac{48}{5}，−\frac{42}{5})); KaTeX rejects it and leaves the
-     raw source visible. Normalize to ASCII/LaTeX-safe forms before render. */
   function cleanLatex(src) {
     return String(src || "")
       .replace(/，/g, ",").replace(/；/g, ";").replace(/：/g, ":")
@@ -13,68 +10,87 @@
       .replace(/、/g, ",").replace(/。/g, ".")
       .replace(/−/g, "-").replace(/﹣/g, "-").replace(/－/g, "-")
       .replace(/＝/g, "=").replace(/％/g, "\\%").replace(/　/g, " ")
-      .replace(/[０-９]/g, function (d) {
-        return String(d.charCodeAt(0) - 0xFF10);
+      .replace(/_{2,}/g, function (run) {
+        return "\\underline{\\hspace{" + (run.length * .45).toFixed(2) + "em}}";
+      })
+      .replace(/[０-９]/g, function (digit) {
+        return String(digit.charCodeAt(0) - 0xFF10);
       });
   }
 
   function renderMath(root) {
     if (!window.katex) return;
-    root.querySelectorAll(".qm[data-latex]").forEach(function (el) {
-      if (el._katexDone) return;
-      var display = el.classList.contains("qm--display") ||
-        el.classList.contains("qm-display") || el.dataset.display === "true";
+    root.querySelectorAll(".qm[data-latex]").forEach(function (span) {
+      var display = span.classList.contains("qm--display") ||
+        span.classList.contains("qm-display") || span.dataset.display === "true";
       try {
-        window.katex.render(cleanLatex(el.dataset.latex), el, {
-          throwOnError: false, displayMode: display,
+        span.innerHTML = window.katex.renderToString(cleanLatex(span.dataset.latex), {
+          throwOnError: true, displayMode: display,
         });
-      } catch (e) { /* keep source text */ }
-      el._katexDone = true;
+      } catch (error) {
+        if (!(error instanceof window.katex.ParseError)) throw error;
+      }
     });
   }
 
-  /* Bank images arrive as <img data-lesson-asset="bank:.."> without src;
-     resolve them from the card's own assets first, then deck-wide assets. */
-  function resolveAssets(rootEl, card, deckAssets) {
-    rootEl.querySelectorAll("img[data-lesson-asset]").forEach(function (img) {
-      if (img.src) return;
-      var key = img.getAttribute("data-lesson-asset");
-      var uri = (card && card.assets && card.assets[key]) ||
-        (deckAssets && deckAssets[key]) || "";
-      if (uri) img.src = uri;
+  function resolveAssets(root, card, deckAssets) {
+    root.querySelectorAll("img[data-lesson-asset]").forEach(function (image) {
+      var key = image.dataset.lessonAsset;
+      var uri = (card.assets && card.assets[key]) || (deckAssets && deckAssets[key]);
+      if (uri) image.src = uri;
     });
   }
 
-  /* Editable capture: keep .qm spans (with data-latex) and asset <img> tags
-     re-renderable — store the latex source inside the span and drop src. */
-  function cleanEditHtml(node) {
-    var clone = node.cloneNode(true);
-    clone.querySelectorAll(".qm[data-latex]").forEach(function (sp) {
-      sp.textContent = sp.getAttribute("data-latex") || "";
-    });
-    clone.querySelectorAll("img[data-lesson-asset]").forEach(function (im) {
-      im.removeAttribute("src");
-    });
-    return clone.innerHTML;
+  function isPlayable(card) {
+    return card.arranged && card.tier !== "不讲" && card.items.some(DOM.hasPart);
+  }
+
+  function button(label, action, cls) {
+    var node = DOM.el("button", cls || "lp-btn", label);
+    node.type = "button";
+    node.addEventListener("click", action);
+    return node;
+  }
+
+  function progressMeter(name) {
+    var label = DOM.el("span", "lp-meter-label");
+    var bar = DOM.el("progress", "lp-meter-bar");
+    bar.setAttribute("aria-label", name);
+    var meter = DOM.el("div", "lp-meter");
+    meter.append(label, bar);
+    return {
+      node: meter,
+      update: function (position, total, title) {
+        var count = position + " / " + total;
+        label.textContent = name + " " + count + (title ? " · " + title : "");
+        bar.max = Math.max(total, 1);
+        bar.value = position;
+        bar.setAttribute("aria-valuetext", count + (title ? "，" + title : ""));
+      },
+    };
   }
 
   function mount(root, deck, opts) {
     opts = opts || {};
-    var state = { screens: [], index: 0, stages: [], idx: 0,
-                  editable: !!opts.editable, screenEl: null };
-    if (DOM.setAssets) DOM.setAssets(deck.assets);
-    root.classList.add("lp-root");
-    root.tabIndex = -1;
+    var state = { screens: [], index: 0, stages: [], step: 0, modules: 0, questions: 0 };
 
+    var progress = DOM.el("div", "lp-lesson-progress");
+    var moduleMeter = progressMeter(opts.view === "paper" ? "卷面分段" : "知识模块");
+    var questionMeter = progressMeter("全课题目");
+    progress.append(moduleMeter.node, questionMeter.node);
     var stage = DOM.el("div", "lp-stage-area");
     var foot = DOM.el("div", "lp-foot");
-    root.textContent = "";
-    root.appendChild(stage);
-    if (opts.mode !== "bare") root.appendChild(foot);
-
+    var stepMeter = progressMeter("本题");
+    foot.append(button("‹ 上一步", prev), button("下一步 ›", next), stepMeter.node,
+      button("重置", render), button("上一题", prevScreen), button("下一题", nextScreen),
+      button("目录", outline), button("全屏", fullscreen));
     var toast = DOM.el("div", "lp-toast");
-    root.appendChild(toast);
-    var toastTimer = null;
+    toast.setAttribute("role", "status");
+    root.classList.add("lp-root");
+    root.tabIndex = -1;
+    root.replaceChildren(progress, stage, foot, toast);
+
+    var toastTimer;
     function hint(text) {
       toast.textContent = text;
       toast.classList.add("lp-toast-on");
@@ -82,256 +98,206 @@
       toastTimer = setTimeout(function () { toast.classList.remove("lp-toast-on"); }, 2200);
     }
 
-    /* ---------- screens ---------- */
-
-    function hasPart(card) {
-      return card.items.some(function (i) {
-        return i.parts.some(function (p) { return p.included; });
-      });
-    }
-
     function buildScreens() {
       var screens = [];
+      var modules = 0;
+      var questions = 0;
       var embedded = opts.mode === "embedded";
-      (deck.views[opts.view === "paper" ? "paper" : "chapter"] || []).forEach(function (entry) {
-        var cards = [];
-        entry.cards.forEach(function (cid) {
-          var card = deck.cards[cid];
-          if (card && card.arranged && hasPart(card)) {
-            cards.push({ id: "c:" + cid, type: "card", card: card,
-                         title: "第 " + card.label + " 题" });
-          } else if (card && embedded && hasPart(card)) {
-            cards.push({ id: "c:" + cid, type: "card", card: card, unarranged: true,
-                         title: "第 " + card.label + " 题" });
-          }
+      var view = opts.view === "paper" ? "paper" : "chapter";
+      (deck.views[view] || []).forEach(function (entry) {
+        var cards = entry.cards.map(function (id) { return deck.cards[id]; }).filter(Boolean);
+        var arranged = cards.filter(isPlayable);
+        var visible = embedded ? cards.filter(function (card) { return card.tier !== "不讲"; }) : arranged;
+        if (!visible.length) return;
+        if (arranged.length) modules += 1;
+        screens.push({ id: "b:" + entry.id, entry: entry, arranged: arranged,
+          title: entry.title, module: modules, question: questions });
+        visible.forEach(function (card) {
+          var active = isPlayable(card);
+          if (active) questions += 1;
+          screens.push({ id: "c:" + card.id, entry: entry, card: card, unarranged: !active,
+            title: "第 " + card.label + " 题", module: modules, question: questions });
         });
-        if (embedded || cards.length) {
-          screens.push({ id: "b:" + entry.id, type: "block", entry: entry,
-                         title: entry.title });
-        }
-        screens.push.apply(screens, cards);
       });
+      state.modules = modules;
+      state.questions = questions;
       return screens;
     }
 
-    function footBtn(label, fn, cls) {
-      var b = DOM.el("button", "lp-btn " + (cls || ""));
-      b.type = "button";
-      b.textContent = label;
-      b.addEventListener("click", fn);
-      return b;
-    }
-
-    var progress = DOM.el("span", "lp-progress");
-    function drawFoot() {
-      var c = state.compact;
-      foot.textContent = "";
-      foot.appendChild(footBtn("‹ 上一步", prev));
-      foot.appendChild(footBtn("下一步 ›", next));
-      foot.appendChild(progress);
-      foot.appendChild(footBtn(c ? "重置" : "本题重置", reset));
-      foot.appendChild(footBtn(c ? "‹ 上题" : "‹‹ 上一题", prevScreen));
-      foot.appendChild(footBtn(c ? "下题 ›" : "下一题 ››", nextScreen));
-      foot.appendChild(footBtn("目录", outline));
-      foot.appendChild(footBtn("全屏", fullscreen));
-      var cur = state.screens[state.index];
-      progress.textContent = !cur ? "" : cur.type === "card"
-        ? state.idx + " / " + state.stages.length : cur.entry.title;
+    function drawProgress() {
+      var screen = state.screens[state.index];
+      moduleMeter.update(screen ? screen.module : 0, state.modules, screen && screen.entry.title);
+      questionMeter.update(screen ? screen.question : 0, state.questions,
+                           screen && screen.card && !screen.unarranged ? screen.title : "");
+      stepMeter.node.hidden = !screen || !screen.card || !state.stages.length;
+      if (!stepMeter.node.hidden) stepMeter.update(state.step, state.stages.length);
     }
 
     function render() {
       var screen = state.screens[state.index];
       state.stages = [];
-      state.idx = 0;
-      stage.textContent = "";
-      if (!screen) return;
-      if (screen.type === "block") {
-        state.screenEl = DOM.buildBlockScreen(screen.entry, deck, opts.mode);
-      } else {
-        state.stages = DOM.cardStages(screen.card, opts.mode);
-        var built = DOM.buildCardScreen(screen.card, screen.unarranged,
-                                       state.stages.length);
-        state.screenEl = built.el;
-        state.stages.forEach(function (s) { built.reveal.appendChild(s.el); });
-      }
-      stage.appendChild(state.screenEl);
-      if (screen.type === "card") {
+      state.step = 0;
+      if (!screen) {
+        stage.replaceChildren(DOM.el("p", "lp-empty", "暂无安排的讲评题目"));
+      } else if (screen.card) {
+        var built = DOM.buildCardScreen(screen.card, screen.unarranged);
+        state.stages = DOM.cardStages(screen.card, opts.studentName);
+        built.reveal.append.apply(built.reveal, state.stages);
+        stage.replaceChildren(built.el);
         resolveAssets(stage, screen.card, deck.assets);
+        renderMath(stage.querySelector(".lp-stem"));
+      } else {
+        stage.replaceChildren(DOM.buildBlockScreen(screen.entry, screen.arranged, show));
       }
-      renderMath(stage);
-      applyEditable();
-      drawFoot();
-      if (opts.onShow) opts.onShow(screen);
+      drawProgress();
+      if (screen && opts.onShow) opts.onShow(screen.id);
     }
 
     function show(id) {
-      var i = state.screens.findIndex(function (s) { return s.id === id; });
-      if (i >= 0) { state.index = i; render(); }
+      var index = state.screens.findIndex(function (screen) { return screen.id === id; });
+      if (index >= 0 && index !== state.index) {
+        state.index = index;
+        render();
+      }
     }
 
     function nextScreen() {
-      if (state.index < state.screens.length - 1) { state.index += 1; render(); }
-      else hint("已经是最后一屏");
+      if (state.index >= state.screens.length - 1) { hint("已经是最后一屏"); return; }
+      state.index += 1;
+      render();
     }
 
     function prevScreen() {
-      if (state.index > 0) { state.index -= 1; render(); }
-      else hint("已经是第一屏");
+      if (state.index <= 0) { hint("已经是第一屏"); return; }
+      state.index -= 1;
+      render();
+    }
+
+    function reveal(section) {
+      section.hidden = false;
+      if (!section.dataset.rendered) {
+        renderMath(section);
+        section.dataset.rendered = "true";
+      }
+      state.step += 1;
     }
 
     function next() {
       if (!state.stages.length) { nextScreen(); return; }
-      if (state.idx >= state.stages.length) {
+      if (state.step >= state.stages.length) {
         hint("本题已全部展开，按 PageDown 进入下一题");
         return;
       }
-      var s = state.stages[state.idx];
-      s.el.classList.add("lp-on");
-      if (s.el._flash) s.el.classList.add("lp-flash");
-      if (s.apply) s.apply();
-      renderMath(s.el);
-      state.idx += 1;
-      drawFoot();
+      var section = state.stages[state.step];
+      reveal(section);
+      drawProgress();
       requestAnimationFrame(function () {
-        var box = s.el.parentElement;
-        if (!box || !s.el.isConnected || !s.el.classList.contains("lp-on")) return;
-        var sr = s.el.getBoundingClientRect(), br = box.getBoundingClientRect();
-        var delta = sr.bottom > br.bottom ? sr.bottom - br.bottom + 12
-                  : sr.top < br.top ? sr.top - br.top - 12 : 0;
-        if (delta) box.scrollTo({ top: box.scrollTop + delta, behavior:
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+        var pane = section.parentElement;
+        if (!pane || !section.isConnected || section.hidden) return;
+        pane.scrollTo({ top: pane.scrollTop + section.getBoundingClientRect().top
+                        - pane.getBoundingClientRect().top - 16, behavior: "auto" });
       });
     }
 
     function prev() {
-      if (state.idx <= 0) return;
-      state.idx -= 1;
-      var s = state.stages[state.idx];
-      s.el.classList.remove("lp-on", "lp-flash");
-      if (s.undo) s.undo();
-      drawFoot();
+      if (state.step <= 0) return;
+      state.step -= 1;
+      var section = state.stages[state.step];
+      section.querySelectorAll("details[open]").forEach(function (details) { details.open = false; });
+      section.hidden = true;
+      drawProgress();
     }
-
-    function reset() { render(); }
-
-    /* ---------- outline / zoom / fullscreen ---------- */
 
     var overlay = null;
+    var previousFocus = null;
     function closeOverlay() {
-      if (overlay) { overlay.remove(); overlay = null; }
-    }
-    function outline() {
-      closeOverlay();
-      overlay = DOM.el("div", "lp-overlay");
-      var box = DOM.el("div", "lp-outline");
-      box.appendChild(DOM.el("div", "lp-outline-title", "本课目录"));
-      state.screens.forEach(function (s, i) {
-        var row = DOM.el("button", "lp-outline-row" +
-          (i === state.index ? " lp-outline-cur" : ""));
-        row.type = "button";
-        row.textContent = s.title;
-        row.addEventListener("click", function () {
-          state.index = i; render(); closeOverlay();
-        });
-        box.appendChild(row);
-      });
-      overlay.appendChild(box);
-      overlay.addEventListener("click", function (e) {
-        if (e.target === overlay) closeOverlay();
-      });
-      root.appendChild(overlay);
+      if (!overlay) return;
+      overlay.remove();
+      overlay = null;
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+      previousFocus = null;
     }
 
-    function zoom(img) {
+    function openOverlay(box) {
       closeOverlay();
+      previousFocus = document.activeElement;
       overlay = DOM.el("div", "lp-overlay");
-      var box = DOM.el("div", "lp-zoom");
-      var big = DOM.el("img", "lp-zoom-img");
-      big.src = img.src;
-      box.appendChild(big);
-      var bar = DOM.el("div", "lp-zoom-bar");
-      var ec = img._card;
-      if (ec && ec.focus) {
-        var fb = footBtn("聚焦", function () {
-          var f = ec.focus;
-          var on = big.classList.toggle("lp-zoomed");
-          if (on) {
-            var scale = Math.min(1 / Math.max(f[2], 0.05), 1 / Math.max(f[3], 0.05), 4);
-            big.style.transformOrigin = ((f[0] + f[2] / 2) * 100) + "% " +
-                                        ((f[1] + f[3] / 2) * 100) + "%";
-            big.style.transform = "scale(" + scale + ")";
-          } else {
-            big.style.transform = "";
-          }
-          fb.textContent = on ? "退出聚焦" : "聚焦";
-        });
-        bar.appendChild(fb);
-      }
-      bar.appendChild(footBtn("关闭", closeOverlay));
-      box.appendChild(bar);
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-modal", "true");
       overlay.appendChild(box);
-      overlay.addEventListener("click", function (e) {
-        if (e.target === overlay) closeOverlay();
+      overlay.addEventListener("click", function (event) {
+        if (event.target === overlay) closeOverlay();
       });
       root.appendChild(overlay);
+      var first = box.querySelector("[aria-current]") || box.querySelector("button");
+      if (first) first.focus();
+    }
+
+    function outline() {
+      var box = DOM.el("div", "lp-outline");
+      box.setAttribute("aria-label", "本课目录");
+      var heading = DOM.el("div", "lp-outline-head");
+      heading.append(DOM.el("h2", "", "本课目录"), button("关闭", closeOverlay));
+      box.appendChild(heading);
+      state.screens.forEach(function (screen, index) {
+        var row = button(screen.title, function () {
+          show(screen.id);
+          closeOverlay();
+        }, "lp-outline-row " + (screen.card ? "lp-outline-question" : "lp-outline-module"));
+        if (index === state.index) row.setAttribute("aria-current", "true");
+        box.appendChild(row);
+      });
+      openOverlay(box);
+    }
+
+    function zoom(image) {
+      var box = DOM.el("div", "lp-zoom");
+      box.setAttribute("aria-label", "放大查看图片");
+      var large = DOM.el("img", "lp-zoom-img");
+      large.src = image.src;
+      large.alt = image.alt;
+      var actions = DOM.el("div", "lp-zoom-bar");
+      actions.appendChild(button("关闭", closeOverlay));
+      box.append(large, actions);
+      openOverlay(box);
     }
 
     function fullscreen() {
-      var p = document.fullscreenElement
+      var request = document.fullscreenElement
         ? document.exitFullscreen()
         : root.requestFullscreen && root.requestFullscreen();
-      if (p && p.catch) p.catch(function () { hint("无法进入全屏，窗口模式继续使用"); });
-    }
-
-    /* ---------- editable ---------- */
-
-    function applyEditable() {
-      stage.querySelectorAll("[data-edit]").forEach(function (elm) {
-        elm.contentEditable = state.editable ? "true" : "false";
-      });
-    }
-    stage.addEventListener("input", function (e) {
-      var t = e.target.closest && e.target.closest("[data-edit]");
-      if (t && t._edit) {
-        t._edit.obj[t._edit.key] = t.hasAttribute("data-edit-text")
-          ? t.textContent : cleanEditHtml(t);
-        if (opts.onEdit) opts.onEdit();
+      if (request && request.catch) {
+        request.catch(function () { hint("无法进入全屏，窗口模式继续使用"); });
       }
-    });
-    stage.addEventListener("click", function (e) {
-      var img = e.target.closest && e.target.closest(".lp-thumb");
-      if (img) zoom(img);
-    });
-
-    function setEditable(b) {
-      state.editable = !!b;
-      applyEditable();
     }
 
-    /* ---------- keys ---------- */
+    stage.addEventListener("click", function (event) {
+      var thumb = event.target.closest(".lp-thumb-button");
+      var image = thumb ? thumb.querySelector("img")
+        : event.target.closest(".lp-stem img, .lp-answer img");
+      if (image && image.complete && image.naturalWidth) zoom(image);
+    });
 
-    function typing(e) {
-      var t = e.target;
-      return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
-                   t.tagName === "SELECT" || t.isContentEditable);
-    }
-    function onKey(e) {
+    function onKey(event) {
       if (opts.mode === "embedded" && !root.contains(document.activeElement)) return;
       var stack = window.__lpStack || [];
-      if (stack.length && stack[stack.length - 1] !== controller) return;
+      if (stack[stack.length - 1] !== controller) return;
       if (overlay) {
-        if (e.key === "Escape") { closeOverlay(); e.preventDefault(); }
+        if (event.key === "Escape") { closeOverlay(); event.preventDefault(); }
         return;
       }
-      if (typing(e)) return;
-      switch (e.key) {
-        case "ArrowRight": case " ": case "Enter": next(); e.preventDefault(); break;
-        case "ArrowLeft": case "Backspace": prev(); e.preventDefault(); break;
-        case "PageDown": nextScreen(); e.preventDefault(); break;
-        case "PageUp": prevScreen(); e.preventDefault(); break;
+      var target = event.target;
+      if (target.closest && target.closest("input, textarea, select, [contenteditable=true]")) return;
+      if ((event.key === " " || event.key === "Enter") &&
+          target.closest && target.closest("button, summary, a")) return;
+      switch (event.key) {
+        case "ArrowRight": case " ": case "Enter": next(); event.preventDefault(); break;
+        case "ArrowLeft": case "Backspace": prev(); event.preventDefault(); break;
+        case "PageDown": nextScreen(); event.preventDefault(); break;
+        case "PageUp": prevScreen(); event.preventDefault(); break;
         case "n": case "N": nextScreen(); break;
         case "p": case "P": prevScreen(); break;
-        case "r": case "R": reset(); break;
+        case "r": case "R": render(); break;
         case "Home": state.index = 0; render(); break;
         case "o": case "O": outline(); break;
         case "f": case "F": fullscreen(); break;
@@ -339,44 +305,41 @@
     }
     document.addEventListener("keydown", onKey);
 
-    /* ---------- compact layout for narrow embeds ---------- */
-
-    var ro = null;
-    if (window.ResizeObserver) {
-      ro = new ResizeObserver(function () {
-        var c = root.clientWidth > 0 && root.clientWidth < 1000;
-        if (c !== state.compact) {
-          state.compact = c;
-          root.classList.toggle("lp-compact", c);
-          drawFoot();
-        }
-      });
-      ro.observe(root);
-    }
-
-    /* ---------- public ---------- */
+    var observer = new ResizeObserver(function () {
+      root.classList.toggle("lp-compact", root.clientWidth > 0 && root.clientWidth < 1000);
+    });
+    observer.observe(root);
 
     var controller = {
-      show: show, next: next, prev: prev, reset: reset,
-      nextScreen: nextScreen, prevScreen: prevScreen,
-      setEditable: setEditable,
-      refresh: function () { state.screens = buildScreens(); render(); },
-      current: function () { return state.screens[state.index]; },
-      screens: function () { return state.screens.slice(); },
-      revealAll: function () { while (state.idx < state.stages.length) next(); },
+      show: show,
+      refresh: function () {
+        var previous = state.screens[state.index];
+        var id = previous ? previous.id : opts.initialId;
+        var step = state.step;
+        var screens = buildScreens();
+        if (screens.length !== state.screens.length) closeOverlay();
+        state.screens = screens;
+        var index = state.screens.findIndex(function (screen) { return screen.id === id; });
+        state.index = Math.max(index, 0);
+        render();
+        if (index >= 0) {
+          state.stages.slice(0, step).forEach(reveal);
+          drawProgress();
+        }
+      },
       destroy: function () {
         document.removeEventListener("keydown", onKey);
-        if (ro) ro.disconnect();
+        clearTimeout(toastTimer);
+        observer.disconnect();
         closeOverlay();
-        var stack = window.__lpStack || [];
-        var at = stack.indexOf(controller);
-        if (at >= 0) stack.splice(at, 1);
-        root.textContent = "";
+        var stack = window.__lpStack;
+        var index = stack.indexOf(controller);
+        if (index >= 0) stack.splice(index, 1);
+        root.replaceChildren();
       },
     };
     (window.__lpStack = window.__lpStack || []).push(controller);
-    state.screens = buildScreens();
-    render();
+    controller.refresh();
     return controller;
   }
 

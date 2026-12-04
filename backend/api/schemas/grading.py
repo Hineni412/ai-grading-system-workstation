@@ -20,6 +20,20 @@ class GradingRunRequest(BaseModel):
     confirm_pending_issues: bool = False
 
 
+class AssistantGradingTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int | None = Field(default=None, gt=0)
+    confirm_pending_issues: bool = False
+
+
+class AssistantGradingResultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    result_json: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
 class GradingPlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

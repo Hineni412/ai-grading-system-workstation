@@ -8,6 +8,8 @@ import type {
   ResultsCenterStudent,
 } from '../../api/results-center'
 import {
+  fetchCropLayout,
+  type CropLayoutSegment,
   type ResolvedReviewItem,
   type ReviewRubricPoint,
   type ReviewRubricSection,
@@ -25,6 +27,7 @@ import {
   type ReviewStepDraft,
 } from '../../stores/review-drafts'
 import { dedupeAcceptedAnswers } from '../../utils/answer-dedupe'
+import { isRubricOnlyDeduction } from '../../utils/grading-reasons'
 import AppButton from '../design-system/AppButton.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import ReviewStepRecord from '../review/ReviewStepRecord.vue'
@@ -32,8 +35,11 @@ import PaperMarksLayer from './PaperMarksLayer.vue'
 import PaperQuestionFocus from './PaperQuestionFocus.vue'
 import StepMarksLayer from './StepMarksLayer.vue'
 import {
+  answerMarksFor,
   buildStepMarks,
-  hasStepMarks,
+  circledStep,
+  hasAnswerLocation,
+  reviewAnswerText,
   teacherStepsFor,
   type StepMark,
 } from './step-marks'
@@ -48,6 +54,7 @@ import {
   unexpectedLosses,
   paperMarks,
   importedPaperMarks,
+  itemMarkState,
   paperPageTotal,
   regionWorkspaceFor,
   resultIdOf,
@@ -81,6 +88,7 @@ const page = ref<PageRole>('front')
 const scale = ref(1)
 const view = ref<'question' | 'page'>('question')
 const selectedItemKey = ref<string | null>(null)
+const activeStepKey = ref<string | null>(null)
 const paperScroll = ref<HTMLDivElement | null>(null)
 const paperImage = ref<HTMLImageElement | null>(null)
 const paperList = ref<HTMLOListElement | null>(null)
@@ -120,17 +128,8 @@ function loadWorkspace(): void {
 loadWorkspace()
 
 const resultId = computed(() => resultIdOf(props.student))
-const imageFailed = ref<Record<PageRole, boolean>>({ front: false, back: false })
-
-const pageUrl = computed(() => resultId.value === null
-  ? null
-  : `/api/sessions/${props.sessionId}/results/${resultId.value}/pages/${page.value}`)
-
-const imageAvailable = computed(() => (
-  pageUrl.value !== null && !imageFailed.value[page.value]
-  && (!props.imported || (workspaceState.value === 'ready'
-    && cards.value.filter((card) => card.card_side === page.value).length === 1))
-))
+const failedPageUrls = ref(new Set<string>())
+const failedCropUrl = ref<string | null>(null)
 
 const marks = computed<PaperMark[]>(() => {
   if (workspaceState.value !== 'ready') return []
@@ -196,13 +195,12 @@ const deduction = ref<{
 let deductionRequest = 0
 
 function ensureDeduction(item: ResultsCenterItem): void {
+  const request = ++deductionRequest
   const resolved = resolvedItemScore(item)
   if (resolved !== null && resolved >= item.max_score) {
     deduction.value = { key: item.review_item_id, state: 'ready', text: '满分' }
     return
   }
-  deductionRequest += 1
-  const request = deductionRequest
   deduction.value = { key: item.review_item_id, state: 'loading', text: null }
   studentPaperDataFor(props.results).items(item.question_id)
     .then((items) => {
@@ -231,7 +229,10 @@ const deductionText = computed(() => {
       ? '扣分理由暂时无法读取'
       : '正在读取扣分理由…'
   }
-  return deduction.value.text ?? '无扣分说明'
+  const reason = deduction.value.text
+  if (selectedReviewItem.value && !selectedReviewItem.value.teacher_locked
+    && reviewContext.value.rubric?.points.length && isRubricOnlyDeduction(reason)) return ''
+  return reason ?? '无扣分说明'
 })
 
 // 展开行的复核上下文：复核条目按 review_item_id 严格对应
@@ -246,21 +247,77 @@ const reviewContext = ref<{
 let reviewContextRequest = 0
 let activeReviewRead: { results: ResultsCenterResponse; itemId: string; promise: Promise<boolean> } | null = null
 
-const panelStepMarks = computed<StepMark[]>(() => {
-  const { item, rubric } = reviewContext.value
-  if (!item || item.review_item_id !== selectedItemKey.value || !hasStepMarks(item)) return []
-  return buildStepMarks(item, rubric, teacherStepsFor(item))
+const selectedReviewItem = computed(() => {
+  const item = reviewContext.value.item
+  return item?.review_item_id === selectedItemKey.value ? item : null
 })
+const recognizedAnswer = computed(() => reviewAnswerText(selectedReviewItem.value))
+
+function originalPageUrl(role: PageRole): string | null {
+  const media = selectedReviewItem.value?.media
+  if (!props.imported && media) {
+    return role === 'front' ? media.original_front_url : media.original_back_url
+  }
+  const id = (props.imported ? null : selectedItem.value?.result_id) ?? resultId.value
+  return id === null ? null : `/api/sessions/${props.sessionId}/results/${id}/pages/${role}`
+}
+
+const pageUrl = computed(() => originalPageUrl(page.value))
+const imageAvailable = computed(() => (
+  pageUrl.value !== null && !failedPageUrls.value.has(pageUrl.value)
+  && (!props.imported || (workspaceState.value === 'ready'
+    && cards.value.filter((card) => card.card_side === page.value).length === 1))
+))
+
+const panelStepMarks = computed<StepMark[]>(() => {
+  const item = selectedReviewItem.value
+  return item ? buildStepMarks(item, reviewContext.value.rubric, teacherStepsFor(item)) : []
+})
+const attentionSteps = computed(() => panelStepMarks.value.filter(mark => mark.tone !== 'success'))
+const unlocatedCount = computed(() => attentionSteps.value.filter(mark => !mark.box).length)
+const attentionDetails = computed(() => attentionSteps.value.flatMap(mark => {
+  const text = mark.fullText || mark.brief
+  const note = text === deductionText.value || text === `作答 ${recognizedAnswer.value}` ? '' : text
+  return mark.box || note || mark.teacherOverride ? [{ mark, note }] : []
+}))
 const pageStepMarks = computed(() => panelStepMarks.value.filter((mark) => mark.box?.page === page.value))
+const activePageStep = computed(() => pageStepMarks.value.find(mark => mark.key === activeStepKey.value))
+const answerLayout = ref<CropLayoutSegment[] | null>(null)
+const answerOnPage = computed(() => {
+  const item = selectedReviewItem.value
+  if (!item) return null
+  const rubric = reviewContext.value.rubric
+  return answerMarksFor(item, rubric, null, page.value)[0]
+    ?? answerMarksFor(item, rubric, null, page.value === 'front' ? 'back' : 'front')[0]
+    ?? null
+})
+const answerLayoutUrl = computed(() => {
+  const item = selectedReviewItem.value
+  return view.value === 'page' && !props.imported && item && !answerOnPage.value
+    && hasAnswerLocation(item, reviewContext.value.rubric) ? item.media.crop_layout_url : null
+})
+const pageAnswerMarks = computed(() => selectedReviewItem.value
+  ? answerMarksFor(selectedReviewItem.value, reviewContext.value.rubric, answerLayout.value, page.value)
+  : [])
+watch(answerLayoutUrl, async (url, _, onCleanup) => {
+  answerLayout.value = null
+  if (!url) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const layout = await fetchCropLayout(url, controller.signal).catch(() => null)
+  if (controller.signal.aborted) return
+  answerLayout.value = layout
+  void nextTick(scrollToSelectedMark)
+})
 
 const importedMarksOnPage = computed(() => props.imported
   ? marks.value.filter((mark) => mark.page === page.value)
   : [])
 
 // 左侧「本题」视图：选中题有裁剪图时默认展示；整页视图由「看整页」显式进入。
-const focusCropUrl = computed(() => reviewContext.value.item?.media.crop_url ?? null)
+const focusCropUrl = computed(() => selectedReviewItem.value?.media.crop_url ?? null)
 const hasFocusCrop = computed(() => (
-  reviewContext.value.state === 'ready' && focusCropUrl.value !== null
+  focusCropUrl.value !== null && focusCropUrl.value !== failedCropUrl.value
 ))
 const showQuestionView = computed(() => (
   view.value === 'question'
@@ -515,7 +572,10 @@ function scrollToSelectedMark(): void {
   const image = paperImage.value
   const scroller = paperScroll.value
   if (!image?.naturalWidth || !scroller) return
-  const box = pageStepMarks.value[0]?.box ?? (mark?.page === page.value
+  const step = activePageStep.value
+    ?? pageStepMarks.value.find(entry => entry.tone !== 'success')
+    ?? pageStepMarks.value[0]
+  const box = step?.box ?? pageAnswerMarks.value[0]?.box ?? (mark?.page === page.value
     ? { x: mark.left / 100, y: mark.top / 100, w: mark.width / 100, h: mark.height / 100 }
     : null)
   if (!box) return
@@ -526,9 +586,32 @@ function scrollToSelectedMark(): void {
 }
 
 function showFullPage(): void {
-  const firstBox = panelStepMarks.value.find((mark) => mark.box)?.box
-  if (firstBox && pageStepMarks.value.length === 0) page.value = firstBox.page
+  const lossBox = attentionSteps.value.find(mark => mark.box)?.box
+  const firstBox = panelStepMarks.value.find(mark => mark.box)?.box
+  if (lossBox && !pageStepMarks.value.some(mark => mark.tone !== 'success')) page.value = lossBox.page
+  else if (firstBox && pageStepMarks.value.length === 0) page.value = firstBox.page
+  else if (!firstBox && answerOnPage.value) page.value = answerOnPage.value.box.page
   view.value = 'page'
+  void nextTick(scrollToSelectedMark)
+}
+
+function showStepOnPage(mark: StepMark): void {
+  if (!mark.box) return
+  activeStepKey.value = mark.key
+  page.value = mark.box.page
+  view.value = 'page'
+  void nextTick(scrollToSelectedMark)
+}
+
+function showQuestion(): void {
+  activeStepKey.value = null
+  view.value = 'question'
+}
+
+function onPageImageError(event: Event): void {
+  if (!(event.currentTarget instanceof HTMLImageElement)) return
+  const url = event.currentTarget.getAttribute('src')
+  if (url) failedPageUrls.value.add(url)
 }
 
 function selectItem(item: ResultsCenterItem): void {
@@ -544,7 +627,8 @@ function selectItem(item: ResultsCenterItem): void {
 // 用户主动选中某题时回到「本题」视图；markByItem 等程序化重定位不切视图。
 function selectItemFocused(item: ResultsCenterItem): void {
   selectItem(item)
-  view.value = 'question'
+  showQuestion()
+  failedCropUrl.value = null
 }
 
 function stepSelectedItem(delta: 1 | -1): void {
@@ -604,13 +688,14 @@ watch(() => props.student.student_id, () => {
   if (props.imported) loadWorkspace()
   page.value = 'front'
   scale.value = 1
-  view.value = 'question'
+  showQuestion()
   const first = props.items[0]
   if (first) selectItem(first)
   else selectedItemKey.value = null
   deduction.value = { key: null, state: 'idle', text: null }
   submitFailed.value = ''
-  imageFailed.value = { front: false, back: false }
+  failedCropUrl.value = null
+  failedPageUrls.value = new Set()
 })
 
 watch(() => props.assignmentRevision, () => {
@@ -628,7 +713,11 @@ watch(() => props.initialItemKey, (key) => {
 
 // 题框异步读回后，再定位到目标题所在的正面或反面。
 watch(markByItem, () => {
-  if (selectedItem.value) selectItem(selectedItem.value)
+  if (selectedItem.value && activeStepKey.value === null) selectItem(selectedItem.value)
+}, { flush: 'post' })
+
+watch(pageStepMarks, () => {
+  if (!showQuestionView.value) scrollToSelectedMark()
 }, { flush: 'post' })
 </script>
 
@@ -660,7 +749,7 @@ watch(markByItem, () => {
         </div>
         <template v-else>
           <div v-if="hasFocusCrop" class="paper-viewer__pages" role="group" aria-label="返回本题">
-            <button type="button" @click="view = 'question'">回到本题</button>
+            <button type="button" @click="showQuestion">回到本题</button>
           </div>
           <div class="paper-viewer__pages" role="group" aria-label="卷面">
             <button
@@ -691,7 +780,13 @@ watch(markByItem, () => {
           >放大</button>
           <output>{{ Math.round(scale * 100) }}%</output>
         </div>
-        <p v-if="showQuestionView || !imported" class="paper-viewer__hint">↑/↓ 切换题目</p>
+        <p v-if="!imported && (showQuestionView ? panelStepMarks.some(mark => mark.box) : pageStepMarks.length)"
+          class="paper-viewer__legend" aria-label="批改标记">
+          <i class="is-full" aria-hidden="true"></i>达成
+          <i class="is-zero" aria-hidden="true"></i>失分
+          <i class="is-step-pending" aria-hidden="true"></i>待核
+        </p>
+        <p v-else-if="showQuestionView || !imported" class="paper-viewer__hint">↑/↓ 切换题目</p>
         <p v-else class="paper-viewer__legend">
           <i class="is-full"></i>满分
           <i class="is-partial"></i>部分得分
@@ -703,10 +798,12 @@ watch(markByItem, () => {
       <div ref="paperScroll" class="paper-viewer__scroll">
         <template v-if="showQuestionView">
           <PaperQuestionFocus
-            v-if="reviewContext.item"
-            :item="reviewContext.item"
+            v-if="selectedReviewItem"
+            :item="selectedReviewItem"
+            :rubric="reviewContext.rubric"
             :step-marks="panelStepMarks"
             :scale="scale"
+            @crop-error="failedCropUrl = focusCropUrl"
           />
           <p v-else class="paper-panel__note">正在读取本题…</p>
         </template>
@@ -717,11 +814,12 @@ watch(markByItem, () => {
             :style="{ width: `${scale * 100}%` }"
           >
             <img
+              :key="pageUrl ?? undefined"
               ref="paperImage"
-              :src="pageUrl!"
+              :src="pageUrl ?? undefined"
               :alt="`原卷${page === 'front' ? '正面' : '反面'}`"
               @load="scrollToSelectedMark"
-              @error="imageFailed[page] = true"
+              @error="onPageImageError"
             >
             <PaperMarksLayer
               v-if="imported"
@@ -729,7 +827,8 @@ watch(markByItem, () => {
               :selected-item-key="selectedItemKey"
               @select-item="selectItemFocused"
             />
-            <StepMarksLayer v-else-if="pageStepMarks.length" :marks="pageStepMarks" />
+            <StepMarksLayer v-else-if="pageStepMarks.length || pageAnswerMarks.length" :marks="pageStepMarks"
+              :answers="pageAnswerMarks" :active-key="activePageStep?.key" />
           </div>
           <p v-else class="paper-panel__note">
             {{ imported ? (workspaceState === 'loading' ? '正在读取答题卡…' : '这一面答题卡无法读取。请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。') : '原卷页暂时无法读取；原卷清理后只保留分数和作答记录。' }}
@@ -748,11 +847,12 @@ watch(markByItem, () => {
           :class="{ 'is-selected': selectedItemKey === item.review_item_id || highlightedItemKeys.has(item.review_item_id) }"
           :aria-expanded="selectedItemKey === item.review_item_id"
           :data-status="item.score_status"
+          :data-score-state="itemMarkState(item)"
           @click="selectItemFocused(item)"
         >
           <span class="paper-list__qid">{{ item.question_id }}</span>
           <span class="paper-list__score">
-            <strong>{{ formatScore(item.score_awarded) }}</strong>
+            <strong>{{ formatScore(resolvedItemScore(item)) }}</strong>
             / {{ formatScore(item.max_score) }}
           </span>
           <span class="results-status" :data-status="item.score_status">
@@ -777,7 +877,29 @@ watch(markByItem, () => {
             v-if="selectedItemKey === item.review_item_id"
             class="paper-list__detail"
           >
-            <p>{{ deductionText }}</p>
+            <p v-if="deductionText">{{ deductionText }}</p>
+            <p v-if="!imported && recognizedAnswer" class="paper-list__answer">
+              <strong>AI 识别作答</strong>
+              <QuestionHtmlBlock :text="recognizedAnswer" inline typeset-text />
+            </p>
+            <p v-if="selectedReviewItem?.metadata.answer_location_pending === true" class="paper-list__muted">作答位置待核对</p>
+            <section v-if="attentionSteps.length" class="paper-steps" aria-label="失分与待核步骤">
+              <h4>失分与待核步骤</h4>
+              <p v-if="unlocatedCount" class="paper-steps__state">{{ unlocatedCount }} 个评分步骤未定位笔迹</p>
+              <ul v-if="attentionDetails.length">
+                <li v-for="{ mark, note } in attentionDetails" :key="mark.key" :data-tone="mark.tone">
+                  <div class="paper-steps__line">
+                    <strong>{{ circledStep(mark.index) }} {{ formatScore(mark.displayScore) }}<template v-if="mark.maxScore > 0"> / {{ formatScore(mark.maxScore) }}</template> 分</strong>
+                    <span v-if="mark.tone === 'warning'" class="paper-steps__state">待核</span>
+                    <span v-if="mark.teacherOverride" class="paper-steps__state">教师给分</span>
+                    <AppButton v-if="mark.box && originalPageUrl(mark.box.page)" variant="ghost" size="small"
+                      :aria-label="`定位第${mark.index}步笔迹`" @click="showStepOnPage(mark)">原卷定位</AppButton>
+                    <span v-else-if="mark.box" class="paper-steps__state">原卷不可用</span>
+                  </div>
+                  <QuestionHtmlBlock v-if="!mark.teacherOverride && note" :text="note" inline typeset-text />
+                </li>
+              </ul>
+            </section>
             <p v-if="reviewContext.state !== 'ready'" class="paper-list__muted">
               正在读取评分标准…
             </p>
@@ -1068,6 +1190,10 @@ watch(markByItem, () => {
   border: 1.5px dashed var(--muted-foreground);
 }
 
+.paper-viewer__legend i.is-step-pending {
+  border: 1.5px dashed var(--color-warning);
+}
+
 .paper-viewer__scroll {
   flex: 1;
   min-height: 0;
@@ -1115,6 +1241,7 @@ watch(markByItem, () => {
 }
 
 .paper-list__row {
+  --score-color: var(--muted-foreground);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1125,18 +1252,25 @@ watch(markByItem, () => {
   border: 0;
   border-bottom: var(--border-width) solid var(--border);
   border-radius: 0;
-  background: transparent;
+  background: color-mix(in srgb, var(--score-color) 5%, var(--card));
   text-align: start;
   cursor: pointer;
 }
 
-.paper-list__row:hover {
-  background: var(--muted);
+.paper-list__row[data-score-state='full'] {
+  --score-color: var(--color-success);
 }
 
-.paper-list__row.is-selected {
-  background: var(--accent);
-  box-shadow: inset var(--border-selected-width) 0 0 var(--primary);
+.paper-list__row[data-score-state='partial'] {
+  --score-color: var(--color-warning);
+}
+
+.paper-list__row[data-score-state='zero'] {
+  --score-color: var(--color-danger);
+}
+
+.paper-list__row:hover {
+  background: color-mix(in srgb, var(--score-color) 10%, var(--card));
 }
 
 .paper-list__row[data-status='ai_review'] {
@@ -1147,8 +1281,17 @@ watch(markByItem, () => {
   box-shadow: inset var(--border-selected-width) 0 0 var(--destructive);
 }
 
+.paper-list__row.is-selected {
+  background: var(--accent);
+  box-shadow: inset var(--border-selected-width) 0 0 var(--primary);
+}
+
 .paper-list__qid {
-  min-width: 56px;
+  min-width: 64px;
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--score-color) 12%, var(--card));
+  color: color-mix(in srgb, var(--score-color) 85%, var(--foreground));
   font-weight: var(--font-weight-semibold);
 }
 
@@ -1184,6 +1327,59 @@ watch(markByItem, () => {
   margin: 0 0 var(--space-2);
   font-size: var(--font-size-dense);
   white-space: pre-wrap;
+}
+
+.paper-list__answer {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.paper-list__answer > strong {
+  flex: none;
+}
+
+.paper-steps {
+  margin-bottom: var(--space-3);
+  padding-block: var(--space-2);
+  border-block: var(--border-width) solid var(--border);
+  font-size: var(--font-size-dense);
+}
+
+.paper-steps h4 {
+  margin: 0 0 var(--space-1);
+  font-size: inherit;
+  font-weight: var(--font-weight-semibold);
+}
+
+.paper-steps ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.paper-steps__line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-steps [data-tone='danger'] strong {
+  color: var(--color-danger);
+}
+
+.paper-steps [data-tone='warning'] strong {
+  color: var(--color-warning);
+}
+
+.paper-steps__state {
+  color: var(--muted-foreground);
+  font-size: var(--font-size-caption);
 }
 
 .paper-list__muted {

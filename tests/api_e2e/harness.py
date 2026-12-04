@@ -589,6 +589,20 @@ class ApiE2EHarness:
             )
         return details
 
+def settle_semester_mastery(worker):
+    """Drive one scheduler check and wait for an actual publication, if needed."""
+    worker.tick()
+    job_id = worker._job_id
+    if job_id is None:
+        return None
+    assert worker._job_done.wait(timeout=20)
+    job = worker.manager.get(job_id)
+    assert job is not None and job.status == "succeeded", job
+    worker.tick()
+    assert not worker.store.pending()
+    return job.result
+
+
 def build_paths(tmp_path: Path, *, prepared: bool = False) -> E2EPaths:
     data_root = tmp_path / "synthetic_data"
     databases_dir = data_root / "databases"

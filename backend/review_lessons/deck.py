@@ -37,12 +37,12 @@ from question_bank.solution_evidence.evidence_snapshot import load_snapshot
 from backend.question_id_contract import question_id_coordinates
 
 from . import solution
-from .errors import attach_error_cards, item_tier
+from .errors import attach_error_cards, classroom_wrong_answers, item_tier
 from .source import source_version
 from .store import LessonError
 
 CHOICE_KINDS = {"choice", "single_choice", "multi_choice", "multiple_choice"}
-FILL_KINDS = {"fill_blank", "direct_answer", "judgement", "true_false"}
+FILL_KINDS = {"fill_blank", "fill_in_blank", "direct_answer", "judgement", "true_false"}
 UNLINKED_BLOCK = "未关联题型"
 TIER_RANK = {"不讲": 0, "略讲": 1, "精讲": 2}
 
@@ -172,6 +172,8 @@ def _records_by_question(db, session_id, students):
                 "key": f"{student.result_id}:{detail}" if detail else None,
                 "score": record.score, "max": record.max_score, "lost": record.lost,
                 "lost_points": record.lost_points, "teacher": record.teacher_confirmed,
+                "answer": str(record.student_answer or "").strip(),
+                "answer_state": record.answer_state,
                 "crop": (f"/api/sessions/{session_id}/results/{student.result_id}"
                          f"/details/{detail}/crop?outline=0" if detail else None)}
     return by_question
@@ -203,12 +205,17 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
     pages, option_state = _result_pages(data, reports_dir, data_root, bank_path, session_id)
     records_by_question = _records_by_question(db, session_id, data.students)
     results = dict(pages=pages, records_by_question=records_by_question, labels=labels,
-                   diagnosis=diagnosis, option_state=option_state)
+                   diagnosis=diagnosis, option_state=option_state,
+                   answers={q.question_id: q.canonical_answer for q in data.questions})
     meta = {"session_id": session_id, "class_name": class_name, "class_names": class_names,
             "title": data.session_name, "student_count": len(data.students), "source_version": version}
     if saved_deck is not None:
         _sync_deck_results(saved_deck, saved_plan, data, results)
-        return meta, saved_deck, {}
+        previews = {}
+        if not saved_deck.get("has_bank_previews"):
+            previews = _stem_previews(saved_deck["cards"], bank_path, data_root)
+            saved_deck["has_bank_previews"] = True
+        return meta, saved_deck, previews
 
     resolver, refs, ep_map = None, {}, {}
     if Path(bank_path).is_file():
@@ -279,6 +286,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
     asset_pool: dict = {}
     for info in data.questions:
         qid, parent = info.question_id, parent_question_id(info.question_id)
+        stem = infos[qid]
         ref = refs.get(qid)
         type_key = _type_key_of(ref, resolver)
         node = resolver.node(type_key) if (type_key and resolver) else None
@@ -310,7 +318,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             "id": qid, "label": _item_label(qid), "kind": info.question_type,
             "max": info.max_score,
             "bank_id": ref.bank_question_id if ref else None,
-            "stem_html": _report_stem_html(infos[qid], info.question_text or info.stem_summary),
+            "stem_html": _report_stem_html(stem, stem.question_text or stem.stem_summary),
             "type_key": type_key or "",
             "type_display": node.display_name if node else "",
             "notice": "" if ref else "未关联题库：没有分步参考表达",
@@ -396,11 +404,19 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
 
     totals = _set_card_results(cards, records_by_question)
     _finish(cards, order)
+    for cid, preview in _stem_previews(cards, bank_path, data_root, bank_cache=bank_cache).items():
+        contents[cid]["stem_html"] = preview["stem_html"]
+        contents[cid]["assets"].update(preview["assets"])
     deck = {"view": "chapter", "views": None, "cards": cards,
-            "card_order": order, "data_level": None}
+            "card_order": order, "data_level": None, "has_bank_previews": True}
     deck["views"] = _views(cards, order, totals)
     deck["data_level"] = _data_level(cards, data, diagnosis, option_state)
     return meta, deck, contents
+
+
+def _stem_previews(cards, bank_path, data_root, *, bank_cache=None):
+    return {cid: solution.stem_preview(bid, bank_path, data_root, bank_entry=(bank_cache or {}).get(bid))
+            for cid, card in cards.items() if (bid := card.get("bank_id"))}
 
 
 def _totals(records):
@@ -424,6 +440,11 @@ def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, 
     options = (state.get(parent_question_id(qid)) or state.get(qid) or {}).get("analysis") or {}
     old_notes = {g["answer"]: g["note"] for g in (item["distribution"] or {}).get("groups", [])}
     is_choice = item["kind"] in CHOICE_KINDS
+    item["wrong_answers"] = classroom_wrong_answers(
+        qpage, records, results["labels"].__getitem__, choice=is_choice,
+        objective=is_choice or item["kind"] in FILL_KINDS,
+        canonical=results["answers"].get(qid, ""),
+    )
     dist = qpage.get("answer_distribution")
     item["distribution"] = None
     if dist and dist.get("groups"):
@@ -618,11 +639,7 @@ def _data_level(cards, data, diagnosis, option_state):
         "scans": any(i["crop_pool"] for c in cards.values() for i in c["items"]),
     }
     notices = []
-    if not level["options"]:
-        notices.append("上传客观题填涂表后可显示选项分布")
-    if not level["step_records"] or not level["transcripts"] or not level["causes"]:
-        notices.append("完成作答诊断（会调用模型）后可显示逐步失分和真实错解")
-    if not level["scans"]:
-        notices.append("本考试没有可显示的原卷作答截图")
+    if not level["transcripts"]:
+        notices.append("本考试暂无可用于讲评的作答记录")
     level["notices"] = notices
     return level

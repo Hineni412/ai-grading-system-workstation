@@ -82,16 +82,19 @@ class LessonStore:
                           missing={})
         return {"figures_q": list(value.get("figures_q") or []),
                 "figures_a": list(value.get("figures_a") or []),
+                "stem_html": str(value.get("stem_html") or ""),
                 "assets": dict(value.get("assets") or {})}
 
     def draft_content(self, draft, card_id):
         return self.source_content(draft.get("content_source_id", draft["source_id"]), card_id)
 
     def publish_source(self, source_id, deck, contents):
-        root = self.source_root(source_id)
-        write_json_atomic(root / "deck.json", deck)
+        write_json_atomic(self.source_root(source_id) / "deck.json", deck)
         for card_id, content in contents.items():
-            write_json_atomic(root / f"content-{encoded(card_id)}.json", content)
+            self._publish_content(source_id, card_id, content)
+
+    def _publish_content(self, source_id, card_id, content):
+        write_json_atomic(self.source_root(source_id) / f"content-{encoded(card_id)}.json", content)
 
     def create(self, build):
         from .plan import default_plan
@@ -129,7 +132,7 @@ class LessonStore:
             if current["source_version"] == version:
                 return current, False, []
             previous = self.source_deck(current["source_id"])
-            meta, deck, _ = build(saved_deck=copy.deepcopy(previous), saved_plan=current["plan"], version=version)
+            meta, deck, previews = build(saved_deck=copy.deepcopy(previous), saved_plan=current["plan"], version=version)
             plan, review = sync_score_plan(current["plan"], previous, deck)
             updated = {**current, **meta}
             if deck == previous and plan == current["plan"] and meta["title"] == current["title"]:
@@ -138,8 +141,16 @@ class LessonStore:
 
             source_id = new_source_id()
             self.publish_source(source_id, deck, {})
-            updated.update(source_id=source_id, plan=plan,
-                           content_source_id=current.get("content_source_id", current["source_id"]))
+            content_source_id = current.get("content_source_id", current["source_id"])
+            if previews:
+                for card_id in deck["card_order"]:
+                    content = self.draft_content(current, card_id)
+                    if preview := previews.get(card_id):
+                        content["stem_html"] = preview["stem_html"]
+                        content["assets"].update(preview["assets"])
+                    self._publish_content(source_id, card_id, content)
+                content_source_id = source_id
+            updated.update(source_id=source_id, plan=plan, content_source_id=content_source_id)
             return self._replace_with_backup(current, updated, "before-refresh"), True, review
 
     def propose_refresh(self, revision, build):

@@ -3,17 +3,19 @@ import { computed, ref } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 
 import { formatScore } from '../../lib/format'
-import { circledStep, type StepMark } from './step-marks'
+import { circledStep, sameEvidenceBox, type AnswerMark, type StepMark } from './step-marks'
 
 // 步骤框图层（D 样式）：框 + 编号徽标 + 短批注，坐标均为本图层框的 0–1 比例。
 // mark.box 由调用方映射到本帧坐标；null 表示不在此帧。
 const props = withDefaults(defineProps<{
   marks: StepMark[]
-  missing?: StepMark[]
+  answers?: AnswerMark[]
+  unlocated?: StepMark[]
   activeKey?: string | null
   interactive?: boolean
 }>(), {
-  missing: () => [],
+  unlocated: () => [],
+  answers: () => [],
   activeKey: null,
   interactive: false,
 })
@@ -38,22 +40,22 @@ const BADGE = 20
 const overlap = (a: RectPx, b: RectPx) =>
   a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 
-// 批注永远一行短字：教师改分只显示分数+教师标；其余用 brief，否则截断完整文案（全文留在 tooltip）。
 function shortNote(mark: StepMark): string {
   if (mark.brief) return mark.brief
-  const text = mark.fullText.replace(/\s+/g, ' ').trim()
-  return text.length > 12 ? `${text.slice(0, 12)}…` : text
+  const text = mark.fullText.replace(/\s+/gu, ' ').trim()
+  return text.length <= 12 ? text : ''
 }
 
 function chipText(mark: StepMark): string {
   if (mark.teacherOverride || mark.tone === 'success') return `${formatScore(mark.displayScore)}分`
   if (mark.carriedFrom !== null) return `沿用${circledStep(mark.carriedFrom)}`
-  if (mark.tone === 'warning') return `待核 ${shortNote(mark)}`
-  return shortNote(mark)
+  const note = shortNote(mark)
+  if (mark.tone === 'warning') return note ? `待核 ${note}` : '待核'
+  return note || '失分'
 }
 
 function markTitle(mark: StepMark): string {
-  return [mark.labelPrefix, mark.fullText || mark.goal || chipText(mark)].filter(Boolean).join(' ')
+  return [mark.labelPrefix, mark.fullText || mark.brief || mark.goal || chipText(mark)].filter(Boolean).join(' ')
 }
 
 // 估算批注条宽度（px）：去掉 latex 记号按字符宽估，封顶 240。
@@ -120,17 +122,28 @@ const pxStyle = (r: RectPx) => ({
   left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px`,
 })
 
-// 缺步条贴在本层框群正下方；放不下或没有框时回到左下角。
-const missingStyle = computed(() => {
-  const H = imgSize.value.h
-  if (!placed.value.length || H <= 0) {
-    return { bottom: '2px', left: '6px' }
-  }
-  const left = Math.min(...placed.value.map((p) => p.box.x))
-  const top = Math.max(...placed.value.map((p) => p.box.y + p.box.h)) + 6
-  if (top + 26 <= H) return { top: `${top}px`, bottom: 'auto', left: `${left}px` }
-  return { bottom: '2px', left: '6px' }
+const placedAnswers = computed(() => {
+  const { w, h } = imgSize.value
+  if (w <= 0 || h <= 0) return []
+  const labels = new Set<string>()
+  return props.answers.flatMap(mark => {
+    if (mark.kind === 'ink' && props.marks.some(step => step.box && sameEvidenceBox(mark.box, step.box))) return []
+    const box = { x: mark.box.x * w, y: mark.box.y * h, w: mark.box.w * w, h: mark.box.h * h }
+    const width = Math.min(estimateChipWidth(mark.label), w)
+    const preferredX = mark.kind === 'area' ? box.x + box.w - width - 4 : box.x + box.w + 5
+    const preferredY = mark.kind === 'area' ? box.y + 4 : box.y - CHIP_H - 3
+    const label = {
+      x: Math.max(0, Math.min(w - width, preferredX)),
+      y: Math.max(0, Math.min(h - CHIP_H, preferredY)),
+      w: width,
+      h: CHIP_H,
+    }
+    const showLabel = !labels.has(mark.label)
+    labels.add(mark.label)
+    return [{ mark, box, label, showLabel }]
+  })
 })
+
 const isActive = (key: string) => props.activeKey === key
 const onSelect = (key: string) => {
   if (props.interactive) emit('select', key)
@@ -142,6 +155,10 @@ const onHover = (key: string | null) => {
 
 <template>
   <div ref="layerEl" class="smp-layer">
+    <template v-for="(answer, index) in placedAnswers" :key="index">
+      <div class="smp-answer-box" :data-kind="answer.mark.kind" :data-tone="answer.mark.tone" :style="pxStyle(answer.box)" aria-hidden="true" />
+      <span v-if="answer.showLabel" class="smp-answer-label" :data-tone="answer.mark.tone" :style="pxStyle(answer.label)" :title="answer.mark.label">{{ answer.mark.label }}</span>
+    </template>
     <template v-for="p in placed" :key="p.mark.key">
       <button
         type="button"
@@ -176,15 +193,16 @@ const onHover = (key: string | null) => {
         @mouseleave="onHover(null)"
       >{{ p.text }}<i v-if="p.mark.teacherOverride" class="smp-tag smp-tag--teacher-inline">教师</i></button>
     </template>
-    <div v-if="missing.length" class="smp-missing" :style="missingStyle">
-      缺
+    <div v-if="unlocated.length" class="smp-unlocated">
+      未定位笔迹
       <button
-        v-for="mark in missing"
-        :key="`missing-${mark.key}`"
+        v-for="mark in unlocated"
+        :key="mark.key"
         type="button"
-        class="smp-badge smp-badge--inline is-danger"
-        :class="{ 'smp-badge--part': mark.labelPrefix }"
+        class="smp-badge smp-badge--inline"
+        :class="[`is-${mark.tone}`, { 'smp-badge--part': mark.labelPrefix }]"
         :title="markTitle(mark)"
+        :aria-label="`第 ${mark.index} 步未定位笔迹`"
         :tabindex="interactive ? 0 : -1"
         @click.stop="onSelect(mark.key)"
         @mouseenter="onHover(mark.key)"
@@ -199,6 +217,29 @@ const onHover = (key: string | null) => {
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+.smp-answer-box,
+.smp-answer-label {
+  --answer-mark-color: var(--primary);
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--answer-mark-color);
+  border-radius: 4px;
+}
+.smp-answer-box[data-kind='area'], .smp-answer-box[data-kind='question'] { border-style: dashed; }
+.smp-answer-box[data-tone='success'], .smp-answer-label[data-tone='success'] { --answer-mark-color: var(--color-success); }
+.smp-answer-box[data-tone='danger'], .smp-answer-label[data-tone='danger'] { --answer-mark-color: var(--color-danger); }
+.smp-answer-box[data-tone='warning'], .smp-answer-label[data-tone='warning'] { --answer-mark-color: var(--color-warning); }
+.smp-answer-label {
+  padding: 0 6px;
+  overflow: hidden;
+  border-width: 1px;
+  background: var(--card);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-caption);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .smp-box {
   position: absolute;
@@ -292,20 +333,22 @@ const onHover = (key: string | null) => {
   background: var(--primary);
   color: var(--card);
 }
-.smp-missing {
+.smp-unlocated {
   position: absolute;
   bottom: 2px;
   left: 6px;
   z-index: 3;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  max-width: calc(100% - 12px);
   padding: 3px 8px;
-  border: 1px solid var(--color-danger);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--color-danger) 12%, var(--card));
-  color: var(--color-danger);
+  background: var(--card);
+  color: var(--color-text-primary);
+  box-shadow: 0 0 0 1px var(--border);
   font-size: var(--font-size-caption);
 }
-.smp-missing .smp-badge { pointer-events: auto; }
+.smp-unlocated .smp-badge { pointer-events: auto; }
 </style>

@@ -6,6 +6,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import { computed } from 'vue'
 import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
 import { aiStepFor, previousFailedSteps, stepNumber, useReviewDraftStore, type ReviewDraft } from '../../stores/review-drafts'
+import { displayStepEvidence } from '../../utils/grading-reasons'
 
 const props = defineProps<{ item: ReviewItemLike; draft: ReviewDraft; index: number; disabled: boolean; impactOnly?: boolean; processRequired: boolean }>()
 const store = useReviewDraftStore()
@@ -27,8 +28,10 @@ const record = computed(() => {
   if (step.value.scoreText === '') return '等待逐步给分'
   if (step.value.carriedFrom) return `沿用${stepNumber(sourceIndex.value)}的错误 · 不单独记错 · 方法按正确计`
   if (Number(step.value.scoreText) === step.value.maxScore) return aiFailed.value ? '改为达成 · 不计错因' : '达成 · 不计错因'
-  if (aiFailed.value) return `错因沿用 AI：${saved.value?.missing_or_error || saved.value?.reason || ai.value?.missing_or_error || ai.value?.reason || '未提供具体说明'}`
-  return ''
+  if (!aiFailed.value) return ''
+  const reason = [saved.value?.missing_or_error, saved.value?.reason, ai.value?.missing_or_error, ai.value?.reason]
+    .map(displayStepEvidence).find(Boolean)
+  return reason ? `错因沿用 AI：${reason}` : ''
 })
 function toggleCarry(checked: boolean): void {
   store.updateStep(props.draft.key, props.index, { carryExplicit: true,
@@ -45,7 +48,7 @@ function toggleCarry(checked: boolean): void {
     <p v-if="record" :title="record" class="review-step-record__text">
       保存后记录：<QuestionHtmlBlock :text="record" inline wrap />
     </p>
-    <label v-else class="review-step-record__note">
+    <label v-else-if="!aiFailed" class="review-step-record__note">
       <span>保存后记录：</span>
       <input :value="step.note" tabindex="-1" placeholder="人工复核扣分" aria-label="本步扣分原因"
         :disabled="disabled" @input="store.updateStep(draft.key, index, { note: ($event.target as HTMLInputElement).value })">

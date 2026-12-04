@@ -242,10 +242,10 @@ def compute_assistant_candidates(
     publication = _assembly_publication(diagnosis_service, curriculum_volume_id, expected_publication)
     if (publication is not None and not session_ids
             and isinstance(diagnosis_service, DiagnosisProfileService) and diagnosis_service.materialized_mastery):
-        diagnosis_key = key_fn(scope=scope, exam_scope=exam_scope, publication_week=publication[1])
+        diagnosis_key, uploaded = ("publication", publication[0]), ()
     else:
         diagnosis_key = key_fn(scope=scope, exam_scope=exam_scope)
-    uploaded = _uploaded_generation(diagnosis_service)
+        uploaded = _uploaded_generation(diagnosis_service)
     selection = (difficulty_min, difficulty_max, recent_activity_count, purpose)
     data_version = _candidate_data_version(read_service.db_path, purpose=purpose,
                                            recent_activity_count=recent_activity_count)
@@ -291,7 +291,7 @@ def compute_assistant_candidates(
 
 
 def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *,
-                                profile, mastery, projections, causes, publication_week: int):
+                                 profile, mastery, projections, causes, revision: str):
     """Publish the shared exam basis and the usual class shortlists with the term."""
     roster = sorted({student["class_name"] for student in service.db.students.list_students()
                      if student.get("class_name")})
@@ -299,14 +299,12 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
         return
     basis = service.assembly_exam_basis(
         class_ids=roster, volume_id=volume, prepared_causes=causes, prepared_projections=projections)
-    yield (_PUBLISHED_EXAM_BASIS, json.dumps(_exam_basis_key(service, roster, volume,
-                                                          publication_week=publication_week)),
+    yield (_PUBLISHED_EXAM_BASIS, json.dumps(roster),
            pickle.dumps(basis, pickle.HIGHEST_PROTOCOL))
     db_path = service.question_bank_db_path
     read_service = QuestionBankReadService(db_path, data_root=service.data_root)
     recommendations = PersonalizedRecommendationModule(db_path=db_path, data_root=service.data_root)
     exam_scope = {"mode": "semester", "session_ids": [], "curriculum_volume_id": volume}
-    uploaded = _uploaded_generation(service)
     difficulty_min, difficulty_max, recent_activity_count, purpose = _DEFAULT_ASSEMBLY_SELECTION
     version = _candidate_data_version(db_path, purpose=purpose, recent_activity_count=recent_activity_count)
     scopes = [roster, *([name] for name in roster)] if len(roster) > 1 else [roster]
@@ -334,9 +332,7 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
             )
         except (ValueError, PersonalizedRecommendationError):
             continue
-        diagnosis_key = service.tag_profile_cache_key(scope=scope, exam_scope=exam_scope,
-                                                       publication_week=publication_week)
-        key = _candidate_conditions(diagnosis_key, uploaded, version, _DEFAULT_ASSEMBLY_SELECTION, target_keys)
+        key = _candidate_conditions(("publication", revision), (), version, _DEFAULT_ASSEMBLY_SELECTION, target_keys)
         yield (_default_candidates_key(classes), json.dumps(key), pickle.dumps(result, pickle.HIGHEST_PROTOCOL))
 
 
@@ -353,11 +349,11 @@ def get_assistant_exam_questions(
             if not set(classes).issubset(roster):
                 raise ValueError("The selection is outside the loaded roster")
             publication = _assembly_publication(service, volume, body.publication)
-            basis_key = _exam_basis_key(service, roster, volume,
-                publication_week=publication[1] if publication is not None else None)
-            basis = (_read_prepared_assembly(service, volume, _PUBLISHED_EXAM_BASIS, basis_key)
+            basis = (_read_prepared_assembly(service, volume, _PUBLISHED_EXAM_BASIS, roster)
                      if body.roster_class_ids else None)
             if basis is None:
+                basis_key = _exam_basis_key(service, roster, volume,
+                    publication_week=publication[1] if publication is not None else None)
                 basis, stale = _EXAM_QUESTIONS_CACHE.get_or_compute(
                     ("assembly-exam-questions", basis_key, publication),
                     lambda: (service.assembly_exam_basis(class_ids=roster, volume_id=volume),

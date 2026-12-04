@@ -18,6 +18,7 @@ from backend.scan_grading.scoring_prompt_rules import (
     CHOICE_GRADING_RULES, FILL_GRADING_RULES, OBJECTIVE_GRADING_RULES,
 )
 from backend.scan_grading.answer_key_utils import answer_forms_map
+from backend.scan_grading.solution_answer_guard import answer_location_metadata, evidence_box_on_page
 from backend.scan_grading.answer_normalizer import (
     SCORE_BAIT_REVIEW_REASON,
     grading_item_bait_status,
@@ -461,7 +462,9 @@ def build_objective_paper_entries(paper_groups: list[ExamPaperGroup]) -> list[Ob
     return entries
 
 
-def build_objective_question_specs(session_id: str, rubric: dict[str, Any], answer_key: dict[str, Any]) -> list[ObjectiveQuestionSpec]:
+def build_objective_question_specs(
+    session_id: int | str, rubric: dict[str, Any], answer_key: dict[str, Any], *, allow_legacy_sources: bool = True,
+) -> list[ObjectiveQuestionSpec]:
     answer_map = answer_forms_map(answer_key)
     # 标准答案来源读取失败必须终止识别：按空答案继续会把客观题判成缺答。
     from backend.scan_grading.objective_answer_loader import (
@@ -469,7 +472,7 @@ def build_objective_question_specs(session_id: str, rubric: dict[str, Any], answ
         load_objective_answer_sources,
     )
 
-    answer_sources = load_objective_answer_sources(session_id)
+    answer_sources = load_objective_answer_sources(session_id) if allow_legacy_sources else None
 
     specs: list[ObjectiveQuestionSpec] = []
     for question in rubric.get("questions", []) if isinstance(rubric, dict) else []:
@@ -490,7 +493,7 @@ def build_objective_question_specs(session_id: str, rubric: dict[str, Any], answ
                 or question.get("answers")
                 or question.get("reference_answer")
             )
-        if not standard_answer:
+        if not standard_answer and answer_sources is not None:
             standard_answer = get_standard_answer_for_question(answer_sources, qid)[0]
         specs.append(
             ObjectiveQuestionSpec(
@@ -610,6 +613,7 @@ class ObjectivePaperAtlasBuilder:
                         page_records.append(
                             {
                                 "page": page,
+                                "source_size": {"w": rgb.width, "h": rgb.height},
                                 "source_bbox": {
                                     "x": crop_left,
                                     "y": crop_top,
@@ -900,6 +904,8 @@ def build_objective_paper_prompt(
             "score_awarded": 0,
             "deduction_reason": "",
             "answer_evidence": "",
+            "answer_evidence_box": None,
+            "answer_regions": [],
             "error_category": "",
             "error_summary": "",
         }
@@ -1074,6 +1080,14 @@ def validate_objective_paper_response(
         needs_review = bool(state_issue or risk_reason or _truthy(item.get("need_review")) or confidence < min_confidence)
         final_reason = state_issue or risk_reason or reason or ("low_confidence" if confidence < min_confidence else "")
         extra_metadata = {"candidate_readings": readings if isinstance(readings, list) else []}
+        has_work = item.get("answer_state") in {"clear", "uncertain"}
+        if has_work:
+            answer_box = evidence_box_on_page(item.get("answer_evidence_box"), manifest)
+            if answer_box is not None:
+                extra_metadata["answer_evidence_box"] = answer_box
+        extra_metadata.update(answer_location_metadata(
+            item, manifest, has_work=has_work, has_ink_box="answer_evidence_box" in extra_metadata,
+        ))
         if spec.question_type == "choice":
             extra_metadata["option_labels"] = option_labels
         if (

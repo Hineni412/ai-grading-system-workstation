@@ -4,6 +4,9 @@ Reads only in-memory scope data prepared by deck.py; no writes, no model calls.
 """
 from __future__ import annotations
 
+from collections import Counter, defaultdict
+
+from backend.error_patterns import is_blank_answer, normalize_option_answer, normalize_wrong_answer
 from backend.reporting.analysis_report_exporter import _report_inline_math
 
 REAL_CAUSE_KINDS = {"error", "process", "carry_forward"}
@@ -11,6 +14,8 @@ CAUSE_SOURCE = {"error": "整理错因", "process": "整理错因", "carry_forwa
 
 ITEM_SKIP_AT = 0.60        # 小问得分率 ≥ 60% → 不讲
 ITEM_BRIEF_BELOW = 0.55    # 55–60% → 略讲，<55% → 精讲；无得分率按略讲
+FREQUENT_LIMIT = 3
+UNUSABLE_ANSWERS = {"blank", "blank_or_no_valid_work", "discarded_only", "uncertain", "unreadable"}
 
 
 def item_tier(rate):
@@ -38,6 +43,88 @@ def _samples(sids, records, label_of, preferred_keys, limit=6):
     for s in kept:
         s.pop("_teacher")
     return kept
+
+
+def classroom_wrong_answers(page, records, label_of, *, choice, objective, canonical):
+    """Rank observed wrong answers within one scoring item and class scope."""
+    causes = [(cause, {sid for entry in cause.get("evidence") or ()
+                       for sid in entry.get("student_ids") or ()})
+              for cause in page.get("causes") or ()]
+    unusable = {sid for cause, members in causes
+                if cause.get("kind") == "response_state" for sid in members}
+    needs_review = {sid for cause, members in causes
+                    if cause.get("kind") == "review" for sid in members}
+    observed = {
+        sid: rec["answer"] for sid, rec in records.items()
+        if rec["lost"] and sid not in unusable and rec["answer_state"] not in UNUSABLE_ANSWERS
+        and (sid not in needs_review or (objective and rec["answer_state"] == "clear"))
+        and not is_blank_answer(rec["answer"])
+        and (not choice or normalize_option_answer(rec["answer"]))
+    }
+    ranked = []
+    classified = set()
+
+    def add(members, title=""):
+        members = sorted(members & observed.keys())
+        if not members:
+            return
+        classified.update(members)
+        counts = Counter(observed[sid] for sid in members)
+        answer = min(counts, key=lambda text: (-counts[text], len(text), text))
+        ranked.append((members, normalize_option_answer(answer) if choice else answer, title))
+
+    distribution = page.get("answer_distribution")
+    if distribution:
+        for group in distribution["groups"]:
+            members = set(group["student_ids"])
+            if group.get("blank") or group.get("matches_answer"):
+                classified.update(members)
+            else:
+                add(members)
+    elif not objective:
+        for cause, members in causes:
+            if cause.get("kind") in REAL_CAUSE_KINDS:
+                add(members, title=cause["reason"])
+
+    # Without a saved grouping, only combine responses whose observed answers
+    # match. Keep long written responses intact when comparing them.
+    answers = defaultdict(set)
+    if choice:
+        canonical = normalize_option_answer(canonical)
+    elif objective:
+        canonical = normalize_wrong_answer(canonical)
+    for sid, answer in observed.items():
+        if sid in classified:
+            continue
+        if choice:
+            key = normalize_option_answer(answer)
+        elif objective:
+            key = normalize_wrong_answer(answer)
+        else:
+            key = "".join(answer.split())
+        if key and (not objective or key != canonical):
+            answers[key].add(sid)
+    for members in answers.values():
+        add(members)
+
+    ranked.sort(key=lambda group: (-len(group[0]), group[1], group[2]))
+    frequent, other = [], []
+    for members, answer, title in ranked:
+        group = {"answer_html": _report_inline_math(answer), "count": len(members), "student_ids": members}
+        if title:
+            group["title"] = title
+        if len(members) < 2 or len(frequent) >= FREQUENT_LIMIT:
+            other.append(group)
+            continue
+        if not choice:
+            # A sample must belong to this group and show the response printed
+            # beside it. If its original is unavailable, the transcript stays.
+            matching = [sid for sid in members if observed[sid] == answer]
+            samples = _samples(matching, records, label_of, (), limit=1)
+            if samples:
+                group["sample"] = samples[0]
+        frequent.append(group)
+    return {"frequent": frequent, "other": other}
 
 
 def _card(card_id, *, source, predicted, title, category="", count=None,

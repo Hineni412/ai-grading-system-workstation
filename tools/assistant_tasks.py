@@ -1,4 +1,4 @@
-"""Operate the local assistant channel through application APIs, not databases."""
+"""Prepare external grading tasks and operate the existing assistant channel."""
 from __future__ import annotations
 
 import argparse
@@ -16,12 +16,13 @@ if str(ROOT) not in sys.path:
 PROFILE_NAME = "本机外部助手"
 
 
-def api(url: str, *, method: str = "GET", data=None):
+def api(url: str, *, method: str = "GET", data=None, timeout: int = 10):
     payload = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8") if data is not None else None
     request = urllib.request.Request(url, data=payload, method=method,
                                      headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
             return json.load(response)
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"本机接口拒绝操作：{exc.code} {exc.read().decode('utf-8')}") from exc
@@ -78,7 +79,7 @@ def configure(app_url: str, broker_url: str, state_root: Path, *, restore: bool 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="外部助手任务：serve 启动本机通道，configure 切换，pending 接题，reply 回填，restore 恢复原通道")
+    parser = argparse.ArgumentParser(description="外部助手任务：领取扫描批改任务、验收入库和原通道管理。")
     parser.add_argument("--app-url", default="http://127.0.0.1:8035")
     parser.add_argument("--port", type=int, default=8036)
     commands = parser.add_subparsers(dest="command")
@@ -86,6 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("pending")
     commands.add_parser("configure")
     commands.add_parser("restore")
+    prepare = commands.add_parser("grade-prepare", help="领取已预检的扫描答卷批改任务")
+    prepare.add_argument("session_id", type=int, help="考试编号")
+    prepare.add_argument("--limit", type=int, default=8, help="本次领取的答卷份数")
+    prepare.add_argument("--confirm-skipped", action="store_true", help="已核对未匹配答卷，按预检范围跳过")
+    submit = commands.add_parser("grade-submit", help="验收并写入一份完整答卷的评分结果")
+    submit.add_argument("session_id", type=int, help="考试编号")
+    submit.add_argument("task_id", help="领取时返回的任务编号")
+    submit.add_argument("--file", required=True, type=Path, help="该份答卷的原始 JSON 结果")
+    submit.add_argument("--model", required=True, help="实际使用的 Agent 模型名称")
     show = commands.add_parser("show")
     show.add_argument("task_id")
     reply = commands.add_parser("reply")
@@ -103,6 +113,22 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("只连接本机阅卷系统")
     from path_manager import get_path_manager
     state_root = get_path_manager().data_root / "assistant_tasks"
+    if args.command in {"grade-prepare", "grade-submit"}:
+        app_url = args.app_url.rstrip("/")
+        health = api(app_url + "/api/healthz")
+        if not health.get("data_root") or Path(health["data_root"]).resolve() != state_root.parent.resolve():
+            raise RuntimeError("当前阅卷程序使用的数据目录与本工具不一致。")
+        route = f"{app_url}/api/sessions/{args.session_id}/grading/assistant-task"
+        if args.command == "grade-prepare":
+            result = api(route, method="POST", timeout=60, data={
+                "limit": args.limit, "confirm_pending_issues": args.confirm_skipped,
+            })
+        else:
+            result = api(f"{route}/{urllib.parse.quote(args.task_id, safe='')}/submit", method="POST", data={
+                "result_json": args.file.read_text(encoding="utf-8-sig"), "model": args.model,
+            })
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "serve":
         from backend.llm.external_assistant import create_assistant_app
         import uvicorn

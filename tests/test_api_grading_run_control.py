@@ -1179,12 +1179,15 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
                   {"step_id": "S2", "step_score": 2, "core_goal": "得出最简结果"}]
     premise_steps = [{"step_id": "S1", "step_score": 1, "core_goal": "重述直角条件"},
                      {"step_id": "S2", "step_score": 2, "core_goal": "列式并求出边长"}]
-    grading_rubric = {"total_score": 18, "questions": [
+    grading_rubric = {"total_score": 21, "questions": [
         {"question_id": "Q31", "question_type": "calculation", "max_score": 3,
          "parts": [{"part_id": "Q31(P1)", "part_score": 3, "response_mode": "process_required", "steps": calc_steps}]},
         {"question_id": "Q32", "question_type": "choice", "max_score": 3, "stem_summary": "TEST A.甲 B.乙 C.丙 D.丁"},
-        {"question_id": "Q33", "question_type": "proof", "max_score": 3,
-         "parts": [{"part_id": "Q33(P1)", "part_score": 3, "response_mode": "process_required", "steps": premise_steps}]},
+        {"question_id": "Q33", "question_type": "proof", "max_score": 6, "parts": [
+            {"part_id": "Q33(P1)", "part_score": 3, "response_mode": "process_required", "steps": premise_steps},
+            {"part_id": "Q33(P2)", "part_score": 3, "response_mode": "process_required", "steps": [
+                premise_steps[0], {**premise_steps[1], "core_goal": "5²+12²=169"}]},
+        ]},
         {"question_id": "Q34", "question_type": "choice", "max_score": 3, "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"}},
         {"question_id": "Q35", "question_type": "choice", "max_score": 3, "option_labels": ["A", "B", "C", "D"]},
         {"question_id": "Q36", "question_type": "calculation", "max_score": 3,
@@ -1204,6 +1207,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     regions = [
         {"page": "front", "mapped_question_id": "Q31(P1)", "x": 600, "y": 100, "w": 400, "h": 250},
         {"page": "front", "mapped_question_id": "Q33(P1)", "x": 600, "y": 500, "w": 400, "h": 250},
+        {"page": "front", "mapped_question_id": "Q33(P2)", "x": 600, "y": 755, "w": 400, "h": 130},
         {"page": "front", "mapped_question_id": "Q32", "x": 50, "y": 50, "w": 350, "h": 80},
         {"page": "front", "mapped_question_id": "Q34", "x": 50, "y": 140, "w": 350, "h": 80},
         {"page": "front", "mapped_question_id": "Q35", "x": 50, "y": 230, "w": 350, "h": 80},
@@ -1236,7 +1240,8 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         manifest = json.loads(kwargs["dynamic_prompt"].split("【本批次清单 (BATCH_MANIFEST_JSON)】：\n", 1)[1])
         qid = payload["question_id"]
         request_material[qid] = payload
-        assert manifest["focus_regions"][0]["part_ids"] == [f"{qid}(P1)"]
+        target_parts = [f"{qid}(P1)", f"{qid}(P2)"] if qid == "Q33" else [f"{qid}(P1)"]
+        assert manifest["focus_regions"][0]["part_ids"] == target_parts
         if qid == "Q31":
             grade = {"question_id": "Q31(P1)", "score_awarded": 1, "confidence_score": 98,
                      "observed_answer": "√18", "deduction_reason": "未化为最简根式",
@@ -1260,8 +1265,20 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
                      "step_assessments": [
                          {"step_id": "S1", "achievement": "none", "score_awarded": 0, "student_evidence": "5²+12²=169", "missing_or_error": "未重述直角条件", "reason": "仅套用定理算式不能代替重述前提", "learning_impact": "local"},
                          {"step_id": "S2", "achievement": "full", "score_awarded": 2, "student_evidence": "5²+12²=169，边长13", "reason": "列式与计算正确", "learning_impact": "local"}]}
+        grades = [grade]
+        if qid == "Q33":
+            grades.append({
+                "question_id": "Q33(P2)", "score_awarded": 3, "confidence_score": 98,
+                "observed_answer": "5²+12²=169，边长13", "alternative_solution_detected": True,
+                "step_assessments": [
+                    {"step_id": "S1", "achievement": "equivalent", "score_awarded": 1,
+                     "student_evidence": "有效作答体现重述直角条件。", "reason": "卷面证据满足本判定点。"},
+                    {"step_id": "S2", "achievement": "full", "score_awarded": 2,
+                     "student_evidence": "5²+12²=169", "reason": "列式得到正确的边长平方"},
+                ],
+            })
         return {"question_id": qid, "items": [{"paper_key": manifest["items"][0]["paper_key"],
-                "student_id": 1, "grading_details": [grade]}]}
+                 "student_id": 1, "grading_details": grades}]}
 
     from path_manager import get_path_manager
     from backend.config_generation.template_analyzer import create_template_mapping_package
@@ -1279,8 +1296,8 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     result = next(iter(graded.results_by_paper_key.values()))
     metadata = result.raw_json["detail_metadata"]
     assert [(d.question_id, d.score_awarded) for d in result.grading_details] == [
-        ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q34", 0), ("Q35", 3), ("Q36(P1)", 2)]
-    assert result.student_score == 11 and result.needs_human_review is True
+        ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q33(P2)", 3), ("Q34", 0), ("Q35", 3), ("Q36(P1)", 2)]
+    assert result.student_score == 14 and result.needs_human_review is True
     assert metadata["Q31(P1)"]["presentation_deduction"] == 0
     assert metadata["Q31(P1)"]["presentation_deduction_pending_review"] is True
     assert metadata["Q31(P1)"]["needs_human_review"] is True
@@ -1304,8 +1321,13 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         connection.commit()
     db.results.save_session_result(saved_session, 1, saved_paper, result)
     reopened = open_grading_repositories(db.db_path).results.get_session_results(saved_session)[0]
-    assert reopened["student_score"] == 11 and reopened["needs_human_review"] == 1
+    assert reopened["student_score"] == 14 and reopened["needs_human_review"] == 1
     assert reopened["raw_json"]["detail_metadata"] == metadata
+    review = reopened["raw_json"]["detail_metadata"]["Q33(P2)"]
+    assert review["needs_human_review"] is True
+    assert [(step["achievement"], step["score_awarded"]) for step in review["step_assessments"]] == [
+        ("uncertain", 1), ("full", 2)]
+    assert "复述了评分要求" in review["step_assessments"][0]["reason"]
     saved_items = reopened["raw_json"]["detail_metadata"]["Q36(P1)"]["step_assessments"]
     assert [(item["step_id"], item["score_awarded"]) for item in saved_items] == [
         ("part-1-step-1", 1), ("part-1-step-2", 0), ("part-1-step-3", 1)]

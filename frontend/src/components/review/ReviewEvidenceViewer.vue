@@ -22,8 +22,10 @@ import {
 import PaperMarksLayer from '../results-center/PaperMarksLayer.vue'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
 import {
+  answerMarksFor,
   buildStepMarks,
   draftStepsToScoreMap,
+  hasAnswerLocation,
   hasStepMarks,
   pageBoxToCropRect,
   teacherStepsFor,
@@ -78,15 +80,14 @@ watch(
   ] as const,
   async ([startedItemId, sessionId, questionId, suppliedAnnotations], _, onCleanup) => {
     if (suppliedAnnotations) return
+    stepRubric.value = null
+    stepCropLayout.value = null
     let active = true
     onCleanup(() => { active = false })
     const item = reviewItem.value
-    const layoutUrl = item.media.crop_layout_url
-    if (!hasStepMarks(item)) {
-      stepRubric.value = null
-      stepCropLayout.value = null
-      return
-    }
+    const steps = item.metadata.step_assessments
+    const layoutUrl = hasStepMarks(item) || hasAnswerLocation(item) ? item.media.crop_layout_url : null
+    if ((!Array.isArray(steps) || !steps.length) && !layoutUrl) return
     const [loaded, layout] = await Promise.all([
       loadReviewRubric(sessionId, questionId).catch(() => null),
       layoutUrl
@@ -103,7 +104,6 @@ watch(
 const stepMarks = computed<StepMark[]>(() => {
   if (props.annotations) return props.annotations.steps
   const item = reviewItem.value
-  if (!hasStepMarks(item)) return []
   const draft = draftStore.drafts[reviewDraftKey(item)]
   return buildStepMarks(
     item,
@@ -111,7 +111,7 @@ const stepMarks = computed<StepMark[]>(() => {
     teacherStepsFor(item) ?? draftStepsToScoreMap(draft?.stepScores ?? []),
   )
 })
-const stepMarksMissing = computed(() => stepMarks.value.filter((m) => m.box === null))
+const unlocatedSteps = computed(() => stepMarks.value.filter(mark => !mark.box && mark.tone !== 'success'))
 const cropStepMarks = computed<StepMark[]>(() => {
   const layout = props.annotations ? props.annotations.cropLayout : stepCropLayout.value
   if (!layout?.length) return []
@@ -122,6 +122,12 @@ const cropStepMarks = computed<StepMark[]>(() => {
 const pageStepMarks = computed<StepMark[]>(() => {
   const page: PageRole = viewer.source.value === 'original_back' ? 'back' : 'front'
   return stepMarks.value.filter((m) => m.box?.page === page)
+})
+const answerMarks = computed(() => {
+  if (props.annotations) return []
+  const source = viewer.source.value
+  const view = source === 'crop' ? 'crop' : source === 'original_back' ? 'back' : 'front'
+  return answerMarksFor(reviewItem.value, stepRubric.value, stepCropLayout.value, view)
 })
 const stepActiveKey = computed(() => {
   if (props.annotations) return null
@@ -140,7 +146,8 @@ function onStepSelect(key: string): void {
 const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => {
   const item = reviewItem.value
   const media = item.media
-  const annotated = props.annotations ? cropStepMarks.value.length > 0 : media.crop_layout_url && hasStepMarks(item)
+  const annotated = props.annotations ? cropStepMarks.value.length > 0
+    : media.crop_layout_url && (hasStepMarks(item) || hasAnswerLocation(item, stepRubric.value))
   return {
     crop: props.hideCropOutline || annotated
       ? cropUrlWithoutOutline(media.crop_url)
@@ -468,9 +475,10 @@ onBeforeUnmount(() => {
           </Transition>
           <Transition name="fx-disclosure-popover">
             <StepMarksLayer
-              v-if="marksVisible && pageStepMarks.length"
+              v-if="marksVisible && viewer.loadState.value === 'ready' && (pageStepMarks.length || answerMarks.length || unlocatedSteps.length)"
               :marks="pageStepMarks"
-              :missing="stepMarksMissing"
+              :answers="answerMarks"
+              :unlocated="unlocatedSteps"
               :active-key="stepActiveKey"
               :interactive="!annotations"
               @hover="onStepHover"
@@ -497,9 +505,10 @@ onBeforeUnmount(() => {
         >
         <Transition name="fx-disclosure-popover">
           <StepMarksLayer
-            v-if="marksVisible && cropStepMarks.length"
+            v-if="marksVisible && viewer.loadState.value === 'ready' && (cropStepMarks.length || answerMarks.length || unlocatedSteps.length)"
             :marks="cropStepMarks"
-            :missing="stepMarksMissing"
+            :answers="answerMarks"
+            :unlocated="unlocatedSteps"
             :active-key="stepActiveKey"
             :interactive="!annotations"
             @hover="onStepHover"

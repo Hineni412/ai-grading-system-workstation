@@ -20,8 +20,11 @@ from backend.reporting.analysis_report_exporter import _report_inline_math
 from backend.students.wrong_question_parts import _keep, _layout
 from question_bank.document_pipeline.legacy_exports import (
     data_root_for_database, published_math_metadata)
+from question_bank.services.calculation_layout import reflow_calculation_markup
 from question_bank.services.preview_html import block_preview_html
-from question_bank.services.rich_content_service import strip_answer_question_echo
+from question_bank.services.rich_content_service import (
+    load_question_rich_content, strip_answer_question_echo, strip_question_source_score_blocks,
+)
 
 SECTION_MARK = re.compile(r"^\s*【(分析|解答|详解|解析|答案|点评|点睛)】")
 IMAGE_MARK = re.compile(r"\[\[IMAGE:([^\]]+)\]\]", re.IGNORECASE | re.DOTALL)
@@ -53,11 +56,30 @@ def _register_image(entry: dict, path: str) -> str:
         return ""
     key = entry["img"].get(path)
     if key is None:
-        key = f"bank:{entry['bid']}:{len(entry['img_paths'])}"
+        key = f"{entry.get('asset_prefix', 'bank')}:{entry['bid']}:{len(entry['img_paths'])}"
         entry["img"][path] = key
         entry["img_paths"].append(path)
         entry["assets"][key] = _image_data_uri(entry, path)
     return key
+
+
+def stem_preview(bid, bank_path, data_root, *, bank_entry=None):
+    """Use the question bank's Word preview markup and freeze its images."""
+    if bank_entry is not None:
+        blocks = bank_entry["qb"]
+    else:
+        root = data_root_for_database(bank_path) / "question_bank" / "rich_content"
+        rich = load_question_rich_content(bid, root=root) or {}
+        blocks = rich.get("question_blocks") or []
+    entry = {"bid": bid, "data_root": data_root, "asset_prefix": "bank-stem", "is_stem": True,
+             "img": {}, "img_paths": [], "assets": {}}
+    markup = section_html(entry, strip_question_source_score_blocks(blocks))
+    keys = set(ASSET_KEY.findall(markup))
+    assets = {key: entry["assets"][key] for key in keys if entry["assets"].get(key)}
+    # A draft may still have the frozen exam images when a bank asset is missing.
+    if keys != assets.keys():
+        return {"stem_html": "", "assets": {}}
+    return {"stem_html": markup if keys else reflow_calculation_markup(markup), "assets": assets}
 
 
 def bank_entry(bid: int, row: dict, bank_path: Path, data_root: Path,
@@ -378,10 +400,11 @@ def _inner_html(entry: dict, block: dict) -> str:
     if html_out is not None:
         # Section markers survive inside the Word XML; strip them from the
         # rendered HTML (they are labels, not teaching text).
-        html_out = re.sub(r"【(?:分析|解答|详解|解析|答案|点评|点睛)】", "", html_out)
-        html_out = re.sub(r"(^|>)\s*解[：:]", r"\1", html_out, count=1)
+        if not entry.get("is_stem"):
+            html_out = re.sub(r"【(?:分析|解答|详解|解析|答案|点评|点睛)】", "", html_out)
+            html_out = re.sub(r"(^|>)\s*解[：:]", r"\1", html_out, count=1)
         # preview emits <img src="asset:bank:..">; swap src for the asset key.
-        html_out = re.sub(r'src="asset:(bank:[^"]+)"',
+        html_out = re.sub(r'src="asset:((?:bank|bank-stem):[^"]+)"',
                           r'data-lesson-asset="\1"', html_out)
     if html_out is None:
         html_out = wrap_left_scripts(_report_inline_math(

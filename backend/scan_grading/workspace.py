@@ -679,6 +679,39 @@ class ScanGradingWorkspace:
             payload["requests_per_minute"] = int(requests_per_minute)
         return payload
 
+    @contextmanager
+    def assistant_grading_inputs(self, session_id: int, *, confirm_pending_issues: bool):
+        """Use the current frozen preflight without opening a model job."""
+        from backend.answer_regions.answer_region_session_lock import get_answer_region_session_lock
+        from backend.config_workspace.locks import session_config_lock
+
+        config_dir = (self.data_root or self.exams_root.parent) / "config" / "uploaded"
+        with (self._lock(session_id), get_answer_region_session_lock(self._session_dir(session_id)),
+              session_config_lock(config_dir, session_id)):
+            manifest = self._load_or_create_manifest(session_id)
+            job = self._grading_job(session_id, str(manifest["batch_id"]))
+            run = GradingRunStore(self.grading_db_path).latest(int(session_id)) if self.grading_db_path else None
+            active = self._active_grading_job(session_id, job)
+            if active or (run and self._run_in_batch(run, manifest) and
+                          self._run_state(run, None, latest_job=job) not in (*FINISHED_RUN_STATES, "cancelled")):
+                raise ScanGradingWorkspaceError("本场已有批改运行，请先结束该运行。")
+            plan, binding, snapshot = self._start_plan(
+                session_id, "ai", manifest, allow_existing_run=True,
+            )
+            if plan["blockers"]:
+                raise ScanGradingBlockedError(plan["blockers"])
+            if plan["counts"]["skipped_papers"] and not confirm_pending_issues:
+                raise PendingScanIssuesError("仍有异常答卷，请先处理或确认跳过。")
+            analysis, identity = snapshot
+            decisions = self._read_decision_state(session_id, analysis, identity, persist=False)
+            yield {
+                **binding,
+                "scan_batch_id": str(manifest["batch_id"]),
+                "upload_revision": int(manifest["revision"]),
+                "analysis_identity": identity,
+                "decision_revision": int(decisions["revision"]),
+            }, analysis, decisions["internal_decisions"]
+
     def preview_plan(self, session_id: int, mode: Literal["ai", "manual"]) -> dict[str, Any]:
         with self._lock(session_id):
             manifest = self._load_or_create_manifest(session_id)
@@ -687,7 +720,7 @@ class ScanGradingWorkspace:
 
     def _start_plan(
         self, session_id: int, mode: Literal["ai", "manual"], manifest: dict[str, Any],
-        *, restore_legacy: bool = False,
+        *, restore_legacy: bool = False, allow_existing_run: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any], tuple[dict[str, Any], str]]:
         from backend.config_workspace.publish import load_editor_config
         from backend.question_id_contract import canonicalize_grading_config_payload
@@ -696,7 +729,7 @@ class ScanGradingWorkspace:
 
         self._require_no_replacement(session_id)
         batch_id = str(manifest["batch_id"])
-        if mode == "ai":
+        if mode == "ai" and not allow_existing_run:
             job = self._grading_job(session_id, batch_id)
             if (self.get_grading_run(session_id, manifest=manifest, latest_job=job) is not None
                     or (job and job.status in {"queued", "running", "paused", "succeeded"})):

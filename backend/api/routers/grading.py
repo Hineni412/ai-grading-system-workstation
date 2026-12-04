@@ -17,6 +17,8 @@ from backend.api.routers.jobs import _job_response
 from backend.api.routers.score_import import reject_if_import_session
 from backend.api.routers.sessions import _require_session
 from backend.api.schemas.grading import (
+    AssistantGradingResultRequest,
+    AssistantGradingTaskRequest,
     GradingPlanRequest,
     GradingPlanResponse,
     GradingRunCancelRequest,
@@ -103,6 +105,53 @@ def _grading_input_error(exc: ScanGradingWorkspaceError) -> ApiError:
     if isinstance(exc, ScanPreflightUnavailableError):
         return ApiError(409, "grading_input_not_ready", "请先运行扫描预检。")
     return ApiError(409, "grading_input_not_ready", str(exc))
+
+
+@router.post("/sessions/{session_id}/grading/assistant-task")
+def issue_assistant_grading_task(
+    session_id: int,
+    request: AssistantGradingTaskRequest,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
+    templates_dir: Path = Depends(get_templates_dir),
+) -> dict:
+    from backend.scan_grading.assistant_grading import prepare_assistant_grading
+
+    _require_session(db.sessions, session_id)
+    reject_if_import_session(templates_dir, session_id)
+    _require_exam_intake_complete(db, session_id)
+    try:
+        return prepare_assistant_grading(db, workspace, session_id, **request.model_dump())
+    except ScanGradingWorkspaceError as exc:
+        raise _grading_input_error(exc) from exc
+    except OriginalPagesCleared as exc:
+        raise ApiError(409, "original_pages_cleared", str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise ApiError(422, "assistant_grading_task_unavailable", str(exc)) from exc
+
+
+@router.post("/sessions/{session_id}/grading/assistant-task/{task_id}/submit")
+def accept_assistant_grading_result(
+    session_id: int,
+    task_id: str,
+    request: AssistantGradingResultRequest,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
+    templates_dir: Path = Depends(get_templates_dir),
+) -> dict:
+    from backend.scan_grading.assistant_grading import submit_assistant_grading
+
+    _require_session(db.sessions, session_id)
+    reject_if_import_session(templates_dir, session_id)
+    _require_exam_intake_complete(db, session_id)
+    try:
+        return submit_assistant_grading(db, workspace, session_id, task_id, request.result_json, request.model)
+    except ScanGradingWorkspaceError as exc:
+        raise _grading_input_error(exc) from exc
+    except OriginalPagesCleared as exc:
+        raise ApiError(409, "original_pages_cleared", str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise ApiError(422, "assistant_grading_result_rejected", str(exc)) from exc
 
 
 @router.post(

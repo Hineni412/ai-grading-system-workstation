@@ -32,7 +32,7 @@ export type AnswerRoster = {
 }
 export type CauseDetailTarget =
   | { kind: 'question'; questionId: string }
-  | { kind: 'student'; studentId: number }
+  | { kind: 'student'; studentId: number; themeKey?: string }
   | ({ kind: 'roster' } & AnswerRoster)
 
 type EvidencePaper = NonNullable<RosterStudent['papers']>[number]
@@ -42,6 +42,7 @@ type EvidenceSelection = {
   choices: EvidenceQuestion[]
   studentId: number
   studentName: string
+  themeKey?: string
 }
 type EvidenceRow = { item: ResolvedReviewItem; steps: StepMark[]; cropLayout: CropLayoutSegment[] | null }
 
@@ -115,23 +116,24 @@ const studentThemes = computed(() => {
   if (target?.kind !== 'student') return []
   return props.themes.flatMap(theme => {
     const entry = theme.students.find(s => s.student_id === target.studentId)
-    return entry ? [{
-      theme, entry,
-      choices: [
-        { sessionId: props.sessionId, sessionName: props.sessionName, questionIds: entry.question_ids },
-        ...entry.earlier.map(p => ({ sessionId: p.session_id, sessionName: p.session_name, questionIds: p.question_ids })),
-      ].flatMap(groupQuestions),
-    }] : []
+    if (!entry) return []
+    const papers = [
+      { sessionId: props.sessionId, sessionName: props.sessionName, questionIds: entry.question_ids },
+      ...entry.earlier.map(p => ({ sessionId: p.session_id, sessionName: p.session_name, questionIds: p.question_ids })),
+    ].filter(paper => paper.questionIds.length)
+      .map(paper => ({ ...paper, choices: groupQuestions(paper) }))
+    return [{ theme, entry, papers, choices: papers.flatMap(paper => paper.choices) }]
   }).sort((a, b) => Number(repeated(b.entry)) - Number(repeated(a.entry)))
 })
 const student = computed(() => studentThemes.value[0]?.entry ?? null)
+const repeatedStudentThemes = computed(() => studentThemes.value.filter(topic => repeated(topic.entry)).length)
 
 const showAllStudents = ref(false)
-const showAllStudentThemes = ref(false)
 const evidence = shallowRef<EvidenceSelection | null>(null)
 const identity = ref<HTMLElement | null>(null)
 const body = ref<HTMLElement | null>(null)
 const roster = ref<HTMLUListElement | null>(null)
+const archiveTopics = ref<HTMLElement | null>(null)
 const activeStudentIndex = computed(() => (
   manifestation.value?.students.findIndex(s => s.student_id === evidence.value?.studentId) ?? -1
 ))
@@ -148,6 +150,7 @@ const title = computed(() => {
 })
 const grouped = computed(() => (activeQuestion.value?.questionIds.length ?? 0) > 1)
 const questionIndex = computed(() => evidence.value?.choices.indexOf(evidence.value.question) ?? -1)
+const paperLabel = (paper: EvidencePaper) => paper.sessionId === props.sessionId ? '本场考试' : paper.sessionName
 const questionOptions = computed(() => evidence.value?.choices.map((q, value) => {
   const paper = q.sessionId === props.sessionId ? '本场' : q.sessionName
   const label = q.questionIds.length > 1 && manifestation.value ? `${q.label}（合看小问）` : q.label
@@ -226,27 +229,41 @@ function keepDrawerFocus(): void {
     }
   })
 }
-function selectEvidence(question: EvidenceQuestion, choices: EvidenceQuestion[], studentId: number, studentName: string): void {
+function selectEvidence(selection: EvidenceSelection): void {
   if (!evidence.value) previewOpen.value = false
-  const studentChanged = studentId !== evidence.value?.studentId
-  evidence.value = { question, choices, studentId, studentName }
+  const studentChanged = selection.studentId !== evidence.value?.studentId
+  evidence.value = selection
   if (body.value) body.value.scrollTop = 0
   if (studentChanged && manifestation.value) {
     void nextTick(() => roster.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
   }
   keepDrawerFocus()
 }
+function selectStudentEvidence(topic: (typeof studentThemes.value)[number], question: EvidenceQuestion): void {
+  selectEvidence({
+    question, choices: topic.choices, themeKey: topic.theme.key,
+    studentId: topic.entry.student_id, studentName: topic.entry.student_name,
+  })
+}
+function isSelectedStudentEvidence(themeKey: string, question: EvidenceQuestion): boolean {
+  const active = evidence.value
+  return active?.themeKey === themeKey && active.question.sessionId === question.sessionId
+    && active.question.parentId === question.parentId
+}
 function selectSingleQuestion(qid: string, studentId: number, studentName: string): void {
   const question = individualQuestion({ sessionId: props.sessionId, sessionName: props.sessionName, questionIds: [qid] }, qid)
-  selectEvidence(question, [question], studentId, studentName)
+  selectEvidence({ question, choices: [question], studentId, studentName })
 }
 function selectQuestion(index: number): void {
   const selection = evidence.value
   if (!selection) return
   const question = selection.choices[index]
   if (question && question !== selection.question) {
-    selectEvidence(question, selection.choices, question.sampleStudent?.student_id ?? selection.studentId,
-      question.sampleStudent?.student_name ?? selection.studentName)
+    selectEvidence({
+      ...selection, question,
+      studentId: question.sampleStudent?.student_id ?? selection.studentId,
+      studentName: question.sampleStudent?.student_name ?? selection.studentName,
+    })
   }
 }
 function selectRosterStudent(entry: RosterStudent, initialQuestion?: string): void {
@@ -266,7 +283,7 @@ function selectRosterStudent(entry: RosterStudent, initialQuestion?: string): vo
     ?? forStudent.find(q => q.sessionId === props.sessionId && q.label === finding.questionId)
     ?? forStudent.find(q => q.questionIds.length === 1)
   if (!question) return
-  selectEvidence(question, choices, entry.student_id, entry.student_name)
+  selectEvidence({ question, choices, studentId: entry.student_id, studentName: entry.student_name })
 }
 function stepStudent(offset: number): void {
   const next = manifestation.value?.students[activeStudentIndex.value + offset]
@@ -337,16 +354,22 @@ async function loadEvidence(): Promise<void> {
     if (!current.signal.aborted) evidenceLoading.value = false
   }
 }
-watch(evidence, loadEvidence)
+watch(() => {
+  const selection = evidence.value
+  return selection ? JSON.stringify([selection.question.sessionId, selection.studentId, selection.question.questionIds]) : null
+}, loadEvidence)
 watch(() => props.target, (target) => {
   evidence.value = null
   evidenceSource.value = 'crop'
   marksVisible.value = true
   showAllStudents.value = false
-  showAllStudentThemes.value = false
   if (target?.kind === 'roster') {
     const first = target.students.find(s => s.student_id === target.initialId) ?? target.students[0]
     if (first) selectRosterStudent(first, target.questionId)
+  } else if (target?.kind === 'student') {
+    const topic = studentThemes.value.find(row => row.theme.key === target.themeKey && row.choices.length)
+      ?? studentThemes.value.find(row => row.choices.length)
+    if (topic?.choices[0]) selectStudentEvidence(topic, topic.choices[0])
   }
 }, { immediate: true })
 onBeforeUnmount(() => evidenceController?.abort())
@@ -355,6 +378,7 @@ function focusOnOpen(event: Event): void {
   if (!identity.value) return
   event.preventDefault()
   identity.value.focus({ preventScroll: true })
+  archiveTopics.value?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
 function restoreFocus(event: Event): void {
@@ -392,7 +416,7 @@ function togglePreview(event: Event): void {
 
 <template>
   <Sheet :open="target !== null" @update:open="value => { if (!value) emit('close') }">
-    <SheetContent class="cause-drawer" :class="{ 'cause-drawer--manifestation': manifestation, 'cause-drawer--reading': evidence }" :show-close="false"
+    <SheetContent class="cause-drawer" :class="{ 'cause-drawer--manifestation': manifestation, 'cause-drawer--reading': evidence, 'cause-drawer--archive': target?.kind === 'student' }" :show-close="false"
       :aria-describedby="undefined" @open-auto-focus="focusOnOpen" @close-auto-focus="restoreFocus"
       @keydown="onKeydown">
       <SheetHeader class="cause-drawer__header">
@@ -406,7 +430,7 @@ function togglePreview(event: Event): void {
         </div>
         <div v-if="evidence && activeQuestion" class="cause-drawer__header-evidence">
           <div class="cause-drawer__tools">
-            <div v-if="questionOptions.length > 1" class="cause-drawer__question-picker" role="group" aria-label="切换答卷题目或小问">
+            <div v-if="target?.kind !== 'student' && questionOptions.length > 1" class="cause-drawer__question-picker" role="group" aria-label="切换答卷题目或小问">
               <AppIconButton label="上一题" title="上一题或小问（A）" aria-keyshortcuts="A" size="small"
                 :disabled="previousQuestion < 0" @click="selectQuestion(previousQuestion)"><ChevronLeft :size="16" aria-hidden="true" /></AppIconButton>
               <PopoverRoot>
@@ -452,8 +476,11 @@ function togglePreview(event: Event): void {
             </PopoverRoot>
           </div>
           <div class="cause-drawer__selection" aria-live="polite">
-            <strong>{{ evidence.studentName }}<span :class="{ 'sr-only': questionOptions.length > 1 }"> · {{ activeQuestion.label }}</span></strong>
-            <span v-if="questionOptions.length <= 1 && activeQuestion.sessionId !== sessionId">{{ activeQuestion.sessionName }}</span>
+            <strong v-if="target?.kind === 'student'">{{ paperLabel(activeQuestion) }} · {{ activeQuestion.label }}</strong>
+            <template v-else>
+              <strong>{{ evidence.studentName }}<span :class="{ 'sr-only': questionOptions.length > 1 }"> · {{ activeQuestion.label }}</span></strong>
+              <span v-if="questionOptions.length <= 1 && activeQuestion.sessionId !== sessionId">{{ activeQuestion.sessionName }}</span>
+            </template>
             <span v-for="{ item } in evidenceRows" :key="item.review_item_id" class="cause-drawer__score">
               <span>{{ grouped ? partLabel(item.question_id) : item.teacher_locked ? '教师最终分' : '当前得分' }}</span>
               <strong>{{ item.score_awarded === null ? '未记分' : formatScore(item.score_awarded) }}</strong>
@@ -484,9 +511,38 @@ function togglePreview(event: Event): void {
           </li>
         </ul>
       </aside>
+      <aside v-else-if="target?.kind === 'student'" class="cause-drawer__archive" aria-labelledby="cause-archive-topics-title">
+        <header class="cause-drawer__archive-head">
+          <h3 id="cause-archive-topics-title">错因主题</h3>
+          <span>{{ studentThemes.length }} 个<template v-if="repeatedStudentThemes"> · {{ repeatedStudentThemes }} 个反复</template></span>
+        </header>
+        <div ref="archiveTopics" class="cause-drawer__archive-topics">
+          <section v-for="topic in studentThemes" :key="topic.theme.key" class="cause-drawer__archive-topic"
+            :class="{ 'is-current': evidence?.themeKey === topic.theme.key }">
+            <header class="cause-drawer__archive-topic-head">
+              <h4>{{ topic.theme.theme }}</h4>
+              <div class="cause-drawer__archive-meta">
+                <span>{{ topic.theme.category }}</span>
+                <span v-if="topic.entry.question_ids.length >= 2">本场 {{ topic.entry.question_ids.length }} 题</span>
+                <span v-if="topic.entry.earlier.length" class="cause-drawer__archive-history">以前也错</span>
+              </div>
+            </header>
+            <div v-for="paper in topic.papers" :key="paper.sessionId" class="cause-drawer__archive-paper">
+              <span>{{ paperLabel(paper) }}</span>
+              <div class="cause-drawer__archive-questions">
+                <AppButton v-for="question in paper.choices" :key="question.parentId" variant="secondary" size="small"
+                  :class="{ 'is-selected': isSelectedStudentEvidence(topic.theme.key, question) }"
+                  :aria-label="`查看${paperLabel(paper)} ${question.label} 作答`"
+                  :aria-pressed="isSelectedStudentEvidence(topic.theme.key, question)"
+                  @click="selectStudentEvidence(topic, question)">{{ question.label }}</AppButton>
+              </div>
+            </div>
+          </section>
+        </div>
+      </aside>
       <div ref="body" class="cause-drawer__body">
         <template v-if="evidence && activeQuestion">
-          <AppButton v-if="!manifestation" class="cause-drawer__back" variant="ghost" size="small" @click="evidence = null; identity?.focus({ preventScroll: true })"><template #leading><ArrowLeft :size="15" aria-hidden="true" /></template>{{ target?.kind === 'question' ? '返回本题错因' : '返回学生主题' }}</AppButton>
+          <AppButton v-if="questionId" class="cause-drawer__back" variant="ghost" size="small" @click="evidence = null; identity?.focus({ preventScroll: true })"><template #leading><ArrowLeft :size="15" aria-hidden="true" /></template>返回本题错因</AppButton>
           <section aria-label="学生作答证据">
             <StatePanel v-if="evidenceLoading" compact kind="loading" title="正在读取作答" />
             <StatePanel v-else-if="evidenceError" compact kind="error" title="作答暂时无法读取" :description="evidenceError" retry-label="重新加载" @retry="loadEvidence" />
@@ -545,20 +601,7 @@ function togglePreview(event: Event): void {
             <AppButton v-if="questionStudents.length > 8" variant="disclosure" size="small" :aria-expanded="showAllStudents" @click="showAllStudents = !showAllStudents">{{ showAllStudents ? '收起名单' : `查看其余 ${questionStudents.length - 8} 人` }}</AppButton>
           </section>
         </template>
-        <template v-else-if="target?.kind === 'student'">
-          <p class="cause-drawer__summary">本场 {{ studentThemes.length }} 个主题 · 其中 {{ studentThemes.filter(x => repeated(x.entry)).length }} 个主题反复</p>
-          <p class="cause-drawer__muted">反复的主题在前。点题号查看对应考试的作答。</p>
-          <TransitionGroup name="fx-disclosure">
-            <section v-for="{ theme, entry, choices } in showAllStudentThemes ? studentThemes : studentThemes.slice(0, 4)" :key="theme.key" class="cause-drawer__section">
-              <h3>{{ theme.theme }}</h3>
-              <p class="cause-drawer__muted">{{ theme.category }}<template v-if="entry.question_ids.length >= 2"> · 本场 {{ entry.question_ids.length }} 题出现</template><template v-if="entry.earlier.length"> · 以前也错</template></p>
-              <div class="cause-drawer__question-line"><span>本场考试</span><AppButton v-for="q in choices.filter(q => q.sessionId === sessionId)" :key="q.parentId" variant="ghost" size="small" @click="selectEvidence(q, choices, entry.student_id, entry.student_name)">{{ q.label }}</AppButton></div>
-              <div v-for="earlier in entry.earlier" :key="earlier.session_id" class="cause-drawer__question-line"><span>{{ earlier.session_name }}</span><AppButton v-for="q in choices.filter(q => q.sessionId === earlier.session_id)" :key="q.parentId" variant="ghost" size="small" @click="selectEvidence(q, choices, entry.student_id, entry.student_name)">{{ q.label }}</AppButton></div>
-            </section>
-          </TransitionGroup>
-          <AppButton v-if="studentThemes.length > 4" variant="disclosure" size="small" :aria-expanded="showAllStudentThemes" @click="showAllStudentThemes = !showAllStudentThemes">{{ showAllStudentThemes ? '收起主题' : `查看其余 ${studentThemes.length - 4} 个主题` }}</AppButton>
-          <StatePanel v-if="!studentThemes.length" compact kind="empty" title="该生本场没有归类的错因" />
-        </template>
+        <StatePanel v-else-if="target?.kind === 'student'" compact kind="empty" title="该生本场没有可查看的错因作答" />
       </div>
     </SheetContent>
   </Sheet>

@@ -170,7 +170,8 @@
 }
 
 .review-deep-workspace__header p,
-.review-deep-workspace__header span {
+.review-deep-workspace__identity > span,
+.review-deep-workspace__position {
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }

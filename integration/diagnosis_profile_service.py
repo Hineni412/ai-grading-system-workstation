@@ -414,7 +414,7 @@ class DiagnosisProfileService:
                            and occurred <= evidence_until]
                 rows = self._projected_tag_evidence(student_ids=(),
                     session_ids=ids, projection_by_session=self._tag_projections(ids),
-                    include_diagnostics=False)
+                    include_diagnostics=False, usable_imports_only=True)
                 resolver = CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path)
                 observations = build_exam_observations(rows, resolver, session_times)
             entry = (pickle.dumps(observations, pickle.HIGHEST_PROTOCOL), b"")
@@ -500,7 +500,7 @@ class DiagnosisProfileService:
         from integration.semester_mastery_store import SemesterMasteryStore, source_revision
 
         store = SemesterMasteryStore(self.question_bank_db_path, read_connection=self.question_bank_connection)
-        revision = source_revision(self, volume_id)
+        revision = source_revision(self, volume_id, for_display=self.materialized_mastery)
         result = read(store, revision)
         if result is None:
             return None
@@ -663,10 +663,13 @@ class DiagnosisProfileService:
         resolver = (CurrentKnowledgeResolver.from_connection(self.question_bank_connection)
                     if self.question_bank_connection is not None else
                     CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path))
+        volume_id = exam_scope.get("curriculum_volume_id") if exam_scope.get("mode") == "semester" else None
+        sessions = self.mastery_session_times(exam_scope=exam_scope, only_volume=volume_id)
         calculation_profile = {"exam_scope": exam_scope, "_mastery_observations": observations,
-                               "_mastery_session_times": self.mastery_session_times(exam_scope=exam_scope)}
+                               "_mastery_session_times": sessions}
         calculator = CurrentMasteryCalculator(self.question_bank_db_path, resolver,
-            parameters=parameters, clock=lambda: as_of, data_root=self.data_root)
+             parameters=parameters, clock=lambda: as_of, data_root=self.data_root,
+             read_connection=self.question_bank_connection)
         return calculator, calculation_profile
 
     def build_tag_profiles(
@@ -1469,6 +1472,7 @@ class DiagnosisProfileService:
         self,
         *,
         exam_scope: Mapping[str, Any],
+        only_volume: str | None = None,
     ) -> dict[str, str]:
         """Expose evidence time only to the internal mastery adapter."""
 
@@ -1478,7 +1482,7 @@ class DiagnosisProfileService:
         sessions = [
             item
             for item in self.db.sessions.list_grading_sessions()
-            if not item.get("is_deleted")
+            if not item.get("is_deleted") and (not only_volume or item.get("curriculum_volume_id") == only_volume)
         ]
         return {
             str(int(item["id"])): str(item.get("created_at") or "")
@@ -1574,7 +1578,7 @@ class DiagnosisProfileService:
             published = SemesterMasteryStore(
                 self.question_bank_db_path, read_connection=self.question_bank_connection,
             ).read_assembly(
-                volume_id, source_revision(self, volume_id),
+                volume_id, source_revision(self, volume_id, for_display=True),
                 session_ids=[int(s["id"]) for s in sessions], student_ids=students,
                 include_sources=True, include_error_details=False,
             )
@@ -1944,6 +1948,7 @@ class DiagnosisProfileService:
         projection_by_session: Mapping[int, QuestionTagProjection],
         include_diagnostics: bool = True,
         assessment_rows=None,
+        usable_imports_only: bool = False,
     ) -> list[dict[str, Any]]:
         # The repository's empty filter means all exams. Here the resolved
         # range is explicit, and training evidence is merged separately.
@@ -1957,7 +1962,7 @@ class DiagnosisProfileService:
         }
         extra = {} if include_diagnostics else {"include_diagnostics": False}
         rows = (self.db.results.get_active_assessment_evidence(
-            student_ids=tuple(student_ids), session_ids=session_ids, **extra)
+            student_ids=tuple(student_ids), session_ids=session_ids, usable_imports_only=usable_imports_only, **extra)
             if assessment_rows is None else assessment_rows)
         from backend.scan_grading.grading_completeness import combined_scoring_groups
 

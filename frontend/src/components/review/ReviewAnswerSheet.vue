@@ -11,13 +11,13 @@ import {
   type ReviewRubricSection,
 } from '../../api/review'
 import { reviewDraftKey, reviewDraftIssue, scoreIssue, stepNumber, stepNeedsReview, aiStepFor, useReviewDraftStore } from '../../stores/review-drafts'
-import { displayErrorCategory, translateGradingReason } from '../../utils/grading-reasons'
+import { displayErrorCategory, displayStepEvidence, isRubricOnlyDeduction, translateGradingReason } from '../../utils/grading-reasons'
 import { formatPercent, formatScore } from '../../lib/format'
 import AppButton from '../design-system/AppButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
-import { buildStepMarks, pageBoxToCropRect, teacherStepsFor } from '../results-center/step-marks'
+import { answerMarksFor, buildStepMarks, hasAnswerLocation, pageBoxToCropRect, reviewAnswerText, teacherStepsFor } from '../results-center/step-marks'
 import ReviewImageDialog from './ReviewImageDialog.vue'
 import ReviewStepRecord from './ReviewStepRecord.vue'
 import { reviewStatus } from './review-status'
@@ -57,12 +57,14 @@ const cropUrl = computed(() => cropRequested.value || props.position === 0
   : null)
 const stepsToCheck = computed(() => {
   const item = reviewItem.value
-  if (!cropUrl.value || !item.media.crop_layout_url) return []
   return buildStepMarks(item, props.rubric, teacherStepsFor(item))
-    .filter((mark) => mark.box && mark.tone !== 'success')
+    .filter(mark => mark.tone !== 'success')
 })
+const unlocatedCount = computed(() => stepsToCheck.value.filter(mark => !mark.box).length)
 const cropLayout = shallowRef<CropLayoutSegment[] | null>(null)
-const cropLayoutUrl = computed(() => stepsToCheck.value.length ? reviewItem.value.media.crop_layout_url : null)
+const cropLayoutUrl = computed(() => cropUrl.value
+  && (stepsToCheck.value.some(mark => mark.box) || hasAnswerLocation(reviewItem.value, props.rubric))
+  ? reviewItem.value.media.crop_layout_url : null)
 watch(cropLayoutUrl, async (url, _, onCleanup) => {
   cropLayout.value = null
   if (!url) return
@@ -79,6 +81,7 @@ const cropMarks = computed(() => {
     return box ? [{ ...mark, box }] : []
   })
 })
+const cropAnswers = computed(() => answerMarksFor(reviewItem.value, props.rubric, cropLayout.value, 'crop'))
 const issue = computed(() => reviewDraftIssue(draft.value, reviewItem.value.max_score))
 const riskReason = computed(() => {
   const item = reviewItem.value
@@ -119,7 +122,18 @@ const statusLabel = computed(() => reviewStatus[reviewItem.value.score_status].l
 const statusTone = computed(() => reviewStatus[reviewItem.value.score_status].tone)
 const aiScore = computed(() => typeof reviewItem.value.metadata.ai_score_awarded === 'number'
   ? reviewItem.value.metadata.ai_score_awarded : reviewItem.value.score_source === 'ai' ? reviewItem.value.score_awarded : null)
-const aiReason = computed(() => [...new Set([deductionReason.value, riskReason.value].filter(Boolean))].join('；'))
+const aiReason = computed(() => {
+  const item = reviewItem.value
+  const reasons = [deductionReason.value, riskReason.value].filter(Boolean)
+  if (!item.teacher_locked && draft.value.stepScores?.length && props.rubric?.points.length) {
+    const specific = reasons.filter(reason => !isRubricOnlyDeduction(reason))
+    if (specific.length !== reasons.length) {
+      const answer = reviewAnswerText(item)
+      return [...new Set(specific)].join('；') || (answer ? `作答 ${answer}` : '')
+    }
+  }
+  return [...new Set(reasons)].join('；')
+})
 
 function formatConfidence(value: number | null): string {
   if (value === null) return 'AI 置信度未提供'
@@ -221,12 +235,12 @@ watch(
           @error="onImageError"
         >
         <div
-          v-if="imageAspect > 0 && cropMarks.length"
+          v-if="imageAspect > 0 && (cropMarks.length || cropAnswers.length)"
           class="review-answer-sheet__crop-marks"
           :style="{ '--review-crop-aspect': imageAspect }"
           inert
         >
-          <StepMarksLayer :marks="cropMarks" />
+          <StepMarksLayer :marks="cropMarks" :answers="cropAnswers" />
         </div>
       </template>
       <div v-else class="review-answer-sheet__image-error" role="status">
@@ -239,7 +253,9 @@ watch(
 
     <div class="review-answer-sheet__ai">
       <span>AI <b>{{ formatScore(aiScore) }}/{{ formatScore(reviewItem.max_score) }}</b> · {{ formatConfidence(reviewItem.confidence_score) }}</span>
-      <p :title="aiReason"><QuestionHtmlBlock :text="aiReason" inline wrap /></p>
+      <p v-if="aiReason" :title="aiReason"><QuestionHtmlBlock :text="aiReason" inline wrap /></p>
+      <span v-if="reviewItem.metadata.answer_location_pending === true">作答位置待核对</span>
+      <span v-if="unlocatedCount">{{ unlocatedCount }} 个失分或待核步骤未定位笔迹</span>
     </div>
     <p v-if="draft.stepNotice" class="review-field-error">{{ draft.stepNotice }}</p>
     <div class="review-answer-sheet__decision" :class="{ 'review-answer-sheet__decision--steps': draft.stepScores }">
@@ -249,7 +265,7 @@ watch(
             <b>{{ stepNumber(index) }} <QuestionHtmlBlock :text="rubric?.points[index]?.core_goal || step.stepId" inline wrap /></b> /{{ step.maxScore }}
             <i v-if="stepNeedsReview(item, step).red" class="review-red-tag">{{ stepNeedsReview(item, step).label }}</i>
           </label>
-          <span class="review-step-cell__ai" :title="String(aiStepFor(item, step)?.reason ?? '')">
+          <span class="review-step-cell__ai" :title="displayStepEvidence(aiStepFor(item, step)?.reason)">
             <template v-if="typeof aiStepFor(item, step)?.score_awarded === 'number'">AI {{ aiStepFor(item, step)?.score_awarded }}/{{ step.maxScore }} {{ aiStepFor(item, step)?.score_awarded === step.maxScore ? '✓' : '✗' }}</template>
             <template v-else>AI 未评</template>
           </span>

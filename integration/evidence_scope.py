@@ -59,6 +59,7 @@ class EvidenceScopeResolver:
         *,
         scope: Mapping[str, Any],
         exam_scope: Mapping[str, Any],
+        evidence_sessions: set[int] | None = None,
     ) -> ResolvedEvidenceScope:
         from integration.data_generation import data_version_token
 
@@ -73,6 +74,8 @@ class EvidenceScopeResolver:
             volume_id = str(exam_scope.get("curriculum_volume_id") or "").strip()
             all_sessions = [item for item in all_sessions
                             if volume_id and item.get("curriculum_volume_id") == volume_id]
+        if evidence_sessions is not None:
+            all_sessions = [item for item in all_sessions if int(item["id"]) in evidence_sessions]
         sessions = self._resolve_sessions(all_sessions, exam_scope, warnings)
         all_students = [dict(item) for item in self.db.students.list_students()]
         score_profiles, history_ids, exam_positions = self._score_profiles(
@@ -221,7 +224,7 @@ class EvidenceScopeResolver:
         positions: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for session in sorted(selected_sessions, key=_session_order):
             session_id = int(session["id"])
-            results = self.db.results.get_session_results(session_id)
+            results = self.db.results.get_session_results(session_id, include_raw_json=False)
             participants = [
                 row for row in results if _number(row.get("total_score")) > 0
             ]
