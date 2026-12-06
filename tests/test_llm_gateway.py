@@ -344,7 +344,7 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
             padded_task = reopened.prepare("responses", {"input": "data:image/png;base64," + padded}, "TEST-padded-image")
             saved_prompt = Path(reopened.read(padded_task)["prompt_file"])
             saved_image = json.loads(saved_prompt.read_bytes())["input"]["local_image"]
-            assert (saved_prompt.parent / saved_image).read_bytes() == boundary_bytes
+            assert (saved_prompt.parent / saved_image).resolve(strict=True).read_bytes() == boundary_bytes
 
             # Simulate archived tasks from before the broker shared its images.
             legacy_prompt = json.dumps({**prompt, "input": {"local_image": "page.png"}}, ensure_ascii=False).encode()
@@ -362,7 +362,7 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
             for request_id, image_task, prompt_path in legacy_tasks:
                 assert not (prompt_path.parent / "page.png").exists()
                 reference = json.loads(prompt_path.read_bytes())["input"]["local_image"]
-                assert (prompt_path.parent / reference).read_bytes() == image_bytes
+                assert (prompt_path.parent / reference).resolve(strict=True).read_bytes() == image_bytes
                 assert reopened.prepare("responses", prompt, request_id) == image_task
                 assert (prompt_path.parent / "state.json").read_bytes() == legacy_states[image_task]
             assert maintain_assistant_images(assistant_data, restore=True, **backup)["status"] == "restored"

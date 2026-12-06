@@ -59,7 +59,11 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     student_id = papers[0]['student_id']
     store = PersonalReportStore(reports)
     store.save(sid, student_id, narrative=PERSONAL_NARRATIVE,
-               source={'student_name': 'TEST-saved-name', 'session_name': 'TEST-saved-exam'})
+               source={'student_name': 'TEST-saved-name', 'session_name': 'TEST-saved-exam'},
+               score_revision=db.reports.score_revisions(sid).get(student_id, 0))
+    states_url = f'/api/sessions/{sid}/personal-reports'
+    state = client.get(states_url).json()['students']
+    assert next(row for row in state if row['student_id'] == student_id)['status'] == 'current'
 
     # 掌握度每次渲染都读后台发布；学情肖像读发布行，渲染不做按时间的现算。
     from backend.reporting import analysis_report_exporter as exporter_module
@@ -107,8 +111,8 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     monkeypatch.setattr('backend.model_profiles.content_generation.resolve_content_generation_settings',
                         lambda: pytest.fail('读取和导出保存正文不得初始化模型配置'))
     before = {path: path.read_bytes() for path in reports.rglob('*.json')}
-    state = client.get(f'/api/sessions/{sid}/personal-reports').json()['students']
-    assert next(row for row in state if row['student_id'] == student_id)['status'] == 'current'
+    state = client.get(states_url).json()['students']
+    assert next(row for row in state if row['student_id'] == student_id)['status'] == 'stale'
     html = client.get(f'/api/sessions/{sid}/personal-reports/{student_id}/html')
     assert html.status_code == 200
     assert '选择题全对，基础扎实' in html.text
@@ -191,7 +195,7 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     store.save(sid, present_id, narrative=PERSONAL_NARRATIVE, generated_at="2000-01-01T00:00:00")
     historical_url = f'/api/students/{student_id}/personal-reports'
     historical = client.get(historical_url).json()['sessions']
-    assert next(report for report in historical if report['session_id'] == sid)['status'] == 'current'
+    assert next(report for report in historical if report['session_id'] == sid)['status'] == 'stale'
     with closing(sqlite3.connect(db.db_path)) as connection, connection:
         connection.execute(
             "UPDATE session_attendance SET source_reason='教师解除错误答卷关联', created_at='2099-01-01 00:00:00' "
