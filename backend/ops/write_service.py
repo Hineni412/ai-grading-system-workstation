@@ -27,7 +27,7 @@ from .database_validation import (
 )
 from .journal import OpsOperationBusy, OpsOperationJournal, OpsOperationNotFound
 from .lock import OpsLockBusy, OpsOperationLock
-from .incremental import materialized_backup
+from .incremental import open_backup_archive
 from .models import OpsInternalPlan, OpsOperation
 from .plan_store import OpsPlanStore
 
@@ -265,13 +265,13 @@ class OpsWriteService:
     def _preflight_restore(self, request: Any) -> OpsInternalPlan:
         filename = str(getattr(request, "backup_filename", "") or "")
         archive = self._controlled_backup(filename)
-        with materialized_backup(archive) as complete:
+        with open_backup_archive(archive) as backup:
             inspection = inspect_zip(
-                complete, policy=self.archive_policy,
+                backup, policy=self.archive_policy,
                 allowed_roots={"user_data", "config", "logs"},
             )
             validate_archive_databases(
-                complete, inspection, migration_dirs=self._database_migration_dirs(),
+                backup, inspection, migration_dirs=self._database_migration_dirs(),
             )
         database_count = sum(
             member.parts[:2] == ("user_data", "databases") and not member.is_dir
@@ -308,12 +308,12 @@ class OpsWriteService:
     def _preflight_transfer_import(self, request: Any) -> OpsInternalPlan:
         upload_id = str(getattr(request, "upload_id", "") or "").lower()
         archive = self._upload_path(upload_id)
-        with materialized_backup(archive, backups_dir=Path(self.paths.backups_dir)) as complete:
+        with open_backup_archive(archive, backups_dir=Path(self.paths.backups_dir)) as backup:
             inspection = inspect_zip(
-                complete, policy=self.archive_policy, allowed_roots={"user_data", "config"},
+                backup, policy=self.archive_policy, allowed_roots={"user_data", "config"},
             )
             validate_archive_databases(
-                complete, inspection, migration_dirs=self._database_migration_dirs(),
+                backup, inspection, migration_dirs=self._database_migration_dirs(),
             )
         summary = {
             "file_count": inspection.file_count,

@@ -7,6 +7,7 @@
 | 需要查什么 | 入口 | 使用范围 |
 |---|---|---|
 | 系统架构治理 | [工作记录与优化任务池](architecture-governance.md)、[决策与行为基线](architecture-governance-decisions.md)、[技术与重复实现清单](architecture-governance-inventory.md) | 查模块所有权、已选方案和下一批验证范围 |
+| 代理指令审计 | [文件清单、检查与消融结果](agent-instructions-audit-20261204.md) | 查已落实的自动检查、九次试验评分和最终取舍 |
 | 尚未完成的功能与验证 | [待办](open-items.md) | 当前未完成事项的集中入口 |
 | 桌面阅卷体验 | [逐页走查、实测结果与改进顺序](desktop-ux-audit-20261202.md) | 查工作台、弹窗和空状态的改动，以及成绩导入、总览、组卷和训练的后续验收 |
 | AI 提示词与调用链路优化 | [三轮实验诊断与分批方案](ai-prompt-experiment-diagnosis-and-plan-20261130.md)、[Terra high 全部 70 份首返对照](terra-high-70-case-comparison-20261130.md) | 比较交付、评分与复核、选词、耗时和费用，区分实验改动与正式设置 |

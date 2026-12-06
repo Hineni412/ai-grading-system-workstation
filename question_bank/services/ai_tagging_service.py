@@ -466,7 +466,7 @@ class AITaggingService:
         def receive(response, text):
             record = archive.receive(
                 operation_id, request_id, raw_text=text, model_name=str(getattr(response, "model", "") or self.model),
-                usage=usage_fields(response), latency_ms=0, provider_response=response,
+                usage=usage_fields(response), latency_ms=0, provider_response=response, include_input=False,
             )
             if archive.incomplete(record):
                 raise TaxonomySuggestionModelResponseError("AI 归并建议返回不完整")

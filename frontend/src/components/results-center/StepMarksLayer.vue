@@ -5,8 +5,6 @@ import { useResizeObserver } from '@vueuse/core'
 import { formatScore } from '../../lib/format'
 import { circledStep, sameEvidenceBox, type AnswerMark, type StepMark } from './step-marks'
 
-// 步骤框图层（D 样式）：框 + 编号徽标 + 短批注，坐标均为本图层框的 0–1 比例。
-// mark.box 由调用方映射到本帧坐标；null 表示不在此帧。
 const props = withDefaults(defineProps<{
   marks: StepMark[]
   answers?: AnswerMark[]
@@ -36,6 +34,7 @@ useResizeObserver(layerEl, () => {
 
 const CHIP_H = 22
 const BADGE = 20
+const FRAME_GAP = 5
 
 const overlap = (a: RectPx, b: RectPx) =>
   a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
@@ -55,7 +54,8 @@ function chipText(mark: StepMark): string {
 }
 
 function markTitle(mark: StepMark): string {
-  return [mark.labelPrefix, mark.fullText || mark.brief || mark.goal || chipText(mark)].filter(Boolean).join(' ')
+  return [mark.labelPrefix, `第 ${mark.index} 步`, mark.teacherOverride ? '教师' : '',
+    mark.fullText || mark.brief || mark.goal || chipText(mark)].filter(Boolean).join(' ')
 }
 
 // 估算批注条宽度（px）：去掉 latex 记号按字符宽估，封顶 240。
@@ -67,81 +67,61 @@ function estimateChipWidth(text: string): number {
   return Math.min(Math.max(width, 30), 240)
 }
 
-interface Placed {
-  mark: StepMark
-  box: RectPx
-  badge: RectPx
-  chip: RectPx
-  text: string
-}
-
-const placed = computed<Placed[]>(() => {
-  const W = imgSize.value.w
-  const H = imgSize.value.h
-  if (W <= 0 || H <= 0) return []
-  const boxed = props.marks.filter((m) => m.box !== null)
-  const toPx = (r: { x: number; y: number; w: number; h: number }): RectPx =>
-    ({ x: r.x * W, y: r.y * H, w: r.w * W, h: r.h * H })
-  const boxes = boxed.map((m) => toPx(m.box!))
-  // 编号徽标贴框左上角外侧；贴图边缘时收回框内。
-  const badges = boxes.map((b) => {
-    const inside = b.x - BADGE / 2 < 0 || b.y - BADGE / 2 < 0
-    return {
-      x: inside ? b.x + 3 : b.x - BADGE / 2,
-      y: inside ? b.y + 3 : b.y - BADGE / 2,
-      w: BADGE,
-      h: BADGE,
-    }
-  })
-  const taken: RectPx[] = [...badges]
-  return boxed.map((mark, i) => {
-    const box = boxes[i]!
-    const text = [mark.labelPrefix, chipText(mark)].filter(Boolean).join(' ')
-    const chipW = estimateChipWidth(text)
-    const candidates: RectPx[] = [
-      { x: box.x + box.w + 6, y: box.y + 1, w: chipW, h: CHIP_H },
-      { x: box.x + box.w - chipW, y: box.y - CHIP_H - 4, w: chipW, h: CHIP_H },
-      { x: box.x, y: box.y + box.h + 4, w: chipW, h: CHIP_H },
-      { x: box.x + box.w - chipW - 4, y: box.y + 4, w: chipW, h: CHIP_H },
-    ]
-    const insideImage = (c: RectPx) => c.x >= 0 && c.y >= 0 && c.x + c.w <= W && c.y + c.h <= H
-    const free = (c: RectPx) => !taken.some((p) => overlap(c, p))
-    const freeOfBoxes = (c: RectPx) => !boxes.some((b, j) => j !== i && overlap(c, b))
-    let chip = candidates.find((c) => insideImage(c) && free(c) && freeOfBoxes(c))
-      ?? candidates.find((c) => insideImage(c) && free(c))
-    if (!chip) {
-      chip = { ...candidates[0]! }
-      while (!free(chip) && chip.y + CHIP_H + 4 < H) chip.y += CHIP_H + 4
-    }
-    taken.push(chip)
-    return { mark, box, badge: badges[i]!, chip, text }
-  })
-})
-
 const pxStyle = (r: RectPx) => ({
   left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px`,
 })
 
-const placedAnswers = computed(() => {
-  const { w, h } = imgSize.value
-  if (w <= 0 || h <= 0) return []
-  const labels = new Set<string>()
-  return props.answers.flatMap(mark => {
-    if (mark.kind === 'ink' && props.marks.some(step => step.box && sameEvidenceBox(mark.box, step.box))) return []
-    const box = { x: mark.box.x * w, y: mark.box.y * h, w: mark.box.w * w, h: mark.box.h * h }
-    const width = Math.min(estimateChipWidth(mark.label), w)
-    const preferredX = mark.kind === 'area' ? box.x + box.w - width - 4 : box.x + box.w + 5
-    const preferredY = mark.kind === 'area' ? box.y + 4 : box.y - CHIP_H - 3
-    const label = {
-      x: Math.max(0, Math.min(w - width, preferredX)),
-      y: Math.max(0, Math.min(h - CHIP_H, preferredY)),
-      w: width,
-      h: CHIP_H,
-    }
-    const showLabel = !labels.has(mark.label)
-    labels.add(mark.label)
-    return [{ mark, box, label, showLabel }]
+const placed = computed(() => {
+  const { w: width, h: height } = imgSize.value
+  if (width <= 0 || height <= 0) return { steps: [], answers: [] }
+  const toPx = (box: RectPx): RectPx => ({
+    x: box.x * width, y: box.y * height, w: box.w * width, h: box.h * height,
   })
+  const steps = props.marks.flatMap(mark => mark.box ? [{ mark, box: toPx(mark.box) }] : [])
+  const answers = props.answers
+    .filter(mark => mark.kind !== 'ink' || !props.marks.some(step => step.box && sameEvidenceBox(mark.box, step.box)))
+    .map(mark => ({ mark, box: toPx(mark.box) }))
+  const taken = [...steps, ...answers].map(({ box }) => ({
+    x: box.x - FRAME_GAP, y: box.y - FRAME_GAP, w: box.w + 2 * FRAME_GAP, h: box.h + 2 * FRAME_GAP,
+  }))
+
+  function placeLabel(box: RectPx, w: number, h: number): RectPx | undefined {
+    if (w > width || h > height) return undefined
+    const gap = FRAME_GAP + 3
+    const top = Math.min(box.y, height - h)
+    const left = Math.min(box.x, width - w)
+    const right = Math.max(0, Math.min(box.x + box.w - w, width - w))
+    const above = box.y - gap - h
+    const below = box.y + box.h + gap
+    const spots = [
+      { x: box.x + box.w + gap, y: top, w, h },
+      { x: box.x - gap - w, y: top, w, h },
+      { x: left, y: above, w, h },
+      { x: right, y: above, w, h },
+      { x: left, y: below, w, h },
+      { x: right, y: below, w, h },
+    ]
+    const spot = spots.find(r => r.x >= 0 && r.y >= 0 && r.x + w <= width && r.y + h <= height
+      && !taken.some(other => overlap(r, other)))
+    if (spot) taken.push(spot)
+    return spot
+  }
+
+  const labels = new Set<string>()
+  return {
+    steps: steps.map(step => {
+      const { mark, box } = step
+      const text = [mark.labelPrefix, chipText(mark)].filter(Boolean).join(' ')
+      const chip = placeLabel(box, estimateChipWidth(text) + BADGE + (mark.teacherOverride ? 32 : 0), CHIP_H)
+      return { ...step, label: chip ?? placeLabel(box, BADGE, BADGE), text: chip ? text : '' }
+    }),
+    answers: answers.map(answer => {
+      const { mark, box } = answer
+      const label = labels.has(mark.label) ? undefined : placeLabel(box, estimateChipWidth(mark.label), CHIP_H)
+      if (label) labels.add(mark.label)
+      return { ...answer, label }
+    }),
+  }
 })
 
 const isActive = (key: string) => props.activeKey === key
@@ -154,12 +134,12 @@ const onHover = (key: string | null) => {
 </script>
 
 <template>
-  <div ref="layerEl" class="smp-layer">
-    <template v-for="(answer, index) in placedAnswers" :key="index">
-      <div class="smp-answer-box" :data-kind="answer.mark.kind" :data-tone="answer.mark.tone" :style="pxStyle(answer.box)" aria-hidden="true" />
-      <span v-if="answer.showLabel" class="smp-answer-label" :data-tone="answer.mark.tone" :style="pxStyle(answer.label)" :title="answer.mark.label">{{ answer.mark.label }}</span>
+  <div ref="layerEl" class="smp-layer" :style="{ '--smp-frame-gap': `${FRAME_GAP}px` }">
+    <template v-for="(answer, index) in placed.answers" :key="index">
+      <div class="smp-answer-box" :data-kind="answer.mark.kind" :data-tone="answer.mark.tone" :style="pxStyle(answer.box)" role="img" :aria-label="answer.mark.label" />
+      <span v-if="answer.label" class="smp-answer-label" :data-tone="answer.mark.tone" :style="pxStyle(answer.label)" aria-hidden="true">{{ answer.mark.label }}</span>
     </template>
-    <template v-for="p in placed" :key="p.mark.key">
+    <template v-for="p in placed.steps" :key="p.mark.key">
       <button
         type="button"
         class="smp-box"
@@ -169,29 +149,29 @@ const onHover = (key: string | null) => {
         }]"
         :style="pxStyle(p.box)"
         :title="markTitle(p.mark)"
+        :aria-label="markTitle(p.mark)"
+        :tabindex="interactive ? 0 : -1"
+        @click.stop="onSelect(p.mark.key)"
+        @mouseenter="onHover(p.mark.key)"
+        @mouseleave="onHover(null)"
+      />
+      <button
+        v-if="p.label"
+        type="button"
+        class="smp-label"
+        :class="[`is-${p.mark.tone}`, { 'smp-label--number': !p.text }]"
+        :style="pxStyle(p.label)"
+        :title="markTitle(p.mark)"
+        :aria-label="markTitle(p.mark)"
         :tabindex="interactive ? 0 : -1"
         @click.stop="onSelect(p.mark.key)"
         @mouseenter="onHover(p.mark.key)"
         @mouseleave="onHover(null)"
       >
-        <i v-if="p.mark.teacherOverride" class="smp-tag smp-tag--teacher">教师</i>
+        <span class="smp-label__number">{{ p.text ? circledStep(p.mark.index) : p.mark.index }}</span>
+        <span v-if="p.text" class="smp-label__text">{{ p.text }}</span>
+        <i v-if="p.text && p.mark.teacherOverride" class="smp-tag">教师</i>
       </button>
-      <span
-        class="smp-badge"
-        :class="`is-${p.mark.tone}`"
-        :style="pxStyle(p.badge)"
-      >{{ p.mark.index }}</span>
-      <button
-        type="button"
-        class="smp-label"
-        :class="`is-${p.mark.tone}`"
-        :style="pxStyle(p.chip)"
-        :title="markTitle(p.mark)"
-        :tabindex="interactive ? 0 : -1"
-        @click.stop="onSelect(p.mark.key)"
-        @mouseenter="onHover(p.mark.key)"
-        @mouseleave="onHover(null)"
-      >{{ p.text }}<i v-if="p.mark.teacherOverride" class="smp-tag smp-tag--teacher-inline">教师</i></button>
     </template>
     <div v-if="unlocated.length" class="smp-unlocated">
       未定位笔迹
@@ -223,17 +203,25 @@ const onHover = (key: string | null) => {
   --answer-mark-color: var(--primary);
   position: absolute;
   box-sizing: border-box;
-  border: 2px solid var(--answer-mark-color);
-  border-radius: 4px;
 }
-.smp-answer-box[data-kind='area'], .smp-answer-box[data-kind='question'] { border-style: dashed; }
+.smp-box::before,
+.smp-answer-box::before {
+  position: absolute;
+  inset: calc(-1 * var(--smp-frame-gap));
+  border: 1px solid var(--answer-mark-color);
+  border-radius: 4px;
+  content: '';
+  pointer-events: none;
+}
+.smp-answer-box[data-kind='area']::before, .smp-answer-box[data-kind='question']::before { border-style: dashed; }
 .smp-answer-box[data-tone='success'], .smp-answer-label[data-tone='success'] { --answer-mark-color: var(--color-success); }
 .smp-answer-box[data-tone='danger'], .smp-answer-label[data-tone='danger'] { --answer-mark-color: var(--color-danger); }
 .smp-answer-box[data-tone='warning'], .smp-answer-label[data-tone='warning'] { --answer-mark-color: var(--color-warning); }
 .smp-answer-label {
   padding: 0 6px;
   overflow: hidden;
-  border-width: 1px;
+  border: 1px solid var(--answer-mark-color);
+  border-radius: 4px;
   background: var(--card);
   color: var(--color-text-primary);
   font-size: var(--font-size-caption);
@@ -241,21 +229,27 @@ const onHover = (key: string | null) => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.smp-box,
+.smp-label {
+  min-height: 0;
+}
 .smp-box {
   position: absolute;
   box-sizing: border-box;
   display: block;
   padding: 0;
-  border: 2px solid transparent;
-  border-radius: 3px;
+  border: 0;
   background: transparent;
   pointer-events: auto;
   cursor: default;
 }
-.smp-box.is-success { border-color: var(--color-success); }
-.smp-box.is-danger { border-color: var(--color-danger); }
-.smp-box.is-warning { border-color: var(--color-warning); border-style: dashed; }
-.smp-box.is-active { border-width: 4px; z-index: 2; }
+.smp-box.is-success { --answer-mark-color: var(--color-success); }
+.smp-box.is-danger { --answer-mark-color: var(--color-danger); }
+.smp-box.is-warning { --answer-mark-color: var(--color-warning); }
+.smp-box.is-warning::before { border-style: dashed; }
+.smp-box.is-active { z-index: 2; }
+.smp-box.is-active::before { border-width: 2px; }
+.smp-box:focus-visible { outline-offset: var(--smp-frame-gap); }
 .smp-box.is-faded { opacity: 0.28; }
 .smp-badge {
   position: absolute;
@@ -286,7 +280,7 @@ const onHover = (key: string | null) => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 0 7px;
+  padding: 0 5px;
   border: 1px solid;
   border-radius: 4px;
   overflow: hidden;
@@ -294,10 +288,12 @@ const onHover = (key: string | null) => {
   line-height: 1;
   text-align: start;
   white-space: nowrap;
-  text-overflow: ellipsis;
   pointer-events: auto;
   cursor: default;
 }
+.smp-label--number { justify-content: center; padding: 0; border-radius: 50%; }
+.smp-label__number { font-weight: var(--font-weight-semibold); flex: none; }
+.smp-label__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .smp-label.is-success {
   border-color: var(--color-success);
   background: color-mix(in srgb, var(--color-success) 88%, black);
@@ -321,15 +317,7 @@ const onHover = (key: string | null) => {
   font-size: var(--font-size-caption);
   font-style: normal;
   font-weight: var(--font-weight-medium);
-}
-.smp-tag--teacher {
-  position: absolute;
-  top: -10px;
-  right: -6px;
-  background: var(--primary);
-  color: var(--card);
-}
-.smp-tag--teacher-inline {
+  flex: none;
   background: var(--primary);
   color: var(--card);
 }

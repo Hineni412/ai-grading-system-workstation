@@ -782,6 +782,31 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         )
     )
 
+    from question_bank.training_submissions import module as submissions
+
+    decode = submissions._decode_upload
+    decoded_pages = 0
+
+    def truncated_upload(content, media_type):
+        nonlocal decoded_pages
+        for image in decode(content, media_type):
+            decoded_pages += 1
+            yield image
+        raise submissions.InvalidSubmissionUpload("synthetic late page failure")
+
+    pdf_upload = replace(
+        training_submissions__upload(token="f", revision=batch["revision"]),
+        filename="scan.pdf",
+        media_type="application/pdf",
+    )
+    with monkeypatch.context() as patches:
+        patches.setattr(submissions, "_decode_upload", truncated_upload)
+        with pytest.raises(submissions.InvalidSubmissionUpload, match="late page failure"):
+            module.ingest(batch["batch_id"], pdf_upload, BytesIO(original_pdf))
+    assert decoded_pages == len(pages)
+    assert module.get_batch(batch["batch_id"]) == batch
+    assert not list(module.artifact_root.rglob("*.png"))
+
     # A proportional top/left crop keeps the A4 aspect and the entire footer QR.
     first_page = cv2.imdecode(numpy.frombuffer(pages[0], numpy.uint8), cv2.IMREAD_COLOR)
     height, width = first_page.shape[:2]

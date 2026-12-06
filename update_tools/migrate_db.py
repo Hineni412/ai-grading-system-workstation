@@ -93,6 +93,7 @@ _DROP_TABLE_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _APPROVED_TABLE_REBUILDS = {
+    "067_compact_evidence_link_groups": frozenset({"evidence_point_knowledge_links"}),
     "049_deduplicate_recommendation_drafts": frozenset(
         {"personalized_recommendation_drafts", "personalized_recommendation_events"}
     ),
@@ -197,6 +198,10 @@ _DUPLICATE_COLUMN_RE = re.compile(r"duplicate column name", re.IGNORECASE)
 _PAPER_REVIEW_REVISION_TRIGGER = """CREATE TRIGGER paper_review_training_revision_insert BEFORE INSERT ON paper_review_training_revisions BEGIN
     DELETE FROM paper_review_training_revisions WHERE scope=NEW.scope AND occurred_us>=NEW.occurred_us;
 END;"""
+_EVIDENCE_LINK_GROUP_PRUNE_TRIGGER = """CREATE TRIGGER evidence_link_groups_prune AFTER DELETE ON evidence_point_knowledge_links
+WHEN NOT EXISTS (SELECT 1 FROM evidence_point_knowledge_links WHERE group_id = OLD.group_id) BEGIN
+    DELETE FROM evidence_link_groups WHERE group_id = OLD.group_id;
+END;"""
 
 
 def _check_destructive(migration: "MigrationFile") -> list[str]:
@@ -208,6 +213,8 @@ def _check_destructive(migration: "MigrationFile") -> list[str]:
     if migration.name == "065_paper_review_sources" and clean.count(_PAPER_REVIEW_REVISION_TRIGGER) == 1:
         # This definition only compacts the newly created revision index on later writes.
         clean = clean.replace(_PAPER_REVIEW_REVISION_TRIGGER, "", 1)
+    if migration.name == "067_compact_evidence_link_groups" and clean.count(_EVIDENCE_LINK_GROUP_PRUNE_TRIGGER) == 1:
+        clean = clean.replace(_EVIDENCE_LINK_GROUP_PRUNE_TRIGGER, "", 1)
     approved_rebuild_targets = _APPROVED_TABLE_REBUILDS.get(migration.name)
     approved_drop_targets = _APPROVED_TABLE_DROPS.get(migration.name)
     approved_targets = approved_rebuild_targets or approved_drop_targets

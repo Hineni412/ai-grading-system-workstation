@@ -68,8 +68,8 @@ _LEADING_SCORE = re.compile(r"^[（(]\s*(\d+)\s*分\s*[）)]")
 # Whole-result cache for the diagnosis, recent originals and selection rules.
 _ASSISTANT_CACHE = ResultCache(limit=16)
 _EXAM_QUESTIONS_CACHE = ResultCache(limit=8)
-_PUBLISHED_EXAM_BASIS = "assembly-exam-basis-v1"
-_PUBLISHED_DEFAULT_CANDIDATES = "assembly-default-candidates-v1"
+_PUBLISHED_EXAM_BASIS = "assembly-exam-basis-v2"
+_PUBLISHED_DEFAULT_CANDIDATES = "assembly-default-candidates-v3"
 _DEFAULT_ASSEMBLY_SELECTION = (1, 8, 3, "handout")
 
 
@@ -118,10 +118,15 @@ def _candidate_data_version(db_path, *, purpose, recent_activity_count):
     return data_version_token(db_path, *domains) or commit_generation(db_path)
 
 
-def _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys):
+def _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys, source_exam_item=None):
     minimum, maximum, recent, purpose = selection
-    return (diagnosis_key, uploaded, data_version, (float(minimum), float(maximum), recent, purpose),
-            None if target_keys is None else tuple(target_keys))
+    conditions = (diagnosis_key, uploaded, data_version, (float(minimum), float(maximum), recent, purpose),
+                  None if target_keys is None else tuple(target_keys))
+    return conditions if source_exam_item is None else (*conditions, source_exam_item)
+
+
+def _attempted_loss_order(question):
+    return (-question.get("attempted_loss_student_count", 0), -question["session_id"], question["question_id"])
 
 
 def _default_candidates_key(classes):
@@ -157,6 +162,8 @@ def get_assistant_candidates(
             chapter_id=body.chapter_id,
             teaching_progress_chapter_id=body.teaching_progress_chapter_id,
             target_keys=body.target_keys,
+            source_exam_item=(body.source_exam_item.session_id, body.source_exam_item.question_id)
+            if body.source_exam_item else None,
             question_type=body.question_type,
             difficulty_min=body.difficulty_min,
             difficulty_max=body.difficulty_max,
@@ -188,6 +195,7 @@ def compute_assistant_candidates(
     chapter_id: str = "",
     teaching_progress_chapter_id: str = "",
     target_keys: list[str] | None = None,
+    source_exam_item: tuple[int, str] | None = None,
     question_type: str = "",
     difficulty_min: float = 1,
     difficulty_max: float = 8,
@@ -219,6 +227,8 @@ def compute_assistant_candidates(
             mastery = published(diagnosis) if callable(published) else None
         else:
             diagnosis, mastery = prepared
+        if source_exam_item is not None and isinstance(diagnosis_service, DiagnosisProfileService):
+            diagnosis = diagnosis_service.with_assembly_exam_steps(diagnosis, source_exam_item)
         graded_activities = diagnosis_service.graded_activities(
             [str(item["student_id"]) for item in diagnosis.get("students", [])]
         )
@@ -228,6 +238,7 @@ def compute_assistant_candidates(
             volume_id=curriculum_volume_id, chapter_id=chapter_id,
             teaching_progress_chapter_id=teaching_progress_chapter_id,
             target_keys=target_keys, question_type=question_type,
+            source_exam_item=source_exam_item,
             difficulty_min=difficulty_min, difficulty_max=difficulty_max,
             # Shared evaluation already excludes the same recent-original union.
             excluded_question_ids=set(),
@@ -249,7 +260,7 @@ def compute_assistant_candidates(
     selection = (difficulty_min, difficulty_max, recent_activity_count, purpose)
     data_version = _candidate_data_version(read_service.db_path, purpose=purpose,
                                            recent_activity_count=recent_activity_count)
-    conditions = _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys)
+    conditions = _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys, source_exam_item)
     if (isinstance(diagnosis_service, DiagnosisProfileService)
             and not (session_ids or chapter_id or teaching_progress_chapter_id or question_type)
             and selection == _DEFAULT_ASSEMBLY_SELECTION and target_keys):
@@ -310,9 +321,9 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
     scopes = [roster, *([name] for name in roster)] if len(roster) > 1 else [roster]
     for classes in scopes:
         # The pane still chooses the target. A row is read only for a matching target and rules.
-        first = min(((question["class_rate"], skill["key"])
+        first = min(((_attempted_loss_order(question), skill["key"], question["session_id"], question["question_id"])
                      for exam in basis.view(classes)["exams"] for question in exam["questions"]
-                     if question["class_rate"] < 0.7
+                     if question["class_rate"] <= 0.7
                      for skill in question["skills"] if skill["in_volume"]), default=None)
         if first is None:
             continue
@@ -320,6 +331,7 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
         diagnosis = service.read_semester_profile(
             scope=scope, exam_scope=exam_scope, include_unobserved=False, prepared=(profile, mastery))
         target_keys = [first[1]]
+        source_exam_item = (first[2], first[3])
         members = {str(student["student_id"]) for student in diagnosis["students"]}
         selected_values = {key: value for key, value in mastery.items()
                            if key[0] in members and key[1] == first[1]}
@@ -327,12 +339,14 @@ def semester_assembly_responses(service: DiagnosisProfileService, volume: str, *
             result = compute_assistant_candidates(
                 diagnosis_service=service, read_service=read_service, recommendations=recommendations,
                 class_ids=classes, curriculum_volume_id=volume, target_keys=target_keys,
+                source_exam_item=source_exam_item,
                 difficulty_min=difficulty_min, difficulty_max=difficulty_max,
                 recent_activity_count=recent_activity_count, purpose=purpose, prepared=(diagnosis, selected_values),
             )
         except (ValueError, PersonalizedRecommendationError):
             continue
-        key = _candidate_conditions(("publication", revision), (), version, _DEFAULT_ASSEMBLY_SELECTION, target_keys)
+        key = _candidate_conditions(("publication", revision), (), version, _DEFAULT_ASSEMBLY_SELECTION,
+                                    target_keys, source_exam_item)
         yield (_default_candidates_key(classes), json.dumps(key), pickle.dumps(result, pickle.HIGHEST_PROTOCOL))
 
 
@@ -392,9 +406,16 @@ def quick_draft(
     evidence = diagnosis_service.assembly_exam_questions(
         class_ids=sorted({str(item) for item in body.class_ids}),
         volume_id=body.curriculum_volume_id)
-    questions = [q for e in evidence['exams'] if not body.session_ids or e['session_id'] in body.session_ids
-                 for q in e['questions'] if q['class_rate'] is not None and (body.threshold == 100 or q['class_rate'] < body.threshold / 100)]
-    if body.sort == 'loss':
+    scored_questions = [q for e in evidence['exams'] if not body.session_ids or e['session_id'] in body.session_ids
+                        for q in e['questions'] if q['class_rate'] is not None]
+    if body.score_rate_range is None:
+        questions = [q for q in scored_questions if body.threshold == 100 or q['class_rate'] < body.threshold / 100]
+    else:
+        minimum, maximum = (bound / 100 for bound in body.score_rate_range)
+        questions = [q for q in scored_questions if minimum <= q['class_rate'] <= maximum]
+    if body.sort == 'attempted_loss':
+        questions.sort(key=_attempted_loss_order)
+    elif body.sort == 'loss':
         questions.sort(key=lambda q: (q['class_rate'], q['key']))
     selected = list(dict.fromkeys(body.question_ids))
     descriptors, _, _ = recommendations._source_snapshot(question_ids=selected) if selected else ([], [], '')

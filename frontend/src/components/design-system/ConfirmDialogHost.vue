@@ -51,10 +51,10 @@ function onCancel() {
         <AlertDialogDescription v-if="confirmRequest.message" class="app-confirm__message">
           {{ confirmRequest.message }}
         </AlertDialogDescription>
-        <label v-if="confirmRequest.option" class="app-confirm__option">
-          <input type="checkbox" :checked="confirmRequest.option.checked"
-            @change="confirmRequest.option.onChange(($event.target as HTMLInputElement).checked)" />
-          {{ confirmRequest.option.label }}
+        <label v-for="option in confirmRequest.options" :key="option.label" class="app-confirm__option">
+          <input type="checkbox" :checked="option.checked"
+            @change="option.onChange(($event.target as HTMLInputElement).checked)" />
+          {{ option.label }}
         </label>
         <footer class="app-confirm__footer">
           <AppButton v-if="!isAlert" ref="cancelButton" variant="secondary" @click="onCancel">{{ confirmRequest.cancelLabel }}</AppButton>

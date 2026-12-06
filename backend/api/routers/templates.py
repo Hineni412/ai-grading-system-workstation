@@ -12,7 +12,6 @@ from backend.answer_regions.answer_region_commit_service import (
     AnswerRegionCommitResult,
     AnswerRegionCommitService,
 )
-from backend.answer_regions.answer_region_auto_proposal import propose_answer_regions
 from backend.answer_regions.answer_region_draft_service import (
     AnswerRegionDraftService,
     DraftLoadResult,
@@ -393,6 +392,8 @@ def get_answer_region_auto_proposal(
         *_stored_template_paths(template)
     )
     try:
+        from backend.answer_regions.answer_region_auto_proposal import propose_answer_regions
+
         proposal = propose_answer_regions(
             {"front": front, "back": back}, _question_binding_catalog(session, session_dir, db),
         )

@@ -1,20 +1,25 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Check, ChevronRight } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
-import StatusBadge, { type StatusTone } from '../design-system/StatusBadge.vue'
 import type { RecentSessionSummary } from '../../api/workbench'
 import { formatSessionDate } from '../../lib/session-date'
-import { examStatusLabel, examStatusTone } from '../../lib/session-status'
-import type { SessionSummary } from '../../api/sessions'
+import { examStatusLabel } from '../../lib/session-status'
 import type { ResourceState } from '../../stores/workbench'
-import { gradingAllowsCompletion, overviewReadIssue } from './workbench-home'
+import { gradingAllowsCompletion, overviewReadIssue, recentExamActions } from './workbench-home'
 const props = defineProps<{ items: RecentSessionSummary[]; sessionId: number | null; state: ResourceState }>()
-defineEmits<{ select: [id: number, results: boolean]; retry: [] }>()
+defineEmits<{ select: [id: number, path?: string]; retry: [] }>()
 const notice = computed(() => overviewReadIssue(props.state, '最近考试'))
-function tone(session: SessionSummary): StatusTone {
-  const status = examStatusTone(session)
-  return status === 'done' ? 'success' : status === 'danger' ? 'danger' : status === 'run' ? 'info' : 'neutral'
-}
+const rows = computed(() => props.items.map(item => {
+  const { session, progress, review } = item
+  const actions = recentExamActions(item)
+  const done = !actions.length && progress.total_papers > 0
+    && gradingAllowsCompletion(session.grading_state ?? session.status)
+    && progress.graded_papers === progress.matched_papers
+    && progress.unmatched_papers === 0 && progress.scan_issue_students === 0 && review.item_count === 0
+  const showProgress = !actions.length && progress.matched_papers > progress.graded_papers
+  return { item, actions, done, showProgress }
+}))
 </script>
 <template>
   <section class="workbench-panel workbench-recent" aria-labelledby="workbench-recent-title">
@@ -26,35 +31,38 @@ function tone(session: SessionSummary): StatusTone {
     <p v-else-if="!items.length && !notice" class="workbench-quiet">当前范围还没有考试记录</p>
     <table v-else-if="items.length" class="app-table workbench-exams-table">
       <thead><tr><th scope="col">考试</th><th scope="col">创建日期</th><th scope="col" class="is-num">答卷</th><th scope="col">进度</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
-      <tbody><tr v-for="item in items" :key="item.session.id" :class="{ 'is-current': item.session.id === sessionId }">
-        <td class="workbench-exams-name"><button class="app-text-action" type="button" :title="item.session.name" @click="$emit('select', item.session.id, false)">{{ item.session.name }}</button></td>
-        <td>{{ formatSessionDate(item.session.created_at) || '日期未知' }}</td><td class="is-num">{{ item.progress.total_papers }} 份</td>
-        <td><div class="workbench-prog-cell">
-          <template v-if="item.progress.total_papers === 0">
-            <span class="workbench-prog-none">—</span>
-            <StatusBadge :tone="tone(item.session)" :label="examStatusLabel(item.session)" />
-          </template>
-          <span v-else-if="gradingAllowsCompletion(item.session.grading_state ?? item.session.status)
-            && item.progress.graded_papers === item.progress.matched_papers
-            && item.progress.unmatched_papers === 0 && item.progress.scan_issue_students === 0
-            && item.review.item_count === 0" class="workbench-prog-ok">
-            ✓ {{ item.progress.discarded_papers ? `${item.progress.graded_papers} 份已完成` : '已完成' }}
+      <tbody><tr v-for="{ item, actions, done, showProgress } in rows" :key="item.session.id">
+        <td class="workbench-exams-name">
+          <button type="button" :title="item.session.name" :aria-current="item.session.id === sessionId ? 'true' : undefined"
+            @click="$emit('select', item.session.id)">{{ item.session.name }}</button>
+        </td>
+        <td class="workbench-exam-date">{{ formatSessionDate(item.session.created_at) || '日期未知' }}</td>
+        <td class="is-num">{{ item.progress.total_papers }} 份</td>
+        <td>
+          <div v-for="action in actions" :key="action.stage" class="workbench-exam-task">
+            <span>{{ action.fact }}</span>
+            <AppButton variant="ghost" size="small"
+              @click="$emit('select', item.session.id, `/sessions/${item.session.id}/grading-run?stage=${action.stage}`)">
+              {{ action.label }} <ChevronRight :size="13" aria-hidden="true" />
+            </AppButton>
+          </div>
+          <span v-if="done" class="workbench-prog-ok">
+            <Check :size="15" aria-hidden="true" />
+            {{ item.progress.discarded_papers ? `${item.progress.graded_papers} 份已完成` : '已完成' }}
           </span>
-          <template v-else>
-            <span class="workbench-table-progress">
-              <span class="workbench-bar" aria-hidden="true"><i :style="{ width: `${item.progress.matched_papers ? Math.min(100, item.progress.graded_papers / item.progress.matched_papers * 100) : 0}%` }" /></span>
-              <span v-if="item.session.kind === 'scan'">已批改 {{ item.progress.graded_papers }}/{{ item.progress.matched_papers }} 份已匹配答卷</span>
-              <span v-else>{{ item.progress.graded_papers }}/{{ item.progress.matched_papers }}</span>
-            </span>
-            <StatusBadge :tone="tone(item.session)" :label="examStatusLabel(item.session)" />
-          </template>
-          <StatusBadge v-if="item.session.kind === 'scan' && item.progress.unmatched_papers > 0"
-            tone="warning" :label="`${item.progress.unmatched_papers} 份未匹配`" />
-          <StatusBadge v-if="item.session.kind === 'scan' && item.progress.discarded_papers > 0"
-            tone="neutral" :label="`${item.progress.discarded_papers} 份已弃用`" />
-          <StatusBadge v-if="item.review.item_count > 0" tone="warning" :label="`待复核 ${item.review.item_count}`" />
-        </div></td>
-        <td><AppButton variant="ghost" @click="$emit('select', item.session.id, true)">看成绩</AppButton></td>
+          <span v-else-if="!actions.length" class="workbench-exam-state">{{ examStatusLabel(item.session) }}</span>
+          <span v-if="showProgress" class="workbench-table-progress">
+            <span class="workbench-bar" aria-hidden="true"><i :style="{ width: `${item.progress.graded_papers / item.progress.matched_papers * 100}%` }" /></span>
+            {{ item.progress.graded_papers }}/{{ item.progress.matched_papers }} 份已批改
+          </span>
+          <span v-if="item.session.kind === 'scan' && item.progress.discarded_papers > 0"
+            class="workbench-exam-note">{{ item.progress.discarded_papers }} 份已弃用</span>
+          <span v-if="item.session.kind === 'zhixue_import' && item.review.item_count > 0"
+            class="workbench-exam-note">{{ item.review.item_count }} 项待复核</span>
+        </td>
+        <td class="workbench-exam-result">
+          <AppButton variant="ghost" size="small" @click="$emit('select', item.session.id, '/results')">看成绩</AppButton>
+        </td>
       </tr></tbody>
     </table>
   </section>

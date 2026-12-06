@@ -326,19 +326,21 @@ def _task_family(context: str, target: str, observable: str) -> str:
 def point_task_matches(goal: Mapping[str, Any], candidate: Mapping[str, Any], mode: str) -> bool:
     """A positive result means this criterion requires the requested response."""
     actual = point_task(candidate)
-    if goal.get("action") == "state_condition" and mode not in {"process_required", "short_answer_points"}:
+    goal_action = goal.get("action")
+    if goal_action == "state_condition" and mode not in {"process_required", "short_answer_points"}:
         return False
-    if goal.get("action") in {"prove", "construct"} and mode != "process_required":
+    if goal_action in {"prove", "construct"} and mode != "process_required":
         return False
-    if goal.get("action") and goal.get("family"):
-        if goal["action"] != actual["action"] or goal["family"] != actual["family"]:
+    if goal_action and goal.get("family"):
+        skills = {key for key in goal.get("task_terms", []) if key.startswith("sk_")}
+        same_step = bool(skills.intersection(actual["task_terms"]))
+        equivalent_calculation = same_step and {goal_action, actual["action"]} == {"simplify", "compute"}
+        if goal["family"] != actual["family"] or (goal_action != actual["action"] and not equivalent_calculation):
             return False
         if not set(goal.get("operations", [])).issubset(actual["operations"]):
             return False
-        if goal["family"] in {"radical", "fraction", "equation", "polynomial", "probability", "statistics"}:
-            skills = {key for key in goal.get("task_terms", []) if key.startswith("sk_")}
-            if not skills.intersection(actual.get("task_terms", [])):
-                return bool(goal.get("target") == actual["target"] and goal.get("observable") == actual["observable"])
+        if goal["family"] in {"radical", "fraction", "equation", "polynomial", "probability", "statistics"} and not same_step:
+            return bool(goal.get("target") == actual["target"] and goal.get("observable") == actual["observable"])
         return True
     # Literal unknown obligations remain usable only when both descriptions
     # agree. Fine-term/type overlap cannot replace observable task evidence.

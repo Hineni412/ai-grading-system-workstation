@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 from backend.api.schemas.training import RecommendationRulesRequest
@@ -109,6 +109,11 @@ class AssemblyRecordDeleteResponse(_AssemblyModel):
     deleted: bool
 
 
+class AssemblyExamItemRef(_AssemblyModel):
+    session_id: int = Field(gt=0)
+    question_id: str = Field(min_length=1, max_length=100)
+
+
 class AssemblyAssistantRequest(_AssemblyModel):
     class_id: str = Field(default="", max_length=100)
     class_ids: list[str] = Field(default_factory=list, max_length=100)
@@ -118,6 +123,7 @@ class AssemblyAssistantRequest(_AssemblyModel):
     chapter_id: str = Field(default="", max_length=100)
     teaching_progress_chapter_id: str = Field(default="", max_length=100)
     target_keys: list[str] | None = Field(default=None, max_length=100)
+    source_exam_item: AssemblyExamItemRef | None = None
     question_type: Literal["", "选择题", "多选题", "填空题", "解答题"] = ""
     difficulty_min: float = Field(default=1, ge=1, le=10)
     difficulty_max: float = Field(default=8, ge=1, le=10)
@@ -144,11 +150,21 @@ class AssemblyExamQuestionsRequest(_AssemblyModel):
     publication: str | None = Field(default=None, max_length=100)
 
 
+AssemblyScorePercent = Annotated[int, Field(ge=0, le=100)]
+
+
 class AssemblyQuickDraftRequest(AssemblyAssistantRequest):
     question_ids: list[int] = Field(default_factory=list, max_length=500)
     rules: RecommendationRulesRequest
     threshold: Literal[60, 70, 80, 100] = 70
-    sort: Literal["loss", "exam", "chapter"] = "loss"
+    score_rate_range: tuple[AssemblyScorePercent, AssemblyScorePercent] | None = None
+    sort: Literal["loss", "exam", "chapter", "attempted_loss"] = "loss"
+
+    @model_validator(mode="after")
+    def validate_score_rate_range(self):
+        if self.score_rate_range is not None and self.score_rate_range[0] > self.score_rate_range[1]:
+            raise ValueError("原题得分率下限不能高于上限")
+        return self
 
 
 class AssemblyAddabilityRequest(_AssemblyModel):
@@ -203,6 +219,7 @@ class AssemblyAssistantCandidate(_AssemblyModel):
     difficulty_basis: str = ""
     similar_question_ids: list[int] = Field(default_factory=list)
     direct_target_keys: list[str] = Field(default_factory=list)
+    task_labels: list[str] = Field(default_factory=list)
 
 
 class AssemblySelectionSummary(_AssemblyModel):
@@ -212,6 +229,12 @@ class AssemblySelectionSummary(_AssemblyModel):
     form_and_level_count: int = Field(ge=0)
     similar_folded_count: int = Field(ge=0)
     preferred_count: int = Field(ge=0)
+
+
+class AssemblySourceMatch(AssemblyExamItemRef):
+    kind: Literal["question", "target_reference"]
+    difficulty: float | None = Field(default=None, ge=1, le=10)
+    fallback_reason: Literal["no_matching_candidate"] | None = None
 
 
 class AssemblyAssistantResponse(_AssemblyModel):
@@ -226,3 +249,4 @@ class AssemblyAssistantResponse(_AssemblyModel):
     candidates: list[AssemblyAssistantCandidate]
     target_kind: Literal["skill", "type", "knowledge", "mixed"] = "skill"
     selection_summary: AssemblySelectionSummary
+    source_match: AssemblySourceMatch | None = None

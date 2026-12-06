@@ -4,6 +4,9 @@ import hashlib
 import json
 import os
 import threading
+from collections.abc import Callable
+from contextlib import ExitStack, closing, nullcontext
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -26,8 +29,17 @@ IMAGE_SUFFIXES = frozenset({".bmp", ".jpeg", ".jpg", ".png", ".webp"})
 _CROP_RENDER_VERSION = "review-crop-v1"
 _DEFAULT_CROP_CACHE_BYTES = 256 * 1024 * 1024
 _CACHE_LOCKS_GUARD = threading.Lock()
-_CACHE_LOCKS: dict[Path, threading.RLock] = {}
-_MAINTAINED_CACHE_DIRS: set[Path] = set()
+
+
+@dataclass
+class _CropCacheState:
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    prepared: bool = False
+    bytes_used: int | None = None
+    directory_revision: tuple[int, int] | None = None
+
+
+_CACHE_STATES: dict[Path, _CropCacheState] = {}
 
 
 class ReviewMediaNotFound(LookupError):
@@ -61,7 +73,7 @@ class ReviewMediaService:
             raise ValueError("max_crop_cache_bytes must be positive")
         self.max_crop_cache_bytes = int(max_crop_cache_bytes)
         self.enable_crop_cache = bool(enable_crop_cache)
-        self._crop_cache_lock = _cache_lock(self.crop_cache_dir)
+        self._crop_cache = _cache_state(self.crop_cache_dir)
 
     def resolve_result_page(
         self,
@@ -134,11 +146,7 @@ class ReviewMediaService:
         if not regions:
             raise ReviewMediaNotFound("Review media resource was not found.")
 
-        sources: dict[str, tuple[bytes, bool]] = {}
-        for region in regions:
-            key = _region_source_key(region)
-            if key in sources:
-                continue
+        def resolve_source(region: dict[str, Any]) -> tuple[Path, bool]:
             if region.get("source_key"):
                 source_file = resolve_controlled_file(
                     region["source_path"],
@@ -150,14 +158,10 @@ class ReviewMediaService:
             else:
                 page = "back" if str(region.get("page") or "").lower() == "back" else "front"
                 source, archived = self._resolve_page_source(context[f"{page}_image"])
-            try:
-                sources[key] = (source.path.read_bytes(), archived)
-            except OSError as exc:
-                raise ReviewMediaUnreadable(
-                    "Review media resource could not be decoded."
-                ) from exc
+            return source.path, archived
+
         return _combine_region_crops(
-            self._render_region_crops(regions, sources, outline=outline))
+            self._render_region_crops(regions, resolve_source, outline=outline))
 
     def detail_crop_layout(
         self,
@@ -301,85 +305,95 @@ class ReviewMediaService:
         )
         if not regions:
             raise ReviewMediaNotFound("Review media resource was not found.")
-        sources: dict[str, tuple[bytes, bool]] = {}
-        needed = {"back" if str(region.get("page") or "").lower() == "back"
-                  else "front" for region in regions}
-        for page in needed:
-            source = back_source if page == "back" else front_source
+        from backend.files.page_archive import archived_page_path
+
+        sources = {"front": front_source, "back": back_source}
+
+        def resolve_source(region: dict[str, Any]) -> tuple[Path, bool]:
+            source = sources.get(_region_source_key(region))
             if source is None:
                 raise ReviewMediaNotFound("Review media resource was not found.")
-            try:
-                payload = Path(source).read_bytes()
-            except OSError as exc:
-                raise ReviewMediaUnreadable(
-                    "Review media resource could not be decoded."
-                ) from exc
-            from backend.files.page_archive import archived_page_path
-            archived = archived_page_path(self.data_root, source) is not None
-            sources[page] = (payload, archived)
+            return Path(source), archived_page_path(self.data_root, source) is not None
+
         return _combine_region_crops(
-            self._render_region_crops(regions, sources, outline=outline))
+            self._render_region_crops(regions, resolve_source, outline=outline))
 
     def _render_region_crops(
         self,
         regions: list[dict[str, Any]],
-        sources: dict[str, tuple[bytes, bool]],
+        resolve_source: Callable[[dict[str, Any]], tuple[Path, bool]],
         *,
         outline: bool = True,
     ) -> list[tuple[str, bytes]]:
-        """Crop every region; archived pages decode once per page then close."""
+        """Read one page at a time while retaining the original segment order."""
         by_page: dict[str, list[int]] = {}
         for index, region in enumerate(regions):
             page = _region_source_key(region)
             by_page.setdefault(page, []).append(index)
         crops: list[tuple[int, str, bytes]] = []
         for page, indexes in by_page.items():
-            payload, archived = sources[page]
-            if archived:
-                try:
-                    image = Image.open(BytesIO(payload))
-                    image.load()
-                except (OSError, UnidentifiedImageError) as exc:
-                    raise ReviewMediaUnreadable(
-                        "Review media resource could not be decoded."
-                    ) from exc
-                try:
-                    if image.mode != "RGB":
-                        image = image.convert("RGB")
-                    for index in indexes:
-                        crops.append((index, page, _render_crop_from_image(
-                            image, regions[index], outline=outline)))
-                finally:
-                    image.close()
-            else:
-                for index in indexes:
-                    crops.append((index, page, self._cached_crop(
-                        payload, regions[index], page, outline=outline)))
+            path, archived = resolve_source(regions[indexes[0]])
+            rendered = self._render_source_crops(
+                path, [regions[index] for index in indexes], page,
+                use_cache=self.enable_crop_cache and not archived, outline=outline,
+            )
+            crops.extend((index, page, payload) for index, payload in zip(indexes, rendered, strict=True))
         crops.sort(key=lambda item: item[0])
         return [(page, crop) for _index, page, crop in crops]
 
+    def _render_source_crops(
+        self, path: Path, regions: list[dict[str, Any]], page: str, *, use_cache: bool, outline: bool,
+    ) -> list[bytes]:
+        try:
+            with path.open("rb") as source:
+                original = os.fstat(source.fileno()) if use_cache else None
+                digest = hashlib.file_digest(source, "sha256").hexdigest() if use_cache else None
+                # Keep at most one decoded cacheable page alive per cache directory.
+                lock = self._crop_cache.lock if use_cache else nullcontext()
+                with lock, ExitStack() as images:
+                    image = None
+
+                    def render(region: dict[str, Any]) -> bytes:
+                        nonlocal image
+                        if image is None:
+                            source.seek(0)
+                            image = images.enter_context(closing(Image.open(source)))
+                            image.load()
+                            if original is not None:
+                                current = os.fstat(source.fileno())
+                                if (current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
+                                    original.st_size, original.st_mtime_ns, original.st_ctime_ns,
+                                ):
+                                    raise ReviewMediaUnreadable("Review media resource changed during reading.")
+                        return _render_crop_from_image(image, region, outline=outline)
+
+                    if digest is None:
+                        return [render(region) for region in regions]
+                    self._prepare_crop_cache()
+                    return [self._cached_crop(digest, region, page, render, outline=outline) for region in regions]
+        except (OSError, UnidentifiedImageError) as exc:
+            raise ReviewMediaUnreadable("Review media resource could not be decoded.") from exc
+
     def _cached_crop(
-        self, source_bytes: bytes, region: dict[str, Any], page: str,
+        self, source_digest: str, region: dict[str, Any], page: str,
+        render: Callable[[dict[str, Any]], bytes],
         *, outline: bool = True,
     ) -> bytes:
-        if not self.enable_crop_cache:
-            return _render_crop_jpeg(source_bytes, region, outline=outline)
-        cache_key = _crop_cache_key(source_bytes, region, page, outline)
+        cache_key = _crop_cache_key(source_digest, region, page, outline)
         cache_path = self.crop_cache_dir / f"{cache_key}.jpg"
-        with self._crop_cache_lock:
-            self._prepare_crop_cache()
-            cached = _read_valid_jpeg(cache_path)
-            if cached is not None:
-                return cached
-            rendered = _render_crop_jpeg(source_bytes, region, outline=outline)
-            self._publish_crop_cache(cache_path, rendered)
-            return rendered
+        cached = _read_valid_jpeg(cache_path)
+        if cached is not None:
+            return cached
+        rendered = render(region)
+        self._publish_crop_cache(cache_path, rendered)
+        return rendered
 
     def clear_detail_crop_cache(self) -> int:
         """Remove only rebuildable review crop derivatives."""
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(self.crop_cache_dir):
-            with self._crop_cache_lock:
+            with self._crop_cache.lock:
+                self._crop_cache.bytes_used = None
                 if not self.crop_cache_dir.exists():
                     return 0
                 removed = 0
@@ -396,10 +410,8 @@ class ReviewMediaService:
 
     def _prepare_crop_cache(self) -> None:
         """Repair bounded derivative-cache state once per process start."""
-        key = self.crop_cache_dir.resolve()
-        with _CACHE_LOCKS_GUARD:
-            if key in _MAINTAINED_CACHE_DIRS:
-                return
+        if self._crop_cache.prepared:
+            return
         if self.crop_cache_dir.exists():
             try:
                 candidates = tuple(self.crop_cache_dir.iterdir())
@@ -413,39 +425,51 @@ class ReviewMediaService:
                             path.unlink()
                     except OSError:
                         pass
-            _trim_cache(
-                self.crop_cache_dir,
-                max_bytes=self.max_crop_cache_bytes,
-                keep=None,
-            )
-        with _CACHE_LOCKS_GUARD:
-            _MAINTAINED_CACHE_DIRS.add(key)
+        self._refresh_crop_cache_size(max_bytes=self.max_crop_cache_bytes)
+        self._crop_cache.prepared = True
+
+    def _refresh_crop_cache_size(self, *, max_bytes: int, keep: Path | None = None) -> None:
+        state = self._crop_cache
+        state.bytes_used = _trim_cache(self.crop_cache_dir, max_bytes=max_bytes, keep=keep)
+        state.directory_revision = _crop_cache_revision(self.crop_cache_dir)
 
     def _publish_crop_cache(self, cache_path: Path, payload: bytes) -> None:
         from backend.files.storage_ledger import track_storage_files
+        if len(payload) > self.max_crop_cache_bytes:
+            return
+        state = self._crop_cache
+        revision = _crop_cache_revision(self.crop_cache_dir)
+        if state.bytes_used is None or state.directory_revision != revision:
+            self._refresh_crop_cache_size(max_bytes=self.max_crop_cache_bytes)
         with track_storage_files(cache_path) as storage_temporary:
-            if len(payload) > self.max_crop_cache_bytes:
-                return
             temp_path = cache_path.with_name(
                 f".{cache_path.stem}.{uuid4().hex}.tmp"
             )
             storage_temporary.append(temp_path)
             try:
+                try:
+                    previous_size = cache_path.stat().st_size
+                except FileNotFoundError:
+                    previous_size = 0
                 self.crop_cache_dir.mkdir(parents=True, exist_ok=True)
                 temp_path.write_bytes(payload)
                 os.replace(temp_path, cache_path)
             except OSError:
+                state.bytes_used = None
                 return
             finally:
                 try:
                     temp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            _trim_cache(
-                self.crop_cache_dir,
-                max_bytes=self.max_crop_cache_bytes,
-                keep=cache_path,
-            )
+            if state.bytes_used is not None:
+                state.bytes_used += len(payload) - previous_size
+            if state.bytes_used is None or state.bytes_used > self.max_crop_cache_bytes:
+                # Reclaim a batch so subsequent writes can use the byte count.
+                trim_target = max(len(payload), self.max_crop_cache_bytes * 9 // 10)
+                self._refresh_crop_cache_size(max_bytes=trim_target, keep=cache_path)
+            else:
+                state.directory_revision = _crop_cache_revision(self.crop_cache_dir)
 
     def _find_regions(
         self,
@@ -679,23 +703,29 @@ def _is_unique_child_for_parent(
     )
 
 
-def _cache_lock(cache_dir: Path) -> threading.RLock:
+def _cache_state(cache_dir: Path) -> _CropCacheState:
     key = Path(cache_dir).resolve()
     with _CACHE_LOCKS_GUARD:
-        lock = _CACHE_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _CACHE_LOCKS[key] = lock
-        return lock
+        state = _CACHE_STATES.get(key)
+        if state is None:
+            state = _CACHE_STATES[key] = _CropCacheState()
+        return state
+
+
+def _crop_cache_revision(cache_dir: Path) -> tuple[int, int] | None:
+    try:
+        info = cache_dir.stat()
+        return info.st_ino, info.st_mtime_ns
+    except OSError:
+        return None
 
 
 def _crop_cache_key(
-    source_bytes: bytes,
+    source_digest: str,
     region: dict[str, Any],
     page: str,
     outline: bool = True,
 ) -> str:
-    source_digest = hashlib.sha256(source_bytes).hexdigest()
     geometry = json.dumps(
         {
             "page": page,
@@ -744,26 +774,6 @@ def _crop_window(
     return left, top, right, bottom
 
 
-def _render_crop_jpeg(
-    source_bytes: bytes,
-    region: dict[str, Any],
-    *,
-    outline: bool = True,
-) -> bytes:
-    try:
-        with Image.open(BytesIO(source_bytes)) as opened:
-            image = opened.convert("RGB")
-    except (OSError, UnidentifiedImageError) as exc:
-        raise ReviewMediaUnreadable(
-            "Review media resource could not be decoded."
-        ) from exc
-
-    try:
-        return _render_crop_from_image(image, region, outline=outline)
-    finally:
-        image.close()
-
-
 def _render_crop_from_image(
     image: Image.Image,
     region: dict[str, Any],
@@ -778,9 +788,13 @@ def _render_crop_from_image(
     left, top, right, bottom = _crop_window(region, image.width, image.height)
     crop = image.crop((left, top, right, bottom))
     try:
-        draw = ImageDraw.Draw(crop)
-        line_width = max(3, crop.width // 220)
+        if crop.mode != "RGB":
+            converted = crop.convert("RGB")
+            crop.close()
+            crop = converted
         if outline:
+            draw = ImageDraw.Draw(crop)
+            line_width = max(3, crop.width // 220)
             draw.rectangle(
                 [
                     x - left,
@@ -801,63 +815,67 @@ def _render_crop_from_image(
 def _combine_region_crops(crops: list[tuple[str, bytes]]) -> bytes:
     if len(crops) == 1:
         return crops[0][1]
-    images: list[Image.Image] = []
-    try:
-        for _page, payload in crops:
-            with Image.open(BytesIO(payload)) as source:
-                images.append(source.convert("RGB"))
-        width = max(image.width for image in images)
-        font_size = max(18, min(32, width // 45))
-        label_height = font_size + 18
-        height = sum(image.height + label_height for image in images)
-        with Image.new("RGB", (width, height), "white") as combined:
-            draw = ImageDraw.Draw(combined)
-            font = _load_font(font_size)
-            top = 0
-            for index, ((page, _payload), image) in enumerate(zip(crops, images), start=1):
-                draw.rectangle((0, top, width, top + label_height), fill=(241, 245, 249))
-                draw.text(
-                    (10, top + 7),
-                    f"作答区域 {index} · {'反面' if page == 'back' else '正面'}",
-                    font=font,
-                    fill=(51, 65, 85),
-                )
+    sizes = []
+    for _page, payload in crops:
+        with Image.open(BytesIO(payload)) as source:
+            sizes.append(source.size)
+    width = max(crop_width for crop_width, _height in sizes)
+    font_size = max(18, min(32, width // 45))
+    label_height = font_size + 18
+    height = sum(crop_height + label_height for _width, crop_height in sizes)
+    with closing(Image.new("RGB", (width, height), "white")) as combined:
+        draw = ImageDraw.Draw(combined)
+        font = _load_font(font_size)
+        top = 0
+        for index, (page, payload) in enumerate(crops, start=1):
+            draw.rectangle((0, top, width, top + label_height), fill=(241, 245, 249))
+            draw.text(
+                (10, top + 7),
+                f"作答区域 {index} · {'反面' if page == 'back' else '正面'}",
+                font=font,
+                fill=(51, 65, 85),
+            )
+            with closing(Image.open(BytesIO(payload))) as image:
                 combined.paste(image, ((width - image.width) // 2, top + label_height))
                 top += image.height + label_height
-            output = BytesIO()
-            combined.save(output, format="JPEG", quality=90)
-            return output.getvalue()
-    finally:
-        for image in images:
-            image.close()
+        output = BytesIO()
+        combined.save(output, format="JPEG", quality=90)
+        return output.getvalue()
 
 
-def _trim_cache(cache_dir: Path, *, max_bytes: int, keep: Path | None) -> None:
-    entries: list[tuple[int, Path]] = []
+def _trim_cache(cache_dir: Path, *, max_bytes: int, keep: Path | None) -> int | None:
+    entries: list[tuple[int, str, int]] = []
     total = 0
     try:
-        candidates = tuple(cache_dir.glob("*.jpg"))
+        with os.scandir(cache_dir) as candidates:
+            for entry in candidates:
+                if not entry.name.lower().endswith(".jpg"):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                total += info.st_size
+                entries.append((info.st_mtime_ns, entry.name, info.st_size))
+    except FileNotFoundError:
+        return 0
     except OSError:
-        return
-    for path in candidates:
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
-        total += int(stat.st_size)
-        entries.append((int(stat.st_mtime_ns), path))
+        return None
     if total <= max_bytes:
-        return
-    for _modified, path in sorted(entries):
+        return total
+    from backend.files.storage_ledger import track_storage_files
+    for _modified, name, size in sorted(entries):
+        path = cache_dir / name
         if path == keep:
             continue
         try:
-            size = path.stat().st_size
-            from backend.files.storage_ledger import track_storage_files
             with track_storage_files(path):
-                path.unlink()
+                path.unlink(missing_ok=True)
         except OSError:
             continue
         total -= int(size)
         if total <= max_bytes:
             break
+    return total

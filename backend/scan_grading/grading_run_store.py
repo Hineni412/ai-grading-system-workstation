@@ -29,6 +29,37 @@ ACTIVE_RUN_STATES = ("running", "pause_requested")
 FINISHED_RUN_STATES = ("completed", "failed")
 RunEnd = Literal["paused", "completed", "failed", "cancelled"]
 
+_COMMITTED_RUN_ITEMS = """
+    SELECT i.id AS item_id, sr.id AS saved_result_id,
+           CASE WHEN json_array_length(sr.raw_json, '$.deferred_question_ids') > 0
+                THEN 'pending' ELSE 'graded' END AS saved_status
+    FROM grading_run_items i
+    JOIN grading_runs r ON r.id = i.run_id
+    JOIN exam_papers p ON p.id = i.paper_id AND p.session_id = r.session_id
+        AND p.student_id = i.student_id AND p.match_status = 'matched'
+        AND p.processing_status = 'graded'
+    JOIN session_results sr ON sr.id = (
+        SELECT MAX(candidate.id) FROM session_results candidate
+        WHERE candidate.paper_id = p.id AND candidate.session_id = p.session_id
+            AND candidate.student_id = p.student_id
+    )
+    WHERE i.run_id = ? AND i.status = 'grading' AND json_valid(sr.raw_json)
+"""
+
+
+def _reconcile_committed_run_items(connection: sqlite3.Connection, run_id: int) -> None:
+    # Score publication commits the result and the paper's graded status together.
+    connection.execute(
+        f"""
+        UPDATE grading_run_items
+        SET status = saved.saved_status, result_id = saved.saved_result_id,
+            disposition_reason = NULL, updated_at = datetime('now','localtime')
+        FROM ({_COMMITTED_RUN_ITEMS}) AS saved
+        WHERE grading_run_items.id = saved.item_id
+        """,
+        (run_id,),
+    )
+
 
 def scan_batch_setting_key(session_id: int) -> str:
     return f"scan_batch:{int(session_id)}"
@@ -254,6 +285,7 @@ class GradingRunStore:
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                _reconcile_committed_run_items(conn, run.id)
                 conn.execute(
                     """
                     UPDATE exam_papers
@@ -341,21 +373,7 @@ class GradingRunStore:
                         "grading run configuration or state does not match"
                     )
                 if allowed_states == ("paused",):
-                    conn.execute(
-                        """
-                        UPDATE grading_run_items
-                        SET status = 'pending', result_id = (
-                            SELECT id FROM session_results r WHERE r.paper_id = grading_run_items.paper_id
-                        ), disposition_reason = NULL
-                        WHERE run_id = ? AND status = 'grading'
-                          AND EXISTS (
-                              SELECT 1 FROM session_results r WHERE r.paper_id = grading_run_items.paper_id
-                              AND json_valid(r.raw_json)
-                              AND json_array_length(r.raw_json, '$.deferred_question_ids') > 0
-                          )
-                        """,
-                        (run_id,),
-                    )
+                    _reconcile_committed_run_items(conn, int(run_id))
                 active = conn.execute(
                     "SELECT id FROM grading_runs WHERE session_id = ? "
                     "AND state IN ('running','pause_requested') AND id <> ? LIMIT 1",
@@ -478,16 +496,14 @@ class GradingRunStore:
         result = {status: 0 for status in ITEM_STATUSES}
         with self._connect() as conn:
             rows = conn.execute(
-                """
-                SELECT CASE WHEN i.status = 'grading' AND r.state = 'paused' AND EXISTS (
-                    SELECT 1 FROM session_results sr WHERE sr.paper_id = i.paper_id
-                    AND json_valid(sr.raw_json)
-                    AND json_array_length(sr.raw_json, '$.deferred_question_ids') > 0
-                ) THEN 'pending' ELSE i.status END AS item_status, COUNT(*) AS c
+                f"""
+                SELECT COALESCE(saved.saved_status, i.status) AS item_status, COUNT(*) AS c
                 FROM grading_run_items i JOIN grading_runs r ON r.id = i.run_id
+                LEFT JOIN ({_COMMITTED_RUN_ITEMS}) AS saved
+                  ON saved.item_id = i.id AND r.state = 'paused'
                 WHERE i.run_id = ? GROUP BY item_status
                 """,
-                (run_id,),
+                (run_id, run_id),
             ).fetchall()
         for row in rows:
             result[row["item_status"]] = int(row["c"])

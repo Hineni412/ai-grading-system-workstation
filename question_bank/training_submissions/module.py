@@ -4,17 +4,15 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
-from typing import Any, BinaryIO, Literal
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
-import cv2
-import fitz
-import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 from backend.file_access import ControlledFileForbidden, resolve_controlled_path
@@ -27,9 +25,15 @@ from question_bank.personalized_papers import (
 
 from question_bank.personalized_papers.rendering import printed_qr_symbol_rect
 
+if TYPE_CHECKING:
+    import cv2
+    import numpy as np
+
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_UPLOAD_PAGES = 100
 MAX_PAGE_PIXELS = 25_000_000
+_MIN_PAGE_BLUR_VARIANCE = 8.0
+_MIN_PAGE_CONTRAST = 4.0
 SUPPORTED_UPLOADS = {
     "application/pdf": ".pdf",
     "image/jpeg": ".jpg",
@@ -340,26 +344,7 @@ class TrainingSubmissionModule:
                     "content_sha256": digest,
                 }
             )
-            analyzed: list[dict[str, Any]] = []
-            for index, image in enumerate(
-                _decode_upload(content, command.media_type),
-                start=1,
-            ):
-                if index > MAX_UPLOAD_PAGES:
-                    raise InvalidSubmissionUpload(
-                        "scan page count is invalid"
-                    )
-                analyzed.append(
-                    self._analyze_page(
-                        image,
-                        batch_id=clean_batch_id,
-                        upload_id=upload_id,
-                        upload_page_number=index,
-                    )
-                )
-            if not analyzed:
-                raise InvalidSubmissionUpload("scan page count is invalid")
-            self._publish_page_images(clean_batch_id, analyzed)
+            analyzed = self._prepare_upload_pages(clean_batch_id, upload_id, content, command.media_type)
             now = self._now()
             with connect(self.db_path) as connection:
                 current = self._batch_row(clean_batch_id, connection=connection)
@@ -814,6 +799,9 @@ class TrainingSubmissionModule:
         upload_id: str,
         upload_page_number: int,
     ) -> dict[str, Any]:
+        import cv2
+        import numpy as np
+
         oriented, identity, rotation, corners = _read_page_identity(image)
         page_size = None
         issue: str | None = None
@@ -837,14 +825,12 @@ class TrainingSubmissionModule:
             oriented, rotation = image, 0
 
         gray = cv2.cvtColor(oriented, cv2.COLOR_BGR2GRAY)
-        blur = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        brightness = float(gray.mean())
-        contrast = float(gray.std())
+        blur, brightness, contrast = _page_quality(gray)
         height, width = gray.shape
         if issue is None and not _is_portrait_page(width, height):
             issue = "severe_crop"
         elif issue in {None, "identity_unreadable"} and (
-            blur < 8.0 or contrast < 4.0
+            blur < _MIN_PAGE_BLUR_VARIANCE or contrast < _MIN_PAGE_CONTRAST
         ):
             issue = "image_blurry"
         success, encoded = cv2.imencode(".png", oriented)
@@ -878,30 +864,37 @@ class TrainingSubmissionModule:
             "issue_code": issue,
         }
 
-    def _publish_page_images(
-        self,
-        batch_id: str,
-        pages: Sequence[Mapping[str, Any]],
-    ) -> None:
+    def _prepare_upload_pages(self, batch_id: str, upload_id: str, content: bytes,
+                              media_type: str) -> list[dict[str, Any]]:
+        from backend.files.storage_ledger import track_storage_files
+
         directory = self.artifact_root / batch_id[:20] / "pages"
-        directory.mkdir(parents=True, exist_ok=True)
-        for page in pages:
-            short_page_id = str(page["scan_page_id"])[:32]
-            target = directory / f"{short_page_id}.png"
-            temporary = directory / f".{short_page_id}.tmp"
-            try:
-                with temporary.open("wb") as handle:
-                    handle.write(bytes(page["image_bytes"]))
+        staging_root = self.data_root / "temp"
+        staging_root.mkdir(parents=True, exist_ok=True)
+        pages: list[dict[str, Any]] = []
+        with tempfile.TemporaryDirectory(prefix="training-scan-", dir=staging_root) as raw:
+            staged = Path(raw)
+            for image in _decode_upload(content, media_type):
+                index = len(pages) + 1
+                if index > MAX_UPLOAD_PAGES:
+                    raise InvalidSubmissionUpload("scan page count is invalid")
+                page = self._analyze_page(image, batch_id=batch_id, upload_id=upload_id,
+                                          upload_page_number=index)
+                del image
+                short_id = str(page["scan_page_id"])[:32]
+                with (staged / f"{short_id}.tmp").open("wb") as handle:
+                    handle.write(page.pop("image_bytes"))
                     handle.flush()
                     os.fsync(handle.fileno())
-                from backend.files.storage_ledger import track_storage_files
-                with track_storage_files(temporary, target):
-                    os.replace(temporary, target)
-            finally:
-                if temporary.exists():
-                    from backend.files.storage_ledger import track_storage_files
-                    with track_storage_files(temporary):
-                        temporary.unlink()
+                pages.append(page)
+            if not pages:
+                raise InvalidSubmissionUpload("scan page count is invalid")
+            targets = [directory / f"{str(page['scan_page_id'])[:32]}.png" for page in pages]
+            directory.mkdir(parents=True, exist_ok=True)
+            with track_storage_files(*targets):
+                for target in targets:
+                    os.replace(staged / target.with_suffix(".tmp").name, target)
+        return pages
 
     def _insert_analyzed_page(
         self,
@@ -1173,8 +1166,13 @@ class TrainingSubmissionModule:
 
 
 def _decode_upload(content: bytes, media_type: str) -> Iterator[np.ndarray]:
+    import cv2
+    import numpy as np
+
     try:
         if media_type == "application/pdf":
+            import fitz
+
             with fitz.open(stream=content, filetype="pdf") as document:
                 if document.page_count <= 0 or document.page_count > MAX_UPLOAD_PAGES:
                     raise InvalidSubmissionUpload("scan PDF page count is invalid")
@@ -1194,12 +1192,15 @@ def _decode_upload(content: bytes, media_type: str) -> Iterator[np.ndarray]:
                         colorspace=fitz.csRGB,
                         alpha=False,
                     )
-                    rgb = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
+                    rgb = np.frombuffer(pixmap.samples_mv, dtype=np.uint8).reshape(
                         pixmap.height,
                         pixmap.width,
                         3,
                     )
-                    yield cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                    del rgb, pixmap
+                    yield bgr
+                    del bgr
         else:
             try:
                 with Image.open(BytesIO(content)) as header:
@@ -1230,71 +1231,104 @@ def _is_portrait_page(width: int, height: int) -> bool:
     return 0.62 <= width / max(height, 1) <= 0.80
 
 
+def _near_quality_rounding_edge(value: float) -> bool:
+    return abs((value * 1000) % 1 - 0.5) < 0.001
+
+
+def _page_quality(gray: np.ndarray) -> tuple[float, float, float]:
+    import cv2
+
+    mean, stddev = cv2.meanStdDev(gray)
+    brightness, contrast = float(mean.item()), float(stddev.item())
+    if _near_quality_rounding_edge(brightness):
+        brightness = float(gray.mean())
+    if _near_quality_rounding_edge(contrast) or abs(contrast - _MIN_PAGE_CONTRAST) < 1e-6:
+        contrast = float(gray.std())
+
+    # The 3-by-3 Laplacian of 8-bit pixels fits in a signed 16-bit raster.
+    # Use the original reduction near the persisted rounding and review cutoffs.
+    laplacian = cv2.Laplacian(gray, cv2.CV_16S)
+    _, deviation = cv2.meanStdDev(laplacian)
+    blur = float(deviation.item()) ** 2
+    if _near_quality_rounding_edge(blur) or abs(blur - _MIN_PAGE_BLUR_VARIANCE) < 1e-6:
+        blur = float(laplacian.var())
+    return blur, brightness, contrast
+
+
+def _identity_footer_regions(image: np.ndarray) -> tuple[tuple[np.ndarray, float], ...]:
+    height, width = image.shape[:2]
+    return (
+        (image[int(height * 0.84) :, int(width * 0.78) :], 3.0),
+        (image[int(height * 0.75) :, int(width * 0.68) :], 2.5),
+    )
+
+
+def _read_identity_region(
+    detector: cv2.QRCodeDetector,
+    region: np.ndarray,
+    *,
+    threshold: bool,
+) -> tuple[str, np.ndarray | None, tuple[int, int]] | None:
+    import cv2
+    import numpy as np
+
+    if not region.size:
+        return None
+    region = np.ascontiguousarray(region)
+
+    def detect(attempt: np.ndarray) -> tuple[str, np.ndarray | None, tuple[int, int]] | None:
+        try:
+            value, points, _ = detector.detectAndDecode(attempt)
+        except cv2.error:
+            return None
+        return (str(value), points, attempt.shape[:2]) if value else None
+
+    result = detect(region)
+    if result is not None:
+        return result
+    for scale, interpolation in ((1.5, cv2.INTER_NEAREST), (1.75, cv2.INTER_CUBIC)):
+        result = detect(cv2.resize(region, None, fx=scale, fy=scale, interpolation=interpolation))
+        if result is not None:
+            return result
+    if not threshold:
+        return None
+    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+    adaptive = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 51, 1,
+    )
+    return detect(cv2.resize(adaptive, None, fx=1.75, fy=1.75, interpolation=cv2.INTER_NEAREST))
+
+
 def _read_page_identity(image: np.ndarray) -> tuple[np.ndarray, str | None, int, np.ndarray | None]:
+    import cv2
+    import numpy as np
+
     detector = cv2.QRCodeDetector()
-    best: tuple[float, np.ndarray, str, int] | None = None
-    best_full_page_read = None
-    for turns, degrees in ((0, 0), (1, 90), (2, 180), (3, 270)):
-        candidate = np.ascontiguousarray(np.rot90(image, turns))
+    rotations = ((0, 0), (1, 90), (2, 180), (3, 270))
+    # A portrait footer match takes precedence over every fallback match.
+    for turns, degrees in rotations:
+        candidate = np.rot90(image, turns)
         height, width = candidate.shape[:2]
-        regions = (
-            (candidate[int(height * 0.84) :, int(width * 0.78) :], 3.0),
-            (candidate[int(height * 0.75) :, int(width * 0.68) :], 2.5),
-            (candidate, 0.0),
-        )
+        if _is_portrait_page(width, height):
+            for region, _position_score in _identity_footer_regions(candidate):
+                match = _read_identity_region(detector, region, threshold=True)
+                if match is not None:
+                    return np.ascontiguousarray(candidate), match[0], degrees, None
+
+    best: tuple[float, int, str, int] | None = None
+    best_full_page_read = None
+    for turns, degrees in rotations:
+        candidate = np.rot90(image, turns)
+        height, width = candidate.shape[:2]
+        portrait = _is_portrait_page(width, height)
+        regions = ((candidate, 0.0),)
+        if not portrait:
+            regions = (*_identity_footer_regions(candidate), *regions)
         for region, position_score in regions:
-            if region.size == 0:
+            match = _read_identity_region(detector, region, threshold=position_score > 0)
+            if match is None:
                 continue
-            attempts = [
-                region,
-                cv2.resize(
-                    region,
-                    None,
-                    fx=1.5,
-                    fy=1.5,
-                    interpolation=cv2.INTER_NEAREST,
-                ),
-                cv2.resize(
-                    region,
-                    None,
-                    fx=1.75,
-                    fy=1.75,
-                    interpolation=cv2.INTER_CUBIC,
-                ),
-            ]
-            if position_score >= 2.5:
-                gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-                adaptive = cv2.adaptiveThreshold(
-                    gray,
-                    255,
-                    cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                    cv2.THRESH_BINARY,
-                    51,
-                    1,
-                )
-                attempts.append(
-                    cv2.resize(
-                        adaptive,
-                        None,
-                        fx=1.75,
-                        fy=1.75,
-                        interpolation=cv2.INTER_NEAREST,
-                    )
-                )
-            value = ""
-            points = None
-            for attempt in attempts:
-                try:
-                    value, points, _ = detector.detectAndDecode(attempt)
-                except cv2.error:
-                    value, points = "", None
-                if value:
-                    break
-            if not value:
-                continue
-            portrait = _is_portrait_page(width, height)
-            if portrait and position_score >= 2.5:
-                return candidate, str(value), degrees, None
+            value, points, attempt_shape = match
             score = position_score + (
                 10.0 if portrait else 0.0
             )
@@ -1306,12 +1340,13 @@ def _read_page_identity(image: np.ndarray) -> tuple[np.ndarray, str | None, int,
                     + center[1] / max(region_height, 1)
                 )
             if best is None or score > best[0]:
-                best = (score, candidate, str(value), degrees)
-                best_full_page_read = (points, attempt.shape[:2]) if position_score == 0 else None
+                best = (score, turns, value, degrees)
+                best_full_page_read = (points, attempt_shape) if position_score == 0 else None
             break
     if best is None:
         return image, None, 0, None
-    _, candidate, identity, degrees = best
+    _, turns, identity, degrees = best
+    candidate = np.ascontiguousarray(np.rot90(image, turns))
     height, width = candidate.shape[:2]
     corners = None
     if best_full_page_read is not None and width > height:
@@ -1326,6 +1361,8 @@ def _landscape_footer_turns(
     corners: np.ndarray, height: int, width: int, identity: str, page_size: tuple[float, float],
 ) -> int:
     """Match all four active-symbol corners against the frozen portrait page in raster pixels."""
+    import numpy as np
+
     if not _is_portrait_page(height, width):
         return 0
     page_width, page_height = page_size
@@ -1349,6 +1386,8 @@ def _landscape_footer_turns(
 
 
 def _difference_hash(gray: np.ndarray) -> str:
+    import cv2
+
     small = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
     bits = small[:, 1:] > small[:, :-1]
     value = 0

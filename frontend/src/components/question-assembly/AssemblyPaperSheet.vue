@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { preferredScrollBehavior } from '../../lib/utils'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
+import QuestionBasketButton from '../question-bank/QuestionBasketButton.vue'
 import { ArrowUp, ArrowDown } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
@@ -247,7 +248,7 @@ onBeforeUnmount(() => observer?.disconnect())
         <button type="button" :aria-pressed="assembly.draft.preview_mode !== 'teacher'" @click="setPreviewMode('student')">学生版</button>
         <button type="button" :aria-pressed="assembly.draft.preview_mode === 'teacher'" @click="setPreviewMode('teacher')">教师版</button>
       </div>
-      <QuestionAnswerPreview v-if="assembly.draft.preview_mode === 'teacher' && displayQuestions.length" label="全卷答案" title="教师版 · 全卷答案">
+      <QuestionAnswerPreview v-if="assembly.draft.preview_mode === 'teacher' && displayQuestions.length" label="全卷答案" size="default" title="教师版 · 全卷答案">
         <section v-for="(question, index) in displayQuestions.slice(0, visibleAnswers)" :key="question.id" class="aps-answer-entry">
           <h3>第 {{ index + 1 }} 题</h3>
           <QuestionContentRenderer :blocks="question.rich_content?.answer_blocks" :fallback="question.answer_text"
@@ -338,7 +339,7 @@ onBeforeUnmount(() => observer?.disconnect())
                   @click="moveDisplay(question, 1)"
                 ><ArrowDown :size="16" aria-hidden="true" /></AppIconButton>
                 <AppButton v-if="swap" type="button" size="small" variant="ghost" @click="emit('replace', question.id)">换一题</AppButton>
-                <AppButton type="button" size="small" variant="ghost" class="is-danger" @click="assembly.removeQuestion(question.id)">移出</AppButton>
+                <QuestionBasketButton label="移出试卷篮" size="small" pressed @click="assembly.removeQuestion(question.id)" />
               </div>
             </details>
             <Transition name="fx-disclosure">
@@ -377,8 +378,8 @@ onBeforeUnmount(() => observer?.disconnect())
           <li v-for="question in missingQuestions" :key="question.id">
             <strong>草稿第 {{ question.position }} 题</strong>
             <span>题目已不可用</span>
-            <AppButton class="is-danger" v-if="variant === 'page'" variant="ghost" size="small"
-              :aria-label="`移出草稿第 ${question.position} 题`" @click="assembly.removeQuestion(question.id)">移出</AppButton>
+            <QuestionBasketButton v-if="variant === 'page'" size="small" pressed
+              :label="`移出草稿第 ${question.position} 题`" @click="assembly.removeQuestion(question.id)" />
           </li>
         </ul>
         <StatePanel v-if="!assembly.selectedQuestionCount" kind="empty" title="试卷篮为空" description="去题库选题。" />

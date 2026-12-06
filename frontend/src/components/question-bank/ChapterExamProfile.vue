@@ -25,6 +25,7 @@ import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import OverviewScopeBar from '../knowledge-overview/OverviewScopeBar.vue'
 import QuestionLedger from './QuestionLedger.vue'
+import QuestionBasketButton from './QuestionBasketButton.vue'
 import QuestionSimilarSheet from './QuestionSimilarSheet.vue'
 import ChapterExamOverview from './ChapterExamOverview.vue'
 import ChapterExamSection from './ChapterExamSection.vue'
@@ -566,11 +567,7 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
     <footer v-if="bank.selectedCount && !drawerOpen" class="cep-selection" role="status">
       <span>已选 <strong>{{ bank.selectedCount }}</strong> 题</span>
       <span class="cep-selection__actions">
-        <AppButton
-          variant="primary"
-          size="small"
-          @click="addSelectionToAssembly"
-        >加入试卷篮</AppButton>
+        <QuestionBasketButton variant="primary" size="small" @click="addSelectionToAssembly" />
         <AppButton type="button" variant="ghost" size="small" @click="bank.clearSelection">清空选择</AppButton>
       </span>
     </footer>

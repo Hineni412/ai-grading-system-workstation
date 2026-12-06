@@ -48,7 +48,7 @@ watch(view, async (current, previous) => {
   workspace.scrollTop = viewScroll[current]
 })
 const studentMetricNote = computed(() => view.value === 'students'
-  ? `学生表的“明显薄弱${typeMode.value ? '题型' : '训练目标'}”表示该学生在当前教学册别中判为明显薄弱的项目数量，不是全部项目数量。位置和最近走势按学生视图选定的考试范围计算。`
+  ? `学情关注显示该生本册${typeMode.value ? '题型' : '训练目标'}的档位与作答覆盖，点击表头按明显薄弱项数排序。位置和最近走势按学生视图选定的考试范围计算。`
   : undefined)
 const targets = computed(() => volumeItems(overview.value?.nodes ?? [])
   .filter(node => node.target_kind === 'knowledge' ? node.kind === 'topic'
@@ -278,7 +278,8 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section class="knowledge-graph-view knowledge-overview-view knowledge-training-page" aria-labelledby="knowledge-graph-title" @click="onBlank">
+  <section class="knowledge-graph-view knowledge-overview-view knowledge-training-page"
+    :class="{ 'has-standing-workspace': view === 'students' && overview }" aria-labelledby="knowledge-graph-title" @click="onBlank">
     <PageHeader title="知识与训练" title-id="knowledge-graph-title" class="knowledge-training-header">
       <template #navigation><KnowledgeTrainingTabs /></template>
     </PageHeader>

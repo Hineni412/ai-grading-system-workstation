@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { preferredScrollBehavior } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { Ellipsis } from '@lucide/vue'
+import { Ellipsis, Files } from '@lucide/vue'
 import { Card } from 'tdesign-vue-next'
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { isEntranceQuestion, knowledgeLeafLabel, questionBankApi, questionTypeWithSubtype, type QuestionBankListItem } from '../../api/question-bank'
-import { useAssemblyStore } from '../../stores/assembly'
+import { isEntranceQuestion, knowledgeLeafLabel, questionTypeWithSubtype, type QuestionBankListItem } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
+import QuestionBasketButton from './QuestionBasketButton.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionAnnotationPanel from './QuestionAnnotationPanel.vue'
 import QuestionInsights from './QuestionInsights.vue'
 import ExamReferenceBadge from './ExamReferenceBadge.vue'
+import { useQuestionCardActions } from './useQuestionCardActions'
 
 const props = defineProps<{
   question: QuestionBankListItem
@@ -24,13 +26,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ similar: [question: QuestionBankListItem] }>()
 const bank = useQuestionBankStore()
-const assembly = useAssemblyStore()
+const { isInBasket, toggleBasket, loadAnswer } = useQuestionCardActions()
 const { confirm } = useConfirm()
 const detailToggle = ref<InstanceType<typeof AppButton> | null>(null)
 const detailArea = ref<HTMLElement | null>(null)
 const detailsId = `qb-annotation-${useId()}`
 const expanded = computed(() => !props.compact && bank.selectedQuestionId === props.question.id)
-const inBasket = computed(() => assembly.draft.basket_ids.includes(props.question.id))
+const inBasket = computed(() => isInBasket(props.question.id))
+const entrance = computed(() => isEntranceQuestion(props.question.exam_reference))
 const knowledgePoints = computed(() => props.question.labels
   ? props.question.labels.knowledge_points
   : props.question.tags
@@ -41,14 +44,6 @@ function typeLabel(label: string): string {
   return knowledgeLeafLabel(label).replace(/^题型[·：:]\s*/, '')
 }
 const previews = computed(() => bank.detail?.id === props.question.id ? bank.detail.previews.filter(item => item.url) : [])
-
-async function loadAnswer(signal: AbortSignal) {
-  const id = props.question.id
-  const detail = bank.detail?.id === id ? bank.detail : await questionBankApi.getQuestion(id, signal)
-  if (detail.answer_text?.trim() || detail.rich_content.answer_blocks.length) return { question: detail }
-  const evidence = await questionBankApi.getSolutionEvidence(id, signal)
-  return { question: detail, evidence }
-}
 
 function closeDetails() {
   void bank.selectQuestion(null)
@@ -74,11 +69,6 @@ async function toggleDetails() {
   const target = detailArea.value?.querySelector('.qb-insight-detail h4, .qb-tagpanel .qb-section-heading') ?? detailArea.value
   scrollDetailIntoView(target)
 }
-async function basket() {
-  if (assembly.loadState === 'idle') await assembly.load()
-  if (inBasket.value) await assembly.removeQuestion(props.question.id)
-  else await assembly.addQuestions([props.question.id])
-}
 async function remove() {
   const id = props.question.id
   if (await confirm({
@@ -99,26 +89,20 @@ watch(expanded, async (value, wasExpanded) => {
 </script>
 
 <template>
-  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-entrance': isEntranceQuestion(question.exam_reference), 'is-exam-preferred': question.exam_reference?.status === 'matched' }">
-    <header class="qb-inline-card__heading">
+  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-entrance': entrance }">
+    <header v-if="!compact || entrance" class="qb-inline-card__heading">
       <h3 class="qb-inline-card__title" tabindex="-1">
-        <strong>第 {{ question.question_number || question.id }} 题</strong>
-        <span v-if="!paperMode" class="qb-inline-card__source" :title="question.paper_title || undefined">{{ question.paper_title || '未命名试卷' }}</span>
-        <span v-if="!paperMode && question.labels?.primary_type" class="qb-dim-tag is-main" :title="`主题型：${question.labels.primary_type.label}`">{{ typeLabel(question.labels.primary_type.label) }}</span>
+        <span v-if="entrance" class="qb-inline-card__entrance">中考真题</span>
+        <strong v-if="!compact">第 {{ question.question_number || question.id }} 题</strong>
+        <span v-if="!compact && !paperMode" class="qb-inline-card__source" :title="question.paper_title || undefined">{{ question.paper_title || '未命名试卷' }}</span>
+        <span v-if="!compact && !paperMode && question.labels?.primary_type" class="qb-dim-tag is-main" :title="`主题型：${question.labels.primary_type.label}`">{{ typeLabel(question.labels.primary_type.label) }}</span>
       </h3>
-      <span v-if="badgeLabel" class="qb-badge-label">{{ badgeLabel }}</span>
-      <div class="qb-inline-card__heading-actions">
+      <span v-if="!compact && badgeLabel" class="qb-badge-label">{{ badgeLabel }}</span>
+      <div v-if="!compact" class="qb-inline-card__heading-actions">
         <TCheckbox class="qb-inline-card__select" :aria-label="`选择第 ${question.question_number || question.id} 题`" :checked="bank.selectedQuestionIds.includes(question.id)" :disabled="bank.selectionIsFull && !bank.selectedQuestionIds.includes(question.id)" @change="checked => bank.toggleQuestionSelection(question.id, checked)">选入</TCheckbox>
-        <AppButton variant="ghost" size="small" @click="emit('similar', question)">相似题</AppButton>
-        <QuestionAnswerPreview
-          v-if="compact"
-          :key="question.id"
-          label="答案"
-          :title="`第 ${question.question_number || question.id} 题`"
-          :load-question="loadAnswer"
-        />
-        <AppButton variant="secondary" size="small" :aria-pressed="inBasket" @click="basket">{{ inBasket ? '已在试卷篮' : '加入试卷篮' }}</AppButton>
-        <div v-if="!compact" class="qb-inline-card__more">
+        <AppIconButton label="相似题" :icon="Files" size="small" aria-haspopup="dialog" @click="emit('similar', question)" />
+        <QuestionBasketButton variant="secondary" size="small" :pressed="inBasket" @click="toggleBasket(question.id)" />
+        <div class="qb-inline-card__more">
           <details v-if="expanded && bank.detail?.id === question.id" class="qb-card-menu fx-disclosure-popover">
             <summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="题目更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary>
             <div>
@@ -160,7 +144,7 @@ watch(expanded, async (value, wasExpanded) => {
         <QuestionAnswerPreview
           :key="question.id"
           :title="`第 ${question.question_number || question.id} 题`"
-          :load-question="loadAnswer"
+          :load-question="signal => loadAnswer(question.id, signal)"
         />
         <small>判定点 {{ question.evidence_point_count ?? '待核对' }}<template v-if="question.criteria_needs_review"> · 判定点待审核</template></small>
       </div>
@@ -179,6 +163,15 @@ watch(expanded, async (value, wasExpanded) => {
 </template>
 
 <style scoped>
-.qb-question-card.is-exam-preferred { border-color: var(--color-accent); }
+.qb-inline-card__entrance {
+  flex: none;
+  color: var(--color-accent-active);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+.qb-inline-card__entrance + strong {
+  border-inline-start: 1px solid var(--color-border-default);
+  padding-inline-start: var(--space-2);
+}
 .qb-inline-card__title .is-main { max-inline-size: 55%; overflow: hidden; text-overflow: ellipsis; }
 </style>

@@ -411,12 +411,15 @@ onBeforeUnmount(() => {
         <AppIconButton size="small" type="button" label="向左旋转" title="向左旋转" @click="viewer.rotateBy(-90)"><RotateCcw :size="14" aria-hidden="true" /></AppIconButton>
         <AppIconButton size="small" type="button" label="向右旋转" title="向右旋转" @click="viewer.rotateBy(90)"><RotateCw :size="14" aria-hidden="true" /></AppIconButton>
       </div>
-      <button
+      <AppIconButton
         v-if="expandable !== false"
-        type="button"
-        class="review-evidence-toolbar__expand"
+        label="弹窗放大"
+        :icon="Maximize2"
+        size="small"
+        variant="secondary"
+        aria-haspopup="dialog"
         @click="emit('expand')"
-      ><Maximize2 :size="14" aria-hidden="true" />弹窗放大</button>
+      />
       <button
         v-if="isOriginalSource || cropStepMarks.length"
         type="button"

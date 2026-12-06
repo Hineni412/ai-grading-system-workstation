@@ -7,12 +7,13 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections import Counter, defaultdict
+from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import fitz
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE
@@ -22,8 +23,12 @@ from PIL import Image
 from question_bank.parsers.paper_numbering import ANSWER_HEADING, IMAGE_MARKER, boundary_text, question_number_key
 from question_bank.parsers.word_rich_content import _ILLUSTRATION_REFERENCE, rich_question_positions
 
+if TYPE_CHECKING:
+    import fitz
+
 _MARKER = "https://word-layout.invalid/drawing/"
 _PICTURE = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+_WORD_GROUP = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
 _SHARED_FIGURE = re.compile(
     r"^第\s*(\d{1,3})\s*(?:题\s*)?[、,，和与及]\s*(?:第\s*)?(\d{1,3})\s*题\s*"
     r"(?:共用|共享)\s*(?:(?:同一[幅张]|[上下左右])\s*)?图",
@@ -44,6 +49,26 @@ def drawing_id(drawing) -> str:
     return properties.get("id", "") if properties is not None else ""
 
 
+def _available_drawing_ids(properties):
+    used = {prop.get("id", "").lstrip("0") for prop in properties}
+    return (number for number in map(str, count(1)) if number not in used)
+
+
+def _make_drawing_ids_unique(document):
+    # Assign IDs to occurrences in the import copy before extracting paragraph XML.
+    properties = document.element.body.xpath(".//wp:docPr")
+    available = _available_drawing_ids(properties)
+    seen = set()
+    for prop in properties:
+        original = prop.get("id", "")
+        if not original.isdecimal():
+            continue
+        number = original.lstrip("0")
+        if number in seen:
+            prop.set("id", next(available))
+        seen.add(number)
+
+
 def _transparent_drawing(document, original, drawing_number):
     # Word does not emit PDF links for groups. A transparent, non-wrapping
     # picture with the same anchor geometry carries their PDF annotation.
@@ -62,7 +87,7 @@ def _transparent_drawing(document, original, drawing_number):
     inline = document.part.new_pic_inline(transparent, int(extent.get("cx")), int(extent.get("cy")))
     anchor.replace(anchor.find(qn("a:graphic")), inline.find(qn("a:graphic")))
     props = anchor.find(qn("wp:docPr"))
-    props.set("id", str(drawing_number))
+    props.set("id", drawing_number)
     container = OxmlElement("w:drawing")
     container.append(anchor)
     in_run = next(node for node in original.iterancestors() if node.getparent().tag == qn("w:r"))
@@ -71,8 +96,12 @@ def _transparent_drawing(document, original, drawing_number):
 
 
 def _marked_pdf(document, drawings, composite=()) -> bytes:
-    pwsh = shutil.which("pwsh") or r"C:\Program Files\PowerShell\7\pwsh.exe"
-    script = Path(__file__).resolve().parents[1] / "personalized_papers" / "office_to_pdf.ps1"
+    bank_root = Path(__file__).resolve().parents[1]
+    bundled_pwsh = bank_root.parent / "runtime" / "powershell" / "pwsh.exe"
+    pwsh = str(bundled_pwsh) if bundled_pwsh.is_file() else (
+        shutil.which("pwsh") or r"C:\Program Files\PowerShell\7\pwsh.exe"
+    )
+    script = bank_root / "personalized_papers" / "office_to_pdf.ps1"
     with tempfile.TemporaryDirectory(prefix="word-exam-layout-") as workspace:
         docx = Path(workspace) / "source.docx"
         pdf = docx.with_suffix(".pdf")
@@ -80,12 +109,11 @@ def _marked_pdf(document, drawings, composite=()) -> bytes:
         # multiple occurrences reference the same image bytes.
         markers = []
         extra = []
-        last_id = max((int(key) for key in drawings), default=0) + 10000
+        available = _available_drawing_ids(document.element.body.xpath(".//wp:docPr"))
         try:
             for key, node in drawings.items():
                 if key in composite:
-                    last_id += 1
-                    container, prop = _transparent_drawing(document, node, last_id)
+                    container, prop = _transparent_drawing(document, node, next(available))
                     extra.append(container)
                 else:
                     prop = node.find(qn("wp:docPr"))
@@ -111,6 +139,8 @@ def _marked_pdf(document, drawings, composite=()) -> bytes:
 
 
 def _question_areas(layout, pdf, answer_document):
+    import fitz
+
     columns = defaultdict(list)
     questions = layout["question_marks"]
     answers = layout["answer_marks"]
@@ -156,6 +186,8 @@ def _owners(box, areas, column_starts=()):
 
 
 def _crop_composite(page, box, drawing, other_markers, text_lines):
+    import fitz
+
     if any((other & box).get_area() > 2 for other in other_markers):
         return None
     text_in_drawing = "".join(node.text or "" for node in drawing.iter(qn("w:t"), qn("m:t")))
@@ -172,27 +204,32 @@ def _crop_composite(page, box, drawing, other_markers, text_lines):
 def read_drawing_positions(document, *, answer_document: bool) -> dict[str, DrawingPosition]:
     if os.name != "nt":
         return {}
-    candidates = document.element.body.xpath(".//wp:anchor | .//wp:inline")
-    counts = Counter(drawing_id(node) for node in candidates)
+    anchors = document.element.body.xpath(".//wp:anchor")
+    if not anchors:
+        return {}
+    _make_drawing_ids_unique(document)
     drawings = {}
     composite = set()
-    for node in candidates:
+    for node in anchors:
         key = drawing_id(node)
         prop = node.find(qn("wp:docPr"))
         graphic = node.find(".//" + qn("a:graphicData"))
-        if (not key.isdecimal() or counts[key] != 1 or graphic is None
+        if (not key.isdecimal() or graphic is None
                 or prop.find(qn("a:hlinkClick")) is not None
                 or any(parent.tag.endswith("}Fallback") for parent in node.iterancestors())):
             continue
-        if node.tag != qn("wp:anchor"):
-            continue
         if graphic.get("uri") != _PICTURE:
-            if node.find(qn("wp:wrapNone")) is None:
+            wrapped_group = graphic.get("uri") == _WORD_GROUP and any(
+                node.find(qn(wrap)) is not None for wrap in ("wp:wrapSquare", "wp:wrapTight")
+            )
+            if node.find(qn("wp:wrapNone")) is None and not wrapped_group:
                 continue
             composite.add(key)
         drawings[key] = node
     if not drawings:
         return {}
+    import fitz
+
     from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions
 
     try:

@@ -8,6 +8,7 @@ import {
 } from '../../api/question-bank'
 import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge, { type StatusTone } from '../design-system/StatusBadge.vue'
+import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 
 const props = withDefaults(defineProps<{
   questionId: number
@@ -141,8 +142,8 @@ onBeforeUnmount(() => controller?.abort())
               <div class="solution-evidence__point-title">
                 <span>{{ pointIndex + 1 }}</span>
                 <div>
-                  <strong>{{ point.target }}</strong>
-                  <p>{{ point.observable_evidence }}</p>
+                  <strong><QuestionHtmlBlock :text="point.target" inline wrap typeset-text /></strong>
+                  <p><QuestionHtmlBlock :text="point.observable_evidence" inline wrap typeset-text /></p>
                   <p v-if="point.answer_kind === 'conditions'" class="solution-evidence__help">按条件判对，参考答案只是示例。</p>
                 </div>
               </div>

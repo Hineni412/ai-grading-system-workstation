@@ -65,6 +65,7 @@ def run_scan_analysis(
         value is not None
         for value in (template_id, template_fingerprint, template_first_page_role)
     )
+    template_pages = None
     if bound_template:
         if (
             template_id is None
@@ -96,6 +97,7 @@ def run_scan_analysis(
             raise ValueError("scan analysis page assignment does not match the template")
         front_page_parity = expected_parity
         resolved_first_page_role = current_template.first_page_role
+        template_pages = (current_template.front.path, current_template.back.path)
     else:
         if front_page_parity not in {None, "odd", "even"}:
             raise ValueError("scan analysis page parity is invalid")
@@ -124,6 +126,8 @@ def run_scan_analysis(
     source_options = {}
     if manifest is not None and _accepts_keyword(scanner_factory, "source_names"):
         source_options["source_names"] = {str(item["storage_name"]) for item in manifest["files"]}
+    if template_pages is not None and _accepts_keyword(scanner_factory, "template_pages"):
+        source_options["template_pages"] = template_pages
     scanner = scanner_factory(
         exams_dir=exams_dir,
         llm_client=llm_client,

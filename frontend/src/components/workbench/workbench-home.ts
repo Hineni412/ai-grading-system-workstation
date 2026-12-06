@@ -1,4 +1,4 @@
-import type { WorkbenchOverview } from '../../api/workbench'
+import type { RecentSessionSummary, WorkbenchOverview, WorkbenchProgress } from '../../api/workbench'
 import type { RegionReadiness } from '../../api/template-regions'
 import type { SessionQuestionBankAnalysisStatus } from '../../api/session-question-bank-sync'
 import type { TrainingPaperListResponse } from '../../api/training'
@@ -7,7 +7,7 @@ import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import type { StepProgressStep } from '../design-system/StepProgress.vue'
 import type { ResourceState } from '../../stores/workbench'
 import type { StatusTone } from '../design-system/StatusBadge.vue'
-import { gradingRunState } from '../scan-grading/scan-stage'
+import { gradingRunState, type ScanStageId } from '../scan-grading/scan-stage'
 
 export interface HomeInputs {
   sessionId: number | null
@@ -35,6 +35,37 @@ export function activeJobs(jobs: JobResponse[]): JobResponse[] {
 export function gradingAllowsCompletion(state: string | null | undefined): boolean {
   return !state || ['completed', 'finished', 'review_required'].includes(state)
 }
+
+function incompleteScoringFact(progress: WorkbenchProgress, state: string | null | undefined): string {
+  if (progress.incomplete_papers) return `${progress.incomplete_papers} 份答卷待补评分`
+  if (state === 'partial' && !progress.failed_papers) return '上次批改有评分未完成'
+  return ''
+}
+
+export function recentExamActions({ session, progress, review }: RecentSessionSummary) {
+  if (session.kind !== 'scan') return []
+  const state = session.grading_state ?? session.status
+  const preflightFacts = [
+    progress.unmatched_papers > 0 && `${progress.unmatched_papers} 份未匹配`,
+    progress.scan_issue_students > 0 && `${progress.scan_issue_students} 人扫描异常`,
+  ].filter(Boolean).join(' · ')
+  const gradingActive = state === 'grading' || gradingRunState(state).active
+  const pendingPapers = progress.matched_papers - progress.graded_papers - progress.failed_papers
+  const gradingFacts = [
+    progress.failed_papers > 0 && `${progress.failed_papers} 份批改失败`,
+    pendingPapers > 0 && !gradingActive && `${pendingPapers} 份待批改`,
+  ].filter(Boolean).join(' · ')
+  const incomplete = incompleteScoringFact(progress, state)
+  const reviewFacts = [incomplete, review.item_count > 0 && `${review.item_count} 项待复核`]
+    .filter(Boolean).join(' · ')
+  const actions: { stage: ScanStageId; fact: string; label: string }[] = [
+    { stage: 'prepare', fact: preflightFacts, label: '核对预检' },
+    { stage: 'grade', fact: gradingFacts, label: '去批改' },
+    { stage: 'review', fact: reviewFacts, label: incomplete ? '查看缺项' : '去复核' },
+  ]
+  return actions.filter(action => action.fact)
+}
+
 export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, training }: HomeInputs) {
   const need: TodoRow[] = [], suggestions: TodoRow[] = []
   let reports: TodoRow | null = null
@@ -89,6 +120,10 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   const gradingActive = activeJobs(jobs).some(job => ['grading_run', 'grading'].includes(job.job_type)
     && Number(job.payload.session_id ?? job.result.session_id) === sessionId)
   const runState = overview.current_session.grading_state
+  const incomplete = !isImport && p ? incompleteScoringFact(p, runState) : ''
+  if (incomplete) {
+    need.push(row('incomplete', '处理未完成评分', incomplete, '查看待处理评分', `${gradingPath}?stage=review`))
+  }
   const resumable = runState === 'paused' || runState === 'interrupted'
   if (!isImport && p && !gradingActive && (resumable
     || (!runState && p.matched_papers > 0 && p.graded_papers + p.failed_papers < p.matched_papers))) {
@@ -144,7 +179,7 @@ export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): 
         hint: hasResults ? '可查看' : '导入后可查看' },
     ].map(step => ({ ...step, status: step.status as StepProgressStep['status'], available }))
   }
-  const prepareDone = hasMatchedPapers && p?.scan_issue_students === 0
+  const prepareDone = hasMatchedPapers && p?.scan_issue_students === 0 && p.unmatched_papers === 0
   const runState = exam?.grading_state
   const runCanBeComplete = gradingAllowsCompletion(runState)
   const gradeDone = runCanBeComplete && hasMatchedPapers && p?.graded_papers === p?.matched_papers
@@ -153,6 +188,7 @@ export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): 
   const reviewDone = gradeDone && r?.item_count === 0
   let gradeHint = '状态未读取'
   if (gradeDone) gradeHint = gradingRunState('completed').label
+  else if (runState === 'partial' && p) gradeHint = incompleteScoringFact(p, runState) || `${p.failed_papers} 份答卷批改失败`
   else if (runState && !runCanBeComplete) gradeHint = gradingRunState(runState).label
   else if (p) {
     if (!hasMatchedPapers) gradeHint = '等待预检'

@@ -46,7 +46,17 @@ export function duplicateReanalysisNote(ids: string[], attempts: number): string
   return ids.length ? `已确认同题但旧评分资料不可复用，共 ${ids.length} 题（${ids.join('、')}）。这些题将按本卷材料分析，最多 ${ids.length * attempts} 次请求，计入本次首次分析上限。` : ''
 }
 
-export async function confirmExamAnalysis(sessionId: number, request: ConfigGenerationRequest, label: string): Promise<boolean> {
+export function originalScoreOption(request: ConfigGenerationRequest) {
+  return {
+    label: '按原卷标分赋分。能对应到整题、小问或步骤的分值沿用原分，其余由模型分配。',
+    checked: false,
+    onChange: (checked: boolean) => { request.use_printed_scores = checked },
+  }
+}
+
+export async function confirmExamAnalysis(
+  sessionId: number, request: ConfigGenerationRequest, label: string, allocateScores = false,
+): Promise<boolean> {
   const preview = await fetchConfigGenerationPreview(sessionId, request)
   const plan = preview.link_plan
   let retryTimeouts = true
@@ -55,14 +65,18 @@ export async function confirmExamAnalysis(sessionId: number, request: ConfigGene
     .map(item => item.question_id) ?? []
   const redoScope = redo.length ? `按本卷材料重新分析 ${redo.join('、')}，其他可复用题沿用旧分析。` : ''
   const stages = `首次分析后自动补关联，最多 ${plan.request_limit} 次。仍缺分类时自动查六册词表，最多 ${plan.classification_request_limit} 次。`
+  const options = allocateScores ? [originalScoreOption(request)] : []
+  if (plan.request_limit) options.push({
+    label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${plan.request_limit * 3} 和 ${plan.classification_request_limit * 3} 次。超时请求也可能计费。`,
+    checked: true, onChange: (checked) => { retryTimeouts = checked },
+  })
+  const scoreScope = allocateScores ? '评分点默认由模型配分，最多请求 1 次。' : ''
   if (!await confirm({
     title: `确认${label}？`, confirmLabel: label,
-    message: `${redoScope}${duplicateReanalysisNote(preview.duplicate_reanalysis_question_ids, 3)}本次共 ${plan.question_count} 道题，首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${stages}${chapterTypeCostNote(preview)}按实际请求计费。`,
-    option: plan.request_limit ? {
-      label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${plan.request_limit * 3} 和 ${plan.classification_request_limit * 3} 次。超时请求也可能计费。`,
-      checked: true, onChange: (checked) => { retryTimeouts = checked },
-    } : undefined,
+    message: `${redoScope}${duplicateReanalysisNote(preview.duplicate_reanalysis_question_ids, 3)}本次共 ${plan.question_count} 道题，首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${stages}${chapterTypeCostNote(preview)}${scoreScope}按实际请求计费。`,
+    options,
   })) return false
+  if (allocateScores) request.score_allocation_request_limit = 1
   request.retry_analysis_timeouts = true
   authorizeExamLinks(request, preview, retryTimeouts)
   return true

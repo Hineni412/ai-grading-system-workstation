@@ -78,29 +78,29 @@ def make_update_package(
 
     app_dir = update_dir / "app"
     app_dir.mkdir()
-    packager.copy_sources(src_dir, app_dir, version)
-    packager.write_launchers(src_dir, app_dir)
+    build = packager.copy_sources(src_dir, app_dir, version)
     runtime_extras = packager.copy_runtime_extras(src_dir, app_dir)
     packager.copy_runtime(src_dir / "runtime" / "python", app_dir)
 
-    _copy_dir_filtered(src_dir / "migrations", update_dir / "migrations")
-    _copy_dir_filtered(src_dir / "update_tools", update_dir / "update_tools")
+    _copy_dir_filtered(app_dir / "migrations", update_dir / "migrations")
+    _copy_dir_filtered(app_dir / "update_tools", update_dir / "update_tools")
 
     manifest = {
         **packager.build_identity(src_dir, version=version, package_type="program_update"),
         "app_version": version,
-        "format_version": 2,
+        "format_version": 3,
+        "build_id": build["build_id"],
         "runtime_extras": runtime_extras,
         "runtime": {"included": True, **packager.runtime_identity(src_dir)},
         "data": {"included": False},
     }
+    packager._copy_file(src_dir / "update_tools" / "更新.bat", update_dir / "更新.bat")
+    packager._copy_file(src_dir / "update_tools" / "回退.bat", update_dir / "回退.bat")
     (update_dir / "update_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
-    packager._copy_file(src_dir / "update_tools" / "更新.bat", update_dir / "更新.bat")
-    packager._copy_file(src_dir / "update_tools" / "回退.bat", update_dir / "回退.bat")
     return update_dir
 
 

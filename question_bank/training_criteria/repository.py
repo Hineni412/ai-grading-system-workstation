@@ -3,20 +3,22 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from question_bank.stored_json import encode_stored_json, load_stored_json, stored_json_text
+import lzma
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import nullcontext
+from itertools import chain
 from pathlib import Path
 from typing import Any, Literal
 from weakref import WeakValueDictionary
 
 from backend.llm.usage import is_truncation_finish_reason, response_diagnostics
-from question_bank.canonical_hash import canonical_hash, canonical_json
+from question_bank.canonical_hash import canonical_hash, canonical_json, compact_json_chunks
 from question_bank.database.schema import connect
-from question_bank.atomic_files import write_bytes_atomic
+from question_bank.atomic_files import write_byte_chunks_atomic, write_bytes_atomic
+from question_bank.stored_json import encode_stored_json, load_stored_json, stored_json_text
 from question_bank.training_criteria.analysis import (
     AnalysisConflictError,
     AnalysisProjection,
@@ -26,6 +28,48 @@ from question_bank.training_criteria.analysis import (
     QuestionAnalysisInput,
     AnalysisRecoveryError,
 )
+
+_COMPRESS_INPUT_MIN_BYTES = 64 * 1024
+_COMPRESS_INPUT_MAX_BYTES = 128 * 1024 * 1024
+_INPUT_COMPRESSION_FILTERS = [{"id": lzma.FILTER_LZMA2, "dict_size": 2 * 1024 * 1024, "preset": 0}]
+_XZ_HEADER = b"\xfd7zXZ\x00"
+_INPUT_BINDING_FIELDS = ("operation_id", "request_id", "question_sources", "projection")
+
+
+class _WritePlainInput(Exception):
+    pass
+
+
+def _input_digest(record: Mapping[str, Any]):
+    binding = {key: record.get(key) for key in _INPUT_BINDING_FIELDS}
+    return hashlib.sha256(canonical_json(binding).encode("utf-8") + b"\0")
+
+
+def _packed_input_chunks(record: Mapping[str, Any]) -> Iterator[bytes]:
+    chunks = compact_json_chunks(record)
+    prefix = bytearray()
+    for chunk in chunks:
+        prefix.extend(chunk)
+        if len(prefix) >= _COMPRESS_INPUT_MIN_BYTES:
+            break
+    else:
+        yield bytes(prefix)
+        return
+
+    compressor = lzma.LZMACompressor(filters=_INPUT_COMPRESSION_FILTERS)
+    raw_size = packed_size = 0
+    for chunk in chain((bytes(prefix),), chunks):
+        raw_size += len(chunk)
+        if raw_size > _COMPRESS_INPUT_MAX_BYTES:
+            raise _WritePlainInput
+        packed = compressor.compress(chunk)
+        packed_size += len(packed)
+        if packed:
+            yield packed
+    tail = compressor.flush()
+    if packed_size + len(tail) >= raw_size:
+        raise _WritePlainInput
+    yield tail
 
 
 class AnalysisResponseArchive:
@@ -119,6 +163,12 @@ class AnalysisResponseArchive:
         with self._request_lock(path):
             return self._read_receipt(path, operation_id, request_id)
 
+    def load_return(self, operation_id: str, request_id: str) -> dict[str, Any] | None:
+        """Read the verified return, using the encoded input checksum when available."""
+        path = self._path(operation_id, request_id)
+        with self._request_lock(path):
+            return self._read_receipt(path, operation_id, request_id, include_input=False)
+
     def release_applied(self, operation_id: str, request_id: str, members: Sequence[int | str]) -> None:
         """After business commit, release bodies only once every original member is saved."""
         from backend.files.storage_ledger import track_storage_files
@@ -164,9 +214,21 @@ class AnalysisResponseArchive:
         except (OSError, AnalysisRecoveryError, KeyError, ValueError, TypeError):
             logging.getLogger(__name__).warning("已入库分析的原始材料未完成回收")
 
-    def _read_part(self, path: Path, operation_id: str, request_id: str | None) -> dict[str, Any]:
+    def _read_part(self, path: Path, operation_id: str, request_id: str | None, *,
+                   input_status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         try:
-            record = json.loads(path.read_bytes())
+            data = path.read_bytes()
+            if input_status is not None and (checksum := input_status.get("input_checksum")) is not None:
+                digest = _input_digest(input_status)
+                digest.update(data)
+                if digest.hexdigest() != checksum:
+                    raise ValueError("paid input checksum differs")
+            if path.suffix == ".input" and data.startswith(_XZ_HEADER):
+                decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=8 * 1024 * 1024)
+                data = decoder.decompress(data, max_length=_COMPRESS_INPUT_MAX_BYTES + 1)
+                if not decoder.eof or decoder.unused_data or len(data) > _COMPRESS_INPUT_MAX_BYTES:
+                    raise ValueError("archived input has an invalid compressed body")
+            record = json.loads(data)
             saved_id = record["request_id"]
             matches_request = (saved_id == request_id if request_id is not None
                                else self._path(operation_id, saved_id).stem == path.stem)
@@ -175,30 +237,60 @@ class AnalysisResponseArchive:
             return record
         except FileNotFoundError as exc:
             raise AnalysisRecoveryError("付费请求的回执文件缺失，本次不会重新请求模型。", category="response_archive") from exc
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (OSError, lzma.LZMAError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise AnalysisRecoveryError("已保存的分析回执无法读取；本次不会重新请求模型。") from exc
 
-    def _read_receipt(self, path: Path, operation_id: str, request_id: str | None) -> dict[str, Any] | None:
+    def _read_receipt(self, path: Path, operation_id: str, request_id: str | None, *,
+                      question_ids: Collection[str] | None = None, include_input: bool = True) -> dict[str, Any] | None:
         input_path = path.with_suffix(".input")
-        if not path.is_file():
+        if path.is_file():
+            status = self._read_part(path, operation_id, request_id)
+        else:
             if not input_path.is_file():
                 return None
             # A lone input cannot distinguish interrupted preparation from a lost status.
-            return {**self._read_part(input_path, operation_id, request_id), "state": "outcome_unknown"}
-        return self._join_input(path, self._read_part(path, operation_id, request_id))
+            status = self._read_part(input_path, operation_id, request_id)
+            status["state"] = "outcome_unknown"
+        sources = status.get("question_sources")
+        if (question_ids is not None and isinstance(sources, dict)
+                and sources.keys().isdisjoint(question_ids)):
+            return None
+        return self._verified_receipt(path, status, include_input=include_input)
+
+    def _verified_receipt(self, path: Path, status: dict[str, Any], *, include_input: bool) -> dict[str, Any]:
+        if include_input or "receipt_state" not in status or "input_checksum" not in status:
+            return self._join_input(path, status)
+        try:
+            with path.with_suffix(".input").open("rb") as original:
+                digest = hashlib.file_digest(original, lambda: _input_digest(status)).hexdigest()
+            if status.get("state") != "outcome_unknown" or digest != status["input_checksum"]:
+                raise ValueError("paid input checksum differs")
+        except FileNotFoundError as exc:
+            raise AnalysisRecoveryError("付费请求的回执文件缺失，本次不会重新请求模型。", category="response_archive") from exc
+        except (OSError, ValueError) as exc:
+            raise AnalysisRecoveryError("付费回执与原输入不完整或不对应，本次不会重新请求模型。") from exc
+        status.pop("input_checksum")
+        status["state"] = status.pop("receipt_state")
+        return status
 
     def _join_input(self, path: Path, status: dict[str, Any]) -> dict[str, Any]:
         if "receipt_state" not in status:
             return status  # Original, self-contained receipt.
-        original = self._read_part(path.with_suffix(".input"), status["operation_id"], status["request_id"])
+        original = self._read_part(path.with_suffix(".input"), status["operation_id"], status["request_id"],
+                                   input_status=status)
         if (status.get("state") != "outcome_unknown" or original.get("question_sources") != status.get("question_sources")
                 or original.get("projection") != status.get("projection")
                 or not isinstance(original.get("request"), dict) or not isinstance(original.get("taxonomy_contracts"), dict)):
             raise AnalysisRecoveryError("付费回执与原输入不完整或不对应，本次不会重新请求模型。")
         status["state"] = status.pop("receipt_state")
+        status.pop("input_checksum", None)
         return {**original, **status}
 
-    def records(self, operation_id: str) -> list[dict[str, Any]]:
+    def records(self, operation_id: str, *, question_ids: Collection[int] | None = None) -> list[dict[str, Any]]:
+        """Read saved results for local recovery, optionally scoped to selected questions."""
+        selected = None if question_ids is None else frozenset(map(str, question_ids))
+        if selected is not None and not selected:
+            return []
         directory = self._directory(operation_id)
         if not directory.is_dir():
             return []
@@ -207,7 +299,7 @@ class AnalysisResponseArchive:
         records = []
         for path in paths:
             with self._request_lock(path):
-                record = self._read_receipt(path, operation_id, None)
+                record = self._read_receipt(path, operation_id, None, question_ids=selected)
             if record is not None:
                 records.append(record)
         return sorted(records, key=lambda row: int(row.get("created_at_ns", 0)))
@@ -273,7 +365,9 @@ class AnalysisResponseArchive:
             for key in ("request", "taxonomy_contracts", "requested_model_name", "type_only_question_ids", "criterion_revisions"):
                 if key in record:
                     original[key] = record.pop(key)
-            self._write_json(path.with_suffix(".input"), original)
+            checksum = self._write_input(path.with_suffix(".input"), original)
+            if isinstance(original["request"], dict) and isinstance(original["taxonomy_contracts"], dict):
+                record["input_checksum"] = checksum
             # Single-file readers must find this request and decline to send on every new state.
             record["receipt_state"] = record.get("state", "outcome_unknown")
             record["state"] = "outcome_unknown"
@@ -309,7 +403,7 @@ class AnalysisResponseArchive:
 
     def receive(self, operation_id: str, request_id: str, *, raw_text: str,
                 model_name: str, usage: Mapping[str, Any], latency_ms: int,
-                provider_response: object | None = None) -> dict[str, Any]:
+                provider_response: object | None = None, include_input: bool = True) -> dict[str, Any]:
         returned = dict(raw_response=raw_text, model_name=model_name, usage=dict(usage), latency_ms=latency_ms)
         if provider_response is not None:
             from backend.llm.structured_output import response_contract_error
@@ -340,7 +434,7 @@ class AnalysisResponseArchive:
             if not record.get("call_id"):
                 record["call_id"] = hashlib.sha256(f"{request_id}\0{record['attempt']}".encode("utf-8")).hexdigest()[:24]
             self._write_json(path, record)
-            return self._join_input(path, record)
+            return self._verified_receipt(path, record, include_input=include_input)
 
     def mark_unknown(self, operation_id: str, request_id: str) -> None:
         path = self._path(operation_id, request_id)
@@ -353,9 +447,31 @@ class AnalysisResponseArchive:
                     self._write_json(path, self._store_input(path, record))
 
     @staticmethod
+    def _write_input(path: Path, record: Mapping[str, Any]) -> str:
+        def write(chunks: Iterator[bytes]) -> str:
+            digest = _input_digest(record)
+
+            def hashed_chunks():
+                for chunk in chunks:
+                    digest.update(chunk)
+                    yield chunk
+
+            write_byte_chunks_atomic(path, hashed_chunks())
+            return digest.hexdigest()
+
+        try:
+            try:
+                return write(_packed_input_chunks(record))
+            except _WritePlainInput:
+                return write(compact_json_chunks(record))
+        except (OSError, lzma.LZMAError) as exc:
+            raise AnalysisRecoveryError("模型输入或返回存档失败，已停止后续发送；请保留原任务。", category="response_archive") from exc
+
+    @staticmethod
     def _write_json(path: Path, record: Mapping[str, Any]) -> None:
         try:
-            write_bytes_atomic(path, json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            data = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            write_bytes_atomic(path, data)
         except OSError as exc:
             raise AnalysisRecoveryError("模型输入或返回存档失败，已停止后续发送；请保留原任务。", category="response_archive") from exc
 

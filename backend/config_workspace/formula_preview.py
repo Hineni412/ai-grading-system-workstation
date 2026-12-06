@@ -112,7 +112,7 @@ def paragraph_xml_index(
     session_id: int | str,
     source_id: str,
     source_revision: str,
-    source_docx: bytes,
+    source_docx: bytes | None,
     *,
     paragraphs: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, str]:
@@ -129,8 +129,10 @@ def paragraph_xml_index(
         if cached is not None:
             _INDEX_CACHE.move_to_end(key)
             return cached
+    if paragraphs is None and source_docx is None:
+        return {}
     index = (_index_paragraphs(paragraphs) if paragraphs is not None
-             else load_paragraph_xml_index(source_docx))
+             else load_paragraph_xml_index(source_docx or b""))
     with _INDEX_CACHE_LOCK:
         existing = _INDEX_CACHE.get(key)
         if existing is not None:

@@ -8,12 +8,11 @@ from __future__ import annotations
 import json
 import math
 import re
+import sqlite3
 import statistics
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-
-import numpy as np
 
 from question_bank.recommendation.target_matching import part_facets, target_index
 from question_bank.question_types import is_type_key
@@ -27,6 +26,7 @@ RRF_K = 20
 RRF_RULE_WEIGHT = .7
 RRF_WINDOW = 80
 RULE_THRESHOLD = .25
+WORDING_ONLY_WEIGHT = .55
 IMAGE = re.compile(r"\[\[IMAGE:.*?\]\]", re.I | re.S)
 OPERATIONS = {
     "proof": r"证明|求证|说明理由|推理依据",
@@ -146,7 +146,7 @@ class SimilarityRules:
         scores["wording"] = wording
         scores["semantic"] = semantic
         scores["difficulty"] = smooth_difficulty(a.difficulty, b.difficulty)
-        scores["final"] = max(.88 * semantic + .12 * wording, .55 * wording) * scores["difficulty"]
+        scores["final"] = max(.88 * semantic + .12 * wording, WORDING_ONLY_WEIGHT * wording) * scores["difficulty"]
         return scores
 
 
@@ -154,6 +154,8 @@ class SimilarQuestionIndex(SimilarityRules):
     """Reusable in-memory corpus. Requests do not mutate the prepared index."""
 
     def __init__(self, questions: list[SimilarityQuestion]):
+        import numpy as np
+
         self.questions = questions
         self.positions = {q.qid: i for i, q in enumerate(questions)}
         self.idf = {}
@@ -176,6 +178,8 @@ class SimilarQuestionIndex(SimilarityRules):
             self.postings[term] = pos, weights
 
     def bm25(self, target: SimilarityQuestion) -> dict[int, float]:
+        import numpy as np
+
         score = np.zeros(len(self.questions))
         for token in set(tokens(target.text)):
             if token in self.postings:
@@ -257,7 +261,9 @@ def build_similarity_questions(rows, public_tags, resolver, *, db_path, connecti
 
 # Pre-tokenized postings use ASCII hex to keep mathematical symbols, whitespace and
 # Chinese substrings distinct. FTS5 maintains document frequencies on insert/delete.
-_SIMILARITY_SCHEMA = """
+_CONTENTLESS_DELETE = sqlite3.sqlite_version_info >= (3, 43, 0)
+_POSTINGS_OPTIONS = "tokenize='ascii'" + (", content='', contentless_delete=1" if _CONTENTLESS_DELETE else "")
+_SIMILARITY_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS similarity_state (
     id INTEGER PRIMARY KEY, source TEXT NOT NULL, document_count INTEGER NOT NULL, token_count INTEGER NOT NULL
 );
@@ -265,7 +271,7 @@ CREATE TABLE IF NOT EXISTS similarity_question (
     question_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, difficulty REAL,
     tags TEXT NOT NULL, parts TEXT NOT NULL, gram_count INTEGER NOT NULL, token_count INTEGER NOT NULL
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS similarity_postings USING fts5(terms, tokenize='ascii');
+CREATE VIRTUAL TABLE IF NOT EXISTS similarity_postings USING fts5(terms, {_POSTINGS_OPTIONS});
 CREATE VIRTUAL TABLE IF NOT EXISTS similarity_vocab USING fts5vocab(similarity_postings, 'row');
 CREATE VIRTUAL TABLE IF NOT EXISTS similarity_instances USING fts5vocab(similarity_postings, 'instance');
 """
@@ -276,7 +282,7 @@ def _posting(prefix, value):
 
 
 def _feature_terms(question):
-    for dim in (*WEIGHTED_TAGS, "topic", "section", "chapter"):
+    for dim in (*WEIGHTED_TAGS, "topic"):
         for tag in question.tags.get(dim, ()):
             yield _posting("t", dim + "\0" + tag)
     for part in question.parts:
@@ -284,6 +290,31 @@ def _feature_terms(question):
             yield _posting("s", skill)
         for topic in part.topics:
             yield _posting("p", topic)
+
+
+def needs_postings_compaction(store: sqlite3.Connection) -> bool:
+    return _CONTENTLESS_DELETE and store.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='similarity_postings_content'"
+    ).fetchone() is not None
+
+
+def rewrite_postings(store: sqlite3.Connection, *, stored_terms: bool) -> None:
+    """Rewrite postings in the projection's upgrade transaction, preserving token positions."""
+    store.execute(f"CREATE VIRTUAL TABLE similarity_postings_compact USING fts5(terms, {_POSTINGS_OPTIONS})")
+    if stored_terms:
+        source = "SELECT rowid,terms FROM similarity_postings"
+    else:
+        # The extra NULL term preserves documents that have no tokens.
+        source = """
+            SELECT doc, COALESCE(group_concat(term,' '),'') FROM (
+                SELECT doc,offset,term FROM similarity_instances
+                UNION ALL SELECT rowid,-1,NULL FROM similarity_postings
+                ORDER BY doc,offset
+            ) GROUP BY doc
+        """
+    store.execute("INSERT INTO similarity_postings_compact(rowid,terms) " + source)
+    store.execute("DROP TABLE similarity_postings")
+    store.execute("ALTER TABLE similarity_postings_compact RENAME TO similarity_postings")
 
 
 def maintain_similarity(store, bank, db_path, data_root, marker, *, writes=()):
@@ -387,12 +418,19 @@ def rank_stored(bank, question_id, text, limit):
     rules = SimilarityRules(idf)
     scores = {}
     reasons = {}
+    # Without a shared indexed feature, the section/chapter contribution plus
+    # the wording blend stays below .25 even for identical wording. Keep these
+    # candidates only when the wording-only branch could reach the threshold.
     for row in bank.execute("""
         SELECT q.*, m.shared_grams FROM (
-            SELECT doc, SUM(substr(term,1,1)='g') AS shared_grams FROM proj.similarity_instances
-            WHERE term IN (SELECT value FROM json_each(?)) AND doc <> ? GROUP BY doc
+            SELECT i.doc, SUM(substr(i.term,1,1)='g') AS shared_grams,
+                   MAX(substr(i.term,1,1)<>'g') AS shared_feature
+            FROM json_each(?) wanted
+            CROSS JOIN proj.similarity_instances i ON i.term=wanted.value
+            WHERE i.doc <> ? GROUP BY i.doc
         ) m JOIN proj.similarity_question q ON q.question_id=m.doc
-    """, (json.dumps(sorted(wanted)), question_id)):
+        WHERE m.shared_feature OR ? * (2.0 * m.shared_grams / (q.gram_count + ?)) >= ?
+    """, (json.dumps(sorted(wanted)), question_id, WORDING_ONLY_WEIGHT, grams_count, RULE_THRESHOLD)):
         candidate = _stored_question(row)
         total = grams_count + row["gram_count"]
         wording = 2 * row["shared_grams"] / total if total else 0.0
@@ -400,6 +438,8 @@ def rank_stored(bank, question_id, text, limit):
         if score >= RULE_THRESHOLD:
             scores[candidate.qid] = score
             reasons[candidate.qid] = (wording, candidate.tags.get("type", frozenset()))
+    if not scores:
+        return []
     # BM25's top 80 is over the entire visible corpus, including questions that
     # fail the semantic rule threshold. Use the same per-token accumulation order.
     avg = max(1., length_sum / n)

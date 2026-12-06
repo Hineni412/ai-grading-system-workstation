@@ -24,6 +24,7 @@ from question_bank.services.question_read_service import (
     _read_connection,
     _taxonomy_generation_token,
 )
+from question_bank.services.repair_row_basis import read_repair_row_basis, write_repair_row_basis
 from question_bank.solution_evidence.part_assessments import load_profiles
 from question_bank.taxonomy.governance import governance_for_database
 from question_bank.taxonomy.snapshot import plan_taxonomy
@@ -208,7 +209,7 @@ def _repair_row_tokens(conn, question_ids=None) -> dict[int, str]:
 def refresh_paper_display_rows(bank, store, question_ids, title, materials, display_source) -> None:
     """Update names carried by the existing repair rows inside the display transaction."""
     tokens = _repair_row_tokens(bank, question_ids)
-    basis = json.loads(store.execute('SELECT basis FROM repair_row_basis WHERE id=1').fetchone()[0])
+    basis, _ = read_repair_row_basis(store)
     if title is None:
         store.executemany('UPDATE question_repair_row SET version=? WHERE question_id=?',
                           [(version, qid) for qid, version in tokens.items()])
@@ -237,7 +238,7 @@ def refresh_paper_display_rows(bank, store, question_ids, title, materials, disp
                 preview['fingerprint'] = fingerprints[kind]
     basis['source'][1] = materials
     basis['display_source'] = display_source
-    store.execute('UPDATE repair_row_basis SET basis=? WHERE id=1', (json.dumps(basis, ensure_ascii=False),))
+    write_repair_row_basis(store, basis)
 
 
 def _stored_repair_fingerprints(store):
@@ -292,12 +293,7 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
             for column in ('summary', 'canonical_item'):
                 if column not in columns:
                     store.execute(f'ALTER TABLE question_repair_row ADD COLUMN {column} TEXT')
-            state = store.execute("SELECT basis FROM repair_row_basis").fetchone()
-            try:
-                previous = json.loads(state[0]) if state else {}
-            except ValueError:
-                # Compatibility input: the former basis stored only this token.
-                previous = {'basis': state[0]} if state else {}
+            previous, catalog_saved = read_repair_row_basis(store)
             if not layout_ready:
                 previous = {}
             field_catalog_fingerprints = previous.get('field_catalog_fingerprints')
@@ -313,8 +309,8 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
                     and previous.get('taxonomy_generation') == taxonomy_generation):
                 if display_source is not None:
                     with store:
-                        store.execute("UPDATE repair_row_basis SET basis=json_set(basis,'$.display_source',?) WHERE id=1",
-                                      (display_source,))
+                        previous['display_source'] = display_source
+                        write_repair_row_basis(store, previous)
                 return path
             selected = (question_ids if previous.get('basis') == basis
                         and previous.get('source', [None, None, None])[2] == source[2] else None)
@@ -358,23 +354,23 @@ def refresh_repair_rows(service: QuestionBankReadService, *, question_ids: set[i
             with store:
                 store.executemany("DELETE FROM question_repair_row WHERE question_id=?",
                                   [(qid,) for qid in removed])
-            facets = (previous.get('previews', {}).get('facet_catalog')
-                      if previous.get('basis') == basis
-                      and previous.get('taxonomy_generation') == taxonomy_generation else None)
+            keep_catalog = (catalog_saved and previous.get('basis') == basis
+                            and previous.get('taxonomy_generation') == taxonomy_generation)
             previous_counts = (previous.get('previews', {}).get('all') if previous.get('basis') == basis
                 and previous.get('source', [None, None, None])[2] == source[2] else None)
             link_groups = {}
-            metadata = _repair_metadata(service, store, facet_catalog=facets, catalog_counts=previous_counts,
+            metadata = _repair_metadata(service, store, keep_facet_catalog=keep_catalog, catalog_counts=previous_counts,
                 previous=previous.get('previews') if incremental else None, old_rows=old_rows,
                 changed_ids=set(changed) | set(removed), previous_groups=previous.get('link_groups'),
                 link_groups=link_groups)
             with store:
-                store.execute("INSERT OR REPLACE INTO repair_row_basis VALUES (1, ?)",
-                              (json.dumps({'rules': REPAIR_ROW_RULES, 'basis': basis, 'source': source, 'previews': metadata,
-                                           'field_catalog_fingerprints': field_catalog_fingerprints,
-                                           'taxonomy_generation': taxonomy_generation, 'link_groups': link_groups,
-                                           **({'display_source': display_source} if display_source is not None else {})},
-                                          ensure_ascii=False),))
+                facet_catalog = metadata.pop('facet_catalog', None)
+                write_repair_row_basis(store, {
+                    'rules': REPAIR_ROW_RULES, 'basis': basis, 'source': source, 'previews': metadata,
+                    'field_catalog_fingerprints': field_catalog_fingerprints,
+                    'taxonomy_generation': taxonomy_generation, 'link_groups': link_groups,
+                    **({'display_source': display_source} if display_source is not None else {}),
+                }, facet_catalog=facet_catalog)
     return path
 
 
@@ -384,8 +380,8 @@ def _repair_store(service: QuestionBankReadService):
     path = projection_path(service.db_path, service.data_root).resolve()
     try:
         store = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)
-        state = store.execute('SELECT basis FROM repair_row_basis WHERE id=1').fetchone()
-        metadata = json.loads(state[0]) if state else {}
+        store.execute('BEGIN')
+        metadata, _ = read_repair_row_basis(store)
         rule = store.execute('SELECT rules FROM projection_state WHERE id=1').fetchone()
         if not rule or int(rule[0]) != PROJECTION_RULES:
             raise ValueError('repair display rules not prepared')
@@ -416,7 +412,7 @@ def stored_repair_rows(service: QuestionBankReadService,
             if (value := json.loads(text)).get('item') is not None}
 
 
-def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=None, catalog_counts=None,
+def _repair_metadata(service: QuestionBankReadService, store, *, keep_facet_catalog: bool = False, catalog_counts=None,
                      previous=None, old_rows=None, changed_ids=None, previous_groups=None,
                      link_groups=None) -> dict[str, Any]:
     """Save display counts at the same write boundary as the per-question rows."""
@@ -455,7 +451,7 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
             type_count = sum(1 for (key,) in conn.execute(
                 "SELECT n.stable_key FROM knowledge_graph_node_profiles n JOIN knowledge_graph_releases r "
                 "ON r.release_id=n.release_id WHERE r.status='active' AND n.status='active'") if is_type_key(key))
-        if facet_catalog is None:
+        if not keep_facet_catalog:
             from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
             try:
                 taxonomy_revision = CurrentKnowledgeResolver.from_connection(conn).taxonomy_revision
@@ -535,8 +531,8 @@ def _repair_metadata(service: QuestionBankReadService, store, *, facet_catalog=N
         preview.pop('completion_by_question')
         preview.update(todo_counts=lanes, repair_step_counts=steps, criteria_review_count=len(review))
         metadata[kind] = preview
-    metadata['facet_catalog'] = facet_catalog if facet_catalog is not None else {
-        'identity_lookup': lookup, 'snapshot': {
+    if not keep_facet_catalog:
+        metadata['facet_catalog'] = {'identity_lookup': lookup, 'snapshot': {
             'terms_by_dimension': {dimension: [] if lookup.get(dimension) else [
                 {key: term[key] for key in ('id', 'name', 'aliases') if key in term} for term in terms]
                 for dimension, terms in taxonomy['terms_by_dimension'].items()}}}
@@ -666,7 +662,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         rows = {int(row['id']): dict(row) for row in conn.execute(
             f'SELECT q.*,p.title AS paper_title FROM questions q JOIN papers p ON p.id=q.paper_id WHERE q.id IN ({marks})', ids)}
         teacher = {str(row[0]) for row in conn.execute(
-            f"SELECT DISTINCT evidence_version_id FROM evidence_point_knowledge_links WHERE question_id IN ({marks}) AND source_kind='teacher'", ids)}
+            f"SELECT DISTINCT evidence_version_id FROM own_evidence_point_knowledge_links WHERE question_id IN ({marks}) AND source_kind='teacher'", ids)}
         type_reviews = {}
         for review in conn.execute(
                 f"SELECT question_id,tag_value FROM question_tags WHERE question_id IN ({marks}) "

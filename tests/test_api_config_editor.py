@@ -219,11 +219,16 @@ def _check_same_word_pdf_material(client, service, session_id, root):
     import fitz
     from docx import Document
     from PIL import Image, ImageChops, ImageDraw, ImageStat
+    from backend.api.schemas.config import ConfigSourceResponse
     from backend.jobs.config_generation import config_analysis_source_questions
     from question_bank.document_pipeline.word_renderer import SharedWordQuestionRenderer
     from question_bank.importers.batch_importer import ScannedPaper, import_scanned_papers
     from question_bank.training_criteria.analysis import PlannedAnalysisBatch
     from question_bank.training_criteria.adapters import _combined_prompt, QuestionAnalysisInputLoader
+
+    angle = Document().add_paragraph()
+    assert not SharedWordQuestionRenderer().add_to_paragraph(angle, r"$\angle ABC=60°$", question_id="1")
+    assert "<m:t>°</m:t>" in angle._p.xml
 
     drawing = Image.new("RGB", (92, 64), "white")
     ImageDraw.Draw(drawing).polygon([(5, 4), (5, 58), (84, 58)], outline="black", width=3)
@@ -308,6 +313,7 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         screen = preview.json()["materials"]["Q1"]
         uploaded = service.load_for_generation(session_id=session_id, source_id=row["source_id"],
                                                source_revision=row["source_revision"])
+        assert row == ConfigSourceResponse.model_validate(uploaded.public_snapshot()).model_dump(mode="json")
         uploaded.require_analysis_layout()
         prepared = service.prepare_generation_input(uploaded, [], "batched")
         sources, _ = config_analysis_source_questions(prepared.confirmed_blocks, prepared.question_images,
@@ -369,6 +375,33 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         assert gateway.reused_saved_response
     assert len(calls) == 2
     _check_completion_batch_budget(db, bank)
+
+
+def _check_pdf_answer_marker_after_page_break():
+    import fitz
+
+    from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions
+
+    for competing_marker in (False, True):
+        with fitz.open() as pdf:
+            pages = (
+                [(50, 70, "1. 第一题"), (50, 120, "2. 第二题"), (50, 170, "3. 第三题")],
+                [(50, 45, "参考答案"), (50, 85, "1. 第一题答案")],
+                [(155, 80, "1. 前一题中的式子"), (155, 115, "1. 式子的下一行"),
+                 (50, 175, "2. 第二题答案"), (240, 220, "2. 缩进的算式")],
+                [(50, 85, "3. 第三题答案")],
+            )
+            if competing_marker:
+                pages[2].append((50, 260, "2. 同样位置的第二题标记"))
+                pages[2].append((155, 290, "1. 再一行算式"))
+            for lines in pages:
+                page = pdf.new_page(width=540, height=720)
+                for x, y, text in lines:
+                    page.insert_text((x, y), text, fontname="china-s", fontsize=10)
+            layout = locate_pdf_question_regions(pdf)
+        answer_ids = [qid for _, qid, _ in layout["answer_marks"]]
+        assert answer_ids == (["Q1", "Q3"] if competing_marker else ["Q1", "Q2", "Q3"])
+        assert any("疑似第 2 题" in issue for issue in layout["issues"]) == competing_marker
 
 
 def _check_subpart_material(client, session_id, monkeypatch):
@@ -475,6 +508,24 @@ def _check_subpart_material(client, session_id, monkeypatch):
                     assert any(r-b > 80 for r, g, b in pixels) == (i == 0)
                     assert any(b-r > 80 for r, g, b in pixels) == (i == 1)
 
+        answer = sample("pdf", True)
+        paired = client.post(url+"/sources", content=sample("pdf", False)+answer, headers={
+            "x-upload-filename": "paper.pdf", "x-answer-filename": "answer.pdf", "x-answer-size": str(len(answer)),
+        })
+        assert paired.status_code == 201, paired.text
+        row = paired.json()
+        assert any("完整答案图" in warning for warning in row["questions"][0]["parse_warnings"])
+        req = {k: row[k] for k in ("source_id", "source_revision")}
+        prepared = client.post(url+"/generation-preview?include_material=true", json={**req, "expected_question_count": 1})
+        assert prepared.status_code == 200, prepared.text
+        material = prepared.json()["materials"]["Q1"]
+        answer_id, = material["answer_assets"]
+        assert "猜想" not in material["answer_text"] and "计算" not in material["answer_text"]
+        answer_url = next(a["asset_url"] for a in row["assets"] if a["asset_id"] == answer_id)
+        pixels = Image.open(BytesIO(client.get(answer_url).content)).convert("RGB").getdata()
+        assert any(r-b > 80 for r, g, b in pixels) and any(b-r > 80 for r, g, b in pixels)
+
+    _check_pdf_answer_marker_after_page_break()
     _check_scored_formula_order(client, session_id, monkeypatch)
 
 
@@ -542,6 +593,146 @@ def _check_word_floating_ownership(client, session_url, tmp_path, monkeypatch):
     columns = upload(shared=False)
     assert columns["ambiguous_assets"] == []
     assert [q["question_id"] for q in columns["questions"] if q["has_question_asset"]] == ["Q2"]
+
+    _check_wrapped_and_duplicate_word_drawings(tmp_path / "word-wrap", monkeypatch)
+
+
+def _make_word_floating_exam(directory):
+    from docx import Document
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls, qn
+    from docx.shared import Pt
+    from PIL import Image
+
+    from question_bank.document_pipeline.word_renderer import add_floating_picture
+
+    directory.mkdir()
+    doc = Document()
+    for number in range(1, 7):
+        if number == 5:
+            heading = doc.add_paragraph("第5、6题共用下图。")
+            heading.paragraph_format.line_spacing = Pt(16)
+            heading.paragraph_format.space_after = Pt(8)
+        question = doc.add_paragraph(f"{number}. 如图，求线段的长度。")
+        question.paragraph_format.line_spacing = Pt(16)
+        question.paragraph_format.space_after = Pt(64)
+    anchor_paragraph = doc.paragraphs[3]
+    figures = (("red", 105), ("green", 185), ("blue", 265), ("yellow", 345), ("magenta", 450))
+    for color, top in figures:
+        path = directory / f"{color}.png"
+        Image.new("RGB", (120, 64), color).save(path)
+        assert add_floating_picture(anchor_paragraph, path, width_inches=.8, descr=color)
+        anchor = anchor_paragraph._p.xpath(".//wp:anchor")[-1]
+        for axis, offset in (("H", 350), ("V", top)):
+            position = anchor.find(qn(f"wp:position{axis}"))
+            position.set("relativeFrom", "page")
+            position.replace(position[0], parse_xml(f'<wp:posOffset {nsdecls("wp")}>{offset * 12700}</wp:posOffset>'))
+        if color in ("red", "green", "magenta"):
+            extent = anchor.find(qn("wp:extent"))
+            cx, cy = extent.get("cx"), extent.get("cy")
+            group_uri = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+            group = parse_xml(
+                f'<wpg:wgp xmlns:wpg="{group_uri}" {nsdecls("a")}><wpg:cNvGrpSpPr/>'
+                f'<wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/>'
+                f'<a:chOff x="0" y="0"/><a:chExt cx="{cx}" cy="{cy}"/></a:xfrm></wpg:grpSpPr></wpg:wgp>'
+            )
+            graphic, = anchor.xpath("./a:graphic/a:graphicData")
+            graphic.set("uri", group_uri)
+            picture = graphic[0]
+            transform = picture.find(".//" + qn("a:xfrm"))
+            transform.find(qn("a:ext")).attrib.update({"cx": str(int(cx) // 2), "cy": str(int(cy) // 2)})
+            group.append(picture)
+            other = copy.deepcopy(picture)
+            other.find(".//" + qn("pic:cNvPr")).set("id", "1")
+            other.find(".//" + qn("a:off")).attrib.update({"x": str(int(cx) // 2), "y": str(int(cy) // 2)})
+            group.append(other)
+            graphic.append(group)
+        if color == "green":
+            anchor.replace(anchor.find(qn("wp:wrapSquare")), parse_xml(
+                f'<wp:wrapTight {nsdecls("wp")} wrapText="bothSides"><wp:wrapPolygon edited="0">'
+                '<wp:start x="0" y="0"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="21600" y="21600"/>'
+                '<wp:lineTo x="10800" y="21600"/><wp:lineTo x="0" y="10800"/><wp:lineTo x="0" y="0"/>'
+                '</wp:wrapPolygon></wp:wrapTight>'
+            ))
+
+    inline = directory / "cyan.png"
+    Image.new("RGB", (12, 12), "cyan").save(inline)
+    anchor_paragraph.add_run().add_picture(str(inline), width=Pt(6))
+    for prop in anchor_paragraph._p.xpath(".//wp:docPr"):
+        if prop.get("descr") in ("blue", "yellow") or prop.getparent().tag == qn("wp:inline"):
+            prop.set("id", "71")
+    source = directory / "exam.docx"
+    doc.save(source)
+    return source
+
+
+def _assert_word_floating_exam(source, temporary_root):
+    from PIL import Image, ImageColor
+
+    from backend.document_parsing.docx import parse_docx_question_blocks
+    from backend.document_parsing.question_blocks import image_paths_from_rich_text
+
+    def color_at(path):
+        with Image.open(path) as image:
+            return image.convert("RGB").getpixel((image.width // 4, image.height // 4))
+
+    data = source.read_bytes()
+    blocks = parse_docx_question_blocks(data, temporary_root=temporary_root, asset_root=temporary_root)
+    assert [block["question_id"] for block in blocks] == [f"Q{n}" for n in range(1, 7)]
+    assigned = [
+        sorted(map(color_at, image_paths_from_rich_text(block["question_html"]))) for block in blocks
+    ]
+    assert assigned == [sorted(map(ImageColor.getrgb, colors)) for colors in (
+        ("red",), ("green",), ("blue",), ("yellow", "cyan"), (), (),
+    )]
+    candidate, = blocks[0]["_ambiguous_assets"]
+    assert (candidate["previous_question_id"], candidate["next_question_id"]) == ("Q5", "Q6")
+    assert candidate["shared_in_source"] is True
+    assert color_at(candidate["path"]) == ImageColor.getrgb("magenta")
+    assert source.read_bytes() == data
+
+
+def _check_wrapped_and_duplicate_word_drawings(directory, monkeypatch):
+    from types import SimpleNamespace
+
+    import fitz
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    from question_bank.parsers import word_layout
+
+    source = _make_word_floating_exam(directory)
+    exports = []
+
+    def export_word(command, **_kwargs):
+        staged = Document(command[command.index("-InputPath") + 1])
+        output = command[command.index("-OutputPath") + 1]
+        with fitz.open() as pdf:
+            page = pdf.new_page(width=612, height=792)
+            for paragraph, baseline in zip(staged.paragraphs, (88, 168, 248, 328, 408, 432, 512), strict=True):
+                page.insert_text((72, baseline), paragraph.text, fontsize=11, fontname="china-s")
+            for anchor in staged.element.body.xpath(".//wp:anchor"):
+                prop = anchor.find(qn("wp:docPr"))
+                link = prop.find(qn("a:hlinkClick"))
+                if link is None:
+                    continue
+                x, y = [int(node.text) / 12700 for node in anchor.xpath("./wp:positionH/* | ./wp:positionV/*")]
+                extent = anchor.find(qn("wp:extent"))
+                box = fitz.Rect(x, y, x + int(extent.get("cx")) / 12700, y + int(extent.get("cy")) / 12700)
+                page.insert_image(box, filename=str(directory / f'{prop.get("descr")}.png'))
+                uri = staged.part.rels[link.get(qn("r:id"))].target_ref
+                page.insert_link({"kind": fitz.LINK_URI, "from": box, "uri": uri})
+            pdf.save(output)
+        exports.append(staged.element.body.xpath(".//wp:docPr/@id"))
+        return SimpleNamespace(returncode=0)
+
+    with monkeypatch.context() as office:
+        office.setattr(word_layout, "subprocess", SimpleNamespace(
+            run=export_word, DEVNULL=None, TimeoutExpired=word_layout.subprocess.TimeoutExpired,
+        ))
+        _assert_word_floating_exam(source, directory)
+    ids, = exports
+    assert len(ids) == len(set(ids))
 
 
 def _check_scored_formula_order(client, session_id, monkeypatch):
@@ -1063,6 +1254,89 @@ def _write_config(tmp_path: Path, db: DBManager, payload: dict | None = None) ->
     return db.sessions.create_grading_session("Editor exam", str(rubric), str(answer))
 
 
+def _check_exam_score_allocation_modes():
+    from backend.config_generation.compat import allocate_grading_config_scores
+    from backend.config_generation.exam_score_allocation import allocate_exam_scores
+    from backend.config_generation.score_policy import apply_integer_question_score
+
+    def part(label):
+        return {"part_id": f"part-{label}", "label": f"（{label}）",
+                "steps": [{"step_id": "S1", "core_goal": "化简", "step_score": 0},
+                          {"step_id": "S2", "core_goal": "计算结果", "step_score": 0}]}
+
+    def question(number, *parts):
+        return {"question_id": f"Q{number}", "question_type": "calculation", "parts": list(parts)}
+
+    def step_scores(payload):
+        return [[step["step_score"] for step in p["steps"]] for q in payload["rubric"]["questions"] for p in q["parts"]]
+
+    printed = {"question_id": "Q14", "question_text": "（6 分）计算。",
+               "answer_text": "（6 分）（1）（3 分）解\n第一步……2 分\n结果……3 分\n"
+                              "（2）（3 分）解\n化简……5 分\n结果……6 分"}
+    original = {"rubric": {"questions": [question(14, part(1), part(2))]}}
+    allocate_exam_scores(original, [printed], use_printed_scores=True,
+                         request_scores=lambda _: pytest.fail("完整的原卷分值无需请求模型"))
+    assert original["rubric"]["total_score"] == 6
+    assert step_scores(original) == [[2, 1], [2, 1]]
+
+    structure = _payload()
+    structure["rubric"]["questions"] = [question(14, part(1), part(2))]
+    answer = structure["answer_key"]["questions"][0]
+    answer["question_id"] = "Q14"
+    answer["parts"] = [{**answer["parts"][0], "part_id": f"part-{n}"} for n in (1, 2)]
+    structure["answer_key"]["questions"] = [answer]
+    allocated = allocate_grading_config_scores(
+        structure, [printed], "",
+        score_rubric=lambda payload, blocks: allocate_exam_scores(payload, blocks, use_printed_scores=True),
+    )
+    assert not allocated["meta"].get("score_allocation_pending"), allocated["meta"]
+    assert allocated["rubric"]["total_score"] == 6
+    assert step_scores(allocated) == [[2, 1], [2, 1]]
+
+    marked_stem = {**printed, "question_text": "（6 分）计算。\n（1）化简。（3 分）\n（2）求值。（3 分）",
+                   "answer_text": "（1）2。\n（2）3。",
+                   "analysis": "（1）解\n第一步……2 分\n结果……3 分\n（2）解\n化简……5 分\n结果……6 分"}
+    allocate_exam_scores(original, [marked_stem], use_printed_scores=True,
+                         request_scores=lambda _: pytest.fail("题面小问分值可核对答案中的累计分"))
+    assert step_scores(original) == [[2, 1], [2, 1]]
+
+    questions = [question(n, part(1)) for n in range(1, 11)]
+    automatic = {"rubric": {"questions": questions}}
+    blocks = [{"question_id": f"Q{n}", "question_text": "（3分）计算"} for n in range(1, 11)]
+    calls = []
+
+    def proposal(plan):
+        calls.append(plan)
+        return {n: 6 if n % 2 else 4 for n in range(1, 21)}
+
+    allocate_exam_scores(automatic, blocks, request_scores=proposal)
+    assert len(calls) == 1 and automatic["rubric"]["total_score"] == 100
+    assert step_scores(automatic) == [[6, 4]] * 10
+    with pytest.raises(ValueError, match="正分"):
+        allocate_exam_scores(automatic, blocks, request_scores=lambda _: {**proposal(None), 1: 0})
+    assert step_scores(automatic) == [[6, 4]] * 10
+
+    partial = {"rubric": {"questions": [question(14, part(1), part(2)), *copy.deepcopy(questions)]}}
+    whole_question_only = [{"question_id": "Q14", "question_text": "（6 分）计算。"}, *[
+        {"question_id": f"Q{n}", "question_text": "计算。"} for n in range(1, 11)
+    ]]
+
+    def constrained_proposal(plan):
+        q14, *_ = plan["questions"]
+        assert q14["fixed_score"] == 6
+        assert all(p["fixed_score"] is None for p in q14["parts"])
+        return dict(enumerate([1, 1, 2, 2, *([5, 4] * 6), *([5, 5] * 4)], 1))
+
+    allocate_exam_scores(partial, whole_question_only, use_printed_scores=True, request_scores=constrained_proposal)
+    assert step_scores(partial)[:2] == [[1, 1], [2, 2]]
+    too_few_points = {"rubric": {"questions": [question(14, part(1))]}}
+    with pytest.raises(ValueError, match="正分"):
+        allocate_exam_scores(too_few_points, [{"question_id": "Q14", "question_text": "（1 分）计算。"}],
+                             use_printed_scores=True, request_scores=lambda _: pytest.fail("无解约束不能发送"))
+    with pytest.raises(ValueError, match="评分点"):
+        apply_integer_question_score(question(14, part(1)), 1)
+
+
 @pytest.mark.parametrize(
     'q14_total,choice_score', [(148, 3.5), (48, -1)]
 )
@@ -1070,6 +1344,7 @@ def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
     editor_env, q14_total, choice_score, monkeypatch
 ) -> None:
     if q14_total == 48:
+        _check_exam_score_allocation_modes()
         from backend.config_generation.score_policy import enforce_integer_scores_by_type
         automatic = [{"question_type": "choice" if index < 6 else "fill_blank" if index < 12 else "calculation",
                       "max_score": 5, "parts": [{"part_id": f"Q{index + 1}", "steps": [
@@ -1798,6 +2073,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     assert inventory["answer-source.pdf"]["role"] == "answer_source"
     assert (source_dir / "source.pdf").read_bytes() == paper_bytes
     assert (source_dir / "answer-source.pdf").read_bytes() == answer_bytes
+    assert not (source_dir / ".source.tmp").exists()
     for name, item in inventory.items():
         data = (source_dir / name).read_bytes()
         assert (item["size_bytes"], item["sha256"]) == (len(data), hashlib.sha256(data).hexdigest())
@@ -1808,6 +2084,31 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     assert [inventory[name]["page_index"] for name in manifest["whole_page_files"]] == [1]
 
     from backend.config_workspace.secure_fs import SecureRootFilesystem
+    from contextlib import contextmanager
+
+    create_file = SecureRootFilesystem.create_exclusive
+
+    @contextmanager
+    def interrupt_answer_archive(self, path, **options):
+        with create_file(self, path, **options) as stream:
+            yield stream
+            if path.name == "answer-source.pdf":
+                raise OSError("TEST answer archive interrupted")
+
+    existing_sources = set(source_dir.parent.iterdir())
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(SecureRootFilesystem, "create_exclusive", interrupt_answer_archive)
+        failed = client.post(
+            f"/api/sessions/{session_id}/config/sources",
+            content=paper_bytes + answer_bytes,
+            headers={"x-upload-filename": "paper.pdf", "x-answer-filename": "answer.pdf",
+                     "x-answer-size": str(len(answer_bytes))},
+        )
+    assert failed.status_code == 422
+    assert service.load_active_public(session_id=session_id)["source_revision"] == body["source_revision"]
+    for abandoned in set(source_dir.parent.iterdir()) - existing_sources:
+        assert not any(path.is_file() for path in abandoned.rglob("*"))
+
     write_json = SecureRootFilesystem.write_json_atomic
 
     def fail_active_write(self, path, value):
@@ -2156,7 +2457,8 @@ def _seed_linked_editor_evidence(client, db, tmp_path):
     with connect(bank) as conn:
         version = SolutionEvidenceRepository(bank).adopt_editor_revision(
             evidence, source_reference="TEST-initial-editor", graph_release_id=release, connection=conn)
-        conn.execute("DELETE FROM evidence_point_knowledge_links WHERE evidence_version_id=?", (version,))
+        from question_bank.solution_evidence.link_storage import delete_own_links
+        delete_own_links(conn, version)
         replace_point_links(conn, evidence_version_id=version, question_id=1, graph_release_id=release,
             source_kind="teacher", source_reference="TEST-effective-links", points=[{
                 "part_id": source_part["part_id"], "evidence_point_id": point["evidence_point_id"],
@@ -2873,7 +3175,7 @@ def _exam_intake_flow__env(tmp_path: Path, *, a_reply):
 
 _EXAM_FLOW__TEXTS = (
     '下列各数中是无理数的是 A.0.25 B.√13 C.1/2 D.-6',
-    '直角三角形两直角边分别为3和4，则斜边长为（ ） A.5 B.6 C.7 D.8',
+    '规定一种运算 a★b=a+b+1，则 2★3 的值是（ ） A.5 B.6 C.7 D.8',
     '下列各数中是无理数的是 A.0.5 B.√2 C.1/3 D.9',
     '16的算术平方根是（ ） A.2 B.4 C.8 D.16',
     '点P(3,-2)在平面直角坐标系的第几象限？ A.一 B.二 C.三 D.四',
@@ -3042,9 +3344,106 @@ def _exam_flow__b_reply(kind, kwargs, prompt):
 
 
 
+def _check_exam_first_pass_format_and_classification():
+    from copy import deepcopy
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from backend.jobs.config_generation import _exam_intake_status, config_analysis_source_questions
+    from question_bank.models.tag_schema import predicted_pattern_categories
+    from question_bank.training_criteria.adapters import OpenAICombinedAnalysisGateway
+    from question_bank.training_criteria.analysis import (
+        combined_response_format, plan_analysis_batches, receive_analysis_results,
+    )
+
+    rows = [
+        ("选择题", "下列说法正确的是 A.错误 B.正确 C.错误 D.错误", "B"),
+        ("填空题", "两直线同位角相等，则这两条直线____。", "平行"),
+        ("填空题", "二加三等于____。", "5"),
+        ("选择题", "请选择 A.错误 B.正确 C.错误 D.错误", "B"),
+    ]
+    sources, _ = config_analysis_source_questions(
+        [{"question_id": f"Q{i}", "question_type": kind, "printed_question_type": kind,
+          "question_text": stem, "answer_text": answer} for i, (kind, stem, answer) in enumerate(rows, 1)],
+        {}, curriculum_volume_id="bnu24-math-g8-upper", volume={},
+    )
+    questions = tuple(source.question for source in sources)
+    full_question = replace(questions[1], taxonomy_contract={
+        "candidates": {"method": [{"id": "TEST-current-method", "name": "合成方法"}]},
+    })
+    standard = _exam_flow__a_item(2)
+    standard["question_type_suggestion"]["question_type"] = "填空题"
+    standard["solution_evidence"]["parts"][0]["canonical_answer"] = "平行"
+    standard["tag_analysis"]["ability_tags"] = []
+    standard["tag_analysis"]["method_tags"] = ["TEST-current-method", "TEST-other-question-method"]
+    standard["tag_analysis"]["predicted_error_patterns"] = [
+        {"category": predicted_pattern_categories()[0], "pattern": "错用平行线判定",
+         "explanation": "仍可保存的合成错法", "trigger_kind": "wrong_answer", "trigger_value": "相交"},
+        {"category": predicted_pattern_categories()[0], "pattern": "引用不存在的判定点",
+         "explanation": "待补的合成错法", "trigger_kind": "step", "trigger_value": "part-1-step-2"},
+    ]
+    schema = combined_response_format(
+        deferred_links=True, questions=(full_question,),
+        allowed_term_ids={"method": ["TEST-current-method", "TEST-other-question-method"]},
+    )["schema"]
+    items, errors, _ = receive_analysis_results(
+        {"results": [standard]}, (2,), output_schema=schema, questions=(full_question,),
+    )
+    assert not errors and items[2]["solution_evidence"]["parts"][0]["canonical_answer"] == "平行", errors
+    assert [p["pattern"] for p in items[2]["tag_analysis"]["predicted_error_patterns"]] == ["错用平行线判定"]
+    assert items[2]["tag_analysis"]["method_tags"] == ["TEST-current-method"]
+    assert items[2]["classification_pending_fields"] == ["method_tags", "predicted_error_patterns"]
+
+    dependency_error = deepcopy(standard)
+    dependency_error["solution_evidence"]["parts"][0]["evidence_points"][0]["depends_on"] = ["part-1-step-2"]
+    items, errors, _ = receive_analysis_results(
+        {"results": [dependency_error]}, (2,), output_schema=schema, questions=(full_question,),
+    )
+    assert not items and "应留空" in errors[2].detail
+
+    compact = {"question_id": 1, "result_answer": "B", "reference_assessment": "consistent",
+               "reference_assessment_reason": "合成答案已核对"}
+    compact_schema = combined_response_format(deferred_links=True, questions=questions[:1])["schema"]
+    items, errors, _ = receive_analysis_results(
+        {"results": [compact]}, (1,), output_schema=compact_schema, questions=questions[:1],
+    )
+    assert not errors and items[1]["classification_pending_fields"] == ["tag_analysis"]
+    assert items[1]["solution_evidence"]["parts"][0]["canonical_answer"] == "B"
+
+    batches = plan_analysis_batches(questions)
+    requests = []
+
+    def responses(**options):
+        request = options["kwargs"]
+        shape = request["text"]["format"]["schema"]["properties"]["results"]["items"]
+        assert "anyOf" not in shape
+        prompt = json.loads(request["input"][-1]["content"][0]["text"])
+        requests.append(([item["question_id"] for item in prompt["questions"]], set(shape["properties"])))
+        return SimpleNamespace(output_text='{"results": []}')
+
+    gateway = OpenAICombinedAnalysisGateway(
+        protocol_adapter=SimpleNamespace(responses=responses), model_name="TEST-formats", deferred_links=True,
+    )
+    for index, batch in enumerate(batches):
+        gateway.analyze(batch, projection="both", operation_id="TEST-formats", request_id=f"TEST-{index}")
+    assert [ids for ids, _ in requests] == [[1, 4], [2], [3]]
+    assert "result_answer" in requests[0][1] and "accepted_forms" not in requests[0][1]
+    assert "solution_evidence" in requests[1][1]
+    assert {"result_answer", "accepted_forms"} <= requests[2][1]
+
+    classified = _exam_intake_status({"outcome": "complete", "imported_count": 2, "adoption_results": [
+        {"question_id": 1, "source_question_ref": "Q1", "intake_complete": True,
+         "classification_pending_fields": ["question_type_labels"]},
+        {"question_id": 2, "source_question_ref": "Q2", "intake_complete": True,
+         "classification_pending_fields": ["predicted_error_patterns", "question_type_labels"]},
+    ]})
+    assert classified["classification_pending_source_refs"] == ["Q2"]
+
+
 def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         tmp_path: Path, monkeypatch):
     """Recover analysis and classification around a published exam and a manual scoring draft."""
+    _check_exam_first_pass_format_and_classification()
     from backend.jobs import knowledge_link_job
     from backend.jobs import config_generation as generation
     from backend.llm.errors import LLMRequestDeferred
@@ -3052,9 +3451,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     from question_bank.database.schema import connect
     from question_bank.models.tag_schema import predicted_pattern_categories
     from question_bank.services.intake_classification import markers
+    from question_bank.services.question_read_service import QuestionBankReadService, QuestionReadFilters
     from question_bank.training_criteria.analysis import QuestionAnalysisInput, receive_analysis_results
 
     state = {'a': 0, 'regenerate': False}
+    new_definition_id = "special_type-5dd4d64068b1c6aa"
     clear_exam_result = QuestionAnalysisInput.clear_exam_result
     monkeypatch.setattr(QuestionAnalysisInput, "clear_exam_result",
                         lambda q: clear_exam_result(q) if state.get("short") else "")
@@ -3086,9 +3487,17 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                     results.append({
                         "question_id": qid, "canonical_answer": "ｂ", "reference_assessment": "consistent",
                         "reference_assessment_reason": "与参考答案一致",
-                        "question_type_labels": {"primary_type_id": "", "secondary_type_ids": [], "reason": "合成分类"},
+                        "question_type_labels": {"primary_type_id": "TEST-outside-vocabulary",
+                                                 "secondary_type_ids": [], "reason": "合成分类"},
                         "tag_analysis": {**{k: v for k, v in tags.items()
-                                            if k not in {"special_type_tags", "proposed_tags", "part_features"}},
+                                            if k not in {"proposed_tags", "part_features"}},
+                                         "method_tags": "TEST-错误类型",
+                                         "predicted_error_patterns": [{
+                                             "category": predicted_pattern_categories()[0], "pattern": "错引步骤",
+                                             "explanation": "合成错法", "trigger_kind": "step",
+                                             "trigger_value": "part-1-step-2",
+                                         }],
+                                         "special_type_tags": [new_definition_id],
                                          "part_features": {k: v for k, v in features.items() if k != "part_id"}},
                     })
                 assert not {"solution_evidence", "question_type_suggestion", "essay_tasks"} & sent_schema["properties"].keys()
@@ -3189,12 +3598,25 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     manager.wait(job.id, timeout=120)
     first = manager.get(job.id).result
     assert first.get('outcome') == 'partial'
+    assert not first.get("config_saved") and not first.get("scoring_draft_available")
     failed_ids = list(first.get('failed_question_ids') or [])
     assert failed_ids == ['Q1', 'Q2', 'Q3', 'Q4'], first
     unsent = ['Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10']
     assert first['not_sent_question_ids'] == unsent
     assert len(calls) == 1
     assert all(call['kind'] == 'A' for call in calls)
+
+    failure_detail = client.get(
+        f"/api/sessions/{session_id}/config/generation-jobs/{job.id}/failure-detail",
+        params={"question_id": "Q1"},
+    )
+    assert failure_detail.status_code == 200, failure_detail.text
+    detail = failure_detail.json()
+    assert detail["parts"][0]["points"][0]["number"] == 1
+    assert any(
+        issue["path"] == "solution_evidence.parts[0].evidence_points[0].answer_kind"
+        for issue in detail["issues"]
+    )
 
     # The bank holds the analysed questions; duplicates are same-session.
     duplicates = client.get(
@@ -3271,6 +3693,19 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert question_one.taxonomy_audit['tag_quality_status'] == 'complete'
     assert question_one.solution_evidence.parts[0].canonical_answer == 'B'
     assert saved.bundle.get("Q3").reference_assessment == "consistent"
+    checkpoint = tmp_path / "uploaded" / f"deferred_question_analysis_{saved.artifact_id}.json"
+    assert checkpoint.read_bytes().startswith(b"PK\x03\x04")
+    # The same recovery must also read a checkpoint written before compression.
+    checkpoint.write_text(json.dumps({
+        "schema_version": "deferred-analysis-artifact-v1",
+        "artifact_id": saved.artifact_id,
+        "session_id": saved.session_id,
+        "source_id": saved.source_id,
+        "source_revision": saved.source_revision,
+        "curriculum_volume_id": saved.curriculum_volume_id,
+        "bundle": saved.bundle.to_checkpoint_dict(),
+        "content_hash": saved.content_hash,
+    }, ensure_ascii=False), encoding="utf-8")
     qb_path = tmp_path / "data" / "databases" / "question_bank.db"
     with connect(qb_path) as connection:
         assert markers(connection, [1])[1][('ability', '')]['state'] == 'reviewed_empty'
@@ -3604,6 +4039,9 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         manager.wait(short_job, timeout=60)
     finished = manager.get(short_job).result
     assert finished["config_saved"] and not finished["scoring_draft_available"]
+    assert "Q2" in finished["classification_pending_source_refs"]
+    assert any(row["question_id"] == "Q2" and row["state"] == "passed"
+               and row["reason"] == "classification_pending" for row in finished["questions"])
     assert client.get(url + "/editor").json()["revision"] == revision
     after_links = load_snapshot(upload_config_dir, short_id)["questions"]
     assert {ref: v["evidence"] for ref, v in after_links.items()} == {
@@ -3613,6 +4051,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert frozen["questions"]["Q2"]["evidence"]["parts"][0]["canonical_answer"] == "B"
     assert client.get(url + "/editor").json()["total_score"] == 7
     assert client.put(url + "/editor", json=changes).status_code == 409
+    tagged = QuestionBankReadService(qb_path, data_root=qb_path.parent.parent).list_questions(
+        QuestionReadFilters(curriculum_volume_ids=(request["curriculum_volume_id"],), scope_mode="primary",
+                            special_types=("新定义题",), difficulty_min=1, difficulty_max=10, collapse_duplicates=True)
+    )
+    assert [item["id"] for item in tagged.items] == [after_links["Q2"]["bank_question_id"]]
 
     prepared = ConfigSourceService(upload_config_dir).prepare_generation_input(short_source, (), "batched")
     inputs, _ = generation.config_analysis_source_questions(
@@ -3626,22 +4069,15 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         output_schema=state["short_schema"], questions=questions,
     )
     assert not errors and agreed[2]["solution_evidence"]["parts"][0]["canonical_answer"] == "B"
-    invalid_step_reply = {
-        **original_reply,
-        "tag_analysis": {
-            **original_reply["tag_analysis"],
-            "predicted_error_patterns": [{
-                "category": predicted_pattern_categories()[0], "pattern": "漏看条件", "explanation": "合成错法",
-                "trigger_kind": "step", "trigger_value": "part-1-step-2",
-            }],
-        },
-    }
+    assert agreed[2]["classification_pending_fields"] == [
+        "method_tags", "predicted_error_patterns", "question_type_labels",
+    ]
+    assert agreed[2]["tag_analysis"]["predicted_error_patterns"] == []
     for reply, reason in (
         ({**original_reply, "result_answer": "C"}, "冲突"),
         ({**original_reply, "canonical_answer": "C"}, "参考答案"),
         ({**original_reply, "question_id": "Q2 或 Q3"}, "题目编号"),
         ({**original_reply, "answer": "B"}, "多出字段"),
-        (invalid_step_reply, "必须引用本题的判定点"),
     ):
         items, errors, _ = receive_analysis_results(
             {"results": [reply]}, (2,), output_schema=state["short_schema"], questions=questions,

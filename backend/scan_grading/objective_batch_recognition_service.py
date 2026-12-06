@@ -5,19 +5,23 @@ import io
 import json
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw
 
+from backend.answer_regions.answer_region_geometry import scaled_region_bbox
 from backend.scan_grading.scoring_prompt_rules import (
     objective_response_format,
-    CHOICE_GRADING_RULES, FILL_GRADING_RULES, OBJECTIVE_GRADING_RULES,
+    CHOICE_GRADING_RULES, FILL_GRADING_RULES, FILL_UNDERLINE_READING_RULES, OBJECTIVE_GRADING_RULES,
 )
 from backend.scan_grading.answer_key_utils import answer_forms_map
+from backend.scan_grading.equivalence_engine import filter_fixed_answer_steps
 from backend.scan_grading.solution_answer_guard import answer_location_metadata, evidence_box_on_page
 from backend.scan_grading.answer_normalizer import (
     SCORE_BAIT_REVIEW_REASON,
@@ -33,6 +37,12 @@ from backend.llm.usage import usage_fields
 
 OBJECTIVE_BATCH_TYPES = OBJECTIVE_GRADING_TYPES
 OBJECTIVE_AUTO_SCORE_MIN_CONFIDENCE = 0.7
+_CHOICE_LABELS = frozenset("ABCDEF")
+_CHOICE_NON_SELECTIONS = {"", "BLANK", "MULTIPLE", "UNCLEAR"}
+_PRINTED_OPTION_MARKER = re.compile(
+    r"(?:^|[\s,;，；:。！？]|(?<=[\u3400-\u9fff]))"
+    r"(?:([A-F])\s*[.、:)]|\(([A-F])\)(?!\s*[/=]))(?=\s*\S)"
+)
 OBJECTIVE_REVIEW_RISK_PATTERNS = (
     "smudge",
     "smudged",
@@ -466,6 +476,11 @@ def build_objective_question_specs(
     session_id: int | str, rubric: dict[str, Any], answer_key: dict[str, Any], *, allow_legacy_sources: bool = True,
 ) -> list[ObjectiveQuestionSpec]:
     answer_map = answer_forms_map(answer_key)
+    answer_nodes = {
+        str(node.get("question_id") or "").strip(): node
+        for node in (answer_key.get("questions", []) if isinstance(answer_key, dict) else [])
+        if isinstance(node, dict)
+    }
     # 标准答案来源读取失败必须终止识别：按空答案继续会把客观题判成缺答。
     from backend.scan_grading.objective_answer_loader import (
         get_standard_answer_for_question,
@@ -495,16 +510,96 @@ def build_objective_question_specs(
             )
         if not standard_answer and answer_sources is not None:
             standard_answer = get_standard_answer_for_question(answer_sources, qid)[0]
+        grading_rubric = dict(question)
+        parts = question.get("parts")
+        if qtype == "fill_blank" and isinstance(parts, list):
+            answer_node = answer_nodes.get(qid, {})
+            manual = answer_node.get("_manual_accepted_forms") or any(
+                isinstance(answer_part, dict) and answer_part.get("_manual_accepted_forms")
+                for answer_part in answer_node.get("parts") or []
+            )
+            if not manual:
+                reference = str(answer_node.get("canonical_answer") or "") if len(parts) == 1 else ""
+                grading_rubric["parts"] = [
+                    {**part, "steps": filter_fixed_answer_steps(part["steps"], reference)}
+                    if (isinstance(part, dict)
+                        and part.get("response_mode") in {"exact_objective", "short_answer_points"}
+                        and isinstance(part.get("steps"), list))
+                    else part
+                    for part in parts
+                ]
         specs.append(
             ObjectiveQuestionSpec(
                 question_id=qid,
                 question_type=qtype,
                 standard_answer=standard_answer,
                 max_score=_float_value(question.get("max_score") or question.get("score"), 0.0) or 0.0,
-                rubric=dict(question),
+                rubric=grading_rubric,
             )
         )
     return specs
+
+
+def _is_range_fill_blank(spec: ObjectiveQuestionSpec) -> bool:
+    if spec.question_type != "fill_blank":
+        return False
+    stem = "\n".join(str(spec.rubric.get(key) or "") for key in ("question_text", "stem", "stem_summary"))
+    if re.search(r"取值范围|取值区间|定义域|值域|解集", stem):
+        return True
+    answers = spec.standard_answer if isinstance(spec.standard_answer, list) else [spec.standard_answer]
+    for answer in answers:
+        text = (normalize_answer_text(str(answer or "")) or "").strip("$")
+        text = text.replace(r"\left", "").replace(r"\right", "")
+        if re.search(r".+(?:[<>≤≥≠⩽⩾]|\\(?:[gl]e(?:q(?:slant)?)?|[gl]t|neq?)).+|(?:∈|\\in)[\[(]", text):
+            return True
+        if re.fullmatch(r"[\[(][^,]+,[^,]+[)\]]", text) and (
+            text.startswith("[") or text.endswith("]") or "∞" in text or r"\infty" in text
+        ):
+            return True
+    return False
+
+
+def _read_focus_page(path: Path | None, stack: ExitStack) -> Image.Image | None:
+    if path is None:
+        return None
+    try:
+        with Image.open(path) as page:
+            return stack.enter_context(page.convert("RGB"))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+
+
+def _range_fill_image(
+    page: Image.Image, template: Image.Image | None, regions: Sequence[dict[str, Any]], max_edge: int,
+) -> tuple[bytes, dict[str, int]]:
+    boxes = [scaled_region_bbox(region, *page.size) for region in regions]
+    left = min(box[0] for box in boxes)
+    top = min(box[1] for box in boxes)
+    right = max(box[2] for box in boxes)
+    bottom = max(box[3] for box in boxes)
+    pad = max(18, round(min(page.size) * 0.04))
+    horizontal_pad = max(pad, min(right - left, 2 * pad))
+    bounds = (max(0, left - horizontal_pad), max(0, top - pad),
+              min(page.width, right + horizontal_pad), min(page.height, bottom + pad))
+    with ExitStack() as stack:
+        student = stack.enter_context(page.crop(bounds))
+        detail = student
+        if template is not None:
+            x1, y1, x2, y2 = bounds
+            template_bounds = (round(x1 * template.width / page.width), round(y1 * template.height / page.height),
+                               round(x2 * template.width / page.width), round(y2 * template.height / page.height))
+            blank = stack.enter_context(template.crop(template_bounds))
+            blank = stack.enter_context(blank.resize(student.size, Image.Resampling.LANCZOS))
+            gap = 12
+            detail = stack.enter_context(Image.new("RGB", (student.width, 2 * student.height + gap), (232, 236, 241)))
+            detail.paste(student, (0, 0))
+            detail.paste(blank, (0, student.height + gap))
+        scale = min(3.0, max_edge / max(detail.size))
+        zoom = stack.enter_context(detail.resize((max(1, round(detail.width * scale)),
+                                                  max(1, round(detail.height * scale))), Image.Resampling.LANCZOS))
+        buffer = io.BytesIO()
+        zoom.save(buffer, format="PNG")
+    return buffer.getvalue(), {"x": bounds[0], "y": bounds[1], "w": bounds[2] - bounds[0], "h": bounds[3] - bounds[1]}
 
 
 class ObjectivePaperAtlasBuilder:
@@ -536,6 +631,7 @@ class ObjectivePaperAtlasBuilder:
         request_index: int,
     ) -> dict[str, Any]:
         spec_by_qid = {spec.question_id: spec for spec in specs}
+        range_targets = {qid for qid in target_question_ids if qid in spec_by_qid and _is_range_fill_blank(spec_by_qid[qid])}
         regions_by_page: dict[str, list[dict[str, Any]]] = {"front": [], "back": []}
         for region in answer_regions:
             qid = grading_region_question_id(region)
@@ -546,22 +642,16 @@ class ObjectivePaperAtlasBuilder:
 
         page_crops: list[Image.Image] = []
         page_records: list[dict[str, Any]] = []
+        focus_images: list[bytes] = []
+        focus_regions: list[dict[str, Any]] = []
         try:
             for page in ("front", "back"):
                 page_regions = regions_by_page[page]
                 if not page_regions:
                     continue
-                source_value = (
-                    (
-                        entry.group.enhanced_back_image
-                        or entry.group.back_image
-                    )
-                    if page == "back"
-                    else (
-                        entry.group.enhanced_front_image
-                        or entry.group.front_image
-                    )
-                )
+                original_value = entry.group.back_image if page == "back" else entry.group.front_image
+                enhanced_value = entry.group.enhanced_back_image if page == "back" else entry.group.enhanced_front_image
+                source_value = enhanced_value or original_value
                 if not source_value:
                     continue
                 source_path = Path(source_value)
@@ -571,8 +661,6 @@ class ObjectivePaperAtlasBuilder:
                     rgb = source_image.convert("RGB")
                     try:
                         width, height = rgb.size
-                        from backend.answer_regions.answer_region_geometry import scaled_region_bbox
-
                         scaled_regions: list[tuple[str, tuple[int, int, int, int]]] = []
                         for region in page_regions:
                             qid = grading_region_question_id(region)
@@ -582,6 +670,29 @@ class ObjectivePaperAtlasBuilder:
                             scaled_regions.append((qid, (left, top, right, bottom)))
                         if not scaled_regions:
                             continue
+
+                        range_regions: dict[str, list[dict[str, Any]]] = {}
+                        for region in page_regions:
+                            qid = grading_region_question_id(region)
+                            if qid in range_targets:
+                                range_regions.setdefault(qid, []).append(region)
+                        if range_regions:
+                            original_path = Path(original_value) if original_value else source_path
+                            template_path = next((Path(region["blank_template_path"]) for region in page_regions
+                                                  if region.get("blank_template_path")), None)
+                            with ExitStack() as stack:
+                                original = _read_focus_page(original_path, stack) if original_path != source_path else rgb
+                                original = original or rgb
+                                template = (_read_focus_page(template_path, stack)
+                                            if template_path and template_path.resolve() != original_path.resolve() else None)
+                                if template is not None and abs(template.width * original.height /
+                                                                (template.height * original.width) - 1) > 0.02:
+                                    template = None
+                                for qid, regions in range_regions.items():
+                                    detail, bounds = _range_fill_image(original, template, regions, self.max_width)
+                                    focus_images.append(detail)
+                                    focus_regions.append({"page": page, "source_bbox": bounds, "question_ids": [qid],
+                                                          "kind": "range_fill_blank", "blank_template": template is not None})
 
                         padding_y = max(self.minimum_padding, int(round(height * self.padding_ratio)))
                         # The objective evidence is one continuous strip of the
@@ -680,13 +791,12 @@ class ObjectivePaperAtlasBuilder:
                 buffer = io.BytesIO()
                 composite.save(buffer, format="JPEG", quality=self.jpeg_quality)
                 atlas_bytes = buffer.getvalue()
-                focus_images: list[bytes] = []
-                focus_regions: list[dict[str, Any]] = []
                 for record in page_records:
                     for question_type in ("choice", "fill_blank"):
                         regions = [region for region in record["question_regions"]
                                    if region["question_type"] == question_type
-                                   and region["question_id"] in target_question_ids]
+                                   and region["question_id"] in target_question_ids
+                                   and region["question_id"] not in range_targets]
                         focus = build_focus_image(composite, [region["bbox"] for region in regions])
                         if focus is not None:
                             focus_images.append(focus[0])
@@ -857,7 +967,16 @@ def _json_from_images_once(
     )
 
 
-def _choice_option_labels(node: Mapping[str, Any]) -> list[str]:
+def _normalize_choice_text(value: Any) -> str:
+    return unicodedata.normalize("NFKC", str(value or "")).strip().upper()
+
+
+def _choice_answer_labels(answer: Any) -> set[str]:
+    forms = answer if isinstance(answer, list) else [answer]
+    return {_normalize_choice_text(form) for form in forms}
+
+
+def _choice_option_labels(node: Mapping[str, Any], *, allow_text: bool = True) -> list[str]:
     """Read printed option labels, never the reference answer or student work."""
     labels: set[str] = set()
     for key in ("option_labels", "options", "choices"):
@@ -868,14 +987,17 @@ def _choice_option_labels(node: Mapping[str, Any]) -> list[str]:
             for value in values:
                 if isinstance(value, Mapping):
                     value = value.get("label") or value.get("option") or ""
-                label = str(value).strip().upper().rstrip(".．、:：)")
-                if label in {"A", "B", "C", "D", "E", "F"}:
+                label = _normalize_choice_text(value).rstrip(".、:)")
+                if label in _CHOICE_LABELS:
                     labels.add(label)
-    text = "\n".join(str(node.get(key) or "") for key in ("stem_summary", "question_text", "stem"))
-    text = text.translate({n: n - 0xFEE0 for n in range(0xFF01, 0xFF5F)})
-    labels.update(re.findall(r"(?:^|[\s,，;；(【])([A-F])\s*(?:[.、:)]|\s{2,})", text, re.I))
-    labels = {label.upper() for label in labels}
-    return sorted(labels) if len(labels) >= 2 else []
+    if labels or not allow_text:
+        return sorted(labels) if len(labels) >= 2 else []
+    for key in ("question_text", "stem", "stem_summary"):
+        text = unicodedata.normalize("NFKC", str(node.get(key) or ""))
+        labels = {bare or parenthesized for bare, parenthesized in _PRINTED_OPTION_MARKER.findall(text)}
+        if len(labels) >= 2:
+            return sorted(labels)
+    return []
 
 
 def build_objective_paper_prompt(
@@ -892,7 +1014,7 @@ def build_objective_paper_prompt(
                 if spec.question_type == "choice"
                 else ""
             ),
-            "raw_answer": "" if spec.question_type == "fill_blank" else None,
+            "raw_answer": "",
             "normalized_answer": "" if spec.question_type == "fill_blank" else None,
             "confidence": 0.0,
             "need_review": False,
@@ -915,7 +1037,7 @@ def build_objective_paper_prompt(
         [
             OBJECTIVE_GRADING_RULES,
             *([CHOICE_GRADING_RULES] if "choice" in question_types else []),
-            *([FILL_GRADING_RULES] if "fill_blank" in question_types else []),
+            *([FILL_GRADING_RULES, FILL_UNDERLINE_READING_RULES] if "fill_blank" in question_types else []),
             "RESPONSE_SCHEMA_JSON:",
             _stable_json(
                 {
@@ -1035,7 +1157,7 @@ def validate_objective_paper_response(
 
         if spec.question_type == "choice":
             answer = str(item.get("recognized_answer") or "").strip()
-            normalized_answer = answer.upper()
+            normalized_answer = _normalize_choice_text(answer)
         else:
             answer = item.get("raw_answer")
             if answer is None:
@@ -1047,40 +1169,41 @@ def validate_objective_paper_response(
 
         reason = str(item.get("review_reason") or "").strip()
         state_issue = _objective_answer_state_issue(item, answer, confidence, min_confidence)
+        blocking_issue = state_issue if state_issue in {"invalid_answer_state", "answer_state_conflict"} else ""
+        has_work = item.get("answer_state") in {"clear", "uncertain"}
         option_labels: list[str] = []
         if spec.question_type == "choice":
-            known_labels = _choice_option_labels(spec.rubric)
-            returned_labels = _choice_option_labels({"option_labels": item.get("option_labels")})
-            option_labels = known_labels or returned_labels
-            if known_labels and returned_labels and known_labels != returned_labels:
-                state_issue = state_issue or "choice_option_labels_conflict"
-            elif not option_labels and normalized_answer not in {"", "BLANK"}:
-                state_issue = state_issue or "missing_choice_option_labels"
-            elif normalized_answer in {"A", "B", "C", "D", "E", "F"} and normalized_answer not in option_labels:
-                state_issue = state_issue or "choice_outside_option_labels"
+            known_labels = _choice_option_labels(spec.rubric, allow_text=False)
+            returned = item.get("option_labels")
+            returned_labels = _choice_option_labels({"option_labels": returned})
+            option_labels = returned_labels or known_labels or _choice_option_labels(spec.rubric)
+            incomplete_labels = isinstance(returned, list) and bool(returned) and len(returned) != len(returned_labels)
+            if incomplete_labels or (known_labels and returned_labels and known_labels != returned_labels):
+                blocking_issue = blocking_issue or "choice_option_labels_conflict"
+            elif not option_labels and (has_work or normalized_answer not in {"", "BLANK"}):
+                blocking_issue = blocking_issue or "missing_choice_option_labels"
+            if normalized_answer not in option_labels and normalized_answer not in _CHOICE_NON_SELECTIONS:
+                if re.fullmatch(r"[A-Z]", normalized_answer):
+                    state_issue = state_issue or "choice_outside_option_labels"
+                else:
+                    blocking_issue = blocking_issue or "invalid_choice_answer"
+            if normalized_answer == "UNCLEAR":
+                state_issue = state_issue or "uncertain_answer_state"
         readings = item.get("candidate_readings")
-        if isinstance(readings, list) and any(
-            isinstance(reading, dict) and reading.get("score_awarded") in (0, spec.max_score)
-            and reading["score_awarded"] != score for reading in readings
-        ):
-            state_issue = state_issue or "conflicting_candidate_scores"
-        if spec.question_type == "choice" and normalized_answer not in {
-            "A", "B", "C", "D", "E", "F", "", "BLANK", "MULTIPLE", "UNCLEAR",
-        }:
-            state_issue = state_issue or "invalid_choice_answer"
-        if spec.question_type == "choice" and normalized_answer == "UNCLEAR":
-            state_issue = state_issue or "uncertain_answer_state"
+        if _candidate_scores_conflict(readings, spec, score, option_labels):
+            blocking_issue = blocking_issue or "conflicting_candidate_scores"
         if item.get("answer_state") in {"blank", "discarded_only"} and score != 0:
-            state_issue = state_issue or "answer_state_score_conflict"
-        if score < spec.max_score and not str(item.get("deduction_reason") or "").strip():
-            state_issue = state_issue or "missing_deduction_reason"
+            blocking_issue = blocking_issue or "answer_state_score_conflict"
+        deduction_reason = str(item.get("deduction_reason") or "")
+        if score < spec.max_score and not deduction_reason.strip():
+            blocking_issue = blocking_issue or "missing_deduction_reason"
         # The model owns correctness and score. Local checks only flag ambiguity
         # or inconsistent structure; they must never overwrite a candidate score.
         risk_reason = _objective_review_risk_reason(reason) if item.get("answer_state") is None else ""
-        needs_review = bool(state_issue or risk_reason or _truthy(item.get("need_review")) or confidence < min_confidence)
-        final_reason = state_issue or risk_reason or reason or ("low_confidence" if confidence < min_confidence else "")
+        needs_review = bool(blocking_issue or state_issue or risk_reason or _truthy(item.get("need_review"))
+                            or confidence < min_confidence)
+        final_reason = blocking_issue or state_issue or risk_reason or reason or ("low_confidence" if confidence < min_confidence else "")
         extra_metadata = {"candidate_readings": readings if isinstance(readings, list) else []}
-        has_work = item.get("answer_state") in {"clear", "uncertain"}
         if has_work:
             answer_box = evidence_box_on_page(item.get("answer_evidence_box"), manifest)
             if answer_box is not None:
@@ -1092,26 +1215,15 @@ def validate_objective_paper_response(
             extra_metadata["option_labels"] = option_labels
         if (
             needs_review
-            and item.get("answer_state") in {"clear", "uncertain"}
+            and has_work
+            and not blocking_issue
             and not risk_reason
-            and state_issue not in {
-                "invalid_answer_state",
-                "answer_state_conflict",
-                "invalid_choice_answer",
-                "answer_state_score_conflict",
-                "missing_deduction_reason",
-                "choice_option_labels_conflict",
-                "missing_choice_option_labels",
-                "choice_outside_option_labels",
-                "conflicting_candidate_scores",
-            }
             and not any(
                 marker in text
                 for marker in ("prompt_injection", "discarded_answer_only")
                 for text in (reason, state_issue)
             )
-            and not (score < spec.max_score and not str(item.get("deduction_reason") or "").strip())
-            and answer
+            and (answer or spec.question_type == "choice")
         ):
             candidate_readings = _same_score_readings(item, spec, normalized_answer, score, option_labels)
             if candidate_readings is not None:
@@ -1141,21 +1253,56 @@ def validate_objective_paper_response(
         }:
             final_reason = _objective_review_reason(final_reason)
         final_score = 0.0 if bait_status == "hard_zero" else float(score)
+        error_category = str(item.get("error_category") or "")
+        error_summary = str(item.get("error_summary") or "")
+        if not needs_review and extra_metadata.get("review_waiver"):
+            if "需复核" in error_category:
+                error_category = ""
+            if "需复核" in error_summary:
+                error_summary = ""
+            if "需复核" in deduction_reason:
+                deduction_reason = "各合理读法均不得分。" if final_score == 0 else ""
+        if spec.question_type == "choice":
+            extra_metadata["raw_answer"] = str(item.get("raw_answer") or answer).strip()
+            if normalized_answer not in option_labels and normalized_answer not in _CHOICE_NON_SELECTIONS:
+                normalized_answer = ""
+            answer = normalized_answer
+            if has_work and not answer:
+                extra_metadata["answer_state"] = "uncertain"
         accepted.append(_accepted_objective_item(
             paper_key=paper_key, spec=spec, source="objective_paper_recognition",
             answer=answer, normalized_answer=normalized_answer,
             confidence=confidence, score=final_score, is_correct=final_score == spec.max_score,
             review_reason=final_reason,
-            deduction_reason=str(item.get("deduction_reason") or (
-                "作答区出现提示词注入，按硬规则判 0 分。" if bait_status == "hard_zero" else "")),
-            error_category=str(item.get("error_category") or (
-                "提示注入" if bait_status == "hard_zero" else ("需复核" if needs_review else ""))) or None,
-            error_summary=str(item.get("error_summary") or (
-                "作答区出现提示词注入" if bait_status == "hard_zero" else (final_reason if needs_review else ""))) or None,
+            deduction_reason=deduction_reason or (
+                "作答区出现提示词注入，按硬规则判 0 分。" if bait_status == "hard_zero" else ""),
+            error_category=error_category or ("提示注入" if bait_status == "hard_zero" else ("需复核" if needs_review else None)),
+            error_summary=error_summary or ("作答区出现提示词注入" if bait_status == "hard_zero" else (final_reason if needs_review else None)),
             needs_review=needs_review, model_item=item,
             extra_metadata=extra_metadata,
         ))
     return accepted, review
+
+
+def _candidate_scores_conflict(readings: Any, spec: ObjectiveQuestionSpec, score: float,
+                               option_labels: Sequence[str]) -> bool:
+    if not isinstance(readings, list):
+        return False
+    correct_labels = _choice_answer_labels(spec.standard_answer) if option_labels else set()
+    can_verify_choice = bool(correct_labels) and correct_labels.issubset(option_labels)
+    for reading in readings:
+        if not isinstance(reading, dict):
+            continue
+        awarded = reading.get("score_awarded")
+        if awarded in (0, spec.max_score) and awarded != score:
+            return True
+        if can_verify_choice:
+            label = _normalize_choice_text(reading.get("answer"))
+            if label == "MULTIPLE" or re.fullmatch(r"[A-Z]", label):
+                expected = spec.max_score if label in correct_labels else 0
+                if awarded != expected or score != expected:
+                    return True
+    return False
 
 
 def _same_score_readings(
@@ -1170,7 +1317,10 @@ def _same_score_readings(
     readings = item.get("candidate_readings")
     if not isinstance(readings, list):
         return None
-    allowed_choice_answers = set(option_labels) | {"MULTIPLE"}
+    choice = spec.question_type == "choice"
+    correct_labels = _choice_answer_labels(spec.standard_answer) if choice else set()
+    if choice and (not correct_labels or not correct_labels.issubset(option_labels)):
+        return None
     stored: list[dict[str, Any]] = []
     distinct: set[Any] = set()
     for reading in readings:
@@ -1189,15 +1339,18 @@ def _same_score_readings(
         ):
             return None
         text = text.strip()
-        if spec.question_type == "choice":
-            normalized = text.upper()
-            if normalized not in allowed_choice_answers:
+        if choice:
+            normalized = _normalize_choice_text(text)
+            if normalized != "MULTIPLE" and not re.fullmatch(r"[A-Z]", normalized):
+                return None
+            if awarded != (spec.max_score if normalized in correct_labels else 0):
                 return None
         else:
             normalized = normalize_answer_text(text)
         distinct.add(normalized)
         stored.append({"answer": text, "score_awarded": awarded})
-    if len(distinct) < 2 or normalized_answer not in distinct:
+    no_chosen_option = choice and normalized_answer in {"", "UNCLEAR"}
+    if len(distinct) < 2 or (not no_chosen_option and normalized_answer not in distinct):
         return None
     return stored
 

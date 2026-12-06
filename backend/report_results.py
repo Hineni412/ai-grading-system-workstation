@@ -6,7 +6,9 @@ import os
 import shutil
 import tempfile
 import threading
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -25,6 +27,7 @@ def resolve_result_state(
     kind: str,
     *,
     current_changed_at: str | None = None,
+    current_score_revision: int | None = None,
 ) -> dict[str, Any]:
     """按保存内容判定可读状态；更新提醒不影响读取。"""
     if kind not in _RESULT_KINDS:
@@ -36,11 +39,18 @@ def resolve_result_state(
                 **({"read_error": stored["read_error"]} if stored and stored.get("read_error") else {})}
     generated_at = stored.get("generated_at")
     needs_update = stored.get("needs_update") is True
+    saved_revision = stored.get("score_revision")
+    compares_revision = type(saved_revision) is int and current_score_revision is not None
+    if compares_revision:
+        needs_update = needs_update or saved_revision != current_score_revision
     if generated_at and current_changed_at:
         try:
             generated = datetime.fromisoformat(str(generated_at).replace("Z", "+00:00"))
             changed = datetime.fromisoformat(str(current_changed_at).replace("Z", "+00:00"))
-            needs_update = needs_update or changed.timestamp() > generated.timestamp()
+            changed_at, sampled_at = changed.timestamp(), generated.timestamp()
+            # Legacy reports have whole-second timestamps and no score revision.
+            ambiguous_legacy = kind == "personal_report" and not compares_revision and changed_at == sampled_at
+            needs_update = needs_update or changed_at > sampled_at or ambiguous_legacy
         except (TypeError, ValueError, OverflowError):
             pass
     return {
@@ -64,6 +74,11 @@ class PersonalReportStore:
         return self._session_dir(session_id) / f"{int(student_id)}.json"
 
     def load(self, session_id: int, student_id: int) -> dict[str, Any] | None:
+        return self._load(session_id, student_id, lambda: self._legacy_index(session_id))
+
+    def _load(
+        self, session_id: int, student_id: int, legacy_index: Callable[[], dict],
+    ) -> dict[str, Any] | None:
         read_error = None
         try:
             payload = json.loads(self._path(session_id, student_id).read_text(encoding="utf-8"))
@@ -74,7 +89,7 @@ class PersonalReportStore:
             pass
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             read_error = "保存的报告文件无法读取，原文件已保留。"
-        legacy = self._legacy_entry(session_id, student_id)
+        legacy = self._legacy_entry(legacy_index().get(str(int(student_id))))
         if legacy is not None:
             if read_error:
                 legacy["read_error"] = read_error
@@ -97,8 +112,7 @@ class PersonalReportStore:
             lambda: _legacy_index_entries(paths),
         )
 
-    def _legacy_entry(self, session_id: int, student_id: int) -> dict[str, Any] | None:
-        saved = self._legacy_index(session_id).get(str(int(student_id)))
+    def _legacy_entry(self, saved: Any) -> dict[str, Any] | None:
         if not isinstance(saved, dict):
             return None
         narrative = saved.get("narrative")
@@ -123,6 +137,7 @@ class PersonalReportStore:
         needs_update: bool = False,
         source: Mapping[str, Any] | None = None,
         generated_at: str | None = None,
+        score_revision: int | None = None,
     ) -> dict[str, Any]:
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(self._path(session_id, student_id)) as storage_temporary:
@@ -132,6 +147,8 @@ class PersonalReportStore:
                      "generated_at": generated_at or datetime.now().isoformat(timespec="seconds")}
             if source is not None:
                 entry["source"] = dict(source)
+            if score_revision is not None:
+                entry["score_revision"] = score_revision
             session_dir = self._session_dir(session_id)
             session_dir.mkdir(parents=True, exist_ok=True)
             target = self._path(session_id, student_id)
@@ -139,7 +156,7 @@ class PersonalReportStore:
                 temp = Path(handle.name)
                 storage_temporary.append(temp)
             try:
-                temp.write_text(json.dumps(entry, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+                temp.write_text(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
                 with _PERSONAL_REPORT_REPLACE_LOCK:
                     os.replace(temp, target)
             finally:
@@ -147,24 +164,35 @@ class PersonalReportStore:
             return entry
 
     def list(self, session_id: int) -> dict[int, dict[str, Any]]:
-        entries: dict[int, dict[str, Any]] = {}
-        session_dir = self._session_dir(session_id)
-        try:
-            files = sorted(session_dir.glob("*.json"))
-        except OSError:
-            return entries
-        legacy_ids = self._legacy_index(session_id)
-        files = list(files) + [self._path(session_id, int(key)) for key in legacy_ids
-                              if str(key).isdigit() and not self._path(session_id, int(key)).exists()]
-        for file in files:
+        return dict(self.iter_entries(session_id))
+
+    def iter_entries(
+        self, session_id: int, student_ids: Iterable[int] | None = None,
+    ) -> Iterator[tuple[int, dict[str, Any]]]:
+        """Yield readable entries and read errors with one legacy index per batch."""
+        @cache
+        def legacy_index() -> dict:
+            return self._legacy_index(session_id)
+
+        if student_ids is None:
             try:
-                student_id = int(file.stem)
-            except ValueError:
-                continue
-            entry = self.load(session_id, student_id)
+                files = sorted(self._session_dir(session_id).glob("*.json"))
+            except OSError:
+                return
+            ids = []
+            for file in files:
+                try:
+                    ids.append(int(file.stem))
+                except ValueError:
+                    continue
+            ids.extend(int(key) for key in legacy_index()
+                       if str(key).isdigit() and not self._path(session_id, int(key)).exists())
+            student_ids = ids
+
+        for student_id in student_ids:
+            entry = self._load(session_id, student_id, legacy_index)
             if entry is not None:
-                entries[student_id] = entry
-        return entries
+                yield student_id, entry
 
     def delete_session(self, session_id: int) -> None:
         from backend.files.storage_ledger import track_storage_files

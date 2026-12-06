@@ -3578,7 +3578,6 @@ class AnalysisReportGenerator:
         self.reports_dir = Path(reports_dir) if reports_dir is not None else None
         self._llm_client: Any = None
         self._llm_client_resolved = False
-        self._input_sampled_at: str | None = None
         # 最近一次个人报告导出写入集中提示清单后的条目总数（无 reports_dir 时为 0）。
         self.last_personal_summary = dict(generated=0, failed=0, skipped=0)
         self.last_personal_files = {}
@@ -3600,13 +3599,17 @@ class AnalysisReportGenerator:
         if report_type not in ANALYSIS_REPORT_TYPES:
             raise ValueError(f"不支持的分析报告类型: {report_type}")
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self._input_sampled_at = datetime.now().isoformat(timespec="seconds")
+        sampled_at = datetime.now().isoformat(timespec="seconds")
+        # Capture the source revision before reading any scores for the prompt.
+        score_revisions = (self.repositories.reports.score_revisions(session_id)
+                           if self.reports_dir is not None and narrative_mode == "generate" else {})
         data = assemble_session_analysis(
             self.repositories,
             int(session_id),
             data_root=self.data_root,
         )
-        return self._export_personal(data, student_ids=student_ids, html_only=html_only,
+        return self._export_personal(data, sampled_at=sampled_at, score_revisions=score_revisions,
+            student_ids=student_ids, html_only=html_only,
             narrative_mode=narrative_mode, regenerate_existing=regenerate_existing, progress_callback=progress_callback, cancel_check=cancel_check)
 
     def _client(self) -> Any:
@@ -3723,6 +3726,8 @@ class AnalysisReportGenerator:
         self,
         data: SessionAnalysisData,
         *,
+        sampled_at: str,
+        score_revisions: dict[int, int],
         student_ids: set[int] | None = None,
         html_only: bool = False,
         narrative_mode: str = "generate",
@@ -3787,10 +3792,9 @@ class AnalysisReportGenerator:
         # stay on this thread.
         from backend.report_results import PersonalReportStore
         personal_store = PersonalReportStore(self.reports_dir) if self.reports_dir is not None else None
-        previous_by_student = {
-            student.student_id: personal_store.load(data.session_id, student.student_id) or {}
-            for _group, student in scoped_students
-        } if personal_store is not None else {}
+        previous_by_student = dict(personal_store.iter_entries(
+            data.session_id, (student.student_id for _group, student in scoped_students),
+        )) if personal_store is not None else {}
         blocked_read_errors = {
             student_id: saved['read_error']
             for student_id, saved in previous_by_student.items()
@@ -3824,6 +3828,7 @@ class AnalysisReportGenerator:
         if self.reports_dir is not None:
             from backend.class_analysis import (
                 ClassAnalysisStateStore,
+                _index_saved_error_records,
                 build_cause_inputs,
                 student_error_map,
             )
@@ -3834,8 +3839,9 @@ class AnalysisReportGenerator:
             history_error_index = _load_personal_error_histories(
                 self.repositories, histories, data.session_id, self.reports_dir, self.data_root,
             )
+            error_index = _index_saved_error_records(error_state, data, error_sources) if scoped_students else {}
             error_maps = {
-                student.student_id: student_error_map(error_state, student, error_sources, data)
+                student.student_id: student_error_map(error_state, student, error_sources, data, _prepared=error_index)
                 for _group, student in scoped_students
             }
         else:
@@ -3852,22 +3858,23 @@ class AnalysisReportGenerator:
                 data_root=self.data_root, paper_context=paper_context,
             )
             cached = None if regenerate_existing else previous_by_student.get(student.student_id, {}).get("narrative")
-            images, image_map = ([], []) if cached is not None else _personal_image_inputs(
-                data, student, shots, paper_context, self.data_root,
-            )
-            payload = build_personal_payload(
-                data, student,
-                class_comparison=class_comparisons[student.class_name],
-                error_map=error_maps.get(student.student_id),
-            )
-            payload["image_map"] = image_map
-            payload["material_notes"] = student.material_notes
-            future = executor.submit(lambda value=cached: value) if cached is not None else executor.submit(
-                self._narrative,
-                prompt=build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload),
-                max_output_tokens=personal_output_token_limit(),
-                image_blobs=images,
-            )
+            if cached is None:
+                images, image_map = _personal_image_inputs(data, student, shots, paper_context, self.data_root)
+                payload = build_personal_payload(
+                    data, student,
+                    class_comparison=class_comparisons[student.class_name],
+                    error_map=error_maps.get(student.student_id),
+                )
+                payload["image_map"] = image_map
+                payload["material_notes"] = student.material_notes
+                future = executor.submit(
+                    self._narrative,
+                    prompt=build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload),
+                    max_output_tokens=personal_output_token_limit(),
+                    image_blobs=images,
+                )
+            else:
+                future = executor.submit(lambda value=cached: value)
             filename = (
                 f"{safe_filename_fragment(student.student_code, '未知学号')}"
                 f"_{safe_filename_fragment(student.student_name, '未知姓名')}"
@@ -3936,7 +3943,8 @@ class AnalysisReportGenerator:
                                 narrative=narrative,
                                 source=dict(session_name=data.session_name, student_name=student.student_name,
                                             student_code=student.student_code, class_name=student.class_name),
-                                generated_at=self._input_sampled_at,
+                                generated_at=sampled_at,
+                                score_revision=score_revisions.get(student.student_id, 0),
                             )
                         except (OSError, ValueError, TypeError):
                             logging.getLogger(__name__).warning(
@@ -4026,6 +4034,7 @@ def plan_cause_calls(
     regenerate_existing: bool = False,
     cause_data: SessionAnalysisData | None = None,
     prepared_data: SessionAnalysisData | None = None,
+    prepare_data: Callable[[], SessionAnalysisData] | None = None,
 ) -> dict[str, Any]:
     """错因整理的工作量预估，与 run_cause_analysis 同口径的跳题/重试规则。
 
@@ -4033,6 +4042,7 @@ def plan_cause_calls(
     已保存的整理结果照常复用，不按输入内容或分析方法变化重做。
     统一错法名的小调用只在存在模型调用时出现（fresh 只来自模型结果）；
     只要有一题需要发模型就按 +1 计入 call_count。
+    prepare_data 可延迟补齐模型输入所需的题面与作答，只在有待整理题目时调用。
     """
     from backend.class_analysis import (
         ClassAnalysisStateStore,
@@ -4081,13 +4091,17 @@ def plan_cause_calls(
     # 只有可能进入整理的题目才准备题面与模型输入；已存成功结果只读状态。
     if not option_only:
         bank_context = session_bank_context(qb_path, int(session_id))
-    cause_data = prepared_data or assemble_cause_data(repositories, int(session_id), include_markup=False)
+    if prepared_data is None:
+        prepared_data = (
+            prepare_data() if prepare_data is not None
+            else assemble_cause_data(repositories, int(session_id), include_markup=False)
+        )
     confirmed_by_bank = bank_confirmed_triggers(
         qb_path,
         sorted({bid for ctx in bank_context.values() for bid in ctx["bank_ids"]}),
     )
     sources = build_cause_inputs(
-        cause_data,
+        prepared_data,
         question_ids=pending,
         known_patterns=known_cause_patterns(
             store, qb_path, int(session_id), state=state,
@@ -4166,48 +4180,50 @@ def build_analysis_preflight(
     from backend.report_results import PersonalReportStore
 
     repositories = as_grading_repositories(db)
-    data = prepared_data
-    if data is None:
-        data = assemble_session_analysis(repositories, int(session_id))
-        # 预估只统计文字提示词。题图和公式预览在实际报告渲染时读取。
-        enrich_personal_questions(repositories, data, None, include_images=False, include_markup=False)
-    from backend.class_analysis import ClassAnalysisStateStore, student_error_map
-    personal_store = PersonalReportStore(reports_dir)
-    error_state = ClassAnalysisStateStore(reports_dir).load(int(session_id)) or {}
-    groups = split_session_analysis_by_class(data)
-    class_comparisons = {name: _personal_class_comparison(group) for name, group in groups.items()}
-    entries = [
-        (
-            student.student_id,
-            build_report_prompt(
-                PERSONAL_SYSTEM_PROMPT,
-                build_personal_payload(
-                    group, student,
-                    class_comparison=class_comparisons[name],
-                    error_map=student_error_map(error_state, student, None, group),
-                ),
-            ),
-            personal_output_token_limit(),
-        )
-        for name, group in groups.items()
-        for student in group.students
+    data = prepared_data or assemble_session_analysis(repositories, int(session_id))
+    questions_enriched = prepared_data is not None
+
+    def report_data_for_prompts() -> SessionAnalysisData:
+        nonlocal questions_enriched
+        if not questions_enriched:
+            enrich_personal_questions(repositories, data, None, include_images=False, include_markup=False)
+            questions_enriched = True
+        return data
+
+    eligible = [
+        student.student_id for student in data.students
         if student_ids is None or student.student_id in student_ids
     ]
-
-    cache_hits = 0
-    blocked_read_errors = 0
+    saved_ids = set()
+    blocked_ids = set()
+    if not regenerate_existing:
+        for sid, entry in PersonalReportStore(reports_dir).iter_entries(session_id, dict.fromkeys(eligible)):
+            if isinstance(entry.get("narrative"), dict):
+                saved_ids.add(sid)
+            elif entry.get("read_error"):
+                blocked_ids.add(sid)
+    cache_hits = sum(sid in saved_ids for sid in eligible)
+    pending = [sid for sid in eligible if sid not in saved_ids and sid not in blocked_ids]
     estimated_tokens = 0
-    for sid, prompt, max_tokens in entries:
-        entry = personal_store.load(int(session_id), sid)
-        hit = not regenerate_existing and isinstance((entry or {}).get('narrative'), dict)
-        if hit:
-            cache_hits += 1
-            continue
-        if not regenerate_existing and (entry or {}).get('read_error'):
-            blocked_read_errors += 1
-            continue
-        # 文本粗估 = 输入 token（字符数/1.5）+ 输出上限；图片计费由模型决定。
-        estimated_tokens += estimate_prompt_tokens(prompt) + max_tokens
+    if pending:
+        from backend.class_analysis import ClassAnalysisStateStore, _index_saved_error_records, student_error_map
+
+        error_state = ClassAnalysisStateStore(reports_dir).load(int(session_id)) or {}
+        pending_ids = set(pending)
+        max_tokens = personal_output_token_limit()
+        for group in split_session_analysis_by_class(report_data_for_prompts()).values():
+            students = [student for student in group.students if student.student_id in pending_ids]
+            if not students:
+                continue
+            comparison = _personal_class_comparison(group)
+            error_index = _index_saved_error_records(error_state, group)
+            for student in students:
+                payload = build_personal_payload(
+                    group, student,
+                    class_comparison=comparison,
+                    error_map=student_error_map(error_state, student, None, group, _prepared=error_index),
+                )
+                estimated_tokens += estimate_prompt_tokens(build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload)) + max_tokens
 
     # 错因整理的工作量与实际任务同口径（见 plan_cause_calls）；报告导出自身
     # 不再执行整理，这里只展示手动补齐所需的预估。
@@ -4215,12 +4231,15 @@ def build_analysis_preflight(
     cause_total_questions = 0
     cause_estimated_tokens = 0
     if include_causes and report_type == PERSONAL_ANALYSIS_REPORT_TYPE:
+        # 调用方提供的数据可能只包含部分学生，错因仍按全场预估。
         cause_plan = plan_cause_calls(
             repositories,
             int(session_id),
             reports_dir=Path(reports_dir),
             retry_failed=False,
             regenerate_existing=regenerate_existing,
+            cause_data=data if prepared_data is None else None,
+            prepare_data=report_data_for_prompts if prepared_data is None else None,
         )
         cause_call_count = cause_plan["call_count"]
         cause_total_questions = cause_plan["total_questions"]
@@ -4233,7 +4252,7 @@ def build_analysis_preflight(
         "configured": configured,
         "service_name": service_name if configured else None,
         "model_name": model_name if configured else None,
-        "call_count": len(entries) - cache_hits - blocked_read_errors,
+        "call_count": len(pending),
         "estimated_total_tokens": estimated_tokens,
         "cache_hits": cache_hits,
         "cause_call_count": cause_call_count,

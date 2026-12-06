@@ -18,7 +18,7 @@ def source_version(db, session_id, reports_dir):
     else:
         grading = grading_read_token(db)
     analysis_path = ClassAnalysisStateStore(reports_dir)._path(session_id)
-    return json.loads(json.dumps([grading, file_state(analysis_path), "classroom-wrong-answers-v2"], default=str))
+    return json.loads(json.dumps([grading, file_state(analysis_path), "classroom-wrong-answers-v3"], default=str))
 
 
 def build(db, *, session_id, class_name, reports_dir, data_root, bank_path,

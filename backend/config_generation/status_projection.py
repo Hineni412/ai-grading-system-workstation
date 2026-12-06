@@ -83,6 +83,7 @@ def project_question_states(
     for qid in generated - failed:
         by_id.setdefault(qid, _public_state(qid, "passed", "", False))
 
+    pending_links = set(saved.get("classification_pending_source_refs") or [])
     if saved.get("exam_intake_complete") is False or (
         "exam_intake_complete" not in saved and meta.get("exam_intake_incomplete")
     ):
@@ -91,17 +92,16 @@ def project_question_states(
             # Older mixed lists may contain both original refs and numeric bank IDs.
             refs = [ref for ref in saved.get("exam_intake_failed_question_ids", meta.get("exam_intake_failed_question_ids")) or []
                     if isinstance(ref, str) and not ref.isdecimal()]
-        pending_links = set(saved.get("classification_pending_source_refs") or [])
         for raw in refs:
             ref = str(raw).strip()
             qid = ref if ref in known_refs else f"Q{ref}" if ref.isdecimal() else ref
-            if qid in pending_links and qid not in failed:
-                by_id[qid] = _public_state(qid, "passed", "classification_pending", False)
-            elif qid in known_refs:
+            if qid in known_refs and qid not in pending_links:
                 by_id[qid] = _public_state(
                     qid, "blocked", "question_bank_intake",
                     saved.get("exam_intake_retryable", meta.get("exam_intake_retryable")),
                 )
+    for qid in pending_links.intersection(known_refs) - failed:
+        by_id[qid] = _public_state(qid, "passed", "classification_pending", False)
 
     default_state = "failed" if job_status in {"failed", "cancelled"} else "pending"
     if job_status in {"failed", "cancelled"}:

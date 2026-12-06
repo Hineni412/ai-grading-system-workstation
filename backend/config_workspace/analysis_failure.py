@@ -88,8 +88,9 @@ def _failure_checkpoint(
         staged = load_config_generation_input(upload_config_dir, str(job.payload["input_id"]))
         if any(staged.get(key) != job.payload.get(key) for key in ("session_id", "source_id", "source_revision")):
             return {}, {}
-        checkpoint = DeferredAnalysisArtifactStore(upload_config_dir).read_checkpoint(
+        return DeferredAnalysisArtifactStore(upload_config_dir).read_failure_checkpoint(
             str(staged.get("analysis_artifact_id") or ""),
+            question_id,
             session_id=int(staged["session_id"]),
             source_id=str(staged["source_id"]),
             source_revision=str(staged["source_revision"]),
@@ -99,8 +100,6 @@ def _failure_checkpoint(
     except (SecureFilesystemError, OSError, ValueError, TypeError, KeyError, RecursionError):
         # Older consumed jobs may only retain their public summary.
         return {}, {}
-    failure = next((row for row in _rows(checkpoint.get("failures")) if row.get("source_question_ref") == question_id), {})
-    return failure, checkpoint
 
 
 def _saved_return(
@@ -115,7 +114,7 @@ def _saved_return(
         return {}, None
     try:
         archive = AnalysisResponseArchive(data_root)
-        receipt = archive.load(operation_id, request_id)
+        receipt = archive.load_return(operation_id, request_id)
     except (AnalysisRecoveryError, OSError, ValueError, RecursionError):
         receipt = None
     raw = (

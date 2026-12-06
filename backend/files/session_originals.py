@@ -8,7 +8,7 @@ import re
 import sqlite3
 import stat
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 _MEDIA_SUFFIXES = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+_FileListing = Callable[[Path], Iterator[tuple[Path, tuple[str, ...], int]]]
 _AUTO_SCAN_RELEASE_MIN_AGE = timedelta(days=7)
 # Columns recording when grading, review or scan work last touched a session,
 # as (table, key column, timestamp columns). Sessions with no readable
@@ -154,51 +155,73 @@ def _file_entries(directory: Path, resolved_root: Path, *, parts: tuple[str, ...
             yield path, info, child_parts
 
 
-def _candidates(db: Any, data_root: Path, session_id: int, *, shared_refs: set[Path] | None = None) -> tuple[dict[Path, str], set[Path], int]:
-    db = as_grading_repositories(db)
-    shared = shared_refs if shared_refs is not None else _collect_other_session_references(db, session_id, data_root)
+def _scan_is_rendered(path: Path, data_root: Path, list_files: _FileListing) -> bool:
+    pages_dir = path.parent / "_pdf_pages" / path.stem
+    manifest_path = pages_dir / "source_manifest.json"
+    try:
+        if manifest_path.is_symlink() or not _is_under(manifest_path, data_root):
+            return False
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        count = manifest["page_count"]
+        if not isinstance(count, int) or count <= 0:
+            return False
+        return sum(
+            1 for page, parts, _size in list_files(pages_dir)
+            if len(parts) == 1 and page.match("page_*.jpg")
+        ) == count
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _session_original_records(
+    data_root: Path,
+    session_id: int,
+    shared: Container[Path],
+    list_files: _FileListing,
+) -> Iterator[tuple[Path, str, int, bool]]:
     exam_dir = data_root / "exams" / f"session_{int(session_id)}"
-    candidates: dict[Path, str] = {}
-    release: set[Path] = set()
-    kept = 0
-    resolved_root = data_root.resolve()
-    for path, _info, relative_parts in _file_entries(exam_dir, resolved_root):
+    for path, relative_parts, size in list_files(exam_dir):
         if path in shared or path.suffix.lower() not in _MEDIA_SUFFIXES:
             continue
         scan_pdf = (path.suffix.lower() == ".pdf" and len(relative_parts) == 4
                     and relative_parts[0] == "scan_batches" and relative_parts[2] == "files")
-        candidates[path] = "scans" if scan_pdf else "pages"
         if scan_pdf:
-            pages_dir = path.parent / "_pdf_pages" / path.stem
-            try:
-                manifest_path = pages_dir / "source_manifest.json"
-                if manifest_path.is_symlink() or not _is_under(manifest_path, data_root):
-                    raise ValueError("external manifest")
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                count = manifest["page_count"]
-                pages = [p for p in _files(pages_dir, data_root)
-                         if p.parent == pages_dir.resolve() and p.match("page_*.jpg")]
-                rendered = isinstance(count, int) and count > 0 and len(pages) == count
-            except (OSError, ValueError, KeyError, TypeError):
-                rendered = False
-            if rendered:
-                release.add(path)
-            else:
-                kept += 1
+            yield path, "scans", size, _scan_is_rendered(path, data_root, list_files)
+        else:
+            yield path, "pages", size, False
     template_dir = data_root / "templates" / f"session_{int(session_id)}" / "template-versions"
-    for path in _files(template_dir, data_root):
+    for path, _parts, size in list_files(template_dir):
         if path.name == "template_source_full_class.pdf" and path not in shared:
-            candidates[path] = "scans"
-            release.add(path)
+            yield path, "scans", size, True
     for directory, legacy in ((data_root / "annotated" / f"session_{int(session_id)}", True),
                               (data_root / "cache" / "annotated_pages" / f"session_{int(session_id)}", False)):
-        for path in _files(directory, data_root):
+        for path, _parts, size in list_files(directory):
             if path not in shared and (path.name.endswith("_annotated.jpg") if legacy else path.suffix.lower() == ".jpg"):
-                candidates[path] = "annotations"
+                yield path, "annotations", size, False
+
+
+def _candidates(db: Any, data_root: Path, session_id: int, *, shared_refs: Container[Path] | None = None) -> tuple[dict[Path, str], set[Path], int]:
+    db = as_grading_repositories(db)
+    shared = shared_refs if shared_refs is not None else _collect_other_session_references(db, session_id, data_root)
+    resolved_root = data_root.resolve()
+
+    def list_files(directory: Path) -> Iterator[tuple[Path, tuple[str, ...], int]]:
+        for path, info, parts in _file_entries(directory, resolved_root):
+            yield path, parts, info.st_size
+
+    candidates: dict[Path, str] = {}
+    release: set[Path] = set()
+    kept = 0
+    for path, kind, _size, releasable in _session_original_records(data_root, session_id, shared, list_files):
+        candidates[path] = kind
+        if releasable:
+            release.add(path)
+        elif kind == "scans":
+            kept += 1
     return candidates, release, kept
 
 
-def measure_session_originals(db: Any, data_root: Path, session_id: int, *, shared_refs: set[Path] | None = None,
+def measure_session_originals(db: Any, data_root: Path, session_id: int, *, shared_refs: Container[Path] | None = None,
                               backup_path: Path | None = None) -> dict[str, int | bool]:
     candidates, release, kept = _candidates(db, Path(data_root), session_id, shared_refs=shared_refs)
     stats = {path: path.stat() for path in candidates}

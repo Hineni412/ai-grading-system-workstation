@@ -45,8 +45,11 @@ const facets = ref<QuestionBankFacets | null>(null)
 const facetsPending = ref(false)
 const typeNames = ref(new Map<string, string>())
 const facetsError = ref('')
-const filters = reactive<{ keyword: string; questionTypes: string[]; essayTerms: string[]; essayMode: "any" | "all"; difficultyMin: number; difficultyMax: number; paper: string; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean; entranceOnly: boolean }>({ keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10,
-  paper: '', collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false, entranceOnly: false })
+const sourceTypes = ['期中', '期末', '阶段练习', '中考'] as const
+type SourceType = typeof sourceTypes[number]
+type SourceFilter = { kind: 'types'; types: SourceType[] } | { kind: 'paper'; id: number }
+const filters = reactive<{ keyword: string; questionTypes: string[]; essayTerms: string[]; essayMode: "any" | "all"; difficultyMin: number; difficultyMax: number; source: SourceFilter; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean }>({ keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10,
+  source: { kind: 'types', types: [] }, collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
 const essayEnabled = computed(() => filters.questionTypes.includes('解答题'))
 const volumeLabel = computed(() => {
   const volume = scope.selectedVolume
@@ -67,7 +70,10 @@ const filteredSourcePapers = computed(() => {
   const needle = sourceSearch.value.trim().toLowerCase()
   return sourcePapers.value.filter(paper => !needle || (paper.title ?? '').toLowerCase().includes(needle))
 })
-const sourcePaper = computed(() => sourcePapers.value.find(paper => String(paper.id) === filters.paper))
+const sourcePaperId = computed(() => filters.source.kind === 'paper' ? filters.source.id : null)
+const selectedSourceTypes = computed(() => filters.source.kind === 'types' ? filters.source.types : [])
+const hasSourceFilter = computed(() => sourcePaperId.value !== null || selectedSourceTypes.value.length > 0)
+const sourcePaper = computed(() => sourcePapers.value.find(paper => paper.id === sourcePaperId.value))
 const sourceSummary = computed(() => {
   const paper = sourcePaper.value
   if (!paper) return '指定试卷…'
@@ -107,7 +113,8 @@ function chooseChapters(values: string[]) {
 }
 function clearConditions() {
   notice.value = ''
-  Object.assign(filters, { keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10, paper: '', progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false, entranceOnly: false })
+  Object.assign(filters, { keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
+  filters.source = { kind: 'types', types: [] }
   writeSelection(parseTagSelection({}))
 }
 function requestFilters(): QuestionBankFilters {
@@ -118,9 +125,9 @@ function requestFilters(): QuestionBankFilters {
     methods: [...picked.methods], models: [...picked.models], specialTypes: [...picked.specialTypes], errorPatternCategories: [...picked.errorPatternCategories],
     essayTerms: essayEnabled.value ? filters.essayTerms : [],
     essayMode: filters.essayMode, keyword: filters.keyword, questionTypes: [...filters.questionTypes], difficultyMin: filters.difficultyMin, difficultyMax: filters.difficultyMax,
-    paperIds: filters.paper ? [Number(filters.paper)] : [], collapseDuplicates: filters.collapse, teachingProgressChapter: filters.progress,
+    paperIds: sourcePaperId.value === null ? [] : [sourcePaperId.value], collapseDuplicates: filters.collapse, teachingProgressChapter: filters.progress,
     tagStatus: filters.tagStatus, criteriaNeedsReview: filters.criteriaReview, sort: filters.questionSort,
-    examSameType: filters.sameType, examTypes: filters.entranceOnly ? ['中考'] : [] }
+    examSameType: filters.sameType, examTypes: [...selectedSourceTypes.value] }
 }
 let facetController: AbortController | null = null
 let questionReadVersion: number | undefined
@@ -214,15 +221,14 @@ function onSourceToggle() {
   if (bank.papersState === 'idle') void bank.loadPapers()
   void nextTick(() => sourceSearchInput.value?.focus())
 }
-function chooseSource(value: string) {
-  filters.paper = value
-  filters.entranceOnly = false
+function chooseSource(paperId: number | null) {
+  filters.source = paperId === null ? { kind: 'types', types: [] } : { kind: 'paper', id: paperId }
   sourceSearch.value = ''
   if (sourcePopover.value) { sourcePopover.value.open = false; sourcePopover.value.querySelector<HTMLElement>('summary')?.focus() }
 }
-function toggleEntranceOnly() {
-  filters.entranceOnly = !filters.entranceOnly
-  if (filters.entranceOnly) filters.paper = ''
+function toggleSourceType(type: SourceType) {
+  const current = selectedSourceTypes.value
+  filters.source = { kind: 'types', types: current.includes(type) ? current.filter(value => value !== type) : [...current, type] }
 }
 function selectPage(checked: boolean) { bank.selectCurrentPage(checked) }
 function closePopovers(event: PointerEvent | KeyboardEvent) {
@@ -247,17 +253,19 @@ onBeforeUnmount(() => {
   <StatePanel v-else-if="error && !index" kind="error" :title="error" retry-label="重新加载" @retry="emit('retry')" />
   <div v-else-if="index" ref="layout" class="qb-tag-layout">
     <aside class="qb-chapter-pane qb-browse-pane">
-      <div class="qb-chapter-overview-scope">
-        <OverviewScopeBar />
-        <div class="qb-chapter-legend" aria-label="章节学情分档"><span class="qb-tier-key is-weak">明显薄弱</span><span class="qb-tier-key is-unsteady">还不稳</span><span class="qb-tier-key is-stable">较稳定</span><span class="qb-tier-key is-insufficient">证据不足</span></div>
-        <p v-if="mastery.loadState === 'idle' || mastery.loadState === 'loading'" class="qb-chapter-evidence-note" role="status">正在读取班级学情…</p>
-        <FeedbackBanner v-else-if="mastery.loadState === 'error' || mastery.loadState === 'stale-error'" role="status" tone="warning"
-          :description="mastery.loadState === 'stale-error' ? '显示上次学情，本次刷新失败。' : mastery.errorMessage || '班级学情暂时无法读取。'"
-          action-label="重试学情" @action="mastery.refresh(scope.selectedVolumeId)" />
-      </div>
       <QuestionChapterTree :chapters="index.chapters" :counts="facets?.primary_sections ?? null" :selection="selection.sections" :error="facetsError"
         :overview-nodes="mastery.overview?.nodes ?? []" :overview-state="mastery.loadState"
-        @exclusive="chooseChapters([$event])" @toggle="chooseChapters(toggleChapter(chapters, selection.sections, $event))" @all="chooseChapters([])" @retry="reload" />
+        @exclusive="chooseChapters([$event])" @toggle="chooseChapters(toggleChapter(chapters, selection.sections, $event))" @all="chooseChapters([])" @retry="reload">
+        <template #scope>
+          <div class="qb-chapter-overview-scope">
+            <OverviewScopeBar />
+            <p v-if="mastery.loadState === 'idle' || mastery.loadState === 'loading'" class="qb-chapter-evidence-note" role="status">正在读取班级学情…</p>
+            <FeedbackBanner v-else-if="mastery.loadState === 'error' || mastery.loadState === 'stale-error'" role="status" tone="warning"
+              :description="mastery.loadState === 'stale-error' ? '显示上次学情，本次刷新失败。' : mastery.errorMessage || '班级学情暂时无法读取。'"
+              action-label="重试学情" @action="mastery.refresh(scope.selectedVolumeId)" />
+          </div>
+        </template>
+      </QuestionChapterTree>
     </aside>
     <main ref="results" class="qb-tag-results qb-question-pane qb-browse-pane">
       <section class="qb-tag-panel" aria-label="筛选题目">
@@ -292,12 +300,12 @@ onBeforeUnmount(() => {
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.sameType }" :aria-pressed="filters.sameType" @click="filters.sameType = !filters.sameType">深圳同型</button>
           </div>
           <div class="qb-filter-row"><small>来源</small>
-            <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.paper && !filters.entranceOnly }" :aria-pressed="!filters.paper && !filters.entranceOnly" @click="chooseSource('')">全部</button>
-            <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.entranceOnly }" :aria-pressed="filters.entranceOnly" @click="toggleEntranceOnly"><i class="qb-entrance-swatch" aria-hidden="true"></i>中考真题</button>
+            <button type="button" class="qb-filter-chip" :class="{ 'is-active': !hasSourceFilter }" :aria-pressed="!hasSourceFilter" @click="chooseSource(null)">全部</button>
+            <button v-for="type in sourceTypes" :key="type" type="button" class="qb-filter-chip" :class="{ 'is-active': selectedSourceTypes.includes(type) }" :aria-pressed="selectedSourceTypes.includes(type)" @click="toggleSourceType(type)"><i v-if="type === '中考'" class="qb-entrance-swatch" aria-hidden="true"></i>{{ type === '中考' ? '中考真题' : type }}</button>
             <details ref="sourcePopover" class="qb-label-popover qb-source-filter fx-disclosure-popover" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
               <input ref="sourceSearchInput" v-model="sourceSearch" type="search" class="app-input" aria-label="筛选来源" placeholder="筛选来源">
-              <button type="button" class="qb-source-row" :class="{ 'is-active': !filters.paper }" @click="chooseSource('')">全部来源</button>
-              <div class="qb-source-list"><button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row" :class="{ 'is-active': filters.paper === String(paper.id) }" :aria-pressed="filters.paper === String(paper.id)" :title="paperFullTitle(paper)" :aria-label="`${paperFullTitle(paper)} · ${paper.question_count} 题`" @click="chooseSource(String(paper.id))"><span class="qb-source-row__name">{{ paperShortName(paper) }}</span><PaperTags :paper="paper" /><small>{{ paper.question_count }} 题</small></button><p v-if="!filteredSourcePapers.length" class="qb-help">没有匹配的来源。</p></div>
+              <button type="button" class="qb-source-row" :class="{ 'is-active': !hasSourceFilter }" @click="chooseSource(null)">全部来源</button>
+              <div class="qb-source-list"><button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row" :class="{ 'is-active': sourcePaperId === paper.id }" :aria-pressed="sourcePaperId === paper.id" :title="paperFullTitle(paper)" :aria-label="`${paperFullTitle(paper)} · ${paper.question_count} 题`" @click="chooseSource(paper.id)"><span class="qb-source-row__name">{{ paperShortName(paper) }}</span><PaperTags :paper="paper" /><small>{{ paper.question_count }} 题</small></button><p v-if="!filteredSourcePapers.length" class="qb-help">没有匹配的来源。</p></div>
             </div></details>
           </div>
         </div>
@@ -313,7 +321,7 @@ onBeforeUnmount(() => {
           </div></details>
           <span class="qb-result-total">
             <template v-if="bank.listState === 'ready' || bank.listState === 'empty'">
-              {{ chips.length || filters.keyword || filters.questionTypes.length || filters.paper || filters.entranceOnly || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本册试卷及相关中考题' }}
+              {{ chips.length || filters.keyword || filters.questionTypes.length || hasSourceFilter || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本册试卷及相关中考题' }}
               · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small>
             </template>
           </span>

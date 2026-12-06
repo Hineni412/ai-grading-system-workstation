@@ -306,13 +306,13 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                 <span>{{ index + 1 }}</span>
                 <div>
                   <div class="qb-point-title">
-                    <strong><QuestionHtmlBlock :text="point.target" inline wrap /></strong>
+                    <strong><QuestionHtmlBlock :text="point.target" inline wrap typeset-text /></strong>
                     <span v-if="store.detail.criteria_needs_review" class="qb-review-badge">待审核</span>
                     <span v-for="value in pointLabels[point.evidence_point_id]?.knowledge" :key="value" class="qb-dim-tag is-kp">
                       <span class="sr-only">知识点：</span>{{ value }}
                     </span>
                   </div>
-                  <p v-if="point.observable_evidence !== point.target"><QuestionHtmlBlock :text="point.observable_evidence" inline wrap /></p>
+                  <p v-if="point.observable_evidence !== point.target"><QuestionHtmlBlock :text="point.observable_evidence" inline wrap typeset-text /></p>
                   <p v-if="point.answer_kind === 'conditions'" class="qb-help">按条件判对，参考答案只是示例。</p>
                   <div v-if="pointLabels[point.evidence_point_id]?.skills.length" class="qb-tagpanel__row qb-point-links">
                     <span class="qb-tagpanel__label">关键步骤</span>

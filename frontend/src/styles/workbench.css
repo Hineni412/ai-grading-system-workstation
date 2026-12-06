@@ -80,23 +80,29 @@
 .workbench-exams-table { table-layout: fixed; }
 .workbench-exams-table.app-table thead th { background: transparent; border-bottom: 1px solid var(--color-border-default); }
 .workbench-exams-table.app-table tr > :is(th, td) + :is(th, td) { border-inline-start: 0; }
-.workbench-exams-table td { overflow-wrap: anywhere; }
-.workbench-exams-table th:nth-child(1) { width: 30%; }
-.workbench-exams-table th:nth-child(2) { width: 14%; }
+.workbench-exams-table.app-table :is(th, td) { padding: var(--space-2); }
+.workbench-exams-table.app-table :is(th, td):first-child { padding-inline-start: 0; }
+.workbench-exams-table.app-table :is(th, td):last-child { padding-inline-end: 0; text-align: end; }
+.workbench-exams-table th:nth-child(1) { width: 32%; }
+.workbench-exams-table th:nth-child(2) { width: 16%; }
 .workbench-exams-table th:nth-child(3) { width: 9%; }
-.workbench-exams-table th:nth-child(4) { width: 32%; }
-.workbench-exams-table th:nth-child(5) { width: 15%; }
-.workbench-exams-table tr.is-current td { background: var(--color-accent-subtle); }
-.workbench-exams-table tr.is-current td:first-child { box-shadow: inset 3px 0 0 var(--color-accent); }
-.workbench-exams-name button { border: 0; background: transparent; font: inherit; font-weight: var(--font-weight-semibold); color: var(--color-text-primary); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.workbench-exams-name button:hover { color: var(--color-accent); }
-.workbench-table-progress { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
-.is-num .workbench-table-progress { justify-content: flex-end; }
-.workbench-table-progress .workbench-bar { max-width: 60px; min-width: 24px; flex: 1; }
-.workbench-prog-cell { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
-.workbench-prog-ok { color: var(--color-success); font-weight: var(--font-weight-semibold); }
-.workbench-prog-none { color: var(--color-text-muted); }
-.workbench-exams-table .app-button { padding: 0; font-size: var(--font-size-caption); }
+.workbench-exams-table th:nth-child(4) { width: 33%; }
+.workbench-exams-table th:nth-child(5) { width: 10%; }
+.workbench-exams-name button { padding: var(--space-1) 0; border: 0; background: transparent; font: inherit; font-weight: var(--font-weight-medium); color: var(--color-text-primary); text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.workbench-exams-name button[aria-current='true'], .workbench-exams-name button:hover { color: var(--color-accent-active); }
+.workbench-exams-name button:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+.workbench-exam-date, .workbench-exam-state { color: var(--color-text-secondary); }
+.workbench-exam-task { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); color: var(--color-warning); }
+.workbench-exam-task > span { overflow-wrap: anywhere; }
+.workbench-exam-task > .app-button { flex: none; }
+.workbench-table-progress { display: flex; align-items: center; gap: var(--space-2); }
+.workbench-table-progress .workbench-bar { width: var(--space-6); height: 4px; flex: none; }
+.workbench-table-progress, .workbench-exam-note { color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.workbench-exam-note { display: block; }
+.workbench-prog-ok { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-success); }
+.workbench-exams-table .app-button { --app-control-font-size: var(--font-size-caption); --app-control-padding-x: var(--space-1); }
+.workbench-exams-table .app-button__label { gap: var(--space-1); white-space: nowrap; }
+.workbench-exam-result .app-button.app-button.app-button[data-variant='ghost'] { color: var(--color-text-secondary); }
 .workbench-skeleton { display: grid; gap: var(--space-3); padding: var(--space-4) 0; }
 .workbench-skeleton span { display: block; height: 16px; border-radius: var(--radius-tag); background: var(--color-bg-subtle); }
 .workbench-skeleton span:last-child { width: 70%; }
@@ -112,5 +118,5 @@
   .workbench-todo-copy { flex-basis: calc(100% - 60px); }
   .workbench-todo-row > .app-button { margin-left: auto; }
   .workbench-exams-table { font-size: var(--font-size-caption); }
-  .workbench-exams-table th, .workbench-exams-table td { padding-inline: 3px; }
+  .workbench-exams-table.app-table :is(th, td) { padding-inline: 3px; }
 }

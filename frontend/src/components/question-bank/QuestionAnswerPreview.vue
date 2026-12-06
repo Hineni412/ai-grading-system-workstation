@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { BookOpen } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, shallowRef, useSlots, watch } from 'vue'
 import type { QuestionBankRichBlock, QuestionSolutionEvidenceResponse } from '../../api/question-bank'
-import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 
@@ -20,16 +21,17 @@ interface PreviewContent {
 const props = withDefaults(defineProps<{
   title: string
   label?: string
+  size?: 'default' | 'small' | 'compact'
   question?: PreviewQuestion | null
   evidence?: QuestionSolutionEvidenceResponse | null
   loadQuestion?: (signal: AbortSignal) => Promise<PreviewContent>
-}>(), { label: '答案与解析' })
+}>(), { label: '答案与解析', size: 'small' })
 
 const slots = useSlots()
 const open = ref(false)
 const present = ref(false)
 const part = ref<'answer' | 'stem'>('answer')
-const trigger = ref<InstanceType<typeof AppButton> | null>(null)
+const trigger = ref<InstanceType<typeof AppIconButton> | null>(null)
 const content = shallowRef<PreviewContent | null>(null)
 const loadState = ref<'idle' | 'loading' | 'error'>('idle')
 let request: AbortController | null = null
@@ -91,7 +93,14 @@ defineExpose({ show })
 </script>
 
 <template>
-  <AppButton ref="trigger" type="button" variant="preview" size="small" aria-haspopup="dialog" @click="show">{{ label === '答案与解析' ? '查看答案与解析' : label }}</AppButton>
+  <AppIconButton
+    ref="trigger"
+    :label="label === '答案与解析' ? '查看答案与解析' : label"
+    :icon="BookOpen"
+    :size="size"
+    aria-haspopup="dialog"
+    @click="show"
+  />
   <AppDialog v-if="present" :open="open" :title="title" width="wide" class="question-answer-dialog"
     @keydown.stop @keydown.esc.prevent="open = false" @update:open="open = $event" @close-auto-focus="restoreFocus">
     <template v-if="hasStem" #header-extra>

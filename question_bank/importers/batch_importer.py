@@ -6,9 +6,10 @@ import html
 import json
 import logging
 import re
+import sqlite3
 import tempfile
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -64,7 +65,6 @@ from question_bank.services.similarity_service import (
     WordingCandidateIndex,
     profiled_text_similarity,
     question_text_profile,
-    wording_similarity_upper_bound,
 )
 from question_bank.services.source_paper_archive_service import archive_source_paper
 
@@ -334,110 +334,46 @@ class BatchImportResult:
 
 
 @dataclass
-class _DuplicateIndex:
-    """Cross-paper duplicate lookup state for one import batch.
-
-    ``identity`` decides whether a new question already exists in the bank;
-    ``questions`` feeds the slower near-duplicate scan.  Both grow as the
-    batch imports so later files match earlier ones.
-    """
-
-    data_root: Path = field(default_factory=Path)
-    identity: SameQuestionIndex = field(default_factory=SameQuestionIndex)
-    questions: list[dict[str, Any]] = field(default_factory=list)
+class _WordingIndex:
+    questions: list[dict[str, Any]]
     _wording_index: WordingCandidateIndex | None = field(default=None, init=False, repr=False)
 
     def candidates(self, profile: QuestionTextProfile) -> list[tuple[int, float]]:
-        start = self._wording_index.size if self._wording_index is not None else 0
-        for candidate in self.questions[start:]:
-            if candidate.get("profile") is None:
+        if self._wording_index is None:
+            for candidate in self.questions:
                 candidate["profile"] = question_text_profile(candidate["question_text"])
-        if self._wording_index is None or len(self.questions) > self._wording_index.size + 128:
             self._wording_index = WordingCandidateIndex([item["profile"] for item in self.questions])
-        candidates = self._wording_index.candidates(profile)
-        if len(self.questions) == self._wording_index.size:
-            return candidates
-        # Questions appended during this import must participate immediately.
-        candidates.extend((position, wording_similarity_upper_bound(profile, item["profile"]))
-                          for position, item in enumerate(self.questions[self._wording_index.size:], self._wording_index.size))
-        return sorted(candidates, key=lambda row: (-row[1], row[0]))
-
-    def add(
-        self,
-        question_id: int,
-        *,
-        question_text: object,
-        answer_text: object,
-        question_type: object,
-        paper_title: object,
-        question_number: object = "",
-        image_paths: object = (),
-        has_images: object = False,
-        key: str | None = None,
-    ) -> None:
-        if key is None:
-            key = exact_question_key(
-                {"id": question_id, "question_text": question_text, "answer_text": answer_text,
-                 "question_number": question_number, "image_paths": image_paths, "has_images": has_images},
-                data_root=self.data_root,
-            )
-        if key:
-            self.identity.register(key, int(question_id))
-        self.questions.append(
-            {
-                "id": int(question_id),
-                "question_text": str(question_text or ""),
-                "profile": question_text_profile(question_text),
-                "question_type": str(question_type or ""),
-                "paper_title": str(paper_title or ""),
-                "question_number": str(question_number or ""),
-            }
-        )
+        return self._wording_index.candidates(profile)
 
 
-def _load_duplicate_index(db_path: Path, *, data_root: Path | None = None, connection: Any = None) -> _DuplicateIndex:
-    root = data_root or _rich_content_root_for_database(db_path).parent.parent
-    with nullcontext(connection) if connection is not None else connect(db_path) as conn:
-        # The persistent content index is built once and refreshed on writes;
-        # lookups read stored keys instead of decoding every bank image.
-        ensure_content_index(conn, data_root=root)
-        questions = _load_near_duplicate_questions(conn)
-        identity = SameQuestionIndex.load(conn)
-    return _DuplicateIndex(data_root=root, identity=identity, questions=questions)
-
-
-def _load_near_duplicate_questions(conn: Any) -> list[dict[str, Any]]:
-    """Read the wording profiles only; exact matching has its own persistent index."""
-    rows = conn.execute(
-        """SELECT q.id, q.question_text, q.question_type, q.question_number, p.title AS paper_title
-           FROM questions q LEFT JOIN papers p ON p.id = q.paper_id
-           WHERE COALESCE(q.is_deleted, 0) = 0
-             AND COALESCE(p.import_status, '') <> 'deleted'
-           ORDER BY q.id"""
-    ).fetchall()
+def _load_near_duplicate_questions(conn: sqlite3.Connection, question_ids: set[int] | None = None) -> list[dict[str, Any]]:
+    if question_ids is not None and not question_ids:
+        return []
+    selected = "AND q.id IN (SELECT value FROM json_each(?))" if question_ids is not None else ""
+    parameters = (json.dumps(sorted(question_ids)),) if question_ids is not None else ()
     return [
-        {
-            "id": int(row["id"]),
-            "question_text": str(row["question_text"] or ""),
-            "profile": question_text_profile(row["question_text"]),
-            "question_type": str(row["question_type"] or ""),
-            "paper_title": str(row["paper_title"] or ""),
-            "question_number": str(row["question_number"] or ""),
-        }
-        for row in rows
+        {"id": int(row["id"]), **{name: str(row[name] or "") for name in
+         ("question_text", "question_type", "question_number", "paper_title")}}
+        for row in conn.execute(
+            """SELECT q.id, q.question_text, q.question_type, q.question_number, p.title AS paper_title
+               FROM questions q LEFT JOIN papers p ON p.id = q.paper_id
+               WHERE COALESCE(q.is_deleted, 0) = 0
+                 AND COALESCE(p.import_status, '') <> 'deleted' """ + selected + " ORDER BY q.id", parameters)
     ]
 
 
 def _near_duplicate_hint(
     question: ParsedQuestion,
-    index: _DuplicateIndex,
+    index: _WordingIndex,
+    *,
+    profile: QuestionTextProfile | None = None,
 ) -> dict[str, Any] | None:
     text = str(question.question_text or "")
     if not text.strip():
         return None
     new_type = str(question.question_type or "")
     best: dict[str, Any] | None = None
-    profile = question_text_profile(text)
+    profile = profile if profile is not None else question_text_profile(text)
     best_position = len(index.questions)
     for position, upper_bound in index.candidates(profile):
         threshold = max(0.7, float(best["similarity"]) if best else 0.7)
@@ -446,10 +382,7 @@ def _near_duplicate_hint(
         candidate = index.questions[position]
         candidate_type = str(candidate["question_type"])
         candidate_text = str(candidate["question_text"])
-        other = candidate.get("profile")
-        if other is None:
-            other = candidate["profile"] = question_text_profile(candidate_text)
-        score = profiled_text_similarity(profile, other)
+        score = profiled_text_similarity(profile, candidate["profile"])
         if score < 0.7:
             continue
         if best is None or score > float(best["similarity"]) or (score == float(best["similarity"]) and position < best_position):
@@ -468,6 +401,36 @@ def _near_duplicate_hint(
                 "reason": ("数字或运算条件不同，保留为不同题目" if changed_conditions else "题面相似，需核对条件、选项及图片") + ("；题型标注不同" if new_type and candidate_type != new_type else ""),
             }
     return best
+
+
+def _attach_duplicate_projection(conn: sqlite3.Connection, db_path: Path, data_root: Path) -> bool:
+    from question_bank.services.question_projection import attach_projection
+    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+
+    try:
+        attach_projection(conn, db_path, data_root)
+        return conn.execute("""SELECT COUNT(*) FROM proj.sqlite_master WHERE type='table' AND name IN (
+            'question_original_identity', 'question_wording_profile', 'question_wording_character'
+        )""").fetchone()[0] == 3
+    except (QuestionBankSnapshotUnavailable, sqlite3.OperationalError):
+        return False
+
+
+def _paper_near_duplicate_hints(conn: sqlite3.Connection, questions: list[ParsedQuestion], *,
+                                projected: bool) -> list[dict[str, Any]]:
+    from question_bank.services.question_projection import wording_candidate_ids
+
+    profiles = [question_text_profile(item.question_text) for item in questions]
+    if not any(profile.normalized for profile in profiles):
+        return []
+    question_ids = None
+    if projected:
+        question_ids = {qid for group in wording_candidate_ids(conn, profiles) for qid in group}
+    index = _WordingIndex(_load_near_duplicate_questions(conn, question_ids))
+    if not index.questions:
+        return []
+    return [hint for question, profile in zip(questions, profiles, strict=True)
+            if (hint := _near_duplicate_hint(question, index, profile=profile)) is not None]
 
 
 def scan_paper_folder(folder: str | Path) -> list[ScannedPaper]:
@@ -534,7 +497,8 @@ def import_scanned_papers(
         raw_papers_dir=raw_papers_dir,
     )
     file_results: list[PaperImportFileResult] = []
-    duplicate_index = _load_duplicate_index(database_path, data_root=rich_content_directory.parent.parent)
+    with connect(database_path) as conn:
+        ensure_content_index(conn, data_root=rich_content_directory.parent.parent)
 
     for scanned in scanned_papers:
         original_path = Path(scanned.source_file)
@@ -564,7 +528,6 @@ def import_scanned_papers(
                     type_overrides=type_overrides,
                     confirmed_duplicates=confirmed_duplicates,
                     source_answers=source_answers,
-                    duplicate_index=duplicate_index,
                     document_pipeline=document_pipeline,
                     full_parser=full_parser,
                 )
@@ -633,14 +596,22 @@ def _import_scanned_paper(
     type_overrides: Mapping[str, str] | None = None,
     confirmed_duplicates: Mapping[str, int | None] | None = None,
     source_answers: Mapping[str, dict[str, Any]] | None = None,
-    duplicate_index: _DuplicateIndex | None = None,
     document_pipeline: QuestionDocumentPipeline | None = None,
     full_parser: Callable[[Path], str | None] | None = None,
 ) -> PaperImportFileResult:
-    initialize_database(db_path)
     source_value = stored_source_file or str(path)
     fingerprint = _file_fingerprint(path)
-    answers = _materialize_source_answers(source_answers or {}, asset_root)
+    legacy_image_names: dict[str, str] = {}
+    reuse_legacy_assets = False
+    if source_answers:
+        with connect(db_path) as conn:
+            reuse_legacy_assets = conn.execute(
+                "SELECT 1 FROM papers WHERE source_file=? AND COALESCE(import_status, '') <> 'deleted' LIMIT 1",
+                (source_value,),
+            ).fetchone() is not None
+    answers = _materialize_source_answers(
+        source_answers or {}, asset_root, legacy_image_names, reuse_legacy_assets=reuse_legacy_assets,
+    )
     companion_identity = {
         number: {key: value for key, value in entry.items() if key not in {"pdf_question", "source_question", "word_image_decisions"}}
         for number, entry in answers.items()
@@ -653,6 +624,9 @@ def _import_scanned_paper(
         # The same paper with a different supplied solution is a distinct input.
         identity = json.dumps(companion_identity, ensure_ascii=False, sort_keys=True)
         identity = identity.replace(json.dumps(str(asset_root), ensure_ascii=False)[1:-1], "question_bank/extracted_images")
+        if legacy_image_names:
+            identity = re.sub(r"answer_[0-9a-f]{64}\.png",
+                              lambda match: legacy_image_names.get(match[0], match[0]), identity)
         fingerprint = hashlib.sha256(f"{fingerprint}\n{identity}".encode("utf-8")).hexdigest()
     with connect(db_path) as conn:
         collision = _find_paper_collision(
@@ -799,205 +773,210 @@ def _import_scanned_paper(
                           or needs_ocr_review or item.question_number in warned_numbers),
         ))
     parsed = replace(parsed, questions=questions, answer_match_count=answer_match_count)
-    if duplicate_index is None:
-        duplicate_index = _load_duplicate_index(db_path, data_root=(rich_content_root or _rich_content_root_for_database(db_path)).parent.parent)
+    bank_data_root = (rich_content_root or _rich_content_root_for_database(db_path)).parent.parent
     exact_keys: dict[str, str] = {}
-    near_hints: list[dict[str, Any]] = []
+    keyed_questions: list[tuple[ParsedQuestion, str]] = []
     duplicate_decisions = confirmed_duplicates or {}
     questions_requiring_review = {item.question_number for item in parsed.questions if item.needs_review}
     for item in parsed.questions:
-        key = exact_question_key(asdict(item), data_root=duplicate_index.data_root, rich_content={
+        key = exact_question_key(asdict(item), data_root=bank_data_root, rich_content={
             "question_blocks": rich_content["question"].get(item.question_number, []),
             "answer_blocks": rich_content["answer"].get(item.question_number, []),
         })
         exact_keys[item.question_number] = key
-        if item.question_number in duplicate_decisions or duplicate_index.identity.match(key) is not None:
-            continue
-        hint = _near_duplicate_hint(item, duplicate_index)
-        if hint is not None:
-            near_hints.append(hint)
+        keyed_questions.append((item, key))
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN')
+        projected = _attach_duplicate_projection(conn, db_path, bank_data_root)
+        same_questions = SameQuestionIndex.load(conn, keys=exact_keys.values(), projected=projected)
+        near_hints = _paper_near_duplicate_hints(conn, [
+            item for item, key in keyed_questions
+            if item.question_number not in duplicate_decisions and same_questions.match(key) is None
+        ], projected=projected)
     import_status = "needs_review" if questions_requiring_review or parsed.review_reasons else "imported"
     pending_rich_content: list[tuple[int, list[dict[str, object]], list[dict[str, object]]]] = []
     pending_analysis_reuse: list[tuple[int, str]] = []
-    inserted_questions: list[tuple[int, ParsedQuestion]] = []
 
-    with connect(db_path, update_read_models=False) as conn:
-        # The source may have taken long enough to parse for another request to
-        # finish importing it.  Serialize the final active-paper check and the
-        # insert so retries and concurrent workers still create at most one new
-        # active paper.  Deleted papers intentionally do not participate: a
-        # teacher who uploads the same source again is starting a fresh paper.
-        conn.execute("BEGIN IMMEDIATE")
-        collision = _find_paper_collision(
-            conn,
-            fingerprint=fingerprint,
-            source_file=source_value,
-            source_title=source_title,
-        )
-        if collision is not None:
-            paper_id, _is_deleted = collision
-            return PaperImportFileResult(
+    from question_bank.services.question_projection import read_model_write_batch
+
+    with read_model_write_batch(db_path, bank_data_root):
+        with connect(db_path, update_read_models=False) as conn:
+            # The source may have taken long enough to parse for another request to
+            # finish importing it.  Serialize the final active-paper check and the
+            # insert so retries and concurrent workers still create at most one new
+            # active paper.  Deleted papers intentionally do not participate: a
+            # teacher who uploads the same source again is starting a fresh paper.
+            conn.execute("BEGIN IMMEDIATE")
+            collision = _find_paper_collision(
+                conn,
+                fingerprint=fingerprint,
                 source_file=source_value,
-                status="duplicate",
-                paper_id=paper_id,
-                message="paper already imported",
+                source_title=source_title,
             )
-        # The batch has already refreshed the index. Recheck only matching
-        # candidates under the write lock; concurrent imports remain visible.
-        duplicate_index.identity.refresh(
-            conn, exact_keys.values(), data_root=duplicate_index.data_root,
-        )
-        paper_cursor = conn.execute(
-            """
-            INSERT INTO papers (
-                title, source_file, year, province, city, district, exam_type, grade, semester,
-                textbook_version, import_status, content_fingerprint
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                source_title or path.stem,
-                source_value,
-                _clean_optional(metadata.year),
-                _clean_optional(metadata.province),
-                _clean_optional(metadata.city),
-                _clean_optional(metadata.district),
-                _clean_optional(metadata.exam_type),
-                _clean_optional(metadata.grade),
-                _clean_optional(metadata.semester),
-                _clean_optional(metadata.textbook_version),
-                import_status,
-                fingerprint,
-            ),
-        )
-        paper_id = int(paper_cursor.lastrowid)
-        for item in parsed.questions:
-            key = exact_keys[item.question_number]
-            raw_confirmed = duplicate_decisions.get(item.question_number)
-            confirmed_bank_id: int | None = None
-            if raw_confirmed is not None:
-                try:
-                    confirmed_bank_id = int(raw_confirmed)
-                except (TypeError, ValueError):
-                    confirmed_bank_id = None
-                if confirmed_bank_id is not None and conn.execute(
-                    "SELECT 1 FROM questions WHERE id=? AND COALESCE(is_deleted,0)=0",
-                    (confirmed_bank_id,),
-                ).fetchone() is None:
-                    # A stale decision falls back to the normal match-and-insert path.
-                    confirmed_bank_id = None
-            if confirmed_bank_id is not None:
-                near_hints[:] = [
-                    hint for hint in near_hints
-                    if hint["question_number"] != item.question_number
-                ]
-                record_paper_occurrence(
-                    conn,
+            if collision is not None:
+                paper_id, _is_deleted = collision
+                return PaperImportFileResult(
+                    source_file=source_value,
+                    status="duplicate",
                     paper_id=paper_id,
-                    question_id=confirmed_bank_id,
-                    question_number=item.question_number,
-                    signature=key,
+                    message="paper already imported",
                 )
-                pending_analysis_reuse.append((confirmed_bank_id, item.question_number))
-                continue
-            confirmed_different = item.question_number in duplicate_decisions and raw_confirmed is None
-            match = None if confirmed_different else duplicate_index.identity.match(key)
-            source_id = match.question_id if match is not None else None
-            answer_conflict = False
-            if source_id is not None and item.answer_text:
-                source_row = conn.execute(
-                    """SELECT q.answer_text, q.question_number, p.title AS paper_title
-                       FROM questions q LEFT JOIN papers p ON p.id = q.paper_id
-                       WHERE q.id=?""",
-                    (source_id,),
-                ).fetchone()
-                if source_row and answers_conflict(source_row[0], item.answer_text, data_root=duplicate_index.data_root,
-                                                   question_type=item.question_type):
-                    answer_conflict = True
-                    questions_requiring_review.add(item.question_number)
-                    near_hints.append({
-                        "question_number": item.question_number,
-                        "matched_question_id": source_id,
-                        "matched_paper_title": str(source_row["paper_title"] or ""),
-                        "matched_question_number": str(source_row["question_number"] or ""),
-                        "similarity": 1.0, "high": True,
-                        "match_kind": "answer_conflict", "requires_review": True,
-                        "reason": "题面相同但答案文本不同，保留两个来源并等待核对",
-                    })
-                    source_id = None
-            if source_id is not None:
-                # Determined reuse: keep this paper's number as an occurrence
-                # record instead of inserting a second canonical question row.
-                near_hints[:] = [hint for hint in near_hints if hint["question_number"] != item.question_number]
-                record_paper_occurrence(
-                    conn,
-                    paper_id=paper_id,
-                    question_id=source_id,
-                    question_number=item.question_number,
-                    signature=key,
-                )
-                pending_analysis_reuse.append((source_id, item.question_number))
-                continue
-            question_cursor = conn.execute(
+            # Recheck under the write lock so concurrent imports remain visible.
+            same_questions = SameQuestionIndex.load(
+                conn, keys=exact_keys.values(), data_root=bank_data_root,
+                projected=_attach_duplicate_projection(conn, db_path, bank_data_root),
+            )
+            paper_cursor = conn.execute(
                 """
-                INSERT INTO questions (
-                    paper_id, question_number, question_type, question_text, answer_text, source_file,
-                    page_range, image_paths, needs_review, has_images, needs_image_review
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO papers (
+                    title, source_file, year, province, city, district, exam_type, grade, semester,
+                    textbook_version, import_status, content_fingerprint
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    paper_id,
-                    item.question_number,
-                    item.question_type,
-                    item.question_text,
-                    _clean_optional(item.answer_text),
-                    item.source_file,
-                    item.page_range,
-                    json.dumps(item.image_paths, ensure_ascii=False),
-                    int(item.needs_review or answer_conflict),
-                    int(item.has_images),
-                    int(item.needs_image_review),
+                    source_title or path.stem,
+                    source_value,
+                    _clean_optional(metadata.year),
+                    _clean_optional(metadata.province),
+                    _clean_optional(metadata.city),
+                    _clean_optional(metadata.district),
+                    _clean_optional(metadata.exam_type),
+                    _clean_optional(metadata.grade),
+                    _clean_optional(metadata.semester),
+                    _clean_optional(metadata.textbook_version),
+                    import_status,
+                    fingerprint,
                 ),
             )
-            question_id = int(question_cursor.lastrowid)
-            for hint in near_hints:
-                if hint["question_number"] == item.question_number:
-                    hint["question_id"] = question_id
-            if item.essay_subtype:
-                # 解答题子类标签与题目同事务写入；confidence 0.8 表示规则
-                # 猜测、低于人工确认，source 标注来自题型检测器。
-                conn.execute(
+            paper_id = int(paper_cursor.lastrowid)
+            for item in parsed.questions:
+                key = exact_keys[item.question_number]
+                raw_confirmed = duplicate_decisions.get(item.question_number)
+                confirmed_bank_id: int | None = None
+                if raw_confirmed is not None:
+                    try:
+                        confirmed_bank_id = int(raw_confirmed)
+                    except (TypeError, ValueError):
+                        confirmed_bank_id = None
+                    if confirmed_bank_id is not None and conn.execute(
+                        "SELECT 1 FROM questions WHERE id=? AND COALESCE(is_deleted,0)=0",
+                        (confirmed_bank_id,),
+                    ).fetchone() is None:
+                        # A stale decision falls back to the normal match-and-insert path.
+                        confirmed_bank_id = None
+                if confirmed_bank_id is not None:
+                    near_hints[:] = [
+                        hint for hint in near_hints
+                        if hint["question_number"] != item.question_number
+                    ]
+                    record_paper_occurrence(
+                        conn,
+                        paper_id=paper_id,
+                        question_id=confirmed_bank_id,
+                        question_number=item.question_number,
+                        signature=key,
+                    )
+                    pending_analysis_reuse.append((confirmed_bank_id, item.question_number))
+                    continue
+                confirmed_different = item.question_number in duplicate_decisions and raw_confirmed is None
+                match = None if confirmed_different else same_questions.match(key)
+                source_id = match.question_id if match is not None else None
+                answer_conflict = False
+                if source_id is not None and item.answer_text:
+                    source_row = conn.execute(
+                        """SELECT q.answer_text, q.question_number, p.title AS paper_title
+                           FROM questions q LEFT JOIN papers p ON p.id = q.paper_id
+                           WHERE q.id=?""",
+                        (source_id,),
+                    ).fetchone()
+                    if source_row and answers_conflict(source_row[0], item.answer_text, data_root=bank_data_root,
+                                                       question_type=item.question_type):
+                        answer_conflict = True
+                        questions_requiring_review.add(item.question_number)
+                        near_hints.append({
+                            "question_number": item.question_number,
+                            "matched_question_id": source_id,
+                            "matched_paper_title": str(source_row["paper_title"] or ""),
+                            "matched_question_number": str(source_row["question_number"] or ""),
+                            "similarity": 1.0, "high": True,
+                            "match_kind": "answer_conflict", "requires_review": True,
+                            "reason": "题面相同但答案文本不同，保留两个来源并等待核对",
+                        })
+                        source_id = None
+                if source_id is not None:
+                    # Determined reuse: keep this paper's number as an occurrence
+                    # record instead of inserting a second canonical question row.
+                    near_hints[:] = [hint for hint in near_hints if hint["question_number"] != item.question_number]
+                    record_paper_occurrence(
+                        conn,
+                        paper_id=paper_id,
+                        question_id=source_id,
+                        question_number=item.question_number,
+                        signature=key,
+                    )
+                    pending_analysis_reuse.append((source_id, item.question_number))
+                    continue
+                question_cursor = conn.execute(
                     """
-                    INSERT INTO question_tags (
-                        question_id, tag_type, tag_value, confidence, source, model_name
-                    ) VALUES (?, 'special_type', ?, 0.8, 'type_detector', NULL)
+                    INSERT INTO questions (
+                        paper_id, question_number, question_type, question_text, answer_text, source_file,
+                        page_range, image_paths, needs_review, has_images, needs_image_review
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (question_id, item.essay_subtype),
+                    (
+                        paper_id,
+                        item.question_number,
+                        item.question_type,
+                        item.question_text,
+                        _clean_optional(item.answer_text),
+                        item.source_file,
+                        item.page_range,
+                        json.dumps(item.image_paths, ensure_ascii=False),
+                        int(item.needs_review or answer_conflict),
+                        int(item.has_images),
+                        int(item.needs_image_review),
+                    ),
                 )
-            inserted_questions.append((question_id, item))
-            if key:
-                # New canonical question: persist its identity key so later
-                # batches match it without recomputing image content.
-                upsert_content_index(conn, question_id=question_id, key=key)
-                duplicate_index.identity.register(key, question_id)
-            question_blocks = rich_content["question"].get(item.question_number, [])
-            answer_blocks = rich_content["answer"].get(item.question_number, [])
-            if question_blocks or answer_blocks:
-                pending_rich_content.append((question_id, question_blocks, answer_blocks))
-        if import_status == "imported" and questions_requiring_review:
-            import_status = "needs_review"
-            conn.execute("UPDATE papers SET import_status=? WHERE id=?", (import_status, paper_id))
-        conn.commit()
+                question_id = int(question_cursor.lastrowid)
+                for hint in near_hints:
+                    if hint["question_number"] == item.question_number:
+                        hint["question_id"] = question_id
+                if item.essay_subtype:
+                    # 解答题子类标签与题目同事务写入；confidence 0.8 表示规则
+                    # 猜测、低于人工确认，source 标注来自题型检测器。
+                    conn.execute(
+                        """
+                        INSERT INTO question_tags (
+                            question_id, tag_type, tag_value, confidence, source, model_name
+                        ) VALUES (?, 'special_type', ?, 0.8, 'type_detector', NULL)
+                        """,
+                        (question_id, item.essay_subtype),
+                    )
+                if key:
+                    # New canonical question: persist its identity key so later
+                    # batches match it without recomputing image content.
+                    upsert_content_index(conn, question_id=question_id, key=key)
+                    same_questions.register(key, question_id)
+                question_blocks = rich_content["question"].get(item.question_number, [])
+                answer_blocks = rich_content["answer"].get(item.question_number, [])
+                if question_blocks or answer_blocks:
+                    pending_rich_content.append((question_id, question_blocks, answer_blocks))
+            if import_status == "imported" and questions_requiring_review:
+                import_status = "needs_review"
+                conn.execute("UPDATE papers SET import_status=? WHERE id=?", (import_status, paper_id))
+            conn.commit()
 
-    for question_id, question_blocks, answer_blocks in pending_rich_content:
-        try:
-            save_question_rich_content(
-                question_id,
-                question_blocks=question_blocks,
-                answer_blocks=answer_blocks,
-                root=rich_content_root or _rich_content_root_for_database(db_path),
-            )
-        except OSError:
-            LOGGER.exception("Failed to save rich question content for question %s", question_id)
+        for question_id, question_blocks, answer_blocks in pending_rich_content:
+            try:
+                save_question_rich_content(
+                    question_id,
+                    question_blocks=question_blocks,
+                    answer_blocks=answer_blocks,
+                    root=rich_content_root or _rich_content_root_for_database(db_path),
+                )
+            except OSError:
+                LOGGER.exception("Failed to save rich question content for question %s", question_id)
 
     # Reused occurrences share the canonical question's analysis products
     # directly; count how many actually carry usable analysis.
@@ -1035,24 +1014,6 @@ def _import_scanned_paper(
         analysis_reused_count = sum(
             1 for source_id, _ in pending_analysis_reuse if source_id in analysed
         )
-    if duplicate_index is not None:
-        for question_id, item in inserted_questions:
-            duplicate_index.add(
-                question_id,
-                question_text=item.question_text,
-                answer_text=item.answer_text,
-                question_type=item.question_type,
-                paper_title=source_title or path.stem,
-                question_number=item.question_number, image_paths=item.image_paths, has_images=item.has_images,
-                key=exact_keys.get(item.question_number),
-            )
-
-    from question_bank.services.question_projection import maintain_read_models
-    try:
-        maintain_read_models(db_path, (rich_content_root or _rich_content_root_for_database(db_path)).parent.parent)
-    except Exception:
-        LOGGER.warning("题库导入已保存；展示资料未发布，请运行题库展示资料维护。")
-
     return PaperImportFileResult(
         source_file=source_value,
         status=import_status,
@@ -1314,6 +1275,8 @@ def _store_source_image(content: bytes, asset_root: Path | None, role: str, suff
 
 def _materialize_source_answers(
     answers: Mapping[str, dict[str, Any]], asset_root: Path | None,
+    legacy_image_names: dict[str, str],
+    *, reuse_legacy_assets: bool,
 ) -> dict[str, dict[str, Any]]:
     """Copy source-owned question crops and solution media before the upload can be retired."""
     result = deepcopy(dict(answers))
@@ -1326,7 +1289,8 @@ def _materialize_source_answers(
                 path = Path(question["question_image"])
                 question["question_image"] = _store_source_image(path.read_bytes(), asset_root, "question", path.suffix)
             if question.get("question_blocks"):
-                _copy_material_media(question, "question", asset_root, replacements)
+                _copy_material_media(question, "question", asset_root, replacements,
+                                     reuse_legacy_assets=reuse_legacy_assets)
         if "answer_blocks" not in answer:
             continue
         source_file = answer.pop("source_file", "")
@@ -1335,20 +1299,40 @@ def _materialize_source_answers(
                 raise ValueError("配套答案缺少题库存储目录")
             originals[source_file] = archive_source_paper(
                 Path(source_file), data_root=asset_root.parent.parent).stored_path
-        _copy_material_media(answer, "answer", asset_root, replacements)
+        has_companion_identity = source_file or not ({"pdf_question", "source_question"} & answer.keys())
+        _copy_material_media(answer, "answer", asset_root, replacements,
+                             legacy_image_names=legacy_image_names if has_companion_identity else None,
+                             reuse_legacy_assets=reuse_legacy_assets)
         answer["answer_blocks"] = _freeze_source_answer_blocks(answer.get("answer_blocks") or [])
         if source_file and answer["answer_blocks"]:
             answer["answer_blocks"][0]["source_file"] = originals[source_file]
     return result
 
 
-def _copy_material_media(item, role, asset_root, replacements):
+def _copy_material_media(item, role, asset_root, replacements, *, legacy_image_names=None, reuse_legacy_assets=False):
+    from backend.document_parsing.pdf_material import legacy_material_png_digest
+
     def store(source):
         key = (role, source)
-        if key not in replacements:
-            path = Path(source)
-            replacements[key] = _store_source_image(path.read_bytes(), asset_root, role, path.suffix)
-        return replacements[key]
+        stored = replacements.get(key)
+        path = Path(stored or source)
+        need_identity = path.suffix.lower() == ".png" and legacy_image_names is not None
+        if stored is not None and (not need_identity or path.name in legacy_image_names):
+            return stored
+        content = path.read_bytes()
+        legacy_digest = (legacy_material_png_digest(content)
+                         if need_identity or (reuse_legacy_assets and path.suffix.lower() == ".png") else None)
+        if stored is None:
+            prior = asset_root / f"{role}_{legacy_digest}.png" if asset_root is not None and legacy_digest else None
+            if reuse_legacy_assets and prior is not None and _file_fingerprint(prior) == legacy_digest:
+                stored = str(prior)
+            else:
+                stored = _store_source_image(content, asset_root, role, path.suffix)
+            replacements[key] = stored
+        if need_identity:
+            name = Path(stored).name
+            legacy_image_names[name] = f"{role}_{legacy_digest}.png" if legacy_digest else name
+        return stored
 
     def relocate(text):
         return IMAGE_MARKER.sub(lambda m: "[[IMAGE:" + store(m.group("path").strip()) + "]]", text)

@@ -167,6 +167,7 @@ export interface ConfigSourceDuplicates {
 
 export interface ConfigGenerationRequest {
   use_printed_scores?: boolean
+  score_allocation_request_limit?: 0 | 1
   reanalyze_duplicate_ids?: string[]
   retry_analysis_timeouts?: boolean
   retry_analysis_transient_errors?: boolean

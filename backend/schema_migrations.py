@@ -197,12 +197,15 @@ def inspect_schema_version(
     *,
     migrations_dir: Path | None = None,
     force_full_check: bool = False,
+    connection: sqlite3.Connection | None = None,
 ) -> SchemaGateResult:
     """Validate one existing database without changing it.
 
     Complete databases match the current contract. Historical databases must
     match an exact checksum-verified prefix of the conversion SQL manifest.
     Protected maintenance can require a fresh integrity and foreign-key check.
+    A reader supplied by the caller must be open on db_path and always receives
+    the full checks. Its lifetime remains with the caller.
     """
 
     migration_root = (
@@ -214,6 +217,11 @@ def inspect_schema_version(
     if not database.is_file() or database.is_symlink():
         raise SchemaVersionError("database candidate is missing")
     contract = _current_contract(target)
+    if connection is not None:
+        return _inspect_schema_connection(
+            target, database, connection, migration_root=migration_root,
+            contract=contract, full_check=True,
+        )
     if force_full_check:
         return _inspect_schema_version_uncached(
             target,
@@ -328,25 +336,42 @@ def _inspect_schema_version_uncached(
 ) -> SchemaGateResult:
     uri = database.resolve().as_uri() + "?mode=ro"
     try:
-        with closing(sqlite3.connect(uri, uri=True)) as connection:
-            if full_check:
-                integrity = connection.execute("PRAGMA integrity_check").fetchall()
-                if integrity != [("ok",)]:
-                    raise SchemaVersionError("database integrity check failed")
-                if connection.execute("PRAGMA foreign_key_check").fetchall():
-                    raise SchemaVersionError("database foreign key check failed")
-            table = connection.execute(
-                "SELECT 1 FROM sqlite_master "
-                "WHERE type='table' AND name='schema_migrations'"
-            ).fetchone()
-            if table is None:
-                raise SchemaVersionError("database migration history is missing")
-            rows = connection.execute(
-                "SELECT migration_name, checksum, success "
-                "FROM schema_migrations ORDER BY id"
-            ).fetchall()
-    except SchemaVersionError:
-        raise
+        connection = sqlite3.connect(uri, uri=True)
+    except (sqlite3.DatabaseError, OSError) as exc:
+        raise SchemaVersionError("database cannot be inspected safely") from exc
+    with closing(connection):
+        return _inspect_schema_connection(
+            target, database, connection, migration_root=migration_root,
+            contract=contract, full_check=full_check,
+        )
+
+
+def _inspect_schema_connection(
+    target: str,
+    database: Path,
+    connection: sqlite3.Connection,
+    *,
+    migration_root: Path,
+    contract: CurrentSchemaContract | None,
+    full_check: bool,
+) -> SchemaGateResult:
+    try:
+        if full_check:
+            integrity = connection.execute("PRAGMA integrity_check").fetchall()
+            if integrity != [("ok",)]:
+                raise SchemaVersionError("database integrity check failed")
+            if connection.execute("PRAGMA foreign_key_check").fetchall():
+                raise SchemaVersionError("database foreign key check failed")
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        if table is None:
+            raise SchemaVersionError("database migration history is missing")
+        rows = connection.execute(
+            "SELECT migration_name, checksum, success "
+            "FROM schema_migrations ORDER BY id"
+        ).fetchall()
     except (sqlite3.DatabaseError, OSError) as exc:
         raise SchemaVersionError("database cannot be inspected safely") from exc
 
@@ -364,7 +389,7 @@ def _inspect_schema_version_uncached(
             if str(row[1] or "").strip() != checksum:
                 raise SchemaVersionError(f"recorded migration checksum does not match: {name}")
         try:
-            actual = schema_signature_document(database)
+            actual = schema_signature_document(database, connection=connection)
         except (sqlite3.DatabaseError, OSError) as exc:
             raise SchemaVersionError("database schema cannot be inspected") from exc
         if actual != contract.signature:
@@ -386,7 +411,7 @@ def _inspect_schema_version_uncached(
                 f"recorded migration checksum does not match: {migration.name}"
             )
     try:
-        actual_signature = schema_signature_document(database)
+        actual_signature = schema_signature_document(database, connection=connection)
     except (sqlite3.DatabaseError, OSError) as exc:
         raise SchemaVersionError("database schema cannot be inspected") from exc
     expected_signature = _expected_schema_signature(

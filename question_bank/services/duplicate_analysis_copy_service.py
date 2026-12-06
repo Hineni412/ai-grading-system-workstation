@@ -623,7 +623,16 @@ def ensure_content_index(conn: Any, *, data_root: Path) -> None:
     later lookups and imports only compute keys for new questions instead of
     decoding the whole bank's images on every batch.
     """
-    exact_identity_map(conn, data_root=data_root)
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='question_content_index'").fetchone():
+        return
+    missing = [int(row[0]) for row in conn.execute("""
+        SELECT q.id FROM questions q LEFT JOIN papers p ON p.id=q.paper_id
+        LEFT JOIN question_content_index idx ON idx.question_id=q.id
+        WHERE q.is_deleted=0 AND COALESCE(p.import_status,'')<>'deleted'
+          AND COALESCE(idx.content_key,'') NOT GLOB ? AND COALESCE(idx.content_key,'') NOT GLOB ?
+        ORDER BY q.id
+    """, (EXACT_QUESTION_KEY_PREFIX + '*', 'exam-original:' + EXACT_QUESTION_KEY_PREFIX + '*'))]
+    exact_identity_map(conn, data_root=data_root, question_ids=missing)
 
 
 def upsert_content_index(conn: Any, *, question_id: int, key: str) -> None:

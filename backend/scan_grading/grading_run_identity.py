@@ -66,7 +66,9 @@ def grading_config_fingerprint(
         "rubric": canonicalize_question_document(rubric),
         "answer_key": canonicalize_question_document(answer_key),
         "answer_regions": sorted(
-            (dict(item) for item in answer_regions),
+            # The optional blank reference is resolved at request time. Its path
+            # is not part of the saved answer-region geometry used for resuming.
+            ({key: value for key, value in item.items() if key != "blank_template_path"} for item in answer_regions),
             key=lambda item: (
                 str(item.get("page") or ""),
                 int(item.get("region_order") or 0),

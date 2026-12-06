@@ -22,6 +22,7 @@ from question_bank.solution_evidence.contracts import (
     validate_evidence_fine_terms,
 )
 from question_bank.solution_evidence.convergence import converge_evidence_terms
+from question_bank.solution_evidence.link_storage import delete_own_links
 from question_bank.solution_evidence.normalization import (
     normalize_model_solution_evidence,
 )
@@ -367,7 +368,7 @@ def _evidence_has_history_reference(connection, row, data_root: Path, replacing_
             return True
     for table in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
         name = str(table[0])
-        if name in {"evidence_point_knowledge_links", "evidence_link_release_sources", "question_part_assessment_profiles"}:
+        if name in {"evidence_point_knowledge_links", "evidence_link_groups", "evidence_link_release_sources", "question_part_assessment_profiles"}:
             continue
         quoted = '"' + name.replace('"', '""') + '"'
         for reference in connection.execute(f"PRAGMA foreign_key_list({quoted})").fetchall():
@@ -376,8 +377,8 @@ def _evidence_has_history_reference(connection, row, data_root: Path, replacing_
             column = '"' + str(reference[3]).replace('"', '""') + '"'
             if connection.execute(f"SELECT 1 FROM {quoted} WHERE {column}=? LIMIT 1", (identifier,)).fetchone():
                 return True
-    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence_point_knowledge_links'").fetchone():
-        if connection.execute("SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1", (identifier,)).fetchone():
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='own_evidence_point_knowledge_links'").fetchone():
+        if connection.execute("SELECT 1 FROM own_evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1", (identifier,)).fetchone():
             return True
     return False
 
@@ -528,9 +529,10 @@ class SolutionEvidenceRepository:
                 ),
             )
             if replacement is not None:
-                for table in ("evidence_link_release_sources", "evidence_point_knowledge_links", "question_part_assessment_profiles"):
+                for table in ("evidence_link_release_sources", "question_part_assessment_profiles"):
                     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                         connection.execute(f'DELETE FROM "{table}" WHERE evidence_version_id=?', (replacement,))
+                delete_own_links(connection, replacement)
                 connection.execute("DELETE FROM question_solution_evidence_versions WHERE evidence_version_id=?", (replacement,))
             from question_bank.solution_evidence.knowledge_links import (
                 project_embedded_links,

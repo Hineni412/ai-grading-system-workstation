@@ -1,13 +1,16 @@
 from __future__ import annotations
 import gzip
 import sqlite3
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
+from backend.files.storage_housekeeping import ReclaimPass
 from question_bank.database.schema import initialize_database
 from question_bank.services.question_write_service import ConfirmedQuestionTag, QuestionBankWriteService, QuestionWriteConflict
 
 from question_bank.database.schema import connect
+from question_bank.solution_evidence.link_storage import insert_own_links
 from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.question_write_service import PaperPermanentDeleteSelection
 from tests.current_knowledge_support import install_current_knowledge
@@ -133,23 +136,44 @@ def _write_client(service: QuestionBankWriteService) -> TestClient:
 
 
 def test_question_delete_and_restore_routes(write_seed) -> None:
-    service, question_id, revision = write_seed
+    from backend.api.dependencies import get_question_bank_read_service
+
+    service, question_id, _ = write_seed
+    with connect(service.db_path, data_root=service.data_root) as conn:
+        other_question_id = conn.execute(
+            "INSERT INTO questions(paper_id,question_number,question_text) "
+            "SELECT paper_id,'2',question_text FROM questions WHERE id=? RETURNING id", (question_id,)
+        ).fetchone()[0]
     client = _write_client(service)
+    client.app.dependency_overrides[get_question_bank_read_service] = lambda: QuestionBankReadService(
+        service.db_path, data_root=service.data_root,
+    )
+    similar_path = f"/api/question-bank/questions/{other_question_id}/similar"
+    before = client.get(similar_path)
+    assert before.status_code == 200
+    assert [item["id"] for item in before.json()["items"]] == [question_id]
 
     deleted = client.request(
         "DELETE",
         f"/api/question-bank/questions/{question_id}",
-        json={"expected_revision": revision},
+        json={"expected_revision": service.get_revision(question_id)},
     )
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    after_delete = client.get(similar_path)
+    assert after_delete.status_code == 200
+    assert after_delete.json()["items"] == []
     restored = client.post(
         f"/api/question-bank/questions/{question_id}/restore",
         json={"expected_revision": deleted.json()["revision"]},
     )
 
-    assert deleted.status_code == 200
-    assert deleted.json()["deleted"] is True
     assert restored.status_code == 200
     assert restored.json()["deleted"] is False
+    after_restore = client.get(similar_path)
+    assert after_restore.status_code == 200
+    assert [item["id"] for item in after_restore.json()["items"]] == [question_id]
+    assert after_restore.json()["items"][0]["similarity_score"] == before.json()["items"][0]["similarity_score"]
 
 
 def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_links(write_seed, monkeypatch):
@@ -322,8 +346,10 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         conn.execute('INSERT INTO question_scope_summary(question_id,primary_section_id,direct_section_ids_json) VALUES(?,?,?)', (qid, types[0].rsplit('_t', 1)[0], '[]'))
         conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) VALUES(?,?,?,'question-solution-evidence-v2','cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',?,'approved','combined_model','TEST-type-edit','test',?)",
             ('a' * 64, qid, source_hash, json.dumps(evidence), release_id))
-        for point in ('p1', 'p2'):
-            conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) VALUES(?,?,'part-1',?,?,'direct','sk_TEST','sk_TEST','resolved',0.75,'link_job')", ('a' * 64, qid, point, release_id))
+        insert_own_links(conn, (
+            ('a' * 64, qid, 'part-1', point, release_id, 'direct', 'sk_TEST', 'sk_TEST',
+             'resolved', .75, 'link_job', '', None) for point in ('p1', 'p2')
+        ))
 
     # A shared format defect in the combined batch holds the later type-only work.
     # The teacher can continue just that unsent work without replacing evidence.
@@ -413,7 +439,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute("UPDATE question_solution_evidence_versions SET source_content_hash=? WHERE evidence_version_id=?", ('f' * 64, 'a' * 64))
         conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id) SELECT ?,question_id,?,schema_version,content_hash,evidence_json,'proposed',source_kind,'TEST-current-proposed',created_by,graph_release_id FROM question_solution_evidence_versions WHERE evidence_version_id=?", ('d' * 64, source_hash, 'a' * 64))
-        old = [tuple(row) for row in conn.execute('SELECT * FROM evidence_point_knowledge_links WHERE evidence_version_id=?', ('a' * 64,))]
+        old = [tuple(row) for row in conn.execute('SELECT * FROM own_evidence_point_knowledge_links WHERE evidence_version_id=?', ('a' * 64,))]
         old_versions = [tuple(row) for row in conn.execute('SELECT * FROM question_solution_evidence_versions')]
     updated = _write_client(service).put(f'/api/question-bank/questions/{qid}/question-types', json={
         'expected_revision': service.get_revision(qid), 'primary_type_key': types[1], 'secondary_type_keys': []})
@@ -422,7 +448,7 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     assert all({link.stable_key for link in rows} == {types[1]} for rows in new_links.values())
     with connect(service.db_path, data_root=service.data_root) as conn:
         assert [row[0] for row in conn.execute("SELECT tag_value FROM question_tags WHERE tag_type='knowledge_point' AND tag_value LIKE '%_t%' ORDER BY tag_value")] == [types[1]]
-        assert [tuple(row) for row in conn.execute('SELECT * FROM evidence_point_knowledge_links WHERE evidence_version_id=?', ('a' * 64,))] == old
+        assert [tuple(row) for row in conn.execute('SELECT * FROM own_evidence_point_knowledge_links WHERE evidence_version_id=?', ('a' * 64,))] == old
         assert [tuple(row) for row in conn.execute('SELECT * FROM question_solution_evidence_versions')] == old_versions
 
     with connect(service.db_path, data_root=service.data_root) as conn:
@@ -509,19 +535,14 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
                 "'combined_model','TEST-pool','test',?)",
                 (version_id, qid, solution_evidence_source_content_hash(loaded), version_id,
                  json.dumps(evidence), release_id))
-            conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
-                "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
-                "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
-                (version_id, qid, f'{number}p1', release_id, kp_node, kp_node))
+            point_links = [('part-1', f'{number}p1', kp_node)]
             if qid == 10:
-                conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
-                    "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
-                    "VALUES(?,?,'part-2','10-result',?,'direct',?,?,'resolved',1.0,'link_job')",
-                    (version_id, qid, release_id, kp_node, kp_node))
-            conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,"
-                "evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind) "
-                "VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved',1.0,'link_job')",
-                (version_id, qid, f'{number}p1', release_id, sk_node, sk_node))
+                point_links.append(('part-2', '10-result', kp_node))
+            point_links.append(('part-1', f'{number}p1', sk_node))
+            insert_own_links(conn, (
+                (version_id, qid, part_id, point_id, release_id, 'direct', key, key,
+                 'resolved', 1.0, 'link_job', '', None) for part_id, point_id, key in point_links
+            ))
         with connect(service.db_path, data_root=service.data_root) as conn:
             conn.execute("INSERT OR REPLACE INTO question_scope_summary "
                          "(question_id, primary_section_id, direct_section_ids_json) VALUES (?, ?, '[]')",
@@ -544,7 +565,12 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
     from question_bank.services.intake_classification import build_completion_work
     work, _ = build_completion_work(service.db_path, service.data_root, [10], governance)
     assert [(unit['field'], unit['point_id']) for item in work for unit in item['units']] == [('types', '')]
-    preview = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all')
+    read_service = QuestionBankReadService(service.db_path, data_root=service.data_root)
+    preview = repair_preview(read_service, 'all')
+    from question_bank.services.question_projection import projection_path
+    with contextlib.closing(sqlite3.connect(projection_path(service.db_path, service.data_root))) as cache, cache:
+        cache.execute('UPDATE repair_row_basis SET basis=json(basis) WHERE id=1')
+    assert repair_preview(read_service, 'all') == preview
     # 本题型的种子题在本测试库里走 type_pending（chapter 候选为空时 junior 不适用），
     # 关键语义是 junior 复核结论被识别且题型部分不再提交。
     pool_items = {item['id']: item for item in preview['items'] if item['id'] in qids}
@@ -1243,11 +1269,10 @@ def question_bank_paper_trash__seed_complete_analysis_dependencies(
         "VALUES(?,'knowledge-graph-release-v1',1,?,'{}','TEST-delete-shared-links','test')",
         [("kgr_TEST-delete-source", "5" * 64), ("kgr_TEST-delete-target", "6" * 64)],
     )
-    conn.execute(
-        "INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,source_kind) "
-        "VALUES(?,?,'part-1','point-1','kgr_TEST-delete-source','direct','TEST-key','TEST-key','resolved','teacher')",
-        ("2" * 64, question_id),
-    )
+    insert_own_links(conn, [
+        ("2" * 64, question_id, 'part-1', 'point-1', 'kgr_TEST-delete-source',
+         'direct', 'TEST-key', 'TEST-key', 'resolved', 1.0, 'teacher', '', None),
+    ])
     conn.execute(
         "INSERT INTO evidence_link_release_sources(evidence_version_id,question_id,graph_release_id,source_release_id,effective_only) "
         "VALUES(?,?,'kgr_TEST-delete-target','kgr_TEST-delete-source',0)", ("2" * 64, question_id),
@@ -1420,10 +1445,14 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
     unshared_asset_path = writer.data_root / "question_bank" / "extracted_images" / publication_asset_path.name
     unshared_asset_path.parent.mkdir(parents=True, exist_ok=True)
     unshared_asset_path.write_bytes(b"TEST-independent-image")
+    newly_shared_asset = unshared_asset_path.with_name('TEST-new-reference.png')
+    newly_shared_asset.write_bytes(b'TEST-reference-added-during-cleanup')
+    new_reference = newly_shared_asset.relative_to(writer.data_root).as_posix()
     with connect(writer.db_path) as conn:
         conn.execute("UPDATE questions SET image_paths=? WHERE id=?", (
             json.dumps([str(publication_asset_path).upper().replace('\\', '/'),
-                        'Z:/old/user_data/question_bank/extracted_images/' + unshared_asset_path.name]),
+                        'Z:/old/user_data/question_bank/extracted_images/' + unshared_asset_path.name,
+                        new_reference]),
             question_id,
         ))
         before_preview = conn.execute('SELECT domain,version FROM data_versions ORDER BY domain').fetchall()
@@ -1436,7 +1465,18 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
     from question_bank.services import question_projection
     def unavailable_display(*_args, **_kwargs):
         raise OSError('TEST-projection-publication-unavailable')
-    monkeypatch.setattr(question_projection, 'maintain_read_models', unavailable_display)
+    publication_calls = 0
+
+    @contextmanager
+    def publish_asset_reference():
+        nonlocal publication_calls
+        publication_calls += 1
+        if publication_calls == 2:
+            with connect(writer.db_path, update_read_models=False) as conn:
+                conn.execute("UPDATE questions SET image_paths=? WHERE question_number='kept-outside-paper'",
+                             (json.dumps([new_reference]),))
+        yield True
+
     result = writer.permanently_delete_papers(
         [PaperPermanentDeleteSelection(paper_id, version)],
         confirmation_phrase="彻底删除 1 份试卷",
@@ -1451,17 +1491,28 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
     assert result.deleted_analysis_record_count == 6
     assert result.removed_training_link_count == 2
     assert result.removed_knowledge_graph_link_count == 1
-    assert result.deleted_file_count == 4
-    assert result.skipped_shared_file_count == 2
     assert result.post_delete_updates_pending is True
-    assert result.storage_cleanup_pending is False
+    assert result.storage_cleanup_pending is True
+    assert source_path.exists() and unshared_asset_path.exists()
+    with connect(writer.db_path) as conn:
+        assert conn.execute('SELECT 1 FROM papers WHERE id=?', (paper_id,)).fetchone() is None
+    restarted = QuestionBankWriteService(writer.db_path, data_root=writer.data_root)
+    with monkeypatch.context() as publication:
+        publication.setattr(question_projection, 'maintain_read_models', unavailable_display)
+        retry = ReclaimPass()
+        assert not restarted.finish_paper_deletions(plan=retry, asset_gate=publish_asset_reference)
+        assert retry.failed == {'f' * 32}
+        assert source_path.exists() and newly_shared_asset.exists()
+    assert restarted.finish_paper_deletions(plan=ReclaimPass(), asset_gate=lambda: nullcontext(True))
     assert not source_path.exists()
     assert not other_sidecar_json.exists()
     assert not other_sidecar_gz.exists()
     assert not unshared_asset_path.exists()
+    assert newly_shared_asset.read_bytes() == b'TEST-reference-added-during-cleanup'
     assert rich_content_path.read_text(encoding="utf-8") == '{"type":"doc"}'
     assert publication_asset_path.read_bytes() == b"published-asset"
     with connect(writer.db_path) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM paper_delete_cleanup').fetchone()[0] == 0
         assert (
             conn.execute(
                 "SELECT COUNT(*) FROM papers WHERE id = ?", (paper_id,)
@@ -1528,10 +1579,18 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
 
 def test_paper_delete_rehomes_canonical_question_to_surviving_paper(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A canonical question referenced by another paper is never deleted."""
     import base64
     import json
+    from contextlib import closing
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from backend.ops import offline
+    from integration.data_generation import reset_commit_generations
+
     writer, _reader, paper_id, version, source_path = question_bank_paper_trash__seed_paper(tmp_path)
     shared_image = writer.data_root / 'question_bank/extracted_images/TEST-shared.png'
     shared_image.parent.mkdir(parents=True, exist_ok=True)
@@ -1543,6 +1602,8 @@ def test_paper_delete_rehomes_canonical_question_to_surviving_paper(
                 (paper_id,),
             ).fetchone()[0]
         )
+        conn.execute("UPDATE questions SET question_text=? WHERE paper_id=? AND is_deleted=0",
+                     ('计算直角三角形的边长并说明理由', paper_id))
         surviving_paper_id = int(
             conn.execute(
                 """
@@ -1597,6 +1658,27 @@ def test_paper_delete_rehomes_canonical_question_to_surviving_paper(
     assert reference["papers"][0]["year"] == 2025
     assert reopened.exam_references().assess(canonical_id)["status"] == "reference"
 
+    # The storage-only link migration changes SQLite's schema version without changing question data.
+    similar_before = reopened.find_similar_questions(canonical_id, limit=1)
+    assert similar_before
+    reset_commit_generations()
+
+    def migrate_link_storage(_target, *, db_path, **_kwargs):
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute('VACUUM')
+        return SimpleNamespace(error=None, results=[
+            SimpleNamespace(name='067_compact_evidence_link_groups', status='applied'),
+        ])
+
+    with monkeypatch.context() as migration:
+        migration.setattr(offline, 'run_migrations', migrate_link_storage)
+        offline._apply_migrations(
+            paths=SimpleNamespace(qb_db_path=writer.db_path, data_root=writer.data_root, project_root=tmp_path),
+            manifest=SimpleNamespace(parameters={'target': 'question_bank'}, operation_id='TEST-link-compaction'),
+            journal=Mock(),
+        )
+    assert reopened.find_similar_questions(canonical_id, limit=2) == similar_before
+
     from question_bank.taxonomy.governance import TaxonomyGovernance
     governance = TaxonomyGovernance(state_path=writer.data_root / 'TEST-taxonomy.json',
                                     knowledge_graph_db_path=writer.db_path)
@@ -1623,18 +1705,18 @@ def test_paper_delete_rehomes_canonical_question_to_surviving_paper(
                                      taxonomy_governance=governance)
     impact = writer.preview_paper_permanent_delete([PaperPermanentDeleteSelection(paper_id, version)])
     assert (impact.question_count, impact.retained_shared_question_count) == (2, 1)
-    from unittest.mock import patch
-    from question_bank.services import question_write_service as writes
-    with patch.object(writes.shutil, 'rmtree', side_effect=PermissionError('TEST-staging-busy')):
-        result = writer.permanently_delete_papers(
-            [PaperPermanentDeleteSelection(paper_id, version)],
-            confirmation_phrase=impact.permanent_delete_phrase, request_token='a' * 32,
-        )
+    result = writer.permanently_delete_papers(
+        [PaperPermanentDeleteSelection(paper_id, version)],
+        confirmation_phrase=impact.permanent_delete_phrase, request_token='a' * 32,
+    )
     assert result.deleted_question_count == 2
-    assert result.post_delete_updates_pending is False
+    assert result.post_delete_updates_pending is True
     assert result.storage_cleanup_pending is True
-    writes._recover_pending_paper_deletes(writer.db_path, writer.data_root)
-    assert not any((writer.data_root / 'question_bank/.paper-delete-staging').iterdir())
+    blocked = ReclaimPass()
+    assert writer.finish_paper_deletions(plan=blocked, asset_gate=lambda: nullcontext(False))
+    assert set(blocked.deadlines) == {'a' * 32}
+    assert exclusive_rich.exists()
+    assert not writer.finish_paper_deletions(plan=ReclaimPass(), asset_gate=lambda: nullcontext(True))
     assert not exclusive_rich.exists()
     assert source_path.read_bytes() == b'source-stays'
     assert shared_rich.read_bytes() == saved_rich
@@ -1683,7 +1765,7 @@ def test_paper_delete_rehomes_canonical_question_to_surviving_paper(
     )
     assert result.deleted_paper_ids == (surviving_paper_id,)
     assert result.deleted_question_count == 0
-    assert result.storage_cleanup_pending is False
+    writer.finish_paper_deletions(plan=ReclaimPass(), asset_gate=lambda: nullcontext(True))
     assert governance.state_path.read_bytes() == kept_state
     assert shared_image.read_bytes() == saved_image
     assert shared_rich.read_bytes() == saved_rich
@@ -1722,6 +1804,7 @@ def test_paper_delete_rehomes_canonical_question_to_surviving_paper(
     final_result = writer.permanently_delete_papers(last_sources,
         confirmation_phrase=final_impact.permanent_delete_phrase, request_token='c' * 32)
     assert final_result.deleted_question_count == 1
+    writer.finish_paper_deletions(plan=ReclaimPass(), asset_gate=lambda: nullcontext(True))
     assert json.loads(governance.state_path.read_text(encoding='utf-8'))['proposals'] == [unrelated_proposal]
     assert not shared_image.exists()
     assert not shared_rich.exists()
@@ -1947,12 +2030,16 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
 
     # Confirmed corrections preserve both sources and rich blocks. A conflict
     # on either answer must leave the entire correction unapplied.
+    from question_bank.services.question_projection import attach_projection
     from question_bank.services.question_revision import question_revisions
     from question_bank.services.question_write_service import QuestionWriteConflict
     with connect(question_import_duplicates_bank['db']) as conn:
         revisions = question_revisions(conn, [source_id, new_id])
         original_rows = {row['id']: dict(row) for row in conn.execute(
             'SELECT * FROM questions WHERE id IN (?,?)', (source_id, new_id))}
+        attach_projection(conn, question_import_duplicates_bank['db'], question_import_duplicates_bank['data_root'])
+        print_versions = dict(conn.execute('SELECT question_id,version FROM proj.question_print_version'))
+        assert source_id in print_versions and new_id in print_versions
     writer = QuestionBankWriteService(question_import_duplicates_bank['db'],
         data_root=question_import_duplicates_bank['data_root'])
     corrections = {source_id: 'TEST-核对答案42', new_id: 'TEST-核对答案43'}
@@ -1978,6 +2065,11 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
                 if key not in changed_fields}
         assert conn.execute('SELECT COUNT(*) FROM question_tags WHERE question_id=?',
                             (source_id,)).fetchone()[0] == 3
+        attach_projection(conn, question_import_duplicates_bank['db'], question_import_duplicates_bank['data_root'])
+        assert dict(conn.execute('SELECT question_id,version FROM proj.question_print_version')) == print_versions
+    assert {item['id'] for item in reopened.list_questions(QuestionReadFilters(keyword='核对答案43')).items} == {new_id}
+    assert not reopened.list_questions(QuestionReadFilters(keyword='【答案】43')).items
+    assert {item['id'] for item in reopened.list_questions(QuestionReadFilters(keyword='102.56')).items} == {source_id, new_id}
     assert reopened.get_question_for_preview(new_id)['answer_text'] == corrections[new_id]
     assert load_question_rich_content(new_id,
         root=question_import_duplicates_bank['data_root'] / 'question_bank' / 'rich_content') == rich
@@ -2040,6 +2132,40 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     assert image_inputs[2].has_required_images
     assert {image.role for image in image_inputs[3].images} == {'answer'}
     assert image_inputs[3].tagging_context.has_images and not image_inputs[3].has_required_images
+
+    # Re-importing the same supplied answer must still find an older paper
+    # when its identical figure has since switched to compact PNG storage.
+    import fitz
+    from backend.document_parsing.pdf_material import _material_png
+
+    key = tmp_path / "companion.pdf"
+    with fitz.open() as document:
+        document.new_page().insert_text((36, 50), "1. Answer 42, with figure")
+        document.save(key)
+    pixels = bytes((50, 50, 50) * (16 * 20))
+    pixmap = fitz.Pixmap(fitz.csRGB, 16, 20, pixels, False)
+    legacy_png = tmp_path / "companion-legacy.png"
+    compact_png = tmp_path / "companion-compact.png"
+    legacy_png.write_bytes(pixmap.tobytes("png"))
+    compact_png.write_bytes(_material_png(pixmap))
+    assert legacy_png.read_bytes() != compact_png.read_bytes()
+
+    def import_companion(figure):
+        value = f"42\n[[IMAGE:{figure}]]"
+        return batch_importer.import_scanned_papers(
+            [ScannedPaper(str(tmp_path / "a.docx"), "Legacy picture companion")],
+            question_import_duplicates_bank["db"],
+            data_root=question_import_duplicates_bank["data_root"],
+            source_answers={"1": {"answer_text": value, "answer_blocks": [{"text": value}], "source_file": str(key)}},
+        ).files[0]
+
+    legacy_companion = import_companion(legacy_png)
+    assert legacy_companion.imported, legacy_companion.message
+    assets = question_import_duplicates_bank["data_root"] / "question_bank" / "extracted_images"
+    files_before = {item.name for item in assets.iterdir()}
+    compact_companion = import_companion(compact_png)
+    assert (compact_companion.status, compact_companion.paper_id) == ("duplicate", legacy_companion.paper_id)
+    assert {item.name for item in assets.iterdir()} == files_before
 
 
 def test_exact_duplicate_entries_report_matched_paper_and_number(

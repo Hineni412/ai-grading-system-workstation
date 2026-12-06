@@ -18,6 +18,7 @@ export interface WorkbenchProgress {
   discarded_papers: number
   graded_papers: number
   failed_papers: number
+  incomplete_papers?: number
   grading_papers: number
   needs_human_review: number
   absent_students: number
@@ -87,8 +88,9 @@ export interface SessionAnomalyResponse {
 
 function isWorkbenchProgress(value: unknown): value is WorkbenchProgress {
   if (!isRecord(value)) return false
+  const { incomplete_papers, ...progress } = value
   return (
-    hasExactKeys(value, [
+    hasExactKeys(progress, [
       'total_papers', 'matched_papers', 'unmatched_papers', 'discarded_papers', 'graded_papers',
       'failed_papers', 'grading_papers', 'needs_human_review', 'absent_students',
       'scan_issue_students', 'progress_percent',
@@ -99,6 +101,7 @@ function isWorkbenchProgress(value: unknown): value is WorkbenchProgress {
     isNonnegativeInteger(value.discarded_papers) &&
     isNonnegativeInteger(value.graded_papers) &&
     isNonnegativeInteger(value.failed_papers) &&
+    (incomplete_papers === undefined || isNonnegativeInteger(incomplete_papers)) &&
     isNonnegativeInteger(value.grading_papers) &&
     isNonnegativeInteger(value.needs_human_review) &&
     isNonnegativeInteger(value.absent_students) &&

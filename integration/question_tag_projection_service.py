@@ -159,9 +159,9 @@ class QuestionTagProjectionService:
                 isinstance(snapshot_question, Mapping)
                 and snapshot_question.get("usable")
             ):
+                frozen_links = snapshot_question.get("links") or {}
                 if type_key:
-                    # 题型是整题属性：题库当前题型覆盖快照中冻结的 direct 链接，
-                    # 技能链接仍留在题库供展示。
+                    # 题型诊断使用整题归属，小问配题另读冻结的评分点关联。
                     snapshot_question = _type_overlaid_question(
                         snapshot_question, type_key
                     )
@@ -202,7 +202,7 @@ class QuestionTagProjectionService:
                     == set(covered_ids))
                 source_practice_metadata = _frozen_practice_metadata(
                     snapshot_question, evidence_part_id, covered_ids, resolver,
-                    is_single_result=is_single_result)
+                    is_single_result=is_single_result, frozen_links=frozen_links)
                 item_step_payloads = tuple(
                     {
                         "step_id": str(step.get("step_id") or ""),
@@ -552,7 +552,8 @@ def _covered_point_ids(
 
 def _frozen_practice_metadata(snapshot_question: Mapping[str, Any], part_id: str,
                               covered_ids: list[str], resolver: Any, *,
-                              is_single_result: bool) -> dict[str, Any]:
+                              is_single_result: bool,
+                              frozen_links: Mapping[str, Any]) -> dict[str, Any]:
     """Reuse matching helpers with this exam's frozen points and links only."""
     if resolver is None or not snapshot_question.get("source_evidence_version_id"):
         return {}
@@ -571,9 +572,25 @@ def _frozen_practice_metadata(snapshot_question: Mapping[str, Any], part_id: str
         for link in values if float(link.get("weight") or 0) > 0)
         for pid, values in (snapshot_question.get("links") or {}).items() if str(pid) in covered_ids}
     metadata = _question_evidence_metadata({"parts": parts}, resolver, links)
+    frozen_step_keys = {}
+    for part in parts:
+        for point in part["evidence_points"]:
+            point_id = str(point["evidence_point_id"])
+            keys = {
+                identity.stable_key
+                for link in frozen_links.get(point_id, ())
+                if link.get("role") == "direct" and link.get("resolution_status") == "resolved"
+                and float(link.get("weight") or 0) > 0
+                if str(raw_key := link.get("stable_key") or link.get("term_id") or "").startswith("sk_")
+                for identity in resolver.resolve(raw_key)
+                if identity.stable_key.startswith("sk_")
+            }
+            if keys:
+                frozen_step_keys[point_id] = sorted(keys)
     return {"bank_question_id": snapshot_question.get("bank_question_id"),
             "evidence_version_id": snapshot_question["source_evidence_version_id"],
             "evidence_part_id": part_id, "is_single_result": is_single_result,
+            "frozen_step_keys": frozen_step_keys,
             "direct_keys": metadata["stable_keys"],
             "practice_observations_by_key": metadata["practice_observations_by_key"],
             "direct_fine_terms": sorted({term for observations in metadata["practice_observations_by_key"].values()

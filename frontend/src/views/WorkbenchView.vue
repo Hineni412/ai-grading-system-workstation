@@ -165,9 +165,9 @@ function selectStep(step: string) {
     : step === 'setup' ? setupPath(id, readiness.value) : step === 'review' ? '/grading'
     : step === 'results' ? '/results' : `/sessions/${id}/grading-run?stage=${step}`)
 }
-async function selectExam(id: number, results: boolean) {
+async function selectExam(id: number, path?: string) {
   if (!await switchSession(id)) return
-  if (results) openPath('/results')
+  if (path) openPath(path)
 }
 </script>
 <template>

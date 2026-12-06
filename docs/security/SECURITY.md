@@ -1,6 +1,6 @@
 # 本机数据、模型与诊断
 
-本文记录当前运行边界，不能作为新增安全机制的任务授权；新增防护的范围见 `AGENTS.md`“防护边界”。代理操作真实数据与模型的授权要求统一见 `AGENTS.md`。
+代理操作真实数据、模型及修改防护机制的授权要求见 [AGENTS.md](../../AGENTS.md)。
 
 ## 本机运行
 
@@ -8,7 +8,7 @@
 
 `运行.bat` 默认把模型配置放在 `user_data/config/api_profiles.json`，未覆盖时路径管理器使用 Windows 账户本机配置目录。本机业务数据库、备份和含密钥的配置不进入 Git。模型配置也不进入业务导出和文档。
 
-`.gitignore` 排除本机数据与生成文件。`.audit/`、`.ryugi/` 中的任务状态、画板、截图、诊断与本机原型也留在本地。`tools/check_tracked_user_data.py` 检查 Git 文件路径，覆盖业务数据、数据库伴随文件、配置密钥及其备份、私钥和运行产物；CI 在后端测试前执行。该检查不扫描正文中的硬编码密钥，提交前仍需核对实际改动。
+本机数据和生成文件由 `.gitignore` 排除，已跟踪的路径由 `tools/check_tracked_user_data.py` 检查。提交前核对实际改动正文中的密钥和真实资料。
 
 如果密钥曾经公开，仓库中删除密钥不能使旧密钥失效，必须在服务商后台撤销或更换。历史重写也不会清除别人已有的副本或 GitHub 的旧 PR 引用、缓存；后两项需通过 [GitHub Support](https://support.github.com/) 申请，具体条件见 [GitHub 敏感数据清理说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)。清理旧 PR 引用可能使相关历史差异页无法再查看。
 

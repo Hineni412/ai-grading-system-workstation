@@ -46,19 +46,18 @@ copy_runtime(runtime, root)
 
 构建失败时，源码保持原样；下载缓存和未完成的运行时可能留在 `.portable_runtime_cache/`。排查错误后可在这份新的源码副本中重试。不要把缓存、运行时或本机配置提交到 Git。
 
-## 3. 准备前端
+## 3. 安装前端依赖
 
 ```powershell
 npm install --global npm@11.8.0
 cd frontend
 npm ci
-npm run build
 cd ..
 ```
 
 ## 4. 准备按功能需要的本地资源
 
-Python 与前端准备完成后，OCR 模型和训练卷 PDF 排版资源仍需准备。当前打包脚本的资源目录为 `runtime/models` 和 `runtime/tectonic`，细节见 [打包与更新](packaging.md)。这些二进制资源不随 GitHub 源码提供。
+安装 Python 与前端依赖后，按需准备 OCR 模型和训练卷 PDF 排版资源。当前打包脚本的资源目录为 `runtime/models` 和 `runtime/tectonic`，细节见 [打包与更新](packaging.md)。这些二进制资源不随 GitHub 源码提供。
 
 缺少这些资源时，不能把 Python 导入成功或测试通过当作 OCR 与 PDF 导出已验收。不要从他人的私有包复制 `user_data/` 或模型账号配置。
 
@@ -67,6 +66,8 @@ Python 与前端准备完成后，OCR 模型和训练卷 PDF 排版资源仍需�
 ```powershell
 .\运行.bat
 ```
+
+已有成品通过配套检查时，`运行.bat` 直接启动。首次启动、源码或前端依赖变化、成品缺失时，启动脚本先执行类型检查和构建。构建失败时，处理窗口显示的错误后再运行。
 
 启动后在本机打开 `http://127.0.0.1:8035`。日常启动使用这份源码目录的 `user_data/`，首次使用时通过应用设置页建立自己的名单和模型配置。人工操作无需调用模型；真实模型请求按所选服务收费。
 

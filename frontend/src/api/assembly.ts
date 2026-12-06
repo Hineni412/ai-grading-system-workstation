@@ -122,6 +122,7 @@ export interface AssemblyAssistantRequest {
   chapter_id: string
   teaching_progress_chapter_id?: string
   target_keys: string[] | null
+  source_exam_item?: AssemblyExamItemRef | null
   question_type: '' | '选择题' | '多选题' | '填空题' | '解答题'
   difficulty_min: number
   difficulty_max: number
@@ -137,6 +138,7 @@ export type AssemblyCauseReason = Extract<ClassCauseKind, 'review' | 'carry_forw
 export interface AssemblyExamQuestion {
   key: string; session_id: number; question_id: string; question_type: string; full_score: number
   class_rate: number | null; student_count: number; bank_question_id: number | null; difficulty: number | null
+  attempted_loss_student_count?: number
   class_rates: Array<{ class_id: string; student_count: number; class_rate: number | null }>
   cause_category_counts: Array<{ category: string; count: number }> | null
   cause_unclassified_count: number
@@ -146,6 +148,8 @@ export interface AssemblyExamQuestion {
   }
   skill_keys: string[]; skills: Array<{ key: string; label: string; in_volume: boolean }>; question_text: string
 }
+export type AssemblyExamItemRef = Pick<AssemblyExamQuestion, 'session_id' | 'question_id'>
+export type AssemblyScoreRange = [minimum: number, maximum: number]
 export interface AssemblyExam {
   session_id: number; title: string; date: string; class_ids: string[]; student_count: number
   average_score: number; questions: AssemblyExamQuestion[]
@@ -177,6 +181,7 @@ function isExamQuestion(v: unknown): v is AssemblyExamQuestion {
   return isRecord(v) && typeof v.key === 'string' && isPositiveInteger(v.session_id) && typeof v.question_id === 'string'
     && typeof v.question_type === 'string' && typeof v.question_text === 'string' && typeof v.full_score === 'number' && v.full_score > 0
     && isRate(v.class_rate) && isCount(v.student_count) && (v.bank_question_id === null || isPositiveInteger(v.bank_question_id))
+    && (v.attempted_loss_student_count === undefined || (isCount(v.attempted_loss_student_count) && v.attempted_loss_student_count <= v.student_count))
     && (v.difficulty === null || (typeof v.difficulty === 'number' && v.difficulty >= 1 && v.difficulty <= 10))
     && isStrings(v.skill_keys) && Array.isArray(v.skills) && v.skills.every(s => isRecord(s) && typeof s.key === 'string' && typeof s.label === 'string' && typeof s.in_volume === 'boolean')
     && Array.isArray(v.class_rates) && v.class_rates.every(c => isRecord(c) && typeof c.class_id === 'string' && isCount(c.student_count) && isRate(c.class_rate))
@@ -237,7 +242,11 @@ export interface AssemblyAssistantResult {
   weaknesses: AssemblyWeakness[]
   selected_target_keys: string[]
   candidate_total: number
-  candidates: Array<{ question_id: number; target_keys: string[]; practice_kind?: 'focus' | 'foundation'; selection_kind?: 'direct' | 'task_matched' | 'supplement' | null; match_level?: number | null; match_label?: string; difficulty?: number | null; difficulty_band?: 'suitable' | 'lower' | 'higher' | 'unknown'; similar_question_ids?: number[]; direct_target_keys?: string[]; suitable_student_count?: number; remediation_student_count?: number; consolidation_student_count?: number; new_practice_student_count?: number; uncertain_student_count?: number; difficulty_basis?: string }>
+  source_match?: (AssemblyExamItemRef & { difficulty: number | null } & (
+    | { kind: 'question'; fallback_reason?: null }
+    | { kind: 'target_reference'; fallback_reason?: 'no_matching_candidate' | null }
+  )) | null
+  candidates: Array<{ question_id: number; target_keys: string[]; practice_kind?: 'focus' | 'foundation'; selection_kind?: 'direct' | 'task_matched' | 'supplement' | null; match_level?: number | null; match_label?: string; difficulty?: number | null; difficulty_band?: 'suitable' | 'lower' | 'higher' | 'unknown'; similar_question_ids?: number[]; direct_target_keys?: string[]; suitable_student_count?: number; remediation_student_count?: number; consolidation_student_count?: number; new_practice_student_count?: number; uncertain_student_count?: number; difficulty_basis?: string; task_labels?: string[] }>
   target_kind?: 'skill' | 'type' | 'knowledge' | 'mixed'
 }
 
@@ -246,6 +255,7 @@ export function decodeAssemblyAssistant(value: unknown): AssemblyAssistantResult
   const rate = (v: unknown) => v === null || (typeof v === 'number' && v >= 0 && v <= 1)
   const strings = (v: unknown) => Array.isArray(v) && v.every(item => typeof item === 'string')
   const summary = isRecord(value) ? value.selection_summary : undefined
+  const source = isRecord(value) ? value.source_match : undefined
   if (!isRecord(value) || !count(value.student_count) || !count(value.evidence_student_count) || !count(value.exam_student_count)
     || !rate(value.exam_score_rate) || !count(value.exam_count) || !count(value.candidate_total)
     || !strings(value.selected_target_keys) || !Array.isArray(value.weaknesses)
@@ -259,9 +269,14 @@ export function decodeAssemblyAssistant(value: unknown): AssemblyAssistantResult
       && (item.practice_kind === undefined || item.practice_kind === 'focus' || item.practice_kind === 'foundation')
       && (item.difficulty_band === undefined || item.difficulty_band === 'suitable'
         || item.difficulty_band === 'lower' || item.difficulty_band === 'higher' || item.difficulty_band === 'unknown')
+      && (item.task_labels === undefined || strings(item.task_labels))
       && (item.similar_question_ids === undefined
         || (Array.isArray(item.similar_question_ids) && item.similar_question_ids.every(isPositiveInteger))))
     || (value.target_kind !== undefined && !['skill', 'type', 'knowledge', 'mixed'].includes(String(value.target_kind)))
+    || (source != null && (!isRecord(source) || !isPositiveInteger(source.session_id) || typeof source.question_id !== 'string'
+      || (source.kind !== 'question' && source.kind !== 'target_reference')
+      || (source.fallback_reason != null && !(source.kind === 'target_reference' && source.fallback_reason === 'no_matching_candidate'))
+      || (source.difficulty !== null && !(typeof source.difficulty === 'number' && source.difficulty >= 1 && source.difficulty <= 10))))
     || (summary !== undefined && (!isRecord(summary) || ['scope_candidate_count', 'reference_reserved_count',
       'student_fit_count', 'form_and_level_count', 'similar_folded_count', 'preferred_count'].some(key => !count(summary[key]))))) {
     throw new Error('Invalid class assembly candidates')
@@ -526,7 +541,7 @@ function publicDraftPayload(draft: AssemblyDraft) {
   return payload
 }
 
-export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & { question_ids: number[]; rules: PaperRules; threshold: number; sort: string }, signal?: AbortSignal): Promise<{ question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> }> {
+export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & { question_ids: number[]; rules: PaperRules; score_rate_range: AssemblyScoreRange; sort: 'attempted_loss' }, signal?: AbortSignal): Promise<{ question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> }> {
   return apiClient.request('/api/question-assembly/assistant/quick-draft', { method: 'POST', readOnly: true, body, signal, timeoutMs: 120_000,
     decode: value => { if (!isRecord(value) || !Array.isArray(value.additions) || !value.additions.every(a=>isRecord(a)&&isPositiveInteger(a.question_id)&&isExamQuestion(a.source)) || !isQuestionIdList(value.question_ids) || !isRecord(value.skipped) || !Object.values(value.skipped).every(isCount)) throw new Error('Invalid quick draft'); return value as unknown as { question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> } },
   })

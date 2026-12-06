@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from backend.llm.errors import LLMRequestDeferred, classify_transport_error
-from question_bank.canonical_hash import canonical_hash
+from question_bank.canonical_hash import canonical_hash, streamed_canonical_hash
 from question_bank.models.tag_schema import TagAnalysis
 from question_bank.parsers.paper_markup import strip_inline_html
 from question_bank.parsers.paper_numbering import MAIN_QUESTION_MARKER
@@ -202,6 +202,10 @@ class DeferredCombinedAnalysisItem:
     essay_tasks: tuple[Mapping[str, Any], ...] = ()
     _checkpoint_resolver: FineTermResolver | None = field(default=None, repr=False, compare=False)
     _checkpoint_data: Mapping[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
+
+    @property
+    def classification_pending_fields(self) -> tuple[str, ...]:
+        return tuple(self.taxonomy_audit.get("classification_pending_fields") or ())
 
     @property
     def solution_evidence(self) -> QuestionSolutionEvidence:
@@ -1120,7 +1124,7 @@ class DeferredCombinedAnalysisBundle:
             "failures": [item.to_dict() for item in self.failures],
             "requests": [item.to_dict() for item in self.requests],
         }
-        return {**payload, "content_hash": canonical_hash(payload)}
+        return {**payload, "content_hash": streamed_canonical_hash(payload)}
 
     def to_checkpoint_dict(self) -> dict[str, Any]:
         return self.to_dict()
@@ -1158,7 +1162,7 @@ class DeferredCombinedAnalysisBundle:
             raise ValueError("deferred analysis checkpoint version is invalid")
         submitted_hash = _sha256_text(payload.get("content_hash"), "content_hash")
         unhashed = {key: value for key, value in payload.items() if key != "content_hash"}
-        if canonical_hash(unhashed) != submitted_hash:
+        if streamed_canonical_hash(unhashed) != submitted_hash:
             raise ValueError("deferred analysis bundle content hash does not match")
         effective_resolver = resolver or UnmappedFineTermResolver()
         raw_items = payload.get("items")
@@ -1963,6 +1967,7 @@ class DeferredCombinedQuestionAnalysisModule:
         reception_note: str = "",
     ) -> DeferredCombinedAnalysisItem:
         question = source.question
+        pending_fields = _audit_text_list(raw.get("classification_pending_fields", ()))
         validation_category = "combined_item_contract"
         try:
             raw_tag = (
@@ -1980,7 +1985,8 @@ class DeferredCombinedQuestionAnalysisModule:
                     "combined response solution_evidence is invalid"
                 )
             validation_category = "question_type_labels"
-            raw = normalize_question_type_result(question, {**dict(raw), "tag_analysis": raw_tag})
+            if "question_type_labels" not in pending_fields:
+                raw = normalize_question_type_result(question, {**dict(raw), "tag_analysis": raw_tag})
             raw_tag = raw["tag_analysis"]
             raw_evidence = raw["solution_evidence"]
             source_hash = solution_evidence_source_content_hash(
@@ -2033,6 +2039,9 @@ class DeferredCombinedQuestionAnalysisModule:
             raise _DeferredAnalysisValidationError(validation_category, str(exc)) from exc
         if reception_note:
             taxonomy_audit["quality_notes"] = [*taxonomy_audit.get("quality_notes", []), reception_note]
+        if pending_fields:
+            taxonomy_audit["status"] = "needs_review"
+            taxonomy_audit["classification_pending_fields"] = pending_fields
         return DeferredCombinedAnalysisItem(
             source_question_ref=source.source_question_ref,
             analysis_question_id=question.question_id,
@@ -2049,7 +2058,7 @@ class DeferredCombinedQuestionAnalysisModule:
             question_type_suggestion=suggestion_audit,
             essay_tasks=tuple(r for r in raw.get("essay_tasks", []) if isinstance(r, Mapping))
                         if isinstance(raw.get("essay_tasks"), list) else (),
-            question_type_labels=(raw["question_type_labels"] if question.taxonomy_contract.get("question_type_mode") is True else None),
+            question_type_labels=(raw.get("question_type_labels") if question.taxonomy_contract.get("question_type_mode") is True else None),
             model_name=model_name,
             operation_id=operation_id,
         )
@@ -2549,19 +2558,21 @@ class DeferredCombinedProjectionWriter:
         taxonomy_proposal_ids: tuple[str, ...] = ()
         taxonomy_review_required = False
         taxonomy_retry_required = False
+        pending_fields = item.classification_pending_fields
         try:
             self.tag_writer.write(
                 question,
                 item.tag_analysis,
                 model_name=item.model_name,
                 operation_id=item.operation_id,
+                **({"classification_pending_fields": pending_fields} if pending_fields else {}),
             )
         except TaxonomyProjectionReviewRequired:
             tag_status = "needs_taxonomy_review"
         except Exception:
             tag_error = "tag_validation"
         else:
-            tag_status = "succeeded"
+            tag_status = "needs_taxonomy_review" if pending_fields else "succeeded"
         # 分析阶段已采纳的题型建议随标签落库：未确认题型按模型真实题型订正，
         # 教师确认或冲突项在分析阶段已排除，不重复处理。
         suggestion = item.question_type_suggestion
@@ -2634,6 +2645,7 @@ class DeferredCombinedProjectionWriter:
                 criterion_audit.get("version_id") or ""
             ),
             "source_evidence_version_id": evidence_version_id,
+            **({"classification_pending_fields": list(pending_fields)} if pending_fields else {}),
             **({"essay_tasks_note": essay_note} if essay_note else {}),
             "taxonomy_proposal_ids": list(taxonomy_proposal_ids),
             "taxonomy_review_required": taxonomy_review_required,
@@ -2686,6 +2698,7 @@ class DeferredCombinedProjectionWriter:
         taxonomy_proposal_ids: tuple[str, ...] = ()
         taxonomy_review_required = False
         taxonomy_retry_required = False
+        pending_fields = item.classification_pending_fields
         # 分析阶段已采纳的题型建议随标签落库：未确认题型按模型真实题型订正，
         # 教师确认或显式小问冲突的项在分析阶段已排除，不重复处理。
         suggestion = item.question_type_suggestion
@@ -2719,7 +2732,8 @@ class DeferredCombinedProjectionWriter:
         try:
             with self._write_phase():
                 self.tag_writer.write(question, item.tag_analysis, model_name=item.model_name,
-                                      operation_id=item.operation_id)
+                                      operation_id=item.operation_id,
+                                      **({"classification_pending_fields": pending_fields} if pending_fields else {}))
                 # 标签替换会清除非手工子类，按已订正的作答形式补写。
                 if accepted_type_suggestion is not None and accepted_type_suggestion.essay_subtype is not None:
                     self.question_type_writer.apply(
@@ -2731,7 +2745,7 @@ class DeferredCombinedProjectionWriter:
         except Exception:
             tag_error = "tag_validation"
         else:
-            tag_status = "succeeded"
+            tag_status = "needs_taxonomy_review" if pending_fields else "succeeded"
         try:
             with self._write_phase():
                 binding = self._bind_adoption_evidence(
@@ -2791,6 +2805,7 @@ class DeferredCombinedProjectionWriter:
                 criterion_audit.get("version_id") or ""
             ),
             "source_evidence_version_id": evidence_version_id,
+            **({"classification_pending_fields": list(pending_fields)} if pending_fields else {}),
             **({"essay_tasks_note": essay_note} if essay_note else {}),
             "taxonomy_proposal_ids": list(taxonomy_proposal_ids),
             "taxonomy_review_required": taxonomy_review_required,
@@ -3230,7 +3245,8 @@ _TAXONOMY_AUDIT_KEYS = {
 def _normalize_taxonomy_audit(value: object) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError("deferred taxonomy audit is invalid")
-    _require_exact_keys(value, _TAXONOMY_AUDIT_KEYS, "deferred taxonomy audit")
+    optional = {"classification_pending_fields"} & value.keys()
+    _require_exact_keys(value, _TAXONOMY_AUDIT_KEYS | optional, "deferred taxonomy audit")
     if value.get("schema_version") != "deferred-taxonomy-audit-v1":
         raise ValueError("deferred taxonomy audit version is invalid")
     status = str(value.get("status") or "").strip().casefold()
@@ -3253,6 +3269,7 @@ def _normalize_taxonomy_audit(value: object) -> dict[str, Any]:
         "status": status,
         "tag_quality_status": quality_status,
         "quality_notes": quality_notes,
+        **({"classification_pending_fields": _audit_text_list(value["classification_pending_fields"])} if optional else {}),
         "retrieval_misses": _audit_mapping_list(value.get("retrieval_misses")),
         "proposals": _audit_mapping_list(value.get("proposals")),
         "secondary_matches": _audit_mapping_list(value.get("secondary_matches")),

@@ -8,8 +8,6 @@ from dataclasses import astuple, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 
-import numpy as np
-
 CHINA = timezone(timedelta(hours=8))
 TIER_LABELS = {"stable": "较稳定", "unsteady": "还不稳", "weak": "明显薄弱", "insufficient": "证据不足"}
 
@@ -227,9 +225,12 @@ def build_exam_observations(rows, resolver, session_times):
 
 
 def sigmoid(value):
-    if isinstance(value, (int, float, np.floating)):
-        return 1 / (1 + math.exp(-min(max(float(value), -700), 700)))
-    return 1 / (1 + np.exp(-np.clip(value, -700, 700)))
+    if not isinstance(value, (int, float)):
+        import numpy as np
+
+        if not isinstance(value, np.floating):
+            return 1 / (1 + np.exp(-np.clip(value, -700, 700)))
+    return 1 / (1 + math.exp(-min(max(float(value), -700), 700)))
 
 
 def classify(mean, sd, parameters=MasteryParameters()):
@@ -251,6 +252,8 @@ def classify(mean, sd, parameters=MasteryParameters()):
 
 def lbfgs(objective, initial, iterations=600, memory=10):
     """Evaluate each trial once; calculate its gradient only when accepted."""
+    import numpy as np
+
     x = initial.copy()
     value, gradient = objective(x)
     grad = gradient()
@@ -361,6 +364,8 @@ class MasteryModel:
         return entries
 
     def fit(self, observations, *, iterations=600, laplace=True):
+        import numpy as np
+
         self.observations = sorted(method_observations(observations), key=lambda o: (o["week"], str(o["activity"]), o["student"], str(o["item"])))
         self.weights = np.asarray(_conflict_weights(
             self.observations, self.parameters.conflict_discount,
@@ -411,6 +416,8 @@ class MasteryModel:
         return self
 
     def _laplace(self):
+        import numpy as np
+
         values = self.x.tolist()
         local_indices = defaultdict(list)
         by_student = defaultdict(list)
@@ -465,6 +472,8 @@ class MasteryModel:
             keys += [("a", student, n) for n in lineage(node, self.parent)]
         mean, variance = 0.0, 0.0
         position, cov = self.cov.get(student, ({}, None))
+        import numpy as np
+
         vector = np.zeros(len(position))
         for key in keys:
             indices = self._state(key, week, False)

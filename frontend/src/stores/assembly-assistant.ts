@@ -1,6 +1,6 @@
 import { computed, reactive, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
-import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamBatch, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion } from '../api/assembly'
+import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamBatch, type AssemblyExamItemRef, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion, type AssemblyScoreRange } from '../api/assembly'
 import { ApiError } from '../api/errors'
 import { useSemesterPublication } from '../features/evidence-scope/use-semester-publication'
 
@@ -12,7 +12,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const filters = reactive<AssemblyAssistantRequest>({
     class_id: '', class_ids: [],
     session_ids: [],
-    curriculum_volume_id: '', chapter_id: '', teaching_progress_chapter_id: '', target_keys: null,
+    curriculum_volume_id: '', chapter_id: '', teaching_progress_chapter_id: '', target_keys: null, source_exam_item: null,
     question_type: '', difficulty_min: 1, difficulty_max: 8,
     exclude_exam_originals: true, exclude_recent: true,
   })
@@ -48,7 +48,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   })
   const examUsable = computed(() => examState.value === 'ready'
     && (!examPublicationPending.value || Boolean(examResult.value?.exams.length)))
-  const threshold = ref(70)
+  const scoreRange = ref<AssemblyScoreRange>([0, 70])
   const sort = ref<'weak' | 'rate'>('weak')
   let examController: AbortController | null = null
   let examSerial = 0
@@ -123,6 +123,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     previewCache.clear()
     resultCache.clear()
     filters.target_keys = null
+    filters.source_exam_item = null
     clearCandidates()
   }
 
@@ -148,6 +149,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     filters.class_ids = classes
     filters.class_id = classes[0] ?? ''
     filters.target_keys = null
+    filters.source_exam_item = null
     if (examBatch.value && !includedView.value) void loadSubset()
   }
 
@@ -155,6 +157,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     return JSON.stringify({
       class_id: body.class_id, class_ids: body.class_ids, session_ids: body.session_ids, curriculum_volume_id: body.curriculum_volume_id,
       publication: body.publication ?? publication.value,
+      source_exam_item: body.source_exam_item ?? null,
       chapter_id: body.chapter_id, question_type: body.question_type,
       teaching_progress_chapter_id: body.teaching_progress_chapter_id,
       difficulty_min: body.difficulty_min, difficulty_max: body.difficulty_max,
@@ -178,10 +181,13 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     while (resultCache.size > 80) resultCache.delete(resultCache.keys().next().value!)
   }
 
-  async function selectSkill(key: string): Promise<void> {
+  async function selectSkill(key: string, source?: AssemblyExamItemRef): Promise<void> {
+    const previous = filters.source_exam_item
     if (selectedKey.value === key && filters.target_keys?.length === 1
+      && previous?.session_id === source?.session_id && previous?.question_id === source?.question_id
       && (state.value === 'loading' || (result.value && !isStale.value && state.value === 'ready'))) return
     filters.target_keys = [key]
+    filters.source_exam_item = source ? { session_id: source.session_id, question_id: source.question_id } : null
     const cached = publicationPending.value ? undefined : resultCache.get(`${cacheSignature(filters)}|${key}`)
     await search(true, cached)
   }
@@ -345,5 +351,5 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   )
 
   return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, setRoster, selectClasses, setVolume, selectSkill, scheduleSearch, search, loadMore, previewsFor,
-    examResult, examState, publication, threshold, sort, loadExams, publicationPending, readingBasis, stopReading }
+    examResult, examState, publication, scoreRange, sort, loadExams, publicationPending, readingBasis, stopReading }
 })

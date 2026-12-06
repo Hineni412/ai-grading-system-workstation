@@ -20,6 +20,7 @@ import {
   type QuestionRepairPreview,
 } from '../api/question-bank'
 import { ApiError } from '../api/errors'
+import { subscribeTaskUpdates } from '../api/jobs'
 import type { PaperQuestionRef } from '../components/question-bank/paper-analysis-status'
 
 export type QuestionBankListState =
@@ -172,6 +173,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   const listSnapshots = new Map<string, QuestionBankListResponse>()
   let paperListRevision = 0
   let paperSaveRoute: string | null = null
+  let paperDeletionUpdatesPending = false
   function invalidatePaperMetadataReads(): void {
     paperListRevision += 1
     chapterReads.clear()
@@ -195,6 +197,15 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   }
   window.addEventListener('api-data-written', onDataWritten)
   onScopeDispose(() => window.removeEventListener('api-data-written', onDataWritten))
+  const unsubscribe = subscribeTaskUpdates(updates => {
+    if (updates?.some(update => update[0] === 'question-bank')) {
+      paperDeletionUpdatesPending = false
+      invalidateReadSnapshots()
+    } else if (updates === null && paperDeletionUpdatesPending) {
+      invalidateReadSnapshots()
+    }
+  })
+  onScopeDispose(unsubscribe)
 
   function loadSkillIndex(volumeId: string, signal?: AbortSignal): Promise<QuestionSkillIndex> {
     return skillReads.read(volumeId, () => questionBankApi.skillIndex(volumeId), signal)
@@ -651,6 +662,13 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     }
   }
 
+  function removeDeletedPapers(paperIds: readonly number[], updatesPending: boolean): void {
+    const deleted = new Set(paperIds)
+    paperDeletionUpdatesPending ||= updatesPending
+    paperListRevision += 1
+    papers.value = papers.value.filter(paper => !deleted.has(paper.id))
+  }
+
   return {
     skillIndexes,
     chapterExamProfiles,
@@ -699,6 +717,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     loadRepairPreview,
     invalidateRepairPreviews,
     loadPapers,
+    removeDeletedPapers,
     resetPaperWriteStatus,
     updatePaperMetadata,
     loadQuestions,

@@ -23,6 +23,7 @@ from typing import Any
 
 from integration.data_generation import data_version_token
 from question_bank.question_types import is_type_key
+from question_bank.solution_evidence.link_storage import delete_own_links, insert_own_links
 from question_bank.solution_evidence.part_assessments import reading
 
 LINK_JOB_KIND = "link_job"
@@ -256,62 +257,69 @@ def _load_point_links(
     *,
     connection: sqlite3.Connection | None = None,
 ) -> dict[str, dict[str, tuple[KnowledgeLink, ...]]]:
+    linked: dict[str, dict[str, tuple[KnowledgeLink, ...]]] = {}
+    missing_ids: list[str] = []
     with reading(Path(db_path), connection) as conn:
-        active_release = _active_release_id(conn)
-        wanted = str(graph_release_id or active_release or "").strip()
+        wanted = str(graph_release_id or _active_release_id(conn) or "").strip()
         # Versions with rows under the wanted release use them directly; the
         # primary key serves that lookup. Only the rest rank their releases.
         columns = ("l.evidence_version_id,l.evidence_point_id,l.graph_release_id,"
                    "l.role,l.term_id,l.stable_key,l.resolution_status,l.weight,"
                    "l.source_kind,l.created_at")
-        rows = []
         for start in range(0, len(ids), 500):
             batch = ids[start:start + 500]
             marks = ",".join("?" for _ in batch)
-            rows.extend(_rows_as_dicts(conn.execute(
+            rows = _rows_as_dicts(conn.execute(
                 f"SELECT {columns} FROM effective_evidence_point_knowledge_links l "
                 f"WHERE l.evidence_version_id IN ({marks}) AND l.graph_release_id=?",
-                [*batch, wanted])))
-        linked_ids = {str(row["evidence_version_id"]) for row in rows}
-        others = [identifier for identifier in ids if identifier not in linked_ids]
-        for start in range(0, len(others), 500):
-            batch = others[start:start + 500]
-            marks = ",".join("?" for _ in batch)
-            rows.extend(_rows_as_dicts(conn.execute(
-                f"""WITH releases AS (
-                    SELECT evidence_version_id, graph_release_id,
-                           MAX(created_at) AS newest, COUNT(*) AS link_count,
-                           MIN(evidence_point_id) AS first_point
-                    FROM effective_evidence_point_knowledge_links
-                    WHERE evidence_version_id IN ({marks})
-                    GROUP BY evidence_version_id, graph_release_id
-                ), preferred AS (
-                    SELECT evidence_version_id, graph_release_id,
-                           ROW_NUMBER() OVER (PARTITION BY evidence_version_id ORDER BY
-                               newest DESC, link_count DESC,
-                               first_point, graph_release_id) AS position
-                    FROM releases
-                )
-                SELECT {columns}
-                FROM preferred p JOIN effective_evidence_point_knowledge_links l
-                  ON l.evidence_version_id=p.evidence_version_id
-                 AND l.graph_release_id=p.graph_release_id
-                WHERE p.position=1""",
-                batch)))
-        rows.sort(key=lambda row: (row["evidence_version_id"], row["evidence_point_id"],
-                                   row["graph_release_id"], row["role"], row["term_id"]))
-        linked_ids = {str(row["evidence_version_id"]) for row in rows}
-        missing_ids = [identifier for identifier in ids if identifier not in linked_ids]
+                [*batch, wanted]))
+            found = {str(row["evidence_version_id"]) for row in rows}
+            others = [identifier for identifier in batch if identifier not in found]
+            if others:
+                other_marks = ",".join("?" for _ in others)
+                # Reuse the bounded set for ranking and retrieval. Joining the
+                # preferred releases back to the view can expand the entire view.
+                rows.extend(_rows_as_dicts(conn.execute(
+                    f"""WITH candidate_links AS MATERIALIZED (
+                        SELECT {columns} FROM effective_evidence_point_knowledge_links l
+                        WHERE l.evidence_version_id IN ({other_marks})
+                    ), releases AS (
+                        SELECT evidence_version_id, graph_release_id,
+                               MAX(created_at) AS newest, COUNT(*) AS link_count,
+                               MIN(evidence_point_id) AS first_point
+                        FROM candidate_links GROUP BY evidence_version_id, graph_release_id
+                    ), preferred AS (
+                        SELECT evidence_version_id, graph_release_id,
+                               ROW_NUMBER() OVER (PARTITION BY evidence_version_id ORDER BY
+                                   newest DESC, link_count DESC,
+                                   first_point, graph_release_id) AS position
+                        FROM releases
+                    )
+                    SELECT {columns}
+                    FROM preferred p JOIN candidate_links l
+                      ON l.evidence_version_id=p.evidence_version_id
+                     AND l.graph_release_id=p.graph_release_id
+                    WHERE p.position=1""", others)))
+            rows.sort(key=lambda row: (row["evidence_version_id"], row["evidence_point_id"],
+                                       row["graph_release_id"], row["role"], row["term_id"]))
+            linked.update(_links_by_version(rows, wanted))
+            missing_ids.extend(identifier for identifier in others if identifier not in linked)
+        linked = dict(sorted(linked.items()))
         if missing_ids:
-            missing_marks = ",".join("?" for _ in missing_ids)
+            missing_json = json.dumps(missing_ids)
             metadata_rows = _rows_as_dicts(conn.execute(
-                f"""SELECT l.evidence_version_id,l.evidence_point_id,l.graph_release_id,l.role,l.term_id,
-                           l.stable_key,l.resolution_status,l.weight,l.source_kind,l.created_at,l.link_order AS link_order
-                    FROM effective_evidence_point_knowledge_links l WHERE question_id IN (
+                f"""SELECT {columns},l.link_order
+                    FROM effective_evidence_point_knowledge_links l WHERE l.question_id IN (
                         SELECT question_id FROM question_solution_evidence_versions
-                        WHERE evidence_version_id IN ({missing_marks}))""", missing_ids))
-            # Adoption compares only the requested versions and versions that
-            # actually own links. Other historical bodies cannot contribute.
+                        WHERE evidence_version_id IN (SELECT value FROM json_each(?)))
+                    AND (l.evidence_version_id IN (SELECT value FROM json_each(?)) OR EXISTS (
+                        SELECT 1 FROM question_solution_evidence_versions candidate
+                        WHERE candidate.evidence_version_id=l.evidence_version_id
+                          AND candidate.status IN ('proposed','approved')
+                          AND (?='' OR COALESCE(candidate.graph_release_id,'') IN ('',?))))""",
+                (missing_json, missing_json, wanted, wanted)))
+            # Decode only the requested evidence and sibling versions eligible
+            # for adoption with at least one effective link.
             evidence_ids = list(dict.fromkeys([*missing_ids,
                 *(str(row["evidence_version_id"]) for row in metadata_rows)]))
             evidence_rows = []
@@ -323,12 +331,11 @@ def _load_point_links(
                         FROM question_solution_evidence_versions
                         WHERE evidence_version_id IN ({selected_marks}) AND question_id IN (
                             SELECT question_id FROM question_solution_evidence_versions
-                            WHERE evidence_version_id IN ({missing_marks}))""",
-                    [*batch, *missing_ids])))
-            wanted = str(graph_release_id or active_release or "").strip()
-            rows.extend(_adopted_point_metadata(missing_ids, evidence_rows, metadata_rows, wanted))
-    wanted = str(graph_release_id or active_release or "").strip()
-    return _links_by_version(rows, wanted)
+                            WHERE evidence_version_id IN (SELECT value FROM json_each(?)))""",
+                    [*batch, missing_json])))
+            adopted = _adopted_point_metadata(missing_ids, evidence_rows, metadata_rows, wanted)
+            linked.update(_links_by_version(adopted, wanted))
+    return linked
 
 
 def _links_by_version(
@@ -1014,29 +1021,11 @@ def project_embedded_links(
         if release not in prepared_releases:
             materialize_release_links(connection, str(evidence_version_id), release)
             prepared_releases.add(release)
-        cursor = connection.execute(
-            """
-            INSERT OR IGNORE INTO evidence_point_knowledge_links (
-                evidence_version_id, question_id, part_id, evidence_point_id,
-                graph_release_id, role, term_id, stable_key, resolution_status,
-                weight, source_kind, source_reference
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?)
-            """,
-            (
-                str(evidence_version_id),
-                int(question_id),
-                item["part_id"],
-                item["evidence_point_id"],
-                release,
-                item["role"],
-                item["term_id"],
-                item["stable_key"],
-                float(item["weight"]),
-                MIGRATED_KIND,
-                f"evidence:{evidence_version_id}",
-            ),
-        )
-        inserted += int(cursor.rowcount > 0)
+        inserted += insert_own_links(connection, [(
+            str(evidence_version_id), int(question_id), item["part_id"], item["evidence_point_id"],
+            release, item["role"], item["term_id"], item["stable_key"], "resolved",
+            float(item["weight"]), MIGRATED_KIND, f"evidence:{evidence_version_id}", None,
+        )], ignore_existing=True)
     refresh_question_scope_summary(connection, int(question_id))
     from question_bank.services.question_write_service import (
         refresh_derived_ownership_tags,
@@ -1094,15 +1083,8 @@ def replace_point_links(
             raise ValueError(f'判定点 {pid} 的关键步骤关联无效：客观结果点不挂关键步骤，解答步骤最多一个直接关键步骤')
     materialize_release_links(connection, str(evidence_version_id), release)
     if replace:
-        connection.execute(
-            """
-            DELETE FROM evidence_point_knowledge_links
-            WHERE evidence_version_id = ? AND graph_release_id = ?
-              AND source_kind = ?
-            """,
-            (str(evidence_version_id), release, source_kind),
-        )
-    inserted = 0
+        delete_own_links(connection, str(evidence_version_id), release, source_kind=source_kind)
+    own_rows = []
     for point in points:
         direct = [
             link for link in point.get("links", [])
@@ -1122,29 +1104,12 @@ def replace_point_links(
                 if weight is not None
                 else (1.0 / len(direct) if role == "direct" and direct else 1.0)
             )
-            connection.execute(
-                """
-                INSERT INTO evidence_point_knowledge_links (
-                    evidence_version_id, question_id, part_id, evidence_point_id,
-                    graph_release_id, role, term_id, stable_key,
-                    resolution_status, weight, source_kind, source_reference
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'resolved', ?, ?, ?)
-                """,
-                (
-                    str(evidence_version_id),
-                    int(question_id),
-                    str(point.get("part_id") or ""),
-                    str(point.get("evidence_point_id") or ""),
-                    release,
-                    role,
-                    term_id,
-                    stable_key,
-                    weight,
-                    source_kind,
-                    str(source_reference or ""),
-                ),
-            )
-            inserted += 1
+            own_rows.append((
+                str(evidence_version_id), int(question_id), str(point.get("part_id") or ""),
+                str(point.get("evidence_point_id") or ""), release, role, term_id, stable_key,
+                "resolved", weight, source_kind, str(source_reference or ""), None,
+            ))
+    inserted = insert_own_links(connection, own_rows)
     if refresh_projections:
         refresh_question_scope_summary(connection, int(question_id), data_root=data_root)
         from question_bank.services.question_write_service import (
@@ -1171,12 +1136,10 @@ def materialize_release_links(connection: sqlite3.Connection, version: str, rele
                "role,term_id,stable_key,resolution_status,weight,source_kind,source_reference,created_at")
     rows = connection.execute(
         f"SELECT {columns} FROM effective_evidence_point_knowledge_links "
-        "WHERE evidence_version_id=? AND graph_release_id=?", (version, release)
+        "WHERE evidence_version_id=? AND graph_release_id=? ORDER BY evidence_point_id, role, term_id",
+        (version, release),
     ).fetchall()
-    connection.executemany(
-        f"INSERT OR IGNORE INTO evidence_point_knowledge_links({columns}) VALUES({','.join('?' for _ in range(13))})",
-        [tuple(row) for row in rows],
-    )
+    insert_own_links(connection, rows, ignore_existing=True)
     connection.execute("DELETE FROM evidence_link_release_sources WHERE evidence_version_id=? AND graph_release_id=?",
                        (version, release))
 
@@ -1375,7 +1338,7 @@ def carry_forward_effective_links(
         ),
         "",
     )
-    inserted = 0
+    own_rows = []
     if group_release and group_release != release:
         active_keys = {
             str(row[0])
@@ -1392,6 +1355,7 @@ def carry_forward_effective_links(
                        resolution_status, weight, source_kind
                 FROM effective_evidence_point_knowledge_links
                 WHERE evidence_version_id = ? AND graph_release_id = ?
+                ORDER BY evidence_point_id, role, term_id
                 """,
                 (version, group_release),
             )
@@ -1409,32 +1373,13 @@ def carry_forward_effective_links(
                 stable_key = str(row["stable_key"] or "")
                 if not stable_key or stable_key not in active_keys:
                     continue
-                connection.execute(
-                    """
-                    INSERT OR IGNORE INTO evidence_point_knowledge_links (
-                        evidence_version_id, question_id, part_id,
-                        evidence_point_id, graph_release_id, role, term_id,
-                        stable_key, resolution_status, weight, source_kind,
-                        source_reference
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        version,
-                        int(question_id),
-                        str(row["part_id"]),
-                        point_id,
-                        release,
-                        str(row["role"]),
-                        str(row["term_id"]),
-                        stable_key,
-                        str(row["resolution_status"]),
-                        float(row["weight"]),
-                        str(row["source_kind"]),
-                        f"carry_forward:{group_release}",
-                    ),
-                )
-                inserted += 1
-    return inserted
+                own_rows.append((
+                    version, int(question_id), str(row["part_id"]), point_id, release,
+                    str(row["role"]), str(row["term_id"]), stable_key, str(row["resolution_status"]),
+                    float(row["weight"]), str(row["source_kind"]), f"carry_forward:{group_release}", None,
+                ))
+    insert_own_links(connection, own_rows, ignore_existing=True)
+    return len(own_rows)
 
 
 def link_points_to_skill(
@@ -1504,14 +1449,7 @@ def _link_points_to_skill_locked(
         skip_points=set(point_skills),
     )
     for point_id in point_skills:
-        connection.execute(
-            """
-            DELETE FROM evidence_point_knowledge_links
-            WHERE evidence_version_id = ? AND graph_release_id = ?
-              AND evidence_point_id = ? AND source_kind = ?
-            """,
-            (version, release, str(point_id), LINK_JOB_KIND),
-        )
+        delete_own_links(connection, version, release, point_id=str(point_id), source_kind=LINK_JOB_KIND)
     points = []
     for point_id, skill_key in point_skills.items():
         links = [

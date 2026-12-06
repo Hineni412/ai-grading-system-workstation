@@ -54,14 +54,32 @@ def normalize_answer_text(answer: str | list | None) -> str | list[str] | None:
 
 def numeric_variable_assignment(answer: str) -> tuple[str, str] | None:
     """Read one variable and one numeric expression on either side of an equality."""
-    sides = (normalize_answer_text(answer) or "").split("=")
+    assignment = _parse_numeric_variable_assignment(answer)
+    return assignment[:2] if assignment is not None else None
+
+
+def match_numeric_variable_assignments(answer: str, reference: str, tolerance: float = 1e-6) -> bool | None:
+    """Compare two single-variable numeric equalities when both can be read."""
+    candidate = _parse_numeric_variable_assignment(answer)
+    expected = _parse_numeric_variable_assignment(reference)
+    if candidate is None or expected is None:
+        return None
+    return candidate[0] == expected[0] and abs(candidate[2] - expected[2]) < Decimal(str(tolerance))
+
+
+def _parse_numeric_variable_assignment(answer: str) -> tuple[str, str, Decimal] | None:
+    raw_answer = str(answer or "")
+    if re.search(r"\d\s+\d", raw_answer):
+        return None
+    sides = (normalize_answer_text(raw_answer) or "").strip("$").split("=")
     if len(sides) != 2:
         return None
     left, right = sides
-    if re.fullmatch(r"[A-Za-z]", left) and _numeric_expression_value(right) is not None:
-        return left, right
-    if re.fullmatch(r"[A-Za-z]", right) and _numeric_expression_value(left) is not None:
-        return right, left
+    for variable, expression in ((left, right), (right, left)):
+        if re.fullmatch(r"[A-Za-z]", variable):
+            value = _numeric_expression_value(expression)
+            if value is not None:
+                return variable, expression, value
     return None
 
 
@@ -410,6 +428,14 @@ def match_fill_blank_answer(
     # 2. Exact match
     if norm_stu == norm_std:
         return {"matched": True, "match_status": "equivalent", "match_reason": "exact_match"}
+
+    assignment_match = match_numeric_variable_assignments(student_answer, standard_answer, tolerance)
+    if assignment_match is not None:
+        return {
+            "matched": assignment_match,
+            "match_status": "equivalent" if assignment_match else "definite_mismatch",
+            "match_reason": "numeric_assignment_equivalent" if assignment_match else "numeric_assignment_mismatch",
+        }
 
     comparison_symbols = {'>', '<', '=', '≥', '≤', '≠'}
     if norm_stu in comparison_symbols and norm_std in comparison_symbols:

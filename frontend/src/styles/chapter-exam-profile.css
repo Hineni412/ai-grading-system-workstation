@@ -1,13 +1,10 @@
 /* 章节考情报告页：期中＝主题色、期末＝暖琥珀；难度档用同色系的浅→深连续色（与琥珀明显区分）。
    掌握度薄弱仍沿用危险色含义。报告按可用宽度并列，头部和小节索引保持固定。 */
 
-.chapter-exam {
-  --cep-midterm: var(--color-accent);
-  --cep-final: var(--color-warning);
-}
-
 .chapter-exam,
 .cep-tv-dialog {
+  --cep-midterm: var(--color-accent);
+  --cep-final: var(--color-warning);
   --cep-tier-basic: var(--color-chart-soft);
   --cep-tier-mid: var(--color-chart-medium);
   --cep-tier-hard: var(--color-chart-strong);
@@ -1103,42 +1100,87 @@
 }
 
 .chapter-exam .cep-qcard-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1) var(--space-2);
   padding-bottom: var(--space-1);
   border-bottom: 1px solid var(--color-border-subtle);
 }
 
+.chapter-exam .cep-qcard-meta,
 .chapter-exam .cep-qcard-title,
+.chapter-exam .cep-qcard-source,
 .chapter-exam .cep-qcard-actions {
   display: flex;
   align-items: center;
   gap: var(--space-2);
 }
 
+.chapter-exam .cep-qcard-meta {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
 .chapter-exam .cep-qcard-title {
+  min-width: 0;
+}
+
+.chapter-exam .cep-qcard-source {
+  flex: 0 2 auto;
+  min-width: var(--space-5);
+  padding-inline-start: var(--space-2);
+  border-inline-start: 1px solid var(--color-border-subtle);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+  gap: var(--space-1);
+}
+
+.chapter-exam .cep-qcard-name,
+.chapter-exam .cep-qcard-source > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-exam .cep-qcard-actions {
+  flex: none;
   flex-wrap: wrap;
-  row-gap: var(--space-1);
+  justify-content: flex-end;
+  max-inline-size: 100%;
+  margin-inline-start: auto;
+  gap: var(--space-1);
+}
+
+.cep-stage-dots {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.cep-stage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.cep-stage-dot.is-midterm {
+  background: var(--cep-midterm);
+}
+
+.cep-stage-dot.is-final {
+  border: 1px solid var(--cep-final);
+  background: #e7b342;
 }
 
 .chapter-exam .cep-qcard-name {
+  min-width: 0;
   margin: 0;
   font-size: var(--font-size-dense);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-tight);
   color: var(--color-text-primary);
-}
-
-.chapter-exam .cep-qcard-title .qb-badge-label {
-  white-space: normal;
-}
-
-.chapter-exam .cep-qcard-more {
-  flex: none;
-  --app-control-height: var(--space-6);
-  --app-control-font-size: var(--font-size-caption);
 }
 
 .cep-tier-tabs {
@@ -1184,30 +1226,6 @@
   border: 0;
   border-radius: 0;
   padding: 0;
-}
-
-.chapter-exam .cep-qcard-body .qb-inline-card__heading,
-.chapter-exam .cep-qcard-body .qb-inline-card__title {
-  flex-wrap: wrap;
-}
-
-.chapter-exam .cep-qcard-body .qb-inline-card__title {
-  flex-basis: 100%;
-}
-
-.chapter-exam .cep-qcard-body .qb-inline-card__heading-actions {
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-
-.chapter-exam .cep-qcard-body .qb-inline-card__title > strong {
-  display: none;
-}
-
-.chapter-exam .cep-qcard-body .qb-inline-card__title .is-main {
-  max-inline-size: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .chapter-exam .cep-car-dots {
@@ -1332,6 +1350,9 @@
 
 .cep-tv-dialog .cep-tv-source {
   grid-column: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--font-size-caption);

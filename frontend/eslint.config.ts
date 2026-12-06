@@ -50,14 +50,14 @@ export default defineConfigWithVueTs(
     ignores: ['src/components/design-system/**', 'src/components/ui/**'],
     plugins: { shadcn: pluginShadcn },
     rules: {
-      'shadcn/no-restyle': ['warn', {
+      'shadcn/no-restyle': ['error', {
         componentImports: ['(?:^|/)design-system/(?:AppButton|AppSelect)\\.vue$'],
         deny: [],
         contracts: [
           { pattern: '^App(?:Button|Select)$', deny: ['spacing', 'shape'] },
         ],
       }],
-      'shadcn/no-arbitrary-values': ['warn', {
+      'shadcn/no-arbitrary-values': ['error', {
         deny: [
           'spacing', 'shape', 'font-size',
           'size-*', 'w-*', 'min-w-*', 'max-w-*', 'h-*', 'min-h-*', 'max-h-*',
@@ -70,7 +70,7 @@ export default defineConfigWithVueTs(
     files: ['src/components/ui/**/*.{vue,ts}'],
     plugins: { shadcn: pluginShadcn },
     rules: {
-      'shadcn/no-unknown-classes': ['warn', {
+      'shadcn/no-unknown-classes': ['error', {
         // app-input 的样式由 base.css 提供，其余三个类名标记组件根节点。
         allow: ['app-input', 'file-tree-folder', 'image-compare', 'typewriter-text'],
       }],

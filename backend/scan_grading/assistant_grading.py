@@ -1,10 +1,12 @@
 """Prepare frozen scan evidence and publish validated external grading."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from collections import Counter
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,12 +31,15 @@ from backend.scan_grading.ai_batch_grading_service import (
 from backend.scan_grading.answer_normalizer import match_fill_blank_answer, numeric_variable_assignment
 from backend.scan_grading.grading_service import _attach_enhanced_paths, apply_scan_manual_decisions
 from backend.scan_grading.objective_batch_recognition_service import (
-    OBJECTIVE_AUTO_SCORE_MIN_CONFIDENCE, ObjectivePaperAtlasBuilder, ObjectivePaperEntry, _choice_option_labels,
+    OBJECTIVE_AUTO_SCORE_MIN_CONFIDENCE, ObjectivePaperAtlasBuilder, ObjectivePaperEntry,
+    _choice_answer_labels, _choice_option_labels, _normalize_choice_text,
     build_objective_question_specs, validate_objective_paper_response,
 )
 from backend.scan_grading.paper_assignment import corrected_scan_decisions, graded_paper_assignments
 from backend.scan_grading.scanner import ScanAnalysis
-from backend.scan_grading.scoring_prompt_rules import major_response_format, objective_response_format
+from backend.scan_grading.scoring_prompt_rules import (
+    CHOICE_READING_RULES, DISCARDED_WORK_RULES, FILL_UNDERLINE_READING_RULES, major_response_format, objective_response_format,
+)
 from backend.scan_grading.solution_answer_guard import integer_business_score, rubric_scoring_unit_steps
 from integration.question_tag_projection_service import QuestionTagProjectionService
 
@@ -86,8 +91,7 @@ def _load_configuration(db, session_id, binding):
 
 
 def _choice_answers(spec) -> set[str]:
-    forms = spec.standard_answer if isinstance(spec.standard_answer, list) else [spec.standard_answer]
-    answers = {str(form or "").strip().upper() for form in forms}
+    answers = _choice_answer_labels(spec.standard_answer)
     if not answers or not all(re.fullmatch("[A-F]", answer) for answer in answers):
         raise AssistantGradingError(f"{spec.question_id}的选择题参考答案缺少有效选项字母。")
     return answers
@@ -113,15 +117,14 @@ def _check_objective_rules(specs, session, root):
         if not spec.standard_answer or spec.max_score <= 0 or integer_business_score(spec.max_score) is None:
             raise AssistantGradingError(f"{spec.question_id}缺少参考答案或满分。")
         if spec.question_type == "choice":
-            declared = _choice_option_labels({"option_labels": spec.rubric.get("option_labels")})
-            configured = declared or _choice_option_labels(spec.rubric)
+            declared = _choice_option_labels(spec.rubric, allow_text=False)
             observed = printed.get(spec.question_id)
-            if configured and observed and configured != observed:
+            if declared and observed and declared != observed:
                 raise AssistantGradingError(
-                    f"{spec.question_id}的评分依据列出{'、'.join(configured)}，"
+                    f"{spec.question_id}的评分依据列出{'、'.join(declared)}，"
                     f"已发布题面列出{'、'.join(observed)}，请先核对选项标签。"
                 )
-            available = observed or configured
+            available = observed or declared or _choice_option_labels(spec.rubric)
             answers = _choice_answers(spec)
             if available and not answers <= set(available):
                 raise AssistantGradingError(f"{spec.question_id}的参考选项不在题面选项中。")
@@ -167,17 +170,18 @@ def _original_paths(root, front, back):
     )
 
 
-def _paper_requests(group, session_id, root, specs, majors, regions, tags, folder, reference_dir, enhance_images,
+def _paper_requests(group, session_id, root, specs, majors, regions, tags, folder, reference_images, enhance_images,
                     solution_variables):
     paper_key = f"paper_{group.student_id}"
     folder.mkdir()
+    task_images = folder.parent / "images"
     front, back = _original_paths(root, group.front_image, group.back_image)
     image_group = replace(
         group, front_image=front, back_image=back, enhanced_front_image=None, enhanced_back_image=None,
     )
     if enhance_images:
         _attach_enhanced_paths([image_group], folder / "enhanced", root)
-    paper = {"paper_key": paper_key, "student_id": group.student_id, "subjective": [],
+    paper = {"paper_key": paper_key, "student_id": group.student_id,
              "front_image": str(front), "back_image": str(back or "")}
     if specs:
         questions = [spec.question_id for spec in specs]
@@ -190,7 +194,7 @@ def _paper_requests(group, session_id, root, specs, majors, regions, tags, folde
             raise AssistantGradingError(f"{paper_key}缺少客观题题区 {manifest['missing_target_question_ids']}。")
         paper["objective"] = {
             "manifest": manifest,
-            "images": _save_images(folder, "objective", [*atlas.get("focus_images", ()), atlas["atlas_bytes"]]),
+            "images": _save_images(task_images, [*atlas.get("focus_images", ()), atlas["atlas_bytes"]]),
             "questions": [
                 {"question_id": spec.question_id, "question_type": spec.question_type,
                  "max_score": spec.max_score, "standard_answer": spec.standard_answer,
@@ -199,29 +203,45 @@ def _paper_requests(group, session_id, root, specs, majors, regions, tags, folde
                 for spec in specs
             ],
         }
-    for index, spec in enumerate(majors, 1):
-        atlas = FullPageEvidenceBuilder().build(
-            session_id=session_id, spec=spec, paper_entries=[PaperEntry(paper_key, group.student_id, group.student_name, image_group)],
-            answer_regions=regions, batch_index=index,
-        )
-        stem = _major_reference_image(spec.rubric.get("question_image_base64"), reference_dir, f"{spec.question_id}_stem")
-        key = _major_reference_image(spec.answer_key.get("answer_image_base64"), reference_dir, spec.question_id)
-        prompt = build_ai_major_prompt(spec, atlas["manifest"], bool(key), bool(stem), question_tag_context=tags)
-        paper["subjective"].append({
-            "question_id": spec.question_id, "manifest": atlas["manifest"], "prompt": "\n\n".join(prompt),
-            "images": _save_images(folder, spec.question_id, [
-                *[blob for blob in (stem, key) if blob], *atlas.get("focus_images", ()), atlas["atlas_bytes"],
-            ]),
-        })
+    subjective = {}
+    with closing(FullPageEvidenceBuilder().build_paper(
+        session_id=session_id, entry=PaperEntry(paper_key, group.student_id, group.student_name, image_group),
+        specs=majors, answer_regions=regions,
+    )) as grouped:
+        for index, spec, atlas in grouped:
+            stem, key = reference_images[spec.question_id]
+            prompt = build_ai_major_prompt(spec, atlas["manifest"], bool(key), bool(stem), question_tag_context=tags)
+            references = [path for path in (stem, key) if path]
+            evidence = [*atlas.get("focus_images", ()), atlas["atlas_bytes"]]
+            subjective[index] = {
+                "question_id": spec.question_id, "manifest": atlas["manifest"], "prompt": "\n\n".join(prompt),
+                "images": references + _save_images(task_images, evidence),
+            }
+    paper["subjective"] = [subjective[index] for index in sorted(subjective)]
     return paper
 
 
-def _save_images(folder, name, images):
+def _save_images(folder, images):
+    folder.mkdir(exist_ok=True)
     paths = []
-    for index, image in enumerate(images, 1):
-        path = folder / f"{name}-{index}{'.png' if image.startswith(b'\x89PNG') else '.jpg'}"
-        path.write_bytes(image)
+    for image in images:
+        suffix = ".png" if image.startswith(b"\x89PNG") else ".jpg"
+        path = folder / (hashlib.sha256(image).hexdigest() + suffix)
+        if not path.is_file():
+            path.write_bytes(image)
         paths.append(f"{folder.name}/{path.name}")
+    return paths
+
+
+def _save_reference_images(folder, specs, reference_dir):
+    paths = {}
+    for spec in specs:
+        stem = _major_reference_image(spec.rubric.get("question_image_base64"), reference_dir, f"{spec.question_id}_stem")
+        key = _major_reference_image(spec.answer_key.get("answer_image_base64"), reference_dir, spec.question_id)
+        paths[spec.question_id] = (
+            _save_images(folder, [stem])[0] if stem else None,
+            _save_images(folder, [key])[0] if key else None,
+        )
     return paths
 
 
@@ -247,18 +267,21 @@ def prepare_assistant_grading(db, workspace, session_id, *, limit=None, confirm_
         selected = pending[:limit]
         if not selected:
             return {"task_id": None, "total_papers": len(groups), "pending_papers": 0, "issued_papers": 0}
-        regions = answer_regions_with_template_source_sizes(db, session_id, data_root=root)
+        regions = answer_regions_with_template_source_sizes(db, session_id, data_root=root, include_blank_template=True)
         bank_path = root / "databases" / "question_bank.db"
         tags = (QuestionTagProjectionService(bank_path).project_session(grading_session_id=session_id, rubric=rubric)
                 .context_by_item() if bank_path.is_file() else {})
         target.parent.mkdir(parents=True, exist_ok=True)
         with track_storage_paths(root, target), TemporaryDirectory(prefix=".prepare-", dir=target.parent) as scratch:
             staging = Path(scratch)
+            references = _save_reference_images(
+                staging / "images", majors, workspace.templates_root / f"session_{session_id}" / "rubric_images",
+            )
             papers = []
             for group in selected:
                 paper = _paper_requests(group, session_id, root, specs, majors, regions, tags,
                                         staging / f"paper_{group.student_id}",
-                                        workspace.templates_root / f"session_{session_id}" / "rubric_images",
+                                        references,
                                         binding["enhance_images"], solution_variables)
                 paper["expected_result_id"] = existing.get(group.student_id, 0)
                 papers.append(paper)
@@ -266,14 +289,19 @@ def prepare_assistant_grading(db, workspace, session_id, *, limit=None, confirm_
                 "session_id": session_id, "session_name": session["session_name"], "task_id": task_id,
                 "source": binding, "confirm_pending_issues": confirm_pending_issues, "papers": papers,
                 "instructions": (
-                    "每份答卷交一个 JSON，照抄 paper_key、student_id 和各题号。客观题按卷面逐字记录，"
-                    "勿补写变量或删去多写的答案。用 answer_state 区分 clear、blank、discarded_only、uncertain。"
+                    "每份答卷交一个 JSON，照抄 paper_key、student_id 和各题号。\n"
+                    f"{DISCARDED_WORK_RULES}\n"
+                    f"{CHOICE_READING_RULES}\n"
+                    f"{FILL_UNDERLINE_READING_RULES}\n"
+                    "选择题把笔迹的直接读法照录到 answer_evidence。填空题逐字照录有效作答，勿补写变量。"
+                    "额外写了且未作废的填空答案也照录。"
+                    "用 answer_state 区分 clear、blank、discarded_only、uncertain。"
                     "认不出时 recognized_answer 填空字符串；有其他合理读法时一并列在 candidate_readings。"
                     "客观题定位到有效笔迹时，在 answer_evidence_box 填最后一张客观题图上的 0–1000 整数框；"
                     "作答空白、已作废或无法确认位置时填 null。"
                     "所有客观题和解答小问都要返回 answer_regions，"
                     "有效笔迹标 work，空答位标 slot，无固定答位时返回精确小问题面位置 question。"
-                    "选项标签按卷面读取。解答题有评分步骤时，逐项照抄 part_id 和 step_id 并填写结果。"
+                    "解答题有评分步骤时，逐项照抄 part_id 和 step_id 并填写结果。"
                     "引用笔迹的步骤须附作答证据，坐标以各题最后一张图为准。"
                     "没有本步骤笔迹时，student_evidence 留空，evidence_box 填 null，并在 reason 交代原因。"
                 ),
@@ -321,7 +349,7 @@ def _objective_match(spec, answer, solution_variable):
     if not answer:
         return False
     if spec.question_type == "choice":
-        return answer.upper() in _choice_answers(spec)
+        return _normalize_choice_text(answer) in _choice_answers(spec)
     matched = match_fill_blank_answer(answer, spec.standard_answer)["matched"]
     if _conditional_fill(spec):
         return True if matched is True else None
@@ -363,6 +391,10 @@ def _objective_record(item, spec, paper_key, rule):
         {"answer": text, "score_awarded": spec.max_score if match else 0}
         for text, match in candidates
     ] if all(match is not None for _, match in candidates) else []
+    if spec.question_type == "choice" and matched is None and candidates:
+        readings_match = {match for _, match in candidates}
+        if len(readings_match) == 1:
+            matched = readings_match.pop()
     review = matched is None or any(match is None for _, match in candidates)
     reason = "按本题评分依据未能确定该写法是否等价，需复核。" if review else ""
     mismatch_reason = (f"作答须写出只含 {variable} 的完整解，且符合参考答案。" if variable
@@ -371,7 +403,8 @@ def _objective_record(item, spec, paper_key, rule):
         "blank": "未作答。", "discarded_only": "作答已全部作废。",
     }.get(item["answer_state"], reason or mismatch_reason)
     return {
-        **item, "raw_answer": answer, "score_awarded": spec.max_score if matched else 0,
+        **item, "raw_answer": (item.get("answer_evidence") or answer) if spec.question_type == "choice" else answer,
+        "score_awarded": spec.max_score if matched else 0,
         "candidate_readings": candidate_scores, "need_review": review, "review_reason": reason,
         "deduction_reason": "" if matched else deduction,
     }

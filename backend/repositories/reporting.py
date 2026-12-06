@@ -48,8 +48,15 @@ class ReportRepository:
         include_secondary_errors: bool = False,
         scores_only: bool = False,
         answer_student_id: int | None = None,
+        student_scope_id: int | None = None,
+        score_export: bool = False,
     ) -> SessionReportSnapshot:
         connection = self._session.connection
+        session_params = (int(session_id),)
+        student_filter = ""
+        if student_scope_id is not None:
+            session_params += (int(student_scope_id),)
+            student_filter = "AND {alias}.student_id = ?"
         session_row = connection.execute(
             """
             SELECT id, session_name, rubric_path, answer_key_path
@@ -69,12 +76,13 @@ class ReportRepository:
             parents = {coords[0] for qid in evidence_question_ids if (coords := question_id_coordinates(qid)) is not None}
             if parents:
                 # 前问证据沿用同一大题的小问。其他题目的作答正文留在数据库。
-                keys = connection.execute("""SELECT DISTINCT m.key FROM session_results sr,
-                    json_each(CASE WHEN json_valid(sr.raw_json) THEN sr.raw_json ELSE '{}' END, '$.detail_metadata') m
-                    WHERE sr.session_id=? UNION
+                result_filter = student_filter.format(alias="sr")
+                keys = connection.execute(f"""SELECT DISTINCT m.key FROM session_results sr,
+                    json_each(CASE WHEN json_valid(sr.raw_json) THEN sr.raw_json ELSE '{{}}' END, '$.detail_metadata') m
+                    WHERE sr.session_id=? {result_filter} UNION
                     SELECT DISTINCT json_extract(d.value, '$.question_id') FROM session_results sr,
-                    json_each(CASE WHEN json_valid(sr.raw_json) THEN sr.raw_json ELSE '{}' END, '$.grading_details') d
-                    WHERE sr.session_id=? AND d.type='object'""", (int(session_id), int(session_id))).fetchall()
+                    json_each(CASE WHEN json_valid(sr.raw_json) THEN sr.raw_json ELSE '{{}}' END, '$.grading_details') d
+                    WHERE sr.session_id=? {result_filter} AND d.type='object'""", session_params * 2).fetchall()
                 selected_keys = sorted({str(row[0]) for row in keys
                     if (coords := question_id_coordinates(row[0])) is not None and coords[0] in parents})
                 raw_payload = """CASE WHEN json_valid(sr.raw_json) THEN json_set(
@@ -106,13 +114,19 @@ class ReportRepository:
                 {raw_payload} AS raw_json
             FROM session_results sr
             JOIN students s ON s.id = sr.student_id
-            WHERE sr.session_id = ?
+            WHERE sr.session_id = ? {student_filter.format(alias="sr")}
             ORDER BY sr.id ASC
             """,
-            (*raw_params, int(session_id)),
-        ).fetchall()
+            (*raw_params, *session_params),
+        )
+        results = []
+        for row in result_rows:
+            result = dict(row)
+            if score_export:
+                _project_score_export_result(result)
+            results.append(result)
         attendance_rows = connection.execute(
-            """
+            f"""
             SELECT
                 sa.student_id,
                 s.student_code,
@@ -123,12 +137,11 @@ class ReportRepository:
                 sa.created_at
             FROM session_attendance sa
             JOIN students s ON s.id = sa.student_id
-            WHERE sa.session_id = ?
+            WHERE sa.session_id = ? {student_filter.format(alias="sa")}
             ORDER BY s.class_name ASC, s.student_code ASC, s.name ASC
             """,
-            (int(session_id),),
+            session_params,
         ).fetchall()
-        results = [dict(row) for row in result_rows]
         if scores_only:
             from backend.scan_grading.grading_completeness import safe_json_loads, saved_grading_completeness
 
@@ -147,9 +160,13 @@ class ReportRepository:
                 )
             ] if legacy_results else []
         else:
-            details = self._question_details(session_id, include_secondary_errors=include_secondary_errors)
+            details = self._question_details(
+                session_id,
+                include_secondary_errors=include_secondary_errors,
+                student_scope_id=student_scope_id,
+            )
         lock_rows = connection.execute(
-            """
+            f"""
             SELECT
                 tsl.student_id,
                 s.student_code,
@@ -164,10 +181,10 @@ class ReportRepository:
                 tsl.updated_at
             FROM teacher_score_locks tsl
             JOIN students s ON s.id = tsl.student_id
-            WHERE tsl.session_id = ?
+            WHERE tsl.session_id = ? {student_filter.format(alias="tsl")}
             ORDER BY tsl.student_id ASC, tsl.question_id ASC, tsl.id ASC
             """,
-            (int(session_id),),
+            session_params,
         ).fetchall()
         locks = [dict(row) for row in lock_rows]
         result_student_ids = {int(row["student_id"]) for row in results}
@@ -189,8 +206,15 @@ class ReportRepository:
             locks=locks,
         )
 
-    def _question_details(self, session_id: int, *, include_secondary_errors: bool) -> list[dict[str, Any]]:
+    def _question_details(
+        self, session_id: int, *, include_secondary_errors: bool, student_scope_id: int | None,
+    ) -> list[dict[str, Any]]:
         secondary_errors_column = ", sd.secondary_errors_json" if include_secondary_errors else ""
+        params = (int(session_id),)
+        student_filter = ""
+        if student_scope_id is not None:
+            params += (int(student_scope_id),)
+            student_filter = "AND sr.student_id = ?"
         detail_rows = self._session.connection.execute(
             f"""
             SELECT
@@ -210,10 +234,10 @@ class ReportRepository:
             FROM session_details sd
             JOIN session_results sr ON sr.id = sd.result_id
             JOIN students s ON s.id = sr.student_id
-            WHERE sr.session_id = ?
+            WHERE sr.session_id = ? {student_filter}
             ORDER BY sr.id ASC, sd.id ASC
             """,
-            (int(session_id),),
+            params,
         ).fetchall()
         details = [_detail_with_knowledge_ids(row) for row in detail_rows]
         if include_secondary_errors:
@@ -222,6 +246,24 @@ class ReportRepository:
             for detail in details:
                 detail["secondary_errors"] = _parse_secondary_errors(detail.pop("secondary_errors_json"))
         return details
+
+
+def _project_score_export_result(result: dict[str, Any]) -> None:
+    """成绩表只保留完整性、合并给分与待复核题数所需数据。"""
+    from backend.scan_grading.grading_completeness import safe_json_loads
+
+    payload = safe_json_loads(result["raw_json"])
+    raw = payload if isinstance(payload, dict) else {}
+    metadata = raw.get("detail_metadata")
+    result["pending_review_count"] = sum(
+        bool(item.get("need_review") or item.get("needs_human_review"))
+        for item in metadata.values() if isinstance(item, dict)
+    ) if isinstance(metadata, dict) else 0
+    result["raw_json"] = json.dumps(
+        {key: raw[key] for key in ("grading_completeness", "combined_scores", "hybrid_batch_fallback") if key in raw},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
 
 def _synthesize_manual_results(
@@ -295,6 +337,13 @@ class ReportRepositoryGateway:
     def __init__(self, sessions: RepositorySessionProvider) -> None:
         self._sessions = sessions
 
+    def score_revisions(self, session_id: int) -> dict[int, int]:
+        with self._sessions.session(read_only=True) as session:
+            return dict(session.connection.execute(
+                "SELECT student_id, revision FROM semester_student_revisions WHERE session_id = ?",
+                (int(session_id),),
+            ).fetchall())
+
     def get_session_report_snapshot(
         self,
         session_id: int,
@@ -305,6 +354,8 @@ class ReportRepositoryGateway:
         include_secondary_errors: bool = False,
         scores_only: bool = False,
         answer_student_id: int | None = None,
+        student_scope_id: int | None = None,
+        score_export: bool = False,
     ) -> SessionReportSnapshot:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
@@ -313,6 +364,7 @@ class ReportRepositoryGateway:
                     evidence_question_ids=evidence_question_ids,
                     include_secondary_errors=include_secondary_errors,
                     scores_only=scores_only, answer_student_id=answer_student_id,
+                    student_scope_id=student_scope_id, score_export=score_export,
                 )
         backfill: dict[str, list[dict[str, str]]] = {}
         assessments: dict[str, dict[str, Any]] = {}

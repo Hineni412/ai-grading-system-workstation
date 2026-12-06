@@ -13,6 +13,7 @@ from question_bank.canonical_hash import canonical_hash
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.contracts import requires_key_step
+from question_bank.solution_evidence.link_storage import delete_own_links
 from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node, load_curriculum_catalog
 
 ATTRIBUTES = ('ability', 'method', 'thought', 'model', 'special_type')
@@ -421,8 +422,7 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
                     'stable_key': link.stable_key, 'role': link.role, 'weight': link.weight}
                     for link in existing if link.resolution_status == 'resolved'}
                 merged.update({(link['stable_key'], link['role']): link for link in point['links']})
-                conn.execute('DELETE FROM evidence_point_knowledge_links WHERE evidence_version_id=? '
-                    'AND graph_release_id=? AND evidence_point_id=? AND source_kind=?', (version, release, pid, kind))
+                delete_own_links(conn, version, release, point_id=pid, source_kind=kind)
                 replace_point_links(conn, evidence_version_id=version, question_id=qid, graph_release_id=release,
                     points=[{**point, 'links': list(merged.values())}], source_kind=kind, replace=False,
                     source_reference=f'intake:{job_id}', data_root=data_root)

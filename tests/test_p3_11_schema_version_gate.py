@@ -261,16 +261,16 @@ def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
         "status": "applied", "migrations_applied": 2, "operation_id": "TEST-confirmed-upgrade",
         "backup_path": str(tmp_path / "TEST-controlled-backup.zip"),
     })
-    write_text = Path.write_text
+    write_record = apply_update._write_update_record
 
-    def reject_final_receipt(path, content, *args, **kwargs):
-        if path.name == "update_receipt.json" and json.loads(content)["migration_status"] == "applied":
+    def reject_final_receipt(path, content):
+        if path.name == "update_receipt.json" and content["migration_status"] == "applied":
             raise PermissionError("TEST: final update receipt write denied")
-        return write_text(path, content, *args, **kwargs)
+        return write_record(path, content)
 
     previous_backups = set(target.glob("app_backup_*"))
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "write_text", reject_final_receipt)
+        patch.setattr(apply_update, "_write_update_record", reject_final_receipt)
         patch.setattr(apply_update.sys, "argv", ["apply_update.py", str(update), str(target)])
         assert apply_update.main() == 1
     installed = capsys.readouterr().out
@@ -290,6 +290,115 @@ def test_update_reports_database_rollback_and_preserves_matching_code_rollback(
     assert "数据库状态待核对" in capsys.readouterr().out
     assert (target / "probe.py").read_text(encoding="utf-8") == "new code"
     assert preserved_data.read_text(encoding="utf-8") == "original + created on deployment"
+
+    migration_tooling__assert_paired_update(tmp_path, monkeypatch)
+
+
+def migration_tooling__assert_paired_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.api import launcher
+    from update_tools import apply_update
+    from update_tools.application_build import BUILD_MANIFEST, FRONTEND_BUILD_ID, PENDING_UPDATE, write_build_manifest
+
+    update = tmp_path / "TEST-paired-package"
+    target, payload = tmp_path / "TEST-paired-installation", update / "app"
+    for root, version, label in ((target, "2.0.0", "old"), (payload, "2.0.1", "new")):
+        dist = root / "frontend" / "dist"
+        (dist / "assets").mkdir(parents=True)
+        (dist / "assets" / f"{label}.js").write_text(f"// {label} frontend", encoding="utf-8")
+        (dist / "index.html").write_text(f'<script src="/assets/{label}.js"></script>', encoding="utf-8")
+        (root / "backend").mkdir()
+        (root / "backend" / "probe.py").write_text(f"# {label} backend", encoding="utf-8")
+        for name in ("backend/api/launcher.py", "tools/run_project_module.py", "path_manager.py"):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"# {label} entrypoint", encoding="utf-8")
+        (root / "VERSION").write_text(version, encoding="utf-8")
+        shutil.copy2(PROJECT_ROOT / "运行.bat", root / "运行.bat")
+        (root / "migrations").mkdir()
+        (root / "update_tools").mkdir()
+    old_build = write_build_manifest(target, target / "frontend/dist", target / BUILD_MANIFEST)
+    new_dist = payload / "frontend/dist"
+    foreign = write_build_manifest(payload, new_dist, payload / BUILD_MANIFEST)
+    build = write_build_manifest(payload, new_dist, payload / BUILD_MANIFEST)
+    for name in ("migrations", "update_tools"):
+        shutil.copytree(payload / name, update / name)
+    (update / "update_manifest.json").write_text(json.dumps({
+        "format_version": 3, "app_version": "2.0.1", "build_id": build["build_id"],
+    }), encoding="utf-8")
+
+    data = target / "user_data" / "databases"
+    data.mkdir(parents=True)
+    databases = [data / name for name in ("grading.db", "question_bank.db")]
+    for database in databases:
+        with sqlite3.connect(database) as connection:
+            connection.execute("CREATE TABLE preserved (value TEXT)")
+            connection.execute("INSERT INTO preserved VALUES ('synthetic grade')")
+    before = [database.read_bytes() for database in databases]
+    reached_migration = []
+
+    def migration(_target):
+        reached_migration.append(_target)
+        return {"status": "current", "migrations_applied": 0}
+
+    monkeypatch.setattr(apply_update, "_run_protected_migrations", migration)
+    monkeypatch.setattr(launcher, "PROJECT_ROOT", target)
+
+    # Two builds of the same version cannot be substituted for each other.
+    frontend_id = new_dist / FRONTEND_BUILD_ID
+    frontend_id.write_text(foreign["build_id"], encoding="ascii")
+    rejected = apply_update.apply_update(update, target)
+    assert not rejected["success"] and "不同的构建" in rejected["error"]
+    assert not list(target.glob("app_backup_*"))
+    assert not reached_migration
+    frontend_id.write_text(build["build_id"], encoding="ascii")
+
+    copy_file = shutil.copy2
+
+    def stop_during_copy(source, destination, *args, **kwargs):
+        if Path(source) == new_dist / "index.html":
+            raise KeyboardInterrupt("TEST hard interruption during frontend copy")
+        return copy_file(source, destination, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copy2", stop_during_copy)
+        with pytest.raises(KeyboardInterrupt, match="hard interruption"):
+            apply_update.apply_update(update, target)
+    assert (target / "backend/probe.py").read_text(encoding="utf-8") == "# new backend"
+    (backup,) = target.glob("app_backup_*")
+    (target / "app_backup_not_this_update").mkdir()
+    assert (target / PENDING_UPDATE).is_file()
+    assert launcher.main(["--startup-checks", "--no-browser"]) == launcher.EXIT_UPDATE_PENDING
+    assert not reached_migration
+    assert [database.read_bytes() for database in databases] == before
+
+    restored = apply_update.rollback(target)
+    assert restored["success"] and Path(restored["restored_from"]) == backup
+    assert not (target / PENDING_UPDATE).exists()
+    assert (target / "frontend/dist" / FRONTEND_BUILD_ID).read_text(encoding="ascii") == old_build["build_id"]
+    assert launcher.main(["--check-frontend"]) == 0
+
+    unlink = Path.unlink
+
+    def interrupt_activation(path, *args, **kwargs):
+        if path == target / PENDING_UPDATE:
+            raise PermissionError("TEST interrupted final activation")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt_activation)
+        assert not apply_update.apply_update(update, target)["success"]
+    assert launcher.main(["--check-frontend"]) == launcher.EXIT_UPDATE_PENDING
+    retried = apply_update.apply_update(update, target)
+    assert retried["success"] and retried["program_status"] == "verified"
+    assert reached_migration == [target]
+    assert launcher.main(["--check-frontend"]) == 0
+    dist = target / "frontend/dist"
+    assert not (dist / "assets/old.js").exists()
+    (dist / "assets/new.js").write_text("// broken asset", encoding="utf-8")
+    assert launcher.main(["--check-frontend"]) == launcher.EXIT_FRONTEND_DIST
+    assert apply_update.rollback(target)["success"]
+    assert launcher.main(["--check-frontend"]) == 0
+    assert [database.read_bytes() for database in databases] == before
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -440,7 +549,10 @@ def test_migration_backup_includes_committed_wal_content(tmp_path: Path) -> None
 
 def test_application_startup_reports_pending_existing_database_without_applying_it(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from backend.api import launcher
+
     legacy_root = tmp_path / "legacy-project"
     grading_migrations = legacy_root / "migrations" / "grading"
     grading_migrations.mkdir(parents=True)
@@ -481,6 +593,15 @@ def test_application_startup_reports_pending_existing_database_without_applying_
 
     assert grading_db.read_bytes() == before
     assert not paths.backups_dir.exists()
+
+    dist = legacy_root / "frontend" / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text('<script src="/assets/test.js"></script>', encoding="utf-8")
+    (dist / "assets" / "test.js").write_text("// unpaired frontend", encoding="utf-8")
+    monkeypatch.setattr(launcher, "PROJECT_ROOT", legacy_root)
+    monkeypatch.setattr(launcher, "get_path_manager", lambda: pytest.fail("startup opened the data paths"))
+    assert launcher.main(["--startup-checks", "--no-browser"]) == launcher.EXIT_FRONTEND_DIST
+    assert grading_db.read_bytes() == before
 
 
 @pytest.mark.parametrize("target", ["grading", "question_bank"])

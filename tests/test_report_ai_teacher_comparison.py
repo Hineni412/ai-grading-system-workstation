@@ -122,6 +122,7 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     # 离线自包含渲染：同一物理页只嵌一次，多题区通过共享 <use> 引用。
     import shutil
     import zipfile
+    from io import BytesIO
     from types import SimpleNamespace
     from PIL import Image
     from backend.personal_reports import render_personal_report
@@ -138,6 +139,16 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
         for _, _, portrait in seen_knowledge
     )
     assert all(call.get('evidence_until') is None for call in mastery_calls)
+
+    shots_url = f'/api/sessions/{sid}/personal-reports/{present_id}/shots'
+    shot = client.get(f'{shots_url}/Q1')
+    assert shot.status_code == 200 and shot.headers['content-type'] == 'image/jpeg'
+    assert shot.headers['cache-control'] == 'no-store'
+    with Image.open(BytesIO(shot.content)) as image:
+        red, green, blue = image.getpixel((image.width // 2, image.height // 2))
+        assert blue > 200 and red < 50 and green < 50
+    assert client.get(f'{shots_url}/Q99').status_code == 404
+    assert client.get(f'/api/sessions/{sid}/personal-reports/{student_id}/shots/Q1').status_code == 404
 
     # ZIP 打包同一物理页只落一个资源文件，解包搬到新目录后仍可显示。
     from backend.reporting.analysis_report_exporter import _write_personal_zip, _personal_image_inputs
@@ -264,6 +275,8 @@ def _seed_manual_only_session(tmp_path: Path) -> Path:
 
 
 def test_manual_only_session_exports_with_empty_ai_track(tmp_path: Path) -> None:
+    from backend.session_analysis import assemble_session_analysis
+
     db_path = _seed_manual_only_session(tmp_path)
 
     export_path = ReportGenerator(db_path, tmp_path / "reports").export_session(1)
@@ -280,6 +293,12 @@ def test_manual_only_session_exports_with_empty_ai_track(tmp_path: Path) -> None
     scores = pandas.read_excel(export_path, sheet_name="班级成绩总表", header=None)
     assert "张三" in scores.astype(str).values
     assert 7 in scores.values
+
+    with closing(open_grading_repositories(db_path)) as repositories:
+        scope = assemble_session_analysis(repositories, 1, page_only=True, student_scope_id=1)
+        [student] = scope.students
+        assert student.result_id == -1 and student.student_score == 7
+        assert [(row.question_id, row.teacher_confirmed) for row in student.records] == [('Q1', True), ('Q2', True)]
 
 
 
@@ -356,6 +375,21 @@ def test_personal_report_export_reuses_pipeline_content_without_model_calls(
     store.save(session_id, absent_id, narrative={"overall_comment": "TEST-old report without grades"})
     eligible = [row["student_id"] for row in db.results.get_session_results(session_id)]
     previous = store.save(session_id, eligible[1], narrative={"overall_comment": "TEST-previous body"})
+    preflight = report_exporter.build_analysis_preflight(
+        db, session_id, "personal_analysis_html", reports_dir=reports, include_causes=False,
+    )
+    assert preflight["call_count"] == 1
+    assert preflight["cache_hits"] == 1
+    assert preflight["estimated_total_tokens"] > 0
+    bad_report = store._path(session_id, eligible[0])
+    bad_report.write_text("TEST-invalid-json", encoding="utf-8")
+    blocked = report_exporter.build_analysis_preflight(
+        db, session_id, "personal_analysis_html", reports_dir=reports, include_causes=False,
+    )
+    assert (blocked["call_count"], blocked["cache_hits"], blocked["estimated_total_tokens"]) == (0, 1, 0)
+    assert bad_report.read_text(encoding="utf-8") == "TEST-invalid-json"
+    bad_report.unlink()
+
     def mock_render(data, student, *_args, **_kwargs):
         if student.student_id == eligible[0]:
             raise OSError("TEST-temporary-render-failure")
@@ -386,7 +420,9 @@ def test_personal_report_export_reuses_pipeline_content_without_model_calls(
         )
         assert model.calls == plan["call_count"]
         assert summary == {"generated": 1, "failed": 1, "skipped": 0, "render_failed": 1}
-        assert store.load(session_id, eligible[0])["narrative"] == analysis_report_PERSONAL_NARRATIVE
+        generated = store.load(session_id, eligible[0])
+        assert generated["narrative"] == analysis_report_PERSONAL_NARRATIVE
+        assert generated["score_revision"] == db.reports.score_revisions(session_id)[eligible[0]]
         assert store.load(session_id, eligible[1]) == previous
         assert store.load(session_id, absent_id)["narrative"]["overall_comment"] == "TEST-old report without grades"
     finally:
@@ -483,11 +519,12 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         saved_legacy = legacy_lesson.save(first_legacy['revision'], changed_plan)
         assert legacy_lesson.restore_before_refresh(saved_legacy['revision'])['plan'] == first_legacy['plan']
 
+    from dataclasses import replace
     from types import SimpleNamespace
     from backend.cause_themes import CAUSE_THEME_PROMPT
     from backend.class_analysis import ClassAnalysisStateStore, assemble_cause_data, build_cause_inputs
     from backend.class_analysis import run_cause_analysis, save_cause_result
-    from backend.reporting.analysis_report_exporter import plan_cause_calls
+    from backend.reporting.analysis_report_exporter import build_analysis_preflight, plan_cause_calls
 
     client, db, sid, papers, reports, _manager = api_report_jobs_personal_api
     session = db.sessions.get_grading_session(sid)
@@ -504,6 +541,22 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
     data = assemble_cause_data(db, sid)
     q1 = next(source for source in build_cause_inputs(data) if source["question_id"] == "Q1")
     assert q1["evidence"][0]["student_answer"] == "5"
+    standalone = plan_cause_calls(db, sid, reports_dir=reports, retry_failed=False)
+    preflight = client.get(
+        f"/api/sessions/{sid}/reports/analysis-preflight",
+        params={"report_type": "personal_analysis_html"},
+    )
+    assert preflight.status_code == 200
+    assert standalone["estimated_tokens"] > 0
+    estimate = preflight.json()
+    scoped_estimate = build_analysis_preflight(
+        db, sid, "personal_analysis_html", reports_dir=reports,
+        prepared_data=replace(data, students=[]),
+    )
+    assert scoped_estimate["call_count"] == 0
+    for field in ("call_count", "total_questions", "estimated_tokens"):
+        assert estimate[f"cause_{field}"] == standalone[field]
+        assert scoped_estimate[f"cause_{field}"] == standalone[field]
     previous_reason, new_reason = "TEST-原有错法", "TEST-新错法"
     def payload(reason):
         return {"groups": [{
@@ -713,5 +766,9 @@ def test_bad_primary_file_can_show_legacy_body_without_repairing_either_file(tmp
     saved = store.load(7, 11)
     assert saved['narrative'] == narratives[11] and saved['read_error']
     assert resolve_result_state(saved, 'personal_report')['status'] == 'current'
+    batch = dict(store.iter_entries(7, (11, 22, 99)))
+    assert batch[11] == saved
+    assert batch[22]['narrative'] == narratives[22]
+    assert 99 not in batch
     assert store.list(7)[11]['narrative'] == narratives[11]
     assert report_results__tree_contents(reports) == before

@@ -7,24 +7,32 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import argparse
 import copy
 import socket
-import subprocess
 import sys
 import threading
 import time
 import webbrowser
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from subprocess import SubprocessError
 from typing import Any
 
-from backend.api.frontend import FrontendDistributionError, validate_frontend_dist
+from backend.ops.lock import OpsLockBusy, OpsOperationLock
 from backend.schema_migrations import (
     SchemaMigrationRequired,
     SchemaVersionError,
     ensure_application_schema,
 )
 from path_manager import get_path_manager
+from tools.ensure_frontend import ensure_frontend, validate_prepared_application
+from update_tools.application_build import (
+    PROGRAM_STATE_DIR,
+    ApplicationBuildError,
+    ProgramUpdatePending,
+    require_no_pending_update,
+)
 
 LOOPBACK_HOST = "127.0.0.1"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _port(value: str) -> int:
@@ -69,40 +77,21 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--startup-checks",
         action="store_true",
-        help="run the pre-launch checks in this process, in the original order",
+        help="check the port, build the frontend if needed, and prepare storage before startup",
     )
     parser.add_argument("--no-browser", action="store_true")
     return parser
 
 
-# --startup-checks 各步退出码：运行.bat 依此跳到各自的报错标签。
-EXIT_FRONTEND_BUILD = 10
+# 运行.bat 依退出码显示对应的处理方法。
 EXIT_PORT_IN_USE = 11
 EXIT_TAXONOMY_STORAGE = 12
 EXIT_FRONTEND_DIST = 13
 EXIT_OFFLINE_OPS = 14
+EXIT_UPDATE_PENDING = 15
 
 
-def _run_startup_checks(args: argparse.Namespace, paths: Any) -> int | None:
-    """同一进程内按运行.bat 原顺序执行全部启动前步骤；失败返回退出码。"""
-    project_root = Path(paths.project_root)
-    frontend_dir = project_root / "frontend"
-    # 打包出的工作机没有 frontend/package.json：与运行.bat 相同，跳过构建检查。
-    if (frontend_dir / "package.json").is_file():
-        try:
-            from tools.ensure_frontend import ensure_frontend
-
-            ensure_frontend(project_root)
-        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-            print(f"Frontend preparation failed: {exc}", file=sys.stderr)
-            return EXIT_FRONTEND_BUILD
-    client = socket.socket()
-    try:
-        client.settimeout(0.75)
-        if client.connect_ex((args.host, int(args.port))) == 0:
-            return EXIT_PORT_IN_USE
-    finally:
-        client.close()
+def _run_startup_checks(paths: Any) -> int | None:
     try:
         from backend.startup_storage_preflight import (
             TaxonomyStoragePreflightError,
@@ -118,10 +107,6 @@ def _run_startup_checks(args: argparse.Namespace, paths: Any) -> int | None:
         print(f"Location: {exc.state_path}", file=sys.stderr)
         print(f"Reason: {exc.user_message}", file=sys.stderr)
         return EXIT_TAXONOMY_STORAGE
-    try:
-        validate_frontend_dist(frontend_dir / "dist")
-    except FrontendDistributionError:
-        return EXIT_FRONTEND_DIST
     # 受保护操作会替换数据库文件，必须在任何打开数据库的动作之前完成。
     try:
         from backend.ops.offline import apply_pending_operation
@@ -136,25 +121,52 @@ def _run_startup_checks(args: argparse.Namespace, paths: Any) -> int | None:
     return None
 
 
+def _check_prepared_application(args: argparse.Namespace) -> int:
+    try:
+        if args.startup_checks and not args.check_frontend:
+            require_no_pending_update(PROJECT_ROOT)
+            with socket.socket() as client:
+                client.settimeout(0.75)
+                if client.connect_ex((args.host, args.port)) == 0:
+                    return EXIT_PORT_IN_USE
+            ensure_frontend(PROJECT_ROOT)
+        else:
+            validate_prepared_application(PROJECT_ROOT)
+    except ProgramUpdatePending as exc:
+        print(exc, file=sys.stderr)
+        return EXIT_UPDATE_PENDING
+    except (ApplicationBuildError, OSError, SubprocessError) as exc:
+        print(exc, file=sys.stderr)
+        if (PROJECT_ROOT / "frontend" / "package.json").is_file():
+            print("请按上方提示处理后，再双击 运行.bat。", file=sys.stderr)
+        else:
+            print("请使用同一次构建的完整工作机包或原更新包回退。", file=sys.stderr)
+        return EXIT_FRONTEND_DIST
+    return 0
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
+    if args.check_frontend:
+        code = _check_prepared_application(args)
+        if code == 0:
+            print("程序与前端成品配套检查通过。")
+        return code
+    try:
+        with OpsOperationLock(PROJECT_ROOT / PROGRAM_STATE_DIR, timeout_seconds=0).acquire():
+            code = _check_prepared_application(args)
+            return code or _serve(args)
+    except OpsLockBusy:
+        print("系统、前端构建或更新正在运行。请等当前操作结束。", file=sys.stderr)
+        return EXIT_PORT_IN_USE
+
+
+def _serve(args: argparse.Namespace) -> int:
     paths = get_path_manager()
     if args.startup_checks:
-        check_code = _run_startup_checks(args, paths)
+        check_code = _run_startup_checks(paths)
         if check_code is not None:
             return check_code
-    try:
-        validate_frontend_dist(paths.project_root / "frontend" / "dist")
-    except FrontendDistributionError:
-        print(
-            "前端文件缺失：请重新解压完整工作机包，"
-            "确认 frontend/dist 目录完整后重试。",
-            file=sys.stderr,
-        )
-        return 2
-    if args.check_frontend:
-        print("前端文件检查通过。")
-        return 0
     try:
         ensure_application_schema(paths)
     except SchemaMigrationRequired as exc:

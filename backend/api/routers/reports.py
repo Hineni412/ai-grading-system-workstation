@@ -121,7 +121,7 @@ def get_personal_report_shot(session_id: int, student_id: int, shot_key: str,
     root = infer_data_root(db.db_path)
     if originals_state(root, session_id) in {"clearing", "cleared"}:
         raise ApiError(410, "session_originals_unavailable", "原卷已释放，无法显示作答图；分数与批语不受影响")
-    context = personal_render_context(db, session_id)
+    context = personal_render_context(db, session_id, student_scope_id=student_id)
     student = next((s for s in context["data"].students if s.student_id == student_id), None)
     if student is None:
         raise ApiError(404, "personal_report_shot_not_found", "没有这张作答图")
@@ -188,21 +188,21 @@ def export_session_report(
     reports_dir: Path = Depends(get_reports_dir),
 ) -> JobResponse:
     _require_session(db.sessions, session_id)
-    has_results = bool(db.results.get_session_results(int(session_id)))
-    has_teacher_locks = bool(
-        db.reviews.list_teacher_score_locks(int(session_id))
-    )
-    has_saved_reports = False
-    if request is not None and request.report_type in ANALYSIS_REPORT_TYPES:
-        from backend.report_results import PersonalReportStore
-        entries = PersonalReportStore(reports_dir).list(session_id)
-        has_saved_reports = any(isinstance(entry.get('narrative'), dict) for entry in entries.values())
-    if request is not None and not has_results and not has_teacher_locks and not has_saved_reports:
-        raise ApiError(
-            409,
-            "report_results_missing",
-            "The exam has no grading results to export",
-        )
+    if request is not None and not db.results.has_exportable_results(session_id):
+        has_saved_reports = False
+        if request.report_type in ANALYSIS_REPORT_TYPES:
+            from backend.report_results import PersonalReportStore
+
+            has_saved_reports = any(
+                isinstance(entry.get("narrative"), dict)
+                for _student_id, entry in PersonalReportStore(reports_dir).iter_entries(session_id)
+            )
+        if not has_saved_reports:
+            raise ApiError(
+                409,
+                "report_results_missing",
+                "The exam has no grading results to export",
+            )
     try:
         if request is None:
             job = manager.submit("report_export", {"session_id": int(session_id)})
@@ -650,10 +650,7 @@ def submit_report_pipeline(
 ) -> JobResponse:
     """手动触发「AI 整理」：补齐缺失、失败或显式需要更新的内容；复用进行中任务。"""
     _require_session(db.sessions, session_id)
-    has_results = bool(db.results.get_session_results(int(session_id))) or bool(
-        db.reviews.list_teacher_score_locks(int(session_id))
-    )
-    if not has_results:
+    if not db.results.has_exportable_results(session_id):
         raise ApiError(
             409,
             "report_results_missing",

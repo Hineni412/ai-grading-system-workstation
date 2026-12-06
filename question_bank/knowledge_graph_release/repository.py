@@ -5,16 +5,14 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from backend.performance.metrics import instrument_sqlite_connection
 from question_bank.database.schema import connect
-from question_bank.stored_json import (
-    encode_stored_json,
-    load_stored_json,
-    stored_json_text,
-)
+from question_bank.stored_json import encode_stored_json, load_stored_json
 from question_bank.knowledge_graph_release.contracts import (
     KnowledgeGraphRelease,
     KnowledgeGraphReleaseError,
@@ -424,16 +422,19 @@ def rollback_release(
     )
 
 
-def active_release_id(db_path: Path) -> str | None:
-    with connect(Path(db_path)) as connection:
+def active_release_id(
+    db_path: Path, *, external_connection: sqlite3.Connection | None = None,
+) -> str | None:
+    with connect(Path(db_path), external_connection=external_connection) as connection:
         return _active_release_id(connection)
 
 
 def load_active_release(db_path: Path) -> KnowledgeGraphRelease | None:
     """Read the immutable payload for the currently active release, if any."""
 
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     try:
-        with connect(Path(db_path)) as connection:
+        with closing(instrument_sqlite_connection(sqlite3.connect(uri, uri=True))) as connection:
             row = connection.execute(
                 """
                 SELECT release_id, content_hash, payload_json
@@ -445,10 +446,11 @@ def load_active_release(db_path: Path) -> KnowledgeGraphRelease | None:
         return None
     if row is None:
         return None
+    release_id, content_hash, payload_json = row
     return cached_release_from_json(
-        stored_json_text(row["payload_json"]),
-        release_id=str(row["release_id"]),
-        content_hash=str(row["content_hash"]),
+        payload_json,
+        release_id=str(release_id),
+        content_hash=str(content_hash),
     )
 
 
@@ -1288,7 +1290,7 @@ def _active_release_id(connection: sqlite3.Connection) -> str | None:
     row = connection.execute(
         "SELECT release_id FROM knowledge_graph_releases WHERE status = 'active'"
     ).fetchone()
-    return None if row is None else str(row["release_id"])
+    return None if row is None else str(row[0])
 
 
 def _required(value: object, label: str) -> str:

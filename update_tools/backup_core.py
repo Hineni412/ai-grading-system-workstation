@@ -9,7 +9,6 @@ import logging
 import json
 import os
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -433,30 +432,33 @@ def create_backup(
     # 创建 zip
     logger.info("开始备份: %s (原因: %s)", zip_name, reason)
     from backend.files.storage_ledger import track_storage_paths
+    from backend.ops.incremental import complete_staged_backup
+
     with track_storage_paths(pm.data_root, zip_path), ExitStack() as storage_lifecycle:
         try:
-            with tempfile.TemporaryDirectory(prefix="ordinary-backup-") as temp_value:
-                snapshot_root = Path(temp_value)
-                storage_lifecycle.enter_context(track_storage_paths(pm.data_root, snapshot_root))
-                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-                    for index, (abs_path, arcname) in enumerate(files_to_add):
-                        try:
-                            source = abs_path
-                            if abs_path.suffix.casefold() == ".db":
-                                source = snapshot_root / f"{index}.db"
-                                with closing(sqlite3.connect(abs_path.resolve().as_uri() + "?mode=ro", uri=True)) as current, closing(
-                                    sqlite3.connect(source)
-                                ) as snapshot:
-                                    current.backup(snapshot)
-                            zf.write(source, arcname)
-                        except Exception as exc:
-                            logger.warning("跳过文件 %s: %s", arcname, exc)
-                            result["skipped"].append(f"{arcname} (写入失败: {exc})")
-
-            from backend.ops.incremental import materialized_backup
-            with materialized_backup(zip_path, backups_dir=backup_dir) as complete:
-                if complete != zip_path:
-                    shutil.copyfile(complete, zip_path)
+            with tempfile.TemporaryDirectory(dir=backup_dir, prefix=".ordinary-backup-") as temporary:
+                working = Path(temporary)
+                staged = working / "backup.zip"
+                storage_lifecycle.enter_context(track_storage_paths(pm.data_root, working))
+                with tempfile.TemporaryDirectory(prefix="backup-db-") as temp_value:
+                    snapshot_root = Path(temp_value)
+                    storage_lifecycle.enter_context(track_storage_paths(pm.data_root, snapshot_root))
+                    with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                        for index, (abs_path, arcname) in enumerate(files_to_add):
+                            try:
+                                source = abs_path
+                                if abs_path.suffix.casefold() == ".db":
+                                    source = snapshot_root / f"{index}.db"
+                                    with closing(sqlite3.connect(abs_path.resolve().as_uri() + "?mode=ro", uri=True)) as current, closing(
+                                        sqlite3.connect(source)
+                                    ) as snapshot:
+                                        current.backup(snapshot)
+                                zf.write(source, arcname)
+                            except Exception as exc:
+                                logger.warning("跳过文件 %s: %s", arcname, exc)
+                                result["skipped"].append(f"{arcname} (写入失败: {exc})")
+                complete_staged_backup(staged, backups_dir=backup_dir, working=working)
+                os.replace(staged, zip_path)
             result["zip_path"] = str(zip_path)
             zip_size = zip_path.stat().st_size
             logger.info(
@@ -466,12 +468,6 @@ def create_backup(
         except Exception as exc:
             result["error"] = f"创建 zip 文件失败: {exc}"
             logger.error(result["error"])
-            # 清理失败的 zip 文件后，才登记本次文件生命周期。
-            if zip_path.exists():
-                try:
-                    zip_path.unlink()
-                except OSError:
-                    pass
 
     return result
 

@@ -44,6 +44,8 @@ build/
 node_modules/
 .pnpm-store/
 frontend/dist/
+/.app-build.json
+/.program-state/
 frontend/coverage/
 frontend/playwright-report/
 frontend/test-results/

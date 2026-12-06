@@ -26,7 +26,7 @@ from question_bank.database.schema import connect
 from question_bank.services.intake_classification import (
     POINT_KNOWLEDGE_RULES, overly_broad_calculation, valid_no_match_reason,
 )
-from question_bank.knowledge_graph_release.repository import load_active_release
+from question_bank.knowledge_graph_release.repository import active_release_id, load_active_release
 from question_bank.solution_evidence.knowledge_links import (
     LINK_JOB_KIND,
     carry_forward_effective_links,
@@ -36,6 +36,7 @@ from question_bank.solution_evidence.knowledge_links import (
     constrain_skill_links as _constrain_skill_links,
     reviewed_skill_points,
 )
+from question_bank.solution_evidence.link_storage import delete_own_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 from question_bank.solution_evidence.contracts import requires_key_step
 from question_bank.taxonomy.governance import TaxonomyGovernance
@@ -438,7 +439,8 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
             gateway.reused_saved_response = True
         elif legacy:
             output = legacy
-            archive.receive(operation_id, operation_id, raw_text=output, model_name=service.model, usage={}, latency_ms=0)
+            archive.receive(operation_id, operation_id, raw_text=output, model_name=service.model,
+                            usage={}, latency_ms=0, include_input=False)
             gateway.reused_saved_response = True
         else:
             from backend.llm.transport import LLMProtocolAdapter
@@ -489,7 +491,8 @@ def build_knowledge_link_gateway(service: Any, *, data_root: Path,
             output = str(getattr(response, 'output_text', '') or '')
             record = archive.receive(operation_id, operation_id, raw_text=output, provider_response=response,
                             model_name=str(getattr(response, 'model', '') or service.model),
-                            usage=usage_fields(response), latency_ms=int((perf_counter() - started) * 1000))
+                            usage=usage_fields(response), latency_ms=int((perf_counter() - started) * 1000),
+                            include_input=False)
         gateway.response_received = True
         if record and archive.incomplete(record):
             raise ValueError(record.get('strict_output_error') or '关联返回不完整。')
@@ -686,7 +689,7 @@ def _run_knowledge_link_job(
         profiles = load_profiles(db_path, ids, connection=connection,
             data_root=data_root, question_inputs=inputs, verify_source=True)
         protected = {str(row[0]) for row in connection.execute(
-            "SELECT DISTINCT evidence_version_id FROM evidence_point_knowledge_links WHERE source_kind='teacher'")
+            "SELECT DISTINCT evidence_version_id FROM own_evidence_point_knowledge_links WHERE source_kind='teacher'")
         } if mode in {'missing_skills', 'missing_knowledge', 'missing_links'} else set()
     for qid, profile in profiles.items():
         if not profile.get('available'):
@@ -1039,12 +1042,11 @@ def _run_knowledge_link_job(
                 current_profile = load_profiles(
                     db_path, [item['question_id']], connection=connection,
                     data_root=data_root, verify_source=True).get(item['question_id'], {})
-                active_now = load_active_release(db_path)
                 if (not current_profile.get('available')
                         or current_profile['evidence_version_id'] != item['evidence_version_id']
-                        or active_now is None or active_now.release_id != release_id
+                        or active_release_id(db_path, external_connection=connection) != release_id
                         or connection.execute(
-                            "SELECT 1 FROM evidence_point_knowledge_links "
+                            "SELECT 1 FROM own_evidence_point_knowledge_links "
                             "WHERE evidence_version_id=? AND source_kind='teacher'",
                             (item['evidence_version_id'],)).fetchone()):
                     return False
@@ -1735,10 +1737,9 @@ def _run_knowledge_link_job(
                     if mode == 'missing_links':
                         profile_now = load_profiles(db_path, [question_id], connection=connection,
                             data_root=data_root, verify_source=True).get(question_id, {})
-                        active_now = load_active_release(db_path)
                         if (not profile_now.get('available') or profile_now['evidence_version_id'] != item['evidence_version_id']
-                                or active_now is None or active_now.release_id != release_id
-                                or connection.execute("SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher'",
+                                or active_release_id(db_path, external_connection=connection) != release_id
+                                or connection.execute("SELECT 1 FROM own_evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher'",
                                                       (item['evidence_version_id'],)).fetchone()):
                             continue
                         effective = load_point_links(db_path, [item['evidence_version_id']], release_id,
@@ -1764,14 +1765,13 @@ def _run_knowledge_link_job(
                                 merged.setdefault((link['stable_key'], link['role']), link)
                             point['links'] = list(merged.values())
                             point['source_kind'] = kind
-                            connection.execute("DELETE FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=? AND evidence_point_id=? AND source_kind=?",
-                                (item['evidence_version_id'], release_id, point['evidence_point_id'], kind))
+                            delete_own_links(connection, item['evidence_version_id'], release_id,
+                                             point_id=point['evidence_point_id'], source_kind=kind)
                     if mode == 'missing_knowledge':
                         current_profile = load_profiles(db_path, [question_id], connection=connection, data_root=data_root, verify_source=True).get(question_id, {})
-                        active_now = load_active_release(db_path)
                         if (not current_profile.get('available') or current_profile['evidence_version_id'] != item['evidence_version_id']
-                                or active_now is None or active_now.release_id != release_id
-                                or connection.execute("SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher'", (item['evidence_version_id'],)).fetchone()):
+                                or active_release_id(db_path, external_connection=connection) != release_id
+                                or connection.execute("SELECT 1 FROM own_evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher'", (item['evidence_version_id'],)).fetchone()):
                             continue
                         effective = load_point_links(db_path, [item['evidence_version_id']], release_id, connection=connection).get(item['evidence_version_id'], {})
                         selected_points = []
@@ -1794,10 +1794,9 @@ def _run_knowledge_link_job(
                             skip_points=())
                     if mode == 'missing_skills':
                         current = load_profiles(db_path, [question_id], connection=connection, data_root=data_root, verify_source=True).get(question_id, {})
-                        active_now = load_active_release(db_path)
                         if (not current.get('available') or current['evidence_version_id'] != item['evidence_version_id']
-                            or active_now is None or active_now.release_id != release_id
-                            or connection.execute("SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher'", (item['evidence_version_id'],)).fetchone()):
+                            or active_release_id(db_path, external_connection=connection) != release_id
+                            or connection.execute("SELECT 1 FROM own_evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher'", (item['evidence_version_id'],)).fetchone()):
                             continue
                         covered_now = {str(row[0]) for row in connection.execute(
                             "SELECT evidence_point_id FROM effective_evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=? AND role='direct' AND resolution_status='resolved' AND stable_key LIKE 'sk_%' AND weight>0",
@@ -1817,8 +1816,8 @@ def _run_knowledge_link_job(
                             skip_points={point['evidence_point_id'] for point in points_to_write},
                         )
                         for point in points_to_write:
-                            connection.execute("DELETE FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=? AND evidence_point_id=? AND source_kind=?",
-                                (item['evidence_version_id'], release_id, point['evidence_point_id'], LINK_JOB_KIND))
+                            delete_own_links(connection, item['evidence_version_id'], release_id,
+                                             point_id=point['evidence_point_id'], source_kind=LINK_JOB_KIND)
                     if mode == 'missing_only':
                         summary["links_carried_forward"] = int(summary["links_carried_forward"]) + carry_forward_effective_links(
                             connection,

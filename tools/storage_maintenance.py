@@ -352,18 +352,54 @@ def main() -> int:
     parser.add_argument("--obsolete-derived", action="store_true", help="Preview retired derived files only")
     parser.add_argument("--apply-obsolete", action="store_true")
     parser.add_argument("--pages-session", type=int)
-    parser.add_argument("--backup", help="Existing original-image backup filename")
+    parser.add_argument("--backup", help="ZIP backup filename under the data root's backups directory")
     parser.add_argument("--apply-pages", action="store_true")
     parser.add_argument("--restore-pages", action="store_true")
     parser.add_argument("--finalize-pages-session", type=int)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--ops-state-dir", type=Path)
     parser.add_argument("--storage-ledger", action="store_true", help="Preview offline file-statistics initialization")
+    assistant = parser.add_mutually_exclusive_group()
+    assistant.add_argument("--assistant-images", action="store_true",
+                           help="Preview shared storage for closed assistant tasks. Stop the app and broker before --apply.")
+    assistant.add_argument("--restore-assistant-images", action="store_true",
+                           help="Restore original assistant prompts and images offline from a verified backup")
     parser.add_argument("--data-root", type=Path, help="Explicit data root for this maintenance operation")
     args = parser.parse_args()
 
     project_root = Path(args.root).resolve()
     data_root = args.data_root.resolve() if args.data_root else project_root / "user_data"
+    if args.assistant_images or args.restore_assistant_images:
+        import json
+        from contextlib import nullcontext
+        from zipfile import BadZipFile
+        from backend.ops.lock import OpsOperationLock
+        from path_manager import PathManager
+        from tools.assistant_image_maintenance import maintain_assistant_images
+        from update_tools.application_build import PROGRAM_STATE_DIR
+        if (args.storage_ledger or args.obsolete_derived or args.apply_obsolete or args.apply_hardlinks
+                or args.apply_archives or args.apply_pages or args.restore_pages
+                or args.pages_session is not None or args.finalize_pages_session is not None):
+            parser.error("assistant image maintenance must be run separately")
+        if (args.restore_assistant_images and not args.apply) or (args.apply and not args.backup):
+            parser.error("offline assistant image writes need --apply and --backup NAME.zip")
+        try:
+            paths = PathManager(project_root=project_root)
+            data_root = args.data_root.resolve() if args.data_root else paths.data_root.resolve()
+            ops_state_dir = args.ops_state_dir
+            write_lock = nullcontext()
+            if data_root == paths.data_root.resolve():
+                ops_state_dir = ops_state_dir or paths.ops_state_dir
+                if args.apply:
+                    write_lock = OpsOperationLock(project_root / PROGRAM_STATE_DIR, timeout_seconds=0).acquire()
+            with write_lock:
+                result = maintain_assistant_images(data_root, apply=args.apply, restore=args.restore_assistant_images,
+                                                   backup_name=args.backup, ops_state_dir=ops_state_dir)
+        except (OSError, ValueError, RuntimeError, BadZipFile, KeyError, TypeError) as exc:
+            result = {"status": "failed", "error_type": type(exc).__name__,
+                      "recovery": "保留备份，核对原因后使用同一份有效 ZIP 重试或恢复。"}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["status"] != "failed" else 1
     if args.storage_ledger:
         import json
         try:

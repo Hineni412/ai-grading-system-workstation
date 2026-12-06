@@ -1,28 +1,51 @@
-"""Bounded pickle-bytes result caches with single-flight computation.
+"""Bounded result caches with isolated reads and single-flight computation.
 
 Values are pickled on store and unpickled on every hit, so callers can never
 mutate a shared cached object in either direction.  While one caller computes
 a key, concurrent callers wait on the flight and share the result instead of
 duplicating the work (used by the overview/graph/assistant caches and the
-background refresher).
+background refresher). Large compressible snapshots use compact pickle bytes.
 """
 
 from __future__ import annotations
 
 import pickle
 import threading
+import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 
-class _Flight:
-    __slots__ = ("event", "error", "payload")
+_COMPRESS_AT_BYTES = 128 * 1024
 
-    def __init__(self) -> None:
+
+@dataclass(frozen=True, slots=True)
+class _VersionedKey:
+    scope: Any
+    version: Any
+
+
+@dataclass(frozen=True, slots=True)
+class _Payload:
+    data: bytes
+    raw_size: int
+
+    def load(self) -> Any:
+        if len(self.data) < self.raw_size:
+            return pickle.loads(zlib.decompress(self.data, bufsize=self.raw_size))
+        return pickle.loads(self.data)
+
+
+class _Flight:
+    __slots__ = ("event", "error", "payload", "order")
+
+    def __init__(self, order: int) -> None:
         self.event = threading.Event()
         self.error: BaseException | None = None
-        self.payload: bytes | None = None
+        self.payload: _Payload | None = None
+        self.order = order
 
 
 class ResultCache:
@@ -30,70 +53,101 @@ class ResultCache:
         self._limit = max(1, int(limit))
         self._max_bytes = None if max_bytes is None else max(0, int(max_bytes))
         self._bytes = 0
-        self._entries: OrderedDict[Any, bytes] = OrderedDict()
+        self._entries: OrderedDict[Any, _Payload] = OrderedDict()
+        self._versions: dict[Any, tuple[_VersionedKey, int]] = {}
+        self._flight_order = 0
         self._flights: dict[Any, _Flight] = {}
         self._lock = threading.Lock()
 
     def get_or_compute(self, key: Any, compute: Callable[[], Any]) -> Any:
-        while True:
-            with self._lock:
-                cached = self._entries.get(key)
-                if cached is not None:
-                    self._entries.move_to_end(key)
-                else:
-                    flight = self._flights.get(key)
-                    owner = flight is None
-                    if owner:
-                        flight = _Flight()
-                        self._flights[key] = flight
+        with self._lock:
+            cached = self._entries.get(key)
             if cached is not None:
-                return pickle.loads(cached)
-            if not owner:
-                flight.event.wait()
-                if flight.error is not None:
-                    raise flight.error
-                # An oversized or subsequently evicted value still serves the
-                # callers already waiting for this flight, each independently.
-                return pickle.loads(flight.payload)
-            try:
-                result = compute()
-                payload = pickle.dumps(result, pickle.HIGHEST_PROTOCOL)
-            except BaseException as exc:
-                with self._lock:
-                    if self._flights.get(key) is flight:
-                        del self._flights[key]
-                        flight.error = exc
-                        flight.event.set()
-                raise
+                self._entries.move_to_end(key)
+            else:
+                flight = self._flights.get(key)
+                owner = flight is None
+                if owner:
+                    self._flight_order += 1
+                    flight = _Flight(self._flight_order)
+                    self._flights[key] = flight
+        if cached is not None:
+            return cached.load()
+        if not owner:
+            flight.event.wait()
+            if flight.error is not None:
+                raise flight.error
+            # Callers already waiting for this flight can also read an oversized value.
+            return flight.payload.load()
+
+        try:
+            result = compute()
+            # The versioned read helper returns a missing stamp if its source changed.
+            retain = not isinstance(key, _VersionedKey) or result[1] is not None
+            payload = self._encode(result, allow_compression=retain)
             with self._lock:
-                self._store(key, payload)
+                if retain:
+                    self._store(key, payload, flight.order)
                 if self._flights.get(key) is flight:
                     del self._flights[key]
                     flight.payload = payload
                     flight.event.set()
             return result
+        except BaseException as exc:
+            with self._lock:
+                if self._flights.get(key) is flight:
+                    del self._flights[key]
+                    flight.error = exc
+                    flight.event.set()
+            raise
 
     def put(self, key: Any, value: Any) -> None:
-        payload = pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
+        payload = self._encode(value)
         with self._lock:
             self._store(key, payload)
 
-    def _store(self, key: Any, payload: bytes) -> None:
-        """Called under the lock; the budget measures retained pickle bytes."""
+    def _encode(self, value: Any, *, allow_compression: bool = True) -> _Payload:
+        raw = pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
+        size = len(raw)
+        if (allow_compression and size >= _COMPRESS_AT_BYTES
+                and (self._max_bytes is None or size <= self._max_bytes)):
+            packed = zlib.compress(raw, level=1)
+            if len(packed) <= size // 2:
+                return _Payload(packed, size)
+        return _Payload(raw, size)
+
+    def _drop(self, key: Any) -> None:
         previous = self._entries.pop(key, None)
         if previous is not None:
-            self._bytes -= len(previous)
-        if self._max_bytes is not None and len(payload) > self._max_bytes:
+            self._bytes -= len(previous.data)
+            if isinstance(key, _VersionedKey):
+                self._versions.pop(key.scope, None)
+
+    def _store(self, key: Any, payload: _Payload, order: int = 0) -> None:
+        """Called under the lock. The budget covers retained bytes and caps each raw value."""
+        if isinstance(key, _VersionedKey):
+            previous = self._versions.get(key.scope)
+            if previous is not None:
+                previous_key, previous_order = previous
+                if previous_order > order:
+                    return
+                self._drop(previous_key)
+        else:
+            self._drop(key)
+        if self._max_bytes is not None and payload.raw_size > self._max_bytes:
             return
         self._entries[key] = payload
-        self._bytes += len(payload)
+        if isinstance(key, _VersionedKey):
+            self._versions[key.scope] = key, order
+        self._bytes += len(payload.data)
         while (len(self._entries) > self._limit
                or self._max_bytes is not None and self._bytes > self._max_bytes):
-            self._bytes -= len(self._entries.popitem(last=False)[1])
+            self._drop(next(iter(self._entries)))
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._versions.clear()
             self._bytes = 0
 
 
@@ -109,8 +163,8 @@ def get_or_compute_versioned(
     belongs to this flight key, so another check before computing is redundant.
     The value is only reused when the final reading agrees and the caller matches
     the token under which it was stored.  A ``None`` token (or any token
-    failure) bypasses the cache entirely.  Token changes create a fresh
-    entry under the extended key rather than mutating the old one.
+    failure) bypasses the cache entirely. A validated replacement releases the
+    previous cached version for the same key.
     """
     try:
         current = token()
@@ -118,7 +172,7 @@ def get_or_compute_versioned(
         return compute()
     if current is None:
         return compute()
-    entry_key = (key, current)
+    entry_key = _VersionedKey(key, current)
     try:
         hash(entry_key)
     except Exception:

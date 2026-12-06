@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from functools import cached_property, lru_cache
 from typing import Any
 
 from backend.question_id_contract import (
@@ -37,13 +37,6 @@ def is_objective_detail(detail: Any, metadata_item: Mapping | None = None) -> bo
         except json.JSONDecodeError:
             knowledge_ids = None
     return isinstance(knowledge_ids, list) and knowledge_ids == ["OBJECTIVE"]
-
-
-@dataclass(frozen=True)
-class _ExpectedQuestion:
-    question_id: str
-    major_question_id: str
-    max_score: float | None
 
 
 def merge_detail_metadata(previous: Any, incoming: Any, replaced_question_ids: list[str]) -> dict:
@@ -159,106 +152,106 @@ def _combined_number(value: Any) -> float:
     return number if math.isfinite(number) else 0.0
 
 
+class GradingCompletenessChecker:
+    """用一份评分标准校验同场成绩，已有完整性记录优先。"""
+
+    def __init__(self, rubric: dict[str, Any] | None) -> None:
+        self._rubric = rubric
+
+    @cached_property
+    def _question_lookup(self) -> tuple[QuestionIdCatalog, dict[str, float | None], Callable[[str], str | None]]:
+        normalized = canonicalize_question_document(self._rubric if self._rubric is not None else {})
+        catalog = QuestionIdCatalog.from_document(normalized)
+        scores = _rubric_detail_scores(normalized)
+        resolve_detail = lru_cache(maxsize=max(32, 2 * len(scores)))(catalog.resolve_detail)
+        return catalog, scores, resolve_detail
+
+    def resolve(self, raw_json: Any, details: list[Any] | None = None) -> dict[str, Any] | None:
+        parsed = safe_json_loads(raw_json)
+        saved = _saved_grading_completeness(raw_json, parsed)
+        if saved is not None:
+            return saved
+        if isinstance(self._rubric, dict):
+            audit = self.audit(
+                details or [],
+                combined_scores=parsed.get("combined_scores") if isinstance(parsed, dict) else None,
+            )
+            return audit if audit["status"] == "complete" else _normalized_completeness_dict(audit)
+        if isinstance(parsed, dict):
+            return _legacy_fallback_completeness(parsed.get("hybrid_batch_fallback"), self._rubric or {})
+        return None
+
+    def audit(self, details: list[Any], *, combined_scores: Mapping | None = None) -> dict[str, Any]:
+        catalog, scores, resolve_detail = self._question_lookup
+        # 合并给分只记组总分，组内成员不写明细行，也不算缺失。
+        combined_covered: set[str] = set()
+        if isinstance(combined_scores, Mapping):
+            for entry in combined_scores.values():
+                if not isinstance(entry, Mapping):
+                    continue
+                for raw_member in entry.get("question_ids") or []:
+                    member = str(raw_member or "").strip()
+                    if member:
+                        combined_covered.add(resolve_detail(member) or member)
+
+        seen: set[str] = set()
+        duplicates: dict[str, None] = {}
+        unexpected: dict[str, None] = {}
+        score_out_of_range: list[dict[str, Any]] = []
+        for detail in details if isinstance(details, list) else []:
+            raw_question_id = str(_detail_value(detail, "question_id") or "").strip()
+            canonical = resolve_detail(raw_question_id)
+            expected_id = canonical if canonical is not None and canonical in scores else None
+            seen_key = canonical or raw_question_id
+            reported_question_id = expected_id or raw_question_id
+
+            if seen_key in seen:
+                duplicates[reported_question_id] = None
+            seen.add(seen_key)
+            if expected_id is None:
+                unexpected[reported_question_id] = None
+
+            score_awarded = _detail_value(detail, "score_awarded")
+            score_issue = _score_issue(reported_question_id, score_awarded, scores.get(expected_id or ""))
+            if score_issue is not None:
+                score_out_of_range.append(score_issue)
+
+        missing_question_ids = [qid for qid in scores if qid not in seen and qid not in combined_covered]
+        if duplicates or unexpected or score_out_of_range:
+            status = "invalid"
+        elif missing_question_ids:
+            status = "incomplete"
+        else:
+            status = "complete"
+
+        issue_question_ids = [
+            *missing_question_ids,
+            *duplicates,
+            *unexpected,
+            *(str(item.get("question_id") or "") for item in score_out_of_range),
+        ]
+        affected = {
+            major_id
+            for question_id in issue_question_ids
+            if (major_id := catalog.parent_for(question_id)) is not None
+        }
+        return {
+            "status": status,
+            "missing_question_ids": missing_question_ids,
+            "duplicate_question_ids": list(duplicates),
+            "unexpected_question_ids": list(unexpected),
+            "score_out_of_range": score_out_of_range,
+            "affected_major_question_ids": [major_id for major_id in catalog.parent_ids if major_id in affected],
+        }
+
+
 def audit_grading_details(
     rubric: dict,
     details: list[Any],
     *,
     combined_scores: Mapping | None = None,
 ) -> dict:
-    normalized_rubric = canonicalize_question_document(rubric)
-    catalog = QuestionIdCatalog.from_document(normalized_rubric)
-    expected = _expected_questions(normalized_rubric)
-    expected_by_question_id = {
-        item.question_id: item
-        for item in expected
-    }
-    # 合并给分只记组总分，组内成员不写明细行，也不算缺失。
-    combined_covered: set[str] = set()
-    if isinstance(combined_scores, Mapping):
-        for entry in combined_scores.values():
-            if not isinstance(entry, Mapping):
-                continue
-            for raw_member in entry.get("question_ids") or []:
-                member = str(raw_member or "").strip()
-                if member:
-                    combined_covered.add(
-                        catalog.resolve_detail(member) or member
-                    )
-    seen_counts: dict[str, int] = {}
-    duplicate_question_ids: list[str] = []
-    duplicate_seen: set[str] = set()
-    unexpected_question_ids: list[str] = []
-    unexpected_seen: set[str] = set()
-    score_out_of_range: list[dict[str, Any]] = []
-
-    for detail in details if isinstance(details, list) else []:
-        raw_question_id = str(_detail_value(detail, "question_id") or "").strip()
-        canonical = catalog.resolve_detail(raw_question_id)
-        expected_item = expected_by_question_id.get(canonical or "")
-        reported_question_id = expected_item.question_id if expected_item else raw_question_id
-
-        seen_key = canonical or raw_question_id
-        seen_counts[seen_key] = seen_counts.get(seen_key, 0) + 1
-        if seen_counts[seen_key] > 1 and reported_question_id not in duplicate_seen:
-            duplicate_seen.add(reported_question_id)
-            duplicate_question_ids.append(reported_question_id)
-
-        if expected_item is None:
-            if reported_question_id not in unexpected_seen:
-                unexpected_seen.add(reported_question_id)
-                unexpected_question_ids.append(reported_question_id)
-            max_score = _rubric_score_for_question_id(
-                normalized_rubric,
-                raw_question_id,
-            )
-        else:
-            max_score = expected_item.max_score
-
-        score_awarded = _detail_value(detail, "score_awarded")
-        score_issue = _score_issue(reported_question_id, score_awarded, max_score)
-        if score_issue is not None:
-            score_out_of_range.append(score_issue)
-
-    missing_question_ids = [
-        item.question_id
-        for item in expected
-        if seen_counts.get(item.question_id, 0) == 0
-        and item.question_id not in combined_covered
-    ]
-
-    invalid = bool(duplicate_question_ids or unexpected_question_ids or score_out_of_range)
-    if invalid:
-        status = "invalid"
-    elif missing_question_ids:
-        status = "incomplete"
-    else:
-        status = "complete"
-
-    issue_question_ids = [
-        *missing_question_ids,
-        *duplicate_question_ids,
-        *unexpected_question_ids,
-        *(str(item.get("question_id") or "") for item in score_out_of_range),
-    ]
-    affected = {
-        major_id
-        for question_id in issue_question_ids
-        if (major_id := catalog.parent_for(question_id)) is not None
-    }
-    affected_major_question_ids = [
-        major_id
-        for major_id in catalog.parent_ids
-        if major_id in affected
-    ]
-
-    return {
-        "status": status,
-        "missing_question_ids": missing_question_ids,
-        "duplicate_question_ids": duplicate_question_ids,
-        "unexpected_question_ids": unexpected_question_ids,
-        "score_out_of_range": score_out_of_range,
-        "affected_major_question_ids": affected_major_question_ids,
-    }
+    return GradingCompletenessChecker(rubric).audit(details, combined_scores=combined_scores)
 
 
 def major_question_id(rubric: dict, question_id: str) -> str | None:
@@ -279,10 +272,13 @@ def major_question_ids_for_issues(audit: dict) -> list[str]:
 
 
 def saved_grading_completeness(raw_json: Any) -> dict[str, Any] | None:
+    return _saved_grading_completeness(raw_json, safe_json_loads(raw_json))
+
+
+def _saved_grading_completeness(raw_json: Any, parsed: Any) -> dict[str, Any] | None:
     completeness = _normalized_completeness_dict(raw_json)
     if completeness is not None:
         return completeness
-    parsed = safe_json_loads(raw_json)
     if isinstance(parsed, dict):
         return _normalized_completeness_dict(parsed.get("grading_completeness"))
     return None
@@ -293,31 +289,7 @@ def resolve_grading_completeness(
     rubric: dict[str, Any] | None = None,
     details: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    completeness = saved_grading_completeness(raw_json)
-    if completeness is not None:
-        return completeness
-    parsed = safe_json_loads(raw_json)
-    if isinstance(rubric, dict):
-        normalized = _normalized_completeness_dict(
-            audit_grading_details(
-                rubric,
-                details or [],
-                combined_scores=(
-                    parsed.get("combined_scores")
-                    if isinstance(parsed, dict)
-                    else None
-                ),
-            )
-        )
-        if normalized is not None:
-            return normalized
-
-    if isinstance(parsed, dict):
-        return _legacy_fallback_completeness(
-            parsed.get("hybrid_batch_fallback"),
-            rubric or {},
-        )
-    return None
+    return GradingCompletenessChecker(rubric).resolve(raw_json, details)
 
 
 def rubric_exact_question_id(rubric: dict, question_id: str) -> str | None:
@@ -325,8 +297,8 @@ def rubric_exact_question_id(rubric: dict, question_id: str) -> str | None:
     return catalog.resolve_detail(question_id)
 
 
-def _expected_questions(rubric: dict) -> list[_ExpectedQuestion]:
-    result: list[_ExpectedQuestion] = []
+def _rubric_detail_scores(rubric: dict) -> dict[str, float | None]:
+    result: dict[str, float | None] = {}
     for question in _rubric_questions(rubric):
         major_id = str(question.get("question_id") or "").strip()
         if not major_id:
@@ -336,21 +308,9 @@ def _expected_questions(rubric: dict) -> list[_ExpectedQuestion]:
             for part in parts:
                 part_id = str(part.get("part_id") or "").strip()
                 if part_id:
-                    result.append(
-                        _ExpectedQuestion(
-                            question_id=part_id,
-                            major_question_id=major_id,
-                            max_score=_score_value(part, ("part_score", "max_score", "score")),
-                        )
-                    )
+                    result[part_id] = _score_value(part, ("part_score", "max_score", "score"))
         else:
-            result.append(
-                _ExpectedQuestion(
-                    question_id=major_id,
-                    major_question_id=major_id,
-                    max_score=_score_value(question, ("max_score", "score")),
-                )
-            )
+            result[major_id] = _score_value(question, ("max_score", "score"))
     return result
 
 
@@ -437,17 +397,6 @@ def _unique_text_list(values: Any) -> list[str]:
         if text and text not in result:
             result.append(text)
     return result
-
-
-def _rubric_score_for_question_id(rubric: dict, question_id: str) -> float | None:
-    catalog = QuestionIdCatalog.from_document(rubric)
-    resolved = catalog.resolve_detail(question_id)
-    if resolved is None:
-        return None
-    for item in _expected_questions(rubric):
-        if item.question_id == resolved:
-            return item.max_score
-    return None
 
 
 def _score_issue(

@@ -3525,6 +3525,7 @@ class PersonalizedRecommendationModule:
                             evaluation_memo: dict | None = None,
                             direct_only: bool = False,
                             core_only: bool = False,
+                            student_ids: frozenset[str] | None = None,
                             _borrow_inputs: bool = False) -> dict[str, Any]:
         """One public read-only matching operation for all three selection flows."""
         config = resolve_practice_scope(config, diagnosis, self.current_knowledge)
@@ -3619,6 +3620,8 @@ class PersonalizedRecommendationModule:
                         or any(is_type_key(key) for key in explicit) else None)
         for profile in diagnosis["students"]:
             sid = str(profile["student_id"])
+            if student_ids is not None and sid not in student_ids:
+                continue
             known = {key: (value if input_hashes is not None else dict(value)) if _borrow_inputs else deepcopy(value)
                      for key, value in mastery_by_student.get(sid, {}).items()
                      if (key in explicit if limited_personal else not explicit or key in explicit)}

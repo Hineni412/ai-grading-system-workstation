@@ -35,6 +35,8 @@ from backend.startup_storage_preflight import (  # noqa: E402
     preflight_taxonomy_storage,
 )
 from path_manager import PathManager  # noqa: E402
+from tools.ensure_frontend import validate_prepared_application  # noqa: E402
+from update_tools.application_build import ApplicationBuildError, ProgramUpdatePending  # noqa: E402
 
 
 def _taxonomy_state_path() -> Path:
@@ -137,6 +139,12 @@ def main() -> int:
             )
         )
         return 2
+
+    try:
+        validate_prepared_application(PROJECT_ROOT)
+    except (ApplicationBuildError, ProgramUpdatePending, OSError) as exc:
+        print(json.dumps({"started": False, "reason": "application_build_unavailable", "detail": str(exc)}, ensure_ascii=False))
+        return 6
 
     taxonomy_state_path = _taxonomy_state_path()
     try:

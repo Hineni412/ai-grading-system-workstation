@@ -20,13 +20,14 @@ from backend.repositories.papers import (
     sanitize_incomplete_failure_summary,
 )
 from backend.scan_grading.grading_completeness import (
-    safe_json_loads,
+    GradingCompletenessChecker,
     audit_grading_details,
     combined_scores_total,
     details_require_review,
     merge_detail_metadata,
     raw_combined_scores,
-    resolve_grading_completeness,
+    safe_json_loads,
+    saved_grading_completeness,
 )
 from path_manager import resolve_stored_file_path
 from backend.scan_grading.solution_answer_guard import integer_business_score
@@ -123,21 +124,6 @@ class ResultRepository:
             for qid, review in reviews.items():
                 if isinstance(review, dict) and review.get("scan_batch_id") == scan_batch_id:
                     raw_json.setdefault("teacher_reviews", {})[qid] = review
-        for old_row in old_rows:
-            old_id = int(old_row["id"])
-            self.session.connection.execute(
-                "DELETE FROM annotated_results WHERE result_id = ?",
-                (old_id,),
-            )
-            self.session.connection.execute(
-                "DELETE FROM session_details WHERE result_id = ?",
-                (old_id,),
-            )
-            self.session.connection.execute(
-                "DELETE FROM session_results WHERE id = ?",
-                (old_id,),
-            )
-
         cursor = self.session.connection.execute(
             """
             INSERT INTO session_results (
@@ -157,6 +143,28 @@ class ResultRepository:
             ),
         )
         result_id = int(cursor.lastrowid)
+        for old_row in old_rows:
+            old_id = int(old_row["id"])
+            self.session.connection.execute(
+                """
+                UPDATE grading_run_items
+                SET result_id = CASE WHEN paper_id = ? AND student_id = ? THEN ? END
+                WHERE result_id = ?
+                """,
+                (paper_id, student_id, result_id, old_id),
+            )
+            self.session.connection.execute(
+                "DELETE FROM annotated_results WHERE result_id = ?",
+                (old_id,),
+            )
+            self.session.connection.execute(
+                "DELETE FROM session_details WHERE result_id = ?",
+                (old_id,),
+            )
+            self.session.connection.execute(
+                "DELETE FROM session_results WHERE id = ?",
+                (old_id,),
+            )
         for detail, ai_score in zip(details, ai_scores):
             self.session.connection.execute(
                 """
@@ -453,28 +461,31 @@ class ResultRepository:
         *,
         candidates_only: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
-        # candidates_only：SQL 预筛掉已存 grading_completeness.status='complete'
-        # 的行；它们在 resolve_grading_completeness 快路径必然判 complete，
-        # 排除不影响 list_incomplete_results 的结果。
+        # 旧记录也可能在顶层写 status，需要保留给解析器判断优先级。
         candidate_filter = (
             """
               AND CASE
-                  WHEN json_valid(sr.raw_json)
-                      AND json_type(sr.raw_json) = 'object'
-                      AND json_extract(sr.raw_json,
-                          '$.grading_completeness.status') = 'complete'
-                  THEN 0 ELSE 1
-              END = 1"""
+                  WHEN json_valid(sr.raw_json) THEN
+                      json_type(sr.raw_json, '$.status') IS NOT NULL
+                      OR json_extract(sr.raw_json, '$.grading_completeness.status') IS NOT 'complete'
+                  ELSE 1
+              END"""
             if candidates_only
             else ""
         )
-        result_rows = self.session.connection.execute(
-            """
+        raw_payload = (
+            "CASE WHEN json_valid(sr.raw_json) THEN "
+            "json_remove(sr.raw_json, '$.detail_metadata', '$.grading_details') ELSE sr.raw_json END"
+            if candidates_only else "sr.raw_json"
+        )
+        connection = self.session.connection
+        result_rows = connection.execute(
+            f"""
             SELECT
                 sr.id AS result_id,
                 sr.student_id,
                 sr.paper_id,
-                sr.raw_json,
+                {raw_payload} AS raw_json,
                 ep.front_image,
                 ep.back_image,
                 ep.ocr_name,
@@ -487,43 +498,47 @@ class ResultRepository:
             FROM session_results sr
             JOIN exam_papers ep ON ep.id = sr.paper_id
             JOIN students s ON s.id = sr.student_id
-            WHERE sr.session_id = ?"""
-            + candidate_filter
-            + """
+            WHERE sr.session_id = ? {candidate_filter}
             ORDER BY sr.id ASC
             """,
             (int(session_id),),
-        ).fetchall()
-        results = [dict(row) for row in result_rows]
-        if not results:
-            return [], {}
+        )
+        results = []
+        result_ids = []
+        for row in result_rows:
+            result = dict(row)
+            saved = None
+            if candidates_only:
+                result["raw_json"] = safe_json_loads(result["raw_json"])
+                saved = saved_grading_completeness(result["raw_json"])
+                if saved is not None and saved["status"] == "complete":
+                    continue
+            results.append(result)
+            if saved is None:
+                result_ids.append(int(result["result_id"]))
+        if not result_ids:
+            return results, {}
 
-        result_ids = [int(row["result_id"]) for row in results]
-        placeholders = ",".join("?" for _ in result_ids)
-        detail_rows = self.session.connection.execute(
+        # 已存完整性结论覆盖明细。历史记录只需题号和分值即可重算。
+        detail_columns = "" if candidates_only else """
+            , deduction_reason, knowledge_ids, error_category, error_summary,
+              confidence_score, secondary_errors_json
+        """
+        detail_rows = connection.execute(
             f"""
-            SELECT
-                result_id,
-                question_id,
-                score_awarded,
-                deduction_reason,
-                knowledge_ids,
-                error_category,
-                error_summary,
-                confidence_score,
-                secondary_errors_json
+            SELECT result_id, question_id, score_awarded {detail_columns}
             FROM session_details
-            WHERE result_id IN ({placeholders})
+            WHERE result_id IN (SELECT value FROM json_each(?))
             ORDER BY id ASC
             """,
-            result_ids,
-        ).fetchall()
+            (json.dumps(result_ids),),
+        )
         details_by_result: dict[int, list[dict[str, Any]]] = {}
         for row in detail_rows:
-            details_by_result.setdefault(
-                int(row["result_id"]),
-                [],
-            ).append(_detail_row_with_knowledge_ids(dict(row)))
+            detail = dict(row)
+            if not candidates_only:
+                detail = _detail_row_with_knowledge_ids(detail)
+            details_by_result.setdefault(int(row["result_id"]), []).append(detail)
         return results, details_by_result
 
     def get_session_weak_point_rows(
@@ -1476,11 +1491,11 @@ class ResultRepositoryGateway:
             return []
 
         items: list[dict[str, Any]] = []
+        completeness_checker = GradingCompletenessChecker(rubric)
         for row in result_rows:
             parsed_raw_json = safe_json_loads(row["raw_json"])
-            completeness = resolve_grading_completeness(
+            completeness = completeness_checker.resolve(
                 parsed_raw_json,
-                rubric=rubric,
                 details=details_by_result.get(int(row["result_id"]), []),
             )
             if not isinstance(completeness, dict):
@@ -1538,6 +1553,7 @@ class ResultRepositoryGateway:
         student_ids: list[str] | tuple[str, ...] = (),
         session_ids: list[int] | tuple[int, ...] = (),
         include_diagnostics: bool = True,
+        include_assessment_state: bool = True,
         question_ids: tuple[str, ...] | None = None,
         usable_imports_only: bool = False,
     ) -> list[dict[str, Any]]:
@@ -1548,6 +1564,7 @@ class ResultRepositoryGateway:
             session_ids=normalized_sessions,
             question_ids=question_ids,
             include_diagnostics=include_diagnostics,
+            include_assessment_state=include_assessment_state,
         )
         if not include_diagnostics:
             scores = {sid: self._load_rubric_maps_for_session(sid)["score"]

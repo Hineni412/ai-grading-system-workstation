@@ -1,6 +1,7 @@
 """同题判定的唯一入口：导入合并、考试配置查重与评分依据复用、组卷卷内去重和近期原题排除都调用这里。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -78,28 +79,18 @@ class SameQuestionIndex:
     text: dict[str, int] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, conn, *, keys=None, data_root=None) -> "SameQuestionIndex":
+    def load(cls, conn, *, keys=None, data_root=None, projected: bool = False) -> "SameQuestionIndex":
         """keys=None loads the whole bank; otherwise only identities of these exact keys."""
         index = cls()
+        if keys is not None:
+            index.refresh(conn, keys, data_root=data_root, projected=projected)
+            return index
         if not _content_index_present(conn):
             return index
-        if keys is None:
-            wanted_text = None
-        else:
-            wanted = {str(key) for key in keys if str(key or "").strip()}
-            index.exact.update(content_index_lookup(conn, wanted, data_root=data_root))
-            wanted_text = {
-                identity
-                for key in wanted
-                if (identity := text_identity_from_exact_key(key))
-            }
-            if not wanted_text:
-                return index
         rows = conn.execute(_ACTIVE_INDEX_SQL).fetchall()
-        if keys is None:
-            index.exact.update(content_index_lookup(
-                conn, {str(row["content_key"]) for row in rows}, data_root=data_root))
-        index.text.update(_text_identity_map(conn, rows, wanted=wanted_text))
+        index.exact.update(content_index_lookup(
+            conn, {str(row["content_key"]) for row in rows}, data_root=data_root))
+        index.text.update(_text_identity_map(conn, rows))
         return index
 
     def match(self, key: str) -> SameQuestionMatch | None:
@@ -127,7 +118,7 @@ class SameQuestionIndex:
         if identity:
             self.text.setdefault(identity, int(question_id))
 
-    def refresh(self, conn, keys, *, data_root=None) -> None:
+    def refresh(self, conn, keys, *, data_root=None, projected: bool = False) -> None:
         """Drop these keys' exact and text entries, then reload them from the DB."""
         wanted = {str(key) for key in keys if str(key or "").strip()}
         for key in wanted:
@@ -144,7 +135,14 @@ class SameQuestionIndex:
         self.exact.update(content_index_lookup(conn, wanted, data_root=data_root))
         if not wanted_text:
             return
-        rows = conn.execute(_ACTIVE_INDEX_SQL).fetchall()
+        if projected:
+            digests = [hashlib.sha256(value.encode("utf-8")).hexdigest() for value in wanted_text]
+            rows = conn.execute(_ACTIVE_INDEX_SQL + """ AND idx.question_id IN (
+                SELECT question_id FROM proj.question_original_identity
+                WHERE text_key IN (SELECT value FROM json_each(?))
+            )""", (json.dumps(digests),))
+        else:
+            rows = conn.execute(_ACTIVE_INDEX_SQL)
         self.text.update(_text_identity_map(conn, rows, wanted=wanted_text))
 
 

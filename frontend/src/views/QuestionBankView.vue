@@ -12,6 +12,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useAssemblyStore } from '../stores/assembly'
 import QuestionBasketDrawer from '../components/question-bank/QuestionBasketDrawer.vue'
+import QuestionBasketButton from '../components/question-bank/QuestionBasketButton.vue'
 import { assemblyBasketOpen } from '../composables/assembly-basket'
 import QuestionBankTodo from '../components/question-bank/QuestionBankTodo.vue'
 import QuestionLedger from '../components/question-bank/QuestionLedger.vue'
@@ -337,7 +338,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
                 <span class="qb-number-legend" aria-label="题号状态说明"><span>✓ 完整</span><span>! 待审</span><span>◇ 缺标签</span><span>… 未完成</span></span>
               </p>
             </div>
-            <AppButton :disabled="bank.listState !== 'ready'" variant="secondary" @click="addPaper">整卷加入试卷篮</AppButton>
+            <QuestionBasketButton label="整卷加入试卷篮" :disabled="bank.listState !== 'ready'" variant="secondary" @click="addPaper" />
           </header>
           <nav class="qb-number-nav" aria-label="试卷题号">
             <TCheckbox class="qb-paper-select-all" :checked="bank.questions.length > 0 && bank.selectedOnPageCount === bank.questions.length" :indeterminate="bank.selectedOnPageCount > 0 && bank.selectedOnPageCount < bank.questions.length" :disabled="bank.listState !== 'ready' || bank.questions.length === 0" @change="checked => bank.selectCurrentPage(checked)">全选题目</TCheckbox><button v-for="question in bank.questions" :key="`${question.id}:${question.question_number}`" :title="`第 ${question.question_number} 题 · ${questionState(question)}`" :aria-label="`第 ${question.question_number} 题 · ${questionState(question)}`" :class="{ 'is-active': bank.selectedQuestionId === question.id, 'is-warning': questionState(question) === '判定点待审核', 'is-unlinked': ['缺题型', '缺知识点'].includes(questionState(question)), 'is-incomplete': questionState(question) === '分析未完成' }" @click="navigateQuestion(question.id)">{{ question.question_number }} <small>{{ questionState(question) === '完整' ? '✓' : questionState(question) === '判定点待审核' ? '!' : ['缺题型', '缺知识点'].includes(questionState(question)) ? '◇' : '…' }}</small></button></nav>

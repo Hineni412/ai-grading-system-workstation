@@ -11,8 +11,8 @@ import {
 } from '../../api/question-bank'
 import { useAssemblyStore } from '../../stores/assembly'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
-import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import QuestionBasketButton from './QuestionBasketButton.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 
 const props = defineProps<{
@@ -144,13 +144,7 @@ function similarReasonTitle(reason: SimilarityReason): string | undefined {
             />
             <footer>
               <span>{{ item.paper_title || '未命名试卷' }}</span>
-              <AppButton variant="secondary"
-                type="button"
-                :class="{ 'is-selected': isInBasket(item.id) }"
-                @click="toggleBasket(item.id)"
-              >
-                {{ isInBasket(item.id) ? '移出试卷篮' : '加入试卷篮' }}
-              </AppButton>
+              <QuestionBasketButton variant="secondary" :pressed="isInBasket(item.id)" @click="toggleBasket(item.id)" />
             </footer>
           </article>
         </div>

@@ -286,6 +286,7 @@ class ConfigSourceGenerationRequest(BaseModel):
     retry_analysis_timeouts: bool = Field(default=False, strict=True)
     retry_analysis_transient_errors: bool = Field(default=False, strict=True)
     use_printed_scores: bool = Field(default=False, strict=True)
+    score_allocation_request_limit: int = Field(default=0, strict=True, ge=0, le=1)
     source_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     source_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     expected_question_count: int | None = Field(default=None, strict=True, ge=1, le=500)

@@ -71,6 +71,21 @@ const sourceFileNames = computed(() => {
 })
 const sourceAnsweredCount = computed(() => (props.source?.questions ?? [])
   .filter((question) => question.answer_present).length)
+const wordNumberingReminder = computed(() => {
+  const source = props.source
+  if (source?.suffix !== '.docx' || source.read_method === 'whole_paper' || source.questions.length === 0) return ''
+
+  const messages: string[] = []
+  if (source.printed_question_count != null && source.printed_question_count !== source.questions.length) {
+    messages.push(`原卷标有 ${source.printed_question_count} 题，实际拆出 ${source.questions.length} 题。`)
+  }
+  const numbers = source.questions.map(({ question_id }) => Number(question_id.match(/^Q(\d+)$/)?.[1]))
+    .filter(Number.isSafeInteger).sort((a, b) => a - b)
+  if (numbers.some((number, index) => number !== (numbers[index - 1] ?? 0) + 1)) {
+    messages.push('拆出的题号有跳号或未从第 1 题开始。')
+  }
+  return messages.length ? [...messages, '如已按原卷删题，可直接继续，系统沿用实际题号。'].join('') : ''
+})
 const activeGeneration = computed(() => {
   const current = configStore.jobId === null ? null : jobStore.jobs[configStore.jobId]
   return current?.job_type === 'config_generation'
@@ -285,5 +300,7 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
         </div>
       </div>
     </form>
+    <FeedbackBanner v-if="!replacing && wordNumberingReminder" class="mt-2" tone="warning"
+      title="核对 Word 题数与题号" :description="wordNumberingReminder" />
   </section>
 </template>

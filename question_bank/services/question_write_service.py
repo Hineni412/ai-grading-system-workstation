@@ -11,10 +11,11 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from contextlib import ExitStack, closing
+from contextlib import AbstractContextManager, closing
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,7 @@ from question_bank.solution_evidence.knowledge_links import (
     resolve_anchor_keys,
     parent_target_batch,
 )
+from question_bank.solution_evidence.link_storage import insert_own_links
 from question_bank.solution_evidence.part_assessments import LEGACY_ESSAY_TYPES
 from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
 
@@ -1188,7 +1190,6 @@ class QuestionBankWriteService:
         confirmation_phrase: str,
         request_token: str,
     ) -> PaperPermanentDeleteResult:
-        _recover_pending_paper_deletes(self.db_path, self.data_root)
         normalized = _normalize_paper_delete_selections(selections)
         expected_phrase = f"彻底删除 {len(normalized)} 份试卷"
         if str(confirmation_phrase or "") != expected_phrase:
@@ -1198,83 +1199,99 @@ class QuestionBankWriteService:
         token = str(request_token or "").strip().lower()
         if not re.fullmatch(r"[0-9a-f]{32}", token):
             raise ValueError("Permanent paper deletion request token is invalid")
-        staging_root = (
-            self.data_root / "question_bank" / ".paper-delete-staging" / token
-        )
         paper_ids = tuple(selection.id for selection in normalized)
-        with ExitStack() as storage_updates:
-            with _shared_request_lock(staging_root):
-                with connect(self.db_path, data_root=self.data_root, update_read_models=False) as conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    paper_rows = _load_paper_delete_rows(conn, paper_ids)
-                    expected = {selection.id: selection.expected_updated_at for selection in normalized}
-                    if any(str(row["updated_at"] or "") != expected[int(row["id"])] for row in paper_rows):
-                        raise PaperPermanentDeleteConflict("Paper changed before permanent deletion")
-                    scope = _paper_delete_scope(conn, paper_ids)
-                    owned, shared = _paper_delete_file_candidates(
-                        conn, self.data_root, paper_rows, scope
-                    )
-                    storage_updates.enter_context(track_storage_paths(self.data_root, staging_root, *owned))
-                    staged = _stage_paper_delete_files(
-                        staging_root,
-                        owned,
-                        [selection.id for selection in normalized],
-                        data_root=self.data_root,
-                    )
-                    try:
-                        counts = _execute_paper_database_delete(conn, scope)
-                        result = PaperPermanentDeleteResult(
-                            deleted_paper_ids=paper_ids,
-                            deleted_question_count=counts["questions"],
-                            deleted_tag_count=counts["tags"],
-                            deleted_analysis_record_count=counts["analysis"],
-                            removed_training_link_count=counts["training"],
-                            removed_knowledge_graph_link_count=counts["graph"],
-                            deleted_file_count=len(owned),
-                            skipped_shared_file_count=len(shared),
-                            storage_cleanup_pending=True,
-                            post_delete_updates_pending=False,
-                        )
-                        conn.commit()
-                    except sqlite3.IntegrityError as exc:
-                        _restore_staged_paper_files(staged, data_root=self.data_root)
-                        with track_storage_paths(self.data_root, staging_root):
-                            shutil.rmtree(staging_root, ignore_errors=True)
-                        raise PaperPermanentDeleteDependencyConflict(
-                            "Paper deletion is blocked by dependent question-bank data"
-                        ) from exc
-                    except Exception:
-                        _restore_staged_paper_files(staged, data_root=self.data_root)
-                        with track_storage_paths(self.data_root, staging_root):
-                            shutil.rmtree(staging_root, ignore_errors=True)
-                        raise
-            governance = self._taxonomy_governance
-            updates_pending = False
-            if governance is not None and scope.delete_question_ids:
+        try:
+            with connect(self.db_path, data_root=self.data_root, update_read_models=False) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                paper_rows = _load_paper_delete_rows(conn, paper_ids)
+                expected = {selection.id: selection.expected_updated_at for selection in normalized}
+                if any(str(row["updated_at"] or "") != expected[int(row["id"])] for row in paper_rows):
+                    raise PaperPermanentDeleteConflict("Paper changed before permanent deletion")
+                scope = _paper_delete_scope(conn, paper_ids)
+                candidates = _paper_delete_asset_candidates(conn, self.data_root, paper_rows, scope)
+                counts = _execute_paper_database_delete(conn, scope)
+                conn.execute(
+                    "INSERT INTO paper_delete_cleanup (request_token,asset_paths_json,question_ids_json) VALUES (?,?,?)",
+                    (token, json.dumps(candidates) if candidates else None, json.dumps(scope.delete_question_ids)),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise PaperPermanentDeleteDependencyConflict(
+                "Paper deletion is blocked by dependent question-bank data"
+            ) from exc
+        schedule_storage_reclaim(self.data_root, "paper_deletes", token)
+        return PaperPermanentDeleteResult(
+            deleted_paper_ids=paper_ids,
+            deleted_question_count=counts["questions"],
+            deleted_tag_count=counts["tags"],
+            deleted_analysis_record_count=counts["analysis"],
+            removed_training_link_count=counts["training"],
+            removed_knowledge_graph_link_count=counts["graph"],
+            deleted_file_count=0,
+            skipped_shared_file_count=0,
+            storage_cleanup_pending=bool(candidates),
+            post_delete_updates_pending=True,
+        )
+
+    def finish_paper_deletions(
+        self,
+        *,
+        request_tokens: Sequence[int | str] | None = None,
+        plan: ReclaimPass,
+        asset_gate: Callable[[], AbstractContextManager[bool]],
+    ) -> bool:
+        """Resume committed deletions and return whether display data was published."""
+        if request_tokens is None:
+            try:
+                _recover_pending_paper_deletes(self.db_path, self.data_root)
+            except PaperPermanentDeleteStorageIncomplete:
+                LOGGER.warning("legacy_paper_delete_recovery_failed")
+        selection = " WHERE request_token IN (SELECT value FROM json_each(?))" if request_tokens is not None else ""
+        parameters = (json.dumps(list(request_tokens)),) if request_tokens is not None else ()
+        with closing(sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            pending = conn.execute(
+                "SELECT request_token,asset_paths_json,question_ids_json FROM paper_delete_cleanup" + selection,
+                parameters,
+            ).fetchall()
+
+        assets_done: list[tuple[str]] = []
+        updates_ready: list[tuple[str]] = []
+        for token, assets, questions in pending:
+            if assets is not None:
                 try:
-                    governance.prune_proposals_for_deleted_questions(
-                        scope.delete_question_ids,
-                        question_exists=self._live_question_exists,
-                        request_token=token,
-                    )
+                    if _remove_unreferenced_paper_files(self.db_path, self.data_root, json.loads(assets), asset_gate):
+                        assets_done.append((token,))
+                    else:
+                        plan.revisit_at(token, time.time() + 2)
+                except (OSError, sqlite3.Error, ValueError, PaperPermanentDeleteStorageIncomplete):
+                    plan.failed.add(token)
+                    LOGGER.warning("paper_delete_file_cleanup_failed operation=%s", token)
+            if questions is not None:
+                try:
+                    if self._taxonomy_governance is not None:
+                        self._taxonomy_governance.prune_proposals_for_deleted_questions(
+                            json.loads(questions), question_exists=self._live_question_exists, request_token=token,
+                        )
+                    updates_ready.append((token,))
                 except Exception:
-                    updates_pending = True
+                    plan.failed.add(token)
                     LOGGER.warning("paper_delete_post_commit_update_failed phase=taxonomy operation=%s", token)
+
+        if updates_ready:
             try:
                 from question_bank.services.question_projection import maintain_read_models
                 maintain_read_models(self.db_path, self.data_root)
             except Exception:
-                updates_pending = True
-                LOGGER.warning("paper_delete_post_commit_update_failed phase=display operation=%s", token)
-            cleanup_pending = False
-            try:
-                shutil.rmtree(staging_root)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                cleanup_pending = True
-            return replace(result, storage_cleanup_pending=cleanup_pending,
-                           post_delete_updates_pending=updates_pending)
+                plan.failed.update(token for (token,) in updates_ready)
+                updates_ready.clear()
+                LOGGER.warning("paper_delete_post_commit_update_failed phase=display")
+
+        if assets_done or updates_ready:
+            with connect(self.db_path, update_read_models=False) as conn:
+                conn.executemany("UPDATE paper_delete_cleanup SET asset_paths_json=NULL WHERE request_token=?", assets_done)
+                conn.executemany("UPDATE paper_delete_cleanup SET question_ids_json=NULL WHERE request_token=?", updates_ready)
+                conn.executemany("DELETE FROM paper_delete_cleanup WHERE request_token=? "
+                                 "AND asset_paths_json IS NULL AND question_ids_json IS NULL", assets_done + updates_ready)
+        return bool(updates_ready)
 
 
     def replace_reference_answers(
@@ -2645,12 +2662,12 @@ def _is_paper_delete_asset_path(data_root: Path, path: Path) -> bool:
     return False
 
 
-def _paper_delete_file_candidates(
+def _paper_delete_asset_candidates(
     conn: sqlite3.Connection,
     data_root: Path,
     paper_rows: list[sqlite3.Row],
     scope: _PaperDeleteScope,
-) -> tuple[list[Path], list[Path]]:
+) -> list[str]:
     raw_selected: list[object] = [row["source_file"] for row in paper_rows]
     deleted = json.dumps(scope.delete_question_ids)
     selected_questions = "IN (SELECT value FROM json_each(?))"
@@ -2688,26 +2705,41 @@ def _paper_delete_file_candidates(
             raise PaperPermanentDeleteStorageIncomplete("Selected paper file matches multiple controlled paths")
         if relatives:
             selected.setdefault(relatives[0].casefold(), relatives[0])
+    return [selected[key] for key in sorted(selected)]
+
+
+def _unreferenced_paper_files(conn: sqlite3.Connection, root: Path, candidates: list[str]) -> list[Path]:
+    root_key = _paper_delete_path_text(root).casefold().rstrip("/")
+    controlled_roots = tuple((root / subdir).resolve(strict=False) for subdir in _PAPER_DELETE_ASSET_SUBDIRS)
+    selected: dict[str, Path] = {}
+    for relative in candidates:
+        if not isinstance(relative, str) or _paper_delete_asset_relatives(relative, root_key) != (relative,):
+            raise PaperPermanentDeleteStorageIncomplete("Invalid paper deletion asset path")
+        key = relative.casefold()
+        path = root.joinpath(*relative.split("/"))
+        resolved = path.resolve(strict=False)
+        resolved_keys = {value.casefold() for value in _paper_delete_asset_relatives(resolved, root_key)}
+        if (not resolved.is_relative_to(root) or resolved_keys != {key}
+                or not any(resolved.is_relative_to(directory) for directory in controlled_roots)):
+            raise PaperPermanentDeleteStorageIncomplete("Selected paper file has an ambiguous controlled path")
+        if resolved.is_file():
+            selected[key] = resolved
     if not selected:
-        return [], []
+        return []
 
     retained = [
-        "SELECT source_file AS path FROM papers WHERE id NOT IN (SELECT value FROM json_each(:papers))",
-        "SELECT source_file FROM questions WHERE id NOT IN (SELECT value FROM json_each(:deleted))",
+        "SELECT source_file AS path FROM papers",
+        "SELECT source_file FROM questions",
         "SELECT image.value FROM questions q,json_each(CASE WHEN json_valid(q.image_paths) "
-        "THEN q.image_paths ELSE '[]' END) image WHERE image.type='text' "
-        "AND q.id NOT IN (SELECT value FROM json_each(:deleted))",
+        "THEN q.image_paths ELSE '[]' END) image WHERE image.type='text'",
     ]
     if _table_exists(conn, "question_previews"):
         retained.extend([
-            "SELECT source_file FROM question_previews WHERE question_id NOT IN "
-            "(SELECT value FROM json_each(:deleted))",
-            "SELECT image_path FROM question_previews WHERE question_id NOT IN "
-            "(SELECT value FROM json_each(:deleted))",
+            "SELECT source_file FROM question_previews",
+            "SELECT image_path FROM question_previews",
         ])
     if _table_exists(conn, "question_content_revisions"):
-        retained.append("SELECT rich_content_path FROM question_content_revisions "
-                        "WHERE question_id NOT IN (SELECT value FROM json_each(:deleted))")
+        retained.append("SELECT rich_content_path FROM question_content_revisions")
     if _table_exists(conn, "question_document_items"):
         retained.extend([
             "SELECT rich_content_path FROM question_document_items",
@@ -2716,8 +2748,7 @@ def _paper_delete_file_candidates(
             "WHERE asset.type='text'",
         ])
 
-    candidate_names = re.compile('|'.join(re.escape(relative.rsplit('/', 1)[-1].casefold())
-                                          for relative in selected.values()))
+    candidate_names = re.compile('|'.join(re.escape(path.name.casefold()) for path in selected.values()))
 
     def retained_asset_keys(value: object) -> str | None:
         if candidate_names.search(str(value or '').casefold()) is None:
@@ -2732,70 +2763,47 @@ def _paper_delete_file_candidates(
             "WITH retained(path) AS (" + " UNION ALL ".join(retained) + ") "
             "SELECT DISTINCT paper_delete_asset_keys(retained.path) FROM retained "
             "WHERE paper_delete_asset_keys(retained.path) IS NOT NULL",
-            {"papers": json.dumps(scope.paper_ids), "deleted": deleted},
         ).fetchall() for key in json.loads(row[0])}
     finally:
         conn.create_function("paper_delete_asset_keys", 1, None)
-
-    controlled_roots = tuple((root / subdir).resolve(strict=False) for subdir in _PAPER_DELETE_ASSET_SUBDIRS)
-    owned_files: list[Path] = []
-    shared_files: list[Path] = []
-    try:
-        for key, relative in sorted(selected.items()):
-            path = root.joinpath(*relative.split("/"))
-            resolved = path.resolve(strict=False)
-            resolved_keys = {value.casefold() for value in _paper_delete_asset_relatives(resolved, root_key)}
-            if (not resolved.is_relative_to(root) or resolved_keys != {key}
-                    or not any(resolved.is_relative_to(directory) for directory in controlled_roots)):
-                raise PaperPermanentDeleteStorageIncomplete("Selected paper file has an ambiguous controlled path")
-            if resolved.is_file():
-                (shared_files if key in shared else owned_files).append(resolved)
-    except (OSError, ValueError) as exc:
-        raise PaperPermanentDeleteStorageIncomplete("Unable to resolve a selected paper file") from exc
-    return owned_files, shared_files
+    return [path for key, path in selected.items() if key not in shared]
 
 
-def _stage_paper_delete_files(
-    staging_root: Path,
-    paths: list[Path],
-    paper_ids: list[int],
-    *,
+def _remove_unreferenced_paper_files(
+    db_path: Path,
     data_root: Path,
-) -> list[tuple[Path, Path]]:
-    if staging_root.exists():
-        raise PaperPermanentDeleteConflict(
-            "Permanent paper deletion request is already in progress"
-        )
-    staging_root.mkdir(parents=True, exist_ok=False)
-    staged = [(source, staging_root / f"{index:05d}") for index, source in enumerate(paths)]
-    root = data_root.resolve(strict=False)
-    # The delete entry owns the ledger scope until commit and cleanup finish.
-    try:
-        (staging_root / "manifest.json").write_text(
-            json.dumps({
-                "manifest_version": 1,
-                "paper_ids": paper_ids,
-                "entries": [
-                    {
-                        "source_relative": source.relative_to(root).as_posix(),
-                        "staged_relative": target.relative_to(staging_root).as_posix(),
-                    }
-                    for source, target in staged
-                ],
-            }, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        moved: list[tuple[Path, Path]] = []
-        for source, target in staged:
-            os.replace(source, target)
-            moved.append((source, target))
-        return staged
-    except Exception as exc:
-        _restore_staged_paper_files(locals().get("moved", []), data_root=data_root)
-        shutil.rmtree(staging_root, ignore_errors=True)
-        raise PaperPermanentDeleteStorageIncomplete(
-            "Unable to stage all paper files"
-        ) from exc
+    candidates: list[str],
+    asset_gate: Callable[[], AbstractContextManager[bool]],
+) -> bool:
+    with asset_gate() as can_remove:
+        if not can_remove:
+            return False
+    with closing(sqlite3.connect(db_path, timeout=0)) as conn:
+        generation = conn.execute("PRAGMA data_version").fetchone()[0]
+        conn.execute("BEGIN")
+        owned = _unreferenced_paper_files(conn, data_root.resolve(), candidates)
+        conn.rollback()
+        if not owned:
+            return True
+        # Check shared references outside the writer lock. A concurrent commit
+        # invalidates the scan before any file is touched.
+        with track_storage_paths(data_root, *owned), asset_gate() as can_remove:
+            if not can_remove:
+                return False
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    return False
+                raise
+            with conn:
+                if conn.execute("PRAGMA data_version").fetchone()[0] != generation:
+                    return False
+                for path in owned:
+                    if path.resolve(strict=False) != path:
+                        raise PaperPermanentDeleteStorageIncomplete("Paper asset changed during cleanup")
+                    path.unlink(missing_ok=True)
+        return True
 
 def _restore_staged_paper_files(
     entries: Iterable[tuple[Path, Path]], *, data_root: Path,
@@ -3468,29 +3476,27 @@ def sync_question_type_labels(
         carry_forward_effective_links(conn, db_path=db_path, question_id=question_id,
             evidence_version_id=version, graph_release_id=release_id, skip_points=())
         existing = conn.execute(
-            "SELECT rowid,stable_key,evidence_point_id,weight,source_kind FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=?",
+            "SELECT link_order,stable_key,evidence_point_id,weight,source_kind FROM own_evidence_point_knowledge_links WHERE evidence_version_id=? AND graph_release_id=?",
             (version, release_id),
         ).fetchall()
         previous_weights = {}
         for row in existing:
             if is_type_key(row[1]):
                 previous_weights[str(row[2])] = previous_weights.get(str(row[2]), 0.0) + float(row[3])
-        conn.executemany("DELETE FROM evidence_point_knowledge_links WHERE rowid=?",
+        conn.executemany("DELETE FROM evidence_point_knowledge_links WHERE link_order=?",
                          [(row[0],) for row in existing if is_type_key(row[1])])
         job_points = {str(row[2]) for row in existing if not is_type_key(row[1]) and row[4] == 'link_job'}
         points = [(str(part.get('part_id') or ''), str(point['evidence_point_id']))
                   for part in payload.get('parts', []) for point in part.get('evidence_points', [])]
-        conn.executemany(
-                    "INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,"
-                    "graph_release_id,role,term_id,stable_key,resolution_status,weight,source_kind,source_reference) "
-                    "VALUES(?,?,?,?,?,'direct',?,?,'resolved',?,?,?)",
-                    [(version, question_id, part_id, point_id, release_id,
-                      primary, primary, previous_weights.get(point_id, 1.0),
-                      'link_job' if point_id in job_points else 'teacher' if source == 'manual' else 'migrated_from_embedded',
-                      'question_type_label') for part_id, point_id in points] if primary else [],
-        )
+        if primary:
+            insert_own_links(conn, (
+                (version, question_id, part_id, point_id, release_id, 'direct', primary, primary, 'resolved',
+                 previous_weights.get(point_id, 1.0),
+                 'link_job' if point_id in job_points else 'teacher' if source == 'manual' else 'migrated_from_embedded',
+                 'question_type_label', None) for part_id, point_id in points
+            ))
         direct_by_point = {}
-        for row in conn.execute("SELECT rowid,weight,source_kind,evidence_point_id FROM evidence_point_knowledge_links "
+        for row in conn.execute("SELECT link_order,weight,source_kind,evidence_point_id FROM own_evidence_point_knowledge_links "
                 "WHERE evidence_version_id=? AND graph_release_id=? AND role='direct' AND resolution_status='resolved'",
                 (version, release_id)):
             direct_by_point.setdefault(str(row[3]), []).append(row)
@@ -3501,7 +3507,7 @@ def sync_question_type_labels(
             total = sum(float(row[1]) for row in effective)
             if total > 0:
                 weights.extend((float(row[1]) / total, row[0]) for row in effective)
-        conn.executemany("UPDATE evidence_point_knowledge_links SET weight=? WHERE rowid=?", weights)
+        conn.executemany("UPDATE evidence_point_knowledge_links SET weight=? WHERE link_order=?", weights)
         from question_bank.solution_evidence.knowledge_links import refresh_question_scope_summary
         refresh_question_scope_summary(conn, question_id, db_path=db_path, data_root=data_root)
         refresh_derived_ownership_tags(conn, question_id, data_root=data_root,

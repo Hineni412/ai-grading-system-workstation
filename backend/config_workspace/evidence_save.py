@@ -23,6 +23,7 @@ from question_bank.solution_evidence.evidence_snapshot import (
     validate_rubric_evidence_coverage,
 )
 from question_bank.solution_evidence.knowledge_links import replace_point_links, refresh_question_scope_summary
+from question_bank.solution_evidence.link_storage import delete_own_links
 from question_bank.solution_evidence.part_assessments import reading
 from question_bank.solution_evidence.repository import SolutionEvidenceRepository
 
@@ -79,8 +80,7 @@ def _save_bank_plans(bank_db_path: Path, plans: list[dict[str, Any]]) -> None:
             if plan["graph_release_id"]:
                 parts = {point["evidence_point_id"]: part["part_id"]
                          for part in plan["evidence"]["parts"] for point in part["evidence_points"]}
-                conn.execute("DELETE FROM evidence_point_knowledge_links WHERE evidence_version_id=? "
-                             "AND source_kind='migrated_from_embedded'", (version,))
+                delete_own_links(conn, version, source_kind="migrated_from_embedded")
                 replace_point_links(
                     conn, evidence_version_id=version, question_id=plan["question_id"],
                     graph_release_id=plan["graph_release_id"], source_kind="teacher",

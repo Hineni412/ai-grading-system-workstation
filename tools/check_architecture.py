@@ -13,6 +13,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("backend", "question_bank", "integration", "update_tools", "agent_bridge", "handout_tools")
+GRADING_BOUNDARY = frozenset({
+    "backend.api", "backend.jobs", "backend.repositories", "backend.review",
+    "backend.scan_grading", "backend.score_import", "backend.review_lessons",
+    "backend.results_center", "backend.reporting", "backend.personal_reports",
+    "backend.class_analysis", "backend.session_analysis",
+})
 
 
 def runtime_modules() -> dict[str, Path]:
@@ -150,7 +156,7 @@ def main() -> int:
         (source, target)
         for source, targets in full.items() if source.split(".")[0] == "question_bank"
         for target in targets
-        if ".".join(target.split(".")[:2]) in {"backend.jobs", "backend.api", "backend.repositories"}
+        if ".".join(target.split(".")[:2]) in GRADING_BOUNDARY
     ]
     if violations:
         for source, target in sorted(violations):

@@ -417,7 +417,7 @@ class CurrentKnowledgeResolver:
         try:
             if expected_identity is not None:
                 release = cached_release_from_json(
-                    stored_json_text(raw_value),
+                    raw_value,
                     release_id=expected_identity[0],
                     content_hash=expected_identity[1],
                 )
@@ -571,12 +571,13 @@ def ensure_checked_in_current_standard(db_path: Path) -> str:
         raise CurrentKnowledgeUnavailable("current_knowledge_checked_in_invalid")
     active = load_active_release(path)
     if active is not None:
-        active_report = validate_release(
-            active,
-            load_taxonomy_catalog_for_release(active),
-        )
-        if not active_report.valid:
-            raise CurrentKnowledgeUnavailable("current_knowledge_active_invalid")
+        if active is not checked_in:
+            active_report = validate_release(
+                active,
+                load_taxonomy_catalog_for_release(active),
+            )
+            if not active_report.valid:
+                raise CurrentKnowledgeUnavailable("current_knowledge_active_invalid")
         # Do not replace an explicitly selected current release during startup.
         return active.release_id
 

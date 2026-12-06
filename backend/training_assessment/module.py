@@ -37,6 +37,7 @@ from backend.training_assessment.contracts import (
     TrainingPaperOutcome,
     stable_hash,
 )
+from backend.training_assessment.evidence import has_complete_feedback
 from question_bank.atomic_files import write_json_atomic
 from question_bank.database.schema import connect, initialize_database
 from question_bank.stored_json import load_stored_json, stored_json_text
@@ -478,8 +479,10 @@ class TrainingAssessmentModule:
                     to_review += 1
                 else:
                     feedback = json.loads(row["feedback_json"]) if row["feedback_json"] else {}
-                    if (feedback.get("status") == "complete"
-                            and feedback.get("source_review_revision") == outcome.review_revision):
+                    if has_complete_feedback(
+                        connection, feedback, outcome.submission_id, outcome.submission_revision,
+                        outcome.review_revision, outcome.expected_question_count,
+                    ):
                         published += 1
                     else:
                         to_publish += 1
@@ -690,9 +693,13 @@ class TrainingAssessmentModule:
                         else:
                             judged = "judged"
                             feedback = json.loads(hit["row"]["feedback_json"]) if hit["row"]["feedback_json"] else {}
-                            mastery = ("published" if feedback.get("status") == "complete"
-                                       and feedback.get("source_review_revision") == outcome.review_revision
-                                       else "to_publish")
+                            if has_complete_feedback(
+                                connection, feedback, outcome.submission_id, outcome.submission_revision,
+                                outcome.review_revision, outcome.expected_question_count,
+                            ):
+                                mastery = "published"
+                            else:
+                                mastery = "to_publish"
                 students.append({
                     "student_id": sid, "student_name": str(s.get("student_name") or ""),
                     "class_label": self._class_label(s.get("class_id")),

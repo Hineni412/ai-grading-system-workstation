@@ -1,11 +1,18 @@
 import { shallowRef } from 'vue'
 
+export interface ConfirmOption {
+  label: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+}
+
 export interface ConfirmDialogOptions {
   title: string
   message?: string
   confirmLabel?: string
   cancelLabel?: string
-  option?: { label: string; checked: boolean; onChange: (checked: boolean) => void }
+  option?: ConfirmOption
+  options?: ConfirmOption[]
   danger?: boolean
 }
 
@@ -22,7 +29,7 @@ export interface ConfirmRequest {
   message?: string
   confirmLabel: string
   cancelLabel: string
-  option?: ConfirmDialogOptions['option']
+  options?: ConfirmOption[]
   danger: boolean
   resolve: (value: boolean) => void
 }
@@ -54,7 +61,7 @@ export function useConfirm() {
         message: options.message,
         confirmLabel: options.confirmLabel ?? '确认',
         cancelLabel: options.cancelLabel ?? '取消',
-        option: options.option,
+        options: options.options ?? (options.option ? [options.option] : undefined),
         danger: options.danger ?? false,
         resolve,
       })

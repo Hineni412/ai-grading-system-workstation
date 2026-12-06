@@ -17,7 +17,7 @@ import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
-import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
+import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent, PopoverClose } from 'reka-ui'
 
 import type {
   QuestionBankPaper,
@@ -26,14 +26,13 @@ import type {
 } from '../../api/question-bank'
 import { questionBankApi, chapterTypeCostNote, analysisIntakeCostNote, analysisRequestPlan, type ChapterTypePlan, type ChapterTypeAuthorization } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
-import { Star, Upload, Pencil, Trash2, ChevronDown, X } from '@lucide/vue'
+import { Star, Upload, Pencil, Trash2, ChevronDown, Ellipsis, Folder, ListFilter, Search, X } from '@lucide/vue'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { useJobStore } from '../../stores/jobs'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import AppButton from '../design-system/AppButton.vue'
-import StatusBadge from '../design-system/StatusBadge.vue'
 import {
   isQuestionBankLibraryJob,
   jobBelongsToPaper,
@@ -414,7 +413,7 @@ async function readVisibleAnalysis(): Promise<void> {
     if (version === analysisReadVersion) analysisReadError.value = true
   }
 }
-watch(() => visibleAnalysisPapers.value.map(paper => `${paper.id}:${paper.updated_at}`).join(','),
+watch([() => store.readRevision, () => visibleAnalysisPapers.value.map(paper => `${paper.id}:${paper.updated_at}`).join(',')],
   () => { void readVisibleAnalysis() }, { immediate: true })
 const libraryJobs = computed(() => Object.values(jobStore.jobs)
   .filter(isQuestionBankLibraryJob)
@@ -862,9 +861,18 @@ async function confirmAnswerDraft(): Promise<void> {
   }
 }
 
+function choosePaperAction(paper: QuestionBankPaper, action: 'edit' | 'delete'): void {
+  const opener = document.getElementById(`qb-paper-actions-${paper.id}`)
+  opener?.focus({ preventScroll: true })
+  if (action === 'delete') {
+    void requestPermanentDelete(paper)
+    return
+  }
+  editorReturnTarget = opener
+  editPaper(paper)
+}
+
 function editPaper(paper: QuestionBankPaper): void {
-  const active = document.activeElement as HTMLElement | null
-  editorReturnTarget = active?.closest('.paper-card')?.querySelector<HTMLElement>('.paper-card__edit') || active
   editingPaperId.value = paper.id
   paperDraft.value = {
     title: paper.title ?? '',
@@ -982,36 +990,39 @@ async function confirmPermanentDelete(): Promise<void> {
       })),
       impact.permanent_delete_phrase,
     )
-    await store.loadPapers()
+    store.removeDeletedPapers(result.deleted_paper_ids, result.post_delete_updates_pending)
     pendingDeletePapers.value = []
     permanentDeleteImpact.value = null
     permanentDeleteState.value = 'idle'
-    const updates = result.post_delete_updates_pending ? '后续更新未完成，相关统计暂不可用。' : ''
-    const cleanup = result.storage_cleanup_pending ? '本地暂存文件仍待清理。' : ''
+    const updates = result.post_delete_updates_pending ? '考情和题库统计将在后台更新。' : ''
+    const cleanup = result.storage_cleanup_pending ? '独有附件将在后台清理。' : ''
     deleteNotice.value = `已删除 ${result.deleted_paper_ids.length} 份试卷、${result.deleted_question_count} 道独有题。${updates}${cleanup}`
   } catch (error) {
-    await store.loadPapers()
-    const refreshConfirmedDeletion = (
-      store.papersState === 'ready'
-      && papers.every((paper) => !store.papers.some(item => item.id === paper.id))
-    )
-    if (refreshConfirmedDeletion) {
-      pendingDeletePapers.value = []
-      permanentDeleteImpact.value = null
-      permanentDeleteState.value = 'idle'
-      deleteNotice.value = '刷新后已确认试卷删除成功；后续更新状态尚未确认，请核对题库处理结果。'
-      return
-    }
-    permanentDeleteState.value = 'error'
     if (!isAmbiguousWriteError(error)) {
+      permanentDeleteState.value = 'error'
       permanentDeleteMessage.value = error instanceof ApiError
         ? `${error.message}（请求编号：${error.requestId}）`
         : '删除未完成，服务器没有接受本次请求；本次没有删除任何内容。请刷新后重试。'
       return
     }
-    permanentDeleteMessage.value = store.papersState === 'ready'
-      ? '删除结果尚不确定：未收到服务器确认，刷新核对后试卷仍在。请重新预检并确认后重试。'
-      : '删除结果尚不确定：未收到服务器确认，刷新核对也暂时失败。请保留此窗口，稍后刷新核对后重试。'
+    try {
+      const ids = papers.map(({ id }) => id)
+      const [active, trashed] = await Promise.all([
+        questionBankApi.listPapers(undefined, false, false, ids),
+        questionBankApi.listPapers(undefined, true, false, ids),
+      ])
+      if (active.items.length === 0 && trashed.items.length === 0) {
+        store.removeDeletedPapers(ids, true)
+        permanentDeleteState.value = 'idle'
+        cancelPermanentDelete()
+        deleteNotice.value = '已核实试卷删除成功。后续更新状态暂未确认。'
+        return
+      }
+      permanentDeleteMessage.value = '未收到服务器确认，核对后仍有试卷存在。请重新预检后再试。'
+    } catch {
+      permanentDeleteMessage.value = '暂时无法核对删除结果。请稍后刷新试卷库再试。'
+    }
+    permanentDeleteState.value = 'error'
   }
 }
 </script>
@@ -1020,10 +1031,6 @@ async function confirmPermanentDelete(): Promise<void> {
   <section ref="libraryElement" class="paper-library" aria-labelledby="paper-library-title">
     <FeedbackBanner v-if="referenceError" tone="warning" role="alert" :description="referenceError" />
     <header class="paper-library__header" :class="{ 'is-relocated': headerTarget }">
-      <div v-if="!headerTarget">
-        <h2 id="paper-library-title">试卷库</h2>
-
-      </div>
       <div class="paper-library__stats" aria-label="试卷库概况">
         <span><strong>{{ store.papers.length }}</strong> 份试卷</span>
         <span><strong>{{ totalQuestions }}</strong> 道题</span>
@@ -1051,9 +1058,18 @@ async function confirmPermanentDelete(): Promise<void> {
     <FeedbackBanner v-if="deleteNotice" role="status" tone="info" :description="deleteNotice" />
 
     <div class="paper-library__tools">
-      <label class="paper-search"><span class="sr-only">搜索试卷</span><input class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材"></label>
-      <div class="paper-category-chips"><button v-for="item in kindChips" :key="item.key" class="qb-filter-chip" :class="{ 'is-active': category === item.key }" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button></div>
-      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox><details class="paper-library__extra-filters fx-disclosure-popover"><summary>更多筛选</summary><div class="paper-library__filters">
+      <div class="paper-library__heading">
+        <h2 id="paper-library-title">试卷目录</h2>
+        <small v-if="store.papersState === 'ready' && !analysisReadError && (!(onlyIssues || progressStatus) || analysisComplete)">{{ filteredPapers.length }} 份</small>
+      </div>
+      <label class="paper-search">
+        <span class="sr-only">搜索试卷</span><Search :size="15" aria-hidden="true" />
+        <input class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材">
+      </label>
+      <div class="paper-category-chips app-segmented" role="group" aria-label="试卷类型">
+        <button v-for="item in kindChips" :key="item.key" type="button" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button>
+      </div>
+      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox><details class="paper-library__extra-filters fx-disclosure-popover"><summary><ListFilter :size="15" aria-hidden="true" />更多筛选</summary><div class="paper-library__filters">
       <label>
         <span>年份</span>
         <TSelect v-select-input class="app-select" v-model="year">
@@ -1163,6 +1179,7 @@ async function confirmPermanentDelete(): Promise<void> {
               viewBox="0 0 16 16"
               aria-hidden="true"
             ><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            <Folder :size="15" class="paper-folder__icon" aria-hidden="true" />
             <strong>{{ folder.label }}</strong>
             <span class="paper-folder__kind">{{ folder.kindLabel }}</span>
             <span class="paper-folder__count">{{ folder.papers.length }} 份</span>
@@ -1188,20 +1205,39 @@ async function confirmPermanentDelete(): Promise<void> {
                     <span class="paper-card__title-label">{{ paperShortName(paper) }}</span>
                   </button>
                 </h2>
-                <footer class="paper-card__actions" aria-label="试卷资料操作">
-                  <AppIconButton size="compact" class="paper-card__edit" :label="`编辑信息：${paper.title || `试卷 ${paper.id}`}`" title="编辑信息" @click="editPaper(paper)"><Pencil :size="15" aria-hidden="true" /></AppIconButton>
-                  <AppIconButton size="compact" class="paper-card__delete" :disabled="permanentDeleteState === 'loading' || permanentDeleteState === 'working'" :label="`永久删除${paper.title || `试卷 ${paper.id}`}`" title="删除试卷" @click="requestPermanentDelete(paper)"><Trash2 :size="15" aria-hidden="true" /></AppIconButton>
-                </footer>
+                <div class="paper-card__actions">
+                  <PopoverRoot>
+                    <PopoverTrigger as-child>
+                      <AppIconButton :id="`qb-paper-actions-${paper.id}`" size="compact" :label="`更多操作：${paper.title || `试卷 ${paper.id}`}`" title="更多操作" :icon="Ellipsis" />
+                    </PopoverTrigger>
+                    <PopoverPortal>
+                      <PopoverContent class="qb-paper-actions paper-row-actions fx-popover" align="end" :side-offset="6" :collision-padding="10"
+                        :aria-label="`试卷资料操作：${paper.title || `试卷 ${paper.id}`}`"
+                        @close-auto-focus="(event) => { if (editingPaperId !== null || pendingDeletePapers.length) event.preventDefault() }">
+                        <PopoverClose as-child>
+                          <button type="button" :aria-label="`编辑信息：${paper.title || `试卷 ${paper.id}`}`" @click="choosePaperAction(paper, 'edit')">
+                            <Pencil :size="15" aria-hidden="true" />编辑信息
+                          </button>
+                        </PopoverClose>
+                        <PopoverClose as-child>
+                          <button type="button" class="is-danger" :disabled="permanentDeleteState === 'loading' || permanentDeleteState === 'working'"
+                            :aria-label="`永久删除${paper.title || `试卷 ${paper.id}`}`" @click="choosePaperAction(paper, 'delete')">
+                            <Trash2 :size="15" aria-hidden="true" />删除试卷…
+                          </button>
+                        </PopoverClose>
+                      </PopoverContent>
+                    </PopoverPortal>
+                  </PopoverRoot>
+                </div>
                 <div class="paper-card__compact-meta">
-                  <PaperTags :paper="paper" />
-                  <span>{{ paper.question_count }} 题</span>
+                  <span class="paper-card__facts"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></span>
                   <span v-if="paper.analysis_loaded === false" title="正在读取分析进度">读取中…</span>
                   <template v-else>
-                    <StatusBadge v-if="paper.criteria_needs_review_count" tone="warning" :label="`${paper.criteria_needs_review_count} 题判定点待审`" />
+                    <span v-if="paper.criteria_needs_review_count" class="paper-card__issue">{{ paper.criteria_needs_review_count }} 题判定点待审</span>
                     <span v-if="paper.skill_unlinked_question_count && paper.is_entrance_exam" :title="`${paper.skill_unlinked_question_count} 道题有过程判定点，但整题尚无直接关键步骤关联。此数只统计直接关联。中考关键步骤为选填，不计入需处理；步骤诊断仍优先使用直接关联，缺少时使用前置关联。`">{{ paper.skill_unlinked_question_count }} 题无直接关联 · 选填</span>
-                    <StatusBadge v-else-if="paper.skill_unlinked_question_count" tone="warning" :label="`${paper.skill_unlinked_question_count} 题无直接关键步骤`" title="按整题没有直接关键步骤关联统计；已有前置关联继续使用，具体必补缺口见“处理结果”。" />
-                    <span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="paper-card__complete">✓ 基础完整</span>
-                    <StatusBadge v-else-if="!paper.criteria_needs_review_count" tone="neutral" :label="paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 题基础未完成` : '暂无题'" />
+                    <span v-else-if="paper.skill_unlinked_question_count" class="paper-card__issue" title="按整题没有直接关键步骤关联统计；已有前置关联继续使用，具体必补缺口见“处理结果”。">{{ paper.skill_unlinked_question_count }} 题无直接关键步骤</span>
+                    <span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="sr-only">基础完整</span>
+                    <span v-else-if="!paper.criteria_needs_review_count" :class="{ 'paper-card__issue': paper.question_count }">{{ paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 题基础未完成` : '暂无题' }}</span>
                   </template>
                 </div>
                 <p v-if="paperStatusLines.get(paper.id)?.live" class="paper-card__live" role="status">{{ paperStatusLines.get(paper.id)?.live }}</p>
@@ -1216,7 +1252,7 @@ async function confirmPermanentDelete(): Promise<void> {
 
     <nav v-if="paperPageCount > 1" class="paper-library__pagination" aria-label="试卷分页">
       <AppButton variant="secondary" :disabled="paperPage === 1" @click="changePaperPage(-1)">上一页</AppButton>
-      <span role="status">第 {{ paperPage }} / {{ paperPageCount }} 页 · 共 {{ filteredPapers.length }} 份试卷</span>
+      <span role="status">第 {{ paperPage }} / {{ paperPageCount }} 页</span>
       <AppButton variant="secondary" :disabled="paperPage === paperPageCount" @click="changePaperPage(1)">下一页</AppButton>
     </nav>
 
@@ -2342,52 +2378,70 @@ async function confirmPermanentDelete(): Promise<void> {
 
 <style scoped>
 .paper-library { display: flex; flex-direction: column; gap: 0; height: 100%; min-height: 0; }
-.paper-library__tools { display: grid; gap: 8px; padding: 11px 12px 10px; border-bottom: 1px solid var(--color-border-subtle); }
-.paper-search .app-input { width: 100%; height: var(--control-height-small); min-height: var(--control-height-small); font-size: var(--font-size-caption); }
-.paper-category-chips, .paper-library__tool-line { display: flex; gap: 5px; align-items: center; font-size: var(--font-size-caption); }
+.paper-library__tools { display: grid; flex: none; gap: var(--space-2); padding: 13px 14px 8px; border-bottom: 1px solid var(--color-border-subtle); }
+.paper-library__heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); }
+.paper-library__heading h2 { font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
+.paper-library__heading small { color: var(--color-text-muted); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.paper-search { position: relative; display: block; min-width: 0; }
+.paper-search > svg { position: absolute; inset-inline-start: 10px; top: 50%; transform: translateY(-50%); color: var(--color-text-muted); pointer-events: none; }
+.paper-search .app-input[type='search'] { width: 100%; padding-inline-start: 32px; --app-control-height: var(--control-height-default); font-size: var(--font-size-caption); }
+.paper-category-chips { justify-self: start; flex-wrap: wrap; }
+.paper-category-chips > button { padding-inline: 9px; font-size: var(--font-size-caption); }
+.paper-category-chips > button:hover { color: var(--color-accent); }
+.paper-category-chips > button[aria-pressed='true'] { color: var(--color-accent); }
+.paper-library__tool-line { display: flex; gap: 5px; align-items: center; font-size: var(--font-size-caption); }
 .paper-library__tool-line { justify-content: space-between; }
 .paper-library__tool-line > label { display: inline-flex; align-items: center; gap: 6px; }
 .paper-library__extra-filters { position: relative; }
-.paper-library__extra-filters summary { cursor: pointer; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.paper-library__filters { position: absolute; z-index: 30; top: 24px; right: 0; display: grid; gap: 8px; width: 250px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-overlay); }
+.paper-library__extra-filters summary { display: flex; align-items: center; gap: 5px; min-height: var(--control-height-small); border-radius: var(--radius-control); padding-inline: var(--space-1); cursor: pointer; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.paper-library__extra-filters summary:hover, .paper-library__extra-filters[open] summary { color: var(--color-accent); background: var(--color-accent-subtle); }
+.paper-library__filters { position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; display: grid; gap: 8px; width: 250px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-overlay); }
 .paper-library__filters label { min-width: 0; }
-.paper-batch-bar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--color-border-subtle); border-radius: 0; box-shadow: none; min-height: 44px; position: static; font-size: var(--font-size-caption); }
+.paper-batch-bar { flex: none; flex-wrap: nowrap; gap: 6px; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--color-border-subtle); border-radius: 0; box-shadow: none; min-height: 44px; position: static; font-size: var(--font-size-caption); }
 .paper-batch-bar__info, .paper-batch-bar__select-all { font-size: var(--font-size-caption); }
 .paper-batch-bar__info, .paper-batch-bar__select-all, .paper-batch-bar .app-button { white-space: nowrap; flex: none; }
 .paper-batch-bar__spacer { min-width: 0; }
 .paper-batch-bar.is-active { box-shadow: none; }
-.paper-folders { display: block; gap: 0; flex: 1; min-height: 0; overflow-y: auto; }
+.paper-folders { display: block; gap: 0; flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px var(--space-2); }
 .paper-folder { display: block; gap: 0; }
-.paper-folder__head { padding: var(--space-2) var(--space-3) var(--space-1); gap: 6px; min-height: 0; border: 0; border-radius: 0; background: transparent; }
+.paper-folder + .paper-folder { margin-top: var(--space-2); }
+.paper-folder__head { padding: 2px var(--space-2); gap: 6px; min-height: var(--control-height-small); border: 0; border-radius: var(--radius-control); background: var(--color-bg-subtle); }
 .paper-folder__check { padding: 0; align-self: auto; }
-.paper-folder__header { gap: 6px; font-size: var(--font-size-caption); min-width: 0; min-height: 0; flex-wrap: nowrap; padding: 0; }
-.paper-folder__header strong { font-weight: var(--font-weight-semibold); }
+.paper-folder__header { gap: 6px; font-size: var(--font-size-caption); min-width: 0; min-height: var(--control-height-small); flex-wrap: nowrap; padding: 0; }
+.paper-folder__header strong { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
 .paper-folder__kind { display: none; }
-.paper-folder__count { font-size: var(--font-size-caption); margin-left: auto; }
+.paper-folder__count { font-size: var(--font-size-caption); margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .paper-folder__chevron { width: 12px; height: 12px; }
+.paper-folder__icon { flex: none; color: var(--color-text-muted); }
 .paper-library__grid { display: grid; grid-template-columns: minmax(0,1fr); gap: 0; }
-.paper-card { position: relative; display: block; padding: var(--space-1) 10px var(--space-1) var(--space-3); border: 0; border-left: 3px solid transparent; border-radius: 0; background: transparent; box-shadow: none; }
-.paper-card.is-current { border-left-color: var(--color-accent); background: var(--color-accent-subtle); }
-.paper-card.is-selected { border-left-color: var(--color-accent); box-shadow: none; }
+.paper-card { position: relative; display: block; padding: 7px var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; box-shadow: none; }
+.paper-card.is-selected { background: transparent; box-shadow: none; }
 .paper-card:hover { background: var(--color-bg-subtle); transform: none; box-shadow: none; }
-.paper-card__body { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-width: 0; gap: var(--space-1) var(--space-2); padding: 0; align-items: start; }
-.paper-card__check { padding: 4px 0 0; }
-.paper-card__check input, .paper-folder__check input { width: 12px; height: 12px; }
+.paper-card.is-current { background: var(--color-accent-subtle); box-shadow: inset 2px 0 var(--color-accent); }
+.paper-card + .paper-card:not(.is-current)::before { content: ''; position: absolute; inset: 0 var(--space-2) auto 34px; height: 1px; background: var(--color-border-subtle); pointer-events: none; }
+.paper-card__body { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; min-width: 0; gap: 2px var(--space-2); padding: 0; align-items: start; }
+.paper-card__check { padding: 3px 0 0; }
 .paper-card h2.paper-card__name { display: flex; align-items: center; gap: var(--space-1); min-width: 0; margin: 0; overflow: visible; font-size: var(--font-size-dense); line-height: var(--line-height-tight); }
-.paper-card__title { flex: 1; min-width: 0; min-height: var(--space-6); padding: 2px 0; white-space: normal; font-weight: var(--font-weight-medium); }
-.paper-card__title-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.paper-card__title.app-text-action { flex: 1; min-width: 0; min-height: var(--space-6); padding: 2px 0; white-space: normal; text-align: left; color: var(--color-text-primary); font-weight: var(--font-weight-semibold); }
+.paper-card__title:hover, .paper-card.is-current .paper-card__title { color: var(--color-accent); }
+.paper-card__title-label { overflow-wrap: anywhere; }
+.paper-card__actions { grid-column: 3; grid-row: 1 / 3; align-self: center; }
 .paper-card__compact-meta, .paper-card__live, .paper-card__leftovers { grid-column: 2 / -1; }
-.paper-card__compact-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--color-text-muted); font-size: var(--font-size-caption); }
-.paper-card__compact-meta :deep(.status-badge) { font-size: inherit; }
+.paper-card__compact-meta { grid-column-end: 3; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.paper-card__facts { display: inline-flex; flex-wrap: wrap; align-items: baseline; font-variant-numeric: tabular-nums; }
+.paper-card__facts :deep(.paper-tags) { display: contents; }
+.paper-card__facts :deep(.paper-tag) { padding: 0; border: 0; background: transparent; color: inherit; font-size: inherit; line-height: inherit; }
+.paper-card__facts :deep(.paper-tag--year-missing) { color: var(--color-warning); }
+.paper-card__facts :deep(.paper-tag + .paper-tag::before), .paper-card__facts > :deep(.paper-tags:not(:empty)) + span::before { content: '·'; padding-inline: 3px; }
+.paper-card__issue { color: var(--color-warning); }
 .paper-card__star { flex: none; }
 .paper-card__star.is-on { --color-text-secondary: var(--color-warning); }
-.paper-card__complete { color: var(--color-success); }
-.paper-card footer { display: flex; gap: 2px; padding: 0; margin: 0; border: 0; }
-.paper-card__delete { color: var(--color-danger); }
+.qb-paper-actions.paper-row-actions { width: 180px; }
+.paper-row-actions > button { display: flex; align-items: center; gap: var(--space-2); }
 .paper-library__filters { grid-template-columns: minmax(0,1fr); }
 .paper-library__tools { --app-control-height: var(--control-height-small); }
 .paper-card__live, .paper-card__leftovers { margin: 0; }
-.paper-library__pagination { padding: 8px 12px; border-top: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); flex-wrap: nowrap; gap: 8px; }
+.paper-library__pagination { flex: none; padding: 8px 12px; border-top: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); flex-wrap: nowrap; gap: 8px; }
 .paper-library__pagination .app-button { --app-control-height: var(--control-height-small); --app-control-font: var(--font-size-caption); --app-control-padding: 10px; }
 .paper-trash-row { display: flex; gap: 12px; flex-wrap: wrap; padding: 12px; border-bottom: 1px solid var(--color-border-default); }
 </style>

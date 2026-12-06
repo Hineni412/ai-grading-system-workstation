@@ -8,7 +8,8 @@ from pathlib import PurePosixPath
 PRIVATE_PREFIXES = (
     'user_data/', 'backups/', 'logs/', 'output/', 'outputs/', 'runtime/',
     'dist/', 'build/', 'node_modules/', '.test-runs/', '.codex_artifacts/',
-    '.p35t/', '.codex-review/', 'scratch/', 'frontend/node_modules/',
+    '.p35t/', '.codex-review/', '.audit/', '.ryugi/', '.tmp/', 'scratch/', 'analysis_outputs/',
+    'retag_run/', 'frontend/node_modules/',
     'frontend/dist/', 'frontend/test-results/', 'frontend/playwright-report/',
 )
 

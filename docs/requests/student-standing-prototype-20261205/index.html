@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>学生学情 · 交互原型</title>
+  <link rel="stylesheet" href="../../../frontend/src/styles/tokens.css">
+  <link rel="stylesheet" href="prototype.css">
+  <link rel="stylesheet" href="panels.css">
+</head>
+<body>
+  <!-- 三种学情表版式共用一批合成数据，通过页面底部或地址参数切换。 -->
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-network" viewBox="0 0 24 24"><circle cx="5" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="9" cy="18" r="2"/><circle cx="19" cy="16" r="2"/><path d="M7 5h9m2 2 1 7m-2 2.4-6 1.2M5.8 7l2.4 9"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M7 14l4-5 4 3 5-6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14"/></symbol>
+  </svg>
+
+  <aside class="app-rail" aria-label="知识与训练">
+    <img class="brand" src="../../../frontend/src/assets/brand-mark.svg" alt="AI 阅卷系统">
+    <span class="rail-term">八上</span>
+    <span class="rail-active" title="知识与训练"><svg class="icon" aria-hidden="true"><use href="#i-network"/></svg></span>
+  </aside>
+
+  <div class="app">
+    <header class="app-head">
+      <h1>知识与训练</h1>
+      <span class="app-current"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>学情</span>
+      <span class="demo-label">交互原型 · 合成数据</span>
+    </header>
+
+    <main>
+      <div class="section-head">
+        <h2>看学生</h2>
+        <p>八年级上册 <span>·</span> 题型含本学期考试与已发布训练</p>
+      </div>
+      <div class="toolbar" aria-label="学生筛选">
+        <label class="field">考试范围
+          <select id="exam-scope">
+            <option value="all">本学期全部（7 场）</option>
+            <option value="recent">最近 3 场</option>
+          </select>
+        </label>
+        <label class="field">班级
+          <select id="class-filter">
+            <option value="all">全部班级</option>
+            <option value="9">9 班</option>
+            <option value="10">10 班</option>
+          </select>
+        </label>
+        <div class="search-field">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="search" id="student-search" aria-label="搜索姓名或学号" placeholder="搜索姓名或学号" autocomplete="off">
+        </div>
+        <span class="result-count" id="result-count" aria-live="polite"></span>
+        <div class="selection" id="selection"></div>
+      </div>
+
+      <div class="cases" id="cases" aria-label="典型学生示例">
+        <span>示例学生</span>
+        <button type="button" data-case="focus" data-action="case">多项需关注</button>
+        <button type="button" data-case="single" data-action="case">少量薄弱</button>
+        <button type="button" data-case="watch" data-action="case">仅还不稳</button>
+        <button type="button" data-case="steady" data-action="case">较稳定</button>
+        <button type="button" data-case="uncertain" data-action="case">证据不足</button>
+        <button type="button" data-case="unobserved" data-action="case">暂无题型作答</button>
+      </div>
+
+      <div id="workspace"></div>
+    </main>
+  </div>
+
+  <nav class="prototype-switch" aria-label="切换原型方案">
+    <button type="button" class="switch-step" data-action="previous-variant" aria-label="上一种方案" title="上一种方案（←）"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+    <button type="button" data-variant="A" data-action="variant"><span>A</span> 行内概览</button>
+    <button type="button" data-variant="B" data-action="variant"><span>B</span> 章节分布</button>
+    <button type="button" data-variant="C" data-action="variant"><span>C</span> 右侧档案</button>
+    <button type="button" class="switch-step" data-action="next-variant" aria-label="下一种方案" title="下一种方案（→）"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+  </nav>
+
+  <dialog id="details" aria-labelledby="dialog-title">
+    <header class="dialog-head">
+      <div><div id="dialog-context"></div><h2 id="dialog-title"></h2></div>
+      <form method="dialog"><button class="icon-button" type="submit" aria-label="关闭详情"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></form>
+    </header>
+    <div id="dialog-body" class="dialog-body"></div>
+  </dialog>
+
+  <script src="sample-data.js"></script>
+  <script src="views.js"></script>
+  <script src="prototype.js"></script>
+</body>
+</html>

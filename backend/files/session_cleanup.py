@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -67,7 +67,13 @@ def _is_under(path: Path, root: Path) -> bool:
         return False
 
 
-def _resolve_stored_candidate(path_value: str | None, data_root: Path, *, resolved_root: Path | None = None) -> Path | None:
+def _resolve_stored_candidate(
+    path_value: str | None,
+    data_root: Path,
+    *,
+    resolved_root: Path | None = None,
+    known_regular_file: Callable[[Path], bool] | None = None,
+) -> Path | None:
     if not path_value:
         return None
 
@@ -93,6 +99,8 @@ def _resolve_stored_candidate(path_value: str | None, data_root: Path, *, resolv
         candidates.append(data_root / path)
 
     for candidate in candidates:
+        if known_regular_file is not None and known_regular_file(candidate):
+            return candidate
         try:
             resolved = candidate.resolve()
         except OSError:

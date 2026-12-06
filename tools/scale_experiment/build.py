@@ -303,6 +303,23 @@ CLONE_SPECS: tuple[tuple[str, str, dict[str, str], tuple[str, ...]], ...] = (
 def clone_table(conn: sqlite3.Connection, table: str, where: str,
                 overrides: dict[str, str], omit: tuple[str, ...], k: int) -> int:
     cols = [r[1] for r in conn.execute(f'pragma table_info("{table}")') if r[1] not in omit]
+    params = {"k": k, "off": k * Q_OFF, "poff": k * P_OFF}
+    if table == "evidence_point_knowledge_links" and "group_id" in cols:
+        conn.execute(
+            "INSERT INTO evidence_link_groups(evidence_version_id,graph_release_id) "
+            "SELECT DISTINCT tid(evidence_version_id,:k), graph_release_id "
+            f"FROM own_evidence_point_knowledge_links WHERE {where}", params,
+        )
+        physical_fields = [col for col in cols if col not in {"link_order", "group_id"}]
+        targets = ", ".join(f'"{col}"' for col in physical_fields)
+        values = ", ".join(QID if col == "question_id" else f'original."{col}"' for col in physical_fields)
+        return conn.execute(
+            f"INSERT INTO evidence_point_knowledge_links(group_id, {targets}) "
+            f"SELECT clone.group_id, {values} FROM own_evidence_point_knowledge_links original "
+            "JOIN evidence_link_groups clone ON clone.evidence_version_id=tid(original.evidence_version_id,:k) "
+            f"AND clone.graph_release_id=original.graph_release_id WHERE {where} ORDER BY original.link_order",
+            params,
+        ).rowcount
     unknown = set(overrides) - set(cols)
     if unknown:
         raise SystemExit(f"{table}: unknown override columns {sorted(unknown)}")
@@ -311,7 +328,7 @@ def clone_table(conn: sqlite3.Connection, table: str, where: str,
     cur = conn.execute(
         f'insert into "{table}" ({names}) select {select} from "{table}" '
         f"where {where} order by rowid",
-        {"k": k, "off": k * Q_OFF, "poff": k * P_OFF})
+        params)
     return cur.rowcount
 
 

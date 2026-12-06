@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
+import QuestionBasketButton from './QuestionBasketButton.vue'
 import { ChevronDown } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { questionBankApi } from '../../api/question-bank'
@@ -161,8 +162,8 @@ function displayName(name: string): string {
     <StatePanel v-else-if="detailState === 'error'" kind="error" title="题目读取失败" retry-label="重试" compact @retry="loadDetail" />
     <QuestionContentRenderer v-else-if="detail" :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" />
     <div v-if="shownQid != null" class="entrance-detail__actions">
-      <QuestionAnswerPreview v-if="detailState === 'ready' && detail" :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
-      <AppButton variant="secondary" size="small" @click="toggleBasket">{{ inBasket ? '移出试卷篮' : '加入试卷篮' }}</AppButton>
+      <QuestionAnswerPreview v-if="detailState === 'ready' && detail" size="default" :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
+      <QuestionBasketButton variant="secondary" :pressed="inBasket" @click="toggleBasket" />
     </div>
     <section v-if="!backToReference && cell && (cell.sections.length || row.home_volume_id)" class="entrance-detail__section">
       <header class="entrance-detail__line">

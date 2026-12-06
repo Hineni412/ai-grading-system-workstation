@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,19 @@ from backend.scan_grading.grading_completeness import combined_scores_total
 from backend.question_id_contract import question_id_coordinates
 
 REVIEW_CONFIRMED_REASON = "人工复核已确认"
+
+_REVIEW_STATUS_PAYLOAD = """CASE WHEN json_valid(raw_json)
+    THEN json_object(
+        'detail_metadata', (
+            SELECT json_group_object(m.key, json_object(
+                'need_review', json(m.value -> '$.need_review'),
+                'needs_human_review', json(m.value -> '$.needs_human_review'),
+                'alternative_solution_detected', json(m.value -> '$.alternative_solution_detected')
+            ))
+            FROM json_each(raw_json, '$.detail_metadata') AS m
+            WHERE json_type(raw_json, '$.detail_metadata') = 'object' AND m.type = 'object'
+        ), 'combined_scores', json_extract(raw_json, '$.combined_scores')
+    ) ELSE raw_json END"""
 
 
 class ReviewAdjustmentOwnershipError(ValueError):
@@ -945,18 +959,7 @@ class ReviewRepository:
             parameters,
         ).fetchall()
         # Fetch the paper-level payload once per result, not once per question.
-        payload = "raw_json" if include_evidence else """CASE WHEN json_valid(raw_json)
-            THEN json_object(
-                'detail_metadata', (
-                    SELECT json_group_object(m.key, json_object(
-                        'need_review', json(m.value -> '$.need_review'),
-                        'needs_human_review', json(m.value -> '$.needs_human_review'),
-                        'alternative_solution_detected', json(m.value -> '$.alternative_solution_detected')
-                    ))
-                    FROM json_each(raw_json, '$.detail_metadata') AS m
-                    WHERE json_type(raw_json, '$.detail_metadata') = 'object' AND m.type = 'object'
-                ), 'combined_scores', json_extract(raw_json, '$.combined_scores')
-            ) ELSE raw_json END"""
+        payload = "raw_json" if include_evidence else _REVIEW_STATUS_PAYLOAD
         parsed_raw_json = {
             int(row["id"]): safe_json_loads(row["raw_json"])
             for row in self.session.connection.execute(
@@ -975,6 +978,43 @@ class ReviewRepository:
                 continue
             result.append(item)
         return result
+
+    def iter_ai_review_count_rows(self, session_id: int) -> Iterator[dict[str, Any]]:
+        """Read the fields used to count scored items, in result order."""
+        connection = self.session.connection
+        parameters = (int(session_id),)
+        details = connection.execute(
+            """
+            SELECT sr.id AS result_id, sr.student_id, sd.id AS detail_id, sd.question_id,
+                   sd.deduction_reason, sd.error_category, sd.confidence_score
+            FROM session_results sr
+            JOIN students s ON s.id = sr.student_id
+            JOIN exam_papers ep ON ep.id = sr.paper_id
+            JOIN session_details sd ON sd.result_id = sr.id
+            WHERE sr.session_id = ?
+            ORDER BY sr.id, sd.id
+            """,
+            parameters,
+        )
+        payloads = connection.execute(
+            f"SELECT id, {_REVIEW_STATUS_PAYLOAD} AS raw_json "
+            "FROM session_results WHERE session_id = ? ORDER BY id",
+            parameters,
+        )
+        # Both cursors follow result order, so only the current paper's metadata is needed.
+        current_id = None
+        raw_json: Any = {}
+        payload = next(payloads, None)
+        for row in details:
+            result_id = row["result_id"]
+            if result_id != current_id:
+                while payload is not None and payload["id"] < result_id:
+                    payload = next(payloads, None)
+                raw_json = safe_json_loads(payload["raw_json"]) if payload and payload["id"] == result_id else {}
+                current_id = result_id
+            item = dict(row)
+            item["raw_json"] = raw_json
+            yield item
 
     def get_review_media_context(
         self,
@@ -1361,6 +1401,11 @@ class ReviewRepositoryGateway:
                 return ReviewRepository(session).get_session_review_rows(
                     session_id, include_evidence=include_evidence, student_id=student_id,
                 )
+
+    def iter_ai_review_count_rows(self, session_id: int) -> Iterator[dict[str, Any]]:
+        with self._sessions.session(read_only=True) as session:
+            with session.transaction():
+                yield from ReviewRepository(session).iter_ai_review_count_rows(session_id)
 
     def get_review_media_context(
         self,

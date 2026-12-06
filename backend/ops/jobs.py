@@ -23,7 +23,7 @@ from backend.files.data_transfer_service import (
 )
 from update_tools.backup_core import preview_backup
 
-from .archive import OpsArchivePolicy, extract_validated_zip, inspect_zip
+from .archive import ArchiveReader, OpsArchivePolicy, extract_validated_zip, inspect_zip
 from .database_validation import (
     DATABASE_MEMBERS,
     migration_directories,
@@ -37,7 +37,7 @@ from .journal import (
 )
 from .lock import OpsOperationLock
 from .incremental import (
-    BackupDependencyError, backup_dependents, backup_manifest, materialized_backup, prepare_page_archive_entries,
+    BackupDependencyError, backup_dependents, backup_manifest, materialized_backup, open_backup_archive, prepare_page_archive_entries,
     write_complete_backup, write_incremental_backup,
 )
 from .models import OpsOperation
@@ -192,10 +192,14 @@ def run_ops_backup_job(*, context: JobContext, paths: Any) -> dict[str, object]:
             context.report(0.05, "ops_backup", "preparing")
             output_root = Path(paths.backups_dir)
             output_root.mkdir(parents=True, exist_ok=True)
-            filename = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}.zip"
-            destination = output_root / filename
+            stem = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{reason}"
+            destination = output_root / f"{stem}.zip"
+            if destination.exists():
+                operation_id = str(context.payload["operation_id"])
+                destination = output_root / f"{stem}_{operation_id[:8]}.zip"
             if destination.exists():
                 raise FileExistsError("backup destination already exists")
+            filename = destination.name
             from contextlib import ExitStack as _StorageExitStack
             from pathlib import Path as _StoragePath
             from backend.files.storage_ledger import track_storage_files
@@ -219,8 +223,8 @@ def run_ops_backup_job(*, context: JobContext, paths: Any) -> dict[str, object]:
                                    "file_count": written_count}
                     else:
                         storage = write_incremental_backup(entries, archive_path, filename=filename, backups_dir=output_root)
-                    with materialized_backup(archive_path, backups_dir=output_root) as complete:
-                        _validate_zip(complete, paths=paths)
+                    with open_backup_archive(archive_path, backups_dir=output_root) as backup:
+                        _validate_zip(backup, paths=paths)
                     context.report(0.9, "ops_backup", "ready_to_publish")
                     context.raise_if_cancelled()
                     os.replace(archive_path, destination)
@@ -488,9 +492,9 @@ def _run_offline_prepare(
             try:
                 if operation is OpsOperation.RESTORE:
                     source = Path(paths.backups_dir) / str(parameters["backup_filename"])
-                    with materialized_backup(source) as complete:
+                    with open_backup_archive(source) as backup:
                         extract_validated_zip(
-                            complete, staging_root,
+                            backup, staging_root,
                             policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
                             allowed_roots={"user_data", "config", "logs"},
                         )
@@ -504,9 +508,9 @@ def _run_offline_prepare(
                         / "uploads"
                         / f"{parameters['upload_id']}.zip"
                     )
-                    with materialized_backup(source, backups_dir=Path(paths.backups_dir)) as complete:
+                    with open_backup_archive(source, backups_dir=Path(paths.backups_dir)) as backup:
                         extract_validated_zip(
-                            complete, staging_root,
+                            backup, staging_root,
                             policy=OpsWriteService(paths, plan_store=OpsPlanStore()).archive_policy,
                             allowed_roots={"user_data", "config"},
                         )
@@ -800,7 +804,7 @@ def _sqlite_snapshot(source: Path, destination: Path) -> None:
 
 
 def _validate_zip(
-    path: Path,
+    path: Path | ArchiveReader,
     *,
     paths: Any,
     required_members: Iterable[str] = (),

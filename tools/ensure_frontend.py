@@ -1,35 +1,32 @@
-"""Build the checkout frontend only when its last successful build is stale."""
+"""Prepare a checked frontend for a source checkout or release package."""
 
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
-import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from backend.api.frontend import FrontendDistributionError, validate_frontend_dist
+from update_tools.application_build import (
+    BUILD_MANIFEST,
+    PROGRAM_STATE_DIR,
+    ApplicationBuildError,
+    file_sha256,
+    program_fingerprints,
+    require_current_source_program,
+    require_no_pending_update,
+    validate_build,
+    write_build_manifest,
+)
 
 
-STAMP_NAME = ".startup-build.json"
-
-
-def _file_state(paths: list[Path], root: Path) -> dict[str, list[int]]:
-    result = {}
-    for path in sorted(set(paths)):
-        if path.is_file():
-            stat = path.stat()
-            result[path.relative_to(root).as_posix()] = [stat.st_size, stat.st_mtime_ns]
-    return result
-
-
-def _inputs(project: Path) -> dict[str, list[int]]:
+def frontend_inputs(project: Path) -> dict[str, str]:
     frontend = project / "frontend"
     paths = [
         path for path in frontend.iterdir()
         if path.is_file() and (
-            path.suffix in {".json", ".ts", ".js", ".mjs", ".cjs", ".html"}
+            path.suffix in {".json", ".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".html"}
             or path.name.startswith(".env") or path.name == ".npmrc"
         )
     ]
@@ -44,56 +41,73 @@ def _inputs(project: Path) -> dict[str, list[int]]:
         paths.extend(modules.glob("*/package.json"))
         paths.extend(modules.glob("@*/*/package.json"))
         paths.extend(modules.glob(".bin/*"))
-    # __file__ belongs to this checkout in production; fixtures use another root.
-    return _file_state([p for p in paths if p.is_relative_to(project)], project)
+    return {
+        path.relative_to(project).as_posix(): file_sha256(path)
+        for path in sorted(set(paths))
+        if path.is_relative_to(project) and path.is_file()
+    }
 
 
-def _outputs(dist: Path) -> dict[str, list[int]]:
-    validate_frontend_dist(dist)
-    return _file_state([p for p in dist.rglob("*") if p.name != STAMP_NAME], dist)
+def validate_prepared_application(project: Path) -> None:
+    require_no_pending_update(project)
+    manifest = validate_build(project)
+    if "frontend_inputs" in manifest or (project / "frontend" / "package.json").is_file():
+        if manifest.get("frontend_inputs") != frontend_inputs(project):
+            raise ApplicationBuildError("前端源码或依赖发生变化。")
+        require_current_source_program(project, manifest)
+
+
+def build_frontend(project: Path, dist: Path) -> None:
+    frontend = project / "frontend"
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    node = shutil.which("node")
+    vite = frontend / "node_modules" / "vite" / "bin" / "vite.js"
+    if not npm or not node or not vite.is_file():
+        raise ApplicationBuildError("构建前端需要 Node.js、npm 和已安装的前端依赖，请按源码环境准备说明安装。")
+    subprocess.run([npm, "--offline", "--no-update-notifier", "run", "typecheck"], cwd=frontend, check=True)
+    subprocess.run(
+        [node, str(vite), "build", "--configLoader", "runner", "--outDir", str(dist)],
+        cwd=frontend, check=True,
+    )
+    subprocess.run([node, "scripts/check-js-bundle-budget.mjs", str(dist)], cwd=frontend, check=True)
 
 
 def ensure_frontend(project: Path) -> bool:
-    """Return True after rebuilding; fail closed if a build does not succeed."""
+    """Reuse or rebuild the frontend while the launcher holds the program lock."""
     project = project.resolve()
     frontend = project / "frontend"
-    dist = frontend / "dist"
-    if not (frontend / "package.json").is_file():
-        validate_frontend_dist(dist)
+    try:
+        validate_prepared_application(project)
         return False
-    stamp = dist / STAMP_NAME
-    inputs = _inputs(project)
-    try:
-        previous = json.loads(stamp.read_text(encoding="utf-8"))
-        if previous == {"version": 1, "inputs": inputs, "outputs": _outputs(dist)}:
-            print("Frontend unchanged; using the last successful build.", flush=True)
-            return False
-    except (OSError, ValueError, FrontendDistributionError):
-        pass
+    except ApplicationBuildError as exc:
+        if not (frontend / "package.json").is_file():
+            raise
+        print(f"{exc} 正在构建前端…", flush=True)
 
-    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    if not npm:
-        raise RuntimeError("Frontend rebuild required, but Node.js/npm was not found.")
-    # A failed or interrupted build must never acquire a valid startup stamp.
-    stamp.unlink(missing_ok=True)
-    print("Frontend changed or incomplete; building the latest frontend...", flush=True)
-    subprocess.run([npm, "run", "build"], cwd=frontend, check=True)
-    outputs = _outputs(dist)
-    if _inputs(project) != inputs:
-        raise RuntimeError("Frontend inputs changed during the build; run again.")
-    stamp.write_text(json.dumps({"version": 1, "inputs": inputs, "outputs": outputs}), encoding="utf-8")
+    state = project / PROGRAM_STATE_DIR
+    inputs = frontend_inputs(project)
+    program = program_fingerprints(project)
+    version = (project / "VERSION").read_bytes()
+    dist = frontend / "dist"
+    with TemporaryDirectory(prefix="frontend-", dir=state) as workspace:
+        staged = Path(workspace)
+        built_dist = staged / "dist"
+        manifest_path = staged / BUILD_MANIFEST
+        build_frontend(project, built_dist)
+        manifest = write_build_manifest(project, built_dist, manifest_path, frontend_inputs=inputs)
+        if (manifest["program_files"] != program or (project / "VERSION").read_bytes() != version
+                or frontend_inputs(project) != inputs):
+            raise ApplicationBuildError("源码在构建期间发生变化，请重新运行。")
+        previous = staged / "previous-dist"
+        if dist.exists():
+            dist.rename(previous)
+        try:
+            built_dist.rename(dist)
+            manifest_path.replace(project / BUILD_MANIFEST)
+        except BaseException:
+            if dist.exists():
+                dist.rename(staged / "unpublished-dist")
+            if previous.exists():
+                previous.rename(dist)
+            raise
     return True
-
-
-def main() -> None:
-    started = time.perf_counter()
-    try:
-        ensure_frontend(Path(__file__).resolve().parents[1])
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-        print(f"Frontend preparation failed: {exc}", flush=True)
-        raise SystemExit(1) from exc
-    print(f"Frontend preparation: {time.perf_counter() - started:.2f}s", flush=True)
-
-
-if __name__ == "__main__":
-    main()

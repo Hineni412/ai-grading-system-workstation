@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend.api.app import create_app
 from backend.api.dependencies import (
@@ -393,8 +393,9 @@ class ApiE2EHarness:
             self.upload_scans(session_id)
         return session_id
 
-    def upload_scans(self, session_id: int) -> dict:
-        content = self.paths.scan_pdf.read_bytes()
+    def upload_scans(self, session_id: int, content: bytes | None = None) -> dict:
+        if content is None:
+            content = self.paths.scan_pdf.read_bytes()
         response = self.client.post(f"/api/sessions/{session_id}/scan-uploads", content=content,
             headers={"content-type": "application/pdf", "x-upload-filename": "TEST-class-scans.pdf"})
         assert response.status_code == 201, response.text
@@ -417,6 +418,7 @@ class ApiE2EHarness:
         session_id: int,
         *,
         failed_only: bool = False,
+        confirm_pending_issues: bool = False,
     ) -> dict[str, Any]:
         base = f"/api/sessions/{session_id}"
         workspace = self.client.get(base + "/grading-workspace").json()
@@ -426,7 +428,7 @@ class ApiE2EHarness:
             preflight = self.client.get(base + "/scan/preflight").json()
             submitted = self.client.post(base + "/grading/run", json={"grading_mode": "ai",
                 "upload_revision": workspace["upload_batch"]["revision"],
-                "decision_revision": preflight["revision"], "confirm_pending_issues": False})
+                "decision_revision": preflight["revision"], "confirm_pending_issues": confirm_pending_issues})
         assert submitted.status_code == 202, submitted.text
         return self.poll_job(submitted.json()["id"], "succeeded", timeout=15)
 
@@ -656,10 +658,21 @@ def build_paths(tmp_path: Path, *, prepared: bool = False) -> E2EPaths:
         (exams_dir / "SYN-002_front.png", "gainsboro"),
         (exams_dir / "SYN-002_back.png", "gainsboro"),
     )
-    for index, (path, color) in enumerate(image_assets):
-        image = Image.new("RGB", (120, 160), color=color)
-        image.putpixel((0, 0), (index, index, index))
-        image.save(path, format="PNG")
+    for path, color in image_assets:
+        with Image.new("RGB", (120, 160), color=color) as image:
+            print_area = ImageDraw.Draw(image)
+            if path.stem.endswith("_front"):
+                print_area.text((12, 6), "MATH / FRONT", fill="black")
+                print_area.rectangle((13, 20, 100, 35), outline="black")
+                print_area.text((18, 22), "Name", fill="black")
+                print_area.text((15, 57), "1. Solve for x", fill="black")
+                print_area.text((15, 103), "3. Find the area", fill="black")
+            else:
+                print_area.text((60, 15), "BACK / 2", fill="black")
+                print_area.text((23, 44), "4. Plot the graph", fill="black")
+                print_area.line([(66, 69), (95, 69), (66, 90), (66, 69)], fill="black", width=2)
+                print_area.text((27, 121), "6. Explain", fill="black")
+            image.save(path, format="PNG")
 
     import fitz
     with fitz.open() as document:
@@ -927,6 +940,7 @@ def serve_browser_review() -> None:
         install_dependency_overrides(app, db=db, manager=manager, paths=paths)
         with patch("backend.document_parsing.local_ocr.get_local_ocr", SyntheticOCR):
             if args.prepared:
+                app.state.job_manager = manager
                 uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
                 return
             with TestClient(app) as client:
@@ -989,6 +1003,7 @@ def _serve_seeded_browser(
             gate.set()
         return {"released": True}
 
+    app.state.job_manager = harness.manager
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 

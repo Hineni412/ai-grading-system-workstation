@@ -1,7 +1,7 @@
 """Teacher shortlist: aggregate the same per-student matching used by training."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from statistics import median
@@ -15,10 +15,15 @@ from question_bank.question_types import (
 from question_bank.recommendation.personalized import (
     PersonalizedRecommendationConfig,
     PersonalizedRecommendationModule,
+    _difficulty,
+    _exam_ref_key,
     _group_rank,
     _is_core,
+    _loss_refs,
+    _practice_matches,
     _task_need_ids,
     _task_priorities,
+    _training_tasks,
     paper_similarity_allowed,
     resolve_practice_scope,
 )
@@ -96,6 +101,43 @@ def class_weaknesses(diagnosis: Mapping[str, Any], *, volume_id: str, chapter_id
 
 
 
+def _focus_exam_mastery(module, diagnosis, mastery, source_exam_item):
+    session_id, question_id = source_exam_item
+    identity = (str(session_id), question_id)
+    frozen = (diagnosis.get("_exam_source_metadata") or {}).get(identity[0], {}).get(question_id)
+    if not frozen or not frozen.get("bank_question_id"):
+        return {}, None
+    metadata = {int(frozen["bank_question_id"]): {"exam_sources": {identity[0]: {question_id: frozen}}}}
+    focused = {}
+    difficulties = set()
+    for owner, target in mastery.items():
+        rows = [ref for ref in target.get("source_question_refs", ())
+                if ref.get("source_kind") != "training" and _exam_ref_key(ref) == identity]
+        refs = []
+        for ref in _loss_refs({**target, "source_question_refs": rows}):
+            enriched = module._enrich_source_ref(ref, metadata, copy_fields=False)
+            if not enriched.get("task_evidence_version_matches"):
+                continue
+            difficulty = _difficulty((enriched.get("assessment") or {}).get("part_difficulty"))
+            if difficulty is not None:
+                difficulties.add(difficulty)
+                enriched["question_difficulty"] = difficulty
+            if any(task["code"] == "point_task" for task in
+                   _training_tasks({**target, "source_question_refs": [enriched]})):
+                refs.append(enriched)
+        if refs:
+            focused[owner] = {**target, "source_question_refs": refs}
+    return focused, next(iter(difficulties)) if len(difficulties) == 1 else None
+
+
+def _matched_exam_tasks(entry):
+    if entry.get("task_evidence_level") not in {"observed_step", "observed_task"}:
+        return []
+    return [task["label"] for task in entry["target"]["training_tasks"]
+            if task["code"] == "point_task" and _practice_matches(
+                entry["candidate"], entry["key"], [task], part_id=entry.get("candidate_part_id"))]
+
+
 def shortlist_candidates(
     *, diagnosis: Mapping[str, Any], read_service: QuestionBankReadService,
     volume_id: str, chapter_id: str, target_keys: list[str] | None,
@@ -106,6 +148,7 @@ def shortlist_candidates(
     graded_activities: Sequence[Mapping[str, Any]] | None = None,
     recent_activity_count: int = 3, purpose: str = 'training',
     published_mastery=None,
+    source_exam_item: tuple[int, str] | None = None,
 ) -> dict[str, Any]:
     module = recommendations or PersonalizedRecommendationModule(db_path=read_service.db_path,
         data_root=read_service.data_root or read_service.db_path.parent.parent)
@@ -137,22 +180,55 @@ def shortlist_candidates(
         "selection_summary": {"scope_candidate_count": 0, "reference_reserved_count": 0,
                               "student_fit_count": 0, "form_and_level_count": 0,
                               "similar_folded_count": 0, "preferred_count": 0}}
+    if source_exam_item is not None:
+        output["source_match"] = {"session_id": source_exam_item[0], "question_id": source_exam_item[1],
+                                  "kind": "target_reference", "difficulty": None}
     if not selected or not students:
         return output
     config = replace(config, paper_mode='shared', target_keys=tuple(selected))
     mastery = (module._mastery_snapshot(diagnosis, calculated=published_mastery, target_keys=selected)
-               if published_mastery is not None else None)
-    evaluated = module.evaluate_candidates(diagnosis=diagnosis, config=config, excluded=excluded_question_ids,
-                                           graded_activities=graded_activities, core_only=True, mastery=mastery,
-                                           _borrow_inputs=True)
-    groups = defaultdict(list)
-    student_fit_ids = set()
-    for entries in evaluated["pools"].values():
-        for entry in entries:
-            c = entry["candidate"]
-            student_fit_ids.add(c["question_id"])
-            if c["difficulty"] >= difficulty_min and c["difficulty"] <= difficulty_max and (not question_type or c["question_type"] == question_type):
-                groups[c["question_id"]].append(entry)
+               if published_mastery is not None or source_exam_item is not None else None)
+    focused = {}
+    source_difficulty = None
+    if source_exam_item is not None:
+        focused, source_difficulty = _focus_exam_mastery(module, diagnosis, mastery, source_exam_item)
+        output["source_match"].update(kind="question" if focused else "target_reference", difficulty=source_difficulty)
+    def evaluate(snapshot, student_ids=None):
+        return module.evaluate_candidates(
+            diagnosis=diagnosis, config=config, excluded=excluded_question_ids,
+            graded_activities=graded_activities, core_only=True, mastery=snapshot,
+            student_ids=student_ids, _borrow_inputs=True,
+        )
+
+    def group_entries(result, *, require_steps=False):
+        groups = defaultdict(list)
+        task_labels = defaultdict(Counter)
+        student_fit_ids = set()
+        for entries in result["pools"].values():
+            for entry in entries:
+                candidate = entry["candidate"]
+                qid = candidate["question_id"]
+                if require_steps:
+                    labels = _matched_exam_tasks(entry)
+                    if not labels:
+                        continue
+                    task_labels[qid].update(set(labels))
+                student_fit_ids.add(qid)
+                if (difficulty_min <= candidate["difficulty"] <= difficulty_max
+                        and (not question_type or candidate["question_type"] == question_type)):
+                    groups[qid].append(entry)
+        return groups, task_labels, student_fit_ids
+
+    focused_students = frozenset(owner for owner, _ in focused) if focused else None
+    evaluated = evaluate(focused or mastery, focused_students)
+    groups, task_labels, student_fit_ids = group_entries(evaluated, require_steps=bool(focused))
+    if focused and not groups:
+        output["source_match"].update(kind="target_reference", fallback_reason="no_matching_candidate")
+        # Reuse candidates already suitable for the selected item's students.
+        groups, task_labels, student_fit_ids = group_entries(evaluated)
+        if not groups:
+            evaluated = evaluate(mastery)
+            groups, task_labels, student_fit_ids = group_entries(evaluated)
     for key in selected:
         entries = [e for group in groups.values() for e in group if e["key"] == key]
         by_key[key]["candidate_count"] = len({e["candidate"]["question_id"] for e in entries})
@@ -171,6 +247,7 @@ def shortlist_candidates(
             "suitable_student_count": len(members), "remediation_student_count": purposes["remediation"],
             "consolidation_student_count": purposes["consolidation"], "new_practice_student_count": purposes["new"],
             "uncertain_student_count": sum(e["evidence_confidence"] != "repeated" for e in members.values()),
+            "task_labels": sorted(task_labels[qid], key=lambda label: (-task_labels[qid][label], label))[:2],
             "difficulty_basis": best["difficulty_basis"], "similar_question_ids": [],
             "direct_target_keys": sorted({e["key"] for e in group if e["selection_kind"] == "direct"})})
     memo: dict = {}
@@ -178,7 +255,15 @@ def shortlist_candidates(
     needs = {qid: set().union(*(_task_need_ids(e, memo) for e in group
                               if _is_core(e) and e.get("practice_purpose", "remediation") == "remediation"))
              for qid, group in groups.items()}
-    candidates.sort(key=lambda item: _group_rank(groups[item["question_id"]], needs[item["question_id"]], priorities))
+    def rank(item):
+        qid = item["question_id"]
+        order = _group_rank(groups[qid], needs[qid], priorities)
+        if not focused or source_difficulty is None:
+            return order
+        # Among equally useful practice, prefer the selected part's difficulty.
+        return (*order[:3], abs(item["difficulty"] - source_difficulty), *order[3:])
+
+    candidates.sort(key=rank)
     # Fold only genuine similarity using the same comparator. Written count is
     # a selected-paper rule, so comparing two candidates never imposes a quota.
     descriptors = {q["question_id"]: q for q in evaluated["candidates"]}

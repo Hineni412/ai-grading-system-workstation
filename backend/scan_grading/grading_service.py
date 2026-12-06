@@ -209,7 +209,9 @@ class GradingService:
         _validate_session_exam_identity(session, rubric)
         from backend.answer_regions.answer_region_geometry import answer_regions_with_template_source_sizes
         data_root = self.db.db_path.parent.parent if self.db.db_path.parent.name == "databases" else None
-        answer_regions = answer_regions_with_template_source_sizes(self.db, session_id, data_root=data_root)
+        answer_regions = answer_regions_with_template_source_sizes(
+            self.db, session_id, data_root=data_root, include_blank_template=True,
+        )
         if str(grading_mode or "").strip() in {"full_paper", "hybrid_batch"}:
             raise ValueError(
                 "旧批改方式已停用，请用 AI 批改重新开始未完成的部分"

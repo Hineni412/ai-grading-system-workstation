@@ -7,6 +7,7 @@ from typing import Any
 
 from backend.jobs.manager import JobManager
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
+from backend.repositories.results import RubricUnreadableError
 from backend.review.service import ReviewApplicationService
 from backend.review.manual_context import current_manual_context
 from backend.scan_grading.workspace import ScanGradingWorkspace
@@ -54,13 +55,8 @@ class WorkbenchService:
             relevant_ids.add(int(session_id))
         grading_states = exam_grading_states(self.db.db_path, list(relevant_ids))
         for session in recent:
-            recent_sessions.append(
-                {
-                    "session": _session_summary(session, data_root, grading_states.get(session["id"])),
-                    "progress": self.db.papers.get_workbench_progress(int(session["id"])),
-                    "review": self._review_summary(int(session["id"]), session, workspace),
-                }
-            )
+            state = grading_states.get(session["id"])
+            recent_sessions.append(self._exam_summary(session, data_root, state, workspace))
 
         current_session = None
         progress = None
@@ -75,14 +71,11 @@ class WorkbenchService:
             if session is not None:
                 current = next((row for row in recent_sessions
                                 if row["session"]["id"] == session_id), None)
-                if current is not None:
-                    current_session = current["session"]
-                    progress = current["progress"]
-                    review = current["review"]
-                else:
-                    current_session = _session_summary(session, data_root, grading_states.get(session_id))
-                    progress = self.db.papers.get_workbench_progress(int(session_id))
-                    review = self._review_summary(int(session_id), session, workspace)
+                if current is None:
+                    current = self._exam_summary(session, data_root, grading_states.get(session_id), workspace)
+                current_session = current["session"]
+                progress = current["progress"]
+                review = current["review"]
                 anomalies = {
                     "unmatched_papers": progress["unmatched_papers"],
                     "scan_issue_students": progress["scan_issue_students"],
@@ -110,6 +103,33 @@ class WorkbenchService:
             "recent_jobs": recent_jobs,
             "recent_sessions": recent_sessions,
             "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+
+    def _exam_summary(
+        self, session: dict[str, Any], data_root: Path, grading_state: str | None,
+        workspace: ScanGradingWorkspace | None,
+    ) -> dict[str, Any]:
+        session_id = int(session["id"])
+        summary = _session_summary(session, data_root, grading_state)
+        progress = self.db.papers.get_workbench_progress(session_id)
+        if summary["grading_state"] == "partial":
+            # The last run can stay partial after the missing scores have been saved.
+            try:
+                incomplete_papers = {
+                    row["paper_id"] for row in self.db.results.list_incomplete_results(session_id)
+                    if row["processing_status"] != "failed"
+                }
+            except RubricUnreadableError:
+                pass
+            else:
+                if incomplete_papers:
+                    progress["incomplete_papers"] = len(incomplete_papers)
+                elif not progress["failed_papers"]:
+                    summary["grading_state"] = "completed"
+        return {
+            "session": summary,
+            "progress": progress,
+            "review": self._review_summary(session_id, session, workspace),
         }
 
     def _review_summary(

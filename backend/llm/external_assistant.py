@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Iterator
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,8 +13,34 @@ import time
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+
+from backend.files.data_transfer_service import ensure_controlled_path
+from question_bank.atomic_files import write_byte_chunks_atomic
 
 REQUEST_ID_HEADER = "x-ai-grading-request-id"
+_CHUNK_CHARS = 64 * 1024
+_FINGERPRINT_ENCODER = json.JSONEncoder(sort_keys=True, ensure_ascii=False, allow_nan=False)
+
+
+def _request_fingerprint(protocol: str, payload: dict) -> str:
+    digest = hashlib.sha256(protocol.encode("utf-8"))
+    # Retain the original canonical JSON bytes so restarts can replay old tasks.
+    for token in _FINGERPRINT_ENCODER.iterencode(payload):
+        for start in range(0, len(token), _CHUNK_CHARS):
+            digest.update(token[start:start + _CHUNK_CHARS].encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _decoded_image_chunks(value: str, start: int) -> Iterator[bytes]:
+    for offset in range(start, len(value), _CHUNK_CHARS):
+        stop = offset + _CHUNK_CHARS
+        encoded = value[offset:stop]
+        if stop < len(value) and ("=" in encoded or value[stop] == "="):
+            # Let the standard decoder validate a legacy noncanonical padding suffix as a unit.
+            yield base64.b64decode(value[offset:], validate=True)
+            return
+        yield base64.b64decode(encoded, validate=True)
 
 
 class AssistantTasks:
@@ -45,11 +72,47 @@ class AssistantTasks:
         state["prompt_file"] = str((path.parent / "prompt.json").resolve())
         return state
 
+    def _store_image(self, value: str) -> dict[str, str]:
+        separator = value.find(",")
+        header = value[:separator] if separator >= 0 else ""
+        if ";base64" not in header:
+            raise HTTPException(422, "图片必须使用 base64 数据格式")
+        start = separator + 1
+        try:
+            chunks = _decoded_image_chunks(value, start)
+            first = next(chunks, b"")
+            digest = hashlib.sha256(first)
+            for chunk in chunks:
+                digest.update(chunk)
+        except ValueError as exc:
+            raise HTTPException(422, "图片数据无效") from exc
+        suffix = ".png" if "png" in header else ".jpg"
+        checksum = digest.hexdigest()
+        asset = self.root / "image_assets" / f"{checksum}{suffix}"
+        ensure_controlled_path(asset, self.root)
+        try:
+            with asset.open("rb") as existing:
+                available = hashlib.file_digest(existing, "sha256").hexdigest() == checksum
+        except FileNotFoundError:
+            available = False
+        if not available:
+            contents = (first,) if len(value) - start <= _CHUNK_CHARS else _decoded_image_chunks(value, start)
+            write_byte_chunks_atomic(asset, contents)
+        return {"local_image": f"../{asset.relative_to(self.root).as_posix()}"}
+
+    def prepare_json(self, protocol: str, body_chunks: list[bytes], request_id: str) -> str:
+        body = b"".join(body_chunks)
+        body_chunks.clear()
+        payload = json.loads(body)
+        del body
+        if not isinstance(payload, dict) or payload.get("stream"):
+            raise HTTPException(422, "仅支持完整结构化结果，不支持流式返回")
+        return self.prepare(protocol, payload, request_id)
+
     def prepare(self, protocol: str, payload: dict, request_id: str) -> str:
         # A cache key for paid model input. New logical requests have new IDs.
         task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, request_id)) if request_id else str(uuid.uuid4())
-        serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False)
-        fingerprint = hashlib.sha256((protocol + serialized).encode("utf-8")).hexdigest()
+        fingerprint = _request_fingerprint(protocol, payload)
         with self.lock:
             folder = self._folder(task_id)
             if (folder / "state.json").exists():
@@ -58,23 +121,9 @@ class AssistantTasks:
                     raise HTTPException(409, "同一请求编号的输入发生变化，未创建第二次模型任务")
                 return task_id
             folder.mkdir(parents=True, exist_ok=True)
-            counter = 0
             def materialize(value):
-                nonlocal counter
                 if isinstance(value, str) and value.startswith("data:image/"):
-                    header, encoded = value.split(",", 1)
-                    if ";base64" not in header:
-                        raise HTTPException(422, "图片必须使用 base64 数据格式")
-                    counter += 1
-                    suffix = ".png" if "png" in header else ".jpg"
-                    image = folder / f"image_{counter}{suffix}"
-                    try:
-                        from backend.files.storage_ledger import track_storage_files
-                        with track_storage_files(image):
-                            image.write_bytes(base64.b64decode(encoded, validate=True))
-                    except ValueError as exc:
-                        raise HTTPException(422, "图片数据无效") from exc
-                    return {"local_image": image.name}
+                    return self._store_image(value)
                 if isinstance(value, dict):
                     return {k: materialize(v) for k, v in value.items()}
                 if isinstance(value, list):
@@ -170,13 +219,11 @@ def create_assistant_app(root: Path, *, wait_seconds: float = 600) -> FastAPI:
         payload = await request.json()
         if not isinstance(payload, dict) or "result" not in payload or not isinstance(payload.get("model"), str):
             raise HTTPException(422, "需要 result 和实际 model")
-        return store.reply(task_id, payload["result"], payload["model"], payload.get("usage"))
+        return await run_in_threadpool(store.reply, task_id, payload["result"], payload["model"], payload.get("usage"))
 
     async def complete(request: Request, protocol: str):
-        payload = await request.json()
-        if not isinstance(payload, dict) or payload.get("stream"):
-            raise HTTPException(422, "仅支持完整结构化结果，不支持流式返回")
-        task_id = store.prepare(protocol, payload, request.headers.get(REQUEST_ID_HEADER, ""))
+        chunks = [chunk async for chunk in request.stream() if chunk]
+        task_id = await run_in_threadpool(store.prepare_json, protocol, chunks, request.headers.get(REQUEST_ID_HEADER, ""))
         while True:
             state = store.read(task_id)
             if state["status"] == "completed":

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
-import { Maximize2 } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
+import { Files, Maximize2 } from '@lucide/vue'
 import { computed, reactive, ref, shallowRef, watch, watchPostEffect } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 
@@ -16,8 +17,12 @@ import type {
 } from '../../api/question-bank'
 import type { TrainingOverviewNode } from '../../api/training'
 import { isWeakAndFrequent, weakShareOf, weakShareText } from './chapterExamWeak'
-import { typicalCardsOf, type ChapterExamTypicalCard } from './chapterExamTypical'
+import { typicalCardsOf, typicalQuestionStages, type ChapterExamTypicalCard } from './chapterExamTypical'
+import ChapterExamStageDots from './ChapterExamStageDots.vue'
+import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
+import QuestionBasketButton from './QuestionBasketButton.vue'
 import QuestionCard from './QuestionCard.vue'
+import { useQuestionCardActions } from './useQuestionCardActions'
 
 const props = defineProps<{
   section: ChapterExamSection
@@ -36,6 +41,8 @@ const emit = defineEmits<{
   similar: [question: QuestionBankListItem]
   browse: [cardKey: string, tier: ChapterExamCellColumn]
 }>()
+
+const { isInBasket, toggleBasket, loadAnswer } = useQuestionCardActions()
 
 const TIERS: { key: ChapterExamCellColumn; label: string }[] = [
   { key: 'basic', label: '基础' },
@@ -436,9 +443,15 @@ function onTypicalKeydown(event: KeyboardEvent): void {
     >
       <article v-for="card in typicalCards" :key="card.key" class="cep-qcard">
         <header class="cep-qcard-head">
-          <div class="cep-qcard-title">
-            <h5 class="cep-qcard-name">{{ skillName(card.row) }}</h5>
-            <span class="qb-badge-label">{{ currentPick(card).reason || `本节第${card.rank}常考` }}</span>
+          <div class="cep-qcard-meta">
+            <div class="cep-qcard-title">
+              <ChapterExamStageDots :stages="card.stages" />
+              <h5 class="cep-qcard-name" :title="skillName(card.row) + ' · ' + (currentPick(card).reason || `本节第${card.rank}常考`)">{{ skillName(card.row) }}</h5>
+            </div>
+            <div v-if="currentItem(card)" class="cep-qcard-source">
+              <ChapterExamStageDots :stages="typicalQuestionStages(card.row, currentPick(card))" source />
+              <span :title="currentItem(card)?.paper_title || undefined">{{ currentItem(card)?.paper_title || '未命名试卷' }}</span>
+            </div>
           </div>
           <div class="cep-qcard-actions">
             <div class="app-segmented cep-tier-tabs" role="group" :aria-label="`${skillName(card.row)}难度档`">
@@ -451,19 +464,27 @@ function onTypicalKeydown(event: KeyboardEvent): void {
                 @click="selectPick(card, index)"
               >{{ tierLabel(pick.tier) }}</button>
             </div>
-            <AppButton variant="ghost" size="small" class="cep-qcard-more" aria-haspopup="dialog" @click="openFull(card)">
-              <template #leading><Maximize2 :size="15" /></template>
-              放大浏览
-            </AppButton>
+            <template v-if="currentItem(card)">
+              <AppIconButton label="相似题" :icon="Files" size="compact" aria-haspopup="dialog"
+                @click="emit('similar', currentItem(card)!)" />
+              <QuestionAnswerPreview
+                :key="currentPick(card).question_id"
+                label="答案"
+                size="compact"
+                :title="`第 ${currentItem(card)!.question_number || currentPick(card).question_id} 题`"
+                :load-question="signal => loadAnswer(currentPick(card).question_id, signal)"
+              />
+              <QuestionBasketButton
+                size="compact"
+                :pressed="isInBasket(currentPick(card).question_id)"
+                @click="toggleBasket(currentPick(card).question_id)"
+              />
+            </template>
+            <AppIconButton label="放大浏览" :icon="Maximize2" size="compact" aria-haspopup="dialog" @click="openFull(card)" />
           </div>
         </header>
         <div class="cep-qcard-body">
-          <QuestionCard
-            v-if="currentItem(card)"
-            :question="currentItem(card)!"
-            compact
-            @similar="emit('similar', $event)"
-          />
+          <QuestionCard v-if="currentItem(card)" :question="currentItem(card)!" compact />
           <p v-else-if="itemStates.get(currentPick(card).question_id) === 'error'" class="cep-note">
             典型题暂时无法读取。<AppButton variant="secondary" size="small" type="button" class="cep-inline-link" @click="emit('readCard', currentPick(card).question_id)">重试</AppButton>
           </p>

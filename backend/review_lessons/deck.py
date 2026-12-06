@@ -143,6 +143,22 @@ def _steps_for_item(info, ref, rubric_item):
     return steps
 
 
+def _parts_for_item(qid, steps):
+    sub = question_id_coordinates(qid)
+    part_numbers = list(dict.fromkeys(step["part_no"] for step in steps)) or [1]
+    parts = []
+    for index, number in enumerate(part_numbers, start=1):
+        if sub and sub[1] is not None:
+            label = _item_label(qid)
+        elif len(part_numbers) > 1:
+            label = f"（{index}）"
+        else:
+            label = ""
+        parts.append({"key": f"part-{number}", "label": label, "included": True,
+                      "steps": [step for step in steps if step["part_no"] == number]})
+    return parts
+
+
 def _result_pages(data, reports_dir, data_root, bank_path, session_id):
     state_store = ClassAnalysisStateStore(Path(reports_dir))
     saved = state_store.load(session_id)
@@ -298,22 +314,6 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             step["counts"] = _count_payload(entry)
             step["keys"] = (entry or {}).get("key_steps") or []
             step["errors"] = []
-        sub = question_id_coordinates(qid)
-        part_numbers = []
-        for step in steps:
-            if step["part_no"] not in part_numbers:
-                part_numbers.append(step["part_no"])
-        parts = []
-        for no in part_numbers:
-            psteps = [s for s in steps if s["part_no"] == no]
-            if sub and sub[1] is not None:
-                label = _item_label(qid)
-            elif len(part_numbers) > 1:
-                label = f"（{part_numbers.index(no) + 1}）"
-            else:
-                label = ""
-            parts.append({"key": f"part-{no}", "label": label,
-                          "included": True, "steps": psteps})
         item = {
             "id": qid, "label": _item_label(qid), "kind": info.question_type,
             "max": info.max_score,
@@ -323,7 +323,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             "type_display": node.display_name if node else "",
             "notice": "" if ref else "未关联题库：没有分步参考表达",
             "answer_html": _report_inline_math(info.canonical_answer or ""),
-            "parts": parts, "errors_unplaced": [],
+            "parts": _parts_for_item(qid, steps), "errors_unplaced": [],
             "distribution": None, "blank_line": {"blank": 0, "review": 0},
             "crop_pool": [],
         }
@@ -478,9 +478,10 @@ def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, 
 def _sync_deck_results(deck, plan, data, results):
     diagnosis = results["diagnosis"]
     for cid, card in deck["cards"].items():
+        card_plan = plan["cards"][cid]
         for item in card["items"]:
             qid = item["id"]
-            saved = plan["cards"][cid]["items"][qid]
+            saved = card_plan["items"][qid]
             preferred = {e["sample"] for e in saved["errors"].values() if e["sample"]}
             entries = diagnosis.questions.get(qid, []) if diagnosis else []
             by_step = {str(e.get("step_id")): e for e in entries}
@@ -497,6 +498,14 @@ def _sync_deck_results(deck, plan, data, results):
             item["errors_unplaced"].extend(e for e in unplaced if e["id"] not in present)
             for error in [*unplaced, *(e for kept in predictions for e in kept)]:
                 error["denominator"] = item["lost"]
+        missing_parts = [item for item in card["items"] if not item["parts"]]
+        if missing_parts:
+            keep = _default_item_ids(card["items"], card_plan["tier"])
+            if len(card["items"]) == 1 and card_plan["arranged"] and card_plan["tier"] != "不讲":
+                keep.add(missing_parts[0]["id"])
+            for item in missing_parts:
+                item["parts"] = _parts_for_item(item["id"], [])
+                item["parts"][0]["included"] = item["id"] in keep
     totals = _set_card_results(deck["cards"], results["records_by_question"])
     for block in deck["views"]["chapter"]:
         _set_chapter_rate(block, totals)
@@ -517,6 +526,17 @@ def _set_card_results(cards, records_by_question):
     return totals
 
 
+def _default_item_ids(items, tier):
+    if tier == "不讲":
+        return set()
+    candidates = [item for item in items if item["_tier"] != "不讲"]
+    if tier == "精讲":
+        candidates.sort(key=lambda item: (item["rate"] is None,
+                                          item["rate"] if item["rate"] is not None else 0.0))
+        candidates = candidates[:2]
+    return {item["id"] for item in candidates}
+
+
 def _finish(cards, order):
     """Set defaults for the plan and assemble the reference content."""
     for parent in order:
@@ -527,15 +547,7 @@ def _finish(cards, order):
             if items else "略讲"
         card["arranged"] = card["tier"] != "不讲"
         # 默认展开：不讲小问不展开；精讲卡只展开得分率最低的两问；略讲卡展开全部非不讲问。
-        if card["tier"] == "精讲":
-            cand = [i for i in items if i["_tier"] != "不讲"]
-            cand.sort(key=lambda i: (i["rate"] is None,
-                                     i["rate"] if i["rate"] is not None else 0.0))
-            keep = {i["id"] for i in cand[:2]}
-        elif card["tier"] == "略讲":
-            keep = {i["id"] for i in items if i["_tier"] != "不讲"}
-        else:
-            keep = set()
+        keep = _default_item_ids(items, card["tier"])
         for i in items:
             inc = i["id"] in keep
             for p in i["parts"]:

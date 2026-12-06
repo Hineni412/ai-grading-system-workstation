@@ -212,6 +212,43 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
     assert client.post("/api/ops/storage/bank_database/cleanup").status_code == 400
     assert core.read_text() == "TEST-score-locks"
 
+    from contextlib import closing
+    from backend.files.storage_ledger import ledger_path, refresh_storage_session_references, track_storage_paths
+    from backend.repositories.grading_database import open_grading_repositories
+
+    ledger_root = tmp_path / "TEST-exam-ledger" / "user_data"
+    database = ledger_root / "databases" / "grading_system.db"
+    database.parent.mkdir(parents=True)
+    ensure_schema_current("grading", database)
+    shared = data_transfer_service__write(ledger_root / "exams/session_1/shared.jpg", "TEST-shared")
+    exclusive = data_transfer_service__write(ledger_root / "exams/session_1/own.jpg", "TEST-owned")
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO grading_sessions(id,session_name,rubric_path,answer_key_path) VALUES (?,?,?,?)",
+            [(1, "TEST A", "rubric.json", "answer.json"), (2, "TEST B", "rubric.json", "answer.json")],
+        )
+        connection.execute(
+            "INSERT INTO jobs(job_type,status,payload_json,result_json) VALUES (?,?,?,?)",
+            ("report_export", "succeeded", '{"session_id":"2"}',
+             json.dumps({"file_path": shared.relative_to(ledger_root).as_posix()})),
+        )
+    grading_db = open_grading_repositories(database)
+    initialize_storage_ledger(ledger_root, grading_db)
+
+    def exam_page_bytes():
+        with closing(sqlite3.connect(ledger_path(ledger_root))) as connection:
+            return connection.execute("SELECT page_bytes FROM storage_sessions WHERE session_id=1").fetchone()[0]
+
+    assert exam_page_bytes() == exclusive.stat().st_size
+    with track_storage_paths(ledger_root, exclusive):
+        exclusive.write_bytes(b"TEST-replaced-original")
+    assert exam_page_bytes() == exclusive.stat().st_size
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("DELETE FROM jobs WHERE job_type='report_export'")
+    refresh_storage_session_references(ledger_root)
+    assert exam_page_bytes() == shared.stat().st_size + exclusive.stat().st_size
+    grading_db.close()
+
 
 OPERATION_ID = "11111111-1111-4111-8111-111111111111"
 
@@ -553,6 +590,77 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     with materialized_backup(legacy) as complete:
         with zipfile.ZipFile(complete) as saved:
             assert saved.read("user_data/archives/answer_page_originals/exams/session_2/page.jpg") == original_bytes
+    from backend.ops import incremental as backup_stream
+
+    original_member = "user_data/archives/answer_page_originals/exams/session_2/page.jpg"
+    with zipfile.ZipFile(legacy) as archived:
+        archived_page = archived.read(member)
+        archived_receipt = archived.read(receipt_member)
+    embedded = _write_zip(tmp_path / "TEST-embedded.zip", {
+        member: archived_page, receipt_member: archived_receipt,
+        "user_data/backups/" + base.name: base.read_bytes(),
+    })
+    with monkeypatch.context() as direct:
+        def require_stream(*_args, **_kwargs):
+            pytest.fail("a restore reader must not repack the whole ZIP")
+
+        direct.setattr(backup_stream, "materialized_backup", require_stream)
+        for archive_path, owner_directory in ((legacy, paths.backups_dir), (embedded, tmp_path)):
+            with backup_stream.open_backup_archive(archive_path, backups_dir=owner_directory) as opened:
+                assert opened.testzip() is None
+                with opened.open(original_member) as archived:
+                    assert archived.read() == original_bytes
+
+        from backend.jobs.manager import JobContext
+        from backend.ops.jobs import run_ops_transfer_import_prepare_job
+
+        target = _paths(tmp_path / "ti")
+        upload_id = "a" * 32
+        upload = target.ops_state_dir / "uploads" / f"{upload_id}.zip"
+        upload.parent.mkdir(parents=True)
+        upload.write_bytes(embedded.read_bytes())
+        transfer = OpsWriteService(target, plan_store=OpsPlanStore())
+        preview = transfer.preflight(SimpleNamespace(operation="transfer_import", upload_id=upload_id))
+        plan = transfer.consume_plan(preview["confirmation_token"])
+        context = JobContext(job_id=38, job_type="ops_transfer_import_prepare", payload=transfer.build_job_payload(plan),
+                             store=SimpleNamespace(update_progress=lambda *a, **k: None,
+                                                   is_cancel_requested=lambda *a, **k: False))
+        result = run_ops_transfer_import_prepare_job(context=context, paths=target)
+        assert result["outcome"] == "prepared_restart_required"
+        staged = target.ops_state_dir / "operations" / result["operation_id"] / "staging"
+        assert (staged / original_member).read_bytes() == original_bytes
+
+    import logging
+    from datetime import datetime as cli_clock
+    from update_tools import backup_core
+
+    cli_root = tmp_path / "TEST-cli"
+    cli_data = cli_root / "user_data"
+    cli_backups = cli_data / "backups"
+    cli_backups.mkdir(parents=True)
+    base_copy = cli_backups / base.name
+    base_copy.write_bytes(base.read_bytes())
+    cli_page = cli_data / "exams/session_2/page.jpg"
+    cli_page.parent.mkdir(parents=True)
+    cli_page.write_bytes(archived_page)
+    (cli_page.parent / "page_archive_receipt.json").write_bytes(archived_receipt)
+    with monkeypatch.context() as cli:
+        cli.setattr(backup_core, "_get_pm", lambda: SimpleNamespace(data_root=cli_data, project_root=cli_root))
+        cli.setattr(backup_core, "_backup_root", lambda: cli_backups)
+        cli.setattr(backup_core, "_get_logger", lambda: logging.getLogger("TEST-backup"))
+        cli.setattr(backup_core, "datetime", SimpleNamespace(now=lambda: cli_clock(2026, 10, 20)))
+        written = backup_core.create_backup()
+        assert written["error"] is None
+        published = Path(written["zip_path"])
+        first = published.read_bytes()
+        with zipfile.ZipFile(published) as archive:
+            assert archive.read(original_member) == original_bytes
+        _write_zip(base_copy, {member: b"x" * len(original_bytes)})
+        rejected = backup_core.create_backup()
+        assert rejected["error"] and rejected["zip_path"] is None
+        assert published.read_bytes() == first
+        assert not list(cli_backups.glob(".ordinary-backup-*"))
+
     delete_backup(paths, legacy.name)
     delete_backup(paths, base.name)
     fresh = tmp_path / "TEST-safety-restored"
@@ -582,6 +690,12 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
         }]}), encoding="utf-8")
     export_entries3 = _transfer_export_entries(paths, tmp_path / "TEST-export-staging3", scope="lean")
     exported3 = write_complete_backup(export_entries3, tmp_path / "TEST-export3.zip", backups_dir=paths.backups_dir)
+    initial_export = exported3.read_bytes()
+    _write_zip(base3, {member3: b"X" * len(original_png)})
+    with pytest.raises(BackupDependencyError, match="内容不一致"):
+        write_complete_backup(export_entries3, exported3, backups_dir=paths.backups_dir)
+    assert exported3.read_bytes() == initial_export
+    _write_zip(base3, {member3: original_png})
     imported3 = tmp_path / "TEST-export-restored3"
     extract_validated_zip(exported3, imported3, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config"})
     assert (imported3 / "user_data/exams/session_3/card.archive.jpg").is_file()
@@ -628,23 +742,36 @@ def test_restore_rechecks_source_overlays_files_and_backs_up_latest_state(
     write_incremental_backup(entries, delta_zip, filename=delta_zip.name, backups_dir=paths.backups_dir)
     assert backup_manifest(delta_zip) is not None
     service = OpsWriteService(paths, plan_store=OpsPlanStore())
-    preflight = service.preflight(SimpleNamespace(
-        operation="backup", reason="manual", scopes=["grading"], full=True,
-    ))
-    plan = service.consume_plan(preflight["confirmation_token"])
-    payload = service.build_job_payload(plan)
-    assert payload["operation_id"] == preflight["operation_id"]
     store = SimpleNamespace(update_progress=lambda *a, **k: None,
                             is_cancel_requested=lambda *a, **k: False)
-    context = JobContext(
-        job_id=41, job_type="ops_backup", store=store,
-        payload=payload)
-    result = run_ops_backup_job(context=context, paths=paths)
+
+    def run_backup(*, full: bool, job_id: int):
+        preflight = service.preflight(SimpleNamespace(
+            operation="backup", reason="manual", scopes=["grading"], full=full,
+        ))
+        plan = service.consume_plan(preflight["confirmation_token"])
+        payload = service.build_job_payload(plan)
+        assert payload["operation_id"] == preflight["operation_id"]
+        context = JobContext(job_id=job_id, job_type="ops_backup", store=store, payload=payload)
+        return run_ops_backup_job(context=context, paths=paths)
+
+    from datetime import datetime
+    from backend.ops import jobs as backup_jobs
+
+    with monkeypatch.context() as at_same_second:
+        at_same_second.setattr(backup_jobs, "datetime", SimpleNamespace(now=lambda: datetime(2026, 7, 1)))
+        incremental = run_backup(full=False, job_id=40)
+        assert incremental["outcome"] == "published"
+        assert incremental["reused_files"] > 0
+        incremental_zip = Path(incremental["file_path"])
+        assert backup_manifest(incremental_zip)["filename"] == incremental["filename"]
+        result = run_backup(full=True, job_id=41)
     assert result["outcome"] == "published"
     assert result["reused_files"] == 0
     assert int(result["stored_files"]) > 0
     full_zip = Path(result["file_path"])
     assert full_zip.name == result["filename"] and full_zip.is_file()
+    assert full_zip.name == f"{incremental_zip.stem}_{result['operation_id'][:8]}.zip"
     with zipfile.ZipFile(full_zip) as check:
         names = check.namelist()
     assert "backup_manifest.json" not in names
@@ -688,15 +815,25 @@ def test_restore_rejects_corrupt_database_before_replacing_target(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from os import utime
+
     paths = _paths(tmp_path)
+    writer = sqlite3.connect(paths.db_path)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.close()
     before = paths.db_path.read_bytes()
     from backend.files.data_transfer_service import ExportEntry
+    from backend.ops import database_validation
+    from backend.ops.archive import OpsArchiveInvalid
     from backend.ops.incremental import BackupDependencyError, write_complete_backup, write_incremental_backup
     from backend.ops.jobs import delete_backup, prune_backups
+    from backend.ops.offline import _revalidate_and_stage
     from backend.ops.plan_store import OpsPlanStore
-    from backend.ops.write_service import OpsWriteService
+    from backend.ops.write_service import OpsWriteService, _file_revision
     source = data_transfer_service__write(paths.config_dir / "TEST-incremental.txt", "saved")
-    entries = [ExportEntry(source, "user_data/config/TEST-incremental.txt", source.stat().st_size, paths.data_root)]
+    member = "user_data/config/TEST-incremental.txt"
+    alias = "user_data/config/TEST-incremental-copy.txt"
+    entries = [ExportEntry(source, name, source.stat().st_size, paths.data_root) for name in (member, alias)]
     entries.extend(ExportEntry(path, f"user_data/databases/{path.name}", path.stat().st_size, paths.data_root)
                    for path in (paths.db_path, paths.qb_db_path))
     base = paths.backups_dir / "backup_20261018_120000_manual.zip"
@@ -717,6 +854,56 @@ def test_restore_rejects_corrupt_database_before_replacing_target(
             SimpleNamespace(operation="restore", backup_filename=delta.name))
     assert paths.db_path.read_bytes() == before
     hidden.rename(base)
+
+    service = OpsWriteService(paths, plan_store=OpsPlanStore())
+    preview = service.preflight(SimpleNamespace(operation="restore", backup_filename=delta.name))
+    assert preview["summary"]["file_count"] == len(entries)
+    staging_paths = SimpleNamespace(**vars(paths))
+    staging_paths.ops_state_dir = tmp_path / "verify-stage"
+    staging = staging_paths.ops_state_dir / "operations" / preview["operation_id"] / "staging"
+    manifest = OpsOperationManifest(
+        operation_id=preview["operation_id"], operation="restore", parameters={"backup_filename": delta.name},
+        resource_fingerprint=_file_revision(delta), staging_root=str(staging), preparation_backup="",
+        created_at="2026-10-18T12:00:00+08:00",
+    )
+    def reject_staged_copy(*_args, **_kwargs):
+        pytest.fail("validated staging should read the extracted snapshot in place")
+
+    with monkeypatch.context() as stage_check:
+        stage_check.setattr(
+            database_validation, "_validate_standalone_copy", reject_staged_copy
+        )
+        _revalidate_and_stage(paths=staging_paths, manifest=manifest)
+    assert (staging / member).read_bytes() == b"saved"
+    assert (staging / alias).read_bytes() == b"saved"
+    staged_db = staging / "user_data/databases/grading_system.db"
+    assert staged_db.read_bytes() == before
+    assert before[18:20] == b"\x02\x02"
+    assert {path.name for path in staged_db.parent.iterdir()} == {
+        "grading_system.db", "question_bank.db"
+    }
+    Path(f"{staged_db}-wal").write_bytes(b"unexpected SQLite journal")
+    with pytest.raises(OpsArchiveInvalid, match="unexpected_database_candidate"):
+        database_validation.validate_staged_databases(
+            staging, migration_dirs=database_validation.migration_directories(paths)
+        )
+
+    # The dependency is rechecked at offline staging even when the delta is unchanged.
+    base_stat = base.stat()
+    saved_base = base.read_bytes()
+    with zipfile.ZipFile(base) as archive:
+        payloads = {name: archive.read(name) for name in archive.namelist()}
+    payloads[member] = b"other"
+    _write_zip(base, payloads)
+    try:
+        with pytest.raises(BackupDependencyError, match="内容不一致"):
+            _revalidate_and_stage(paths=staging_paths, manifest=manifest)
+        assert not staging.exists()
+        assert paths.db_path.read_bytes() == before
+    finally:
+        base.write_bytes(saved_base)
+        utime(base, ns=(base_stat.st_atime_ns, base_stat.st_mtime_ns))
+
     assert prune_backups(paths) == 0
     assert base.is_file() and delta.is_file()
     complete = paths.backups_dir / "backup_20261018_120002_manual.zip"

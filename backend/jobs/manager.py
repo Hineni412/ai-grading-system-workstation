@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -163,6 +163,12 @@ class JobManager:
         if clean_type in self._handlers:
             raise ValueError(f"duplicate job type: {clean_type}")
         self._handlers[clean_type] = handler
+
+    @contextmanager
+    def guard_asset_reclaim(self, publication_jobs: frozenset[str]) -> Iterator[bool]:
+        """Keep asset publication jobs from starting during an unlink pass."""
+        with self._lock:
+            yield not self.store.has_active_job_types(set(publication_jobs))
 
     def submit(
         self,

@@ -1,0 +1,197 @@
+<script setup lang="ts">
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import type { TrainingOverviewNode, TrainingOverviewStanding, TrainingOverviewStudent } from '../../api/training'
+import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
+import OverviewTierBar from './OverviewTierBar.vue'
+import { STANDING_TIER_META, TIER_LABELS, formatPercent, masteryDetail, shortNodeName, type MasteryTier, type StandingTarget, type StudentStandingTargets } from './model'
+import { standingDetailChart, type StandingChartPoint } from './standing-chart'
+
+const props = defineProps<{
+  student: TrainingOverviewStudent
+  standing: TrainingOverviewStanding | null
+  targets: StudentStandingTargets
+  targetLabel: string
+  points: StandingChartPoint[]
+  index: number
+  total: number
+}>()
+const emit = defineEmits<{
+  close: []
+  move: [direction: -1 | 1]
+  target: [node: TrainingOverviewNode]
+  stuck: []
+}>()
+
+type Panel = 'overview' | 'targets' | 'exams'
+type TargetFilter = 'concern' | 'stable' | 'insufficient' | 'all'
+const tiers: MasteryTier[] = ['weak', 'unsteady', 'stable', 'insufficient']
+const panel = ref<Panel>('overview')
+const filter = ref<TargetFilter>('concern')
+const sessionId = ref<number | null>(null)
+const body = useTemplateRef<HTMLElement>('body')
+const panels = computed<{ key: Panel; label: string }[]>(() => [
+  { key: 'overview', label: '概览' }, { key: 'targets', label: `全部${props.targetLabel}` }, { key: 'exams', label: '各场位置' },
+])
+const classLabel = computed(() => /^\d+$/.test(props.student.class_id) ? `${props.student.class_id} 班` : props.student.class_id)
+const tierLabel = computed(() => props.standing?.tier ? STANDING_TIER_META[props.standing.tier].label : '场次不足')
+const counts = computed(() => props.targets.distribution)
+const concernCount = computed(() => counts.value.weak + counts.value.unsteady)
+const filters = computed<{ key: TargetFilter; label: string; count: number }[]>(() => [
+  { key: 'concern', label: '需关注', count: concernCount.value },
+  { key: 'stable', label: '较稳定', count: counts.value.stable },
+  { key: 'insufficient', label: '证据不足', count: counts.value.insufficient },
+  { key: 'all', label: '全部', count: props.targets.items.length },
+])
+
+const isConcern = (item: StandingTarget) => item.tier === 'weak' || item.tier === 'unsteady'
+const compareTargets = (a: StandingTarget, b: StandingTarget) =>
+  tiers.indexOf(a.tier) - tiers.indexOf(b.tier) || a.evidence.mastery - b.evidence.mastery
+const preview = computed(() => props.targets.items.filter(isConcern).sort(compareTargets).slice(0, 3))
+const groups = computed(() => {
+  if (panel.value === 'overview') {
+    return preview.value.length ? [{ key: 'preview', title: '', items: preview.value }] : []
+  }
+  const chapters = new Map<string, { key: string; title: string; items: StandingTarget[] }>()
+  for (const item of props.targets.items) {
+    if (filter.value === 'concern' ? !isConcern(item) : filter.value !== 'all' && item.tier !== filter.value) continue
+    const key = item.node.chapter_key
+    let group = chapters.get(key)
+    if (!group) { group = { key, title: item.chapter, items: [] }; chapters.set(key, group) }
+    group.items.push(item)
+  }
+  for (const group of chapters.values()) group.items.sort(compareTargets)
+  return [...chapters.values()]
+})
+
+const currentPoint = computed(() => props.points.find(point => point.sessionId === sessionId.value) ?? props.points.at(-1))
+const currentPosition = computed(() => currentPoint.value?.position)
+const taken = computed(() => props.points.filter(point => point.position?.status === 'taken').length)
+const absent = computed(() => props.points.filter(point => point.position?.status === 'absent').length)
+const missing = computed(() => props.points.length - taken.value - absent.value)
+
+function examLabel(point: StandingChartPoint) {
+  if (point.position?.status === 'taken') return point.position.percentile == null ? '已参考' : formatPercent(point.position.percentile)
+  return point.position?.status === 'absent' ? '缺考' : '无成绩'
+}
+
+watch(() => props.student.student_id, () => {
+  filter.value = concernCount.value ? 'concern' : 'all'
+  sessionId.value = null
+}, { immediate: true })
+watch([panel, filter, () => props.student.student_id], () => {
+  if (body.value) body.value.scrollTop = 0
+}, { flush: 'post' })
+</script>
+
+<template>
+  <aside id="standing-student-inspector" class="standing-inspector" aria-labelledby="standing-inspector-student" @keydown.esc.stop="emit('close')">
+    <header class="standing-inspector-head">
+      <div>
+        <h3 id="standing-inspector-student">{{ student.student_name }}</h3>
+        <p class="standing-inspector-meta">
+          <span v-if="student.student_code">{{ student.student_code }}</span>
+          <span v-if="classLabel">{{ classLabel }}</span><span>{{ tierLabel }}</span>
+        </p>
+      </div>
+      <AppIconButton size="small" icon="close" label="返回名单总览" @click="emit('close')" />
+    </header>
+    <div class="standing-inspector-tabs">
+      <div class="app-segmented" role="group" aria-label="学生档案内容">
+        <button v-for="option in panels" :key="option.key" type="button" :aria-pressed="panel === option.key" @click="panel = option.key">{{ option.label }}</button>
+      </div>
+    </div>
+
+    <div ref="body" class="standing-inspector-body">
+      <section v-if="panel !== 'exams'" :aria-label="`本册${targetLabel}`">
+        <div v-if="panel === 'overview'" class="standing-inspector-section-head">
+          <h4>本册{{ targetLabel }}</h4>
+          <small v-if="targets.items.length">有作答 {{ targets.items.length }} 项</small>
+        </div>
+        <p v-if="!targets.items.length" class="standing-inspector-empty">本册暂无{{ targetLabel }}作答。</p>
+        <template v-else>
+          <template v-if="panel === 'overview'">
+            <OverviewTierBar class="standing-inspector-meter" :distribution="counts" unit="项" />
+            <div class="standing-inspector-legend">
+              <span v-for="tier in tiers.filter(key => counts[key])" :key="tier" :class="`is-${tier}`">
+                {{ TIER_LABELS[tier] }} <strong>{{ counts[tier] }}</strong>
+              </span>
+            </div>
+            <div class="standing-inspector-section-head">
+              <small v-if="preview.length">需关注{{ targetLabel }} · 先看 {{ preview.length }} 项</small>
+              <small v-else-if="counts.stable">有作答的{{ targetLabel }}中未检出需关注项。</small>
+              <small v-else>当前作答证据不足。</small>
+              <AppButton variant="ghost" size="small" @click="panel = 'targets'">全部{{ targetLabel }}</AppButton>
+            </div>
+          </template>
+          <div v-else class="app-segmented standing-inspector-filters" role="group" :aria-label="`${targetLabel}档位`">
+            <button v-for="option in filters" :key="option.key" type="button" :aria-pressed="filter === option.key" @click="filter = option.key">{{ option.label }} {{ option.count }}</button>
+          </div>
+          <div v-for="group in groups" :key="group.key" class="standing-target-group">
+            <h4 v-if="group.title">{{ group.title }} <small>{{ group.items.length }} 项</small></h4>
+            <ul class="standing-target-list">
+              <li v-for="item in group.items" :key="item.node.knowledge_key">
+                <button type="button" class="standing-target-button" :title="masteryDetail(item.evidence)" @click="emit('target', item.node)">
+                  <span class="standing-target-identity">
+                    <span>{{ shortNodeName(item.node) }}</span>
+                    <small v-if="panel === 'overview' || item.evidence.observation_count != null">
+                      <template v-if="panel === 'overview'">{{ item.chapter }}</template>
+                      <template v-if="panel === 'overview' && item.evidence.observation_count != null"> · </template>
+                      <template v-if="item.evidence.observation_count != null">作答 {{ item.evidence.observation_count }} 处</template>
+                    </small>
+                  </span>
+                  <span class="standing-target-status" :class="`is-${item.tier}`">{{ TIER_LABELS[item.tier] }}</span>
+                  <span class="standing-target-mastery" title="掌握度" :aria-label="`掌握度 ${formatPercent(item.evidence.mastery)}`">{{ formatPercent(item.evidence.mastery) }}</span>
+                </button>
+              </li>
+            </ul>
+          </div>
+          <p v-if="panel === 'targets' && !groups.length" class="standing-inspector-empty">当前档位没有{{ targetLabel }}。</p>
+        </template>
+      </section>
+
+      <section v-if="panel !== 'targets'" class="standing-inspector-exams" aria-label="各场位置">
+        <div class="standing-inspector-section-head"><h4>各场位置</h4><small>同场位次百分位</small></div>
+        <template v-if="currentPoint">
+          <div class="standing-attendance">
+            <span>实考 <strong>{{ taken }} / {{ points.length }} 场</strong></span>
+            <span v-if="absent" class="is-weak">缺考 {{ absent }} 场</span><span v-if="missing">无成绩 {{ missing }} 场</span>
+          </div>
+          <div class="standing-plot-scroll">
+            <div class="standing-plot-track" :style="{ '--standing-exam-count': points.length }">
+              <div v-if="taken" class="standing-plot-axis" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div>
+              <div v-if="taken" class="standing-plot-graph" v-html="standingDetailChart(points, currentPoint.sessionId)"></div>
+              <div class="standing-plot-sessions" role="group" aria-label="选择考试场次">
+                <button v-for="point in points" :key="point.sessionId" type="button" class="standing-exam-point"
+                  :aria-pressed="currentPoint.sessionId === point.sessionId" @click="sessionId = point.sessionId">
+                  <span>{{ point.name }}</span><strong :class="{ 'is-weak': point.position?.status === 'absent' }">{{ examLabel(point) }}</strong>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="standing-exam-readout" aria-live="polite">
+            <strong>{{ currentPoint.name }}</strong>
+            <template v-if="currentPosition?.status === 'taken'">
+              <span v-if="currentPosition.score != null">得分 {{ currentPosition.score }}<template v-if="currentPosition.full_score != null"> / {{ currentPosition.full_score }}</template></span>
+              <span v-if="currentPosition.rank != null">同场第 {{ currentPosition.rank }}<template v-if="currentPosition.participant_count != null"> / {{ currentPosition.participant_count }}</template> 名</span>
+            </template>
+            <span v-else :class="{ 'is-weak': currentPosition?.status === 'absent' }">{{ examLabel(currentPoint) }}</span>
+          </div>
+        </template>
+        <p v-else class="standing-inspector-empty">当前范围没有考试场次。</p>
+      </section>
+    </div>
+
+    <footer class="standing-inspector-foot">
+      <AppButton variant="ghost" size="small" :disabled="index === 0" @click="emit('move', -1)">
+        <template #leading><ChevronLeft :size="15" /></template>上一名
+      </AppButton>
+      <span>{{ index + 1 }} / {{ total }}</span>
+      <AppButton variant="ghost" size="small" @click="emit('stuck')">看卡点链路</AppButton>
+      <AppButton variant="ghost" size="small" :disabled="index + 1 >= total" @click="emit('move', 1)">
+        <template #leading><ChevronRight :size="15" /></template>下一名
+      </AppButton>
+    </footer>
+  </aside>
+</template>

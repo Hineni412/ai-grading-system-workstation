@@ -131,26 +131,34 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
                     Path(paths.qb_db_path))
             except (CurrentKnowledgeUnavailable, OSError, sqlite3.Error):
                 pass
-        manager = create_job_manager(paths) if owns_manager else None
+        manager = create_job_manager(paths) if owns_manager else getattr(api.state, "job_manager", None)
         ops_service = (
             create_ops_write_service(paths) if owns_ops_service else None
         )
         if manager is not None:
             manager.store.updates = api.state.task_updates
             api.state.job_manager = manager
-            from integration.semester_mastery_updates import start_semester_mastery_updates
+            if owns_manager:
+                from integration.semester_mastery_updates import start_semester_mastery_updates
 
-            mastery_updates = start_semester_mastery_updates(paths, manager)
+                mastery_updates = start_semester_mastery_updates(paths, manager)
 
             recycle_import_uploads = None
-            if _storage_housekeeping_enabled():
+            finish_paper_deletes = None
+            if hasattr(paths, "qb_db_path"):
                 from question_bank.services.question_write_service import QuestionBankWriteService
+                from question_bank.taxonomy.governance import get_taxonomy_governance
 
-                recycle_import_uploads = QuestionBankWriteService(
+                writer = QuestionBankWriteService(
                     paths.qb_db_path, data_root=paths.data_root,
-                ).recycle_stale_import_uploads
+                    taxonomy_governance=get_taxonomy_governance(),
+                )
+                finish_paper_deletes = writer.finish_paper_deletions
+                if owns_manager and _storage_housekeeping_enabled():
+                    recycle_import_uploads = writer.recycle_stale_import_uploads
             housekeeping_task = asyncio.create_task(
-                maintain_storage_housekeeping(paths, manager, recycle_import_uploads=recycle_import_uploads)
+                maintain_storage_housekeeping(paths, manager, recycle_import_uploads=recycle_import_uploads,
+                                             finish_paper_deletes=finish_paper_deletes)
             )
         if ops_service is not None:
             api.state.ops_write_service = ops_service
@@ -162,7 +170,7 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             housekeeping_task.cancel()
             with suppress(asyncio.CancelledError):
                 await housekeeping_task
-        if manager is not None:
+        if manager is not None and owns_manager:
             manager.shutdown()
             if hasattr(api.state, "job_manager"):
                 del api.state.job_manager

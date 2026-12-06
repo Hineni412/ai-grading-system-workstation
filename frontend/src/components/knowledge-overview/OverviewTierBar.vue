@@ -6,6 +6,7 @@ import type { TrainingOverviewDistribution } from '../../api/training'
 const props = defineProps<{
   distribution: TrainingOverviewDistribution
   showCounts?: boolean
+  unit?: '人' | '项'
 }>()
 
 const segments = computed(() => {
@@ -21,7 +22,7 @@ const segments = computed(() => {
     .map(([tier, label, count]) => ({
       tier,
       count,
-      label: `${label} ${count} 人`,
+      label: `${label} ${count} ${props.unit ?? '人'}`,
       width: total > 0 ? (count / total) * 100 : 0,
     }))
 })

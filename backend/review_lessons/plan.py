@@ -332,6 +332,8 @@ def sync_score_plan(plan, old_deck, new_deck):
     for cid in new_deck["card_order"]:
         for previous, current in zip(old_deck["cards"][cid]["items"], new_deck["cards"][cid]["items"]):
             item_plan = updated["cards"][cid]["items"][current["id"]]
+            for part in current["parts"]:
+                item_plan["parts"].setdefault(part["key"], part["included"])
             if _sync_item_choices(previous, current, item_plan):
                 review_items.append(current["label"])
     return updated, review_items

@@ -4,73 +4,141 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import unicodedata
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from PIL import Image, ImageOps
 
+from backend.files.data_transfer_service import ensure_controlled_path
 from backend.files.page_archive import JPEG_PAGE_OPTIONS
+from backend.files.session_cleanup import session_lifecycle_guard
 from backend.score_import.context import score_import_dir
 from backend.score_import.diagnosis_repository import ImportDiagnosisRepository
 
 
-def attach_cards(db_path, data_root, session_id, filename, content):
+_FILENAME_MATCH_BOUNDARIES = {
+    'name': re.compile(r'[^A-Za-z\u3400-\u9fff]'),
+    'student_code': re.compile(r'[^A-Za-z0-9]'),
+}
+
+
+def attach_cards(db_path, data_root, session_id, filename, content: bytes | Path):
     from backend.files.storage_ledger import track_storage_paths
-    with track_storage_paths(data_root, data_root / "exams" / f"session_{session_id}"):
-        repository = ImportDiagnosisRepository(db_path)
+    if isinstance(content, Path):
+        with content.open('rb') as source:
+            upload_id = hashlib.file_digest(source, 'sha256').hexdigest()
+    else:
         upload_id = hashlib.sha256(content).hexdigest()
-        existing = [p for p in repository.pages(session_id) if p['upload_id'] == upload_id]
+    data_root = Path(data_root)
+    repository = ImportDiagnosisRepository(db_path)
+    with session_lifecycle_guard(session_id):
+        existing = repository.pages(session_id, upload_id=upload_id)
         if existing:
             return existing
         root = score_import_dir(data_root, session_id) / 'cards' / upload_id
-        root.mkdir(parents=True, exist_ok=True)
-        rows = []
-        suffix = Path(filename).suffix.lower()
-        if suffix == '.pdf':
-            import fitz
-            with fitz.open(stream=content, filetype='pdf') as document:
-                if not 0 < len(document) <= 1000:
-                    raise ValueError('答题卡 PDF 页数须在 1 至 1000 页之间')
-                for i, page in enumerate(document):
-                    pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                    path = root / f'page-{i + 1}.jpg'
-                    Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples).save(
-                        path, "JPEG", **JPEG_PAGE_OPTIONS)
-                    rows.append((session_id, upload_id, filename, i + 1,
-                        str(path.relative_to(data_root)), pixmap.width, pixmap.height))
-        else:
-            with Image.open(io.BytesIO(content)) as source:
-                for index in range(getattr(source, 'n_frames', 1)):
-                    source.seek(index)
-                    image = ImageOps.exif_transpose(source).convert('RGB')
-                    path = root / f'page-{index + 1}.jpg'
-                    image.save(path, "JPEG", **JPEG_PAGE_OPTIONS)
-                    rows.append((session_id, upload_id, filename, index + 1,
-                        str(path.relative_to(data_root)), image.width, image.height))
-        repository.add_pages(rows)
-        return [p for p in repository.pages(session_id) if p['upload_id'] == upload_id]
+        ensure_controlled_path(root, data_root)
+        if root.exists():
+            # A prior interrupted upload can leave files without a database row.
+            root = root.with_name(f'{upload_id}-{uuid4().hex}')
+        temp_root = data_root / 'temp'
+        ensure_controlled_path(temp_root, data_root)
+        temp_root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix='card-pages-', dir=temp_root) as temporary:
+            staged = Path(temporary) / 'pages'
+            staged.mkdir()
+            dimensions = _write_card_pages(staged, filename, content)
+            rows = [
+                (session_id, upload_id, filename, number,
+                 str((root / f'page-{number}.jpg').relative_to(data_root)), width, height)
+                for number, (width, height) in enumerate(dimensions, start=1)
+            ]
+            root.parent.mkdir(parents=True, exist_ok=True)
+            with track_storage_paths(data_root, root):
+                staged.rename(root)
+                try:
+                    repository.add_pages(rows)
+                except Exception:
+                    if not repository.pages(session_id, upload_id=upload_id):
+                        root.rename(staged)
+                    raise
+        return repository.pages(session_id, upload_id=upload_id)
+
+
+def _write_card_pages(directory: Path, filename: str, content: bytes | Path) -> list[tuple[int, int]]:
+    dimensions = []
+    if Path(filename).suffix.lower() == '.pdf':
+        import fitz
+
+        document = (fitz.open(filename=content, filetype='pdf') if isinstance(content, Path)
+                    else fitz.open(stream=content, filetype='pdf'))
+        with document:
+            if not 0 < len(document) <= 1000:
+                raise ValueError('答题卡 PDF 页数须在 1 至 1000 页之间')
+            for number, page in enumerate(document, start=1):
+                pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                size = (pixmap.width, pixmap.height)
+                with Image.frombytes('RGB', size, pixmap.samples_mv) as image:
+                    image.save(directory / f'page-{number}.jpg', 'JPEG', **JPEG_PAGE_OPTIONS)
+                del pixmap
+                dimensions.append(size)
+    else:
+        with Image.open(content if isinstance(content, Path) else io.BytesIO(content)) as source:
+            for index in range(getattr(source, 'n_frames', 1)):
+                source.seek(index)
+                with ImageOps.exif_transpose(source).convert('RGB') as image:
+                    image.save(directory / f'page-{index + 1}.jpg', 'JPEG', **JPEG_PAGE_OPTIONS)
+                    dimensions.append(image.size)
+    return dimensions
+
+
+def _student_id_from_stem(stem, indices):
+    clues = []
+    for boundary, values, lengths in indices:
+        separators = [match.start() for match in boundary.finditer(stem)]
+        ends = {*separators, len(stem)}
+        found = set()
+        for start in (0, *(separator + 1 for separator in separators)):
+            for length in lengths:
+                end = start + length
+                if end in ends:
+                    found.update(values.get(stem[start:end], ()))
+        if found:
+            clues.append(found)
+    matches = set.intersection(*clues) if clues else set()
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def iter_filename_metadata(pages, roster=()):
+    """Resolve filename hints using one roster index for all pages."""
+    values_by_field = {field: {} for field in _FILENAME_MATCH_BOUNDARIES}
+    for student in roster:
+        for field, values in values_by_field.items():
+            value = str(student.get(field) or '').strip()
+            if value:
+                values.setdefault(value, set()).add(student['id'])
+    indices = [
+        (_FILENAME_MATCH_BOUNDARIES[field], values, {len(value) for value in values})
+        for field, values in values_by_field.items() if values
+    ]
+    student_ids = {}
+    for page in pages:
+        filename = unicodedata.normalize('NFKC', page['filename'].replace('\\', '/').rsplit('/', 1)[-1])
+        path = Path(filename)
+        stem = path.stem
+        side_match = re.search(r'\(([12])\)$', stem)
+        side = None
+        if side_match and path.suffix.lower() != '.pdf' and page.get('page_number', 1) == 1:
+            side = 'front' if side_match[1] == '1' else 'back'
+        if stem not in student_ids:
+            student_ids[stem] = _student_id_from_stem(stem, indices)
+        yield {'card_side': side, 'filename_student_id': student_ids[stem]}
 
 
 def filename_metadata(page, roster=()):
     """The exporting system's name and (1)/(2) suffix define ownership and side."""
-    import unicodedata
-    filename = unicodedata.normalize('NFKC', page['filename'].replace('\\', '/').rsplit('/', 1)[-1])
-    stem = Path(filename).stem
-    side_match = re.search(r'\(([12])\)$', stem)
-    side = ('front' if side_match[1] == '1' else 'back') if side_match and Path(filename).suffix.lower() != '.pdf' and page.get('page_number', 1) == 1 else None
-    clues = []
-    for field in ('name', 'student_code'):
-        found = set()
-        for student in roster:
-            value = str(student.get(field) or '').strip()
-            if not value:
-                continue
-            boundary = r'A-Za-z0-9' if field == 'student_code' else r'A-Za-z\u3400-\u9fff'
-            if re.search(r'(?<![' + boundary + '])' + re.escape(value) + r'(?![' + boundary + '])', stem):
-                found.add(student['id'])
-        if found:
-            clues.append(found)
-    matches = set.intersection(*clues) if clues else set()
-    return {'card_side': side, 'filename_student_id': next(iter(matches)) if len(matches) == 1 else None}
+    return next(iter_filename_metadata((page,), roster))
 
 
 def same_named_layout(page, source):

@@ -16,6 +16,7 @@ from typing import Any, TypedDict
 
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
 from backend.repositories.grading_database import open_grading_repositories
+from backend.repositories.results import RubricUnreadableError
 from integration.data_generation import (
     commit_generation,
     database_change_stamp,
@@ -158,6 +159,7 @@ class _AssemblyClassQuestion:
     classified: int
     causes: Counter[str]
     reasons: Counter[str]
+    attempted_losses: int = 0
 
 
 @dataclass(frozen=True)
@@ -189,7 +191,7 @@ class AssemblyExamBasis:
                 if not included:
                     continue
                 rates = []
-                students = lost = classified = 0
+                students = lost = classified = attempted_losses = 0
                 rate_sum = 0.0
                 causes: Counter[str] = Counter()
                 reasons: Counter[str] = Counter()
@@ -197,12 +199,14 @@ class AssemblyExamBasis:
                     students += part.count
                     lost += part.lost
                     classified += part.classified
+                    attempted_losses += part.attempted_losses
                     rate_sum += part.rate_sum
                     causes.update(part.causes)
                     reasons.update(part.reasons)
                     rates.append({"class_id": name, "student_count": part.count,
                                   "class_rate": round(part.rate_sum / part.count, 4)})
                 questions.append({**fields, "student_count": students,
+                    "attempted_loss_student_count": attempted_losses,
                     "full_score": max(part.full_score for _, part in included),
                     "class_rate": round(rate_sum / students, 4), "class_rates": rates,
                     "cause_category_counts": None if lost and not classified else [
@@ -298,6 +302,45 @@ class DiagnosisProfileService:
             scope=scope, exam_scope=exam_scope, include_unobserved=False)
         return (published if published is not None
                 else self.build_profiles(scope=scope, exam_scope=exam_scope))
+
+    def with_assembly_exam_steps(
+        self, diagnosis: DiagnosisSnapshot, source_exam_item: tuple[int, str],
+    ) -> DiagnosisSnapshot:
+        """Use the selected exam item's frozen links in its practice observations."""
+        session_id, item_ref = source_exam_item
+        sources = diagnosis.get("_exam_source_metadata") or {}
+        session_sources = sources.get(str(session_id), {})
+        source = session_sources.get(item_ref)
+        if not source:
+            return diagnosis
+        step_keys = source.get("frozen_step_keys")
+        if step_keys is None:
+            try:
+                projection = self._tag_projections([session_id])[session_id]
+            except RubricUnreadableError:
+                return diagnosis
+            item = next((item for item in projection.items if item.item_ref == item_ref), None)
+            current = item.source_practice_metadata if item else {}
+            if not current or any(current.get(field) != source.get(field) for field in (
+                "bank_question_id", "evidence_version_id", "evidence_part_id",
+            )):
+                return diagnosis
+            step_keys = current["frozen_step_keys"]
+        if not step_keys:
+            return diagnosis
+        observations = {
+            key: [{**part, "evidence_points": [
+                {**point, "task_terms": sorted(set(point.get("task_terms", ())).union(
+                    step_keys.get(point["evidence_point_id"], ())))}
+                for point in part["evidence_points"]
+            ]} for part in parts]
+            for key, parts in source["practice_observations_by_key"].items()
+        }
+        return {**diagnosis, "_exam_source_metadata": {**sources, str(session_id): {
+            **session_sources, item_ref: {
+                **source, "frozen_step_keys": step_keys, "practice_observations_by_key": observations,
+            },
+        }}}
 
     def build_summary_profiles(self, *, scope, exam_scope) -> DiagnosisSnapshot:
         """Internal overview/graph input; detailed evidence still uses build_profiles."""
@@ -1714,7 +1757,7 @@ class DiagnosisProfileService:
                 class_details = {}
                 for name, values in sorted(by_class.items()):
                     rate_sum = full_score = 0.0
-                    lost = classified = 0
+                    lost = classified = attempted_losses = 0
                     categories: Counter[str] = Counter()
                     unclassified_reasons: Counter[str] = Counter()
                     for student, awarded, maximum in values:
@@ -1727,12 +1770,18 @@ class DiagnosisProfileService:
                         categories.update(student_causes)
                         if awarded < maximum:
                             lost += 1
+                            reason = reasons.get(student_id, "missing")
+                            answered_error = cause_status == "current" and bool(student_causes - {"未作答"})
+                            blank = cause_status == "current" and "未作答" in student_causes
+                            if reason not in {"review", "carry_forward"} and not blank and (awarded > 0 or answered_error):
+                                attempted_losses += 1
                             if student_causes:
                                 classified += 1
                             else:
-                                unclassified_reasons[reasons.get(student_id, "missing")] += 1
+                                unclassified_reasons[reason] += 1
                     class_details[name] = _AssemblyClassQuestion(
-                        len(values), rate_sum, full_score, lost, classified, categories, unclassified_reasons)
+                        len(values), rate_sum, full_score, lost, classified, categories, unclassified_reasons,
+                        attempted_losses)
                 projected = projection.get(qid)
                 keys = list(projected.tags.get("knowledge_point", ())) if projected else []
                 keys = [key for key in keys if is_training_target(key, resolver, volume_id)]

@@ -711,7 +711,7 @@ def publish_key_step_release(
                 f"evidence versions drifted for {len(drift)} questions: {drift[:20]}")
 
         teacher = conn.execute(
-            "SELECT COUNT(*) AS c FROM evidence_point_knowledge_links "
+            "SELECT COUNT(*) AS c FROM own_evidence_point_knowledge_links "
             "WHERE source_kind='teacher'"
         ).fetchone()["c"]
         if teacher:
@@ -749,14 +749,8 @@ def publish_key_step_release(
             WHERE v.status IN ('proposed', 'approved')
             """
         ).fetchall()
-        insert_sql = (
-            "INSERT INTO evidence_point_knowledge_links ("
-            "evidence_version_id, question_id, part_id, evidence_point_id, "
-            "graph_release_id, role, term_id, stable_key, resolution_status, "
-            "weight, source_kind, source_reference, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,"
-            "?, COALESCE(?, datetime('now','localtime')))"
-        )
+        from question_bank.solution_evidence.link_storage import insert_own_links
+
         involved_questions: set[int] = set()
         copied_rows = 0
         for row in version_rows:
@@ -769,18 +763,12 @@ def publish_key_step_release(
                 final_links=final_links,
                 inputs=inputs,
             )
-            for item in new_rows:
-                item = dict(item)
-                item["graph_release_id"] = RELEASE_ID
-                conn.execute(insert_sql, (
-                    item["evidence_version_id"], item["question_id"],
-                    item["part_id"], item["evidence_point_id"],
-                    item["graph_release_id"], item["role"], item["term_id"],
-                    item["stable_key"], item["resolution_status"],
-                    item["weight"], item["source_kind"],
-                    item["source_reference"], item["created_at"],
-                ))
-                copied_rows += 1
+            copied_rows += insert_own_links(conn, (
+                (item["evidence_version_id"], item["question_id"], item["part_id"], item["evidence_point_id"],
+                 RELEASE_ID, item["role"], item["term_id"], item["stable_key"], item["resolution_status"],
+                 item["weight"], item["source_kind"], item["source_reference"], item["created_at"])
+                for item in new_rows
+            ))
             if changed or versions_map.get(qid) == version:
                 involved_questions.add(qid)
         report["copied_link_rows"] = copied_rows

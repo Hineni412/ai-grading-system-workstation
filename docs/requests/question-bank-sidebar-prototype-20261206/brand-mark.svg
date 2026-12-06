@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><title>阅知 · 知羽</title>
+      <path d="M16 61C34 56 48 62 64 74C80 60 97 54 113 56L116 101C96 99 79 105 64 116C47 105 30 100 12 103L12 68Q12 63 16 61Z" fill="#293652"/>
+      <path d="M19 48C37 47 52 54 64 67V105C49 93 34 87 19 89Z" fill="#6464D3"/>
+      <path d="M64 67C77 57 92 50 109 49V90C90 91 76 98 64 108Z" fill="#439BA8"/>
+      <path d="M27 64C39 65 48 69 55 76M27 75C39 76 47 80 55 86" fill="none" stroke="#F8FAFF" stroke-width="2.8" stroke-linecap="round" opacity=".72"/>
+      <path d="M77 82Q88 75 100 73M77 92Q88 86 100 84" fill="none" stroke="#F8FAFF" stroke-width="2.8" stroke-linecap="round" opacity=".66"/>
+      <path d="M61 78C53 53 63 22 110 8C115 37 94 65 61 78Z" fill="#293652"/>
+      <path d="M65 70C61 47 76 24 108 13C106 39 88 62 65 70Z" fill="#439BA8"/>
+      <path d="M64 93C64 63 82 40 104 18" fill="none" stroke="#F8FAFF" stroke-width="3.1" stroke-linecap="round"/>
+      <path d="M69 57L68 41M78 45L78 29M85 38L97 37M74 52L90 50" fill="none" stroke="#F8FAFF" stroke-width="2.3" stroke-linecap="round" opacity=".75"/>
+      <path d="M64 108V118" fill="none" stroke="#F8FAFF" stroke-width="2.3" stroke-linecap="round"/>
+    </svg>

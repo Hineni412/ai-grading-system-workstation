@@ -21,7 +21,8 @@ LOGGER = logging.getLogger("ai_grading.api")
 DOWNLOAD_RETENTION_SECONDS = 7 * 24 * 60 * 60
 _RETRY_DELAYS = (60, 5 * 60)
 _IMPORT_JOB_TYPES = frozenset({"question_import", "question_bank_sync"})
-_Category = Literal["downloads", "training_bundles", "session_scans", "import_uploads"]
+_PAPER_ASSET_JOBS = _IMPORT_JOB_TYPES | {"config_generation"}
+_Category = Literal["downloads", "training_bundles", "session_scans", "import_uploads", "paper_deletes"]
 _Key = int | str
 _Notice = tuple[_Category, _Key, float] | None  # None: an import job settled.
 _Result = TypeVar("_Result")
@@ -38,6 +39,7 @@ class ReclaimPass:
 
 
 _RecycleUploads = Callable[..., list[dict[str, Any]]]
+_FinishPaperDeletes = Callable[..., bool]
 
 
 # Services and jobs construct their own instances. Route writes to the running
@@ -125,10 +127,12 @@ async def _finish_worker(function: Callable[[], _Result]) -> _Result:
 class _Housekeeping:
     def __init__(
         self, paths: PathManager, manager: JobManager, recycle_import_uploads: _RecycleUploads | None,
+        finish_paper_deletes: _FinishPaperDeletes | None = None,
     ) -> None:
         self.paths = paths
         self.manager = manager
         self.recycle_import_uploads = recycle_import_uploads
+        self.finish_paper_deletes = finish_paper_deletes
         self.loop = asyncio.get_running_loop()
         self.notices: asyncio.Queue[_Notice] = asyncio.Queue()
         self.pending: dict[tuple[_Category, _Key | None], tuple[float, int]] = {}
@@ -197,6 +201,12 @@ class _Housekeeping:
             ):
                 LOGGER.info("import_upload_recycled upload_id=%s freed_bytes=%s",
                             item["upload_id"], item["freed_bytes"])
+        elif category == "paper_deletes" and self.finish_paper_deletes is not None:
+            if self.finish_paper_deletes(
+                request_tokens=keys, plan=plan,
+                asset_gate=lambda: self.manager.guard_asset_reclaim(_PAPER_ASSET_JOBS),
+            ):
+                self.manager.store.updates.publish(("question-bank", "paper-delete"))
 
     def _run_due(self, due: dict[_Category, dict[_Key | None, int]]) -> dict[_Category, ReclaimPass]:
         plans = {}
@@ -215,6 +225,8 @@ class _Housekeeping:
         categories: tuple[_Category, ...] = ("downloads", "training_bundles")
         if self.recycle_import_uploads is not None:
             categories += ("session_scans", "import_uploads")
+        if self.finish_paper_deletes is not None:
+            categories += ("paper_deletes",)
         self.pending.update({(category, None): (now, 0) for category in categories})
         await _finish_worker(lambda: _maintain_startup_files(self.paths))
         while True:
@@ -255,8 +267,9 @@ class _Housekeeping:
 
 async def maintain_storage_housekeeping(
     paths: PathManager, manager: JobManager, *, recycle_import_uploads: _RecycleUploads | None,
+    finish_paper_deletes: _FinishPaperDeletes | None = None,
 ) -> None:
-    owner = _Housekeeping(paths, manager, recycle_import_uploads)
+    owner = _Housekeeping(paths, manager, recycle_import_uploads, finish_paper_deletes)
     keys = (paths.data_root.absolute(), paths.db_path.absolute())
     for key in keys:
         _active[key] = owner

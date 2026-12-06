@@ -21,6 +21,7 @@ class WorkbenchAnomalySummary(BaseModel):
 
 class WorkbenchProgress(SessionProgress):
     discarded_papers: int
+    incomplete_papers: int | None = Field(default=None, ge=0, exclude_if=lambda count: count is None)
 
 
 class RecentSessionSummary(BaseModel):

@@ -616,6 +616,10 @@ def test_confirm_last_pending_item_triggers_report_pipeline(
             "INSERT INTO answer_regions (region_uuid, session_id, template_id, page, region_order,"
             " x, y, w, h, mapped_question_id) VALUES ('r1', ?, ?, 'front', 1, 10, 10, 100, 60, 'Q1')",
             (session_id, template_id))
+        conn.execute(
+            "INSERT INTO answer_regions (region_uuid, session_id, template_id, page, region_order,"
+            " x, y, w, h, mapped_question_id) VALUES ('r2', ?, ?, 'front', 2, 125, 65, 90, 60, 'Q1')",
+            (session_id, template_id))
     backups_dir = data_root / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
     members = {
@@ -646,6 +650,11 @@ def test_confirm_last_pending_item_triggers_report_pipeline(
     client.app.dependency_overrides[get_review_application_service] = lambda: review_service
     client.app.dependency_overrides[get_media_service] = lambda: media_service
     client.app.dependency_overrides[get_ops_self_check_service] = lambda: _Backups()
+
+    crop_url = f"/api/sessions/{session_id}/results/{result_id}/details/{detail_id}/crop?outline=0"
+    before_archive = client.get(crop_url)
+    assert before_archive.status_code == 200 and before_archive.headers["content-type"] == "image/jpeg"
+    media_service.clear_detail_crop_cache()
 
     snapshot = client.get(f"/api/sessions/{session_id}/originals").json()
     assert snapshot["page_archive"]["state"] == "none"
@@ -760,6 +769,9 @@ def test_confirm_last_pending_item_triggers_report_pipeline(
     assert not any((paper_dir / name).exists() for name in (
         "front.archive-2.jpg", "back.archive.jpg", "back.archive-2.jpg"))
     assert restore_archived_pages(data_root, session_id) == 0
+    after_restore = client.get(crop_url)
+    assert after_restore.status_code == 200
+    assert after_restore.content == before_archive.content
     # 恢复只还原页面文件，改分后的成绩、最终分锁与页记录不变。
     with sqlite3.connect(db.db_path) as conn:
         assert conn.execute("SELECT front_image FROM exam_papers WHERE id=?",
@@ -850,10 +862,17 @@ def test_confirm_already_final_item_does_not_trigger_pipeline(
     review_url = f"/api/sessions/{session_id}/review/questions"
     groups = client.get(review_url, params={"scope": "teacher_final"}).json()["items"]
     assert [(group["question_id"], group["total_count"]) for group in groups] == [("第10题合计", 1)]
-    rows = client.get(f"{review_url}/Q10(P1)/items", params={"scope": "all"}).json()["items"]
-    (group,) = rows
-    assert (group["score_awarded"], group["max_score"]) == (7, 10)
-    assert group["metadata"]["combined_group_members"] == members
+    service = ReviewApplicationService(db)
+    session = db.sessions.get_grading_session(session_id)
+    assert service.ai_review_summary(session_id, session) == {"question_count": 1, "item_count": 1}
+    for member in members:
+        response = client.get(f"{review_url}/{member}/items", params={"scope": "all"})
+        assert response.status_code == 200
+        (group,) = response.json()["items"]
+        assert group["detail_id"] is None
+        assert group["media"]["crop_url"] is None
+        assert (group["score_awarded"], group["max_score"]) == (7, 10)
+        assert group["metadata"]["combined_group_members"] == members
     response = client.post(
         f"{review_url}/Q2/confirm",
         json={
@@ -1069,6 +1088,24 @@ def test_hybrid_run_grades_locked_questions_and_teacher_score_wins(
     assert details["Q1"]["ai_score_awarded"] == 4.0
     assert details["Q2"]["score_awarded"] == 3.0
     assert details["Q2"]["ai_score_awarded"] == 3.0
+
+    review = ReviewApplicationService(db)
+    session = db.sessions.get_grading_session(session_id)
+    context = {"scan_batch_id": "batch-1", "papers": [{"student_id": student_id}]}
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE session_results SET raw_json=json_set(raw_json, "
+                     "'$.detail_metadata.Q1.need_review', json('true'), "
+                     "'$.detail_metadata.Q2.need_review', json('true')) WHERE id=?", (saved["result_id"],))
+    (pending,) = review.list_items(session_id, session, scope="ai_review", manual_context=context, include_evidence=False)
+    assert pending.question_id == "Q2"
+    assert review.ai_review_summary(session_id, session, manual_context=context) == {"question_count": 1, "item_count": 1}
+
+    # A second stored alias conflicts with the current Q2 even if it is high-confidence.
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("INSERT INTO session_details (result_id, question_id, score_awarded, knowledge_ids, confidence_score) "
+                     "VALUES (?, 'Q2(1)', 3, ?, 1)", (saved["result_id"], json.dumps(["K2"])))
+    assert review.list_items(session_id, session, scope="ai_review", manual_context=context, include_evidence=False) == []
+    assert review.ai_review_summary(session_id, session, manual_context=context) == {"question_count": 0, "item_count": 0}
 
 
 def test_locked_question_without_detail_row_is_inserted(tmp_path: Path) -> None:
@@ -1674,6 +1711,10 @@ def test_teacher_steps_survive_full_ai_regrade_and_missing_ai_metadata(tmp_path)
         [review_step_confirmation_confirmation(seed)],
         manual_context=context,
     )
+    (warm,) = service.list_items(seed.session_id, session, manual_context=context)
+    warm.metadata["teacher_review"]["steps"][1]["score_awarded"] = -1
+    (reread,) = service.list_items(seed.session_id, session, manual_context=context)
+    assert reread.metadata["teacher_review"]["steps"][1]["score_awarded"] == 2
     with sqlite3.connect(seed.db.db_path) as conn:
         paper_id = conn.execute(
             "SELECT paper_id FROM session_results WHERE id=?", (seed.result_id,)

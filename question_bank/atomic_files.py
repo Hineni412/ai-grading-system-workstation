@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, Literal
@@ -54,8 +54,13 @@ def _atomic_writer(path: Path, mode: Literal["w", "wb"]) -> Iterator[IO[Any]]:
 
 
 def write_bytes_atomic(path: Path, data: bytes) -> None:
+    write_byte_chunks_atomic(path, (data,))
+
+
+def write_byte_chunks_atomic(path: Path, chunks: Iterable[bytes]) -> None:
     with _atomic_writer(path, "wb") as handle:
-        handle.write(data)
+        for chunk in chunks:
+            handle.write(chunk)
 
 
 def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:

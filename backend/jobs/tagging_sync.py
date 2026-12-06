@@ -105,7 +105,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
         junior = set(source_job.payload.get('junior_type_question_ids', ()))
         type_pending = set()
         for operation in operations:
-            for record in archive.records(operation):
+            for record in archive.records(operation, question_ids=ids):
                 type_only.update(record.get('type_only_question_ids', ()))
                 junior.update(int(qid) for qid, contract in record.get('taxonomy_contracts', {}).items()
                               if contract.get('type_candidate_scope') == 'junior')

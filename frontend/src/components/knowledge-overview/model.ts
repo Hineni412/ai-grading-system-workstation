@@ -1,10 +1,23 @@
 import type {
   StandingTier,
+  TrainingOverviewDistribution,
   TrainingOverviewNode,
 } from '../../api/training'
 import { formatPercent } from '../../lib/format'
 
 export type MasteryTier = 'weak' | 'unsteady' | 'stable' | 'insufficient'
+
+export type StandingTarget = {
+  node: TrainingOverviewNode
+  chapter: string
+  tier: MasteryTier
+  evidence: TrainingOverviewNode['students'][number]
+}
+
+export type StudentStandingTargets = {
+  items: StandingTarget[]
+  distribution: TrainingOverviewDistribution
+}
 
 export const TIER_LABELS: Record<MasteryTier, string> = {
   weak: '明显薄弱',

@@ -120,6 +120,7 @@ def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping
     from question_bank.services.question_write_service import sync_question_type_labels, refresh_derived_ownership_tags_many
     from question_bank.solution_evidence.knowledge_links import (load_point_links, inherit_release_links_many,
         replace_point_links, refresh_question_scope_summary_many, materialize_release_links)
+    from question_bank.solution_evidence.link_storage import mark_non_teacher_links_as_job
     field = prepared['field']
     units = {item['id']: item for item in prepared['payload']['items']}
     ids = sorted({units[mid]['question_id'] for g in groups for mid in g['members']})
@@ -135,7 +136,7 @@ def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping
         valid = {qid for qid in ids if current.get(qid) == prepared['question_snapshots'].get(str(qid), prepared['question_snapshots'].get(qid))}
         for qid in list(valid):
             version = current[qid]['evidence_version_id']
-            if conn.execute("SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1", (version,)).fetchone():
+            if conn.execute("SELECT 1 FROM own_evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1", (version,)).fetchone():
                 valid.remove(qid)
         excluded = [{'id': qid, 'reason': '题目、判定资料或教师确认的关联已变化'} for qid in ids if qid not in valid]
         for group in groups:
@@ -209,7 +210,7 @@ def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping
             materialize_release_links(conn, version, release_id)
             # Adopt the preserved non-teacher rows into this point's effective job group.
             # Their roles/keys/weights stay intact; only the missing association is appended.
-            conn.execute("UPDATE evidence_point_knowledge_links SET source_kind='link_job' WHERE evidence_version_id=? AND graph_release_id=? AND evidence_point_id=? AND source_kind!='teacher'", (version, release_id, pid))
+            mark_non_teacher_links_as_job(conn, version, release_id, pid)
             replace_point_links(conn, evidence_version_id=version, question_id=qid, graph_release_id=release_id,
                 points=[{'part_id': unit['part_id'], 'evidence_point_id': pid, 'links': point_links}],
                 source_reference=f'classification:{source_job_id}', replace=False, refresh_projections=False, data_root=data_root)
@@ -241,7 +242,7 @@ def _publish_skill_reviews(db_path, data_root, prepared, groups, source_job_id):
                 now = current.get(qid, {})
                 already = (now.get('available') and now.get('evidence_version_id') == before.get('evidence_version_id')
                     and reviews.get(now.get('evidence_version_id'), {}).get(pid) == group['reason'])
-                protected = conn.execute("SELECT 1 FROM evidence_point_knowledge_links "
+                protected = conn.execute("SELECT 1 FROM own_evidence_point_knowledge_links "
                     "WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1", (now.get('evidence_version_id'),)).fetchone()
                 if not already and (now != before or protected):
                     excluded.append({'id': qid, 'reason': '题目、判定资料或教师确认的关联已变化'})

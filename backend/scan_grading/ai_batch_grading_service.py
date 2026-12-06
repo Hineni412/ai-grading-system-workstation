@@ -4,7 +4,8 @@ import base64
 import io
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -469,12 +470,25 @@ def normalize_sub_question_id(qid: str) -> str:
     return f"Q{coordinates[0]}"
 
 
-class FullPageEvidenceBuilder:
-    """Build one full-page evidence image for a single student's major question.
+@dataclass(frozen=True)
+class _PagePlacement:
+    page: str
+    width: int
+    height: int
+    x: int
+    y: int
 
-    The whole enhanced page (front and/or back) is preserved; target
-    sub-question regions are passed as coordinate hints, never as crops.
-    """
+
+@dataclass(frozen=True)
+class _RenderedPages:
+    image: Image.Image
+    placements: tuple[_PagePlacement, ...]
+    scale: float
+    jpeg: bytes
+
+
+class FullPageEvidenceBuilder:
+    """Build full pages and question-specific focus images from frozen answer scans."""
 
     def __init__(
         self,
@@ -495,185 +509,170 @@ class FullPageEvidenceBuilder:
         paper_entries: list[PaperEntry],
         answer_regions: list[dict[str, Any]],
         batch_index: int,
-        target_detail_question_ids_by_paper_key: Mapping[
-            str,
-            Sequence[str],
-        ] | None = None,
+        target_detail_question_ids_by_paper_key: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, Any]:
         if not paper_entries:
             raise ValueError("full_page evidence requires exactly one paper entry")
         entry = paper_entries[0]
-        detail_ids = list(spec.detail_question_ids or [spec.question_id])
-        target_detail_qids = list(
-            (target_detail_question_ids_by_paper_key or {}).get(
-                entry.paper_key,
-                detail_ids,
-            )
-        )
+        targets = list((target_detail_question_ids_by_paper_key or {}).get(
+            entry.paper_key, spec.detail_question_ids or [spec.question_id],
+        ))
+        paths = self._available_pages(entry)
+        regions, pages = self._question_pages(spec, answer_regions, paths)
+        with self._render_pages(paths, pages) as rendered:
+            return self._question_atlas(session_id, entry, spec, batch_index, targets, regions, rendered)
 
-        sub_regions: dict[str, dict[str, Any]] = {}
-        try:
-            sub_regions = {
-                part_id: dict(region)
-                for part_id, region in _major_sub_regions(spec, answer_regions)
-            }
-        except ValueError:
-            sub_regions = {}
+    def build_paper(
+        self,
+        *,
+        session_id: int | str,
+        entry: PaperEntry,
+        specs: Sequence[MajorQuestionSpec],
+        answer_regions: list[dict[str, Any]],
+    ) -> Generator[tuple[int, MajorQuestionSpec, dict[str, Any]], None, None]:
+        """Render each distinct page combination once and yield its questions."""
+        if not specs:
+            return
+        paths = self._available_pages(entry)
+        groups: dict[tuple[str, ...], list[tuple[int, MajorQuestionSpec, dict[str, dict[str, Any]]]]] = {}
+        for index, spec in enumerate(specs, 1):
+            regions, pages = self._question_pages(spec, answer_regions, paths)
+            groups.setdefault(pages, []).append((index, spec, regions))
+        for pages, requests in groups.items():
+            with self._render_pages(paths, pages) as rendered:
+                for index, spec, regions in requests:
+                    targets = list(spec.detail_question_ids or [spec.question_id])
+                    yield index, spec, self._question_atlas(
+                        session_id, entry, spec, index, targets, regions, rendered,
+                    )
 
-        needed_pages = {
-            _region_page(region) for region in sub_regions.values()
-        }
-        # A question with no usable region still gets graded from full pages.
-        if not needed_pages:
-            needed_pages = {"front", "back"}
-
-        source_paths: dict[str, Path] = {}
+    @staticmethod
+    def _available_pages(entry: PaperEntry) -> dict[str, Path]:
+        paths: dict[str, Path] = {}
         for page in ("front", "back"):
             try:
-                source_path = _source_image_path(entry.group, page)
+                path = Path(_source_image_path(entry.group, page))
             except (TypeError, ValueError):
-                source_path = None
-            if source_path is not None and Path(source_path).is_file():
-                source_paths[page] = Path(source_path)
-        ordered_pages = [
-            page
-            for page in ("front", "back")
-            if page in needed_pages and page in source_paths
-        ]
-        if not ordered_pages:
-            # The pages holding the target regions are missing; grade from
-            # whatever pages actually exist instead of failing the question.
-            ordered_pages = [
-                page for page in ("front", "back") if page in source_paths
-            ]
-        if not ordered_pages:
+                continue
+            if path.is_file():
+                paths[page] = path
+        if not paths:
             raise ValueError("full_page_source_missing")
+        return paths
 
-        page_images: list[tuple[str, Image.Image]] = []
-        page_sizes: dict[str, tuple[int, int]] = {}
-        for page in ordered_pages:
-            image = Image.open(source_paths[page]).convert("RGB")
-            page_sizes[page] = image.size
-            page_images.append((page, image))
-
+    @staticmethod
+    def _question_pages(
+        spec: MajorQuestionSpec, answer_regions: list[dict[str, Any]], paths: Mapping[str, Path],
+    ) -> tuple[dict[str, dict[str, Any]], tuple[str, ...]]:
         try:
-            from backend.answer_regions.answer_region_geometry import scaled_region_bbox
+            regions = dict(_major_sub_regions(spec, answer_regions))
+        except ValueError:
+            regions = {}
+        needed = {_region_page(region) for region in regions.values()}
+        # Missing target pages and absent region mappings both fall back to all available pages.
+        pages = tuple(page for page in paths if page in needed) or tuple(paths)
+        return regions, pages
 
-            part_page_bbox: dict[str, tuple[str, dict[str, int]]] = {}
-            for part_id, region in sub_regions.items():
-                page = _region_page(region)
-                if page not in page_sizes:
-                    continue
-                width, height = page_sizes[page]
-                left, top, right, bottom = scaled_region_bbox(
-                    region, width, height,
-                )
-                part_page_bbox[part_id] = (
-                    page,
-                    {
-                        "x": left,
-                        "y": top,
-                        "w": right - left,
-                        "h": bottom - top,
-                    },
-                )
+    @contextmanager
+    def _render_pages(self, paths: Mapping[str, Path], pages: tuple[str, ...]) -> Iterator[_RenderedPages]:
+        with ExitStack() as stack:
+            sources = []
+            for page in pages:
+                source = Image.open(paths[page])
+                stack.callback(source.close)
+                sources.append(source)
+            width = max(source.width for source in sources)
+            height = sum(source.height for source in sources) + self.page_gap * (len(sources) - 1)
+            placements = []
+            y = 0
+            for page, source in zip(pages, sources, strict=True):
+                placements.append(_PagePlacement(
+                    page, source.width, source.height, (width - source.width) // 2, y,
+                ))
+                y += source.height + self.page_gap
 
-            composite_width = max(image.width for _, image in page_images)
-            composite_height = sum(image.height for _, image in page_images)
-            composite_height += self.page_gap * max(0, len(page_images) - 1)
-            composite = Image.new("RGB", (composite_width, composite_height), "white")
-            page_records: list[dict[str, Any]] = []
-            composite_part_bbox: dict[str, tuple[str, dict[str, int]]] = {}
+            composite = sources[0] if len(sources) == 1 else Image.new("RGB", (width, height), "white")
             try:
-                y_offset = 0
-                for page_index, (page, image) in enumerate(page_images):
-                    x_offset = (composite_width - image.width) // 2
-                    composite.paste(image, (x_offset, y_offset))
-                    page_records.append(
-                        {
-                            "page": page,
-                            "composite_bbox": {
-                                "x": x_offset,
-                                "y": y_offset,
-                                "w": image.width,
-                                "h": image.height,
-                            },
-                        }
-                    )
-                    for part_id, (part_page, bbox) in part_page_bbox.items():
-                        if part_page != page:
-                            continue
-                        composite_part_bbox[part_id] = (
-                            page,
-                            {
-                                "x": bbox["x"] + x_offset,
-                                "y": bbox["y"] + y_offset,
-                                "w": bbox["w"],
-                                "h": bbox["h"],
-                            },
-                        )
-                    y_offset += image.height
-                    if page_index < len(page_images) - 1 and self.page_gap > 0:
-                        separator_top = y_offset
-                        ImageDraw.Draw(composite).rectangle(
-                            (
-                                0,
-                                separator_top,
-                                composite_width,
-                                separator_top + self.page_gap - 1,
-                            ),
-                            fill=(232, 236, 241),
-                        )
-                        y_offset += self.page_gap
+                if len(sources) == 1:
+                    if composite.mode != "RGB":
+                        converted = composite.convert("RGB")
+                        composite.close()
+                        composite = converted
+                else:
+                    for index, (source, placement) in enumerate(zip(sources, placements, strict=True)):
+                        position = (placement.x, placement.y)
+                        if source.mode == "RGB":
+                            composite.paste(source, position)
+                        else:
+                            with source.convert("RGB") as converted:
+                                composite.paste(converted, position)
+                        source.close()
+                        if index < len(sources) - 1 and self.page_gap:
+                            top = placement.y + placement.height
+                            ImageDraw.Draw(composite).rectangle(
+                                (0, top, width, top + self.page_gap - 1), fill=(232, 236, 241),
+                            )
 
-                if composite.width > self.max_width:
-                    scale = self.max_width / float(composite.width)
+                scale = 1.0
+                if width > self.max_width:
+                    scale = self.max_width / float(width)
                     resized = composite.resize(
-                        (
-                            self.max_width,
-                            max(1, int(round(composite.height * scale))),
-                        ),
+                        (self.max_width, max(1, int(round(height * scale)))),
                         Image.Resampling.LANCZOS,
                     )
                     composite.close()
                     composite = resized
-                    _scale_bbox_records(page_records, scale)
-                    composite_part_bbox = {
-                        part_id: (page, _scaled_int_bbox(bbox, scale))
-                        for part_id, (page, bbox) in composite_part_bbox.items()
-                    }
 
-                buffer = io.BytesIO()
-                composite.save(buffer, format="JPEG", quality=self.jpeg_quality)
-                atlas_bytes = buffer.getvalue()
-                focus_images: list[bytes] = []
-                focus_regions: list[dict[str, Any]] = []
-                for record in page_records:
-                    part_ids = [part_id for part_id, (page, _) in composite_part_bbox.items()
-                                if page == record["page"] and part_id in target_detail_qids]
-                    focus = build_focus_image(composite, [composite_part_bbox[part_id][1] for part_id in part_ids])
-                    if focus is not None:
-                        focus_images.append(focus[0])
-                        focus_regions.append({"page": record["page"], "source_bbox": focus[1], "part_ids": part_ids})
+                composite.load()
+                # The original canvas did not carry source comments or other image metadata.
+                composite.info.clear()
+                with io.BytesIO() as buffer:
+                    composite.save(buffer, format="JPEG", quality=self.jpeg_quality)
+                    jpeg = buffer.getvalue()
+                yield _RenderedPages(composite, tuple(placements), scale, jpeg)
             finally:
                 composite.close()
-        finally:
-            for _, image in page_images:
-                image.close()
+
+    @staticmethod
+    def _question_atlas(
+        session_id: int | str, entry: PaperEntry, spec: MajorQuestionSpec, batch_index: int,
+        targets: list[str], regions: Mapping[str, dict[str, Any]], rendered: _RenderedPages,
+    ) -> dict[str, Any]:
+        from backend.answer_regions.answer_region_geometry import scaled_region_bbox
+
+        page_records = []
+        part_boxes: dict[str, tuple[str, dict[str, int]]] = {}
+        focus_images: list[bytes] = []
+        focus_regions = []
+        detail_ids = spec.detail_question_ids or [spec.question_id]
+        for page in rendered.placements:
+            page_records.append({
+                "page": page.page,
+                "composite_bbox": _scaled_int_bbox(
+                    {"x": page.x, "y": page.y, "w": page.width, "h": page.height}, rendered.scale,
+                ),
+            })
+            focus_parts = []
+            for part_id, region in regions.items():
+                if _region_page(region) == page.page:
+                    left, top, right, bottom = scaled_region_bbox(region, page.width, page.height)
+                    bbox = _scaled_int_bbox(
+                        {"x": left + page.x, "y": top + page.y, "w": right - left, "h": bottom - top},
+                        rendered.scale,
+                    )
+                    part_boxes[part_id] = (page.page, bbox)
+                    if part_id in targets:
+                        focus_parts.append(part_id)
+            focus = build_focus_image(rendered.image, [part_boxes[part][1] for part in focus_parts])
+            if focus is not None:
+                focus_images.append(focus[0])
+                focus_regions.append({"page": page.page, "source_bbox": focus[1], "part_ids": focus_parts})
 
         sub_items = [
             {
                 "part_id": part_id,
-                "page": (
-                    composite_part_bbox[part_id][0]
-                    if part_id in composite_part_bbox
-                    else None
-                ),
-                "bbox": (
-                    composite_part_bbox[part_id][1]
-                    if part_id in composite_part_bbox
-                    else None
-                ),
+                "page": part_boxes[part_id][0] if part_id in part_boxes else None,
+                "bbox": part_boxes[part_id][1] if part_id in part_boxes else None,
             }
             for part_id in detail_ids
         ]
@@ -683,7 +682,7 @@ class FullPageEvidenceBuilder:
             "student_name": entry.student_name,
             "question_id": spec.question_id,
             "detail_question_ids": spec.detail_question_ids,
-            "target_detail_question_ids": target_detail_qids,
+            "target_detail_question_ids": targets,
             "batch_index": int(batch_index),
             "item_index": 1,
             "sub_items": sub_items,
@@ -699,7 +698,7 @@ class FullPageEvidenceBuilder:
             "focus_regions": focus_regions,
             "items": [item],
         }
-        return {"atlas_bytes": atlas_bytes, "focus_images": focus_images, "manifest": manifest}
+        return {"atlas_bytes": rendered.jpeg, "focus_images": focus_images, "manifest": manifest}
 
 
 def _major_reference_image(encoded: str | None, folder: Path | None, name: str) -> bytes | None:
@@ -716,14 +715,6 @@ def _major_reference_image(encoded: str | None, folder: Path | None, name: str) 
             if path.is_file():
                 return path.read_bytes()
     return None
-
-
-def _scale_bbox_records(records: list[dict[str, Any]], scale: float) -> None:
-    for record in records:
-        for key in ("composite_bbox",):
-            bbox = record.get(key)
-            if isinstance(bbox, dict):
-                record[key] = _scaled_int_bbox(bbox, scale)
 
 
 def _scaled_int_bbox(bbox: Mapping[str, Any], scale: float) -> dict[str, int]:

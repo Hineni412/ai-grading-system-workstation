@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, type Component } from 'vue'
 
 import { Button } from 'tdesign-vue-next'
 import { cn } from '@/lib/utils'
@@ -10,10 +10,10 @@ defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(defineProps<{
   label: string
-  icon?: AppIconName
+  icon?: AppIconName | Component
   size?: 'default' | 'small' | 'compact'
   type?: 'button' | 'submit' | 'reset'
-  variant?: 'ghost' | 'secondary'
+  variant?: 'ghost' | 'secondary' | 'primary'
   disabled?: boolean
 }>(), {
   type: 'button',
@@ -25,7 +25,9 @@ const props = withDefaults(defineProps<{
 const variantMap = {
   ghost: 'text',
   secondary: 'outline',
+  primary: 'base',
 } as const
+const iconSizes = { default: 18, small: 16, compact: 15 } as const
 
 const buttonClass = computed(() =>
   cn('app-icon-button flex-none', props.variant === 'secondary' && 'bg-card'),
@@ -42,7 +44,7 @@ defineExpose({
     ref="root"
     v-bind="$attrs"
     :variant="variantMap[variant]"
-    theme="default"
+    :theme="variant === 'primary' ? 'primary' : 'default'"
     shape="square"
     :size="size === 'default' ? 'medium' : 'small'"
     :data-size="size"
@@ -53,6 +55,9 @@ defineExpose({
     :aria-label="label"
     :title="typeof $attrs.title === 'string' ? $attrs.title : label"
   >
-    <slot><AppIcon v-if="icon" :name="icon" /></slot>
+    <slot>
+      <AppIcon v-if="typeof icon === 'string'" :name="icon" />
+      <component :is="icon" v-else-if="icon" :size="iconSizes[size]" aria-hidden="true" />
+    </slot>
   </Button>
 </template>

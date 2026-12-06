@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import BinaryIO, Literal
+from typing import TYPE_CHECKING, BinaryIO, Literal
 from uuid import uuid4
 
 if os.name == "nt":
@@ -15,7 +15,6 @@ if os.name == "nt":
 else:
     import fcntl
 
-import fitz
 from PIL import Image
 
 from backend.answer_regions.answer_region_draft_service import AnswerRegionDraftService
@@ -24,6 +23,9 @@ from backend.answer_regions.answer_region_session_lock import get_answer_region_
 from backend.repositories.access import GradingRepositoryAccess
 from path_manager import resolve_stored_file_path
 from backend.config_generation.template_analyzer import create_template_mapping_package
+
+if TYPE_CHECKING:
+    import fitz
 
 TemplatePageRole = Literal["front", "back"]
 TemplateUploadPageRole = Literal["auto", "front", "back"]
@@ -439,6 +441,8 @@ class TemplateUploadService:
 
     @staticmethod
     def _open_pdf(pdf_bytes: bytes) -> fitz.Document:
+        import fitz
+
         try:
             return fitz.open(stream=pdf_bytes, filetype="pdf")
         except Exception as exc:
@@ -446,6 +450,7 @@ class TemplateUploadService:
 
 
 def _detect_first_page_role(document: fitz.Document) -> TemplatePageRole | None:
+    import fitz
     import numpy as np
 
     from backend.document_parsing.local_ocr import get_local_ocr
@@ -486,6 +491,8 @@ def _detect_first_page_role(document: fitz.Document) -> TemplatePageRole | None:
 
 
 def _render_page(document: fitz.Document, page_index: int, output_path: Path) -> tuple[int, int]:
+    import fitz
+
     page = document.load_page(page_index)
     pixmap = page.get_pixmap(matrix=fitz.Matrix(_PDF_RENDER_SCALE, _PDF_RENDER_SCALE), alpha=False)
     image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)

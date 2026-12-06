@@ -99,6 +99,7 @@ class ExistingTagProjectionWriter:
         *,
         model_name: str,
         operation_id: str,
+        classification_pending_fields: Sequence[str] = (),
     ) -> Mapping[str, Any]:
         analysis = TagAnalysis.from_dict(dict(payload))
         contract = question.taxonomy_snapshot
@@ -174,7 +175,8 @@ class ExistingTagProjectionWriter:
             fill_missing_only=self.fill_missing_only,
         ):
             raise RuntimeError("tag projection could not be saved")
-        if self.allow_classification_gaps and not checked.analysis.ability_tags:
+        if (self.allow_classification_gaps and not checked.analysis.ability_tags
+                and not {"tag_analysis", "ability_tags"}.intersection(classification_pending_fields)):
             from question_bank.services.intake_classification import save_marker, scope_proof
             with connect(self.write_service.db_path, data_root=self.write_service.data_root,
                          external_connection=self.connection) as connection:
@@ -552,12 +554,15 @@ class OpenAICombinedAnalysisGateway:
                  type_only_question_ids=self.type_only_question_ids, **receipt_options)
                  if archive is not None else None)
         if saved is not None:
+            output_schema = saved_analysis_output_schema(saved)
             response_model = str(saved.get('model_name') or self.model_name)
             output_text = str(saved.get("raw_response") or "")
             normalized_usage = dict(saved.get("usage") or {})
             latency_ms = int(saved.get("latency_ms") or 0)
         else:
             from backend.llm.transport import LLMProtocolAdapter
+
+            output_schema = output_format["schema"]
 
             def record_attempt(attempt: int) -> Callable[[], None]:
                 return archive.record_attempt(operation_id, request_id, attempt)
@@ -607,8 +612,7 @@ class OpenAICombinedAnalysisGateway:
             if archive is not None:
                 saved = archive.receive(operation_id, request_id, raw_text=output_text,
                     model_name=response_model, usage=normalized_usage, latency_ms=latency_ms,
-                    provider_response=response)
-        output_schema = saved_analysis_output_schema(saved) if saved is not None else output_format["schema"]
+                    provider_response=response, include_input=False)
         received = GatewayBatchResponse(
             payload={},
             model_name=response_model,
@@ -1510,9 +1514,15 @@ def _combined_prompt(
             "有冲突或无法判断时分别填 conflict 或 insufficient，并说明原因。"
             "填空的 accepted_forms 只写可以替代该完整结果的等价写法，没有则留空。"
             "part_features 用一个对象给出本题难度特征，省去 part_id。"
+            "选择、填空都要根据题意判断特殊考法，将符合的已发布词条 id 写入 special_type_tags。没有合适词条时返回空数组。"
             "只按该题格式返回，不输出解答过程、扣分规则、判定点、解答任务或题型建议。"
             "选择题的错法可按真实错误选项写；填空用 wrong_answer 或 observation。"
         )
+        if include_evidence:
+            instructions += (
+                "下文的完整格式规则以及 evidence_examples 和其中的检查表仅用于完整格式题。"
+                "同批带 source_result 的题继续使用精简格式。"
+            )
     if "tag_analysis" in output_fields:
         instructions += (
             "tag_analysis 的 method_tags、thought_tags、ability_tags、"
@@ -1548,7 +1558,7 @@ def _combined_prompt(
             instructions += (
                 "完整格式题的有依据新标签放在 proposed_tags，每字段最多1个。"
                 "解答题的 special_type 子类按学生实际产出的形式判定，另判断是否属于综合与实践。"
-                f"step 触发须引用{point_id_source}。逐小问难度的 part_id 必须与{part_id_source}完全一致。"
+                f"完整格式题的 step 触发须引用{point_id_source}，逐小问难度的 part_id 必须与{part_id_source}完全一致。"
             )
     instructions += (
         "按 trust_level 对待 reference_solution：teacher_confirmed 是教师确认依据；"
@@ -1571,7 +1581,7 @@ def _combined_prompt(
     if "question_type_suggestion" in output_fields:
         instructions += (
             "question_type_confirmed=false 时，已有题型仅供参考。"
-            "每题必须返回 question_type_suggestion："
+            "完整格式题必须返回 question_type_suggestion："
             "question_type 只能取 选择题、多选题、填空题、解答题；按题面实际要求返回题型和理由。"
             "question_type_confirmed=true 的题型是教师确认事实，question_type_suggestion "
             "必须与之一致。解答题能明确子类时 essay_subtype 填画图、计算或证明，"
@@ -1579,7 +1589,8 @@ def _combined_prompt(
         )
     if "essay_tasks" in output_fields:
         instructions += (
-            "essay_tasks 仅对解答题逐问返回，其他题型返回空数组。label 与 solution_evidence 中原题小问位置一致。"
+            "完整格式题的 essay_tasks 对解答题逐问返回，其他题型返回空数组。"
+            "label 与 solution_evidence 中原题小问位置一致。"
             "tasks 只录题面要求交付的结果，同一问作图并证明可列两项。"
             "由给出的数和常数直接算结果归数值计算。先化简再求值，或根据字母间的给定关系整理代数式求其值，归化简求值。"
             "题面同一项化简求值若对应几个解题资料位置，各相关位置统一记化简求值。题面分问时按各问的要求归类。"
@@ -1602,7 +1613,7 @@ def _combined_prompt(
         "fine_term_links" in part_schema["properties"]["evidence_points"]["items"]["properties"]
     )
     if include_evidence:
-        instructions += evidence_instructions
+        instructions += "完整格式题的 solution_evidence 按以下要求填写。\n" + evidence_instructions
         if any(item.exam_source_type is not None for item in batch.questions):
             instructions += (
                 "exam_source=true 的题，question_type 只照录卷面大类，空值表示原卷未标明。"
@@ -1613,6 +1624,7 @@ def _combined_prompt(
                 "整道选择题返回一个 exact_objective 放完整选项答案。填空只判结果，"
                 "独立填空题一空内的多个值按完整答案判定。解答题可同时含结果、过程和作图小问，"
                 "其中可分别给分的多个最终答案即使填在同一空，也各建一个结果点。"
+                "参考评分标准明确列出步骤给分时，各个独立给分的数学成果逐项设点，按原顺序保留，不输出分值。"
             )
         if include_links:
             from question_bank.services.intake_classification import POINT_KNOWLEDGE_RULES
@@ -1973,7 +1985,7 @@ def _combined_evidence_examples(
         },
         "pre_output_checklist": [
             "每个 question_id 只返回一份 result，多问大题的小问都在该 result 的 parts 里。",
-            "每个 result 都带 question_type_suggestion，question_type 取自封闭枚举。",
+            "完整格式的 result 都带 question_type_suggestion，question_type 取自封闭枚举。",
             "每个 part 对应 source_tasks 中同一原题作答位置，不把给定材料另立为任务。",
             "结果点只核答案。独立填空同一空完整判定；解答题同一空可分别给分的独立结果逐项判定。",
             "过程点逐项对应可单独认定的数学成果；同一目标的等价书写合并，后一步确实使用前一步的成果才记依赖。",

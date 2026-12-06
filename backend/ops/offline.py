@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -10,6 +11,7 @@ import tempfile
 import time
 import zipfile
 from contextlib import closing
+from itertools import zip_longest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,9 +39,12 @@ from .journal import (
     OpsOperationManifest,
 )
 from .lock import OpsLockBusy, OpsOperationLock
-from .incremental import materialized_backup
+from .incremental import materialized_backup, open_backup_archive
 from .plan_store import OpsPlanStore
 from .write_service import OpsWriteService, _file_revision
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class _QuietLogger:
@@ -211,9 +216,11 @@ def _revalidate_and_stage(*, paths: Any, manifest: OpsOperationManifest) -> None
     if manifest.operation == "restore":
         source = Path(paths.backups_dir) / str(manifest.parameters["backup_filename"])
         allowed_roots = {"user_data", "config", "logs"}
+        open_source = open_backup_archive
     elif manifest.operation == "transfer_import":
         source = Path(paths.ops_state_dir) / "uploads" / f"{manifest.parameters['upload_id']}.zip"
         allowed_roots = {"user_data", "config"}
+        open_source = materialized_backup
     else:
         raise ValueError("unsupported offline operation")
     if not source.is_file() or source.is_symlink():
@@ -222,9 +229,9 @@ def _revalidate_and_stage(*, paths: Any, manifest: OpsOperationManifest) -> None
         raise ValueError("prepared source changed")
     if staging.exists():
         shutil.rmtree(staging)
-    with materialized_backup(source, backups_dir=Path(paths.backups_dir)) as complete:
+    with open_source(source, backups_dir=Path(paths.backups_dir)) as archive:
         extract_validated_zip(
-            complete, staging, policy=OpsArchivePolicy(), allowed_roots=allowed_roots
+            archive, staging, policy=OpsArchivePolicy(), allowed_roots=allowed_roots
         )
     validate_staged_databases(
         staging,
@@ -296,6 +303,15 @@ def _apply_migrations(*, paths: Any, manifest: OpsOperationManifest, journal: Op
             journal=journal,
             checkpoint=True,
         )
+        previous_display_source = None
+        if target_name == "question_bank":
+            from question_bank.services.question_projection import display_source, projection_path
+
+            if projection_path(db_path, Path(paths.data_root)).is_file():
+                with contextlib.suppress(OSError, sqlite3.Error):
+                    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as bank:
+                        bank.execute("BEGIN")
+                        previous_display_source = display_source(bank)
         report = run_migrations(
             target_name,
             db_path=db_path,
@@ -305,7 +321,10 @@ def _apply_migrations(*, paths: Any, manifest: OpsOperationManifest, journal: Op
         )
         if report.error:
             raise RuntimeError("migration apply failed")
-        if any(item.name == "065_paper_review_sources" and item.status == "applied" for item in report.results):
+        applied = [item.name for item in report.results if item.status == "applied"]
+        if "067_compact_evidence_link_groups" in applied:
+            _compact_evidence_link_database(db_path)
+        if "065_paper_review_sources" in applied:
             from question_bank.mastery.current import backfill_training_scopes
             from question_bank.services.question_projection import backfill_review_sections
 
@@ -318,6 +337,14 @@ def _apply_migrations(*, paths: Any, manifest: OpsOperationManifest, journal: Op
                     backfill_review_sections(bank, db_path, Path(paths.data_root))
         _checkpoint_database(db_path)
         _remove_database_companions(db_path)
+        storage_migrations = {"067_compact_evidence_link_groups", "068_paper_delete_cleanup"}
+        if previous_display_source is not None and applied and storage_migrations.issuperset(applied):
+            from question_bank.services.question_projection import rebase_display_after_storage_migration
+
+            try:
+                rebase_display_after_storage_migration(db_path, Path(paths.data_root), previous_display_source)
+            except (OSError, sqlite3.Error, ValueError):
+                LOGGER.warning("Question-bank display metadata could not be updated after storage migration.")
 
 
 def _prepare_database_target(
@@ -439,6 +466,56 @@ def _replace_database_file(source: Path, target: Path) -> None:
             source_connection.backup(target_connection)
     _checkpoint_database(target)
     _remove_database_companions(target)
+
+
+def _compact_evidence_link_database(target: Path) -> None:
+    """Release pages on disk inside the protected migration's rollback boundary."""
+    _checkpoint_database(target)
+    with tempfile.TemporaryDirectory(
+        dir=target.parent, prefix=".ops-link-compact-", ignore_cleanup_errors=True,
+    ) as raw:
+        compact = Path(raw) / target.name
+        with closing(sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True)) as source:
+            with closing(source.execute("VACUUM INTO ?", (str(compact),))):
+                pass
+            if compact.stat().st_size >= target.stat().st_size:
+                return
+            with closing(sqlite3.connect(compact.as_uri() + "?mode=ro&immutable=1", uri=True)) as candidate:
+                if not _compacted_database_matches(source, candidate):
+                    LOGGER.warning("Evidence link migration skipped compaction because the candidate did not preserve the database.")
+                    return
+        _replace_database_file(compact, target)
+
+
+def _compacted_database_matches(source: sqlite3.Connection, candidate: sqlite3.Connection) -> bool:
+    schema_sql = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
+    if source.execute(schema_sql).fetchall() != candidate.execute(schema_sql).fetchall():
+        return False
+    for pragma in ("application_id", "user_version"):
+        if source.execute(f"PRAGMA {pragma}").fetchone() != candidate.execute(f"PRAGMA {pragma}").fetchone():
+            return False
+
+    tables = source.execute(
+        "SELECT name, wr FROM pragma_table_list WHERE schema='main' AND type IN ('table','shadow') "
+        "AND name != 'sqlite_schema'"
+    ).fetchall()
+    for name, without_rowid in tables:
+        table = '"' + name.replace('"', '""') + '"'
+        if without_rowid:
+            key_columns = source.execute(
+                "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", (name,),
+            )
+            order = ', '.join('"' + column[0].replace('"', '""') + '"' for column in key_columns)
+            statement = f"SELECT * FROM {table} ORDER BY {order}"
+        else:
+            statement = f"SELECT _rowid_, * FROM {table} ORDER BY _rowid_"
+        with closing(source.execute(statement)) as expected, closing(candidate.execute(statement)) as rebuilt:
+            if any(left != right for left, right in zip_longest(expected, rebuilt)):
+                return False
+    return (
+        candidate.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        and candidate.execute("PRAGMA foreign_key_check").fetchone() is None
+    )
 
 
 def _rollback(*, paths: Any, state: dict[str, Any]) -> None:

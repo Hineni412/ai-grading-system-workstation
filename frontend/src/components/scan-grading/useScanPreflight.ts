@@ -363,11 +363,17 @@ export function useScanPreflight(sessionId: Ref<number>) {
       const student = store.students.find((item) => item.id === decision.student_id)
       if (student?.name) return student.name
     }
+    if (row.targetType === 'issue') {
+      if (row.item.issue_type === 'page_layout_unconfirmed') return '卷面异常'
+      if (row.item.issue_type === 'missing_back') return '缺反面'
+      if (row.item.issue_type === 'orphan_page') return '孤页'
+    }
     return String(row.item.student_name || row.item.detected_name || '待核对姓名')
   }
   function rowStatusLabel(row: ReviewRow): string {
     if (row.item.discarded) return '已弃用'
     if (row.item.assignment_paper_id) return '待认领'
+    if (row.bucket === 'unmatched' && row.targetType === 'issue' && !row.item.back_media_url) return '待核对'
     return REVIEW_BUCKET_LABELS[row.bucket]
   }
   function pendingPickName(row: ReviewRow): string {

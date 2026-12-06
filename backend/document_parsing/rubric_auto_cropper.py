@@ -9,6 +9,7 @@ from itertools import groupby
 import fitz  # PyMuPDF — module-level so helper functions can reference it
 from PIL import Image
 
+from backend.document_parsing.pdf_document import open_pdf
 from question_bank.parsers.paper_numbering import (
     ANSWER_HEADING,
     MAIN_QUESTION_MARKER,
@@ -100,11 +101,9 @@ def convert_docx_to_pdf_images(docx_bytes: bytes) -> list[bytes]:
 
     return image_blobs
 
-def extract_pdf_images(pdf_bytes: bytes) -> list[bytes]:
-    import fitz
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+def extract_pdf_images(pdf_bytes: bytes | fitz.Document) -> list[bytes]:
     image_blobs = []
-    try:
+    with open_pdf(pdf_bytes) as doc:
         for page_idx in range(len(doc)):
             page = doc[page_idx]
             pix = page.get_pixmap(matrix=fitz.Matrix(1.2, 1.2), alpha=False)
@@ -112,8 +111,6 @@ def extract_pdf_images(pdf_bytes: bytes) -> list[bytes]:
             buffer = io.BytesIO()
             img.save(buffer, format="JPEG", quality=75)
             image_blobs.append(buffer.getvalue())
-    finally:
-        doc.close()
     return image_blobs
 
 # ---------------------------------------------------------------------------
@@ -352,6 +349,29 @@ def _answer_rows(records, raw, answer_heading, whole_document_is_answer):
     return rows
 
 
+def _recover_answer_markers(records, raw, question_marks, answer_marks, position):
+    """Recover a unique missing answer aligned with both neighbouring answers."""
+    expected = {qid for _, qid, _ in question_marks}
+    by_number = defaultdict(list)
+    for index, number in raw:
+        page, box, text = records[index]
+        if not line_marker_is_decimal_looking(text) and re.search(
+            r"[\u4e00-\u9fff]", MAIN_QUESTION_MARKER.sub("", text, count=1)
+        ):
+            by_number[number].append((position(page, box), f"Q{number}", index))
+    recovered = []
+    for left, right in zip(answer_marks, answer_marks[1:]):
+        missing = int(left[1][1:]) + 1
+        if right[1] != f"Q{missing + 1}" or f"Q{missing}" not in expected or left[0][0] == right[0][0]:
+            continue
+        margins = (records[left[2]][1][0], records[right[2]][1][0])
+        matches = [mark for mark in by_number[missing] if left[0] < mark[0] < right[0]
+                   and all(abs(records[mark[2]][1][0] - margin) <= 12 for margin in margins)]
+        if len(matches) == 1:
+            recovered.extend(matches)
+    return sorted([*answer_marks, *recovered])
+
+
 def _clear_divider(mask, area, target, objects, *, horizontal=True, unique=False):
     """Find a continuous white band that also clears the bounds of embedded figures."""
     axis = 1 if horizontal else 0
@@ -462,7 +482,7 @@ def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables, footers
     for pg in splits.keys() | footers.keys():
         by_page.setdefault(pg, [])
     compact = {i for row in rows for i in row}
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+    with open_pdf(pdf_bytes) as doc:
         for pg, landmarks in by_page.items():
             page = doc[pg]
             pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), colorspace=fitz.csGRAY, alpha=False)
@@ -594,15 +614,15 @@ def _pdf_cut_boundaries(pdf_bytes, records, rows, stops, splits, tables, footers
     return edges, cells, table_regions, crop_splits, body_bounds, issues
 
 
-def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None = None,
+def locate_pdf_question_regions(pdf_bytes: bytes | fitz.Document, *, layout_pages: dict | None = None,
                                 whole_document_is_answer: bool = False,
-                                original_pdf: bytes | None = None) -> dict:
+                                original_pdf: bytes | fitz.Document | None = None) -> dict:
     """Locate once; text ownership and pixel crops use these same page positions."""
     from question_bank.parsers.type_detector import question_section_type, validate_section_numbering
 
     records, sizes = [], []
     answer_page = whole_document_is_answer
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+    with open_pdf(pdf_bytes) as doc:
         for pg, page in enumerate(doc):
             first_record = len(records)
             sizes.append((page.rect.width, page.rect.height))
@@ -695,6 +715,8 @@ def locate_pdf_question_regions(pdf_bytes: bytes, *, layout_pages: dict | None =
         if line_marker_is_decimal_looking(records[index][2]) and number != previous + 1:
             continue
         target.append((pos, qid, index))
+    if answer_start and a_marks:
+        a_marks = _recover_answer_markers(records, raw, q_marks, a_marks, position)
     end = (len(sizes)-1, int(len(sizes)-1 in splits), sizes[-1][1]) if sizes else (0, 0, 0)
     sections = [(position(pg, box), i) for i, (pg, box, value) in enumerate(records)
                 if question_section_type(value) is not None]
@@ -874,7 +896,7 @@ def _has_answer_image_ink(page, region, covered=()):
 
 
 def extract_pdf_question_images(
-    pdf_bytes: bytes, question_blocks: list, *, scale: float = 2.0,
+    pdf_bytes: bytes | fitz.Document, question_blocks: list, *, scale: float = 2.0,
     top_padding_pt: float = 6.0, bottom_padding_pt: float = 10.0,
     jpeg_quality: int = 88, include_answer: bool = True,
     layout_pages: dict | None = None,
@@ -903,7 +925,7 @@ def extract_pdf_question_images(
     """
     ids = {str(b.get("question_id") or "").lstrip("Qq"): str(b.get("question_id"))
            for b in question_blocks if b.get("question_id")}
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+    with open_pdf(pdf_bytes) as doc:
         if not len(doc):
             return {}
         regions = question_regions or locate_pdf_question_regions(

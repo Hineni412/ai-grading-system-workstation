@@ -158,6 +158,7 @@ def build_question_filter_query(
     paper_ids: list[int] | None = None,
     years: list[str] | None = None,
     exam_types: list[str] | None = None,
+    source_paper_ids: tuple[int, ...] | None = None,
     grades: list[str] | None = None,
     curriculum_volume_ids: list[str] | None = None,
     tag_filters: dict[str, list[str]] | None = None,
@@ -177,7 +178,21 @@ def build_question_filter_query(
     # ``papers p`` resolves to the viewing paper so paper attributes and
     # the question number display the importing paper's own values.
     joins: list[str] = []
-    if cleaned_paper_ids:
+    join_params: list[Any] = []
+    if source_paper_ids is not None:
+        # Choose one matching appearance before pagination. Prefer the original
+        # paper when it matches, then the first matching reuse by paper ID.
+        joins.extend((
+            "JOIN papers p ON p.id = CASE WHEN q.paper_id IN (SELECT value FROM json_each(?)) "
+            "THEN q.paper_id ELSE (SELECT MIN(o.paper_id) FROM paper_question_occurrences o "
+            "WHERE o.question_id=q.id AND o.paper_id IN (SELECT value FROM json_each(?))) END",
+            "LEFT JOIN paper_question_occurrences occ ON occ.id = (SELECT MIN(o.id) "
+            "FROM paper_question_occurrences o WHERE o.question_id=q.id AND o.paper_id=p.id "
+            "AND o.paper_id<>q.paper_id)",
+        ))
+        encoded_ids = json.dumps(source_paper_ids)
+        join_params.extend((encoded_ids, encoded_ids))
+    elif cleaned_paper_ids:
         inline_ids = ", ".join(str(value) for value in cleaned_paper_ids)
         joins.append(
             "LEFT JOIN paper_question_occurrences occ "
@@ -190,7 +205,6 @@ def build_question_filter_query(
         joins.append("LEFT JOIN papers p ON p.id = q.paper_id")
     # JOIN clauses precede WHERE in the SQL text, so a parameterised JOIN
     # contributes its markers to the head of the returned params list.
-    join_params: list[Any] = []
     where = ["q.is_deleted = ?", "COALESCE(p.import_status, '') <> 'deleted'"]
     params: list[Any] = [1 if is_deleted else 0]
     if clean := _filter_text(knowledge_point):
@@ -202,7 +216,7 @@ def build_question_filter_query(
     if clean := _filter_text(question_number):
         number_column = (
             "COALESCE(occ.question_number, q.question_number)"
-            if cleaned_paper_ids
+            if cleaned_paper_ids or source_paper_ids is not None
             else "q.question_number"
         )
         where.append(f"{number_column} = ?")
@@ -246,7 +260,7 @@ def build_question_filter_query(
     for column, values in (
         ("q.question_type", question_types),
         ("CAST(p.year AS TEXT)", years),
-        ("p.exam_type", exam_types),
+        ("p.exam_type", exam_types if source_paper_ids is None else None),
         ("p.grade", grades),
     ):
         cleaned = [item for value in values or [] if (item := _filter_text(value))]
@@ -283,7 +297,7 @@ def build_question_filter_query(
                     ]
                 )
             where.append(f"({' OR '.join(clauses)})")
-    if cleaned_paper_ids:
+    if cleaned_paper_ids and source_paper_ids is None:
         placeholders = ", ".join("?" for _ in cleaned_paper_ids)
         where.append(
             f"(q.paper_id IN ({placeholders}) OR occ.question_id IS NOT NULL)"
@@ -592,6 +606,45 @@ class QuestionReadFilters:
     include_skills: bool = False
     primary_type_only: bool = False
     excluded_question_ids: tuple[int, ...] = ()
+
+    @property
+    def selected_exam_types(self) -> frozenset[str]:
+        return frozenset(filter(None, map(_filter_text, self.exam_types)))
+
+
+def _matching_source_paper_ids(
+    conn: sqlite3.Connection, filters: QuestionReadFilters, exam_types: frozenset[str],
+) -> tuple[int, ...]:
+    from question_bank.services.exam_reference import is_entrance_paper
+
+    years = set(filter(None, map(_filter_text, filters.years)))
+    grades = set(filter(None, map(_filter_text, filters.grades)))
+    paper_ids = {paper_id for paper_id in filters.paper_ids if paper_id > 0}
+    matching = []
+    for row in conn.execute(
+        "SELECT id,title,exam_type,year,grade,semester,textbook_version FROM papers "
+        "WHERE deleted_at IS NULL AND COALESCE(import_status,'')<>'deleted'",
+    ):
+        if (paper_ids and row['id'] not in paper_ids
+                or years and str(row['year']) not in years
+                or grades and row['grade'] not in grades):
+            continue
+        recorded_type = _filter_text(row['exam_type'])
+        term_type = next((label for label in ('期中', '期末') if label in recorded_type), None)
+        entrance = term_type is None and is_entrance_paper(dict(row))
+        paper_type = '中考' if entrance else term_type or recorded_type
+        if paper_type not in exam_types and recorded_type not in exam_types:
+            continue
+        if paper_type == '中考' and not entrance:
+            continue
+        if filters.curriculum_volume_ids and not entrance:
+            volume = curriculum_volume(
+                grade=row['grade'], semester=row['semester'], textbook_version=row['textbook_version'],
+            )
+            if volume is None or volume['id'] not in filters.curriculum_volume_ids:
+                continue
+        matching.append(int(row['id']))
+    return tuple(matching)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1658,10 +1711,15 @@ class QuestionBankReadService:
         scoped_filters = replace(filters, curriculum_volume_ids=()) if across_semesters else filters
         needs_knowledge = bool(filters.knowledge_point or filters.knowledge_points or
             (filters.scope_mode in {'strict', 'primary'} and (filters.exam_scopes or filters.curriculum_sections)))
+        source_paper_ids = None
+        if exam_types := filters.selected_exam_types:
+            with _read_connection(self.db_path) as conn:
+                source_paper_ids = _matching_source_paper_ids(conn, filters, exam_types)
         joins, where, params = _question_filter_parts(
             scoped_filters,
             current_knowledge=self.current_knowledge if needs_knowledge else None,
             taxonomy_expansions=taxonomy_expansions,
+            source_paper_ids=source_paper_ids,
             db_path=self.db_path,
             data_root=self.data_root,
         )
@@ -1839,9 +1897,11 @@ class QuestionBankReadService:
                 json.dumps(frequency_values),
             )
         # A reused question displays the importing paper's own number.
+        filtered_by_type = bool(filters.selected_exam_types)
+        paper_column = "p.id" if filtered_by_type else "q.paper_id"
         number_select = (
             "COALESCE(occ.question_number, q.question_number) AS question_number"
-            if filters.paper_ids
+            if filters.paper_ids or filtered_by_type
             else "q.question_number"
         )
         order_clause = _QUESTION_SORT_CLAUSES[filters.sort]
@@ -1851,7 +1911,7 @@ class QuestionBankReadService:
             order_clause = ("CASE WHEN json_extract(qref.assessment,'$.status')='matched' THEN 0 ELSE 1 END, "
                             "COALESCE(json_extract(qref.assessment,'$.matched_paper_count'),0) DESC, "
                             "COALESCE(json_extract(qref.assessment,'$.recent_weight'),0) DESC, " + order_clause)
-        if filters.paper_ids and filters.sort == "paper_order":
+        if (filters.paper_ids or filtered_by_type) and filters.sort == "paper_order":
             order_clause = order_clause.replace(
                 "q.question_number",
                 "COALESCE(occ.question_number, q.question_number)",
@@ -1861,7 +1921,7 @@ class QuestionBankReadService:
                 f"""
                 SELECT DISTINCT
                     q.id,
-                    q.paper_id,
+                    {paper_column} AS paper_id,
                     q.question_number,
                     q.question_type,
                     q.question_text,
@@ -1887,7 +1947,9 @@ class QuestionBankReadService:
                     essay.summary AS _essay_title
                 FROM questions q
                 """,
-                "LEFT JOIN papers p ON p.id = q.paper_id",
+                ("JOIN json_each(?) matched ON CAST(matched.key AS INTEGER)=q.id "
+                 "JOIN papers p ON p.id=matched.value"
+                 if filtered_by_type else "LEFT JOIN papers p ON p.id=q.paper_id"),
                 "LEFT JOIN essay_task_records essay ON essay.question_id=q.id AND essay.active=1",
                 "WHERE q.id IN ({page_ids})",
             ]
@@ -1907,13 +1969,14 @@ class QuestionBankReadService:
             # long stems/answers afterwards. Preserve occurrence numbering
             # and DISTINCT semantics, including a question in multiple papers.
             page_rows = conn.execute(
-                " ".join([f"SELECT DISTINCT q.id, {number_select} FROM questions q",
+                " ".join([f"SELECT DISTINCT q.id, {number_select}, {paper_column} AS paper_id FROM questions q",
                           *list_joins, where_sql, f"ORDER BY {order_clause}", "LIMIT ? OFFSET ?"]),
                 [*list_params, filters.page_size, offset],
             ).fetchall()
             page_ids = list(dict.fromkeys(int(row["id"]) for row in page_rows))
+            matched_papers = [json.dumps({row['id']: row['paper_id'] for row in page_rows})] if filtered_by_type else []
             full_rows = conn.execute(
-                list_sql.format(page_ids=",".join("?" for _ in page_ids)), page_ids,
+                list_sql.format(page_ids=",".join("?" for _ in page_ids)), [*matched_papers, *page_ids],
             ).fetchall() if page_ids else []
             by_id = {int(row["id"]): dict(row) for row in full_rows}
             essay_summaries = {qid: {"title": title, "matches": {}} for qid, row in by_id.items()
@@ -2024,18 +2087,18 @@ class QuestionBankReadService:
                 where_sql,
             ]
         )
+        filtered_by_type = bool(filters.selected_exam_types)
         number_select = (
             "COALESCE(occ.question_number, q.question_number) AS question_number"
-            if filters.paper_ids
+            if filters.paper_ids or filtered_by_type
             else "q.question_number"
         )
         paper_select = (
-            "COALESCE(occ.paper_id, q.paper_id) AS paper_id"
-            if filters.paper_ids
-            else "q.paper_id"
+            "COALESCE(occ.paper_id, q.paper_id)" if filters.paper_ids and not filtered_by_type
+            else "p.id" if filtered_by_type else "q.paper_id"
         )
         order_clause = _QUESTION_SORT_CLAUSES["paper_order"]
-        if filters.paper_ids:
+        if filters.paper_ids or filtered_by_type:
             order_clause = order_clause.replace(
                 "q.question_number",
                 "COALESCE(occ.question_number, q.question_number)",
@@ -2045,7 +2108,7 @@ class QuestionBankReadService:
                 f"""
                 SELECT DISTINCT
                     q.id,
-                    {paper_select},
+                    {paper_select} AS paper_id,
                     {number_select}
                 FROM questions q
                 """,
@@ -2290,6 +2353,16 @@ class QuestionBankReadService:
                                         if is_type_key(target.stable_key)]
                         if dimension == "thought":
                             tag_rows = [*tag_rows, *tags.get("method", [])]
+                        if name == "special_types" and (duplicates := sources[name][2]):
+                            # A tag on any eligible copy makes the folded question selectable.
+                            members = {member: representative for representative, copies in duplicates.items()
+                                       for member in copies}
+                            tag_rows = [*tag_rows, *conn.execute(
+                                "SELECT m.value AS question_id,t.tag_type,t.tag_value AS value "
+                                "FROM json_each(?) m JOIN question_tags t ON t.question_id=CAST(m.key AS INTEGER) "
+                                "WHERE t.tag_type='special_type' AND COALESCE(t.tag_value,'')<>''",
+                                (json.dumps(members),),
+                            )]
                         result[name] = _tag_facet(
                             tag_rows,
                             taxonomy_dimension=dimension,
@@ -3626,6 +3699,7 @@ def _question_filter_parts(
     *,
     taxonomy_expansions: dict[str, tuple[str, ...]] | None = None,
     current_knowledge: CurrentKnowledgeResolver | None = None,
+    source_paper_ids: tuple[int, ...] | None = None,
     db_path: Path | None = None,
     data_root: Path | None = None,
 ) -> tuple[list[str], list[str], list[Any]]:
@@ -3695,6 +3769,7 @@ def _question_filter_parts(
         paper_ids=list(filters.paper_ids),
         years=list(filters.years),
         exam_types=list(filters.exam_types),
+        source_paper_ids=source_paper_ids,
         grades=list(filters.grades),
         curriculum_volume_ids=list(filters.curriculum_volume_ids),
         tag_filters={

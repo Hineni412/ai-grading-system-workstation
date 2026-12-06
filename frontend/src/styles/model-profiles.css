@@ -1,21 +1,42 @@
 .model-profiles-view { min-width: 0; }
-.model-profiles-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); padding: var(--space-5); }
-.model-task-routing { min-width: 0; }
-.model-task-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
-.model-task-table th { font-weight: var(--font-weight-medium); }
-.model-task-table thead th { height: var(--control-height-small); padding: 0 var(--space-2); font-size: var(--font-size-caption); color: var(--color-text-muted); }
-.model-task-table thead th:first-child { width: 26%; }
-.model-task-table thead th:nth-child(2) { width: 24%; }
-.model-task-table thead th:last-child { width: 21%; }
-.model-task-table tbody :is(th, td) { height: 64px; padding: var(--space-3) var(--space-2); }
-.model-task-table tr > :first-child { padding-left: 0; }
-.model-task-table tr > :last-child { padding-right: 0; }
-.model-task-table tbody tr + tr { border-top: 1px solid var(--color-border-subtle); }
-.model-task-table tbody th { font-size: var(--font-size-dense); }
-.model-task-table .app-input, .model-task-table .app-select { width: 100%; }
+.model-profiles-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+.model-task-routing, .model-service-accounts { min-width: 0; }
+.model-service-accounts { border-top: 1px solid var(--color-border-subtle); padding-top: var(--space-4); }
+.model-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-height-small);
+  margin-bottom: var(--space-2);
+}
+.model-section-heading h2 { margin: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
+.model-task-actions { justify-content: flex-end; }
+.model-task-group { padding-block: var(--space-2); }
+.model-task-group + .model-task-group { border-top: 1px solid var(--color-border-subtle); }
 .model-task-label { display: flex; align-items: center; gap: var(--space-1); text-wrap: pretty; }
+.model-task-label h3 { margin: 0; font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
 .model-task-features { display: grid; gap: var(--space-1); margin: 0; padding-left: var(--space-4); list-style: disc; }
-.model-service-accounts { min-width: 0; border-top: 1px solid var(--color-border-subtle); padding-top: var(--space-4); }
+.model-task-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.model-task-field { display: grid; align-content: start; gap: var(--space-1); min-width: 0; }
+.model-task-field label { font-size: var(--font-size-caption); color: var(--color-text-muted); }
+.model-task-field :is(.app-input, .app-select, .app-autocomplete) { width: 100%; min-width: 0; }
+@container settings-layout (min-width: 1100px) {
+  .model-profiles-layout { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--space-5); }
+  .model-service-accounts { border-top: 0; border-left: 1px solid var(--color-border-subtle); padding: 0 0 0 var(--space-5); }
+}
+@container settings-layout (max-width: 500px) {
+  .model-task-fields { grid-template-columns: minmax(0, 1fr); }
+}
 .settings-drawer.model-provider-drawer { width: min(610px, 94vw); max-width: min(610px, 94vw); }
 body:has(.model-provider-drawer[data-state="open"]) .task-center-dock { z-index: 49; }
 .provider-picker { margin: 0; padding: 0; border: 0; min-width: 0; }
@@ -33,16 +54,15 @@ body:has(.model-provider-drawer[data-state="open"]) .task-center-dock { z-index:
 .provider-url { font-family: var(--font-family-mono); font-size: var(--font-size-caption); }
 .provider-url[readonly] { background: var(--color-bg-subtle); color: var(--color-text-secondary); }
 .model-limit-note { display: block; color: var(--color-warning); margin-top: var(--space-1); font-size: var(--font-size-caption); }
-.model-accounts-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-height-small); }
-.model-accounts-heading h3 { margin: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
-.model-account-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-2); padding: var(--space-2) 0; border-bottom: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); }
-.model-account-row:last-child { border-bottom: 0; }
-.model-account-identity { grid-column: 1; grid-row: 1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
-.model-account-row strong { font-weight: var(--font-weight-medium); }
+.model-account-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); padding-block: var(--space-1); font-size: var(--font-size-caption); }
+.model-account-row + .model-account-row { border-top: 1px solid var(--color-border-subtle); }
+.model-account-details { min-width: 0; }
+.model-account-identity { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.model-account-identity strong { font-size: var(--font-size-dense); font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
 .model-account-host { font-family: var(--font-family-mono); font-size: var(--font-size-caption); color: var(--color-text-muted); overflow-wrap: anywhere; }
-.model-account-runtime { grid-column: 1 / -1; font-size: var(--font-size-caption); color: var(--color-info); }
-.model-account-usage { grid-column: 1; grid-row: 2; font-size: var(--font-size-caption); color: var(--color-text-muted); }
-.model-account-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 2px; }
+.model-account-meta { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--color-text-muted); }
+.model-account-runtime { color: var(--color-info); }
+.model-account-actions { display: flex; }
 .model-advanced { padding: 2px 12px 12px; display: grid; gap: 10px; }
 .model-advanced p { margin: 0; }
 

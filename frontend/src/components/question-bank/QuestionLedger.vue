@@ -9,6 +9,7 @@ import { useQuestionBankStore } from '../../stores/question-bank'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import QuestionBasketButton from './QuestionBasketButton.vue'
 import QuestionCard from './QuestionCard.vue'
 import QuestionRestoreNotice from './QuestionRestoreNotice.vue'
 import QuestionSimilarSheet from './QuestionSimilarSheet.vue'
@@ -97,14 +98,12 @@ function collapseOnBlank(event: MouseEvent) {
         <template v-if="store.hiddenSelectionCount">，其中 {{ store.hiddenSelectionCount }} 题在其他页</template>
       </span>
       <span class="qb-selection-bar__actions">
-        <AppButton
+        <QuestionBasketButton
           variant="primary"
           size="small"
           :disabled="!store.selectedCount"
           @click="addSelectionToAssembly"
-        >
-          加入试卷篮
-        </AppButton>
+        />
         <AppButton type="button" variant="ghost" size="small" :disabled="!store.selectedCount" @click="store.clearSelection">清空选择</AppButton>
       </span>
     </div>

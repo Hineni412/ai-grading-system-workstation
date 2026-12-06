@@ -5,6 +5,8 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any
 
+from backend.scan_grading.answer_normalizer import match_numeric_variable_assignments
+
 _RELATION_RE = re.compile(r"^\s*([A-Za-z0-9_\u0370-\u03ff∠△]+)\s*=\s*([A-Za-z0-9_\u0370-\u03ff∠△]+)\s*$")
 _FRACTION_RE = re.compile(r"^\s*([+-]?\d+)\s*/\s*([+-]?\d+)\s*$")
 _DECIMAL_RE = re.compile(r"^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?\s*$")
@@ -38,23 +40,38 @@ def merge_equivalent_forms(existing: Any, *answers: Any, max_forms: int = 24) ->
 
 
 def filter_safe_equivalent_forms(canonical_answer: Any, forms: Any, *, max_forms: int = 32) -> list[str]:
-    """Keep AI-proposed equivalents only when numeric values are actually equal."""
-    canonical = _clean_answer(canonical_answer)
+    """Discard proposed forms that contradict a readable numeric answer."""
+    canonical = str(canonical_answer or "").strip()
     values = _string_list(forms)
     if not canonical:
         return _dedupe(values)[:max_forms]
 
     canonical_number = _parse_number_like(canonical)
     result: list[str] = []
-    for value in values:
-        text = _clean_answer(value)
-        if not text:
-            continue
+    for text in values:
         candidate_number = _parse_number_like(text)
         if canonical_number is not None and candidate_number is not None and candidate_number != canonical_number:
             continue
-        result.append(str(value).strip())
+        if match_numeric_variable_assignments(text, canonical) is False:
+            continue
+        result.append(text)
     return _dedupe(result)[:max_forms]
+
+
+def filter_fixed_answer_steps(steps: list[Any], canonical_answer: str = "") -> list[Any]:
+    """Copy fixed-result steps with unambiguous contradictions removed."""
+    filtered = []
+    single_result = canonical_answer if len(steps) == 1 else ""
+    for step in steps:
+        if isinstance(step, dict) and step.get("answer_kind") != "conditions":
+            rules = step.get("equivalent_rules")
+            reference = step.get("answer_anchor") or single_result
+            if isinstance(rules, list) and rules and reference:
+                step = {**step, "equivalent_rules": filter_safe_equivalent_forms(
+                    reference, rules, max_forms=len(rules),
+                )}
+        filtered.append(step)
+    return filtered
 
 
 def _numeric_equivalent_forms(text: str) -> list[str]:

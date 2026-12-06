@@ -7,9 +7,13 @@ import math
 import re
 import statistics
 import unicodedata
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timezone
+from functools import lru_cache, partial
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
+from zipfile import ZIP_DEFLATED, ZipFile
 
 class _DeferredPandas:
     """pandas 只在报告计算首次用到时导入，服务启动不付其导入成本。"""
@@ -38,9 +42,9 @@ from backend.repositories.access import (
 from backend.repositories.grading_database import open_grading_repositories
 from backend.reporting.export_names import session_export_path_name
 from backend.scan_grading.grading_completeness import (
+    GradingCompletenessChecker,
     combined_scoring_groups,
     raw_combined_scores,
-    resolve_grading_completeness,
 )
 from path_manager import resolve_stored_file_path
 from backend.question_id_contract import resolve_known_question_id
@@ -123,22 +127,26 @@ class ReportGenerator:
         _ensure_openpyxl()
         self.reports_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        session_name, sheets = self._prepare_score_workbook(session_id, score_excel_options)
+        output_path = self.reports_dir / session_export_path_name(
+            session_name, "成绩报表", "xlsx", timestamp,
+        )
+        self._save_score_workbook(output_path, sheets)
+        return output_path
 
+    def _prepare_score_workbook(
+        self, session_id: int, score_excel_options: dict[str, object] | None,
+    ) -> tuple[str, dict[str, Callable[[Worksheet], None]]]:
         snapshot = self.repositories.reports.get_session_report_snapshot(
             int(session_id),
             question_bank_path=self._question_bank_db_path(),
+            score_export=True,
         )
         session_name = (
             str(snapshot.session.get("session_name") or "")
             if snapshot.session is not None
             else ""
         ) or f"考试批改_{session_id}"
-        output_path = self.reports_dir / session_export_path_name(
-            session_name,
-            "成绩报表",
-            "xlsx",
-            timestamp,
-        )
         df_results = pd.DataFrame(
             snapshot.results,
             columns=[
@@ -191,12 +199,14 @@ class ReportGenerator:
         score_map, type_map = self._question_maps_from_rubric(rubric)
         knowledge_label_map = self._knowledge_label_map_from_rubric(rubric)
         answer_map = self._load_session_answer_map(snapshot.session)
-        pending_review_counts = _pending_review_counts(df_results)
+        pending_review_counts = {int(row["result_id"]): int(row.get("pending_review_count") or 0)
+                                 for row in snapshot.results}
+        completeness_checker = GradingCompletenessChecker(rubric)
 
         result_status = self._result_statuses(
             df_results,
             df_details,
-            rubric,
+            completeness_checker,
             df_attendance,
         )
         df_results = df_results.copy()
@@ -249,7 +259,7 @@ class ReportGenerator:
             df_results,
             df_details_view,
             score_map_view,
-            rubric=rubric,
+            completeness_checker=completeness_checker,
             eligible_result_ids=eligible_result_ids,
         )
         error_records = self._session_error_records(int(session_id), score_map)
@@ -307,77 +317,67 @@ class ReportGenerator:
             else None
         )
 
+        return session_name, {
+            "考试总览": partial(
+                self._write_overview_sheet, session_name=session_name, eligible_results=eligible_results,
+                options=options, hidden_student_ids=hidden_student_ids, attendance_stats=attendance_stats,
+            ),
+            "班级成绩总表": partial(
+                self._write_class_score_sheet, session_name=session_name, eligible_results=eligible_results,
+                pending_review_counts=pending_review_counts,
+            ),
+            "小题分析打印": partial(
+                self._write_question_print_sheet, session_name=session_name, question_print=question_print,
+                hidden_student_ids=hidden_student_ids, options=options,
+            ),
+            "成绩与小题明细": partial(self._write_dataframe_sheet, frame=score_detail, freeze_cell="D2", landscape=True),
+            "AI与人工分对比": partial(
+                self._write_dataframe_sheet, frame=ai_teacher_compare, freeze_cell="E3", landscape=True,
+                top_notes=[
+                    f"{session_name} · AI与人工分对比",
+                    "本页仅列出教师人工打分或确认过的题目行；未人工干预的题目不再逐行列出。",
+                ],
+            ),
+            "错因明细": partial(self._write_dataframe_sheet, frame=error_detail, freeze_cell="D2", landscape=True),
+            f"{knowledge_item_label}分析": partial(
+                self._write_dataframe_sheet, frame=knowledge_summary,
+                freeze_cell="C3" if knowledge_note else "C2", landscape=True,
+                top_notes=[f"{session_name} · {knowledge_item_label}分析", knowledge_note] if knowledge_note else None,
+            ),
+            "缺考与异常": partial(self._write_dataframe_sheet, frame=exceptions, freeze_cell="A2", landscape=False),
+        }
+
+    @staticmethod
+    def _save_score_workbook(output_path: Path, sheets: dict[str, Callable[[Worksheet], None]]) -> None:
+        from openpyxl.writer.excel import ExcelWriter
+
+        from backend.files.storage_ledger import track_storage_files
+
         workbook = Workbook()
         workbook.remove(workbook.active)
-        self._write_overview_sheet(
-            workbook.create_sheet("考试总览"),
-            session_name,
-            eligible_results,
-            options,
-            hidden_student_ids,
-            attendance_stats,
-        )
-        self._write_class_score_sheet(
-            workbook.create_sheet("班级成绩总表"),
-            session_name,
-            eligible_results,
-            pending_review_counts,
-        )
-        self._write_question_print_sheet(
-            workbook.create_sheet("小题分析打印"),
-            session_name,
-            question_print,
-            hidden_student_ids,
-            options,
-        )
-        self._write_dataframe_sheet(
-            workbook.create_sheet("成绩与小题明细"),
-            score_detail,
-            freeze_cell="D2",
-            landscape=True,
-        )
-        self._write_dataframe_sheet(
-            workbook.create_sheet("AI与人工分对比"),
-            ai_teacher_compare,
-            freeze_cell="E3",
-            landscape=True,
-            top_notes=[
-                f"{session_name} · AI与人工分对比",
-                "本页仅列出教师人工打分或确认过的题目行；未人工干预的题目不再逐行列出。",
-            ],
-        )
-        self._write_dataframe_sheet(
-            workbook.create_sheet("错因明细"),
-            error_detail,
-            freeze_cell="D2",
-            landscape=True,
-        )
-        self._write_dataframe_sheet(
-            workbook.create_sheet(f"{knowledge_item_label}分析"),
-            knowledge_summary,
-            freeze_cell="C3" if knowledge_note else "C2",
-            landscape=True,
-            top_notes=(
-                [f"{session_name} · {knowledge_item_label}分析", knowledge_note]
-                if knowledge_note
-                else None
-            ),
-        )
-        self._write_dataframe_sheet(
-            workbook.create_sheet("缺考与异常"),
-            exceptions,
-            freeze_cell="A2",
-            landscape=False,
-        )
-        for sheet in workbook.worksheets:
-            self._apply_used_range_borders(sheet)
+        renderers = {workbook.create_sheet(name): render for name, render in sheets.items()}
+        sheets.clear()
         workbook.calculation.fullCalcOnLoad = True
         workbook.calculation.forceFullCalc = True
-        from backend.files.storage_ledger import track_storage_files
-        with track_storage_files(output_path):
-            workbook.save(output_path)
+        workbook.properties.modified = datetime.now(timezone.utc).replace(tzinfo=None)
 
-        return output_path
+        class ScoreWorkbookWriter(ExcelWriter):
+            def write_worksheet(self, sheet: Worksheet) -> None:
+                renderers.pop(sheet)(sheet)
+                super().write_worksheet(sheet)
+                # 打印设置和样式已保存，工作簿目录只需要保留工作表元数据。
+                sheet._cells.clear()
+
+        with track_storage_files(output_path) as temporary_files:
+            with NamedTemporaryFile(dir=output_path.parent, prefix=".score-export-", suffix=".tmp", delete=False) as file:
+                temporary_path = Path(file.name)
+                temporary_files.append(temporary_path)
+            try:
+                with ZipFile(temporary_path, "w", ZIP_DEFLATED, allowZip64=True) as archive:
+                    ScoreWorkbookWriter(workbook, archive).write_data()
+                temporary_path.replace(output_path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
 
     def _collapse_combined_detail_frames(
         self,
@@ -489,11 +489,11 @@ class ReportGenerator:
         self,
         df_results: pd.DataFrame,
         df_details: pd.DataFrame,
-        rubric: dict[str, object],
+        completeness_checker: GradingCompletenessChecker,
         df_attendance: pd.DataFrame,
     ) -> dict[int, tuple[str, str]]:
         detail_rows_by_result: dict[int, list[dict[str, object]]] = {}
-        for detail in df_details.to_dict(orient="records"):
+        for detail in df_details[["result_id", "question_id", "score_awarded"]].to_dict(orient="records"):
             detail_rows_by_result.setdefault(
                 int(detail.get("result_id") or 0),
                 [],
@@ -516,14 +516,11 @@ class ReportGenerator:
             if attendance_status in {"absent", "scan_issue"}:
                 statuses[result_id] = ("无效", "")
                 continue
-            completeness = resolve_grading_completeness(
+            completeness = completeness_checker.resolve(
                 result.get("raw_json"),
-                rubric=rubric,
                 details=detail_rows_by_result.get(result_id, []),
             )
-            statuses[result_id] = self._completeness_fields(
-                {"grading_completeness": completeness}
-            )
+            statuses[result_id] = self._completeness_fields(completeness)
         return statuses
 
     def _hidden_student_ids(
@@ -1042,6 +1039,7 @@ class ReportGenerator:
             sheet.column_dimensions[column].width = 14
         sheet.print_area = f"A1:H{max(8, row - 1)}"
         self._set_print_layout(sheet, landscape=True, repeat_rows="1:7")
+        self._apply_used_range_borders(sheet)
 
     def _write_class_score_sheet(
         self,
@@ -1159,6 +1157,7 @@ class ReportGenerator:
             sheet.column_dimensions[get_column_letter(index)].width = width
         sheet.print_area = f"A1:H{max(3, current_row - 1)}"
         self._set_print_layout(sheet, landscape=True, repeat_rows="1:1")
+        self._apply_used_range_borders(sheet)
 
     def _write_question_print_sheet(
         self,
@@ -1207,6 +1206,7 @@ class ReportGenerator:
         sheet.auto_filter.ref = f"A5:L{max(5, sheet.max_row)}"
         sheet.print_area = f"A1:L{max(5, sheet.max_row)}"
         self._set_print_layout(sheet, landscape=True, repeat_rows="1:5")
+        self._apply_used_range_borders(sheet)
 
     def _write_dataframe_sheet(
         self,
@@ -1235,87 +1235,59 @@ class ReportGenerator:
         self._style_title_sheet(sheet, header_rows={header_row})
         sheet.sheet_view.showGridLines = False
         sheet.freeze_panes = freeze_cell
-        if sheet.max_column > 0:
-            sheet.auto_filter.ref = (
-                f"A{header_row}:{get_column_letter(sheet.max_column)}"
-                f"{max(header_row, sheet.max_row)}"
-            )
-        for column in range(1, sheet.max_column + 1):
+        max_column, max_row = sheet.max_column, sheet.max_row
+        sheet.auto_filter.ref = f"A{header_row}:{get_column_letter(max_column)}{max(header_row, max_row)}"
+        display_width = lru_cache(maxsize=256)(_excel_display_width)
+        left_aligned_columns = {
+            "学生姓名", "缺失题目", "扣分原因", "错误大类", "具体错法", "知识点", "涉及题目", "说明",
+        }
+        column_layout: list[tuple[bool, float]] = []
+        for column in range(1, max_column + 1):
             letter = get_column_letter(column)
-            values = [
-                str(sheet.cell(row, column).value or "")
-                for row in range(
-                    header_row, min(sheet.max_row, header_row + 79) + 1
-                )
-            ]
             longest = max(
-                (_excel_display_width(value) for value in values),
+                (display_width(str(sheet.cell(row, column).value or ""))
+                 for row in range(header_row, min(max_row, header_row + 79) + 1)),
                 default=8,
             )
-            sheet.column_dimensions[letter].width = min(
-                38,
-                max(10, longest * 1.15 + 2),
-            )
+            column_width = min(38, max(10, longest * 1.15 + 2))
+            sheet.column_dimensions[letter].width = column_width
             header = str(sheet.cell(header_row, column).value or "").strip()
+            column_layout.append((header in left_aligned_columns or header.endswith("扣分原因"),
+                                  max(8, column_width - 2)))
             if header == "得分率":
-                for row_index in range(header_row + 1, sheet.max_row + 1):
+                for row_index in range(header_row + 1, max_row + 1):
                     sheet.cell(row_index, column).number_format = "0.0%"
+
+        grid_border = self._grid_border()
+        if header_row > 1:
+            for row in sheet.iter_rows(min_row=1, max_row=header_row - 1, max_col=max_column):
+                for cell in row:
+                    cell.border = grid_border
+        alignments = {
+            (left, wrap): Alignment(horizontal="left" if left else "center", vertical="top", wrap_text=wrap)
+            for left in (False, True) for wrap in (False, True)
+        }
+        styles: dict[tuple[tuple[int, ...], bool, bool], Any] = {}
         for row_index, row in enumerate(
-            sheet.iter_rows(min_row=header_row),
+            sheet.iter_rows(min_row=header_row, max_row=max_row, max_col=max_column),
             start=header_row,
         ):
             required_lines = 1
-            for cell in row:
-                header = str(
-                    sheet.cell(header_row, cell.column).value or ""
-                ).strip()
-                column_width = float(
-                    sheet.column_dimensions[
-                        get_column_letter(cell.column)
-                    ].width
-                    or 10
-                )
-                text_width = _excel_display_width(
-                    str(cell.value or "")
-                )
-                wrap_text = (
-                    isinstance(cell.value, str)
-                    and text_width > max(8, column_width - 2)
-                )
-                cell.alignment = Alignment(
-                    horizontal=(
-                        "left"
-                        if header
-                        in {
-                            "学生姓名",
-                            "缺失题目",
-                            "扣分原因",
-                            "错误大类",
-                            "具体错法",
-                            "知识点",
-                            "涉及题目",
-                            "说明",
-                        }
-                        or header.endswith("扣分原因")
-                        else "center"
-                    ),
-                    vertical="top",
-                    wrap_text=wrap_text,
-                )
-                if row_index > header_row:
-                    cell.border = Border(
-                        bottom=Side(
-                            style="thin",
-                            color="E7EEF4",
-                        )
-                    )
+            for cell, (left, wrap_width) in zip(row, column_layout):
+                value = cell.value
+                text_width = display_width(value) if isinstance(value, str) else 0
+                wrap_text = text_width > wrap_width
+                key = (tuple(cell._style or ()), left, wrap_text)
+                style = styles.get(key)
+                if style is None:
+                    cell.alignment = alignments[left, wrap_text]
+                    cell.border = grid_border
+                    styles[key] = cell._style
+                else:
+                    # 合用已经完成的样式，之后交给写入器序列化。
+                    cell._style = style
                 if wrap_text:
-                    required_lines = max(
-                        required_lines,
-                        math.ceil(
-                            text_width / max(8, column_width - 2)
-                        ),
-                    )
+                    required_lines = max(required_lines, math.ceil(text_width / wrap_width))
             if row_index > header_row and required_lines > 1:
                 sheet.row_dimensions[row_index].height = min(
                     72,
@@ -1362,10 +1334,6 @@ class ReportGenerator:
                 header_row,
                 sheet.max_column,
             )
-        for row in sheet.iter_rows():
-            for cell in row:
-                if cell.font.name is None:
-                    cell.font = Font(name="Microsoft YaHei", size=10)
 
     def _style_table_header(
         self,
@@ -1393,14 +1361,17 @@ class ReportGenerator:
         sheet.row_dimensions[row].height = 26
 
     @staticmethod
-    def _apply_used_range_borders(sheet: Worksheet) -> None:
+    def _grid_border() -> Border:
         grid_side = Side(style="thin", color="AAB7C4")
-        grid_border = Border(
+        return Border(
             left=grid_side,
             right=grid_side,
             top=grid_side,
             bottom=grid_side,
         )
+
+    def _apply_used_range_borders(self, sheet: Worksheet) -> None:
+        grid_border = self._grid_border()
         for row in sheet.iter_rows(
             min_row=1,
             max_row=sheet.max_row,
@@ -1438,13 +1409,14 @@ class ReportGenerator:
         df_details: pd.DataFrame,
         score_map: dict[str, float],
         *,
-        rubric: dict | None = None,
+        completeness_checker: GradingCompletenessChecker,
         eligible_result_ids: set[int] | None = None,
     ) -> pd.DataFrame:
         question_ids = natural_question_order(df_details["question_id"].dropna().astype(str).unique().tolist())
         rows_by_result: dict[int, dict[str, object]] = {}
         detail_rows_by_result: dict[int, list[dict[str, object]]] = {}
-        for detail in df_details.to_dict(orient="records"):
+        detail_rows = df_details.to_dict(orient="records")
+        for detail in detail_rows:
             result_id = int(detail.get("result_id") or 0)
             detail_rows_by_result.setdefault(result_id, []).append(detail)
         # Rank only complete results. Summary statistics live once in the
@@ -1467,14 +1439,11 @@ class ReportGenerator:
         for result in df_results.to_dict(orient="records"):
             rid = int(result["result_id"])
             stats = class_stats.get(rid, {"班级排名": "-"})
-            completeness = resolve_grading_completeness(
+            completeness = completeness_checker.resolve(
                 result.get("raw_json"),
-                rubric=rubric if isinstance(rubric, dict) else None,
                 details=detail_rows_by_result.get(rid, []),
             )
-            completeness_fields = self._completeness_fields(
-                {"grading_completeness": completeness} if isinstance(completeness, dict) else result.get("raw_json")
-            )
+            completeness_fields = self._completeness_fields(completeness)
             
             rows_by_result[rid] = {
                 "班级": result.get("class_name") or "未分班",
@@ -1486,7 +1455,7 @@ class ReportGenerator:
                 "缺失题目": completeness_fields[1],
             }
 
-        for detail in df_details.to_dict(orient="records"):
+        for detail in detail_rows:
             result_id = int(detail.get("result_id") or 0)
             qid = str(detail.get("question_id") or "").strip()
             row = rows_by_result.get(result_id)
@@ -1636,8 +1605,7 @@ class ReportGenerator:
                 labels.setdefault(primary_id, primary_label)
         return labels
 
-    def _completeness_fields(self, raw_json: object) -> tuple[str, str]:
-        completeness = resolve_grading_completeness(raw_json)
+    def _completeness_fields(self, completeness: dict[str, Any] | None) -> tuple[str, str]:
         if not isinstance(completeness, dict):
             return "无效", ""
         status = str(completeness.get("status") or "").strip()
@@ -1837,28 +1805,6 @@ def _excel_option_note(
     )
 
 
-def _pending_review_counts(df_results: pd.DataFrame) -> dict[int, int]:
-    """result_id -> count of questions still flagged need_review."""
-    counts: dict[int, int] = {}
-    for row in df_results.to_dict(orient="records"):
-        raw = row.get("raw_json")
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                raw = {}
-        metadata = raw.get("detail_metadata") if isinstance(raw, dict) else None
-        pending = 0
-        if isinstance(metadata, dict):
-            for item in metadata.values():
-                if isinstance(item, dict) and (
-                    item.get("need_review") or item.get("needs_human_review")
-                ):
-                    pending += 1
-        counts[int(row.get("result_id") or 0)] = pending
-    return counts
-
-
 def natural_question_order(question_ids: list[str]) -> list[str]:
     import re
 
@@ -1946,6 +1892,8 @@ def _canonical_question_id_for_score(question_id: str, score_map: dict[str, floa
 
 
 def _excel_display_width(value: str) -> int:
+    if value.isascii():
+        return len(value)
     return sum(
         2
         if unicodedata.east_asian_width(character) in {"W", "F"}

@@ -49,6 +49,47 @@ class EvidenceSourceInvalid(TrainingEvidenceError):
     pass
 
 
+def _sync_event_id(operation_token: str) -> str:
+    return stable_hash({"kind": "training-evidence-sync-event-v2", "operation_token": operation_token})
+
+
+def _latest_sync_event(connection, submission_id: str, submission_revision: int):
+    return connection.execute(
+        """
+        SELECT event_id, operation_token, action, source_review_revision, actor_ref
+        FROM training_evidence_sync_events
+        WHERE submission_id = ? AND submission_revision = ?
+        ORDER BY rowid DESC LIMIT 1
+        """,
+        (submission_id, submission_revision),
+    ).fetchone()
+
+
+def has_complete_feedback(
+    connection,
+    feedback: Mapping[str, Any],
+    submission_id: str,
+    submission_revision: int,
+    review_revision: int,
+    expected_questions: int,
+) -> bool:
+    if feedback.get("status") != "complete" or feedback.get("source_review_revision") != review_revision:
+        return False
+    # An older version may have saved a complete snapshot over older evidence.
+    return bool(connection.execute(
+        """
+        SELECT COUNT(*) = ? AND COUNT(*) = COUNT(CASE WHEN source_review_revision = ? THEN 1 END)
+            AND NOT EXISTS (
+                SELECT 1 FROM training_evidence_outbox
+                WHERE submission_id = ? AND submission_revision = ? AND status <> 'delivered'
+            )
+        FROM training_evidence_records
+        WHERE submission_id = ? AND submission_revision = ? AND status = 'active'
+        """,
+        (expected_questions, review_revision, submission_id, submission_revision, submission_id, submission_revision),
+    ).fetchone()[0])
+
+
 class SQLiteTrainingEvidenceSink:
     """Idempotent evidence projection Adapter."""
 
@@ -66,6 +107,14 @@ class SQLiteTrainingEvidenceSink:
         )
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
+            latest = _latest_sync_event(connection, payload["submission_id"], payload["submission_revision"])
+            event_id = payload.get("sync_event_id")
+            if event_id is not None:
+                if latest is None or latest["event_id"] != event_id:
+                    return
+            elif latest is not None and latest["event_id"] == _sync_event_id(latest["operation_token"]):
+                # Old outbox rows have no event identity. A newer confirmation supersedes them.
+                return
             existing = connection.execute(
                 """
                 SELECT source_review_revision, payload_hash, status
@@ -86,15 +135,11 @@ class SQLiteTrainingEvidenceSink:
                     ):
                         connection.commit()
                         return
-                    if str(existing["status"]) == "withdrawn":
-                        connection.commit()
-                        return
-                    if target_status == "withdrawn":
-                        pass
-                    else:
-                        raise EvidenceSyncConflict(
-                            "同一证据修订包含不同内容"
-                        )
+                    if event_id is None:
+                        if str(existing["status"]) == "withdrawn":
+                            return
+                        if target_status != "withdrawn":
+                            raise EvidenceSyncConflict("同一证据修订包含不同内容")
             values = _record_values(payload, target_status)
             volume, session_ids = None, frozenset()
             if target_status == "active":
@@ -223,14 +268,6 @@ class TrainingEvidencePublisher:
             )
 
         context = self._context(submission_id, submission_revision)
-        payloads = (
-            self._publish_payloads(outcome, context)
-            if command.action == "publish"
-            else self._withdraw_payloads(
-                outcome,
-                context,
-            )
-        )
         now = self._now().isoformat()
         with connect(self.db_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -251,7 +288,7 @@ class TrainingEvidencePublisher:
             else:
                 run = connection.execute(
                     """
-                    SELECT review_revision
+                    SELECT review_revision, status
                     FROM training_assessment_runs
                     WHERE submission_id = ?
                       AND submission_revision = ?
@@ -266,20 +303,22 @@ class TrainingEvidencePublisher:
                         command.expected_review_revision,
                         current_revision,
                     )
-                for payload in payloads:
-                    self._insert_outbox(
-                        connection,
-                        payload,
-                        actor_ref=command.actor_ref,
-                        reason=command.reason,
-                        now=now,
-                    )
-                event_id = stable_hash(
-                    {
-                        "kind": "training-evidence-sync-event-v1",
-                        "operation_token": command.operation_token,
-                    }
+                if run["status"] == "running":
+                    raise EvidenceSourceInvalid("判定仍在运行，不能发布训练证据")
+                active_rows = connection.execute(
+                    """
+                    SELECT * FROM training_evidence_records
+                    WHERE submission_id = ? AND submission_revision = ? AND status = 'active'
+                    ORDER BY task_item_code
+                    """,
+                    (submission_id, submission_revision),
+                ).fetchall()
+                payloads = (
+                    self._publish_payloads(outcome, context, active_rows)
+                    if command.action == "publish"
+                    else tuple(self._withdraw_payload(row, outcome=outcome, context=context) for row in active_rows)
                 )
+                event_id = _sync_event_id(command.operation_token)
                 connection.execute(
                     """
                     INSERT INTO training_evidence_sync_events (
@@ -302,6 +341,14 @@ class TrainingEvidencePublisher:
                         now,
                     ),
                 )
+                for payload in payloads:
+                    self._insert_outbox(
+                        connection,
+                        {**payload, "sync_event_id": event_id},
+                        actor_ref=command.actor_ref,
+                        reason=command.reason,
+                        now=now,
+                    )
                 connection.commit()
         self.replay()
         return self._refresh(
@@ -336,17 +383,19 @@ class TrainingEvidencePublisher:
             )
             with connect(self.db_path) as connection:
                 connection.execute("BEGIN IMMEDIATE")
-                connection.execute(
+                claimed = connection.execute(
                     """
                     UPDATE training_evidence_outbox
                     SET status = 'delivering',
                         attempt_count = attempt_count + 1,
                         error_code = NULL,
                         updated_at = datetime('now','localtime')
-                    WHERE outbox_id = ?
+                    WHERE outbox_id = ? AND status <> 'delivered'
                     """,
                     (row["outbox_id"],),
-                )
+                ).rowcount
+            if not claimed:
+                continue
             try:
                 payload = json.loads(str(row["payload_json"]))
                 self.sink.deliver(payload)
@@ -359,7 +408,7 @@ class TrainingEvidencePublisher:
                         SET status = 'failed',
                             error_code = 'evidence_delivery_failed',
                             updated_at = datetime('now','localtime')
-                        WHERE outbox_id = ?
+                        WHERE outbox_id = ? AND status <> 'delivered'
                         """,
                         (row["outbox_id"],),
                     )
@@ -374,7 +423,7 @@ class TrainingEvidencePublisher:
                             delivered_at, datetime('now','localtime')
                         ),
                         updated_at = datetime('now','localtime')
-                    WHERE outbox_id = ?
+                    WHERE outbox_id = ? AND status <> 'delivered'
                     """,
                     (row["outbox_id"],),
                 )
@@ -405,24 +454,29 @@ class TrainingEvidencePublisher:
         submission_revision: int,
     ) -> dict[str, Any] | None:
         with connect(self.db_path) as connection:
+            connection.execute("BEGIN")
             row = connection.execute(
-                """
-                SELECT feedback_json
-                FROM training_feedback_snapshots
-                WHERE submission_id = ? AND submission_revision = ?
-                """,
+                """SELECT f.feedback_json, r.review_revision, r.expected_question_count
+                   FROM training_feedback_snapshots f
+                   JOIN training_assessment_runs r USING (submission_id, submission_revision)
+                   WHERE f.submission_id = ? AND f.submission_revision = ?""",
                 (submission_id, int(submission_revision)),
             ).fetchone()
-        return (
-            None
-            if row is None
-            else json.loads(str(row["feedback_json"]))
-        )
+            if row is None:
+                return None
+            feedback = json.loads(str(row["feedback_json"]))
+            if feedback.get("status") == "complete" and not has_complete_feedback(
+                connection, feedback, submission_id, submission_revision,
+                row["review_revision"], row["expected_question_count"],
+            ):
+                return None
+            return feedback
 
     def _publish_payloads(
         self,
         outcome: TrainingPaperOutcome,
         context: Mapping[str, Any],
+        active_rows: Sequence[Mapping[str, Any]],
     ) -> tuple[dict[str, Any], ...]:
         metadata = {
             str(item["task_item_code"]): item
@@ -537,17 +591,7 @@ class TrainingEvidencePublisher:
             )
             for payload in payloads
         }
-        with connect(self.db_path) as connection:
-            stale_rows = connection.execute(
-                """
-                SELECT * FROM training_evidence_records
-                WHERE submission_id = ? AND submission_revision = ?
-                  AND status = 'active'
-                ORDER BY task_item_code
-                """,
-                (outcome.submission_id, outcome.submission_revision),
-            ).fetchall()
-        for row in stale_rows:
+        for row in active_rows:
             if (
                 str(row["task_item_code"]),
                 str(row["stable_key"]),
@@ -559,32 +603,6 @@ class TrainingEvidencePublisher:
                         context=context,
                     )
                 )
-        return tuple(payloads)
-
-    def _withdraw_payloads(
-        self,
-        outcome: TrainingPaperOutcome,
-        context: Mapping[str, Any],
-    ) -> tuple[dict[str, Any], ...]:
-        with connect(self.db_path) as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM training_evidence_records
-                WHERE submission_id = ? AND submission_revision = ?
-                  AND status = 'active'
-                ORDER BY task_item_code
-                """,
-                (outcome.submission_id, outcome.submission_revision),
-            ).fetchall()
-        payloads: list[dict[str, Any]] = []
-        for row in rows:
-            payloads.append(
-                self._withdraw_payload(
-                    row,
-                    outcome=outcome,
-                    context=context,
-                )
-            )
         return tuple(payloads)
 
     @staticmethod
@@ -641,34 +659,11 @@ class TrainingEvidencePublisher:
         reason: str,
         now: str,
     ) -> None:
-        existing = connection.execute(
-            """
-            SELECT payload_hash
-            FROM training_evidence_outbox
-            WHERE evidence_id = ? AND source_review_revision = ?
-              AND action = ?
-            """,
-            (
-                payload["evidence_id"],
-                payload["source_review_revision"],
-                payload["action"],
-            ),
-        ).fetchone()
-        if existing is not None:
-            if str(existing["payload_hash"]) != str(
-                payload["payload_hash"]
-            ):
-                raise EvidenceSyncConflict(
-                    "同一证据修订包含不同 outbox 内容"
-                )
-            return
         outbox_id = stable_hash(
             {
-                "kind": "training-evidence-outbox-v1",
+                "kind": "training-evidence-outbox-v2",
                 "evidence_id": payload["evidence_id"],
-                "source_review_revision": payload[
-                    "source_review_revision"
-                ],
+                "sync_event_id": payload["sync_event_id"],
                 "action": payload["action"],
             }
         )
@@ -681,6 +676,12 @@ class TrainingEvidencePublisher:
                 payload_json, status, actor_ref, reason,
                 created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+            ON CONFLICT(evidence_id, source_review_revision, action) DO UPDATE SET
+                outbox_id = excluded.outbox_id, payload_hash = excluded.payload_hash,
+                payload_json = excluded.payload_json, status = 'pending',
+                attempt_count = 0, error_code = NULL, delivered_at = NULL,
+                actor_ref = excluded.actor_ref, reason = excluded.reason,
+                created_at = excluded.created_at, updated_at = excluded.updated_at
             """,
             (
                 outbox_id,
@@ -711,6 +712,7 @@ class TrainingEvidencePublisher:
         )
         context = self._context(submission_id, submission_revision)
         with connect(self.db_path) as connection:
+            connection.execute("BEGIN")
             evidence_rows = connection.execute(
                 """
                 SELECT * FROM training_evidence_records
@@ -730,22 +732,8 @@ class TrainingEvidencePublisher:
                     (submission_id, submission_revision),
                 ).fetchone()["total"]
             )
-            latest_event = connection.execute(
-                """
-                SELECT action
-                FROM training_evidence_sync_events
-                WHERE submission_id = ? AND submission_revision = ?
-                ORDER BY source_review_revision DESC,
-                         CASE action
-                           WHEN 'withdraw' THEN 1
-                           ELSE 0
-                         END DESC,
-                         created_at DESC,
-                         event_id DESC
-                LIMIT 1
-                """,
-                (submission_id, submission_revision),
-            ).fetchone()
+            latest_event = _latest_sync_event(connection, submission_id, submission_revision)
+            evidence_version = self._evidence_version(connection, submission_id, submission_revision)
             timeline_rows = connection.execute(
                 """
                 SELECT action, actor_ref, reason,
@@ -784,6 +772,10 @@ class TrainingEvidencePublisher:
             if publishable:
                 publishable_count += 1
             record = active_by_task.get(task_item_code)
+            published = (
+                publishable and record is not None
+                and record["source_review_revision"] == outcome.review_revision
+            )
             questions.append(
                 {
                     "task_item_code": task_item_code,
@@ -811,7 +803,7 @@ class TrainingEvidencePublisher:
                     "review_status": str(question["review_status"]),
                     "publication_status": (
                         "published"
-                        if record is not None
+                        if published
                         else (
                             "ready"
                             if publishable
@@ -820,7 +812,7 @@ class TrainingEvidencePublisher:
                     ),
                     "publication_reason": _publication_reason(
                         question,
-                        published=record is not None,
+                        published=published,
                     ),
                     "points": [
                         dict(point)
@@ -828,17 +820,18 @@ class TrainingEvidencePublisher:
                     ],
                 }
             )
-        active_count = len(active_by_task)
+        active_count = sum(item["publication_status"] == "published" for item in questions)
         latest_action = (
             None if latest_event is None else str(latest_event["action"])
         )
         if pending:
             status = "publication_pending"
-        elif latest_action == "withdraw" and active_count == 0:
+        elif latest_action == "withdraw" and not active_by_task:
             status = "withdrawn"
         elif (
-            publishable_count == len(outcome.questions)
-            and active_count == publishable_count
+            latest_action == "publish"
+            and latest_event["source_review_revision"] == outcome.review_revision
+            and active_count == publishable_count == len(active_by_task) == outcome.expected_question_count
         ):
             status = "complete"
         else:
@@ -848,16 +841,19 @@ class TrainingEvidencePublisher:
             submission_id=submission_id,
             submission_revision=submission_revision,
         )
-        evidence_version = self._evidence_version(
-            submission_id, submission_revision
-        )
-        next_round = self._next_round(
-            context,
-            evidence_version=evidence_version,
-            actor_ref=actor_ref,
-            mastery_changes=mastery_changes,
-            publication_pending=pending > 0,
-        )
+        if pending or active_count != len(active_by_task):
+            next_round = {
+                "status": "waiting_for_evidence",
+                "draft_id": None,
+                "message": ("证据仍在等待重放，尚未生成下一轮草稿。" if pending
+                            else "请确认更新本次判定的掌握度，再生成下一轮草稿。"),
+                "changes": [],
+            }
+        else:
+            next_round = self._next_round(
+                context, evidence_version=evidence_version,
+                actor_ref=actor_ref, mastery_changes=mastery_changes,
+            )
         feedback_id = stable_hash(
             {
                 "kind": "training-feedback-v1",
@@ -912,6 +908,19 @@ class TrainingEvidencePublisher:
             "evidence_version": evidence_version,
         }
         with connect(self.db_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = connection.execute(
+                """SELECT review_revision FROM training_assessment_runs
+                   WHERE submission_id = ? AND submission_revision = ?""",
+                (submission_id, submission_revision),
+            ).fetchone()
+            if current is None:
+                raise EvidenceSourceInvalid("训练判定不存在")
+            if current["review_revision"] != outcome.review_revision:
+                raise EvidenceReviewConflict(outcome.review_revision, current["review_revision"])
+            if (_latest_sync_event(connection, submission_id, submission_revision) != latest_event
+                    or self._evidence_version(connection, submission_id, submission_revision) != evidence_version):
+                raise EvidenceSyncConflict("训练证据状态已变化，请重新读取发布结果。")
             connection.execute(
                 """
                 INSERT INTO training_feedback_snapshots (
@@ -1036,15 +1045,7 @@ class TrainingEvidencePublisher:
         evidence_version: str,
         actor_ref: str,
         mastery_changes: Sequence[Mapping[str, Any]],
-        publication_pending: bool,
     ) -> dict[str, Any]:
-        if publication_pending:
-            return {
-                "status": "waiting_for_evidence",
-                "draft_id": None,
-                "message": "证据仍在等待重放，尚未生成下一轮草稿。",
-                "changes": [],
-            }
         diagnosis = context.get("diagnosis")
         config_payload = context.get("recommendation_config")
         if not isinstance(diagnosis, Mapping) or not isinstance(
@@ -1267,48 +1268,22 @@ class TrainingEvidencePublisher:
                 (operation_token,),
             ).fetchone()
 
-    def _evidence_version(
-        self,
-        submission_id: str,
-        submission_revision: int,
-    ) -> str:
-        with connect(self.db_path) as connection:
-            records = [
-                {
-                    "evidence_id": str(row["evidence_id"]),
-                    "status": str(row["status"]),
-                    "payload_hash": str(row["payload_hash"]),
-                    "source_review_revision": int(
-                        row["source_review_revision"]
-                    ),
-                }
-                for row in connection.execute(
-                    """
-                    SELECT evidence_id, status, payload_hash,
-                           source_review_revision
-                    FROM training_evidence_records
-                    WHERE submission_id = ? AND submission_revision = ?
-                    ORDER BY evidence_id
-                    """,
-                    (submission_id, submission_revision),
-                ).fetchall()
-            ]
-            outbox = [
-                {
-                    "outbox_id": str(row["outbox_id"]),
-                    "status": str(row["status"]),
-                    "payload_hash": str(row["payload_hash"]),
-                }
-                for row in connection.execute(
-                    """
-                    SELECT outbox_id, status, payload_hash
-                    FROM training_evidence_outbox
-                    WHERE submission_id = ? AND submission_revision = ?
-                    ORDER BY outbox_id
-                    """,
-                    (submission_id, submission_revision),
-                ).fetchall()
-            ]
+    @staticmethod
+    def _evidence_version(connection, submission_id: str, submission_revision: int) -> str:
+        scope = (submission_id, submission_revision)
+        records = [dict(row) for row in connection.execute(
+            """SELECT evidence_id, status, payload_hash, source_review_revision
+               FROM training_evidence_records
+               WHERE submission_id = ? AND submission_revision = ?
+               ORDER BY evidence_id""",
+            scope,
+        )]
+        outbox = [dict(row) for row in connection.execute(
+            """SELECT outbox_id, status, payload_hash FROM training_evidence_outbox
+               WHERE submission_id = ? AND submission_revision = ?
+               ORDER BY outbox_id""",
+            scope,
+        )]
         return stable_hash(
             {
                 "schema_version": "training-evidence-set-v1",
@@ -1323,15 +1298,7 @@ class TrainingEvidencePublisher:
         submission_revision: int,
     ) -> str:
         with connect(self.db_path) as connection:
-            row = connection.execute(
-                """
-                SELECT actor_ref
-                FROM training_evidence_sync_events
-                WHERE submission_id = ? AND submission_revision = ?
-                ORDER BY rowid DESC LIMIT 1
-                """,
-                (submission_id, submission_revision),
-            ).fetchone()
+            row = _latest_sync_event(connection, submission_id, submission_revision)
         return "system-replay" if row is None else str(row["actor_ref"])
 
     def _require_outcome(

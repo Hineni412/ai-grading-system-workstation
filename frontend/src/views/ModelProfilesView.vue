@@ -175,8 +175,8 @@ function tasksUsingProfile(name: string): string {
     return effective === name
   })
   return used.length
-    ? `用于：${used.map(row => row.title).join('、')}`
-    : '暂未用于任何任务'
+    ? `用于 ${used.map(row => row.title).join(' · ')}`
+    : ''
 }
 let executionStatusController: AbortController | null = null
 
@@ -588,69 +588,87 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <article class="settings-panel model-profiles-view" aria-labelledby="model-task-routing-title">
-    <header class="settings-panel__heading">
-      <h2 id="model-task-routing-title">AI 服务</h2>
-      <div v-if="profilesStore.loadState !== 'loading' && profilesStore.loadState !== 'error'" class="settings-inline model-task-actions">
-        <span class="settings-note settings-saved" :style="{ visibility: profilesStore.noticeMessage ? 'visible' : 'hidden' }" :aria-label="profilesStore.noticeMessage" role="status">已保存</span>
-        <AppButton variant="primary" :disabled="isBusy || !bindingsDirty || !profilesStore.profiles.length" @click="saveTaskBindings">保存</AppButton>
-      </div>
-    </header>
+  <article class="settings-panel model-profiles-view" aria-label="AI 服务">
     <div v-if="profilesStore.errorMessage || localError || profilesStore.loadState === 'loading' || profilesStore.loadState === 'error'" class="settings-model-feedback">
       <FeedbackBanner v-if="profilesStore.errorMessage || localError" role="alert" tone="error" :description="localError || profilesStore.errorMessage" />
       <StatePanel v-if="profilesStore.loadState === 'loading'" kind="loading" title="正在读取本机 AI 服务…" />
       <StatePanel v-else-if="profilesStore.loadState === 'error'" kind="error" title="服务列表暂时无法读取" retry-label="重新加载" @retry="reloadProfiles" />
     </div>
     <div v-if="profilesStore.loadState !== 'loading' && profilesStore.loadState !== 'error'" class="model-profiles-layout">
-      <section class="model-task-routing" aria-label="用哪个 AI">
-        <table class="model-task-table" aria-label="各项任务使用的服务、模型和思考强度">
-          <thead><tr><th scope="col">任务</th><th scope="col">服务账号</th><th scope="col">模型（可手填）</th><th scope="col">思考强度</th></tr></thead>
-          <tbody>
-            <tr v-for="row in taskRows" :key="row.key">
-              <th scope="row"><div class="model-task-label"><span>{{ row.title }}</span><AppHelpTooltip :label="`${row.title}包含的任务`"><ul class="model-task-features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul></AppHelpTooltip></div></th>
-              <td><TSelect v-select-input :value="taskBindingsDraft[row.key].profile_name ?? undefined" placeholder="选择服务账号" @change="chooseTaskAccount(row.key, $event)" class="app-select" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"><TOption v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name" :label="profile.name" /></TSelect></td>
-              <td>
-                <TAutoComplete v-if="taskAccount(row.key) && taskAccount(row.key)?.provider_id !== 'custom'" v-select-input
-                  class="app-autocomplete" :value="taskBindingsDraft[row.key].model" :aria-label="`${row.title}使用的模型`"
-                  :options="modelSuggestions(taskPreset(row.key), taskAccount(row.key), taskBindingsDraft[row.key].model)"
-                  :filterable="false" :popup-props="modelPopup" :input-props="modelInput" :disabled="isBusy"
-                  placeholder="选择或输入模型名" @change="chooseTaskModel(row.key, $event)" />
-                <input v-else v-model.trim="taskBindingsDraft[row.key].model" class="app-input" :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !taskAccount(row.key)" placeholder="填写模型名称">
-                <small v-if="modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model)" class="model-limit-note">{{ modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model) }}</small>
-              </td>
-              <td>
-                <input v-if="taskAccount(row.key)?.provider_id === 'custom'" class="app-input" :aria-label="`${row.title}的思考强度`"
-                  :value="taskBindingsDraft[row.key].reasoning_effort ?? ''" :disabled="isBusy" maxlength="40" placeholder="留空用服务默认"
-                  @input="taskBindingsDraft[row.key].reasoning_effort = ($event.target as HTMLInputElement).value.trim() || null">
-                <TSelect v-select-input
-                  v-else
-                  :value="taskBindingsDraft[row.key].reasoning_effort ?? 'default'"
-                  :aria-label="`${row.title}的思考强度`"
-                  :disabled="isBusy || (!reasoningOptions(row.key).length && !taskBindingsDraft[row.key].reasoning_effort)"
-                  @change="setReasoningEffort(row.key, $event)"
-                >
-                  <TOption value="default" label="服务默认" />
-                  <TOption v-for="level in reasoningOptions(row.key)" :key="level" :value="level" :label="REASONING_EFFORT_LABELS[level]" />
-                </TSelect>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <section class="model-task-routing" aria-labelledby="model-task-routing-title">
+        <header class="model-section-heading">
+          <h2 id="model-task-routing-title">任务模型</h2>
+          <div class="settings-inline model-task-actions">
+            <span class="settings-note settings-saved" :style="{ visibility: profilesStore.noticeMessage ? 'visible' : 'hidden' }" :aria-label="profilesStore.noticeMessage" role="status">已保存</span>
+            <AppButton variant="primary" size="small" :disabled="isBusy || !bindingsDirty || !profilesStore.profiles.length" @click="saveTaskBindings">保存</AppButton>
+          </div>
+        </header>
+        <div v-for="row in taskRows" :key="row.key" class="model-task-group" role="group" :aria-labelledby="`model-task-${row.key}-title`">
+          <div class="model-task-label">
+            <h3 :id="`model-task-${row.key}-title`">{{ row.title }}</h3>
+            <AppHelpTooltip :label="`${row.title}包含的任务`"><ul class="model-task-features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul></AppHelpTooltip>
+          </div>
+          <div class="model-task-fields">
+            <div class="model-task-field">
+              <label :for="`model-task-${row.key}-account`">服务账号</label>
+              <TSelect v-select-input :id="`model-task-${row.key}-account`" :value="taskBindingsDraft[row.key].profile_name ?? undefined"
+                placeholder="选择服务账号" :aria-label="`${row.title}使用的服务账号`" :disabled="isBusy || !profilesStore.profiles.length"
+                @change="chooseTaskAccount(row.key, $event)">
+                <TOption v-for="profile in profilesStore.profiles" :key="profile.name" :value="profile.name" :label="profile.name" />
+              </TSelect>
+            </div>
+            <div class="model-task-field">
+              <label :for="`model-task-${row.key}-model`">模型（可手填）</label>
+              <TAutoComplete v-if="taskAccount(row.key) && taskAccount(row.key)?.provider_id !== 'custom'" v-select-input
+                :id="`model-task-${row.key}-model`" class="app-autocomplete" :value="taskBindingsDraft[row.key].model" :aria-label="`${row.title}使用的模型`"
+                :options="modelSuggestions(taskPreset(row.key), taskAccount(row.key), taskBindingsDraft[row.key].model)"
+                :filterable="false" :popup-props="modelPopup" :input-props="modelInput" :disabled="isBusy"
+                placeholder="选择或输入模型名" @change="chooseTaskModel(row.key, $event)" />
+              <input v-else :id="`model-task-${row.key}-model`" v-model.trim="taskBindingsDraft[row.key].model" class="app-input"
+                :aria-label="`${row.title}使用的模型`" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy || !taskAccount(row.key)" placeholder="填写模型名称">
+              <small v-if="modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model)" class="model-limit-note">{{ modelUsageNote(taskPreset(row.key), taskBindingsDraft[row.key].model) }}</small>
+            </div>
+            <div class="model-task-field">
+              <label :for="`model-task-${row.key}-reasoning`">思考强度</label>
+              <input v-if="taskAccount(row.key)?.provider_id === 'custom'" :id="`model-task-${row.key}-reasoning`" class="app-input" :aria-label="`${row.title}的思考强度`"
+                :value="taskBindingsDraft[row.key].reasoning_effort ?? ''" :disabled="isBusy" maxlength="40" placeholder="留空用服务默认"
+                @input="taskBindingsDraft[row.key].reasoning_effort = ($event.target as HTMLInputElement).value.trim() || null">
+              <TSelect v-else v-select-input :id="`model-task-${row.key}-reasoning`" :value="taskBindingsDraft[row.key].reasoning_effort ?? 'default'"
+                :aria-label="`${row.title}的思考强度`"
+                :disabled="isBusy || (!reasoningOptions(row.key).length && !taskBindingsDraft[row.key].reasoning_effort)"
+                @change="setReasoningEffort(row.key, $event)">
+                <TOption value="default" label="服务默认" />
+                <TOption v-for="level in reasoningOptions(row.key)" :key="level" :value="level" :label="REASONING_EFFORT_LABELS[level]" />
+              </TSelect>
+            </div>
+          </div>
+        </div>
       </section>
       <section class="model-service-accounts" aria-labelledby="model-accounts-title">
-        <header class="model-accounts-heading"><h3 id="model-accounts-title">服务账号</h3><AppButton variant="secondary" :disabled="isBusy" @click="beginNewProfile">添加服务</AppButton></header>
+        <header class="model-section-heading">
+          <h2 id="model-accounts-title">服务账号</h2>
+          <AppButton variant="secondary" size="small" :disabled="isBusy" @click="beginNewProfile">添加服务</AppButton>
+        </header>
         <div class="model-accounts">
           <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号" />
           <div v-for="profile in profilesStore.profiles" :key="profile.name" class="model-account-row">
-            <div class="model-account-identity">
-              <img v-if="profile.provider_id !== 'custom'" class="provider-logo provider-logo--small" :src="providerLogo(profile.provider_id)" alt="">
-              <strong>{{ profile.name }}</strong><span class="model-account-host">{{ hostname(profile.base_url) }}</span>
-              <StatusBadge :tone="profile.has_api_key ? 'success' : 'warning'" :label="profile.has_api_key ? '密钥已保存' : '未保存密钥'" />
-              <StatusBadge v-if="profile.name === profilesStore.activeProfileName" tone="neutral" label="默认" />
+            <div class="model-account-details">
+              <div class="model-account-identity">
+                <img v-if="profile.provider_id !== 'custom'" class="provider-logo provider-logo--small" :src="providerLogo(profile.provider_id)" alt="">
+                <strong>{{ profile.name }}</strong>
+                <span class="model-account-host">{{ hostname(profile.base_url) }}</span>
+                <StatusBadge :tone="profile.has_api_key ? 'success' : 'warning'" :label="profile.has_api_key ? '密钥已保存' : '未保存密钥'" />
+                <StatusBadge v-if="profile.name === profilesStore.activeProfileName" tone="neutral" label="默认" />
+              </div>
+              <div class="model-account-meta">
+                <span v-if="tasksUsingProfile(profile.name)">{{ tasksUsingProfile(profile.name) }}</span>
+                <span v-if="accountStatuses[profile.name] && (accountStatuses[profile.name]!.active + accountStatuses[profile.name]!.queued > 0)" class="model-account-runtime">运行中 {{ accountStatuses[profile.name]!.active }} 个请求，排队 {{ accountStatuses[profile.name]!.queued }} 个</span>
+              </div>
             </div>
-            <span class="model-account-usage">{{ tasksUsingProfile(profile.name) }}</span>
-            <div class="model-account-actions"><AppButton variant="ghost" :disabled="isBusy" @click="chooseProfile(profile)">编辑</AppButton><AppButton variant="ghost" class="settings-danger-ghost is-danger" :disabled="isBusy" @click="deleteProfile(profile)">删除</AppButton></div>
-            <span v-if="accountStatuses[profile.name] && (accountStatuses[profile.name]!.active + accountStatuses[profile.name]!.queued > 0)" class="model-account-runtime">运行中：{{ accountStatuses[profile.name]!.active }} 个请求，排队 {{ accountStatuses[profile.name]!.queued }} 个</span>
+            <div class="model-account-actions">
+              <AppButton variant="ghost" size="small" :disabled="isBusy" @click="chooseProfile(profile)">编辑</AppButton>
+              <AppButton variant="ghost" size="small" class="settings-danger-ghost is-danger" :disabled="isBusy" @click="deleteProfile(profile)">删除</AppButton>
+            </div>
           </div>
         </div>
       </section>

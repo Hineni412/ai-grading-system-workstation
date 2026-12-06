@@ -5,8 +5,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import fitz
-
 LOGGER = logging.getLogger(__name__)
 
 from question_bank.document_pipeline.contracts import (
@@ -18,6 +16,8 @@ from question_bank.document_pipeline.contracts import (
 from question_bank.importers.types import ExtractedDocument
 
 if TYPE_CHECKING:
+    import fitz
+
     from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
 
 
@@ -73,6 +73,8 @@ def import_pdf(
             image_paths=[page.rendered_asset for page in snapshot.pages],
             document_snapshot=snapshot,
         )
+    import fitz
+
     with fitz.open(path) as document:
         page_text = [page.get_text("text").strip() for page in document]
         text = "\n".join(item for item in page_text if item).strip()
@@ -143,6 +145,8 @@ def split_colored_answer_layers(
 
     普通 PDF（无彩色或彩色占比过低）返回 None。
     """
+    import fitz
+
     path = Path(path)
     work_dir = Path(work_dir)
     document = fitz.open(path)
@@ -152,8 +156,9 @@ def split_colored_answer_layers(
         page_spans: dict[int, list[dict]] = {}
         color_counts: dict[tuple[int, int, int], int] = {}
         total_chars = 0
+        text_flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
         for page_idx, page in enumerate(document):
-            page_dict = page.get_text("dict")
+            page_dict = page.get_text("dict", flags=text_flags)
             for block in page_dict.get("blocks", []):
                 for line in block.get("lines", []):
                     for span in line.get("spans", []):
@@ -291,6 +296,8 @@ def _two_column_midline(plain_spans: list[dict]) -> float | None:
 def _cluster_record(
     page_idx: int, spans: list[dict], plain_spans: list[dict]
 ) -> dict:
+    import fitz
+
     bbox = fitz.Rect(spans[0]["bbox"])
     size = max(s["size"] for s in spans)
     for span in spans[1:]:
@@ -329,6 +336,8 @@ def _cluster_record(
 
 def _merge_regions(clusters: list[dict], document: fitz.Document) -> list[AnswerRegion]:
     """同页、垂直相邻 <0.6 字号且左边界接近的簇合并成块。"""
+    import fitz
+
     if not clusters:
         return []
     merged: list[dict] = []

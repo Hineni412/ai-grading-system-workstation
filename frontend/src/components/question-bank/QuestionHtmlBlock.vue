@@ -40,6 +40,7 @@ const host = ref<HTMLElement | null>(null)
 const renderedHtml = computed(() => {
   const container = document.createElement('div')
   if (props.html) container.innerHTML = props.html
+  else if (props.typesetText) appendTextWithMathScripts(container, props.text)
   else container.textContent = props.text
   if (props.inline) {
     const parts = [...container.querySelectorAll('.calculation-part')]
@@ -55,6 +56,19 @@ const renderedHtml = computed(() => {
   }
   return container.innerHTML
 })
+
+function appendTextWithMathScripts(container: HTMLElement, text: string): void {
+  let offset = 0
+  // Saved Word text can carry paired superscript and subscript markers.
+  // Build only those two elements and keep their contents as text.
+  for (const match of text.matchAll(/<(sup|sub)>([^<>\r\n]+)<\/\1>/gi)) {
+    const script = document.createElement(match[1]?.toLowerCase() === 'sup' ? 'sup' : 'sub')
+    script.textContent = match[2] ?? ''
+    container.append(text.slice(offset, match.index), script)
+    offset = match.index + match[0].length
+  }
+  container.append(text.slice(offset))
+}
 
 async function hydrateFormulas(): Promise<void> {
   const root = host.value
@@ -306,12 +320,15 @@ function markLinearFormulas(root: HTMLElement): void {
       const suffix = fragment.match(/(?<!\\)[ \t]*$/)?.[0] ?? ''
       const formula = fragment.slice(prefix.length, fragment.length - suffix.length)
       if (/&lt;\/?[A-Za-z]+\s+[A-Za-z]+=/.test(formula)) return fragment
-      if (/[=+×÷≤≥≠<>]$/.test(formula)
-        || !/[=+×÷≤≥≠⁰¹²³⁴-⁹₀-₉√±∠△′″‴^_]|\\[A-Za-z]+|<su[pb]>|&(?:lt|gt);|(?<![A-Za-z0-9])[a-z]\s*[-−]|[-−]\s*[a-z](?![A-Za-z0-9])/.test(formula)) return fragment
+      const hasScripts = /<su[pb]>/.test(formula)
+      if (!hasScripts
+        && !/[=+×÷≤≥≠⁰¹²³⁴-⁹₀-₉√±∠△′″‴^_]|\\[A-Za-z]+|&(?:lt|gt);|(?<![A-Za-z0-9])[a-z]\s*[-−]|[-−]\s*[a-z](?![A-Za-z0-9])/.test(formula)) return fragment
       if (!/[A-Za-z0-9πθ]/.test(formula)) return fragment
       const text = document.createElement('span')
       text.innerHTML = formula.replace(/<sup>([^<]+)<\/sup>/g, '^{$1}').replace(/<sub>([^<]+)<\/sub>/g, '_{$1}')
-      const latex = convertRadicals(text.textContent ?? '')
+      const expression = text.textContent ?? ''
+      if (/[=+×÷≤≥≠<>]$/.test(expression)) return fragment
+      const latex = convertRadicals(hasScripts ? expression.replace(/（/g, '(').replace(/）/g, ')') : expression)
         // 连续下划线是填空占位符；原样进 KaTeX 会因裸 _ 解析失败而退化成纯文本。
         .replace(/_{2,}/g, (run) => `\\underline{\\hspace{${(run.length * 0.45).toFixed(2)}em}}`)
         .replace(/−/g, '-')

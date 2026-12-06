@@ -16,17 +16,24 @@ def three_point_objectives_fit(questions: list[Any], *, target_total: int, max_q
     solution_count = sum(count for kind, count in counts.items() if kind not in OBJECTIVE_TYPES)
     if not fixed_count or not solution_count or max_question_score < 3:
         return False
+    minimums = [(_normalize_type(str(q.get("question_type") or "comprehensive")), _minimum_question_score(q))
+                for q in questions if isinstance(q, dict)]
+    if any(minimum > 3 for kind, minimum in minimums if kind in {"choice", "fill_blank"}):
+        return False
+    solution_minimums = [minimum for kind, minimum in minimums if kind not in OBJECTIVE_TYPES]
     remaining = target_total - 3 * fixed_count
     # Other objective types also share a score within each type. Their largest
     # score sets the minimum for every solution question.
     objective_budgets = {(0, 3)}
     for kind, count in counts.items():
         if kind in OBJECTIVE_TYPES - {"choice", "fill_blank"}:
+            minimum = max(value for qtype, value in minimums if qtype == kind)
             objective_budgets = {(total + count * score, max(floor, score))
                                  for total, floor in objective_budgets
-                                 for score in range(1, max_question_score + 1)}
+                                 for score in range(minimum, max_question_score + 1)}
     # Any integer in this interval can be distributed in step-count order.
-    return any(solution_count * floor <= remaining - total <= solution_count * max_question_score
+    return any(sum(max(floor, minimum) for minimum in solution_minimums)
+               <= remaining - total <= solution_count * max_question_score
                for total, floor in objective_budgets)
 
 
@@ -70,7 +77,8 @@ def _solve_global_question_scores(
     """
     if not questions:
         return []
-    if target_total < len(questions) or target_total > len(questions) * max_question_score:
+    minimums = [_minimum_question_score(question) for question in questions]
+    if target_total < sum(minimums) or target_total > len(questions) * max_question_score:
         raise ValueError(
             f"Cannot allocate {target_total} points across {len(questions)} questions "
             f"with per-question range 1..{max_question_score}."
@@ -117,7 +125,9 @@ def _solve_global_question_scores(
     for indexes in units:
         weight = len(indexes)
         qtype = _normalize_type(str(questions[indexes[0]].get("question_type") or ""))
-        allowed_scores = (3,) if prefer_three and qtype in {"choice", "fill_blank"} else range(1, max_question_score + 1)
+        floor = max(minimums[index] for index in indexes)
+        allowed_scores = ((3,) if prefer_three and floor <= 3 and qtype in {"choice", "fill_blank"}
+                          else range(floor, max_question_score + 1))
         next_states: dict[int, list[tuple[float, list[int]]]] = {}
         for total_so_far, candidates in states.items():
             for cost_so_far, path_so_far in candidates:
@@ -311,6 +321,8 @@ def normalize_solution_question_types(questions: list[Any]) -> None:
 
 def apply_integer_question_score(question: dict[str, Any], new_score: int) -> None:
     new_score = int(round(float(new_score)))
+    if 0 < new_score < _minimum_question_score(question):
+        raise ValueError("本题分值不足以为每个评分点分配正分。")
     question["max_score"] = new_score
     _integerize_parts(question, new_score)
     _integerize_deductions(question, new_score)
@@ -531,14 +543,31 @@ def _collect_nested_text(value: Any, output: list[str]) -> None:
         output.append(str(value))
 
 
+def _minimum_question_score(question: dict[str, Any]) -> int:
+    parts = question.get("parts") or ()
+    return max(1, sum(max(1, len(part.get("steps") or ())) for part in parts if isinstance(part, dict)))
+
+
+def _allocate_positive_scores(weights: list[float], total: int, floors: list[int]) -> list[int]:
+    scores = _allocate_integer_scores(weights, total)
+    if total <= 0 or all(score >= floor for score, floor in zip(scores, floors)):
+        return scores
+    remaining = total - sum(floors)
+    if remaining < 0:
+        raise ValueError("分值不足以让每个评分点获得正分。")
+    extras = _allocate_integer_scores(weights, remaining)
+    return [floor + extra for floor, extra in zip(floors, extras, strict=True)]
+
+
 def _integerize_parts(question: dict[str, Any], question_score: int) -> None:
     parts = question.get("parts")
     if not isinstance(parts, list) or not parts:
         return
 
-    part_scores = _allocate_integer_scores(
+    part_scores = _allocate_positive_scores(
         [_safe_float(part.get("part_score"), 0.0) if isinstance(part, dict) else 0.0 for part in parts],
         question_score,
+        [max(1, len(part.get("steps") or ())) if isinstance(part, dict) else 0 for part in parts],
     )
     for part, part_score in zip(parts, part_scores):
         if not isinstance(part, dict):
@@ -551,9 +580,10 @@ def _integerize_steps(part: dict[str, Any], part_score: int) -> None:
     steps = part.get("steps")
     if not isinstance(steps, list) or not steps:
         return
-    step_scores = _allocate_integer_scores(
+    step_scores = _allocate_positive_scores(
         [_safe_float(step.get("step_score"), 0.0) if isinstance(step, dict) else 0.0 for step in steps],
         part_score,
+        [int(isinstance(step, dict)) for step in steps],
     )
     step_scores = _balance_step_scores(step_scores)
     for step, step_score in zip(steps, step_scores):

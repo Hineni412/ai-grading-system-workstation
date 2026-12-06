@@ -24,13 +24,21 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from question_bank.services.repair_row_basis import read_repair_row_basis, write_repair_row_basis
 from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
 
-# Bump when the stored projection or its derivation changes.
+if TYPE_CHECKING:
+    from question_bank.services.similarity_service import QuestionTextProfile
+
+# Bump when the published calculations change. The SQLite layout has its own version.
 PROJECTION_RULES = 16
+_CONTENTLESS_KEYWORDS = sqlite3.sqlite_version_info >= (3, 43, 0)
+_PROJECTION_LAYOUT = 17 if _CONTENTLESS_KEYWORDS else PROJECTION_RULES
+_KEYWORD_TOKENIZER = "tokenize='trigram'"
+_KEYWORD_COMPACT_OPTIONS = f"{_KEYWORD_TOKENIZER}, content='', contentless_delete=1"
 _BATCH = 500
 _LOCKS: dict[str, Any] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -97,6 +105,14 @@ CREATE TABLE IF NOT EXISTS question_exam_frequency (
     volume_id TEXT NOT NULL,
     midterm REAL,
     final REAL
+);
+"""
+
+_KEYWORD_FINGERPRINT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS question_text_fingerprint (
+    question_id INTEGER PRIMARY KEY,
+    stem BLOB NOT NULL,
+    answer BLOB NOT NULL
 );
 """
 
@@ -195,10 +211,7 @@ CREATE TABLE IF NOT EXISTS volume_skill_index (
     source TEXT NOT NULL,
     payload TEXT NOT NULL
 );
-""" + _PROFILE_SCHEMA + """
-CREATE VIRTUAL TABLE IF NOT EXISTS question_text_fts USING fts5(
-    question_text, answer_text, tokenize='trigram'
-);
+""" + _PROFILE_SCHEMA + _KEYWORD_FINGERPRINT_SCHEMA + """
 CREATE TABLE IF NOT EXISTS question_exam_reference (
     question_id INTEGER PRIMARY KEY,
     version INTEGER NOT NULL,
@@ -218,28 +231,81 @@ def projection_path(db_path: Path, data_root: Path | None) -> Path:
 
 
 def upgrade_read_models(db_path: Path, data_root: Path) -> None:
-    """Prepare existing display data when the application upgrades its rules."""
+    """Prepare existing display data when the rules or storage layout change."""
+    from question_bank.services.similar_question_ranker import needs_postings_compaction
+
     path = projection_path(db_path, data_root).resolve()
     if not path.is_file():
         return
     try:
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as store:
-            rules = store.execute('PRAGMA user_version').fetchone()[0]
+            layout = store.execute('PRAGMA user_version').fetchone()[0]
+            compact_postings = needs_postings_compaction(store)
             try:
                 ready = store.execute("SELECT json_extract(basis,'$.display_source'),json_extract(basis,'$.source[1]') "
                                       'FROM repair_row_basis WHERE id=1').fetchone()
             except sqlite3.OperationalError:
                 ready = None
-        if rules == 15 and PROJECTION_RULES == 16 and ready and ready[0]:
+        display_upgraded = False
+        if layout == 15 and PROJECTION_RULES == 16 and ready and ready[0]:
             try:
-                if _upgrade_paper_title_rule(db_path, path, ready[0]):
-                    return
+                display_upgraded = _upgrade_paper_title_rule(db_path, path, ready[0])
             except (IndexError, TypeError, ValueError, sqlite3.OperationalError):
                 pass
-        if 0 < rules <= PROJECTION_RULES and (rules != PROJECTION_RULES or not ready or not ready[0] or ready[1] == -1):
-            maintain_read_models(db_path, data_root)
+        if 0 < layout <= _PROJECTION_LAYOUT:
+            if not display_upgraded and (layout < PROJECTION_RULES or not ready or not ready[0] or ready[1] == -1):
+                maintain_read_models(db_path, data_root)
+            if layout < _PROJECTION_LAYOUT or compact_postings:
+                with _lock(path), _projection_store(path) as store:
+                    _compact_search_indexes(store)
     except (sqlite3.Error, OSError):
         logging.getLogger(__name__).warning('题库展示资料未能升级；请运行题库展示资料维护。')
+
+
+def _has_stored_keyword_text(store: sqlite3.Connection) -> bool:
+    return store.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='question_text_fts_content'"
+    ).fetchone() is not None
+
+
+def _compact_search_indexes(store: sqlite3.Connection) -> None:
+    from question_bank.services.similar_question_ranker import needs_postings_compaction, rewrite_postings
+
+    if not _CONTENTLESS_KEYWORDS or not (_has_stored_keyword_text(store) or needs_postings_compaction(store)):
+        return
+    if store.execute('PRAGMA auto_vacuum').fetchone()[0] == 0:
+        # Enable page reclamation before creating the new virtual tables.
+        store.execute('PRAGMA auto_vacuum=INCREMENTAL')
+        store.execute('VACUUM')
+    with store:
+        store.execute('BEGIN IMMEDIATE')
+        compact_keywords = _has_stored_keyword_text(store)
+        compact_postings = needs_postings_compaction(store)
+        if not compact_keywords and not compact_postings:
+            return
+        if compact_keywords:
+            store.execute(_KEYWORD_FINGERPRINT_SCHEMA)
+            with closing(store.execute('SELECT rowid,question_text,answer_text FROM question_text_fts')) as rows:
+                store.executemany('INSERT OR REPLACE INTO question_text_fingerprint VALUES (?,?,?)',
+                                  ((qid, *_text_fingerprints(str(stem or ''), str(answer or '')))
+                                   for qid, stem, answer in rows))
+            store.execute('CREATE VIRTUAL TABLE question_text_fts_compact USING '
+                          f'fts5(question_text, answer_text, {_KEYWORD_COMPACT_OPTIONS})')
+            store.execute('INSERT INTO question_text_fts_compact (rowid,question_text,answer_text) '
+                          'SELECT rowid,question_text,answer_text FROM question_text_fts')
+            store.execute('DROP TABLE question_text_fts')
+            store.execute('ALTER TABLE question_text_fts_compact RENAME TO question_text_fts')
+            store.execute(f'PRAGMA user_version = {_PROJECTION_LAYOUT}')
+        # VACUUM can put shadow tables before their virtual table in sqlite_master.
+        # Older writers need the virtual tables first when rebuilding a newer layout.
+        reorder_postings = compact_keywords and store.execute(
+            "SELECT 1 FROM sqlite_master AS p JOIN sqlite_master AS shadow ON shadow.rowid < p.rowid "
+            "WHERE p.name='similarity_postings' AND shadow.name='similarity_postings_config'"
+        ).fetchone() is not None
+        if compact_postings or reorder_postings:
+            rewrite_postings(store, stored_terms=compact_postings)
+        for _ in store.execute('PRAGMA incremental_vacuum'):
+            pass
 
 
 def _lock(path: Path):
@@ -273,6 +339,50 @@ def display_source(bank: sqlite3.Connection) -> str:
     from question_bank.services.question_read_service import _taxonomy_generation_token
     return json.dumps([_identity(bank), _data_version(bank, 'materials'), _data_version(bank, 'materials_global'),
                        _taxonomy_generation_token(), REPAIR_ROW_RULES], ensure_ascii=False)
+
+
+def rebase_display_after_storage_migration(db_path: Path, data_root: Path, previous_source: str) -> None:
+    """Carry forward ready display rows when storage changes preserve their inputs."""
+    from question_bank.services.repair_preview import _repair_basis
+
+    path = projection_path(db_path, data_root).resolve()
+    if not path.is_file():
+        return
+    # The offline migration has checkpointed and closed the source database.
+    with _lock(path), closing(sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as bank:
+        bank.execute('BEGIN')
+        marker = display_source(bank)
+        before, after = json.loads(previous_source), json.loads(marker)
+        old_identity, new_identity = before[0], after[0]
+        if (marker == previous_source or before[1:] != after[1:]
+                or old_identity[:3] != new_identity[:3]
+                or old_identity[3].rsplit(':', 1)[0] != new_identity[3].rsplit(':', 1)[0]):
+            return
+        with _projection_store(path) as store, store:
+            store.execute('BEGIN IMMEDIATE')
+            state = store.execute('SELECT rules,release_id,release_hash,catalog,materials,type_global '
+                                  'FROM projection_state WHERE id=1').fetchone()
+            repair, _ = read_repair_row_basis(store)
+            if (state != (*old_identity, *before[1:3]) or repair.get('display_source') != previous_source
+                    or store.execute('SELECT source FROM similarity_state WHERE id=1').fetchone() != (previous_source,)):
+                return
+
+            for table in ('volume_exam_profile', 'volume_exam_inputs'):
+                for volume_id, raw in store.execute(f'SELECT volume_id,source FROM {table}').fetchall():
+                    source = json.loads(raw)
+                    if source and source[0] == old_identity:
+                        source[0] = new_identity
+                        store.execute(f'UPDATE {table} SET source=? WHERE volume_id=?',
+                                      (json.dumps(source, ensure_ascii=False), volume_id))
+
+            store.execute("UPDATE exam_reference_state SET basis=json_set(basis,'$.identity',json(?)) "
+                          "WHERE id=1 AND json_extract(basis,'$.identity')=json(?)",
+                          (json.dumps(new_identity, ensure_ascii=False), json.dumps(old_identity, ensure_ascii=False)))
+            repair['basis'] = repair['source'][0] = _repair_basis(bank)
+            repair['display_source'] = marker
+            write_repair_row_basis(store, repair)
+            store.execute('UPDATE similarity_state SET source=? WHERE id=1', (marker,))
+            store.execute('UPDATE projection_state SET catalog=? WHERE id=1', (new_identity[3],))
 
 
 def _upgrade_paper_title_rule(db_path: Path, path: Path, published: str) -> bool:
@@ -448,22 +558,23 @@ def maintain_read_models(db_path: Path, data_root: Path | None = None, *,
             if path.is_file():
                 with _projection_store(path) as store:
                     try:
-                        previous = store.execute("SELECT json_extract(basis,'$.display_source'),json_extract(basis,'$.rules'),"
-                            "json_extract(basis,'$.field_catalog_fingerprints') "
-                            "FROM repair_row_basis WHERE id=1 AND json_valid(basis)").fetchone()
+                        previous, _ = read_repair_row_basis(store)
                         review_sources_ready = store.execute(
                             "SELECT count(*) FROM volume_exam_review_sections WHERE section_id=''").fetchone()[0] == len(volumes)
                     except sqlite3.OperationalError:
-                        previous = None
-                    display_ready = bool(previous and previous[0] == marker and previous[1] == REPAIR_ROW_RULES and previous[2])
+                        previous = {}
+                    previous_marker = previous.get('display_source')
+                    display_ready = bool(previous_marker == marker and previous.get('rules') == REPAIR_ROW_RULES
+                                         and previous.get('field_catalog_fingerprints'))
                     try:
-                        old_source = json.loads(previous[0]) if previous and previous[0] else []
+                        old_source = json.loads(previous_marker) if previous_marker else []
                         refresh_tags = old_source[3] != json.loads(marker)[3]
                     except (ValueError, TypeError, IndexError):
                         pass
             if (writes and len(writes) == 1 and writes[0].paper_display and review_sources_ready
-                    and previous and previous[0] and previous[1] == REPAIR_ROW_RULES and previous[2]
-                    and _publish_paper_display(bank, store, writes[0], previous[0], marker)):
+                    and previous_marker and previous.get('rules') == REPAIR_ROW_RULES
+                    and previous.get('field_catalog_fingerprints')
+                    and _publish_paper_display(bank, store, writes[0], previous_marker, marker)):
                 return
             scope = _ACTIVE_READ_SCOPE.set(_ActiveQuestionReadScope(
                 source=db_path, connection=bank, generation=None))
@@ -586,7 +697,7 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
     public_tags = _load_page_tags(bank, question_ids, current_knowledge=resolver)
     teacher: dict[int, set[str]] = {}
     for qid, version_id in bank.execute(
-            f"SELECT DISTINCT question_id, evidence_version_id FROM evidence_point_knowledge_links "
+            f"SELECT DISTINCT question_id, evidence_version_id FROM own_evidence_point_knowledge_links "
             f"WHERE question_id IN ({marks}) AND source_kind = 'teacher'", question_ids):
         teacher.setdefault(int(qid), set()).add(str(version_id))
     rows = []
@@ -719,6 +830,38 @@ def _type_rows(bank: sqlite3.Connection, question_ids: list[int], release_id: st
                    'secondary': tags['secondary_types'].get(qid, [])} for qid in question_ids}, tags)
 
 
+def _text_fingerprints(stem: str, answer: str) -> tuple[bytes, bytes]:
+    return hashlib.sha256(stem.encode('utf-8')).digest(), hashlib.sha256(answer.encode('utf-8')).digest()
+
+
+def _update_search_text(store: sqlite3.Connection, batch: list[int],
+                        texts: dict[int, tuple[str, str]]) -> list[int]:
+    """Index changed text and return the questions whose printed stem changed."""
+    ids = (json.dumps(batch),)
+    compact = (_CONTENTLESS_KEYWORDS
+               and store.execute('PRAGMA user_version').fetchone()[0] == _PROJECTION_LAYOUT)
+    if compact:
+        current = {qid: _text_fingerprints(*texts[qid]) for qid in batch}
+        previous = {qid: (stem, answer) for qid, stem, answer in store.execute(
+            'SELECT question_id,stem,answer FROM question_text_fingerprint '
+            'WHERE question_id IN (SELECT value FROM json_each(?))', ids)}
+    else:
+        current = texts
+        previous = {qid: (str(stem or ''), str(answer or '')) for qid, stem, answer in store.execute(
+            'SELECT rowid,question_text,answer_text FROM question_text_fts '
+            'WHERE rowid IN (SELECT value FROM json_each(?))', ids)}
+    changed = [qid for qid in batch if previous.get(qid) != current[qid]]
+    if changed:
+        store.execute('DELETE FROM question_text_fts WHERE rowid IN (SELECT value FROM json_each(?))',
+                      (json.dumps(changed),))
+        store.executemany('INSERT INTO question_text_fts (rowid,question_text,answer_text) VALUES (?,?,?)',
+                          ((qid, *texts[qid]) for qid in changed))
+        if compact:
+            store.executemany('INSERT OR REPLACE INTO question_text_fingerprint VALUES (?,?,?)',
+                              ((qid, *current[qid]) for qid in changed))
+    return [qid for qid in changed if qid not in previous or previous[qid][0] != current[qid][0]]
+
+
 def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Connection,
                        *, refresh_tags: bool = False, changed_ids: set[int] | None = None,
                        changed_keys: set[str] | None = None,
@@ -737,23 +880,33 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
         with _projection_store(path) as store:
             if store.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
                 store.execute("PRAGMA journal_mode=WAL")
-            if store.execute("PRAGMA user_version").fetchone()[0] != PROJECTION_RULES:
+            layout = store.execute('PRAGMA user_version').fetchone()[0]
+            if layout not in (PROJECTION_RULES, _PROJECTION_LAYOUT):
                 # Derived rows only: a new layout drops the old tables and rebuilds.
                 with store:
+                    store.execute('BEGIN IMMEDIATE')
                     for (table,) in store.execute(
-                            "SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                            "SELECT name FROM sqlite_master WHERE type='table' "
+                            "ORDER BY (sql LIKE 'CREATE VIRTUAL TABLE%') DESC").fetchall():
                         # Dropping an FTS table also removes its shadow tables.
                         store.execute(f'DROP TABLE IF EXISTS "{table}"')
-                store.execute(f"PRAGMA user_version = {PROJECTION_RULES}")
+                    layout = _PROJECTION_LAYOUT
+                    store.execute(f'PRAGMA user_version = {layout}')
             store.executescript(_SCHEMA)
+            keyword_options = (_KEYWORD_COMPACT_OPTIONS if _CONTENTLESS_KEYWORDS and layout == _PROJECTION_LAYOUT
+                               else _KEYWORD_TOKENIZER)
+            store.execute('CREATE VIRTUAL TABLE IF NOT EXISTS question_text_fts USING '
+                          f'fts5(question_text, answer_text, {keyword_options})')
             state = store.execute(
                 "SELECT rules, release_id, release_hash, catalog, materials, type_global FROM projection_state").fetchone()
             # Invalidate display readiness in the first projection transaction.
             # Every published batch then has either no ready marker or all of
             # the previous rows; a separate marker-only commit is unnecessary.
             try:
-                store.execute("UPDATE repair_row_basis SET basis=json_remove(basis,'$.display_source') "
-                              'WHERE id=1 AND json_valid(basis)')
+                basis, _ = read_repair_row_basis(store)
+                if 'display_source' in basis:
+                    del basis['display_source']
+                    write_repair_row_basis(store, basis)
             except sqlite3.OperationalError:
                 pass
             if (state is not None and state[:4] == identity and state[4] == materials
@@ -774,7 +927,7 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                 with store:
                     for table in ("question_projection", "question_projection_skill", "question_projection_type",
                                   "question_projection_knowledge", "volume_exam_profile",
-                                  "question_exam_frequency", "question_text_fts",
+                                  "question_exam_frequency", "question_text_fts", "question_text_fingerprint",
                                   "question_candidate_filter", "question_candidate_target", "question_original_identity",
                                   "question_wording_profile", "question_wording_character",
                                   "question_exam_reference", "exam_reference_state", "volume_skill_index",
@@ -799,10 +952,6 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                         f'SELECT {column} FROM {table} WHERE question_id IN (SELECT value FROM json_each(?))', changed_parameters))
             for start in range(0, len(changed), _BATCH):
                 batch = changed[start:start + _BATCH]
-                batch_parameters = (json.dumps(batch),)
-                old_texts = {int(qid): (str(text or ''), str(answer or '')) for qid, text, answer in store.execute(
-                    'SELECT rowid,question_text,answer_text FROM question_text_fts '
-                    'WHERE rowid IN (SELECT value FROM json_each(?))', batch_parameters)}
                 types, cards, statistics = _type_rows(bank, batch, release_id)
                 rows, texts = _compute_rows(bank, db_path, data_root, batch, versions, release_id,
                                            card_types=cards, statistics=statistics)
@@ -817,16 +966,13 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                 if candidate_batch:
                     candidate_rows, candidate_targets, original_keys = _candidate_filter_rows(db_path, data_root, candidate_batch, release_id)
                     originals = _original_identity_rows(bank, data_root or db_path.parent.parent, candidate_batch, original_keys)
-                changed_texts = [qid for qid in batch if old_texts.get(qid) != texts.get(qid)]
-                changed_stems = [qid for qid in batch if qid not in old_texts or old_texts[qid][0] != texts[qid][0]]
-                wording_profiles, wording_characters = _wording_rows(bank, changed_stems) if changed_stems else ([], [])
                 with store:
                     marks = ",".join("?" for _ in batch)
                     store.execute(f"DELETE FROM question_projection_skill WHERE question_id IN ({marks})", batch)
                     store.execute(f"DELETE FROM question_projection_knowledge WHERE question_id IN ({marks})", batch)
                     store.execute(f"DELETE FROM question_projection_type WHERE question_id IN ({marks})", batch)
-                    store.execute('DELETE FROM question_text_fts WHERE rowid IN (SELECT value FROM json_each(?))',
-                                  (json.dumps(changed_texts),))
+                    changed_stems = _update_search_text(store, batch, texts)
+                    wording_profiles, wording_characters = _wording_rows(bank, changed_stems) if changed_stems else ([], [])
                     for table in ("question_candidate_filter", "question_candidate_target"):
                         store.execute(f"DELETE FROM {table} WHERE question_id IN (SELECT value FROM json_each(?))",
                                       (json.dumps(candidate_batch),))
@@ -842,8 +988,6 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                     store.executemany("INSERT INTO question_wording_character VALUES (?,?,?)", wording_characters)
                     store.executemany("INSERT OR REPLACE INTO question_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
                     store.executemany("INSERT INTO question_projection_type VALUES (?, ?)", types)
-                    store.executemany("INSERT INTO question_text_fts (rowid, question_text, answer_text) VALUES (?, ?, ?)",
-                                      [(qid, *texts.get(qid, ("", ""))) for qid in changed_texts])
                     for row in rows:
                         payload = json.loads(row[13])
                         store.executemany("INSERT INTO question_projection_skill VALUES (?, ?)",
@@ -857,7 +1001,8 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                         marks = ",".join("?" for _ in batch)
                         for table in ("question_projection", "question_projection_skill", "question_projection_knowledge", "question_projection_type",
                                       "question_candidate_filter", "question_candidate_target",
-                                      "question_wording_profile", "question_wording_character", "question_print_version"):
+                                      "question_wording_profile", "question_wording_character", "question_print_version",
+                                      "question_text_fingerprint"):
                             store.execute(f"DELETE FROM {table} WHERE question_id IN ({marks})", batch)
                         store.execute(f"DELETE FROM question_original_identity WHERE question_id IN ({marks})", batch)
                         store.execute(f"DELETE FROM question_text_fts WHERE rowid IN ({marks})", batch)
@@ -1155,13 +1300,12 @@ def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path |
     if not _MAINTAINING.get():
         try:
             state = bank.execute("SELECT rules,materials,type_global FROM proj.projection_state WHERE id=1").fetchone()
-            ready = bank.execute("SELECT json_extract(basis,'$.display_source') FROM proj.repair_row_basis "
-                                 'WHERE id=1 AND json_valid(basis)').fetchone()
+            basis, _ = read_repair_row_basis(bank, database='proj')
             versions = (PROJECTION_RULES, _data_version(bank, 'materials'), _data_version(bank, 'materials_global'))
         except sqlite3.Error as exc:
             from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
             raise QuestionBankSnapshotUnavailable('题库展示资料尚未发布，请先完成题库资料维护。') from exc
-        if state is None or tuple(state) != versions or not ready or not ready[0]:
+        if state is None or tuple(state) != versions or not basis.get('display_source'):
             from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
             raise QuestionBankSnapshotUnavailable('题库展示资料尚未发布，请先完成题库资料维护。')
 
@@ -1804,6 +1948,57 @@ def teacher_versions(bank: sqlite3.Connection, db_path: Path, data_root: Path | 
     for (value,) in bank.execute(
             "SELECT teacher_versions FROM proj.question_projection WHERE teacher_versions <> '[]'"):
         result.update(json.loads(value))
+    return result
+
+
+def wording_candidate_ids(bank: sqlite3.Connection, targets: list[QuestionTextProfile]) -> list[list[int]]:
+    """Filter a paper's wording matches using an already validated, attached projection."""
+    result: list[list[int]] = [[] for _ in targets]
+    if not any(target.normalized for target in targets):
+        return result
+
+    from itertools import groupby
+
+    import numpy as np
+
+    profiles = bank.execute("""SELECT question_id,normalized_length,ngram_count
+        FROM proj.question_wording_profile WHERE normalized_length>0 ORDER BY question_id""").fetchall()
+    if not profiles:
+        return result
+    positions = {int(row[0]): index for index, row in enumerate(profiles)}
+    lengths = np.array([row[1] for row in profiles], dtype=np.int64)
+    grams = np.array([row[2] for row in profiles], dtype=np.int64)
+    # Bound the working array even when the caller supplies a large paper.
+    step = max(1, min(32, 500_000 // len(profiles)))
+    for start in range(0, len(targets), step):
+        batch = targets[start:start + step]
+        wanted: dict[str, list[tuple[int, int]]] = {}
+        for offset, target in enumerate(batch):
+            for character, count in target.char_counts.items():
+                wanted.setdefault(character, []).append((offset, count))
+        if not wanted:
+            continue
+        shared = np.zeros((len(batch), len(profiles)), dtype=np.int64)
+        rows = bank.execute("""SELECT character,question_id,occurrences FROM proj.question_wording_character
+            WHERE character IN (SELECT value FROM json_each(?)) ORDER BY character,question_id""",
+            (json.dumps(sorted(wanted), ensure_ascii=False),))
+        for character, entries in groupby(rows, key=lambda row: row[0]):
+            posting = [(positions[int(row[1])], int(row[2])) for row in entries if int(row[1]) in positions]
+            if posting:
+                indices, counts = np.asarray(posting, dtype=np.int64).T
+                for offset, count in wanted[character]:
+                    shared[offset, indices] += np.minimum(counts, count)
+        for offset, target in enumerate(batch):
+            if not target.normalized:
+                continue
+            common = shared[offset]
+            sequence_bound = 2.0 * common / (lengths + len(target.normalized))
+            # Each common n-gram consumes a first character in both wordings.
+            gram_upper = np.minimum(np.minimum(common, grams), len(target.ngrams))
+            denominator = grams + len(target.ngrams) - gram_upper
+            jaccard_bound = np.divide(gram_upper, denominator, out=np.zeros(len(profiles)), where=denominator > 0)
+            selected = np.flatnonzero(np.maximum(sequence_bound, jaccard_bound) >= 0.69995)
+            result[start + offset] = [int(profiles[position][0]) for position in selected]
     return result
 
 

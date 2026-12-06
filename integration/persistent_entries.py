@@ -67,10 +67,8 @@ class PersistentEntryStore:
         self._snapshot_sizes: dict[tuple, int] = {}
         self._snapshot_bytes = 0
         self._snapshot_max_bytes = min(self._max_bytes, _SNAPSHOT_MAX_BYTES)
-        # Verified on-disk state per entry file so a repeated put can skip
-        # rewriting identical bytes without loading the file back.
-        self._saved: OrderedDict[str, tuple] = OrderedDict()
-        self._saved_bytes = 0
+        # Keep the file state and the envelope digest for identical puts.
+        self._saved: OrderedDict[str, tuple[tuple, bytes]] = OrderedDict()
         self._legacy_lock = threading.Lock()
         self._legacy_state: tuple | None = None
         self._legacy_paths: dict[Path, list[Path]] = {}
@@ -191,15 +189,17 @@ class PersistentEntryStore:
                 if self._compact:
                     envelope["storage_version"] = 1
                 raw = pickle.dumps(envelope, pickle.HIGHEST_PROTOCOL)
+                content_digest = hashlib.sha256(raw).digest()
+                path_key = str(path)
                 with self._lock:
-                    memo = self._saved.get(str(path))
-                    if memo is not None:
+                    memo = self._saved.get(path_key)
+                    if memo is not None and content_digest == memo[1]:
                         try:
                             current = _file_state(path)
                         except OSError:
                             current = None
-                        if current == memo[0] and signature == memo[1] and raw == memo[2]:
-                            self._saved.move_to_end(str(path))
+                        if current == memo[0]:
+                            self._saved.move_to_end(path_key)
                             return
                 # Do this once on a changed write, outside the lock. Hot reads
                 # retain the original payload bytes and never decompress again.
@@ -224,20 +224,12 @@ class PersistentEntryStore:
                     os.replace(temporary, path)
                     self._drop_snapshots(str(path))
                     try:
-                        file_state = _file_state(path)
-                        previous = self._saved.pop(str(path), None)
-                        if previous is not None:
-                            self._saved_bytes -= len(previous[2])
-                        if len(raw) <= self._snapshot_max_bytes:
-                            self._saved[str(path)] = (file_state, signature, raw)
-                            self._saved_bytes += len(raw)
-                        while (len(self._saved) > _SAVED_LIMIT
-                               or self._saved_bytes > self._snapshot_max_bytes):
-                            self._saved_bytes -= len(self._saved.popitem(last=False)[1][2])
+                        self._saved[path_key] = (_file_state(path), content_digest)
+                        self._saved.move_to_end(path_key)
+                        while len(self._saved) > _SAVED_LIMIT:
+                            self._saved.popitem(last=False)
                     except OSError:
-                        removed = self._saved.pop(str(path), None)
-                        if removed is not None:
-                            self._saved_bytes -= len(removed[2])
+                        self._saved.pop(path_key, None)
                     self._evict(keep=path)
             except (OSError, pickle.PickleError, zlib.error):
                 pass  # Saving a derived cache must not fail the request.
@@ -284,9 +276,7 @@ class PersistentEntryStore:
                             with track_storage_files(path):
                                 path.unlink()
                             self._drop_snapshots(str(path))
-                            previous = self._saved.pop(str(path), None)
-                            if previous is not None:
-                                self._saved_bytes -= len(previous[2])
+                            self._saved.pop(str(path), None)
                     result["removed_files"] += 1
                     result["freed_bytes"] += state[3]
                 elif (current is True and self._compact and not dry_run
@@ -308,30 +298,30 @@ class PersistentEntryStore:
         """Drop the oldest entry files beyond the count/size caps, never the
         file that was just written."""
         try:
-            entries = [
-                item for item in self._dir.iterdir()
-                if item.is_file() and item.suffix == ".entry"
-            ]
-            size = sum(item.stat().st_size for item in entries)
+            entries: list[tuple[int, str, int]] = []
+            size = 0
+            with os.scandir(self._dir) as candidates:
+                for item in candidates:
+                    if not item.name.endswith(".entry") or not item.is_file(follow_symlinks=False):
+                        continue
+                    info = item.stat(follow_symlinks=False)
+                    size += info.st_size
+                    entries.append((info.st_mtime_ns, item.name, info.st_size))
             overflow = len(entries) - self._max_entries
             if overflow <= 0 and size <= self._max_bytes:
                 return
-            entries.sort(key=lambda item: (item.stat().st_mtime_ns, item.name))
-            keep = keep.resolve(strict=False)
-            for item in entries:
+            for _modified, name, item_size in sorted(entries):
                 if overflow <= 0 and size <= self._max_bytes:
                     break
-                if item.resolve(strict=False) == keep:
+                if name == keep.name:
                     continue
+                item = self._dir / name
                 try:
-                    item_size = item.stat().st_size
                     from backend.files.storage_ledger import track_storage_files
                     with track_storage_files(item):
-                        item.unlink()
+                        item.unlink(missing_ok=True)
                     self._drop_snapshots(str(item))
-                    removed = self._saved.pop(str(item), None)
-                    if removed is not None:
-                        self._saved_bytes -= len(removed[2])
+                    self._saved.pop(str(item), None)
                     overflow -= 1
                     size -= item_size
                 except OSError:

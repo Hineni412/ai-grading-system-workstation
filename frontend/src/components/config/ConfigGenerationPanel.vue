@@ -25,6 +25,7 @@ import {
   authorizeExamLinks,
   duplicateReanalysisNote,
   confirmExamAnalysis,
+  originalScoreOption,
   type ExamAnalysisPreview,
   generationConfigSaved,
   publishedGenerationId,
@@ -78,10 +79,6 @@ const jobStore = useJobStore()
 const curriculumScope = useCurriculumScopeStore()
 const { confirm } = useConfirm()
 const submitting = ref(false)
-const usePrintedScores = ref(false)
-watch([() => configStore.source?.source_id, () => configStore.source?.source_revision], () => {
-  usePrintedScores.value = false
-})
 const requestError = ref('')
 const selectedFailed = ref<string[]>([])
 const openFailureBatch = ref<string | null>(null)
@@ -695,16 +692,26 @@ async function startGeneration(): Promise<void> {
   const requestToken = createClientRequestToken()
   const request: ConfigGenerationRequest = {
     ...(input?.request ?? configStore.sourceRequest('batched', true, volumeId)),
-    ...(!props.importLayout && usePrintedScores.value ? { use_printed_scores: true } : {}),
     client_request_token: requestToken,
   }
   submitting.value = true
   try {
     if (initial && plan) {
+      if (!props.importLayout) {
+        const analysisLimit = plan.analysis_request_estimate * (retryAnalysis.value ? 3 : 1)
+        const linkAttempts = retryLinks.value ? 3 : 1
+        const links = plan.link_plan
+        if (!await confirm({
+          title: '发送前确认', confirmLabel: '确认发送',
+          message: `共 ${links.question_count} 道题，首次分析最多 ${analysisLimit} 次，补关联最多 ${links.request_limit * linkAttempts} 次，查六册词表最多 ${links.classification_request_limit * linkAttempts} 次。${chapterTypeCostNote(plan)}评分点默认由模型配分，最多请求 1 次。按实际请求计费。`,
+          option: originalScoreOption(request),
+        })) return
+        request.score_allocation_request_limit = 1
+      }
       if (input !== estimateInput.value || plan !== estimate.value) return
       request.retry_analysis_transient_errors = retryAnalysis.value
       authorizeExamLinks(request, plan, retryLinks.value)
-    } else if (!await confirmExamAnalysis(sessionId, request, '重新生成')) return
+    } else if (!await confirmExamAnalysis(sessionId, request, '重新生成', !props.importLayout)) return
   } catch (error) {
     requestError.value = error instanceof ApiError && error.code === 'config_source_invalid'
       ? error.message : '费用预估暂时无法读取，尚未提交分析。'
@@ -949,10 +956,6 @@ watch(
         <span v-if="job === null && generationBlockReason && generationBlockReason !== curriculumError"
           class="config-generation__blocking-reason app-notice" role="status">{{ generationBlockReason }}</span>
         <span class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理<template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template></span>
-        <label v-if="job === null" class="inline-flex items-center gap-2">
-          <input v-model="usePrintedScores" type="checkbox" :disabled="submitting || workspacePending">
-          按原卷标分赋分，未标分的题自动分配
-        </label>
         <span
           v-if="job === null && reusablePreviewCount > 0"
           class="config-generation__console-reuse"

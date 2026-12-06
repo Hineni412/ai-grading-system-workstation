@@ -3,14 +3,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from question_bank.canonical_hash import canonical_hash, canonical_json
-from question_bank.stored_json import load_stored_json
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from question_bank.canonical_hash import canonical_hash, canonical_json
+from question_bank.stored_json import load_stored_json, stored_json_text
 
 SCHEMA_VERSION = "knowledge-graph-release-v1"
 
@@ -165,13 +166,19 @@ def stable_record_hash(namespace: str, *parts: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+@dataclass(slots=True)
+class _CachedRelease:
+    release: KnowledgeGraphRelease
+    verified_blob: bytes | None = None
+
+
 _RELEASE_CACHE_LIMIT = 8
 _RELEASE_CACHE_LOCK = threading.Lock()
-_RELEASE_CACHE: OrderedDict[tuple[str, str], KnowledgeGraphRelease] = OrderedDict()
+_RELEASE_CACHE: OrderedDict[tuple[str, str], _CachedRelease] = OrderedDict()
 
 
 def cached_release_from_json(
-    payload_json: str,
+    payload_json: str | bytes,
     *,
     release_id: str,
     content_hash: str,
@@ -186,11 +193,17 @@ def cached_release_from_json(
         str(release_id or "").strip(),
         str(content_hash or "").strip().casefold(),
     )
+    blob_fingerprint = None if isinstance(payload_json, str) else hashlib.sha256(payload_json).digest()
     with _RELEASE_CACHE_LOCK:
         cached = _RELEASE_CACHE.get(key)
         if cached is not None:
+            if blob_fingerprint is not None and blob_fingerprint != cached.verified_blob:
+                # A different physical encoding still has to pass decompression
+                # and decoding, even when its logical release is in memory.
+                stored_json_text(payload_json)
+                cached.verified_blob = blob_fingerprint
             _RELEASE_CACHE.move_to_end(key)
-            return cached
+            return cached.release
         # Persisted releases have passed validation at the write boundary.
         # Reuse their saved identity; ordinary reads do not hash the whole graph.
         payload = load_stored_json(payload_json)
@@ -201,7 +214,7 @@ def cached_release_from_json(
             raise KnowledgeGraphReleaseError(
                 "release payload does not match its recorded identity"
             )
-        _RELEASE_CACHE[key] = release
+        _RELEASE_CACHE[key] = _CachedRelease(release, blob_fingerprint)
         _RELEASE_CACHE.move_to_end(key)
         while len(_RELEASE_CACHE) > _RELEASE_CACHE_LIMIT:
             _RELEASE_CACHE.popitem(last=False)
@@ -211,7 +224,7 @@ def cached_release_from_json(
 def _register_release(release: KnowledgeGraphRelease) -> None:
     key = (release.release_id, release.content_hash.casefold())
     with _RELEASE_CACHE_LOCK:
-        _RELEASE_CACHE[key] = release
+        _RELEASE_CACHE[key] = _CachedRelease(release)
         _RELEASE_CACHE.move_to_end(key)
         while len(_RELEASE_CACHE) > _RELEASE_CACHE_LIMIT:
             _RELEASE_CACHE.popitem(last=False)

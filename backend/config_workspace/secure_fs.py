@@ -7,6 +7,7 @@ import os
 import stat
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
+from io import BufferedReader
 from pathlib import Path
 from typing import Any
 
@@ -253,7 +254,7 @@ class SecureRootFilesystem:
             current = child
 
     @contextlib.contextmanager
-    def create_exclusive(self, path: Path) -> Iterator[Any]:
+    def create_exclusive(self, path: Path, *, readable: bool = False) -> Iterator[Any]:
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(path):
             _require_windows()
@@ -263,8 +264,8 @@ class SecureRootFilesystem:
             with self._windows_parent_guards(clean, snapshot) as guards:
                 handle = _win_create_file(
                     clean,
-                    _GENERIC_WRITE | _FILE_READ_ATTRIBUTES,
-                    _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+                    _GENERIC_WRITE | _FILE_READ_ATTRIBUTES | (_GENERIC_READ if readable else 0),
+                    _FILE_SHARE_READ if readable else _FILE_SHARE_READ | _FILE_SHARE_WRITE,
                     _CREATE_NEW,
                     _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
                 )
@@ -276,21 +277,53 @@ class SecureRootFilesystem:
                         expected_identity=None,
                         directory=False,
                     )
-                    writer = _WindowsWriter(handle)
-                    yield writer
-                    writer.flush()
-                finally:
+                except BaseException:
                     _CloseHandle(handle)
+                    raise
+                if readable:
+                    with _buffered_handle(handle, "r+b") as stream:
+                        yield stream
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                else:
+                    try:
+                        writer = _WindowsWriter(handle)
+                        yield writer
+                        writer.flush()
+                    finally:
+                        _CloseHandle(handle)
 
     def read_bytes(self, path: Path, *, max_bytes: int | None = None) -> bytes:
+        try:
+            with self.open_read(path, max_bytes=max_bytes) as stream:
+                return stream.read()
+        except OSError as exc:
+            raise SecureFilesystemError("secure file read failed") from exc
+
+    @contextlib.contextmanager
+    def open_read(
+        self, path: Path, *, max_bytes: int | None = None, stable: bool = False,
+    ) -> Iterator[BufferedReader]:
+        """Read from the verified file handle while its parent guards are held."""
         _require_windows()
         clean = self._clean_path(path)
         snapshot = self._snapshot(clean, include_leaf=True)
         self._before_handle_use("read", clean)
         with self._windows_parent_guards(clean, snapshot) as guards:
-            return self._read_guarded_file(clean, guards, snapshot[self._key(clean)], max_bytes)
+            with self._open_guarded_file(
+                clean, guards, snapshot[self._key(clean)], max_bytes, stable=stable,
+            ) as stream:
+                yield stream
 
     def read_sibling_files(self, paths: Iterable[Path]) -> Iterator[bytes]:
+        try:
+            with contextlib.closing(self.open_sibling_files(paths)) as streams:
+                for stream in streams:
+                    yield stream.read()
+        except OSError as exc:
+            raise SecureFilesystemError("secure file read failed") from exc
+
+    def open_sibling_files(self, paths: Iterable[Path]) -> Iterator[BufferedReader]:
         """Keep one set of parent handles open while reading files from one directory."""
         _require_windows()
         clean_paths = [self._clean_path(path) for path in paths]
@@ -308,14 +341,21 @@ class SecureRootFilesystem:
                     raise SecureFilesystemError("controlled path component is missing") from None
                 self._before_handle_use("read", path)
                 # Open without traversing a reparse leaf and validate its identity and type.
-                yield self._read_guarded_file(path, guards, identity, None)
+                with self._open_guarded_file(path, guards, identity) as stream:
+                    yield stream
 
-    def _read_guarded_file(self, path: Path, guards: _WindowsGuards,
-                           identity: int, max_bytes: int | None) -> bytes:
+    @contextlib.contextmanager
+    def _open_guarded_file(
+        self, path: Path, guards: _WindowsGuards, identity: int,
+        max_bytes: int | None = None, *, stable: bool = False,
+    ) -> Iterator[BufferedReader]:
+        share = _FILE_SHARE_READ
+        if not stable:
+            share |= _FILE_SHARE_WRITE | _FILE_SHARE_DELETE
         handle = _win_create_file(
             path,
             _GENERIC_READ | _FILE_READ_ATTRIBUTES,
-            _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+            share,
             _OPEN_EXISTING,
             _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
         )
@@ -333,9 +373,11 @@ class SecureRootFilesystem:
                 ) | int(information.nFileSizeLow)
                 if file_size > clean_limit:
                     raise SecureFilesystemError("secure file exceeds size limit")
-            return _win_read_all(handle)
-        finally:
+        except BaseException:
             _CloseHandle(handle)
+            raise
+        with _buffered_handle(handle, "rb") as stream:
+            yield stream
 
     def read_text(
         self,
@@ -350,6 +392,16 @@ class SecureRootFilesystem:
             raise SecureFilesystemError("secure text decode failed") from None
 
     def atomic_write_bytes(self, path: Path, content: bytes) -> None:
+        self.atomic_write_chunks(path, (bytes(content),))
+
+    def atomic_write_chunks(self, path: Path, chunks: Iterable[bytes]) -> None:
+        with self.atomic_writer(path) as writer:
+            for chunk in chunks:
+                writer.write(chunk)
+
+    @contextlib.contextmanager
+    def atomic_writer(self, path: Path) -> Iterator[_WindowsWriter]:
+        """Publish the streamed file only after the writer finishes successfully."""
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(path) as storage_temporary:
             _require_windows()
@@ -377,7 +429,7 @@ class SecureRootFilesystem:
                         expected_identity=None,
                         directory=False,
                     )
-                    _win_write_all(handle, bytes(content))
+                    yield _WindowsWriter(handle)
                     if not _FlushFileBuffers(handle):
                         _raise_last_windows_error()
                     _win_rename_handle(handle, clean)
@@ -648,15 +700,6 @@ if os.name == "nt":
     _CloseHandle = _kernel32.CloseHandle
     _CloseHandle.argtypes = [wintypes.HANDLE]
     _CloseHandle.restype = wintypes.BOOL
-    _ReadFile = _kernel32.ReadFile
-    _ReadFile.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-        ctypes.c_void_p,
-    ]
-    _ReadFile.restype = wintypes.BOOL
     _WriteFile = _kernel32.WriteFile
     _WriteFile.argtypes = [
         wintypes.HANDLE,
@@ -820,16 +863,21 @@ def _windows_is_relative_to(path: str, root: str) -> bool:
         return False
 
 
-def _win_read_all(handle: int) -> bytes:
-    chunks: list[bytes] = []
-    while True:
-        buffer = ctypes.create_string_buffer(1024 * 1024)
-        read = wintypes.DWORD()
-        if not _ReadFile(handle, buffer, len(buffer), ctypes.byref(read), None):
-            _raise_last_windows_error()
-        if read.value == 0:
-            return b"".join(chunks)
-        chunks.append(buffer.raw[: read.value])
+@contextlib.contextmanager
+def _buffered_handle(handle: int, mode: str) -> Iterator[Any]:
+    import msvcrt
+
+    try:
+        access = os.O_RDWR if mode == "r+b" else os.O_RDONLY
+        descriptor = msvcrt.open_osfhandle(handle, access | os.O_BINARY)
+    except BaseException:
+        _CloseHandle(handle)
+        raise
+    try:
+        with os.fdopen(descriptor, mode, closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(descriptor)
 
 
 def _win_write_all(handle: int, content: bytes) -> None:

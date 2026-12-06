@@ -16,6 +16,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from tools.ensure_frontend import build_frontend, frontend_inputs
+from update_tools.application_build import (
+    BUILD_MANIFEST,
+    ApplicationBuildError,
+    program_fingerprints,
+    require_no_pending_update,
+    validate_build,
+    write_build_manifest,
+)
+
 PRODUCTION_DIRS = ("backend", "integration", "question_bank", "migrations", "update_tools")
 ROOT_FILES = (".gitignore", "VERSION", "CHANGELOG.md", "CONTEXT.md", "ARCHITECTURE.md", "path_manager.py", "requirements.txt", "constraints.txt", "docx2pdf.ps1")
 TOOLS = ("run_project_module.py", "stop_service.ps1", "start_service.py", "assistant_tasks.py", "ensure_frontend.py", "package_release.py")
@@ -23,6 +33,10 @@ DOCUMENTS = ("product", "security", "assets", "ui")
 MAINTENANCE_DOCS = ("packaging.md", "storage-policy.md", "assistant-operations.md", "portable-guide.md")
 RUNTIME_EXTRAS = ("models", "tectonic", "powershell")
 _IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "node_modules", ".git")
+_PROGRAM_IGNORE = shutil.ignore_patterns(
+    "__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "node_modules", ".git",
+    "*.db", "*.db-*", "*.sqlite", "*.sqlite-*", "*.sqlite3", "*.sqlite3-*", ".env", ".env.*", "api_profiles.json*",
+)
 
 
 def read_version(root: Path) -> str:
@@ -77,27 +91,25 @@ def _copy_tree(source: Path, target: Path, *, ignore=_IGNORE) -> None:
 
 
 def copy_frontend_dist(root: Path, target: Path) -> None:
+    dist = target / "frontend" / "dist"
     if (root / "frontend" / "package.json").is_file():
-        node = shutil.which("node")
-        vite = root / "frontend" / "node_modules" / "vite" / "bin" / "vite.js"
-        typecheck = root / "frontend" / "node_modules" / "vue-tsc" / "bin" / "vue-tsc.js"
-        if not node or not vite.is_file() or not typecheck.is_file():
-            raise RuntimeError("源码打包需要已准备的 Node.js 和前端依赖；便携包日常使用不需要安装它们")
-        subprocess.run([node, str(typecheck), "--build"], cwd=root / "frontend", check=True)
-        subprocess.run([node, str(vite), "build", "--outDir", str(target / "frontend" / "dist")], cwd=root / "frontend", check=True)
-        subprocess.run([node, "scripts/check-js-bundle-budget.mjs", str(target / "frontend" / "dist")], cwd=root / "frontend", check=True)
-        return
-    source = root / "frontend" / "dist"
-    if not (source / "index.html").is_file() or not any((source / "assets").glob("*.js")):
-        raise RuntimeError("frontend/dist 不完整，请先完成前端构建")
-    _copy_tree(source, target / "frontend" / "dist")
+        build_frontend(root, dist)
+    else:
+        _copy_tree(root / "frontend" / "dist", dist)
 
 
-def copy_sources(root: Path, target: Path, version: str) -> None:
+def copy_sources(root: Path, target: Path, version: str) -> dict:
+    require_no_pending_update(root)
+    if read_version(root) != version:
+        raise ApplicationBuildError("发布版本与源码 VERSION 不一致。")
+    from_source = (root / "frontend" / "package.json").is_file()
+    inputs = frontend_inputs(root) if from_source else None
+    program = program_fingerprints(root) if from_source else None
+    prepared = validate_build(root) if not from_source else None
     for name in ROOT_FILES:
         _copy_file(root / name, target / name)
     for name in PRODUCTION_DIRS:
-        _copy_tree(root / name, target / name)
+        _copy_tree(root / name, target / name, ignore=_PROGRAM_IGNORE)
     for name in DOCUMENTS:
         if (root / "docs" / name).is_dir():
             _copy_tree(root / "docs" / name, target / "docs" / name)
@@ -105,6 +117,7 @@ def copy_sources(root: Path, target: Path, version: str) -> None:
         _copy_file(root / "docs" / "maintenance" / name, target / "docs" / "maintenance" / name)
     for name in TOOLS:
         _copy_file(root / "tools" / name, target / "tools" / name)
+    write_launchers(root, target)
     _copy_file(root / "docs" / "maintenance" / "portable-guide.md", target / "README.md")
     _copy_file(root / "docs" / "maintenance" / "assistant-operations.md", target / "AGENTS.md")
     (target / "CLAUDE.md").write_text("业务操作先读取 AGENTS.md。\n", encoding="utf-8")
@@ -118,6 +131,15 @@ def copy_sources(root: Path, target: Path, version: str) -> None:
     if (root / "frontend" / "third-party").is_dir():
         _copy_tree(root / "frontend" / "third-party", target / "frontend" / "third-party")
     (target / "VERSION").write_text(version + "\n", encoding="utf-8")
+    if from_source:
+        if frontend_inputs(root) != inputs or program_fingerprints(root) != program or read_version(root) != version:
+            raise ApplicationBuildError("源码在打包期间发生变化，请重新生成包。")
+        build = write_build_manifest(target, target / "frontend" / "dist", target / BUILD_MANIFEST)
+        if build["program_files"] != program:
+            raise ApplicationBuildError("打包的后端文件与准备时的源码不一致。")
+        return build
+    _copy_file(root / BUILD_MANIFEST, target / BUILD_MANIFEST)
+    return validate_build(target, expected_build_id=prepared["build_id"])
 
 
 def write_launchers(root: Path, target: Path) -> None:
@@ -256,8 +278,7 @@ def build_package(args: argparse.Namespace) -> Path:
     target.mkdir()
     print(f"正在生成：{target}", flush=True)
     try:
-        copy_sources(root, target, version)
-        write_launchers(root, target)
+        build = copy_sources(root, target, version)
         if args.include_data:
             copy_private_data(root, target, include_api=args.include_api_config,
                               data_dir=Path(args.data_dir) if args.data_dir else None)
@@ -270,7 +291,7 @@ def build_package(args: argparse.Namespace) -> Path:
             copy_runtime(root / "runtime" / "python", target)
             runtime["extras"] = copy_runtime_extras(root, target)
         manifest = build_identity(root, version=version, package_type="private_portable" if args.include_data else "portable")
-        manifest.update({"data": {"included": args.include_data, "api_profiles_included": args.include_api_config}, "runtime": runtime})
+        manifest.update({"build_id": build["build_id"], "data": {"included": args.include_data, "api_profiles_included": args.include_api_config}, "runtime": runtime})
         (target / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         manifest["package_stats"] = _dir_stats(target)
         (target / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

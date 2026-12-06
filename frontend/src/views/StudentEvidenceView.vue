@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Maximize2 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -6,6 +7,7 @@ import { fetchGraphEvidence, type GraphEvidenceItem, type GraphQueryInput } from
 import { formatScore } from '../lib/format'
 import { knowledgeLeafLabel, questionBankApi, type QuestionBankDetail } from '../api/question-bank'
 import AppButton from '../components/design-system/AppButton.vue'
+import AppIconButton from '../components/design-system/AppIconButton.vue'
 import BackButton from '../components/design-system/BackButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
@@ -333,8 +335,8 @@ onBeforeUnmount(() => {
             <template v-if="selectedRow.evidenceUrl">
               <img class="student-evidence__image" :src="selectedRow.evidenceUrl"
                 :alt="`${selectedRow.studentName} 第 ${selectedRow.questionId} 题作答图像`" loading="lazy">
-              <AppButton variant="preview" size="small" aria-haspopup="dialog"
-                @click="openPreview(selectedRow.evidenceUrl, `${selectedRow.studentName} · ${selectedRow.questionId}`)">放大作答</AppButton>
+              <AppIconButton label="放大作答" :icon="Maximize2" variant="secondary" aria-haspopup="dialog"
+                @click="openPreview(selectedRow.evidenceUrl, `${selectedRow.studentName} · ${selectedRow.questionId}`)" />
             </template>
             <p v-else class="student-evidence__meta">暂无作答图像。</p>
           </template>

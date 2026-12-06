@@ -7,6 +7,8 @@ from typing import Any
 
 ProgressReporter = Callable[[float, str, str], None]
 CheckpointWriter = Callable[[dict[str, Any]], None]
+RubricScorer = Callable[[dict[str, Any], list[dict[str, Any]]], bool]
+SOURCE_OR_MODEL_SCORE_ALLOCATION = "source_or_model_scores"
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,7 @@ class _BatchSchemaMismatch(ValueError):
 
 
 class ConfigGenerationOrchestrator:
-    """Local step-weighted score allocation over a fixed rubric structure."""
+    """Score allocation and validation over a fixed rubric structure."""
 
     def __init__(
         self,
@@ -52,12 +54,12 @@ class ConfigGenerationOrchestrator:
         *,
         q_images: dict[str, Any] | None = None,
         checkpoint: CheckpointWriter | None = None,
+        score_rubric: RubricScorer | None = None,
     ) -> dict[str, Any]:
         """Allocate scores without asking the model to regenerate structure.
 
-        The caller owns the complete, unscored rubric and answer projection.
-        This seam is used by solution-evidence analysis so no model request is
-        needed for whole-paper score allocation.
+        The caller supplies the complete rubric and answer projection and can
+        authorize a scorer. Otherwise the local score policy applies.
         """
 
         if not isinstance(structure_payload, dict):
@@ -94,6 +96,7 @@ class ConfigGenerationOrchestrator:
             locked_blocks,
             q_images=q_images,
             checkpoint=checkpoint,
+            score_rubric=score_rubric,
         )
 
     def _score_completed_draft_once(
@@ -103,12 +106,9 @@ class ConfigGenerationOrchestrator:
         *,
         q_images: dict[str, Any] | None,
         checkpoint: CheckpointWriter | None,
+        score_rubric: RubricScorer | None,
     ) -> dict[str, Any]:
-        """Local step-weighted allocation; no whole-paper AI scoring request.
-
-        未固定分值的题按本卷判分结构的步骤数分配。约束无解时保留评分结构，
-        交给教师在本场赋分中调整。
-        """
+        """Keep a draft available for manual scoring if allocation fails."""
         if failed_grading_config_batches(existing_payload):
             raise ValueError("仍有失败批次，不能完成本地配分。")
         incoming_meta = (
@@ -121,22 +121,26 @@ class ConfigGenerationOrchestrator:
         ):
             if bool(incoming_meta.get("score_allocation_ai_success")) or str(
                 incoming_meta.get("score_allocation_mode") or ""
-            ) in {"local_step_weighted", "printed_question_scores"}:
+            ) in {"local_step_weighted", "printed_question_scores", SOURCE_OR_MODEL_SCORE_ALLOCATION}:
                 return copy.deepcopy(existing_payload)
         use_printed = isinstance(incoming_meta, dict) and bool(incoming_meta.get("printed_question_scores"))
         allocation_mode = "printed_question_scores" if use_printed else "local_step_weighted"
+        if score_rubric is not None:
+            allocation_mode = SOURCE_OR_MODEL_SCORE_ALLOCATION
         if self._report:
             self._report(
                 0.88,
-                "本地统一配分",
-                "正在按原卷标分和评分步骤为本场赋分。" if use_printed else "正在根据评分步骤结构为整卷配置 100 分。",
+                "本场赋分",
+                "正在核对分值并配分。" if score_rubric is not None or use_printed
+                else "正在根据评分步骤结构为整卷配置 100 分。",
             )
         payload = copy.deepcopy(existing_payload)
         try:
-            self._finalize_completed_draft(
+            model_used = self._finalize_completed_draft(
                 payload,
                 question_blocks,
                 q_images=q_images,
+                score_rubric=score_rubric,
             )
         except Exception as exc:
             if not use_printed:
@@ -154,8 +158,8 @@ class ConfigGenerationOrchestrator:
             if self._report:
                 self._report(
                     0.91,
-                    "本地统一配分失败",
-                    "评分标准批次已保存在本机；没有自动重试。",
+                    "配分需要核对",
+                    "评分依据已保存在草稿中，可以在本场赋分调整。",
                 )
             if checkpoint:
                 checkpoint(copy.deepcopy(payload))
@@ -164,7 +168,7 @@ class ConfigGenerationOrchestrator:
         if not isinstance(meta, dict):
             payload["meta"] = meta = {}
         meta["score_allocation_mode"] = allocation_mode
-        meta["score_allocation_ai_success"] = False
+        meta["score_allocation_ai_success"] = model_used
         meta["score_allocation_pending"] = False
         meta["score_allocation_failed"] = False
         for key in (
@@ -185,7 +189,8 @@ class ConfigGenerationOrchestrator:
         question_blocks: list[dict[str, Any]],
         *,
         q_images: dict[str, Any] | None,
-    ) -> None:
+        score_rubric: RubricScorer | None,
+    ) -> bool:
         if failed_grading_config_batches(payload):
             raise ValueError("仍有失败批次，不能完成本地发布。")
         _validate_unique_question_ids(question_blocks)
@@ -197,14 +202,15 @@ class ConfigGenerationOrchestrator:
             for block in question_blocks
         ]
         _validate_exact_batch_payload(payload, expected_ids)
-        self._policy.force_total_score(payload, 100.0)
-        meta = payload.setdefault("meta", {})
-        meta["score_allocation_mode"] = "local_normalization"
-        meta["score_allocation_ai_success"] = False
-        meta["score_allocation_pending"] = False
+        model_used = False
+        if score_rubric is None:
+            self._policy.force_total_score(payload, 100.0)
+        else:
+            model_used = score_rubric(payload, question_blocks)
         self._policy.attach_reference_answer_images(payload, q_images)
         self._policy.refresh_quality_warnings(payload)
         self._policy.validate_final_payload(payload)
+        return model_used
 
 
 def failed_grading_config_batches(
@@ -313,5 +319,5 @@ def _validate_exact_batch_payload(
 def _safe_local_allocation_message(exc: Exception) -> str:
     message = str(exc or "").strip()
     if isinstance(exc, ValueError) and message:
-        return f"本地统一配分未满足约束：{message[:300]}"
-    return "本地统一配分失败，未自动重试。"
+        return f"配分需要核对。{message[:300]}"
+    return "配分结果暂不可用，请在本场赋分核对。"

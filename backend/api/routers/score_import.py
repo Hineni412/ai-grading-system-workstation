@@ -11,10 +11,12 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Query, Path as ApiPath
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
 from backend.api.app import ApiError, ErrorResponse
 from backend.api.dependencies import (
@@ -54,38 +56,55 @@ from backend.score_import.diagnosis_repository import ImportDiagnosisRepository,
 from backend.score_import.diagnosis import load_exam, diagnosis_plan, recover_diagnosis
 
 router = APIRouter(prefix="/api", tags=["score-import"])
+MAX_CARD_UPLOAD_BYTES = 200 * 1024 * 1024
 
 
 @router.get('/sessions/{session_id}/score-import/cards')
 def list_import_cards(session_id: int, db=Depends(get_grading_db), templates_dir=Depends(get_templates_dir),
                       student_id: int | None = None):
-    from backend.score_import.cards import filename_metadata
+    from backend.score_import.cards import iter_filename_metadata
     _require_import_session(db, templates_dir, session_id)
     pages = ImportDiagnosisRepository(db.db_path).pages(session_id, student_id)
     roster = db.students.list_students()
-    for page in pages:
+    for page, metadata in zip(pages, iter_filename_metadata(pages, roster), strict=True):
         page['image_url'] = f"/api/sessions/{session_id}/score-import/cards/{page['id']}/image"
-        page.update(filename_metadata(page, roster))
+        page.update(metadata)
     return {'items': pages}
 
 
 @router.post('/sessions/{session_id}/score-import/cards')
 async def upload_import_cards(session_id: int, request: Request, db=Depends(get_grading_db),
                               templates_dir=Depends(get_templates_dir), data_root=Depends(get_data_root)):
-    import asyncio
     from backend.config_workspace.sources import decode_upload_filename
+    from backend.files.session_cleanup import session_lifecycle_guard
     from backend.score_import.cards import attach_cards
     _require_import_session(db, templates_dir, session_id)
     filename = decode_upload_filename(request.headers.get('x-upload-filename'))
     if Path(filename).suffix.lower() not in {'.pdf', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp', '.webp'}:
         raise ApiError(422, 'invalid_card_file', '请上传答题卡图片或扫描 PDF')
-    content = bytearray()
-    async for chunk in request.stream():
-        content.extend(chunk)
-        if len(content) > 200 * 1024 * 1024:
-            raise ApiError(413, 'card_too_large', '单个答题卡文件不能超过 200 MiB')
     try:
-        await asyncio.to_thread(attach_cards, db.db_path, data_root, session_id, filename, bytes(content))
+        declared = int(request.headers.get('content-length') or 0)
+    except ValueError:
+        declared = 0
+    if declared > MAX_CARD_UPLOAD_BYTES:
+        raise ApiError(413, 'card_too_large', '单个答题卡文件不能超过 200 MiB')
+
+    def save_cards(content: Path) -> None:
+        with session_lifecycle_guard(session_id):
+            _require_import_session(db, templates_dir, session_id)
+            attach_cards(db.db_path, data_root, session_id, filename, content)
+
+    try:
+        with TemporaryDirectory(prefix='import-card-upload-') as raw:
+            content = Path(raw) / 'upload'
+            with content.open('xb') as destination:
+                received = 0
+                async for chunk in request.stream():
+                    received += len(chunk)
+                    if received > MAX_CARD_UPLOAD_BYTES:
+                        raise ApiError(413, 'card_too_large', '单个答题卡文件不能超过 200 MiB')
+                    destination.write(chunk)
+            await run_in_threadpool(save_cards, content)
     except (ValueError, OSError) as exc:
         raise ApiError(422, 'invalid_card_file', str(exc)) from exc
     return list_import_cards(session_id, db, templates_dir)

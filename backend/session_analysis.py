@@ -30,9 +30,9 @@ from backend.repositories.access import (
     as_grading_repositories,
 )
 from backend.scan_grading.grading_completeness import (
+    GradingCompletenessChecker,
     combined_scoring_groups,
     raw_combined_scores,
-    resolve_grading_completeness,
 )
 from path_manager import resolve_stored_file_path
 from integration.data_generation import (
@@ -239,8 +239,9 @@ def assemble_session_analysis(
     evidence_question_ids: tuple[str, ...] | None = None,
     include_question_details: bool = True,
     answer_student_id: int | None = None,
+    student_scope_id: int | None = None,
 ) -> SessionAnalysisData:
-    """轻量页面按需读取标签或作答文字，不重新识别原卷。"""
+    """按需装配成绩数据；作答截图可以只读取一位学生。"""
     repositories = as_grading_repositories(db)
     resolved_data_root = data_root or infer_data_root(repositories.db_path)
     qb_path = (
@@ -259,6 +260,7 @@ def assemble_session_analysis(
         evidence_question_ids,
         include_question_details,
         answer_student_id,
+        student_scope_id,
         str(qb_path) if qb_path is not None else "",
     )
     return get_or_compute_versioned(
@@ -278,6 +280,7 @@ def assemble_session_analysis(
             evidence_question_ids=evidence_question_ids,
             include_question_details=include_question_details,
             answer_student_id=answer_student_id,
+            student_scope_id=student_scope_id,
         ),
     )
 
@@ -352,6 +355,7 @@ def _assemble_session_analysis_uncached(
     evidence_question_ids: tuple[str, ...] | None = None,
     include_question_details: bool = True,
     answer_student_id: int | None = None,
+    student_scope_id: int | None = None,
 ) -> SessionAnalysisData:
     """轻量页面按需读取标签或作答文字，不重新识别原卷。"""
     repositories = as_grading_repositories(db)
@@ -364,6 +368,7 @@ def _assemble_session_analysis_uncached(
         include_secondary_errors=not page_only,
         scores_only=not include_question_details,
         answer_student_id=answer_student_id,
+        student_scope_id=student_scope_id,
     )
     session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
     rubric = load_rubric(session_row, resolved_data_root)
@@ -402,17 +407,15 @@ def _assemble_session_analysis_uncached(
             detail
         )
 
-    locks_by_student_question = {
-        (
-            int(lock["student_id"]),
-            report_question_id(str(lock["question_id"])),
-        ): lock
-        for lock in snapshot.locks if include_question_details
-    }
+    locks_by_student: dict[int, dict[str, dict[str, Any]]] = {}
+    for lock in snapshot.locks if include_question_details else ():
+        student_locks = locks_by_student.setdefault(int(lock["student_id"]), {})
+        student_locks[report_question_id(str(lock["question_id"]))] = lock
     students: list[StudentReportData] = []
     skipped: list[dict[str, Any]] = []
     covered_identities: set[tuple[str, str]] = set()
     combined_by_student: dict[int, dict[str, dict[str, Any]]] = {}
+    completeness_checker = GradingCompletenessChecker(rubric)
     for result in snapshot.results:
         identity = (
             str(result.get("student_code") or ""),
@@ -438,9 +441,8 @@ def _assemble_session_analysis_uncached(
                 raw_payload = json.loads(raw_payload)
             except json.JSONDecodeError:
                 raw_payload = {}
-        completeness = resolve_grading_completeness(
+        completeness = completeness_checker.resolve(
             raw_payload,
-            rubric=rubric if isinstance(rubric, dict) else None,
             details=details_by_result.get(result_id, []),
         )
         status = (
@@ -500,18 +502,15 @@ def _assemble_session_analysis_uncached(
                         if isinstance(raw_payload, dict)
                         else None
                     ),
-                    teacher_locks={
-                        question_id: lock
-                        for (student_id, question_id), lock in locks_by_student_question.items()
-                        if student_id == int(result.get("student_id") or 0)
-                    },
+                    teacher_locks=locks_by_student.get(label["student_id"]),
                     rubric=rubric if isinstance(rubric, dict) else None,
                 ) if include_question_details else [],
             )
         )
     for student in students if include_question_details else ():
+        student_locks = locks_by_student.get(student.student_id, {})
         for record in student.records:
-            lock = locks_by_student_question.get((student.student_id, record.question_id))
+            lock = student_locks.get(record.question_id)
             if lock is not None:
                 record.teacher_confirmed = True
                 record.teacher_comment = _sanitize_grading_text(lock.get("deduction_reason"))
@@ -522,7 +521,7 @@ def _assemble_session_analysis_uncached(
         pending_review = False
         for detail in details_by_result.get(student.result_id, []):
             qid = report_question_id(str(detail.get("question_id") or ""))
-            lock = locks_by_student_question.get((student.student_id, qid))
+            lock = student_locks.get(qid)
             if lock is not None:
                 pending_review |= abs(float(lock.get("max_score") or 0) - float(score_map.get(qid) or 0)) > 1e-6
             else:

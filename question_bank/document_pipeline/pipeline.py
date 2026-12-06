@@ -8,7 +8,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 
-import fitz
 from docx import Document
 
 from .adapters import (
@@ -389,6 +388,8 @@ class QuestionDocumentPipeline:
             return None
 
     def _prepare_pdf(self, command: PrepareSourceCommand) -> tuple[PageSnapshot, ...]:
+        import fitz
+
         from question_bank.importers.pdf_importer import embedded_text_usable
         try:
             document = fitz.open(stream=command.source.content, filetype="pdf")
@@ -464,6 +465,8 @@ class QuestionDocumentPipeline:
         )
 
     def _embedded_blocks(self, page, page_number: int) -> list[Mapping[str, object]]:
+        import fitz
+
         width = max(float(page.rect.width), 1.0)
         height = max(float(page.rect.height), 1.0)
         result: list[Mapping[str, object]] = []

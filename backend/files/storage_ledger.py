@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -300,21 +301,123 @@ def _grading_source(root: Path) -> Iterator[Any]:
         yield as_grading_repositories(DBManager(path, external_connection=connection))
 
 
-def _session_rows(root: Path, db: Any) -> list[tuple[Any, ...]]:
-    from backend.files.session_cleanup import _collect_session_file_paths
-    from backend.files.session_originals import measure_session_originals, originals_state
+class _OtherSessionFiles:
+    def __init__(self, owners: dict[Path, int | None], session_id: int) -> None:
+        self.owners = owners
+        self.session_id = session_id
+
+    def __contains__(self, path: Path) -> bool:
+        return self.owners.get(path, self.session_id) != self.session_id
+
+
+def _existing_config_filenames(root: Path, db: Any) -> set[str] | None:
+    if Path(db.db_path).resolve().parent.parent != root:
+        return None
+    directory = root / "config" / "uploaded"
+    try:
+        if not directory.resolve().is_relative_to(root):
+            return None
+        with os.scandir(directory) as listing:
+            return {os.path.normcase(entry.name) for entry in listing}
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+
+
+def _reference_owners(
+    root: Path, db: Any, sessions: set[int], connection: sqlite3.Connection,
+) -> dict[Path, int | None]:
+    from backend.files.session_cleanup import _resolve_stored_candidate
+
+    @lru_cache(maxsize=256)
+    def registered_file(path: Path) -> bool:
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            return False
+        if ".." in relative.parts:
+            return False
+        return connection.execute(
+            "SELECT 1 FROM storage_files WHERE path=?", (relative.as_posix(),)
+        ).fetchone() is not None
+
+    @lru_cache(maxsize=256)
+    def existing_path(raw: str) -> Path | None:
+        path = _resolve_stored_candidate(
+            raw, root, resolved_root=root, known_regular_file=registered_file,
+        )
+        return path if path is not None and (registered_file(path) or path.is_file()) else None
+
+    owners: dict[Path, int | None] = {}
+    config_filenames = _existing_config_filenames(root, db)
+    for session_id, raw in db.sessions.iter_session_storage_paths(existing_config_filenames=config_filenames):
+        if session_id in sessions:
+            path = existing_path(raw)
+            if path is not None and owners.setdefault(path, session_id) != session_id:
+                owners[path] = None
+    return owners
+
+
+def _registered_files(
+    connection: sqlite3.Connection, root: Path, directory: Path,
+) -> Iterator[tuple[Path, tuple[str, ...], int]]:
+    # Resolve the directory as the live original-file collector does. Child
+    # paths and sizes come from the ledger scope synced by the current write.
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return
+    attributes = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or (attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT and directory.is_junction()):
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(str(directory))
+    directory = directory.resolve()
+    if not directory.is_relative_to(root):
+        return
+    if directory == root:
+        prefix = ""
+        files = connection.execute("SELECT path, bytes FROM storage_files")
+    else:
+        name = directory.relative_to(root).as_posix()
+        prefix = name + "/"
+        files = connection.execute(
+            "SELECT path, bytes FROM storage_files WHERE path>=? AND path<?",
+            (prefix, name + "0"),
+        )
+    for path, size in files:
+        parts = tuple(path[len(prefix):].split("/"))
+        yield directory.joinpath(*parts), parts, size
+
+
+def _session_rows(root: Path, db: Any, connection: sqlite3.Connection) -> list[tuple[Any, ...]]:
+    from backend.files.session_originals import _session_original_records, originals_state
+
     sessions = db.sessions.list_grading_sessions(include_deleted=True)
-    refs = {int(session["id"]): _collect_session_file_paths(db, int(session["id"]), root)
-            for session in sessions}
+    if not sessions:
+        return []
+    owners = _reference_owners(root, db, {int(session["id"]) for session in sessions}, connection)
+
+    def list_files(directory: Path) -> Iterator[tuple[Path, tuple[str, ...], int]]:
+        return _registered_files(connection, root, directory)
+
     rows = []
     for session in sessions:
         sid = int(session["id"])
-        shared = set().union(*(paths for owner, paths in refs.items() if owner != sid))
-        size = measure_session_originals(db, root, sid, shared_refs=shared)
-        state = originals_state(root, sid)
+        files: dict[Path, tuple[str, int]] = {}
+        releasable: set[Path] = set()
+        shared = _OtherSessionFiles(owners, sid)
+        for path, kind, size, release in _session_original_records(root, sid, shared, list_files):
+            files[path] = kind, size
+            if release:
+                releasable.add(path)
+        totals = {"scans": 0, "pages": 0, "annotations": 0}
+        for kind, size in files.values():
+            totals[kind] += size
         rows.append((
-            sid, state, size["scan_bytes"], size["page_bytes"], size["annotation_bytes"],
-            size["release_bytes"], size["clear_bytes"],
+            sid, originals_state(root, sid), totals["scans"], totals["pages"], totals["annotations"],
+            sum(files[path][1] for path in releasable), sum(totals.values()),
         ))
     return rows
 
@@ -339,11 +442,10 @@ def initialize_storage_ledger(data_root: Path, db: Any) -> dict[str, int]:
                                  .replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "))
         with connection:
             connection.execute("DELETE FROM storage_state")
-        rows = _session_rows(root, db)
         with connection:
             connection.execute("DELETE FROM storage_pending")
             _sync_scope(connection, root, "")
-            _replace_sessions(connection, rows)
+            _replace_sessions(connection, _session_rows(root, db, connection))
             connection.execute("INSERT INTO storage_state VALUES (1,1,?)", (datetime.now().isoformat(),))
         _unavailable_path(root).unlink(missing_ok=True)
         return {"files": connection.execute("SELECT COUNT(*) FROM storage_files").fetchone()[0],
@@ -457,7 +559,7 @@ def track_storage_paths(data_root: Path, *paths: Path) -> Iterator[list[Path]]:
                 # short SQLite transaction commits its pending marker.
                 if _needs_session_sync(changed) and not _pending_original_writes(connection):
                     with _grading_source(root) as db:
-                        _replace_sessions(connection, _session_rows(root, db))
+                        _replace_sessions(connection, _session_rows(root, db, connection))
         except Exception:
             # Statistics failure must never turn a paid/teacher save into a
             # reported failure that could trigger a repeated model request.
@@ -508,7 +610,7 @@ def refresh_storage_session_references(data_root: Path, *, _already_pending: boo
             _finish_pending(connection, "@session-references")
             if not _pending_original_writes(connection):
                 with _grading_source(root) as db:
-                    _replace_sessions(connection, _session_rows(root, db))
+                    _replace_sessions(connection, _session_rows(root, db, connection))
     except Exception:
         _mark_unavailable(root)
 

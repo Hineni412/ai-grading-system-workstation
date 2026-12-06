@@ -281,7 +281,8 @@ class ScanGradingWorkspace:
             actions = ["retry_failed"] if counts["failed"] or incomplete_count else []
             return [*actions, "supplement_new_matches"]
         if state in {"paused", "interrupted"}:
-            return ["resume", "cancel"] if counts["pending"] else ["cancel"]
+            has_work = any(counts[status] for status in ("pending", "grading", "graded"))
+            return ["resume", "cancel"] if has_work else ["cancel"]
         return {"running": ["pause", "cancel"], "pause_requested": ["cancel"]}.get(state, [])
 
     def _grading_control_job(self, control: dict[str, Any]):

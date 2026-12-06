@@ -212,16 +212,16 @@ async def upload_config_source(
                 session_id
             ),
         )
-        record = await source_service.stage_and_parse(
+        return await source_service.stage_and_parse(
             session_id=session_id,
             filename=filename,
             chunks=request.stream(),
             answer_filename=answer_filename,
             answer_size=answer_size,
             activation_guard=lambda: _source_activation_guard(manager, session_id),
+            public_only=True,
             **({"source_read_token": read_token} if read_token is not None else {}),
         )
-        return record.public_snapshot()
     except BaseException as exc:
         if isinstance(exc, (TypeError, ValueError)):
             raise _source_api_error(ConfigSourceInvalidError()) from None
@@ -1351,6 +1351,7 @@ def generate_session_config_from_source(
         source_revision=record.source_revision,
         expected_question_count=request.expected_question_count,
         use_printed_scores=request.use_printed_scores,
+        score_allocation_request_limit=request.score_allocation_request_limit,
         decisions=[
             decision.model_dump(exclude_defaults=True)
             for decision in request.decisions

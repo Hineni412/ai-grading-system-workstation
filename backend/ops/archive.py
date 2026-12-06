@@ -7,9 +7,11 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from collections.abc import AsyncIterable, Callable
+from collections.abc import AsyncIterable, Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Literal, Protocol
 
 from path_manager import is_reparse_point
 
@@ -58,21 +60,37 @@ class StagedZipUpload:
 _UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
+class _MemberStream(Protocol):
+    def read(self, size: int = -1, /) -> bytes: ...
+
+
+class ArchiveReader(Protocol):
+    def infolist(self) -> list[zipfile.ZipInfo]: ...
+    def open(self, name: str, mode: Literal["r"] = "r") -> AbstractContextManager[_MemberStream]: ...
+    def testzip(self) -> str | None: ...
+
+
+@contextmanager
+def open_zip(archive: Path | ArchiveReader) -> Iterator[ArchiveReader]:
+    if isinstance(archive, (str, os.PathLike)):
+        with zipfile.ZipFile(archive, "r") as opened:
+            yield opened
+    else:
+        yield archive
+
+
 def inspect_zip(
-    archive_path: Path,
+    archive_path: Path | ArchiveReader,
     *,
     policy: OpsArchivePolicy,
     allowed_roots: set[str],
 ) -> OpsArchiveInspection:
     from update_tools.backup_core import _is_storage_ledger_member
-    path = Path(archive_path)
-    if not zipfile.is_zipfile(path):
-        raise OpsArchiveInvalid("invalid_zip")
     members: list[OpsArchiveMember] = []
     seen_targets: set[str] = set()
     total_expanded = 0
     try:
-        with zipfile.ZipFile(path, "r") as archive:
+        with open_zip(archive_path) as archive:
             infos = archive.infolist()
             if len(infos) > int(policy.max_members):
                 raise OpsArchiveTooLarge("too_many_members")
@@ -122,7 +140,7 @@ def inspect_zip(
 
 
 def extract_validated_zip(
-    archive_path: Path,
+    archive_path: Path | ArchiveReader,
     destination: Path,
     *,
     policy: OpsArchivePolicy,
@@ -138,7 +156,7 @@ def extract_validated_zip(
         raise OpsArchiveInvalid("unsafe_destination")
     root.mkdir(parents=True, exist_ok=True)
     resolved_root = root.resolve()
-    with zipfile.ZipFile(archive_path, "r") as archive:
+    with open_zip(archive_path) as archive:
         for member in inspection.members:
             target = root.joinpath(*member.parts)
             try:
@@ -257,6 +275,7 @@ def _reject_reparse_chain(path: Path, root: Path) -> None:
 
 
 __all__ = [
+    "ArchiveReader",
     "OpsArchiveInspection",
     "OpsArchiveInvalid",
     "OpsArchivePolicy",
@@ -264,5 +283,6 @@ __all__ = [
     "StagedZipUpload",
     "extract_validated_zip",
     "inspect_zip",
+    "open_zip",
     "stage_zip_upload",
 ]

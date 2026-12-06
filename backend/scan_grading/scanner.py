@@ -10,10 +10,11 @@ import re
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, List
 
 from PIL import Image, ImageDraw
@@ -21,17 +22,13 @@ from PIL import Image, ImageDraw
 from backend.answer_regions.answer_region_geometry import scaled_region_bbox
 from backend.domain_models import ExamPaperGroup
 from backend.llm.execution import execution_snapshot_from_profile
+from backend.scan_grading.duplex_scan import DuplexTemplate, plan_duplex_pairs
 from backend.scan_grading.grading_limits import PRECHECK_WORKERS_MAX, PRECHECK_WORKERS_MIN, bounded_int
 from backend.media.image_preprocessor import enhance_image_file, restore_legacy_enhanced_page
 from backend.llm.errors import LLMErrorCategory, classify_transport_error
 from backend.llm.llm_client import LLMClient, LLMResponseFormatError
 from backend.llm.policy import LLMRequestKind
 from backend.llm.structured_output import STRING, strict_format
-
-try:
-    from backend.scan_grading.scan_identity import IDENTITY_METHOD
-except Exception:  # pragma: no cover - numpy/mineru absent keeps the legacy path
-    IDENTITY_METHOD = "roster"
 
 STUDENT_NAME_REGION_ID = "__student_name__"
 STUDENT_NAME_REGION_ALIASES = {STUDENT_NAME_REGION_ID, "student_name", "name", "姓名", "姓名区域"}
@@ -116,11 +113,10 @@ class _ScanProgressReporter:
         report: ScanProgressCallback | None,
         *,
         total_pages: int,
-        recognition_pages: int,
     ) -> None:
         self._report = report
         self._total_pages = max(0, int(total_pages))
-        self._recognition_pages = max(0, int(recognition_pages))
+        self._recognition_pages = 0
         self._recognition_done = 0
         self._paired_pages = 0
         self._lock = threading.Lock()
@@ -146,6 +142,12 @@ class _ScanProgressReporter:
                 "识别姓名",
                 detail or f"姓名识别已处理 {completed_work}/{total_work} 个候选正面页",
             )
+
+    def checked_layout(self, done: int, total: int) -> None:
+        self._emit(0.15, "转换页面", f"已检查 {done}/{total} 页的方向和正反面")
+
+    def expect_recognition_pages(self, page_count: int) -> None:
+        self._recognition_pages = page_count
 
     def roster_assign(self, student_count: int) -> None:
         with self._lock:
@@ -221,6 +223,30 @@ def _pdf_page_count(pdf_path: Path) -> int:
         return int(doc.page_count)
     finally:
         doc.close()
+
+
+def _upright_pdf_page(page: PageRecord) -> PageRecord:
+    from backend.files.storage_ledger import track_storage_files
+
+    # The render directory can already be near the Windows path length limit.
+    destination = page.image_path.with_name(f"u_{page.image_path.name.removeprefix('page_')}")
+    if not destination.is_file():
+        with track_storage_files(destination):
+            temporary: Path | None = None
+            try:
+                with NamedTemporaryFile(dir=destination.parent, prefix="", suffix=".tmp", delete=False) as output:
+                    temporary = Path(output.name)
+                    with Image.open(page.image_path) as source, source.transpose(Image.Transpose.ROTATE_180) as rotated:
+                        rotated.save(output, format="JPEG", quality=95, optimize=True, comment=source.info.get("comment", b""))
+                os.replace(temporary, destination)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+    return replace(
+        page,
+        image_path=destination,
+        enhanced_image_path=destination if page.enhanced_image_path == page.image_path else None,
+    )
 
 
 def render_pdf_to_standard_pages(
@@ -317,6 +343,7 @@ class Scanner:
         front_page_parity: str | None = None,
         delete_source_pdfs: bool = False,
         source_names: set[str] | None = None,
+        template_pages: tuple[Path, Path] | None = None,
     ) -> None:
         self.exams_dir = exams_dir
         self.llm_client = llm_client
@@ -341,6 +368,7 @@ class Scanner:
         self.front_page_parity = _normalize_front_page_parity(front_page_parity)
         self.delete_source_pdfs = delete_source_pdfs
         self.source_names = source_names
+        self.template_pages = template_pages
         self.render_dir = self.exams_dir / "_pdf_pages"
         self.enhanced_dir = self.exams_dir / "_enhanced"
         self._detected_classes: dict[str, str] = {}
@@ -379,24 +407,9 @@ class Scanner:
             + sum(pdf_page_counts.values())
             + sum(len(pages) for _source_name, pages in rendered_page_sets)
         )
-        recognition_pages = len(image_files) // 2
-        source_page_counts = list(pdf_page_counts.values()) + [
-            len(pages)
-            for _source_name, pages in rendered_page_sets
-        ]
-        for page_count in source_page_counts:
-            if self.front_page_parity in {"odd", "even"}:
-                recognition_pages += len(
-                    _front_page_indices(page_count, self.front_page_parity)
-                )
-            else:
-                # Without a fixed template side, the even pages may also need OCR.
-                recognition_pages += page_count
-
         progress = _ScanProgressReporter(
             report,
             total_pages=total_pages,
-            recognition_pages=recognition_pages,
         )
         prepared_pages = len(image_files) + sum(
             len(pages)
@@ -420,12 +433,38 @@ class Scanner:
             )
             pdf_page_sets.append((pdf_path.name, pages))
 
-        analysis = ScanAnalysis()
+        analysis = ScanAnalysis(total_pages=total_pages)
         if students is not None and not students:
             analysis.warnings.append("当前未导入学生库，无法把 OCR 姓名匹配到班级学生；请先导入学生名单。")
         matched_student_ids: set[int] = set()
 
         all_pdf_page_sets = pdf_page_sets + rendered_page_sets
+        if self.template_pages is not None and self.front_page_parity is not None and all_pdf_page_sets:
+            template = DuplexTemplate(*self.template_pages)
+            pdf_total = total_pages - len(image_files)
+            checked_pages = 0
+
+            def page_checked() -> None:
+                nonlocal checked_pages
+                checked_pages += 1
+                progress.checked_layout(checked_pages, pdf_total)
+
+            checked_pdf_page_sets = []
+            for source_name, pages in all_pdf_page_sets:
+                ordered, issues = self._check_duplex_pdf(pages, template, page_checked)
+                checked_pdf_page_sets.append((source_name, ordered))
+                analysis.issues.extend(issues)
+            all_pdf_page_sets = checked_pdf_page_sets
+
+        withheld_pages = len(analysis.issues)
+        recognition_pages = len(image_files) // 2
+        for _source_name, pages in all_pdf_page_sets:
+            if self.front_page_parity is None:
+                recognition_pages += len(pages)
+            else:
+                recognition_pages += len(_front_page_indices(len(pages), self.front_page_parity))
+        progress.expect_recognition_pages(recognition_pages)
+
         roster_identity = self._extract_roster_identities(
             image_files,
             all_pdf_page_sets,
@@ -473,9 +512,10 @@ class Scanner:
             analysis.groups.extend(image_analysis.groups)
             analysis.issues.extend(image_analysis.issues)
             analysis.warnings.extend(image_analysis.warnings)
-            analysis.total_pages += image_analysis.total_pages
             progress.pairing_pages_done(len(image_files))
 
+        if withheld_pages:
+            progress.pairing_pages_done(withheld_pages)
         for source_name, pages in all_pdf_page_sets:
             pdf_analysis = self._pair_pdf_pages(
                 source_name,
@@ -486,7 +526,6 @@ class Scanner:
             analysis.groups.extend(pdf_analysis.groups)
             analysis.issues.extend(pdf_analysis.issues)
             analysis.warnings.extend(pdf_analysis.warnings)
-            analysis.total_pages += len(pages)
             progress.pairing_pages_done(len(pages))
 
         progress.finalizing()
@@ -553,7 +592,11 @@ class Scanner:
             source_name = str(manifest.get("source_pdf_name") or page_dir.name)
             if source_names is not None and source_name not in source_names:
                 continue
-            image_paths = sorted(page_dir.glob("page_*.jpg"), key=lambda p: p.name)
+            image_paths = sorted(
+                (int(match[1]), path)
+                for path in page_dir.glob("page_*.jpg")
+                if (match := re.fullmatch(r"page_(\d+)\.jpg", path.name))
+            )
             if not image_paths:
                 continue
             is_enhanced = bool(manifest.get("enhance_images"))
@@ -566,7 +609,7 @@ class Scanner:
                     page_number=index,
                     enhanced_image_path=(path if is_enhanced else self._ai_image_path(path)) if self.enhance_images else None,
                 )
-                for index, path in enumerate(image_paths, start=1)
+                for index, path in image_paths
             ]
             result.append((source_name, pages))
         return result
@@ -670,6 +713,56 @@ class Scanner:
             delete_source_pdf=self.delete_source_pdfs,
             page_prepared=page_prepared,
         )
+
+    def _check_duplex_pdf(
+        self,
+        pages: list[PageRecord],
+        template: DuplexTemplate,
+        page_checked: Callable[[], None],
+    ) -> tuple[list[PageRecord], list[ScanIssue]]:
+        detected = []
+        for index, page in enumerate(pages, start=1):
+            detected.append((page.page_number or index, template.identify(page.image_path)))
+            page_checked()
+        pairs, possibly_paired = plan_duplex_pairs(detected)
+
+        ordered = []
+        used = set()
+        for front, back in pairs:
+            # Feed proven pairs to the established name/roster pipeline in template order.
+            indices = (front, back) if self.front_page_parity == "odd" else (back, front)
+            for index in indices:
+                page = pages[index]
+                layout = detected[index][1]
+                ordered.append(_upright_pdf_page(page) if layout and layout.upside_down else page)
+                used.add(index)
+
+        issues = []
+        for index, page in enumerate(pages):
+            if index in used:
+                continue
+            page_number, layout = detected[index]
+            if layout is None:
+                issue_type = "page_layout_unconfirmed"
+                message = "无法确认这页的方向或正反面。请核对原 PDF 页和样卷。"
+            elif index in possibly_paired:
+                issue_type = "page_layout_unconfirmed"
+                message = "无法确定这页属于哪份答卷。请核对相邻页，检查是否漏扫或重复扫描。"
+            elif layout.side == "front":
+                issue_type = "missing_back"
+                message = "未找到这张试卷的反面。请核对原 PDF，漏扫时请双面补扫这张纸。"
+            else:
+                issue_type = "orphan_page"
+                message = "未找到这张试卷的正面。请核对原 PDF，漏扫时请双面补扫这张纸。"
+            issues.append(ScanIssue(
+                issue_id=f"{_safe_id(page.source_file)}_duplex_p{page_number}",
+                issue_type=issue_type,
+                message=message,
+                front_image=page.image_path,
+                source_label=page.source_label,
+                enhanced_front_image=page.enhanced_image_path,
+            ))
+        return ordered, issues
 
     def _pair_pdf_pages(
         self,
@@ -1312,6 +1405,8 @@ def _roster_decision_paper(
     # file-majority prior must not be reported as a paper-level reading.
     detected_class = evidence.class_name or ""
     if decision.status == "auto" and record.get("student") is not None:
+        from backend.scan_grading.scan_identity import IDENTITY_METHOD
+
         student = record["student"]
         return ExamPaperGroup(
             front_image=front_image,

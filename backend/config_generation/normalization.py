@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from backend.scan_grading.answer_normalizer import complete_answer_set_values
-from backend.scan_grading.equivalence_engine import merge_equivalent_forms
+from backend.scan_grading.equivalence_engine import filter_fixed_answer_steps, merge_equivalent_forms
 from backend.question_id_contract import (
     canonical_parent_id,
     canonicalize_grading_config_payload,
@@ -1383,6 +1383,14 @@ def _enforce_objective_question_rules(question: dict[str, Any], answer_item: dic
         part["visual_requirements"] = []
         part["require_final_answer"] = False
         part["answer_only_max_score"] = int(round(_safe_float(part.get("part_score"), 0.0)))
+        if (qtype == "fill_blank" and not answer_item.get("_manual_accepted_forms")
+                and not answer_part.get("_manual_accepted_forms")):
+            reference = str(answer_part.get("canonical_answer") or answer_part.get("answer")
+                            or (canonical if len(parts) == 1 else ""))
+            for section, key in ((part, "steps"), (answer_part, "step_milestones")):
+                steps_to_check = section.get(key)
+                if isinstance(steps_to_check, list):
+                    section[key] = filter_fixed_answer_steps(steps_to_check, reference)
         if evidence_response:
             continue
 

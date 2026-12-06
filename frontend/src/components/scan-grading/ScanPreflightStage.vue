@@ -141,9 +141,9 @@ function selectStage(id: ScanStageId): void {
       <div>
         <h2 id="prepare-title">答卷与预检</h2>
         <div v-if="store.preflight && !store.replacementBatch" class="scan-stats" data-scan-reconciliation>
-          <span>扫描 <strong>{{ store.preflight.summary.scanned_papers ?? 0 }}</strong> 份</span>
+          <span>扫描 <strong>{{ store.preflight.summary.total_pages }}</strong> 页</span>
           <span>有效可批改 <strong>{{ store.preflight.summary.ready_to_grade ?? 0 }}</strong> 份</span>
-          <span v-if="reviewCounts.todo" class="scan-stats__warn">需处理 <strong>{{ reviewCounts.todo }}</strong> 份</span>
+          <span v-if="reviewCounts.todo" class="scan-stats__warn">需处理 <strong>{{ reviewCounts.todo }}</strong> 项</span>
         </div>
       </div>
       <div class="scan-stage__side">
@@ -244,7 +244,7 @@ function selectStage(id: ScanStageId): void {
             <AppSelect v-select-input size="small" :value="reviewFilter" aria-label="筛选答卷"
               @change="value => setReviewFilter(value as ReviewFilter)">
               <TOption v-for="filter in visibleFilters" :key="filter.key" :value="filter.key"
-                :label="`${filter.label} · ${reviewCounts[filter.key]} 份`" />
+                :label="`${filter.label} · ${reviewCounts[filter.key]} ${filter.key === 'auto' || filter.key === 'discarded' ? '份' : '项'}`" />
             </AppSelect>
           </div>
           <div class="scan-review-list" @keydown="onReviewListKeydown">
@@ -310,7 +310,9 @@ function selectStage(id: ScanStageId): void {
               <div class="scan-review-detail__messages">
                 <small v-if="selectedRow.item.detected_name && (selectedRow.targetType === 'issue' || selectedRow.item.student_name)">识别姓名：{{ selectedRow.item.detected_name }}</small>
                 <small v-if="selectedRow.item.issue_type === 'ambiguous_name'">名单中有重名，请按学号和班级选择。</small>
-                <small v-if="selectedRow.targetType === 'issue' && !selectedRow.item.back_media_url" class="scan-match-conflict">缺反面，不能直接归属；可标无效或稍后处理。</small>
+                <small v-if="selectedRow.targetType === 'issue' && !selectedRow.item.back_media_url" class="scan-match-conflict">
+                  {{ itemText(selectedRow.item, 'message') || '请核对原卷页码，补齐答卷后重新预检。' }}
+                </small>
                 <small v-if="classEvidence(selectedRow.item, selectedRow.targetType)">{{ classEvidence(selectedRow.item, selectedRow.targetType) }}</small>
                 <small v-if="conflictMessages(selectedRow.targetType, String(selectedRow.item.id))" class="scan-match-conflict">{{ conflictMessages(selectedRow.targetType, String(selectedRow.item.id)) }}</small>
                 <small v-else-if="selectedRow.targetType === 'group' && !selectedRow.item.assignment_locked && !decisionFor('group', String(selectedRow.item.id))" class="scan-decision-state">
@@ -344,14 +346,15 @@ function selectStage(id: ScanStageId): void {
               </p>
               <div v-else class="scan-review-detail__controls">
                 <StudentMatchSelect
+                  v-if="selectedRow.item.back_media_url"
                   v-model="selectedStudents[String(selectedRow.item.id)]"
                   :students="store.students"
                   :assigned="assignedLabels"
                   placeholder="姓名、学号或拼音"
                   :aria-label="selectedRow.targetType === 'group' ? '重新选择学生' : '选择学生'"
                 />
-                <AppButton v-if="!otherAssignedPapers(String(selectedRow.item.id)).length" variant="secondary"
-                  :disabled="!selectedStudents[String(selectedRow.item.id)] || !selectedRow.item.back_media_url || !store.canEditDecisions || Boolean(store.busyAction)"
+                <AppButton v-if="selectedRow.item.back_media_url && !otherAssignedPapers(String(selectedRow.item.id)).length" variant="secondary"
+                  :disabled="!selectedStudents[String(selectedRow.item.id)] || !store.canEditDecisions || Boolean(store.busyAction)"
                   @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'match')">{{ selectedRow.targetType === 'group' ? '确认归属' : '匹配' }}</AppButton>
                 <AppButton class="is-danger" variant="ghost" :disabled="!store.canEditDecisions || Boolean(store.busyAction)" @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'invalid')">标记无效</AppButton>
                 <AppButton variant="ghost" :disabled="!store.canEditDecisions || Boolean(store.busyAction)" @click="saveDecision(selectedRow.targetType, String(selectedRow.item.id), 'pending')">稍后处理</AppButton>
@@ -379,21 +382,18 @@ function selectStage(id: ScanStageId): void {
                       <ChevronRight aria-hidden="true" :size="16" />
                     </AppIconButton>
                   </template>
-                  <div class="app-segmented" role="group" aria-label="正反面">
+                  <div v-if="selectedRow.item.back_media_url" class="app-segmented" role="group" aria-label="正反面">
                     <button type="button" :aria-pressed="detailSide === 'front'" @click="detailSide = 'front'">正面</button>
-                    <button type="button" :disabled="!selectedRow.item.back_media_url"
-                      :aria-pressed="detailSide === 'back'" @click="detailSide = 'back'">{{ selectedRow.item.back_media_url ? '反面' : '无反面' }}</button>
+                    <button type="button" :aria-pressed="detailSide === 'back'" @click="detailSide = 'back'">反面</button>
                   </div>
-                  <AppIconButton label="全屏查看" size="small" :disabled="!selectedRow.item.front_media_url"
-                    @click="openViewer(selectedRow.targetType, selectedRow.item, detailSide)">
-                    <Maximize2 aria-hidden="true" :size="16" />
-                  </AppIconButton>
+                  <AppIconButton label="全屏查看" :icon="Maximize2" size="small" aria-haspopup="dialog" :disabled="!selectedRow.item.front_media_url"
+                    @click="openViewer(selectedRow.targetType, selectedRow.item, detailSide)" />
                 </div>
               </div>
               <img
                 v-if="detailImageUrl"
                 :src="detailImageUrl"
-                :alt="`${itemSourceLabel(selectedRow.item) || '答卷'}${detailSide === 'front' ? '正面' : '反面'}`"
+                :alt="`${itemSourceLabel(selectedRow.item) || '答卷'}${selectedRow.item.back_media_url ? (detailSide === 'front' ? '正面' : '反面') : ''}`"
                 loading="lazy" decoding="async"
               >
               <p v-else class="scan-review-detail__missing">暂无{{ detailSide === 'front' ? '正面' : '反面' }}图片</p>
@@ -455,8 +455,8 @@ function selectStage(id: ScanStageId): void {
           </div>
           <div><dt>答卷图像</dt><dd>{{ store.imageSourceLabel }} · 姓名识别与 AI 批改沿用本批选择</dd></div>
           <div>
-            <dt>页面顺序</dt>
-            <dd>PDF 第 1 页为{{ preflightPageAssignment.first_page_role === 'front' ? '正面' : '反面' }}，正面在{{ preflightPageAssignment.front_page_parity === 'odd' ? '奇数页' : '偶数页' }}</dd>
+            <dt>样卷首页</dt>
+            <dd>{{ preflightPageAssignment.first_page_role === 'front' ? '正面' : '反面' }}</dd>
           </div>
         </dl>
         <AppButton v-if="store.gradingRun?.allowed_actions.includes('supplement_new_matches')"

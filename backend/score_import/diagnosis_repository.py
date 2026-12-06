@@ -75,13 +75,22 @@ class ImportDiagnosisRepository:
     def __init__(self, db_path: Path):
         self.factory = SQLiteConnectionFactory(Path(db_path))
 
-    def pages(self, session_id: int, student_id: int | None = None) -> list[dict]:
+    def pages(self, session_id: int, student_id: int | None = None, *,
+              upload_id: str | None = None) -> list[dict]:
+        conditions = ["p.session_id=?"]
+        parameters: list[int | str] = [session_id]
+        if student_id is not None:
+            conditions.append("p.student_id=?")
+            parameters.append(student_id)
+        if upload_id is not None:
+            conditions.append("p.upload_id=?")
+            parameters.append(upload_id)
         with self.factory.session(read_only=True) as session:
             rows = session.connection.execute(
                 "SELECT p.*, s.name AS student_name, s.class_name FROM import_answer_pages p "
-                "LEFT JOIN students s ON s.id=p.student_id WHERE p.session_id=? "
-                + ("AND p.student_id=? " if student_id is not None else "") + "ORDER BY p.id",
-                (session_id, student_id) if student_id is not None else (session_id,)).fetchall()
+                "LEFT JOIN students s ON s.id=p.student_id WHERE "
+                + " AND ".join(conditions) + " ORDER BY p.id",
+                parameters).fetchall()
             return [self._decode(row) for row in rows]
 
     def diagnosis(self, session_id, student_id, question_id):

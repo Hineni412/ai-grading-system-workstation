@@ -39,6 +39,17 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 _PROJECT_ROOT = _SCRIPT_DIR.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
+if not (_PROJECT_ROOT / "backend").is_dir() and (_PROJECT_ROOT / "app" / "backend").is_dir():
+    sys.path.insert(0, str(_PROJECT_ROOT / "app"))
+
+from backend.ops.lock import OpsLockBusy, OpsOperationLock
+from update_tools.application_build import (
+    BUILD_MANIFEST,
+    PENDING_UPDATE,
+    PROGRAM_STATE_DIR,
+    program_fingerprints,
+    validate_build,
+)
 
 # ── 日志 ──────────────────────────────────────────────
 
@@ -79,6 +90,11 @@ def _get_logger(target_dir: Path) -> logging.Logger:
 
 _SKIP_DIRS = {"__pycache__", ".git", ".venv", ".mypy_cache"}
 _SKIP_EXTENSIONS = {".pyc", ".pyo", ".tmp", ".log"}
+_RUNTIME_DIRECTORIES = tuple(f"runtime/{name}" for name in ("python", "models", "tectonic", "powershell"))
+_WHOLE_DIRECTORIES = ("migrations", "update_tools")
+_FRONTEND_DIST = "frontend/dist"
+_LAUNCHER = "运行.bat"
+_BACKUP_NAME = re.compile(r"app_backup_[A-Za-z0-9._-]+")
 
 
 def _should_skip(rel_path: Path) -> bool:
@@ -104,6 +120,36 @@ def _read_update_receipt(backup_dir: Path) -> dict:
     if not isinstance(status, str) or status not in _DATABASE_MESSAGES:
         receipt["migration_status"] = "unknown"
     return receipt
+
+
+def _read_pending_update(target: Path) -> dict | None:
+    try:
+        pending = json.loads((target / PENDING_UPDATE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ValueError("更新或回退记录无法读取。" + _CHECK_WITH_MAINTENANCE) from exc
+    if (not isinstance(pending, dict) or pending.get("action") not in ("update", "rollback")
+            or not isinstance(pending.get("backup"), str) or not _BACKUP_NAME.fullmatch(pending["backup"])):
+        raise ValueError("更新或回退记录无效。" + _CHECK_WITH_MAINTENANCE)
+    return pending
+
+
+def _write_update_record(path: Path, contents: dict) -> None:
+    staged = path.with_suffix(".tmp")
+    with staged.open("w", encoding="utf-8") as handle:
+        json.dump(contents, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    staged.replace(path)
+
+
+def _require_stopped() -> None:
+    try:
+        with socket.create_connection(("127.0.0.1", int(os.environ.get("API_PORT", "8035"))), timeout=0.4):
+            raise ValueError("系统仍在运行，请确认业务任务结束并关闭后再操作")
+    except OSError:
+        pass
 
 
 def _run_protected_migrations(target_dir: Path) -> dict:
@@ -148,6 +194,7 @@ def _run_protected_migrations(target_dir: Path) -> dict:
 
 def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: dict) -> dict:
     logger = _get_logger(target_dir)
+    pending = _read_pending_update(target_dir)
 
     # ── 1. 验证更新包 ──
     manifest_path = update_dir / "update_manifest.json"
@@ -163,7 +210,11 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
         logger.error(result["error"])
         return result
 
+    if not isinstance(manifest, dict):
+        raise ValueError("更新清单无效，未开始替换")
     new_version = manifest.get("app_version", "unknown")
+    if not isinstance(new_version, str):
+        raise ValueError("更新版本无效，未开始替换")
     result["new_version"] = new_version
 
     # 获取当前版本
@@ -179,31 +230,61 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
         logger.error(result["error"])
         return result
 
-    if manifest.get("format_version") == 2:
+    format_version = manifest.get("format_version", 1)
+    if format_version not in (1, 2, 3):
+        raise ValueError("更新清单格式不受支持，未开始替换")
+    paired = format_version == 3
+    if not paired and ((app_dir / BUILD_MANIFEST).exists() or (target_dir / BUILD_MANIFEST).exists()):
+        raise ValueError("请使用带前后端配套清单的更新包，未开始替换")
+    if format_version in (2, 3):
         payload_version = app_dir / "VERSION"
         if not payload_version.is_file() or payload_version.read_text(encoding="utf-8").strip() != new_version:
             raise ValueError("程序 VERSION 与更新清单不一致，未开始替换")
         stable = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
         old_match, new_match = stable.fullmatch(result["old_version"]), stable.fullmatch(new_version)
-        if old_match and new_match and tuple(map(int, new_match.groups())) <= tuple(map(int, old_match.groups())):
+        if not pending and old_match and new_match and tuple(map(int, new_match.groups())) <= tuple(map(int, old_match.groups())):
             raise ValueError("更新版本必须高于当前版本；回退请使用受保护的恢复流程")
 
-    protected = {"user_data", "backups", "logs", "output", ".git", ".env"}
-    for item in app_dir.rglob("*"):
-        if item.is_file():
-            rel = item.relative_to(app_dir)
-            if rel.parts[0].lower() in protected or rel.name.startswith("api_profiles.json"):
-                raise ValueError(f"更新包意外包含持久数据或密钥路径，未覆盖目标：{rel}")
+    protected = {"user_data", "data", "backups", "logs", "output", ".git", PROGRAM_STATE_DIR}
+    payload_files = sorted(item.relative_to(app_dir) for item in app_dir.rglob("*") if item.is_file())
+    for rel in payload_files:
+        if rel.parts[0].lower() in protected or rel.name.lower().startswith(("api_profiles.json", ".env")):
+            raise ValueError(f"更新包意外包含持久数据或密钥路径，未覆盖目标：{rel}")
+    payload_files = [rel for rel in payload_files if not _should_skip(rel)]
+    if paired:
+        build_id = manifest.get("build_id")
+        if not isinstance(build_id, str):
+            raise ValueError("更新包缺少构建编号，未开始替换")
+        build = validate_build(app_dir, expected_build_id=build_id)
+        program = build["program_files"]
+        if _LAUNCHER not in program or not all((update_dir / directory).is_dir() for directory in _WHOLE_DIRECTORIES):
+            raise ValueError("更新包缺少配套启动入口、迁移或更新工具")
+        if program_fingerprints(update_dir) != {
+            name: digest for name, digest in program.items()
+            if name.startswith(("migrations/", "update_tools/"))
+        }:
+            raise ValueError("更新包附带的迁移或更新工具与程序构建不一致")
+    if pending:
+        backup = target_dir / pending["backup"]
+        receipt = _read_update_receipt(backup) if backup.resolve() == backup else {}
+        status = receipt.get("migration_status")
+        if (paired and pending["action"] == "update" and status in {"current", "applied"}
+                and receipt.get("updated_build_id") == build_id):
+            validate_build(target_dir, expected_build_id=build_id)
+            if not dry_run:
+                _require_stopped()
+                (target_dir / PENDING_UPDATE).unlink()
+            result.update(success=True, program_status="verified", migration_status=status,
+                          migrations_applied=receipt.get("migrations_applied", 0), code_backup_dir=str(backup))
+            return result
+        raise ValueError(f"上次更新或回退尚未完成（{pending['backup']}）。请先使用原更新包的 回退.bat 或按回执处理。")
     if not dry_run:
-        try:
-            with socket.create_connection(("127.0.0.1", int(os.environ.get("API_PORT", "8035"))), timeout=0.4):
-                raise ValueError("系统仍在运行，请确认业务任务结束并关闭后更新")
-        except (OSError, TimeoutError):
-            pass
+        _require_stopped()
     runtime_update = (app_dir / "runtime" / "python" / "python.exe").is_file()
     if runtime_update and Path(sys.executable).resolve().is_relative_to((target_dir / "runtime" / "python").resolve()):
         raise ValueError("请使用更新包内的 更新.bat，不能替换正在执行更新的 Python")
-    runtime_directories = [f"runtime/{name}" for name in ("python", "models", "tectonic", "powershell") if (app_dir / "runtime" / name).is_dir()]
+    runtime_directories = [name for name in _RUNTIME_DIRECTORIES if (app_dir / name).is_dir()]
+    app_directories = [*runtime_directories, _FRONTEND_DIST] if paired else runtime_directories
 
     logger.info(
         "开始更新: %s -> %s (目标: %s)",
@@ -224,18 +305,15 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
             backup_name += "_" + ts
             code_backup = target_dir / backup_name
 
-        code_backup.mkdir(parents=True, exist_ok=True)
-        for directory in ("migrations", "update_tools", *runtime_directories):
+        code_backup.mkdir()
+        for directory in (*_WHOLE_DIRECTORIES, *app_directories):
             source = target_dir / directory
+            if not source.resolve().is_relative_to(target_dir):
+                raise ValueError("程序目录指向目标之外，未替换")
             if source.is_dir():
                 shutil.copytree(source, code_backup / directory)
-        for item in sorted(app_dir.rglob("*")):
-            if not item.is_file():
-                continue
-            rel = item.relative_to(app_dir)
-            if _should_skip(rel):
-                continue
-            if any(rel.is_relative_to(Path(directory)) for directory in runtime_directories):
+        for rel in payload_files:
+            if any(rel.is_relative_to(Path(directory)) for directory in app_directories):
                 continue
             if rel.as_posix() == "config/app_config.yaml" and (target_dir / rel).exists():
                 continue
@@ -246,13 +324,23 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
                 shutil.copy2(current_file, dest)
 
         receipt = {"migration_status": "not_started", "runtime_directories": runtime_directories,
-                   "added_files": [item.relative_to(app_dir).as_posix() for item in app_dir.rglob("*") if item.is_file() and not (target_dir / item.relative_to(app_dir)).exists()]}
+                   "added_files": [rel.as_posix() for rel in payload_files if not (target_dir / rel).exists()]}
+        if paired:
+            receipt.update(paired_build=True, updated_build_id=build_id)
         receipt_path = code_backup / "update_receipt.json"
-        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        _write_update_record(receipt_path, receipt)
+        _require_stopped()
+        if paired:
+            _write_update_record(target_dir / PENDING_UPDATE, {"backup": code_backup.name, "action": "update"})
         result["code_backup_dir"] = str(code_backup)
         result["program_status"] = "copying"
         logger.info("代码备份到: %s", code_backup)
-        for directory in runtime_directories:
+        if paired:
+            # 先安装带中断检查的入口，旧便携包也能在替换期间停止启动。
+            staged_launcher = (target_dir / PENDING_UPDATE).with_name("launcher.tmp")
+            shutil.copy2(app_dir / _LAUNCHER, staged_launcher)
+            staged_launcher.replace(target_dir / _LAUNCHER)
+        for directory in app_directories:
             destination = target_dir / directory
             if not destination.resolve().is_relative_to(target_dir.resolve()):
                 raise ValueError("运行环境目录指向目标之外，未替换")
@@ -264,11 +352,9 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
         logger.info("复制新代码...")
 
     files_updated = 0
-    for item in sorted(app_dir.rglob("*")):
-        if not item.is_file():
-            continue
-        rel = item.relative_to(app_dir)
-        if _should_skip(rel):
+    for rel in payload_files:
+        if paired and not dry_run and rel.as_posix() == _LAUNCHER:
+            files_updated += 1
             continue
         if rel.as_posix() == "config/app_config.yaml" and (target_dir / rel).exists():
             continue
@@ -278,7 +364,7 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
             logger.info("[DRY-RUN] %s: %s", action, rel)
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, dest)
+            shutil.copy2(app_dir / rel, dest)
         files_updated += 1
 
     result["files_updated"] = files_updated
@@ -323,10 +409,12 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
         return result
 
     # ── 5. 执行数据库迁移 ──
+    if paired:
+        validate_build(target_dir, expected_build_id=build_id)
     result["program_status"] = "copied"
     logger.info("通过受保护维护检查数据库升级...")
     receipt["migration_status"] = "unknown"
-    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+    _write_update_record(receipt_path, receipt)
     result["migration_status"] = "unknown"
     try:
         migration = _run_protected_migrations(target_dir)
@@ -343,17 +431,24 @@ def _apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool, result: 
         data_backup_zip=migration.get("backup_path"),
         operation_id=migration.get("operation_id"),
     )
-    receipt["migration_status"] = status
+    receipt.update(migration_status=status, migrations_applied=count)
     try:
-        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        _write_update_record(receipt_path, receipt)
     except OSError as exc:
         result["receipt_migration_status"] = _read_update_receipt(code_backup).get("migration_status", "unknown")
         result["error"] = f"保存更新回执失败（{exc}）"
         logger.debug(result["error"])
         return result
 
-    result["success"] = status in {"current", "applied"}
-    if not result["success"]:
+    if status in {"current", "applied"}:
+        if paired:
+            try:
+                (target_dir / PENDING_UPDATE).unlink()
+            except OSError as exc:
+                result["error"] = f"无法结束程序更新记录（{exc}）"
+                return result
+        result["success"] = True
+    else:
         result["error"] = _DATABASE_MESSAGES[status]
     logger.debug(
         "更新结果 %s -> %s：程序已复制 %d 个文件。%s",
@@ -380,7 +475,20 @@ def apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool = False) -
         result["error"] = "更新包必须放在原安装文件夹之外"
         return result
     try:
-        return _apply_update(update_dir, target_dir, dry_run=dry_run, result=result)
+        if dry_run:
+            return _apply_update(update_dir, target_dir, dry_run=True, result=result)
+        with OpsOperationLock(target_dir / PROGRAM_STATE_DIR, timeout_seconds=0).acquire():
+            return _apply_with_recovery(update_dir, target_dir, result=result)
+    except OpsLockBusy:
+        result["error"] = "请结束应用或其他维护操作后再更新。"
+    except (OSError, ValueError, RuntimeError) as exc:
+        result["error"] = str(exc)
+    return result
+
+
+def _apply_with_recovery(update_dir: Path, target_dir: Path, *, result: dict) -> dict:
+    try:
+        return _apply_update(update_dir, target_dir, dry_run=False, result=result)
     except (OSError, ValueError, RuntimeError) as exc:
         if not result["code_backup_dir"]:
             result["error"] = str(exc)
@@ -389,7 +497,7 @@ def apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool = False) -
         phase = "程序复制未完成" if result["program_status"] == "copying" else "未能开始数据库升级"
         result["error"] = f"{phase}（{exc}）。"
         try:
-            recovery = rollback(target_dir, backup.name, _before_migration=True)
+            recovery = _rollback(target_dir, backup.name, before_migration=True)
         except (OSError, ValueError, RuntimeError) as recovery_error:
             recovery = {"success": False, "error": str(recovery_error)}
         if recovery.get("migration_status") in _DATABASE_ROLLBACK_BLOCKS:
@@ -406,15 +514,30 @@ def apply_update(update_dir: Path, target_dir: Path, *, dry_run: bool = False) -
 
 # ── 回滚 ──────────────────────────────────────────────
 
-def rollback(
-    target_dir: Path, backup_name: str | None = None, *, _before_migration: bool = False
-) -> dict:
+def rollback(target_dir: Path, backup_name: str | None = None) -> dict:
+    target_dir = target_dir.resolve()
+    try:
+        with OpsOperationLock(target_dir / PROGRAM_STATE_DIR, timeout_seconds=0).acquire():
+            return _rollback(target_dir, backup_name)
+    except OpsLockBusy:
+        return {"success": False, "error": "请结束应用或其他维护操作后再回退。"}
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {"success": False, "error": str(exc)}
+
+
+def _rollback(target_dir: Path, backup_name: str | None, *, before_migration: bool = False) -> dict:
     """回滚到上一个代码备份。"""
     logger = _get_logger(target_dir)
     result = {"success": False, "error": None, "restored_from": None}
 
-    # 查找最新的 app_backup
+    pending = _read_pending_update(target_dir)
+    if pending:
+        if backup_name and backup_name != pending["backup"]:
+            raise ValueError(f"请使用本次未完成操作的程序备份（{pending['backup']}）。")
+        backup_name = pending["backup"]
     if backup_name:
+        if not _BACKUP_NAME.fullmatch(backup_name):
+            raise ValueError("程序备份名称无效")
         backup_dir = target_dir / backup_name
     else:
         backups = sorted(
@@ -433,37 +556,53 @@ def rollback(
         result["error"] = f"备份目录不存在: {backup_dir}"
         logger.error(result["error"])
         return result
-    if not backup_dir.resolve().is_relative_to(target_dir.resolve()):
+    if backup_dir.resolve() != backup_dir:
         result["error"] = "代码备份必须位于目标文件夹内"
         return result
     receipt = _read_update_receipt(backup_dir)
     status = receipt.get("migration_status")
     # 自动恢复只接受本次更新写入的未开始记录。手动入口保留旧版无回执备份。
-    if _before_migration and status != "not_started":
+    if before_migration and status != "not_started":
         status = "unknown"
     blocked = _DATABASE_ROLLBACK_BLOCKS.get(status)
     if blocked:
         result["migration_status"] = status
         result["error"] = f"{blocked} {_CHECK_WITH_MAINTENANCE}"
         return result
-    if receipt.get("runtime_directories") and Path(sys.executable).resolve().is_relative_to((target_dir / "runtime" / "python").resolve()):
+    runtime_directories = receipt.get("runtime_directories", [])
+    if not isinstance(runtime_directories, list) or any(name not in _RUNTIME_DIRECTORIES for name in runtime_directories):
+        raise ValueError("程序备份的运行环境清单无效")
+    if runtime_directories and Path(sys.executable).resolve().is_relative_to((target_dir / "runtime" / "python").resolve()):
         result["error"] = "请从原更新包的 回退.bat 执行，不能替换正在运行回退工具的 Python"
         return result
+
+    paired = receipt.get("paired_build") is True
+    if not paired and (pending or (target_dir / BUILD_MANIFEST).exists()):
+        raise ValueError("请使用包含配套前端成品的本次程序备份。")
+    _require_stopped()
+    if paired:
+        _write_update_record(target_dir / PENDING_UPDATE, {"backup": backup_dir.name, "action": "rollback"})
 
     logger.info("开始回滚，从备份: %s", backup_dir.name)
     result["restored_from"] = str(backup_dir)
 
-    for directory in ("migrations", "update_tools", *receipt.get("runtime_directories", [])):
+    directories = (*_WHOLE_DIRECTORIES, *runtime_directories)
+    if paired:
+        directories = (*directories, _FRONTEND_DIST)
+    for directory in directories:
         source = backup_dir / directory
         destination = target_dir / directory
         if not destination.resolve().is_relative_to(target_dir.resolve()):
             raise ValueError("恢复目标指向安装目录之外")
-        if destination.exists() and (source.is_dir() or directory in receipt.get("runtime_directories", [])):
+        if destination.exists() and (paired or source.is_dir() or directory in runtime_directories):
             shutil.rmtree(destination)
         if source.is_dir():
             shutil.copytree(source, destination)
 
-    for name in receipt.get("added_files", []):
+    added_files = receipt.get("added_files", [])
+    for name in added_files:
+        if paired and name == _LAUNCHER:
+            continue
         destination = target_dir / name
         if not destination.resolve().is_relative_to(target_dir.resolve()) or Path(name).parts[0] in {"user_data", "backups", ".git"}:
             raise ValueError("恢复清单包含非程序路径")
@@ -476,13 +615,26 @@ def rollback(
         if not item.is_file():
             continue
         rel = item.relative_to(backup_dir)
-        if rel.parts[0] in {"migrations", "update_tools"} or rel.name == "update_receipt.json" or any(rel.is_relative_to(Path(directory)) for directory in receipt.get("runtime_directories", [])):
+        if _should_skip(rel) or rel.name == "update_receipt.json" or any(rel.is_relative_to(Path(directory)) for directory in directories):
+            continue
+        if paired and rel.as_posix() == _LAUNCHER:
             continue
         dest = target_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(item, dest)
         count += 1
 
+    if paired:
+        original_launcher = backup_dir / _LAUNCHER
+        if original_launcher.is_file():
+            staged_launcher = (target_dir / PENDING_UPDATE).with_name("launcher.tmp")
+            shutil.copy2(original_launcher, staged_launcher)
+            staged_launcher.replace(target_dir / _LAUNCHER)
+        elif _LAUNCHER in added_files:
+            (target_dir / _LAUNCHER).unlink(missing_ok=True)
+        if (backup_dir / BUILD_MANIFEST).is_file():
+            validate_build(target_dir)
+        (target_dir / PENDING_UPDATE).unlink()
     logger.info("已从备份恢复 %d 个文件", count)
     result["success"] = True
     return result
@@ -588,6 +740,8 @@ def main() -> int:
         print("  尚未更换程序。")
     elif program == "copied":
         print(f"  程序复制完成。本次复制 {r['files_updated']} 个更新包程序文件。")
+    elif program == "verified":
+        print("  已核对上次更新的程序和页面成品。")
     database_status = r["migration_status"]
     database_message = _DATABASE_MESSAGES[database_status]
     print(f"  {database_message}")

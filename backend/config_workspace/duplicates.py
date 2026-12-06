@@ -80,85 +80,21 @@ def _bank_question_meta(conn: Any, question_ids: set[int]) -> dict[int, dict[str
 
 def _source_same_questions(conn: Any, keys: list[str], *, bank_path: Path, data_root: Path) -> Any:
     """按已保存的文字身份限定同题候选，代表题仍沿用原排名规则。"""
-    from question_bank.services.duplicate_analysis_copy_service import content_index_lookup
-    from question_bank.services.question_identity import SameQuestionIndex, _text_identity_map, text_identity_from_exact_key
+    from question_bank.services.question_identity import SameQuestionIndex
     from question_bank.services.question_projection import attach_projection
 
-    wanted = {identity for key in keys if (identity := text_identity_from_exact_key(key))}
-    index = SameQuestionIndex(exact=content_index_lookup(conn, keys))
     attach_projection(conn, bank_path, data_root)
-    if not wanted:
-        return index
-    digests = sorted(hashlib.sha256(value.encode("utf-8")).hexdigest() for value in wanted)
-    marks = ",".join("?" for _ in digests)
-    rows = conn.execute(f"""SELECT idx.question_id, idx.content_key
-        FROM proj.question_original_identity original
-        JOIN question_content_index idx ON idx.question_id=original.question_id
-        JOIN questions q ON q.id=idx.question_id LEFT JOIN papers p ON p.id=q.paper_id
-        WHERE original.text_key IN ({marks}) AND COALESCE(q.is_deleted,0)=0
-            AND COALESCE(p.import_status,'')<>'deleted'""", digests).fetchall()
-    index.text.update(_text_identity_map(conn, rows, wanted=wanted))
-    return index
+    return SameQuestionIndex.load(conn, keys=keys, projected=True)
 
 
 def _source_near_candidate_ids(conn: Any, questions: list[tuple[str, str]]) -> dict[str, list[int]]:
     """查写入时保存的长度和字符频次，只排除原相似度不可能达到 0.7 的题。"""
+    from question_bank.services.question_projection import wording_candidate_ids
     from question_bank.services.similarity_service import question_text_profile
 
-    targets = []
-    for reference, text in questions:
-        profile = question_text_profile(text)
-        if profile.normalized:
-            targets.append({"ref": reference, "length": len(profile.normalized),
-                            "grams": len(profile.ngrams), "counts": list(profile.char_counts.items())})
-    if not targets:
-        return {}
-    import numpy as np
-    from itertools import groupby
+    matches = wording_candidate_ids(conn, [question_text_profile(text) for _, text in questions])
+    return {reference: ids for (reference, _), ids in zip(questions, matches, strict=True) if ids}
 
-    profiles = conn.execute("""SELECT question_id,normalized_length,ngram_count
-        FROM proj.question_wording_profile WHERE normalized_length>0 ORDER BY question_id""").fetchall()
-    if not profiles:
-        return {}
-    positions = {int(row[0]): index for index, row in enumerate(profiles)}
-    lengths = np.array([row[1] for row in profiles], dtype=np.int64)
-    grams = np.array([row[2] for row in profiles], dtype=np.int64)
-    wanted: dict[str, list[tuple[int, int]]] = {}
-    for target_index, target in enumerate(targets):
-        for character, count in target["counts"]:
-            wanted.setdefault(character, []).append((target_index, count))
-    shared = np.zeros((len(targets), len(profiles)), dtype=np.int64)
-    rows = conn.execute("""SELECT character,question_id,occurrences FROM proj.question_wording_character
-        WHERE character IN (SELECT value FROM json_each(?)) ORDER BY character,question_id""",
-        (json.dumps(sorted(wanted), ensure_ascii=False),))
-    for character, entries in groupby(rows, key=lambda row: row[0]):
-        posting = [(positions[int(row[1])], int(row[2])) for row in entries if int(row[1]) in positions]
-        if not posting:
-            continue
-        indices, counts = np.asarray(posting, dtype=np.int64).T
-        for target_index, count in wanted[character]:
-            shared[target_index, indices] += np.minimum(counts, count)
-    result: dict[str, list[int]] = {}
-    for index, target in enumerate(targets):
-        common = shared[index]
-        sequence_bound = 2.0 * common / (lengths + target["length"])
-        gram_upper = np.minimum(np.minimum(common, grams), target["grams"])
-        jaccard_bound = gram_upper / (grams + target["grams"] - gram_upper)
-        selected = np.flatnonzero(np.maximum(sequence_bound, jaccard_bound) >= 0.69995)
-        result[target["ref"]] = [int(profiles[position][0]) for position in selected]
-    return result
-
-
-
-def _source_near_questions(conn: Any, question_ids: list[int]) -> list[dict[str, Any]]:
-    if not question_ids:
-        return []
-    rows = conn.execute("""SELECT q.id,q.question_text,q.question_type,
-            q.question_number,p.title AS paper_title FROM questions q LEFT JOIN papers p ON p.id=q.paper_id
-            WHERE q.id IN (SELECT value FROM json_each(?)) AND COALESCE(q.is_deleted,0)=0
-                AND COALESCE(p.import_status,'')<>'deleted' ORDER BY q.id""", (json.dumps(question_ids),))
-    return [{"id": int(row["id"]), **{key: str(row[key] or "") for key in
-             ("question_text", "question_type", "question_number", "paper_title")}} for row in rows]
 
 
 def _source_uncertain_images(conn: Any, sources: tuple[Any, ...]) -> dict[str, int]:
@@ -203,7 +139,8 @@ def source_duplicate_preview(
     # module's import graph.
     from backend.jobs.config_generation import config_analysis_source_questions
     from question_bank.importers.batch_importer import (
-        _DuplicateIndex,
+        _WordingIndex,
+        _load_near_duplicate_questions,
         _near_duplicate_hint,
     )
     from question_bank.parsers.paper_text import ParsedQuestion
@@ -255,6 +192,7 @@ def source_duplicate_preview(
     # initialization, integrity checks or knowledge-tag backfills on every read.
     with closing(sqlite3.connect(bank_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN')
         # Same stem text, options and formulas merge at import even when the
         # picture encodings differ; preview reports them like exact matches.
         same_questions = _source_same_questions(conn, list(keys.values()), bank_path=bank_path, data_root=data_root)
@@ -372,9 +310,7 @@ def source_duplicate_preview(
             candidate_ids = near_candidates.get(reference, [])
             if not candidate_ids:
                 continue
-            duplicate_index = _DuplicateIndex(
-                data_root=data_root, questions=_source_near_questions(conn, candidate_ids),
-            )
+            duplicate_index = _WordingIndex(_load_near_duplicate_questions(conn, set(candidate_ids)))
             hint = _near_duplicate_hint(
                 ParsedQuestion(
                     question_number=str(block.get("question_number") or reference),

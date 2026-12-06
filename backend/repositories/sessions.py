@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,23 @@ from backend.repositories.templates import RegionRepository, TemplateRepository
 from backend.status_contracts import validate_status
 
 QUESTION_BANK_SYNC_STATES = {"not_started", "running", "ready", "partial", "failed"}
+_SESSION_STORAGE_FIELDS = (
+    ("grading_sessions", "id", ("rubric_path", "answer_key_path", "template_config_path")),
+    ("session_templates", "session_id", (
+        "front_template_path", "back_template_path", "ai_analysis_path",
+        "template_config_path", "regions_path",
+    )),
+    ("exam_papers", "session_id", ("front_image", "back_image")),
+    ("annotated_results", "session_id", ("annotated_front_path", "annotated_back_path")),
+)
+
+
+def _job_session_id(key: str) -> int | None:
+    try:
+        session_id = int(key)
+    except (TypeError, ValueError):
+        return None
+    return session_id if str(session_id) == key else None
 
 
 class SessionDeletionRevisionConflict(RuntimeError):
@@ -880,86 +897,76 @@ class SessionRepositoryGateway:
             return True
 
     def collect_session_storage_paths(self, session_id: int) -> list[str]:
-        paths: list[str] = []
+        return [path for _, path in self.iter_session_storage_paths(int(session_id))]
 
-        def add_values(row: Any, fields: list[str]) -> None:
-            if row is None:
-                return
-            for field in fields:
-                value = row[field]
-                if value:
-                    paths.append(str(value))
-
+    def iter_session_storage_paths(
+        self,
+        session_id: int | None = None,
+        *,
+        existing_config_filenames: set[str] | None = None,
+    ) -> Iterator[tuple[int, str]]:
+        """Stream file references for one examination or the complete storage ledger."""
+        session_filter = (
+            " AND CAST(json_extract(payload_json, '$.session_id') AS TEXT) = ?"
+            if session_id is not None else ""
+        )
+        job_params = (str(int(session_id)),) if session_id is not None else ()
         with self._sessions.session(read_only=True) as session:
             conn = session.connection
-            add_values(
-                conn.execute(
-                    """
-                    SELECT rubric_path, answer_key_path, template_config_path
-                    FROM grading_sessions
-                    WHERE id = ?
-                    """,
-                    (session_id,),
-                ).fetchone(),
-                ["rubric_path", "answer_key_path", "template_config_path"],
-            )
-            add_values(
-                TemplateRepository(session).get_session_storage_path_row(session_id),
-                [
-                    "front_template_path",
-                    "back_template_path",
-                    "ai_analysis_path",
-                    "template_config_path",
-                    "regions_path",
-                ],
-            )
-            for row in PaperRepository(session).get_session_storage_path_rows(
-                session_id
-            ):
-                add_values(row, ["front_image", "back_image"])
-            for row in ReviewRepository(session).get_session_annotation_path_rows(
-                session_id
-            ):
-                add_values(row, ["annotated_front_path", "annotated_back_path"])
+            for table, key, fields in _SESSION_STORAGE_FIELDS:
+                query = f"SELECT {key}, {', '.join(fields)} FROM {table}"
+                params = ()
+                if session_id is not None:
+                    query += f" WHERE {key} = ?"
+                    params = (session_id,)
+                for row in conn.execute(query, params):
+                    for field in fields:
+                        if row[field]:
+                            yield int(row[key]), str(row[field])
+
             report_rows = conn.execute(
                 """
-                SELECT json_extract(result_json, '$.file_path') AS file_path
+                SELECT CAST(json_extract(payload_json, '$.session_id') AS TEXT) AS session_key,
+                       json_extract(result_json, '$.file_path') AS file_path
                 FROM jobs
                 WHERE job_type = 'report_export'
                   AND json_valid(payload_json) = 1
                   AND json_type(payload_json, '$.session_id') IN ('integer', 'text')
-                  AND CAST(json_extract(payload_json, '$.session_id') AS TEXT) = ?
                   AND json_valid(result_json) = 1
                   AND json_type(result_json, '$.file_path') = 'text'
-                """,
-                (str(int(session_id)),),
-            ).fetchall()
+                """ + session_filter,
+                job_params,
+            )
+            for row in report_rows:
+                owner = _job_session_id(row["session_key"])
+                if owner is not None and row["file_path"]:
+                    yield owner, str(row["file_path"])
+
+            if existing_config_filenames is not None and not existing_config_filenames:
+                return
             config_job_rows = conn.execute(
                 """
-                SELECT id, json_extract(payload_json, '$.input_id') AS input_id
+                SELECT id, CAST(json_extract(payload_json, '$.session_id') AS TEXT) AS session_key,
+                       json_extract(payload_json, '$.input_id') AS input_id
                 FROM jobs
                 WHERE job_type = 'config_generation'
                   AND json_valid(payload_json) = 1
                   AND json_type(payload_json, '$.session_id') IN ('integer', 'text')
-                  AND CAST(json_extract(payload_json, '$.session_id') AS TEXT) = ?
-                """,
-                (str(int(session_id)),),
-            ).fetchall()
-        for row in report_rows:
-            add_values(row, ["file_path"])
-        upload_config_dir = self._db_path.parent.parent / "config" / "uploaded"
-        for row in config_job_rows:
-            job_id = int(row["id"])
-            paths.append(
-                str(upload_config_dir / f"config_generation_draft_job_{job_id}.json")
+                """ + session_filter,
+                job_params,
             )
-            input_id = str(row["input_id"] or "").strip().casefold()
-            if re.fullmatch(r"[0-9a-f]{32}", input_id):
-                paths.append(
-                    str(upload_config_dir / f"config_generation_input_{input_id}.json")
-                )
-
-        return paths
+            upload_config_dir = self._db_path.parent.parent / "config" / "uploaded"
+            for row in config_job_rows:
+                owner = _job_session_id(row["session_key"])
+                if owner is not None:
+                    filename = f"config_generation_draft_job_{row['id']}.json"
+                    if existing_config_filenames is None or filename in existing_config_filenames:
+                        yield owner, str(upload_config_dir / filename)
+                    input_id = str(row["input_id"] or "").strip().casefold()
+                    if re.fullmatch(r"[0-9a-f]{32}", input_id):
+                        filename = f"config_generation_input_{input_id}.json"
+                        if existing_config_filenames is None or filename in existing_config_filenames:
+                            yield owner, str(upload_config_dir / filename)
 
     def collect_session_reupload_storage_paths(self, session_id: int) -> list[str]:
         """Return only files produced from uploaded student answer sheets."""

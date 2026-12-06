@@ -98,6 +98,7 @@ def _report_inputs(repositories, session_id: int, data=None) -> dict:
         skipped={int(item['student_id']): item['reason'] for item in data.skipped},
         revoked=revoked,
         changed_at=_student_change_times(repositories, session_id, assignment_changed_at),
+        score_revisions=repositories.reports.score_revisions(session_id),
         imported=is_import_session_data_root(infer_data_root(repositories.db_path), session_id),
     )
 
@@ -106,8 +107,11 @@ def _student_report_state(inputs: dict, student_id: int, saved: dict | None) -> 
     if student_id in inputs['revoked']:
         return dict(status='unavailable', generated_at=None, read_error=None, can_generate=False,
                     reason='缺考')
-    state = resolve_result_state(saved, 'personal_report',
-                                 current_changed_at=inputs['changed_at'].get(student_id))
+    state = resolve_result_state(
+        saved, 'personal_report',
+        current_changed_at=inputs['changed_at'].get(student_id),
+        current_score_revision=inputs['score_revisions'].get(student_id, 0),
+    )
     read_error = (saved or {}).get('read_error')
     can_generate = not inputs['imported'] and student_id in inputs['scores']
     reason = read_error
@@ -129,12 +133,17 @@ def personal_report_states(repositories, session_id: int, reports_dir: Path, *, 
         )
     else:
         inputs = _report_inputs(repositories, session_id, data)
-    saved = PersonalReportStore(Path(reports_dir)).list(session_id)
+    store = PersonalReportStore(Path(reports_dir))
+    saved = {student_id: _student_report_state(inputs, student_id, entry)
+             for student_id, entry in store.iter_entries(session_id)}
     student_ids = dict.fromkeys([*inputs['scores'], *inputs['skipped'], *sorted(inputs['revoked']), *saved])
-    result = dict(session_id=session_id, students=[
-        dict(student_id=student_id, **_student_report_state(inputs, student_id, saved.get(student_id)))
-        for student_id in student_ids
-    ])
+    students = []
+    for student_id in student_ids:
+        state = saved.get(student_id)
+        if state is None:
+            state = _student_report_state(inputs, student_id, None)
+        students.append(dict(student_id=student_id, **state))
+    result = dict(session_id=session_id, students=students)
     if not include_generation_scope:
         for student in result['students']:
             student.pop('can_generate')
@@ -196,7 +205,10 @@ def student_personal_report_exams(repositories, student_id: int, reports_dir: Pa
     return dict(student_id=student_id, sessions=items)
 
 
-def personal_render_context(repositories, session_id: int, *, student_id: int | None = None) -> dict:
+def personal_render_context(
+    repositories, session_id: int, *, student_id: int | None = None,
+    student_scope_id: int | None = None,
+) -> dict:
     from backend.reporting.analysis_report_exporter import load_session_regions
 
     root = infer_data_root(repositories.db_path)
@@ -204,6 +216,7 @@ def personal_render_context(repositories, session_id: int, *, student_id: int | 
         data=assemble_session_analysis(
             repositories, session_id, data_root=root, page_only=True,
             include_answer_evidence=student_id is not None, answer_student_id=student_id,
+            student_scope_id=student_scope_id,
         ),
         root=root,
         regions=load_session_regions(repositories, session_id, data_root=root),

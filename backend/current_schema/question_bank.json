@@ -7,8 +7,9 @@
     "CREATE TABLE data_versions (\n    domain  TEXT PRIMARY KEY,\n    version INTEGER NOT NULL DEFAULT 0\n)",
     "CREATE TABLE essay_task_hits (\n    record_id INTEGER NOT NULL REFERENCES essay_task_records(id) ON DELETE CASCADE,\n    term TEXT NOT NULL,\n    whole INTEGER NOT NULL,\n    labels TEXT NOT NULL,\n    PRIMARY KEY(record_id,term)\n)",
     "CREATE TABLE essay_task_records (\n    id INTEGER PRIMARY KEY,\n    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,\n    source_hash TEXT NOT NULL,\n    layout TEXT NOT NULL,\n    parts TEXT NOT NULL,\n    summary TEXT NOT NULL,\n    active INTEGER NOT NULL DEFAULT 1,\n    UNIQUE(question_id, source_hash, layout)\n)",
+    "CREATE TABLE evidence_link_groups (\n    group_id INTEGER PRIMARY KEY,\n    evidence_version_id TEXT NOT NULL REFERENCES question_solution_evidence_versions(evidence_version_id),\n    graph_release_id TEXT NOT NULL REFERENCES knowledge_graph_releases(release_id),\n    UNIQUE (evidence_version_id, graph_release_id)\n)",
     "CREATE TABLE evidence_link_release_sources (\n    evidence_version_id TEXT NOT NULL REFERENCES question_solution_evidence_versions(evidence_version_id),\n    question_id INTEGER NOT NULL REFERENCES questions(id),\n    graph_release_id TEXT NOT NULL REFERENCES knowledge_graph_releases(release_id),\n    source_release_id TEXT NOT NULL REFERENCES knowledge_graph_releases(release_id),\n    allowed_keys_json TEXT CHECK (allowed_keys_json IS NULL OR json_valid(allowed_keys_json)),\n    effective_only INTEGER NOT NULL CHECK (effective_only IN (0, 1)),\n    source_reference TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY (evidence_version_id, graph_release_id),\n    CHECK (graph_release_id <> source_release_id)\n)",
-    "CREATE TABLE evidence_point_knowledge_links (\n    evidence_version_id TEXT NOT NULL\n        REFERENCES question_solution_evidence_versions(evidence_version_id),\n    question_id         INTEGER NOT NULL\n        REFERENCES questions(id),\n    part_id             TEXT NOT NULL,\n    evidence_point_id   TEXT NOT NULL,\n    graph_release_id    TEXT NOT NULL\n        REFERENCES knowledge_graph_releases(release_id),\n    role                TEXT NOT NULL\n        CHECK (role IN ('direct', 'supporting_prerequisite')),\n    term_id             TEXT NOT NULL,\n    stable_key          TEXT,\n    resolution_status   TEXT NOT NULL\n        CHECK (resolution_status IN ('resolved', 'unresolved')),\n    weight              REAL NOT NULL DEFAULT 1.0,\n    source_kind         TEXT NOT NULL\n        CHECK (source_kind IN ('link_job', 'migrated_from_embedded', 'teacher')),\n    source_reference    TEXT NOT NULL DEFAULT '',\n    created_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    PRIMARY KEY (\n        evidence_version_id, evidence_point_id,\n        graph_release_id, role, term_id\n    )\n)",
+    "CREATE TABLE \"evidence_point_knowledge_links\" (\n    link_order INTEGER PRIMARY KEY,\n    group_id INTEGER NOT NULL REFERENCES evidence_link_groups(group_id),\n    question_id INTEGER NOT NULL REFERENCES questions(id),\n    part_id TEXT NOT NULL,\n    evidence_point_id TEXT NOT NULL,\n    role TEXT NOT NULL CHECK (role IN ('direct', 'supporting_prerequisite')),\n    term_id TEXT NOT NULL,\n    stable_key TEXT,\n    resolution_status TEXT NOT NULL CHECK (resolution_status IN ('resolved', 'unresolved')),\n    weight REAL NOT NULL DEFAULT 1.0,\n    source_kind TEXT NOT NULL CHECK (source_kind IN ('link_job', 'migrated_from_embedded', 'teacher')),\n    source_reference TEXT NOT NULL DEFAULT '',\n    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    UNIQUE (group_id, evidence_point_id, role, term_id)\n)",
     "CREATE TABLE fine_term_core_mapping_events (\n    event_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    mapping_id TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('suggested', 'confirmed', 'rejected', 'retired', 'restored')),\n    from_status TEXT\n        CHECK (\n            from_status IS NULL\n            OR from_status IN ('suggested', 'confirmed', 'rejected', 'retired')\n        ),\n    to_status TEXT NOT NULL\n        CHECK (to_status IN ('suggested', 'confirmed', 'rejected', 'retired')),\n    actor_kind TEXT NOT NULL\n        CHECK (actor_kind IN ('system', 'model', 'teacher', 'import')),\n    actor_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    expected_revision INTEGER NOT NULL CHECK (expected_revision >= 0),\n    resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(actor_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    UNIQUE(mapping_id, resulting_revision),\n    FOREIGN KEY(mapping_id) REFERENCES fine_term_core_mappings(mapping_id)\n        ON DELETE RESTRICT\n)",
     "CREATE TABLE fine_term_core_mappings (\n    mapping_id TEXT PRIMARY KEY,\n    fine_term_id TEXT NOT NULL,\n    stable_key TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'suggested'\n        CHECK (status IN ('suggested', 'confirmed', 'rejected', 'retired')),\n    source_kind TEXT NOT NULL\n        CHECK (source_kind IN ('builtin', 'synthetic', 'model', 'teacher', 'import')),\n    source_reference TEXT NOT NULL,\n    rationale TEXT NOT NULL,\n    model_name TEXT,\n    model_version TEXT,\n    decision_by TEXT,\n    decision_note TEXT,\n    decided_at TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), graph_release_id TEXT\n    REFERENCES knowledge_graph_releases(release_id), mapping_role TEXT NOT NULL DEFAULT 'primary'\n    CHECK (mapping_role IN ('primary', 'secondary', 'context_only')), disposition TEXT NOT NULL DEFAULT 'maps_to_core'\n    CHECK (disposition IN ('direct_core', 'maps_to_core', 'maps_to_many')),\n    CHECK (length(mapping_id) = 64),\n    CHECK (TRIM(fine_term_id) <> ''),\n    CHECK (TRIM(source_reference) <> ''),\n    CHECK (TRIM(rationale) <> ''),\n    CHECK (\n        source_kind <> 'model'\n        OR (\n            model_name IS NOT NULL AND TRIM(model_name) <> ''\n            AND model_version IS NOT NULL AND TRIM(model_version) <> ''\n        )\n    ),\n    CHECK (\n        (status = 'suggested' AND decision_by IS NULL AND decided_at IS NULL)\n        OR (\n            status <> 'suggested'\n            AND decision_by IS NOT NULL AND TRIM(decision_by) <> ''\n            AND decided_at IS NOT NULL\n        )\n    ),\n    UNIQUE(fine_term_id, stable_key),\n    FOREIGN KEY(stable_key) REFERENCES knowledge_tag_identities(stable_key)\n)",
     "CREATE TABLE grading_question_links (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            grading_session_id TEXT NOT NULL,\n            source_question_id TEXT NOT NULL,\n            bank_question_id INTEGER NOT NULL,\n            link_method TEXT NOT NULL,\n            confidence REAL NOT NULL DEFAULT 0.0\n                CHECK (confidence >= 0.0 AND confidence <= 1.0),\n            status TEXT NOT NULL DEFAULT 'suggested'\n                CHECK (status IN ('confirmed', 'suggested', 'rejected')),\n            evidence_json TEXT NOT NULL DEFAULT '{}',\n            reviewed_by TEXT,\n            reviewed_at TEXT,\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            UNIQUE(grading_session_id, source_question_id),\n            FOREIGN KEY(bank_question_id) REFERENCES questions(id)\n        )",
@@ -35,6 +36,7 @@
     "CREATE TABLE mastery_v2_rollout_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),\n    parameter_version TEXT,\n    evaluation_id TEXT,\n    actor_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    expected_revision INTEGER NOT NULL CHECK (expected_revision >= 1),\n    resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 2),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(actor_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    UNIQUE(resulting_revision)\n)",
     "CREATE TABLE mastery_v2_rollout_state (\n    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),\n    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),\n    active_parameter_version TEXT,\n    approved_evaluation_id TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    updated_by TEXT,\n    reason TEXT,\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (\n        (enabled = 0)\n        OR (\n            active_parameter_version IS NOT NULL\n            AND approved_evaluation_id IS NOT NULL\n            AND TRIM(COALESCE(updated_by, '')) <> ''\n            AND TRIM(COALESCE(reason, '')) <> ''\n        )\n    ),\n    FOREIGN KEY(active_parameter_version)\n        REFERENCES mastery_v2_parameter_versions(parameter_version),\n    FOREIGN KEY(approved_evaluation_id)\n        REFERENCES mastery_v2_evaluations(evaluation_id)\n)",
     "CREATE TABLE mastery_v2_spot_checks (\n    evaluation_id TEXT NOT NULL,\n    item_hash TEXT NOT NULL,\n    decision TEXT NOT NULL CHECK (decision IN ('accepted', 'rejected')),\n    teacher_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY(evaluation_id, item_hash),\n    CHECK (TRIM(teacher_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    FOREIGN KEY(evaluation_id, item_hash)\n        REFERENCES mastery_v2_evaluation_items(evaluation_id, item_hash)\n        ON DELETE CASCADE\n)",
+    "CREATE TABLE paper_delete_cleanup (\n    request_token TEXT PRIMARY KEY,\n    asset_paths_json TEXT CHECK (asset_paths_json IS NULL OR json_type(asset_paths_json) = 'array'),\n    question_ids_json TEXT CHECK (question_ids_json IS NULL OR json_type(question_ids_json) = 'array')\n)",
     "CREATE TABLE paper_permanent_delete_receipts (\n    request_token TEXT PRIMARY KEY,\n    request_fingerprint TEXT NOT NULL,\n    result_json TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n)",
     "CREATE TABLE paper_question_occurrences (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    paper_id INTEGER NOT NULL,\n    question_id INTEGER NOT NULL,\n    question_number TEXT NOT NULL,\n    match_kind TEXT NOT NULL DEFAULT 'exact'\n        CHECK (match_kind IN ('exact')),\n    signature TEXT NOT NULL DEFAULT '',\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    FOREIGN KEY(paper_id) REFERENCES papers(id),\n    FOREIGN KEY(question_id) REFERENCES questions(id)\n)",
     "CREATE TABLE paper_review_training_revisions (\n    scope TEXT NOT NULL,\n    occurred_us INTEGER NOT NULL,\n    revision INTEGER NOT NULL,\n    PRIMARY KEY(scope, occurred_us)\n) WITHOUT ROWID",
@@ -105,8 +107,9 @@
     "CREATE TABLE training_tasks (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            task_code TEXT NOT NULL UNIQUE,\n            created_by TEXT,\n            scope_json TEXT NOT NULL DEFAULT '{}',\n            exam_scope_json TEXT NOT NULL DEFAULT '{}',\n            diagnosis_snapshot_json TEXT NOT NULL DEFAULT '{}',\n            generation_config_json TEXT NOT NULL DEFAULT '{}',\n            warnings_json TEXT NOT NULL DEFAULT '[]',\n            status TEXT NOT NULL DEFAULT 'draft'\n                CHECK (status IN ('draft', 'ready', 'exporting', 'completed', 'cancelled', 'failed')),\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))\n        )",
     "CREATE TABLE training_variants (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            task_id INTEGER NOT NULL,\n            variant_key TEXT NOT NULL,\n            variant_type TEXT NOT NULL\n                CHECK (variant_type IN ('individual', 'group')),\n            grouping_reason_json TEXT NOT NULL DEFAULT '{}',\n            diagnosis_snapshot_json TEXT NOT NULL DEFAULT '{}',\n            shortages_json TEXT NOT NULL DEFAULT '[]',\n            warnings_json TEXT NOT NULL DEFAULT '[]',\n            status TEXT NOT NULL DEFAULT 'ready'\n                CHECK (status IN ('ready', 'exporting', 'completed', 'failed')),\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            UNIQUE(task_id, variant_key),\n            FOREIGN KEY(task_id) REFERENCES training_tasks(id)\n        )",
     "CREATE TABLE variant_students (\n            variant_id INTEGER NOT NULL,\n            student_id TEXT NOT NULL,\n            student_name_snapshot TEXT,\n            class_id_snapshot TEXT,\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            PRIMARY KEY(variant_id, student_id),\n            FOREIGN KEY(variant_id) REFERENCES training_variants(id)\n        )",
-    "CREATE VIEW effective_evidence_point_knowledge_links AS\nSELECT rowid AS link_order, evidence_version_id, question_id, part_id, evidence_point_id,\n       graph_release_id, role, term_id, stable_key, resolution_status, weight,\n       source_kind, source_reference, created_at\nFROM evidence_point_knowledge_links\nUNION ALL\nSELECT l.rowid, l.evidence_version_id, l.question_id, l.part_id, l.evidence_point_id,\n       s.graph_release_id, l.role, l.term_id, l.stable_key, l.resolution_status, l.weight,\n       l.source_kind, COALESCE(s.source_reference, l.source_reference), s.created_at\nFROM evidence_link_release_sources s\nJOIN evidence_point_knowledge_links l\n  ON l.evidence_version_id=s.evidence_version_id AND l.graph_release_id=s.source_release_id\nWHERE NOT EXISTS (\n    SELECT 1 FROM evidence_point_knowledge_links own\n    WHERE own.evidence_version_id=s.evidence_version_id AND own.graph_release_id=s.graph_release_id\n)\nAND (s.allowed_keys_json IS NULL OR l.stable_key IN (SELECT value FROM json_each(s.allowed_keys_json)))\nAND (s.effective_only=0 OR l.source_kind='link_job' OR NOT EXISTS (\n    SELECT 1 FROM evidence_point_knowledge_links preferred\n    WHERE preferred.evidence_version_id=l.evidence_version_id AND preferred.graph_release_id=l.graph_release_id\n      AND preferred.evidence_point_id=l.evidence_point_id AND preferred.source_kind='link_job'\n))",
+    "CREATE VIEW effective_evidence_point_knowledge_links AS\nSELECT * FROM own_evidence_point_knowledge_links\nUNION ALL\nSELECT l.link_order, s.evidence_version_id, l.question_id, l.part_id, l.evidence_point_id,\n       s.graph_release_id, l.role, l.term_id, l.stable_key, l.resolution_status, l.weight,\n       l.source_kind, COALESCE(s.source_reference, l.source_reference), s.created_at\nFROM evidence_link_release_sources s\nJOIN evidence_link_groups g ON g.evidence_version_id = s.evidence_version_id\n                           AND g.graph_release_id = s.source_release_id\nJOIN evidence_point_knowledge_links l ON l.group_id = g.group_id\nWHERE NOT EXISTS (\n    SELECT 1 FROM evidence_link_groups own JOIN evidence_point_knowledge_links member USING (group_id)\n    WHERE own.evidence_version_id = s.evidence_version_id AND own.graph_release_id = s.graph_release_id\n)\nAND (s.allowed_keys_json IS NULL OR l.stable_key IN (SELECT value FROM json_each(s.allowed_keys_json)))\nAND (s.effective_only = 0 OR l.source_kind = 'link_job' OR NOT EXISTS (\n    SELECT 1 FROM evidence_point_knowledge_links preferred\n    WHERE preferred.group_id = l.group_id AND preferred.evidence_point_id = l.evidence_point_id\n      AND preferred.source_kind = 'link_job'\n))",
     "CREATE VIEW knowledge_active_relations AS\nSELECT\n    relation.relation_id,\n    relation.source_key,\n    source_identity.display_name AS source_name,\n    relation.target_key,\n    target_identity.display_name AS target_name,\n    relation.relation_type,\n    relation.rationale,\n    relation.revision,\n    relation.updated_at\nFROM knowledge_relations relation\nJOIN knowledge_tag_identities source_identity\n  ON source_identity.stable_key = relation.source_key\nJOIN knowledge_tag_identities target_identity\n  ON target_identity.stable_key = relation.target_key\nJOIN knowledge_graph_releases current_release\n  ON current_release.release_id = relation.graph_release_id\n AND current_release.status = 'active'\nWHERE relation.status = 'confirmed'\n  AND source_identity.status = 'active'\n  AND target_identity.status = 'active'",
+    "CREATE VIEW own_evidence_point_knowledge_links AS\nSELECT l.link_order, g.evidence_version_id, l.question_id, l.part_id, l.evidence_point_id,\n       g.graph_release_id, l.role, l.term_id, l.stable_key, l.resolution_status, l.weight,\n       l.source_kind, l.source_reference, l.created_at\nFROM evidence_link_groups g JOIN evidence_point_knowledge_links l USING (group_id)",
     "CREATE VIEW paper_review_training_change AS\nSELECT mastery_volume_id AS volume, mastery_session_ids_json AS sessions, occurred_at\nFROM training_evidence_records WHERE 0",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('essay_tasks', 0)",
     "INSERT INTO \"data_versions\" (\"domain\", \"version\") VALUES ('materials', 0)",
@@ -134,9 +137,9 @@
     "CREATE TRIGGER dv_evidence_link_release_sources_del AFTER DELETE ON evidence_link_release_sources BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='materials';\nEND",
     "CREATE TRIGGER dv_evidence_link_release_sources_ins AFTER INSERT ON evidence_link_release_sources BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='materials';\nEND",
     "CREATE TRIGGER dv_evidence_link_release_sources_upd AFTER UPDATE ON evidence_link_release_sources BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='materials';\nEND",
-    "CREATE TRIGGER dv_evidence_point_knowledge_links_del AFTER DELETE ON evidence_point_knowledge_links FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_evidence_point_knowledge_links_ins AFTER INSERT ON evidence_point_knowledge_links FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
-    "CREATE TRIGGER dv_evidence_point_knowledge_links_upd AFTER UPDATE ON evidence_point_knowledge_links FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_evidence_point_knowledge_links_del AFTER DELETE ON evidence_point_knowledge_links BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_evidence_point_knowledge_links_ins AFTER INSERT ON evidence_point_knowledge_links BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_evidence_point_knowledge_links_upd AFTER UPDATE ON evidence_point_knowledge_links BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_fine_term_core_mapping_events_del AFTER DELETE ON fine_term_core_mapping_events FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_fine_term_core_mapping_events_ins AFTER INSERT ON fine_term_core_mapping_events FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_fine_term_core_mapping_events_upd AFTER UPDATE ON fine_term_core_mapping_events FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
@@ -449,11 +452,21 @@
     "CREATE TRIGGER essay_task_content_revision_update AFTER UPDATE OF content_revision,state ON question_content_revisions\nWHEN OLD.content_revision IS NOT NEW.content_revision OR OLD.state IS NOT NEW.state BEGIN\n    UPDATE essay_task_records SET active=0 WHERE question_id=NEW.question_id AND active=1;\nEND",
     "CREATE TRIGGER essay_task_insert AFTER INSERT ON essay_task_records BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='essay_tasks';\n    INSERT INTO question_versions(question_id,version) VALUES(NEW.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
     "CREATE TRIGGER essay_task_update AFTER UPDATE ON essay_task_records BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='essay_tasks';\n    INSERT INTO question_versions(question_id,version) VALUES(NEW.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
+    "CREATE TRIGGER evidence_link_groups_identity BEFORE UPDATE ON evidence_link_groups BEGIN\n    SELECT RAISE(ABORT, 'evidence link group is immutable');\nEND",
+    "CREATE TRIGGER evidence_link_groups_prune AFTER DELETE ON evidence_point_knowledge_links\nWHEN NOT EXISTS (SELECT 1 FROM evidence_point_knowledge_links WHERE group_id = OLD.group_id) BEGIN\n    DELETE FROM evidence_link_groups WHERE group_id = OLD.group_id;\nEND",
     "CREATE INDEX idx_authoring_assets_work\n    ON authoring_assets(work_id)",
     "CREATE INDEX idx_authoring_reviews_work\n    ON authoring_reviews(work_id, version_no)",
     "CREATE INDEX idx_authoring_works_kind_updated\n    ON authoring_works(kind, is_deleted, updated_at DESC)",
-    "CREATE INDEX idx_epkl_question\n    ON evidence_point_knowledge_links (question_id, graph_release_id)",
-    "CREATE INDEX idx_epkl_stable_key\n    ON evidence_point_knowledge_links (stable_key, graph_release_id)",
+    "CREATE INDEX idx_authoring_works_source_question ON authoring_works(source_question_id)",
+    "CREATE INDEX idx_criterion_backfill_items_question ON training_criterion_backfill_items(question_id)",
+    "CREATE INDEX idx_criterion_backfill_items_version ON training_criterion_backfill_items(version_id)",
+    "CREATE INDEX idx_criterion_events_question ON training_criterion_events(question_id)",
+    "CREATE INDEX idx_criterion_events_version ON training_criterion_events(version_id)",
+    "CREATE INDEX idx_criterion_heads_approved_version ON training_criterion_heads(approved_version_id)",
+    "CREATE INDEX idx_criterion_heads_current_version ON training_criterion_heads(current_version_id)",
+    "CREATE INDEX idx_document_publications_paper ON question_document_publications(paper_id)",
+    "CREATE INDEX idx_epkl_question ON evidence_point_knowledge_links(question_id, group_id)",
+    "CREATE INDEX idx_epkl_stable_key ON evidence_point_knowledge_links(stable_key, group_id)",
     "CREATE UNIQUE INDEX idx_essay_task_current ON essay_task_records(question_id) WHERE active=1",
     "CREATE INDEX idx_essay_task_lookup ON essay_task_hits(term,whole,record_id)",
     "CREATE INDEX idx_fine_term_core_mapping_events\nON fine_term_core_mapping_events(mapping_id, resulting_revision)",
@@ -494,6 +507,7 @@
     "CREATE INDEX idx_personalized_paper_draft_student\nON personalized_paper_instances(draft_id, student_id, series_version)",
     "CREATE INDEX idx_personalized_paper_page_instance\nON personalized_paper_pages(paper_instance_id, page_number)",
     "CREATE INDEX idx_personalized_paper_status\nON personalized_paper_instances(status, updated_at, paper_instance_id)",
+    "CREATE INDEX idx_question_analysis_items_question ON question_analysis_items(question_id)",
     "CREATE INDEX idx_question_analysis_items_status\nON question_analysis_items(tag_status, criteria_status)",
     "CREATE INDEX idx_question_analysis_requests_operation\nON question_analysis_requests(operation_id, created_at, request_id)",
     "CREATE INDEX idx_question_content_index_key\n    ON question_content_index(content_key)",
@@ -519,6 +533,8 @@
     "CREATE INDEX idx_release_link_sources_question ON evidence_link_release_sources(question_id)",
     "CREATE INDEX idx_solution_evidence_question\nON question_solution_evidence_versions(\n    question_id, status, source_content_hash, created_at\n)",
     "CREATE INDEX idx_taxonomy_review_applications_operation\nON taxonomy_review_applications(operation_id, write_status, undo_status)",
+    "CREATE INDEX idx_taxonomy_review_applications_question ON taxonomy_review_applications(question_id)",
+    "CREATE INDEX idx_taxonomy_review_applications_tag ON taxonomy_review_applications(question_tag_id)",
     "CREATE INDEX idx_training_assessment_attempt_run\nON training_assessment_attempts(run_id, attempt_number)",
     "CREATE INDEX idx_training_assessment_event_run\nON training_assessment_events(run_id, created_at)",
     "CREATE INDEX idx_training_assessment_submission\nON training_assessment_runs(submission_id, submission_revision, status)",
@@ -566,9 +582,9 @@
     "CREATE TRIGGER qv_evidence_link_release_sources_del AFTER DELETE ON evidence_link_release_sources BEGIN\n    INSERT INTO question_versions(question_id,version) VALUES(OLD.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
     "CREATE TRIGGER qv_evidence_link_release_sources_ins AFTER INSERT ON evidence_link_release_sources BEGIN\n    INSERT INTO question_versions(question_id,version) VALUES(NEW.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
     "CREATE TRIGGER qv_evidence_link_release_sources_upd AFTER UPDATE ON evidence_link_release_sources BEGIN\n    INSERT INTO question_versions(question_id,version) VALUES(OLD.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\n    INSERT INTO question_versions(question_id,version) VALUES(NEW.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
-    "CREATE TRIGGER qv_evidence_point_knowledge_links_del AFTER DELETE ON evidence_point_knowledge_links FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_evidence_point_knowledge_links_ins AFTER INSERT ON evidence_point_knowledge_links FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
-    "CREATE TRIGGER qv_evidence_point_knowledge_links_upd AFTER UPDATE ON evidence_point_knowledge_links FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.question_id, 1 WHERE OLD.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.question_id, 1 WHERE NEW.question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
+    "CREATE TRIGGER qv_evidence_point_knowledge_links_del AFTER DELETE ON evidence_point_knowledge_links BEGIN\n    INSERT INTO question_versions(question_id, version) VALUES (OLD.question_id, 1)\n    ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
+    "CREATE TRIGGER qv_evidence_point_knowledge_links_ins AFTER INSERT ON evidence_point_knowledge_links BEGIN\n    INSERT INTO question_versions(question_id, version) VALUES (NEW.question_id, 1)\n    ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
+    "CREATE TRIGGER qv_evidence_point_knowledge_links_upd AFTER UPDATE ON evidence_point_knowledge_links BEGIN\n    INSERT INTO question_versions(question_id, version) VALUES (OLD.question_id, 1)\n    ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions(question_id, version) VALUES (NEW.question_id, 1)\n    ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_grading_question_links_del AFTER DELETE ON grading_question_links FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.bank_question_id, 1 WHERE OLD.bank_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_grading_question_links_ins AFTER INSERT ON grading_question_links FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.bank_question_id, 1 WHERE NEW.bank_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_grading_question_links_upd AFTER UPDATE ON grading_question_links FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.bank_question_id, 1 WHERE OLD.bank_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.bank_question_id, 1 WHERE NEW.bank_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
@@ -911,6 +927,14 @@
     [
       "066_essay_tasks",
       "d54ef59616ef41d4c9aac5df0851091d"
+    ],
+    [
+      "067_compact_evidence_link_groups",
+      "c753468370b10b1ee24451b475889548"
+    ],
+    [
+      "068_paper_delete_cleanup",
+      "701a712a7faf0af310e0e8b2c1f4826f"
     ]
   ],
   "schema": {
@@ -932,13 +956,53 @@
       ],
       [
         "index",
+        "idx_authoring_works_source_question",
+        "create index idx_authoring_works_source_question on authoring_works(source_question_id)"
+      ],
+      [
+        "index",
+        "idx_criterion_backfill_items_question",
+        "create index idx_criterion_backfill_items_question on training_criterion_backfill_items(question_id)"
+      ],
+      [
+        "index",
+        "idx_criterion_backfill_items_version",
+        "create index idx_criterion_backfill_items_version on training_criterion_backfill_items(version_id)"
+      ],
+      [
+        "index",
+        "idx_criterion_events_question",
+        "create index idx_criterion_events_question on training_criterion_events(question_id)"
+      ],
+      [
+        "index",
+        "idx_criterion_events_version",
+        "create index idx_criterion_events_version on training_criterion_events(version_id)"
+      ],
+      [
+        "index",
+        "idx_criterion_heads_approved_version",
+        "create index idx_criterion_heads_approved_version on training_criterion_heads(approved_version_id)"
+      ],
+      [
+        "index",
+        "idx_criterion_heads_current_version",
+        "create index idx_criterion_heads_current_version on training_criterion_heads(current_version_id)"
+      ],
+      [
+        "index",
+        "idx_document_publications_paper",
+        "create index idx_document_publications_paper on question_document_publications(paper_id)"
+      ],
+      [
+        "index",
         "idx_epkl_question",
-        "create index idx_epkl_question on evidence_point_knowledge_links (question_id, graph_release_id)"
+        "create index idx_epkl_question on evidence_point_knowledge_links(question_id, group_id)"
       ],
       [
         "index",
         "idx_epkl_stable_key",
-        "create index idx_epkl_stable_key on evidence_point_knowledge_links (stable_key, graph_release_id)"
+        "create index idx_epkl_stable_key on evidence_point_knowledge_links(stable_key, group_id)"
       ],
       [
         "index",
@@ -1142,6 +1206,11 @@
       ],
       [
         "index",
+        "idx_question_analysis_items_question",
+        "create index idx_question_analysis_items_question on question_analysis_items(question_id)"
+      ],
+      [
+        "index",
         "idx_question_analysis_items_status",
         "create index idx_question_analysis_items_status on question_analysis_items(tag_status, criteria_status)"
       ],
@@ -1264,6 +1333,16 @@
         "index",
         "idx_taxonomy_review_applications_operation",
         "create index idx_taxonomy_review_applications_operation on taxonomy_review_applications(operation_id, write_status, undo_status)"
+      ],
+      [
+        "index",
+        "idx_taxonomy_review_applications_question",
+        "create index idx_taxonomy_review_applications_question on taxonomy_review_applications(question_id)"
+      ],
+      [
+        "index",
+        "idx_taxonomy_review_applications_tag",
+        "create index idx_taxonomy_review_applications_tag on taxonomy_review_applications(question_tag_id)"
       ],
       [
         "index",
@@ -1508,17 +1587,17 @@
       [
         "trigger",
         "dv_evidence_point_knowledge_links_del",
-        "create trigger dv_evidence_point_knowledge_links_del after delete on evidence_point_knowledge_links for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+        "create trigger dv_evidence_point_knowledge_links_del after delete on evidence_point_knowledge_links begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
       [
         "trigger",
         "dv_evidence_point_knowledge_links_ins",
-        "create trigger dv_evidence_point_knowledge_links_ins after insert on evidence_point_knowledge_links for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+        "create trigger dv_evidence_point_knowledge_links_ins after insert on evidence_point_knowledge_links begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
       [
         "trigger",
         "dv_evidence_point_knowledge_links_upd",
-        "create trigger dv_evidence_point_knowledge_links_upd after update on evidence_point_knowledge_links for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+        "create trigger dv_evidence_point_knowledge_links_upd after update on evidence_point_knowledge_links begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
       [
         "trigger",
@@ -3082,6 +3161,16 @@
       ],
       [
         "trigger",
+        "evidence_link_groups_identity",
+        "create trigger evidence_link_groups_identity before update on evidence_link_groups begin select raise(abort, 'evidence link group is immutable'); end"
+      ],
+      [
+        "trigger",
+        "evidence_link_groups_prune",
+        "create trigger evidence_link_groups_prune after delete on evidence_point_knowledge_links when not exists (select 1 from evidence_point_knowledge_links where group_id = old.group_id) begin delete from evidence_link_groups where group_id = old.group_id; end"
+      ],
+      [
+        "trigger",
         "paper_review_parent_delete",
         "create trigger paper_review_parent_delete after delete on knowledge_graph_release_relations when old.relation_type='parent' begin update data_versions set version=version+1 where domain='paper_review_parents'; end"
       ],
@@ -3168,17 +3257,17 @@
       [
         "trigger",
         "qv_evidence_point_knowledge_links_del",
-        "create trigger qv_evidence_point_knowledge_links_del after delete on evidence_point_knowledge_links for each row begin insert into question_versions (question_id, version) select old.question_id, 1 where old.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
+        "create trigger qv_evidence_point_knowledge_links_del after delete on evidence_point_knowledge_links begin insert into question_versions(question_id, version) values (old.question_id, 1) on conflict(question_id) do update set version = version + 1; end"
       ],
       [
         "trigger",
         "qv_evidence_point_knowledge_links_ins",
-        "create trigger qv_evidence_point_knowledge_links_ins after insert on evidence_point_knowledge_links for each row begin insert into question_versions (question_id, version) select new.question_id, 1 where new.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
+        "create trigger qv_evidence_point_knowledge_links_ins after insert on evidence_point_knowledge_links begin insert into question_versions(question_id, version) values (new.question_id, 1) on conflict(question_id) do update set version = version + 1; end"
       ],
       [
         "trigger",
         "qv_evidence_point_knowledge_links_upd",
-        "create trigger qv_evidence_point_knowledge_links_upd after update on evidence_point_knowledge_links for each row begin insert into question_versions (question_id, version) select old.question_id, 1 where old.question_id is not null and true on conflict(question_id) do update set version = version + 1; insert into question_versions (question_id, version) select new.question_id, 1 where new.question_id is not null and true on conflict(question_id) do update set version = version + 1; end"
+        "create trigger qv_evidence_point_knowledge_links_upd after update on evidence_point_knowledge_links begin insert into question_versions(question_id, version) values (old.question_id, 1) on conflict(question_id) do update set version = version + 1; insert into question_versions(question_id, version) values (new.question_id, 1) on conflict(question_id) do update set version = version + 1; end"
       ],
       [
         "trigger",
@@ -4036,6 +4125,57 @@
           ]
         ]
       },
+      "evidence_link_groups": {
+        "checks": [],
+        "columns": {
+          "evidence_version_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "graph_release_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "group_id": [
+            "integer",
+            0,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "knowledge_graph_releases",
+            "graph_release_id",
+            "release_id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_solution_evidence_versions",
+            "evidence_version_id",
+            "evidence_version_id",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "evidence_version_id",
+              "graph_release_id"
+            ],
+            0
+          ]
+        ]
+      },
       "evidence_link_release_sources": {
         "checks": [
           "allowed_keys_json is null or json_valid(allowed_keys_json)",
@@ -4158,21 +4298,21 @@
             "text",
             1,
             "none",
-            2,
+            0,
             0
           ],
-          "evidence_version_id": [
-            "text",
+          "group_id": [
+            "integer",
             1,
             "none",
-            1,
+            0,
             0
           ],
-          "graph_release_id": [
-            "text",
-            1,
+          "link_order": [
+            "integer",
+            0,
             "none",
-            3,
+            1,
             0
           ],
           "part_id": [
@@ -4200,7 +4340,7 @@
             "text",
             1,
             "none",
-            4,
+            0,
             0
           ],
           "source_kind": [
@@ -4228,7 +4368,7 @@
             "text",
             1,
             "none",
-            5,
+            0,
             0
           ],
           "weight": [
@@ -4241,16 +4381,9 @@
         },
         "foreign_keys": [
           [
-            "knowledge_graph_releases",
-            "graph_release_id",
-            "release_id",
-            "NO ACTION",
-            "NO ACTION"
-          ],
-          [
-            "question_solution_evidence_versions",
-            "evidence_version_id",
-            "evidence_version_id",
+            "evidence_link_groups",
+            "group_id",
+            "group_id",
             "NO ACTION",
             "NO ACTION"
           ],
@@ -4265,9 +4398,8 @@
         "unique_constraints": [
           [
             [
-              "evidence_version_id",
+              "group_id",
               "evidence_point_id",
-              "graph_release_id",
               "role",
               "term_id"
             ],
@@ -7056,6 +7188,44 @@
             [
               "evaluation_id",
               "item_hash"
+            ],
+            0
+          ]
+        ]
+      },
+      "paper_delete_cleanup": {
+        "checks": [
+          "asset_paths_json is null or json_type(asset_paths_json) = 'array'",
+          "question_ids_json is null or json_type(question_ids_json) = 'array'"
+        ],
+        "columns": {
+          "asset_paths_json": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "question_ids_json": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "request_token": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [],
+        "unique_constraints": [
+          [
+            [
+              "request_token"
             ],
             0
           ]

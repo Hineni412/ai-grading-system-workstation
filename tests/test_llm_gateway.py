@@ -259,8 +259,11 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
     from fastapi.testclient import TestClient
     from openai import OpenAI
     from backend.llm.external_assistant import AssistantTasks, create_assistant_app
+    from tools.assistant_image_maintenance import maintain_assistant_images
 
-    broker = create_assistant_app(tmp_path / "TEST-assistant", wait_seconds=10)
+    assistant_data = tmp_path / "assistant-data"
+    task_root = assistant_data / "assistant_tasks"
+    broker = create_assistant_app(task_root, wait_seconds=10)
     with TestClient(broker) as local, ThreadPoolExecutor(max_workers=1) as pool:
         sent = []
         def forward(request):
@@ -287,14 +290,85 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
             assert local.post(f"/tasks/{task_id}/reply", json=body).json()["already_received"] is True
             assert local.post(f"/tasks/{task_id}/reply", json={**body, "result": {"tags": []}}).status_code == 409
             assert json.loads(_gateway().responses(**request_args).output_text) == body["result"]
-            reopened = AssistantTasks(tmp_path / "TEST-assistant")
+            reopened = AssistantTasks(task_root)
             assert reopened.read(task_id)["executor_model"] == "TEST-model"
-            assert len(list((tmp_path / "TEST-assistant").glob("*/state.json"))) == 1
+            assert len(list(task_root.glob("*/state.json"))) == 1
             assert local.post("/assistant/v1/responses", headers={"x-ai-grading-request-id": "TEST-one-logical-request"},
                               json={"input": "changed"}).status_code == 409
             stopped = reopened.prepare("chat", {"model": "local", "messages": []}, "TEST-stopped")
             reopened.abandon(stopped, "expired")
             assert local.post(f"/tasks/{stopped}/reply", json=body).status_code == 409
+
+            import base64
+            import hashlib
+            from io import BytesIO
+            from random import Random
+
+            from PIL import Image
+            from fastapi import HTTPException
+            from backend.llm.external_assistant import _CHUNK_CHARS
+
+            buffer = BytesIO()
+            with Image.frombytes("RGB", (192, 160), Random(12).randbytes(192 * 160 * 3)) as image:
+                image.save(buffer, format="PNG")
+            image_bytes = buffer.getvalue()
+            prompt = {
+                "model": "TEST-模型",
+                "input": "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii"),
+                "metadata": {"notes": [None, False, -0.0, '多行\n"批语"']},
+            }
+            legacy_hash = hashlib.sha256(
+                b"responses" + json.dumps(prompt, sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            ).hexdigest()
+            shared = []
+            legacy_tasks = []
+            for request_id in ("TEST-image-a", "TEST-image-b"):
+                image_task = reopened.prepare("responses", prompt, request_id)
+                state = reopened.read(image_task)
+                assert state["input_fingerprint"] == legacy_hash
+                assert reopened.prepare("responses", dict(reversed(list(prompt.items()))), request_id) == image_task
+                prompt_path = Path(state["prompt_file"])
+                reference = json.loads(prompt_path.read_bytes())["input"]["local_image"]
+                shared.append((prompt_path.parent / reference).resolve(strict=True))
+                legacy_tasks.append((request_id, image_task, prompt_path))
+            assert shared[0] == shared[1] and shared[0].read_bytes() == image_bytes
+            invalid = {**prompt, "input": prompt["input"][:-1] + "!"}
+            with pytest.raises(HTTPException) as error:
+                reopened.prepare("responses", invalid, "TEST-invalid-image")
+            assert error.value.status_code == 422
+            assert list(shared[0].parent.iterdir()) == [shared[0]]
+
+            # Legacy strict base64 accepts extra trailing padding after a full quartet.
+            boundary_bytes = b"test" * (_CHUNK_CHARS * 3 // 16)
+            padded = base64.b64encode(boundary_bytes).decode("ascii") + "===="
+            padded_task = reopened.prepare("responses", {"input": "data:image/png;base64," + padded}, "TEST-padded-image")
+            saved_prompt = Path(reopened.read(padded_task)["prompt_file"])
+            saved_image = json.loads(saved_prompt.read_bytes())["input"]["local_image"]
+            assert (saved_prompt.parent / saved_image).read_bytes() == boundary_bytes
+
+            # Simulate archived tasks from before the broker shared its images.
+            legacy_prompt = json.dumps({**prompt, "input": {"local_image": "page.png"}}, ensure_ascii=False).encode()
+            legacy_states = {}
+            for _, image_task, prompt_path in legacy_tasks:
+                reopened.reply(image_task, body["result"], body["model"])
+                prompt_path.write_bytes(legacy_prompt)
+                (prompt_path.parent / "page.png").write_bytes(image_bytes)
+                legacy_states[image_task] = (prompt_path.parent / "state.json").read_bytes()
+            shared[0].unlink()
+            backup = {"apply": True, "backup_name": "TEST-assistant.zip"}
+            assert maintain_assistant_images(assistant_data)["image_bytes_saved"] == len(image_bytes)
+            assert maintain_assistant_images(assistant_data, **backup)["image_bytes_saved"] == len(image_bytes)
+            assert maintain_assistant_images(assistant_data, **backup)["image_bytes_saved"] == 0
+            for request_id, image_task, prompt_path in legacy_tasks:
+                assert not (prompt_path.parent / "page.png").exists()
+                reference = json.loads(prompt_path.read_bytes())["input"]["local_image"]
+                assert (prompt_path.parent / reference).read_bytes() == image_bytes
+                assert reopened.prepare("responses", prompt, request_id) == image_task
+                assert (prompt_path.parent / "state.json").read_bytes() == legacy_states[image_task]
+            assert maintain_assistant_images(assistant_data, restore=True, **backup)["status"] == "restored"
+            for _, _, prompt_path in legacy_tasks:
+                assert prompt_path.read_bytes() == legacy_prompt
+                assert (prompt_path.parent / "page.png").read_bytes() == image_bytes
 
 
 def llm_transport__transport():
@@ -456,6 +530,8 @@ def test_repository_check_rejects_private_files_outside_user_data(monkeypatch, c
         'question_bank/question_bank.db-wal', 'temporary/export.sqlite3.bak',
         'backups/private.zip', 'output/TEST-report.html', 'runtime/python/python.exe',
         'frontend/dist/index.html', 'scratch/private\nexam.json',
+        '.audit/TEST-transcript.jsonl', '.ryugi/TEST-note.md', '.tmp/TEST-return.json',
+        'analysis_outputs/TEST-answer.json', 'retag_run/TEST-labels.json',
     ]
     paths = [
         *blocked, 'backend/repositories/db_manager.py', 'docs/security/SECURITY.md',

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from backend.schema_migrations import SchemaVersionError, inspect_schema_version
 
-from .archive import OpsArchiveInspection, OpsArchiveInvalid
+from .archive import ArchiveReader, OpsArchiveInspection, OpsArchiveInvalid, open_zip
 
 DATABASE_MEMBERS = {
     "user_data/databases/grading_system.db": "grading",
@@ -40,7 +40,9 @@ def validate_database_file(
     target: str,
     *,
     migrations_dir: Path | None = None,
+    standalone_snapshot: bool = False,
 ) -> None:
+    """Validate a live database or a sealed snapshot owned by this operation."""
     required = REQUIRED_TABLES.get(str(target))
     if required is None:
         raise OpsDatabaseInvalid("unknown database target")
@@ -48,6 +50,11 @@ def validate_database_file(
     if not candidate.is_file() or candidate.is_symlink():
         raise OpsDatabaseInvalid("database candidate is missing")
     uri = candidate.resolve().as_uri() + "?mode=ro"
+    if standalone_snapshot:
+        _reject_database_companions(((candidate, target),))
+        # A sealed snapshot cannot change during inspection. Immutable reads
+        # avoid creating WAL/SHM files even if the snapshot has a WAL header.
+        uri += "&immutable=1"
     try:
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             tables = {
@@ -56,23 +63,22 @@ def validate_database_file(
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 )
             }
-    except (sqlite3.DatabaseError, OSError) as exc:
-        raise OpsDatabaseInvalid("database candidate is invalid") from exc
-    if not required <= tables:
-        raise OpsDatabaseInvalid("database candidate schema is incompatible")
-    try:
-        inspect_schema_version(
-            str(target),
-            candidate,
-            migrations_dir=migrations_dir,
-            force_full_check=True,
-        )
+            if not required <= tables:
+                raise OpsDatabaseInvalid("database candidate schema is incompatible")
+            inspect_schema_version(
+                str(target),
+                candidate,
+                migrations_dir=migrations_dir,
+                connection=connection,
+            )
     except SchemaVersionError as exc:
         raise OpsDatabaseInvalid(str(exc)) from exc
+    except (sqlite3.DatabaseError, OSError) as exc:
+        raise OpsDatabaseInvalid("database candidate is invalid") from exc
 
 
 def validate_archive_databases(
-    archive_path: Path,
+    archive_path: Path | ArchiveReader,
     inspection: OpsArchiveInspection,
     *,
     require_all: bool = False,
@@ -108,7 +114,7 @@ def validate_archive_databases(
     if not selected:
         return
     try:
-        with zipfile.ZipFile(archive_path, "r") as archive:
+        with open_zip(archive_path) as archive:
             from contextlib import ExitStack as _StorageExitStack
             from pathlib import Path as _StoragePath
             from backend.files.storage_ledger import track_storage_files
@@ -125,6 +131,7 @@ def validate_archive_databases(
                         validate_database_file(
                             candidate,
                             target,
+                            standalone_snapshot=True,
                             migrations_dir=(
                                 Path(migration_dirs[target])
                                 if migration_dirs is not None
@@ -144,6 +151,7 @@ def validate_staged_databases(
     migration_dirs: Mapping[str, Path] | None = None,
 ) -> None:
     root = Path(staging_root)
+    selected: list[tuple[Path, str]] = []
     for candidate in root.rglob("*"):
         if not candidate.is_file():
             continue
@@ -153,10 +161,13 @@ def validate_staged_databases(
         target = DATABASE_MEMBERS.get(normalized)
         if target is None:
             raise OpsArchiveInvalid("unexpected_database_candidate")
+        selected.append((candidate, target))
+    for candidate, target in selected:
         try:
-            _validate_standalone_copy(
+            validate_database_file(
                 candidate,
                 target,
+                standalone_snapshot=True,
                 migrations_dir=(
                     Path(migration_dirs[target])
                     if migration_dirs is not None and target in migration_dirs
@@ -211,10 +222,7 @@ def validate_live_databases(
 
 
 def _validate_standalone_copy(path: Path, target: str, *, migrations_dir: Path | None = None) -> None:
-    # Even mode=ro can create empty WAL/SHM files for a WAL-header database.
-    # Staged files are complete archive members; offline live files have
-    # already passed the no-companion gate. Do not add validation artifacts
-    # to either the overlay plan or an untouched live database.
+    # Keep immutable reads confined to a snapshot owned by this operation.
     if not path.is_file() or path.is_symlink():
         raise OpsDatabaseInvalid("database candidate is missing")
     from contextlib import ExitStack as _StorageExitStack
@@ -225,13 +233,16 @@ def _validate_standalone_copy(path: Path, target: str, *, migrations_dir: Path |
             _storage_lifecycle_224.enter_context(track_storage_files(_StoragePath(raw)))
             candidate = Path(raw) / f"{target}.db"
             shutil.copyfile(path, candidate)
-            validate_database_file(candidate, target, migrations_dir=migrations_dir)
+            validate_database_file(
+                candidate, target, migrations_dir=migrations_dir, standalone_snapshot=True,
+            )
 
 
 def _reject_database_companions(targets: tuple[tuple[Path, str], ...]) -> None:
     for path, _target in targets:
         for suffix in ("-wal", "-shm", "-journal"):
-            if Path(f"{path}{suffix}").exists():
+            companion = Path(f"{path}{suffix}")
+            if companion.exists() or companion.is_symlink():
                 raise OpsDatabaseInvalid("database companion file is present")
 
 

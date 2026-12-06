@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
+import QuestionBasketButton from './QuestionBasketButton.vue'
 import { computed, ref, watch } from 'vue'
 
 import {
@@ -13,8 +14,9 @@ import { useAssemblyStore } from '../../stores/assembly'
 import AppDialog from '../design-system/AppDialog.vue'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import ChapterExamStageDots from './ChapterExamStageDots.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
-import { examTargetKind, examTargetName, type ChapterExamTypicalCard } from './chapterExamTypical'
+import { examTargetKind, examTargetName, typicalQuestionStages, type ChapterExamTypicalCard } from './chapterExamTypical'
 
 const props = defineProps<{
   cards: ChapterExamTypicalCard[]
@@ -185,7 +187,10 @@ function onOpenChange(open: boolean): void {
       />
     </div>
     <template v-if="card && pick" #footer>
-      <span v-if="question" class="cep-tv-source">{{ question.paper_title || '未命名试卷' }} · 第 {{ question.question_number || question.id }} 题</span>
+      <span v-if="question" class="cep-tv-source">
+        <ChapterExamStageDots :stages="typicalQuestionStages(card.row, pick)" source />
+        {{ question.paper_title || '未命名试卷' }} · 第 {{ question.question_number || question.id }} 题
+      </span>
       <div class="cep-tv-actions">
         <QuestionAnswerPreview
           v-if="detail?.id === pick.question_id"
@@ -196,7 +201,7 @@ function onOpenChange(open: boolean): void {
         />
         <AppButton v-else-if="question && detailState === 'error'" size="small" variant="ghost" @click="retry">重试读取答案</AppButton>
         <span v-else-if="question && detailState === 'loading'" role="status">正在读取答案…</span>
-        <AppButton type="button" size="small" variant="secondary" @click="toggleBasket">{{ inBasket ? '移出试卷篮' : '加入试卷篮' }}</AppButton>
+        <QuestionBasketButton size="small" variant="secondary" :pressed="inBasket" @click="toggleBasket" />
       </div>
       <div class="cep-key-hints cep-tv-hint">
         <span><kbd>A</kbd> <kbd>D</kbd> 切换{{ examTargetKind(card.row) }}</span>

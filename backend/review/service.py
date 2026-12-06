@@ -680,15 +680,48 @@ class ReviewApplicationService:
         *,
         manual_context: dict[str, Any] | None = None,
     ) -> dict[str, int]:
-        """Count the same AI-review items as list_questions without question models."""
-        items = self.list_items(
-            session_id,
-            session,
-            scope="ai_review",
-            manual_context=manual_context,
-            include_evidence=False,
-        )
-        return {"question_count": len({item.question_id for item in items}), "item_count": len(items)}
+        """Count scored items using the review queue's rubric and status rules."""
+        rubric = _load_review_rubric(session, self.db)
+        if combined_scoring_groups(rubric):
+            items = self.list_items(session_id, session, scope="ai_review", manual_context=manual_context,
+                                    include_evidence=False)
+            return {"question_count": len({item.question_id for item in items}), "item_count": len(items)}
+
+        score_map, catalog, current_ids, question_types = _load_scoring_item_map(rubric)
+        rows = self.db.reviews.iter_ai_review_count_rows(session_id)
+        counts: Counter[str] = Counter()
+        if manual_context is None:
+            for row in rows:
+                question_id = str(row.get("question_id") or "").strip()
+                if _scored_row_needs_ai_review(row, question_id, question_types):
+                    counts[question_id] += 1
+        else:
+            paper_counts = Counter(int(paper["student_id"]) for paper in manual_context.get("papers", [])
+                                   if isinstance(paper, dict) and paper.get("student_id") is not None)
+            batch_id = str(manual_context.get("scan_batch_id") or "").strip()
+            locked = {(int(lock["student_id"]), str(lock["question_id"]))
+                      for lock in self.db.reviews.list_teacher_score_locks(session_id, batch_id)}
+            needs_review: dict[tuple[int, str], bool] = {}
+            normalized_ids: dict[str, str | None] = {}
+            for row in rows:
+                student_id = int(row.get("student_id") or 0)
+                if student_id <= 0 or student_id not in paper_counts:
+                    continue
+                stored_id = str(row.get("question_id") or "").strip()
+                if stored_id not in normalized_ids:
+                    normalized_ids[stored_id] = _current_scoring_item_id(stored_id, score_map, catalog, current_ids)
+                question_id = normalized_ids[stored_id]
+                if question_id is None or (student_id, question_id) in locked:
+                    continue
+                key = (student_id, question_id)
+                # The review queue marks duplicate results for a scoring item as failed.
+                needs_review[key] = key not in needs_review and _scored_row_needs_ai_review(
+                    row, stored_id, question_types,
+                )
+            for (student_id, question_id), pending in needs_review.items():
+                if pending:
+                    counts[question_id] += paper_counts[student_id]
+        return {"question_count": len(counts), "item_count": counts.total()}
 
     def list_questions(
         self,
@@ -1480,6 +1513,15 @@ def _compact_review_metadata(raw_json: Any, question_id: str) -> dict[str, bool]
             for key in ("need_review", "needs_human_review", "alternative_solution_detected")}
 
 
+def _scored_row_needs_ai_review(
+    row: dict[str, Any], question_id: str, question_types: dict[str, str | None],
+) -> bool:
+    if not question_id or int(row.get("detail_id") or 0) <= 0 or int(row.get("student_id") or 0) <= 0:
+        return False
+    flags = _compact_review_metadata(row.get("raw_json"), question_id)
+    return _row_needs_ai_review(row, question_types.get(question_id), flags)
+
+
 def _row_needs_ai_review(row: dict[str, Any], question_type: str | None, metadata: dict[str, Any]) -> bool:
     return _is_substantive_review_reason(
         str(row.get("deduction_reason") or ""),
@@ -1527,6 +1569,7 @@ def _detail_metadata_for_qid(raw_json: dict[str, Any], question_id: str) -> dict
             "needs_human_review",
             "review_reason",
             "recognized_answer",
+            "raw_answer",
             "observed_answer",
             "answer_state",
             "answer_evidence",

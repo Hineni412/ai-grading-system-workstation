@@ -49,10 +49,12 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "question_frequency_cache",
         "question_fingerprints",
         "paper_permanent_delete_receipts",
+        "paper_delete_cleanup",  # Background cleanup bookkeeping.
         "schema_migrations",
         "data_versions",
         # question_versions 由 qv_/qvg_ 触发器维护，自身不再受 dv_ 跟踪。
         "question_versions",
+        "evidence_link_groups",  # Immutable keys. Physical links carry the material versions.
         "essay_task_records",  # Carries its own version, independently of grading materials.
         "essay_task_hits",  # Derived in the same transaction as essay_task_records.
         "paper_review_training_revisions",  # Written by the source training evidence triggers.

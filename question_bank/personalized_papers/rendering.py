@@ -17,10 +17,8 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-import cv2
-import fitz
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -29,6 +27,9 @@ from docx.oxml.ns import qn
 from docx.shared import Mm, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from PIL import Image
+
+if TYPE_CHECKING:
+    import fitz
 
 from question_bank.document_pipeline import (
     SharedWordQuestionRenderer,
@@ -393,12 +394,17 @@ def render_review_docx(
 
 
 def _footer_qr_rect(width: float, height: float) -> fitz.Rect:
+    import fitz
+
     top = max(height - 72.0, 0.0)
     return fitz.Rect(width - 70.0, top, width - 18.0, top + 52.0)
 
 
 def printed_qr_symbol_rect(payload: str, width: float, height: float) -> fitz.Rect:
     """Bounds of the printed black symbol, excluding the QR image's white border, in PDF points."""
+    import cv2
+    import fitz
+
     box = _footer_qr_rect(width, height)
     matrix = _qr_matrix(payload)
     x, y, w, h = cv2.boundingRect(cv2.bitwise_not(matrix))
@@ -418,6 +424,8 @@ def stamp_frozen_pdf(
     layout_version: str = LAYOUT_VERSION,
     identity_font_buffer: bytes | None = None,
 ) -> tuple[str, tuple[dict[str, Any], ...]]:
+    import fitz
+
     source = fitz.open(source_pdf)
     try:
         if source.page_count <= 0:
@@ -699,6 +707,8 @@ def inspect_docx(
 
 
 def pdf_page_count(path: Path) -> int:
+    import fitz
+
     try:
         with fitz.open(path) as document:
             return int(document.page_count)
@@ -713,6 +723,8 @@ def append_scratch_page(source_pdf: Path, output_pdf: Path, *, identity_font_buf
     最后一面留空不如给学生一页带浅色方格的草稿纸。草稿页与其余页面
     一样在盖章阶段获得页脚身份与二维码。
     """
+    import fitz
+
     target = Path(output_pdf)
     document = fitz.open(source_pdf)
     try:
@@ -963,6 +975,8 @@ def _paragraph_bottom_border(paragraph, *, color: str, size: str) -> None:
 
 
 def _qr_matrix(payload: str):
+    import cv2
+
     params = cv2.QRCodeEncoder_Params()
     params.correction_level = cv2.QRCodeEncoder_CORRECT_LEVEL_M
     # A fixed, slightly roomier symbol avoids OpenCV's data-dependent AUTO
@@ -983,6 +997,8 @@ def _qr_matrix(payload: str):
 
 
 def _qr_png(payload: str) -> bytes:
+    import cv2
+
     image = cv2.resize(
         _qr_matrix(payload),
         None,
@@ -1029,6 +1045,8 @@ def _assert_ordered_text(
 
 def question_positions(pdf_path: Path, count: int) -> dict[int, tuple[int, float]]:
     """题号 1..count 依次所在的页码与行顶位置（占页高比例）；找不到的题不返回。"""
+    import fitz
+
     positions: dict[int, tuple[int, float]] = {}
     expected = 1
     with fitz.open(pdf_path) as document:

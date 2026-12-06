@@ -285,5 +285,9 @@ def _seed_skill_browsing(paths) -> None:
             payload = { 'schema_version': 'question-solution-evidence-v2', 'question_id': qid, 'source_content_hash': source_hash, 'content_hash': version, 'version_id': version, 'parts': [{ 'part_id': 'part-1', 'label': '本题', 'response_mode': 'process_required', 'canonical_answer': 'TEST-合成答案', 'accepted_forms': [], 'full_answer': 'TEST-合成解析', 'proof_obligations': [], 'visual_requirements': [], 'deduction_policy': [], 'allow_alternative_methods': True, 'evidence_points': points }], 'auxiliary_rules': [], 'rationale': 'TEST-页面验收', 'confidence': .9 }
             conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,source_reference,created_by,graph_release_id,evidence_semantic_version_id) VALUES(?,?,?,'question-solution-evidence-v2',?,?,'approved','combined_model','TEST','TEST',?,?)", (version, qid, source_hash, version, encode_stored_json(json.dumps(payload, ensure_ascii=False)), release, version))
             if qid != 4:
-                for number, node in enumerate(nodes, 1):
-                    conn.execute("INSERT INTO evidence_point_knowledge_links(evidence_version_id,question_id,part_id,evidence_point_id,graph_release_id,role,term_id,stable_key,resolution_status,source_kind) VALUES(?,?,'part-1',?,?,'direct',?,?,'resolved','link_job')", (version, qid, f'p{number}', release, node['stable_key'], node['stable_key']))
+                from question_bank.solution_evidence.link_storage import insert_own_links
+                insert_own_links(conn, (
+                    (version, qid, 'part-1', f'p{number}', release, 'direct', node['stable_key'],
+                     node['stable_key'], 'resolved', 1.0, 'link_job', '', None)
+                    for number, node in enumerate(nodes, 1)
+                ))

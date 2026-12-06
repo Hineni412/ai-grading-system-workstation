@@ -70,6 +70,7 @@ def answer_regions_with_template_source_sizes(
     session_id: int,
     *,
     data_root: Path | None = None,
+    include_blank_template: bool = False,
 ) -> list[dict[str, Any]]:
     regions = db.templates.list_answer_regions(session_id)
     template = db.templates.get_session_template(session_id)
@@ -77,14 +78,23 @@ def answer_regions_with_template_source_sizes(
         return [dict(region) for region in regions]
 
     page_sizes: dict[str, tuple[int, int]] = {}
+    blank_templates: dict[str, str] = {}
+    confirmed_template = template.get("is_confirmed") and not template.get("regions_snapshot_pending")
     for page in ("front", "back"):
         path = resolve_stored_file_path(template.get(f"{page}_template_path"), data_root=data_root)
         size = _image_size(path)
         if size:
             page_sizes[page] = size
+            if include_blank_template and confirmed_template:
+                blank_templates[page] = str(path)
     if not page_sizes:
         return [dict(region) for region in regions]
-    return attach_region_source_image_sizes(regions, page_sizes)
+    enriched = attach_region_source_image_sizes(regions, page_sizes)
+    for region in enriched:
+        page = _region_page(region)
+        if page in blank_templates:
+            region["blank_template_path"] = blank_templates[page]
+    return enriched
 
 
 def _image_size(path: Path) -> tuple[int, int] | None:

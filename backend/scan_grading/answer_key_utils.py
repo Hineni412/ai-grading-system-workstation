@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from backend.scan_grading.equivalence_engine import filter_safe_equivalent_forms
+
 _LEGACY_FALLBACK_KEYS = ("standard_answer", "correct_answer", "answer", "answers", "reference_answer")
 _ANSWER_SCORE_FIELDS = {
     "score", "total_score", "max_score", "part_score", "step_score",
@@ -92,6 +94,8 @@ def _forms_from_node(node: dict[str, Any]) -> list[str]:
         primary_values.append(canonical)
     primary_forms = _stable_unique_non_empty(primary_values)
     if primary_forms:
+        if canonical and not node.get("_manual_accepted_forms"):
+            return filter_safe_equivalent_forms(canonical, primary_forms, max_forms=len(primary_forms))
         return primary_forms
 
     for key in _LEGACY_FALLBACK_KEYS:

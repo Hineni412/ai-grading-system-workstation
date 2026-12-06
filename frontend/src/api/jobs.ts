@@ -94,6 +94,7 @@ type TaskUpdate =
   | ['paper-batch', string, string]
   | ['assessment', string, number]
   | ['semester-mastery', string]
+  | ['question-bank', 'paper-delete']
 
 type TaskUpdateListener = (updates: TaskUpdate[] | null) => void
 const taskListeners = new Set<{ receive: TaskUpdateListener; disconnected?: () => void }>()
@@ -120,7 +121,8 @@ function connectTaskSource(): void {
       && ((update[0] === 'job' && Number.isSafeInteger(update[1]))
         || (update[0] === 'paper-batch' && typeof update[1] === 'string' && typeof update[2] === 'string')
         || (update[0] === 'assessment' && typeof update[1] === 'string' && Number.isSafeInteger(update[2]))
-        || (update[0] === 'semester-mastery' && typeof update[1] === 'string')))
+        || (update[0] === 'semester-mastery' && typeof update[1] === 'string')
+        || (update[0] === 'question-bank' && update[1] === 'paper-delete')))
     for (const entry of taskListeners) entry.receive(data)
   }
   source.onerror = () => {

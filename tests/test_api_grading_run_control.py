@@ -805,7 +805,7 @@ def grading_pause_resume_patched(monkeypatch, tmp_path):
     monkeypatch.setattr(
         answer_region_geometry,
         "answer_regions_with_template_source_sizes",
-        lambda db, session_id, data_root=None: [],
+        lambda db, session_id, *, data_root=None, include_blank_template=False: [],
     )
     return grader
 
@@ -1105,6 +1105,31 @@ def test_supplement_grades_only_new_sources_without_clearing_prior_results(
     assert refreshed.state == "completed"
     assert GradingRunStore(db.db_path).counts(run.id)["graded"] == 2
 
+    # 补批列表支持顶层完整性记录和需要按旧题号重算的合并给分。
+    with db._connect() as conn:
+        first_id, second_id = (row[0] for row in conn.execute(
+            "SELECT id FROM session_results WHERE session_id=? ORDER BY id", (session_id,)
+        ))
+        conn.executemany("UPDATE session_results SET raw_json=? WHERE id=?", [
+            (json.dumps({"status": "incomplete", "missing_question_ids": ["Q1"],
+                         "affected_major_question_ids": ["Q1"],
+                         "grading_completeness": {"status": "complete"},
+                         "grading_retry_attempts": [{"error": "TEST 作答页暂缺"}]}), first_id),
+            (json.dumps({"combined_scores": {"G": {"question_ids": ["Q10(1)", "Q10-2"], "score": 7}},
+                         "detail_metadata": {"Q1": {"student_answer": "TEST 学生作答正文"}}}), second_id),
+        ])
+        conn.execute("DELETE FROM session_details WHERE result_id=?", (second_id,))
+    rubric = {"questions": [{"question_id": "Q1", "max_score": 5}, {
+        "question_id": "Q10", "parts": [
+            {"part_id": "Q10(P1)", "part_score": 5}, {"part_id": "Q10(P2)", "part_score": 5},
+        ],
+    }]}
+    pending = db.results.list_incomplete_results(session_id, rubric=rubric)
+    assert [(row["result_id"], row["missing_question_ids"], row["affected_major_question_ids"])
+            for row in pending] == [(first_id, ["Q1"], ["Q1"]), (second_id, ["Q1"], ["Q1"])]
+    assert pending[0]["retry_attempt_count"] == 1
+    assert pending[0]["last_failure_reason"] == "TEST 作答页暂缺"
+
     # 返回卷键追加分隔符尾巴时按已知键本地接收；学生号不符或前缀歧义仍判未知。
     from backend.scan_grading.ai_batch_grading_service import (
         MajorQuestionSpec,
@@ -1164,25 +1189,86 @@ def _three_root_answer_steps():
     return [{**step, "step_score": 1} for step in steps]
 
 
+def _check_model_alternatives_against_canonical_answer():
+    from copy import deepcopy
+
+    from backend.config_generation.normalization import normalize_new_generated_config_payload
+    from backend.scan_grading.assistant_grading import _objective_record
+    from backend.scan_grading.objective_batch_recognition_service import build_objective_question_specs
+
+    generated_config = {
+        "rubric": {"questions": [
+            {"question_id": "Q1", "question_type": "fill_blank", "max_score": 3, "parts": [{
+                "part_id": "Q1", "part_score": 3, "response_mode": "exact_objective", "steps": [{
+                    "step_id": "Q1", "step_score": 3, "core_goal": "写出方程的解", "answer_kind": "fixed",
+                    "required_elements": ["x=2"], "equivalent_rules": ["x=3", "4/2=x"],
+                }],
+            }]},
+            {"question_id": "Q2", "question_type": "fill_blank", "max_score": 3},
+        ]},
+        "answer_key": {"questions": [
+            {"question_id": "Q1", "canonical_answer": "x=2",
+             "accepted_forms": ["x=3", "3＝x", "4/2=x"]},
+            {"question_id": "Q2", "canonical_answer": "1/2", "accepted_forms": ["0.5"]},
+        ]},
+    }
+    saved_config = deepcopy(generated_config)
+    saved_config["rubric"]["questions"].append({"question_id": "Q3", "question_type": "fill_blank", "max_score": 3})
+    saved_config["answer_key"]["questions"].append({
+        "question_id": "Q3", "canonical_answer": "x=2", "accepted_forms": ["x=3"], "_manual_accepted_forms": True,
+    })
+    normalize_new_generated_config_payload(generated_config)
+    new_forms = generated_config["answer_key"]["questions"][0]["accepted_forms"]
+    assert {"x=3", "3＝x"}.isdisjoint(new_forms)
+    new_step = generated_config["rubric"]["questions"][0]["parts"][0]["steps"][0]
+    assert new_step["equivalent_rules"] == ["4/2=x"]
+
+    cases = (("Q1", "x=3", 0), ("Q1", "3＝x", 0), ("Q1", "4/2=x", 3),
+             ("Q2", "1/2", 3), ("Q2", "0.5", 3))
+    for config, expected in ((saved_config, (*cases, ("Q3", "x=3", 3))), (generated_config, cases)):
+        specs = build_objective_question_specs(
+            0, config["rubric"], config["answer_key"], allow_legacy_sources=False,
+        )
+        by_id = {spec.question_id: spec for spec in specs}
+        grading_step = by_id["Q1"].rubric["parts"][0]["steps"][0]
+        assert grading_step["equivalent_rules"] == ["4/2=x"]
+        for qid, recognized, expected_score in expected:
+            item = {"recognized_answer": recognized, "answer_state": "clear", "confidence": 1,
+                    "candidate_readings": []}
+            grade = _objective_record(item, by_id[qid], "TEST-objective", {"solution_variable": ""})
+            assert grade["score_awarded"] == expected_score, (qid, recognized, by_id[qid].standard_answer)
+
+
 def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
+    _check_model_alternatives_against_canonical_answer()
     db, session_id = grading_pause_resume__seed(tmp_path, [(1, "TEST-student")])
     # A fresh paper uses the production grading path with synthetic model
     # replies. Review disagreements stay candidates without extra requests.
     import copy
+    import io
     from types import SimpleNamespace
+    from PIL import ImageDraw
     from backend.scan_grading.ai_batch_grading_service import run_ai_batch_grading
 
     image_path = tmp_path / "TEST-general-grading.png"
-    Image.new("RGB", (1200, 900), "white").save(image_path)
+    template_path = tmp_path / "TEST-blank-template.png"
+    with Image.new("RGB", (1200, 900), "white") as image:
+        draw = ImageDraw.Draw(image)
+        draw.line((65, 382, 185, 382), fill="black", width=2)
+        image.save(template_path)
+        draw.line((120, 366, 135, 372, 120, 378), fill="black", width=3)
+        draw.line((117, 382, 135, 382), fill="black", width=4)
+        image.save(image_path)
     group = ExamPaperGroup(front_image=image_path, back_image=None, student_name="TEST-student", student_id=1)
     calc_steps = [{"step_id": "S1", "step_score": 1, "core_goal": "合并根式"},
                   {"step_id": "S2", "step_score": 2, "core_goal": "得出最简结果"}]
     premise_steps = [{"step_id": "S1", "step_score": 1, "core_goal": "重述直角条件"},
                      {"step_id": "S2", "step_score": 2, "core_goal": "列式并求出边长"}]
-    grading_rubric = {"total_score": 21, "questions": [
+    grading_rubric = {"total_score": 24, "questions": [
         {"question_id": "Q31", "question_type": "calculation", "max_score": 3,
          "parts": [{"part_id": "Q31(P1)", "part_score": 3, "response_mode": "process_required", "steps": calc_steps}]},
-        {"question_id": "Q32", "question_type": "choice", "max_score": 3, "stem_summary": "TEST A.甲 B.乙 C.丙 D.丁"},
+        {"question_id": "Q32", "question_type": "choice", "max_score": 3,
+         "stem_summary": "比较 y=(b)/(a)x 与 y=ax+b 的图象。"},
         {"question_id": "Q33", "question_type": "proof", "max_score": 6, "parts": [
             {"part_id": "Q33(P1)", "part_score": 3, "response_mode": "process_required", "steps": premise_steps},
             {"part_id": "Q33(P2)", "part_score": 3, "response_mode": "process_required", "steps": [
@@ -1190,6 +1276,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         ]},
         {"question_id": "Q34", "question_type": "choice", "max_score": 3, "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"}},
         {"question_id": "Q35", "question_type": "choice", "max_score": 3, "option_labels": ["A", "B", "C", "D"]},
+        {"question_id": "Q37", "question_type": "fill_blank", "max_score": 3, "stem_summary": "写出 x 的取值范围。"},
         {"question_id": "Q36", "question_type": "calculation", "max_score": 3,
          "parts": [{"part_id": "Q36(P1)", "part_score": 3, "response_mode": "short_answer_points",
                     "steps": _three_root_answer_steps()}]},
@@ -1199,8 +1286,9 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
          "parts": [{"part_id": "Q31(P1)", "part_score": 99, "answer": "3√2", "analysis": "TEST-mathematics"}]},
         {"question_id": "Q32", "canonical_answer": "A"},
         {"question_id": "Q33", "max_score": 99, "canonical_answer": "13"},
-        {"question_id": "Q34", "canonical_answer": "A"},
+        {"question_id": "Q34", "canonical_answer": "B"},
         {"question_id": "Q35", "canonical_answer": "A"},
+        {"question_id": "Q37", "canonical_answer": "x≥1"},
         {"question_id": "Q36", "canonical_answer": "x=-2 或 x=1 或 x=3"},
     ]}
     unchanged_answers = copy.deepcopy(grading_answers)
@@ -1211,30 +1299,44 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         {"page": "front", "mapped_question_id": "Q32", "x": 50, "y": 50, "w": 350, "h": 80},
         {"page": "front", "mapped_question_id": "Q34", "x": 50, "y": 140, "w": 350, "h": 80},
         {"page": "front", "mapped_question_id": "Q35", "x": 50, "y": 230, "w": 350, "h": 80},
+        {"page": "front", "mapped_question_id": "Q37", "x": 95, "y": 348, "w": 65, "h": 45,
+         "blank_template_path": str(template_path)},
         {"page": "front", "mapped_question_id": "Q36(P1)", "x": 50, "y": 500, "w": 350, "h": 80},
     ]
     calls = []
     request_material = {}
+    sent_prompts = []
 
     def model_once(prompt, images, **kwargs):
         calls.append(len(images))
+        sent_prompts.append("\n".join((kwargs.get("system_prompt") or "", prompt)))
         for data in images:
-            import io
             with Image.open(io.BytesIO(data)) as sent_image:
                 sent_image.verify()
         if "QUESTION_PAYLOAD_JSON:\n" not in prompt:
             context = json.loads(prompt.split("SCORING_CONTEXT_JSON:\n", 1)[1].split("\nBATCH_MANIFEST_JSON:", 1)[0])
             manifest = json.loads(prompt.split("BATCH_MANIFEST_JSON:\n", 1)[1])
             request_material["objective"] = context
-            assert [region["question_ids"] for region in manifest["focus_regions"]] == [["Q32", "Q34", "Q35"]]
+            assert [region["question_ids"] for region in manifest["focus_regions"]] == [["Q37"], ["Q32", "Q34", "Q35"]]
+            detail = manifest["focus_regions"][0]
+            assert detail["kind"] == "range_fill_blank" and detail["blank_template"] is True
+            bounds = detail["source_bbox"]
+            assert bounds["x"] < 65 and bounds["x"] + bounds["w"] > 185
+            with Image.open(io.BytesIO(images[0])) as paired:
+                assert paired.format == "PNG" and paired.height > bounds["h"] * 2
             return {"paper_key": manifest["paper_key"], "student_id": 1, "answers": [
-                {"question_id": "Q32", "recognized_answer": "a", "option_labels": ["A", "B", "C", "D"],
-                 "score_awarded": 3, "confidence": .98, "answer_state": "clear", "need_review": False},
-                {"question_id": "Q34", "recognized_answer": "E", "option_labels": ["A", "B", "C", "D"],
-                 "score_awarded": 0, "confidence": .98, "answer_state": "clear", "need_review": False, "deduction_reason": "与答案不同"},
+                {"question_id": "Q32", "recognized_answer": "a", "raw_answer": "𝓪", "option_labels": ["A", "B", "C", "D"],
+                 "score_awarded": 3, "confidence": .98, "answer_state": "clear", "need_review": False,
+                 "has_discarded_content": True},
+                {"question_id": "Q34", "recognized_answer": "H", "raw_answer": "H", "option_labels": ["A", "B", "C", "D"],
+                 "score_awarded": 0, "confidence": .66, "answer_state": "uncertain", "need_review": True,
+                 "review_reason": "字形可能是H或A", "deduction_reason": "需复核：字形可能是H或A", "error_category": "需复核",
+                 "candidate_readings": [{"answer": "H", "score_awarded": 0}, {"answer": "A", "score_awarded": 0}]},
                 {"question_id": "Q35", "recognized_answer": "a", "option_labels": ["A", "B", "C", "D"],
                  "score_awarded": 3, "confidence": .98, "answer_state": "clear", "need_review": False,
-                 "candidate_readings": [{"answer": "A", "score_awarded": 3}, {"answer": "D", "score_awarded": 0}]},
+                 "candidate_readings": [{"answer": "A", "score_awarded": 3}, {"answer": "D", "score_awarded": 3}]},
+                {"question_id": "Q37", "raw_answer": "x≥1", "score_awarded": 3, "confidence": .95,
+                 "answer_state": "clear", "need_review": False},
             ]}
         payload = json.loads(prompt.split("QUESTION_PAYLOAD_JSON:\n", 1)[1])
         manifest = json.loads(kwargs["dynamic_prompt"].split("【本批次清单 (BATCH_MANIFEST_JSON)】：\n", 1)[1])
@@ -1262,6 +1364,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         else:
             grade = {"question_id": "Q33(P1)", "score_awarded": 2, "confidence_score": 98,
                      "observed_answer": "5²+12²=169，边长13", "deduction_reason": "未重述直角条件",
+                     "smudged_or_crossed_out": True,
                      "step_assessments": [
                          {"step_id": "S1", "achievement": "none", "score_awarded": 0, "student_evidence": "5²+12²=169", "missing_or_error": "未重述直角条件", "reason": "仅套用定理算式不能代替重述前提", "learning_impact": "local"},
                          {"step_id": "S2", "achievement": "full", "score_awarded": 2, "student_evidence": "5²+12²=169，边长13", "reason": "列式与计算正确", "learning_impact": "local"}]}
@@ -1295,22 +1398,32 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     graded = run_ai_batch_grading(**batch_args)
     result = next(iter(graded.results_by_paper_key.values()))
     metadata = result.raw_json["detail_metadata"]
+    assert all("从候选读法和给分证据中排除" in prompt for prompt in sent_prompts)
     assert [(d.question_id, d.score_awarded) for d in result.grading_details] == [
-        ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q33(P2)", 3), ("Q34", 0), ("Q35", 3), ("Q36(P1)", 2)]
-    assert result.student_score == 14 and result.needs_human_review is True
+        ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q33(P2)", 3), ("Q34", 0), ("Q35", 3), ("Q36(P1)", 2), ("Q37", 3)]
+    assert result.student_score == 17 and result.needs_human_review is True
     assert metadata["Q31(P1)"]["presentation_deduction"] == 0
     assert metadata["Q31(P1)"]["presentation_deduction_pending_review"] is True
     assert metadata["Q31(P1)"]["needs_human_review"] is True
     assert metadata["Q32"]["normalized_answer"] == "A" and metadata["Q32"]["need_review"] is False
+    assert metadata["Q32"]["recognized_answer"] == "A" and metadata["Q32"]["raw_answer"] == "𝓪"
+    assert metadata["Q32"]["has_discarded_content"] is True
+    assert metadata["Q33(P1)"]["smudged_or_crossed_out"] is True
+    assert metadata["Q33(P1)"]["needs_human_review"] is False
     assert metadata["Q33(P1)"]["step_assessments"][0]["achievement"] == "none"
     assert metadata["Q33(P1)"]["step_assessments"][0]["learning_impact"] == "local"
     assert "learning_impact" not in metadata["Q33(P1)"]["step_assessments"][1]
-    assert metadata["Q34"]["need_review"] is True and metadata["Q35"]["need_review"] is True
-    assert calls == [2, 2, 2, 2]  # Detail + context in each original request; no review retry.
+    assert metadata["Q34"]["need_review"] is False and metadata["Q35"]["need_review"] is True
+    assert metadata["Q34"]["recognized_answer"] == "" and metadata["Q34"]["raw_answer"] == "H"
+    assert metadata["Q34"]["review_waiver"] == "all_readings_same_score"
+    same_score_detail = next(d for d in result.grading_details if d.question_id == "Q34")
+    assert "需复核" not in same_score_detail.deduction_reason and same_score_detail.error_category != "需复核"
+    assert metadata["Q37"]["recognized_answer"] == "x≥1" and metadata["Q37"]["need_review"] is False
+    assert calls == [3, 2, 2, 2]  # The range comparison stays in the original objective request.
     assert request_material["Q31"]["answer_key"] == {
         "question_id": "Q31", "canonical_answer": "3√2",
         "parts": [{"part_id": "Q31(P1)", "answer": "3√2", "analysis": "TEST-mathematics"}]}
-    assert [q["option_labels"] for q in request_material["objective"]] == [["A", "B", "C", "D"]] * 3
+    assert [q["option_labels"] for q in request_material["objective"] if q["question_type"] == "choice"] == [[], ["A", "B", "C", "D"], ["A", "B", "C", "D"]]
     assert grading_answers == unchanged_answers
     saved_session = db.sessions.create_grading_session("TEST-general-grading", "rubric.json", "answer.json")
     with db._connect() as connection:
@@ -1321,7 +1434,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         connection.commit()
     db.results.save_session_result(saved_session, 1, saved_paper, result)
     reopened = open_grading_repositories(db.db_path).results.get_session_results(saved_session)[0]
-    assert reopened["student_score"] == 14 and reopened["needs_human_review"] == 1
+    assert reopened["student_score"] == 17 and reopened["needs_human_review"] == 1
     assert reopened["raw_json"]["detail_metadata"] == metadata
     review = reopened["raw_json"]["detail_metadata"]["Q33(P2)"]
     assert review["needs_human_review"] is True
@@ -1348,7 +1461,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     mapping_path.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(QuestionIdContractError, match="同一题号 Q31"):
         run_ai_batch_grading(**batch_args)
-    assert calls == [2, 2, 2, 2]
+    assert calls == [3, 2, 2, 2]
 
     # 非过程作答的评分单元不保留模型上报的失分影响。
     from backend.scan_grading.solution_answer_guard import validate_step_assessments

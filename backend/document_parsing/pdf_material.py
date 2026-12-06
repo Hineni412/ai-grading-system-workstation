@@ -9,8 +9,11 @@ from statistics import median
 
 import fitz
 
+from backend.document_parsing.pdf_document import open_pdf
+
 
 PDF_CAPTION = re.compile(r"备用图(?:\s*\d+)?|第\s*\d+\s*题图(?:\s*\d+)?|图\s*\d+(?:[-－]\d+)?")
+_ORIGINAL_PNG_ENCODER = "Original PDF material encoder"
 
 
 def pdf_caption_boxes(page):
@@ -70,13 +73,94 @@ def _union(boxes):
     return box
 
 
+def _grayscale_samples(samples: memoryview) -> bytearray | None:
+    """Keep one channel only when every rendered RGB pixel has equal channels."""
+    gray = bytearray()
+    block_size = 3 * 16 * 1024
+    for offset in range(0, len(samples), block_size):
+        pixels = bytes(samples[offset:offset + block_size])
+        red = pixels[::3]
+        if red != pixels[1::3] or red != pixels[2::3]:
+            return None
+        gray.extend(red)
+    return gray
+
+
+def _uniform_light(pixmap: fitz.Pixmap) -> bool:
+    """Match the blank-crop rule without building the full color histogram."""
+    samples = pixmap.samples_mv
+    if not samples:
+        return True
+    color = bytes(samples[:pixmap.n])
+    if min(color) <= 245:
+        return False
+    pattern = color * min(4096, pixmap.width * pixmap.height)
+    for offset in range(0, len(samples), len(pattern)):
+        block = bytes(samples[offset:offset + len(pattern)])
+        if block != pattern[:len(block)]:
+            return False
+    return True
+
+
+def _png_bytes(image, *, dpi=None):
+    from PIL import Image, PngImagePlugin
+
+    info = None
+    if image.mode == "L":
+        info = PngImagePlugin.PngInfo()
+        info.add_text(_ORIGINAL_PNG_ENCODER, "PyMuPDF" if dpi is not None else "Pillow")
+        colors = image.getcolors(2)
+        if colors and all(level in (0, 255) for _, level in colors):
+            image = image.convert("1", dither=Image.Dither.NONE)
+    data = io.BytesIO()
+    image.save(data, format="PNG", dpi=dpi, pnginfo=info)
+    return data.getvalue()
+
+
+def _material_png(pixmap: fitz.Pixmap) -> bytes:
+    from PIL import Image
+
+    gray = _grayscale_samples(pixmap.samples_mv)
+    if gray is None:
+        return pixmap.tobytes("png")
+    with Image.frombuffer("L", (pixmap.width, pixmap.height), gray, "raw", "L", 0, 1) as image:
+        return _png_bytes(image, dpi=(pixmap.xres, pixmap.yres))
+
+
+def legacy_material_png_digest(content: bytes) -> str | None:
+    """Recover the historical RGB PNG digest used by companion-paper deduplication."""
+    if not content.startswith(b"\x89PNG\r\n\x1a\n") or _ORIGINAL_PNG_ENCODER.encode() + b"\0" not in content:
+        return None
+    from PIL import Image
+
+    with Image.open(io.BytesIO(content)) as image:
+        encoder = image.info.get(_ORIGINAL_PNG_ENCODER)
+        if image.mode not in {"1", "L"} or encoder not in {"Pillow", "PyMuPDF"}:
+            return None
+        with image.convert("RGB") as rgb:
+            if encoder == "Pillow":
+                return sha256(_png_bytes(rgb)).hexdigest()
+            if not (dpi := image.info.get("dpi")):
+                return None
+            pixmap = fitz.Pixmap(fitz.csRGB, rgb.width, rgb.height, rgb.tobytes(), False)
+            pixmap.set_dpi(round(dpi[0]), round(dpi[1]))
+            return sha256(pixmap.tobytes("png")).hexdigest()
+
+
 def _scan_paragraphs(page, region, records, store_image):
     """Preserve the original ink between corroborated prose lines, including unlabeled math and blanks."""
     from PIL import Image
     scale = 2
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=region, alpha=False)
-    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    mask = image.convert("L").point(lambda v: 255 if v < 230 else 0)
+    origin_x, origin_y = pix.x, pix.y
+    size = (pix.width, pix.height)
+    gray = _grayscale_samples(pix.samples_mv)
+    if gray is None:
+        image = Image.frombytes("RGB", size, pix.samples_mv)
+    else:
+        image = Image.frombuffer("L", size, gray, "raw", "L", 0, 1)
+    del pix
+    mask = (image if image.mode == "L" else image.convert("L")).point(lambda v: 255 if v < 230 else 0)
     prose = []
     def normalized(text):
         return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
@@ -95,10 +179,10 @@ def _scan_paragraphs(page, region, records, store_image):
                                                for other, words in readings):
             continue
         left, top, right, bottom = (_padded(box, 2, 1.5) * fitz.Matrix(scale,scale)).irect
-        top, bottom = max(0,top-pix.y), min(image.height,bottom-pix.y)
+        top, bottom = max(0,top-origin_y), min(image.height,bottom-origin_y)
         # A diagram, underline or formula beside the line belongs to the same strip.
         ink = mask.crop((0,top,image.width,bottom)).getbbox()
-        if ink and ink[0] >= left-pix.x and ink[2] <= right-pix.x:
+        if ink and ink[0] >= left-origin_x and ink[2] <= right-origin_x:
             if not (top and mask.crop((0,top-1,image.width,top)).getbbox()
                     or bottom < image.height and mask.crop((0,bottom,image.width,bottom+1)).getbbox()):
                 prose.append((top,bottom,text))
@@ -110,9 +194,8 @@ def _scan_paragraphs(page, region, records, store_image):
         if ink:
             left,y0,right,y1 = ink
             clip = (max(0,left-2),max(top,top+y0-2),min(image.width,right+2),min(bottom,top+y1+2))
-            data = io.BytesIO()
-            image.crop(clip).save(data, format="PNG")
-            result.append({"text": f"[[IMAGE:{store_image(data.getvalue())}]]"})
+            with image.crop(clip) as crop:
+                result.append({"text": f"[[IMAGE:{store_image(_png_bytes(crop))}]]"})
     end = 0
     for top,bottom,text in sorted(prose):
         if top < end:
@@ -564,8 +647,10 @@ def _subpart_regions(page, region, chars, records):
             for (top, label), bottom in zip(cuts, ends)], conflicts
 
 
-def _paragraphs(page, region, page_items, store_image, recognized, table_cell=False):
+def _paragraphs(page, region, page_items, store_image, recognized, table_cell=False, *, keep_complete_on_conflict=False):
     bands, conflicts = ([(region, None)], []) if table_cell else _subpart_regions(page, region, page_items[0], recognized)
+    if conflicts and keep_complete_on_conflict:
+        return [], False, conflicts
     result = []
     split_expression = False
     for band, label in bands:
@@ -615,7 +700,7 @@ def _paragraphs_in_region(page, region, page_items, store_image, recognized, tab
         clip, formula, baseline = recovered
         if formula is None:
             pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=clip, alpha=False)
-            formula = f"[[IMAGE:{store_image(pix.tobytes('png'))}]]"
+            formula = f"[[IMAGE:{store_image(_material_png(pix))}]]"
         recovered_cases.append(clip)
         words.append((clip, formula, baseline, glyph_size, False))
         chars = [c for c in chars if _center(c[0]) not in clip]
@@ -759,10 +844,9 @@ def _paragraphs_in_region(page, region, page_items, store_image, recognized, tab
                 used = [c for c in used if _center(c[0]) in box]
         chars = [c for c in chars if c not in used]
         pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=box, alpha=False)
-        extrema = pix.color_topusage()
-        if extrema[0] == 1 and min(extrema[1]) > 245:
+        if _uniform_light(pix):
             continue
-        marker = f"[[IMAGE:{store_image(pix.tobytes('png'))}]]"
+        marker = f"[[IMAGE:{store_image(_material_png(pix))}]]"
         baseline = median(c[2] for c in used) if used else box.y1-2
         if box.height < 32:
             beside = [c for c in chars if c[1].strip() and c[3] >= normal_size*.85
@@ -820,16 +904,19 @@ def _paragraphs_in_region(page, region, page_items, store_image, recognized, tab
     return paragraphs, split_expression
 
 
-def read_pdf_material(pdf, blocks, role, save_image, *, table_numbers=(), recognized=None):
+def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, table_numbers=(),
+                      recognized=None, complete_answer_crops=()):
     """Populate the same ordered paragraph/inline-image representation used by Word."""
     pages = {}
     tables = {}
-    with fitz.open(stream=pdf, filetype="pdf") as document:
+    with open_pdf(pdf) as document:
         for block in blocks:
             qid = block["question_id"]
             number = int(qid[1:])
             parts = []
             paths_by_digest = {}
+            can_keep_complete_answer = role == "answer" and qid in complete_answer_crops
+            use_complete_answer = False
 
             def store(content):
                 digest = sha256(content).digest()
@@ -865,7 +952,10 @@ def read_pdf_material(pdf, blocks, role, save_image, *, table_numbers=(), recogn
                     pages[index] = _page_items(page)
                 paragraphs, split_expression, conflicts = _paragraphs(
                     page, region, pages[index], store, records,
-                    table_cell=number in table_numbers)
+                    table_cell=number in table_numbers, keep_complete_on_conflict=can_keep_complete_answer)
+                if can_keep_complete_answer and conflicts:
+                    use_complete_answer = True
+                    break
                 for paragraph in paragraphs:
                     parts.append(paragraph)
                     from backend.document_parsing.question_blocks import flag_material_order
@@ -881,6 +971,13 @@ def read_pdf_material(pdf, blocks, role, save_image, *, table_numbers=(), recogn
                     side = "题面" if role == "question" else "答案"
                     block.setdefault("pdf_layout_issues", []).append(
                         f"第 {number} 题{side}第 {index+1} 页有多行公式的括号与条件分开，请核对原页。")
+            if use_complete_answer:
+                for key in ("answer_text", "answer_html", "answer_blocks", "canonical_answer", "analysis", "analysis_html"):
+                    block.pop(key, None)
+                block.update(answer_semantic_source="images", local_answer_trusted=False, needs_review=True)
+                block.setdefault("parse_warnings", []).append(
+                    f"第 {number} 题有小问的公式或配图贴得很近，分析时使用本题的完整答案图。")
+                continue
             if not parts:
                 if block.get("pdf_regions", {}).get(role):
                     block.setdefault("pdf_layout_issues", []).append(f"第 {number} 题的{('题面' if role == 'question' else '答案')}未提取到内容。")

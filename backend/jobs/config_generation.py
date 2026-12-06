@@ -22,6 +22,7 @@ from backend.config_generation.normalization import (
     normalize_new_generated_config_payload,
 )
 from backend.config_generation.orchestration import (
+    SOURCE_OR_MODEL_SCORE_ALLOCATION,
     failed_grading_config_batches,
     failed_grading_config_question_ids,
 )
@@ -156,7 +157,7 @@ def can_resume_saved_intake(result: Mapping[str, Any]) -> bool:
 
 def can_resume_exam_classification(result: Mapping[str, Any]) -> bool:
     return (result.get("classification_deferred") is True
-            and bool(result.get("classification_pending_source_refs"))
+            and bool(result.get("exam_intake_failed_source_refs", result.get("classification_pending_source_refs")))
             and (result.get("config_saved") is True or result.get("scoring_draft_available") is True))
 
 
@@ -172,6 +173,7 @@ def stage_config_source_generation_input(
     decisions: list[dict[str, Any]],
     expected_question_count: int | None = None,
     use_printed_scores: bool = False,
+    score_allocation_request_limit: int = 0,
     asset_decisions: list[dict[str, Any]] | None = None,
     sync_to_question_bank: bool = False,
     curriculum_volume_id: str | None = None,
@@ -195,6 +197,7 @@ def stage_config_source_generation_input(
             "decisions": list(decisions),
             "expected_question_count": expected_question_count,
             "use_printed_scores": use_printed_scores,
+            "score_allocation_request_limit": score_allocation_request_limit,
             "asset_decisions": list(asset_decisions or []),
             "sync_to_question_bank": bool(sync_to_question_bank),
             "curriculum_volume_id": str(curriculum_volume_id or "").strip(),
@@ -750,6 +753,7 @@ def _run_config_generation_job_impl(
     ):
         raise ValueError("session config changed before generation started")
     intake_receipt = (existing_payload or {}).pop("_bank_intake_receipt", {}) if mode == "retry" else {}
+    score_receipt = (existing_payload or {}).pop("_score_allocation_receipt", {}) if mode == "retry" else {}
     if resume_step == "publication":
         assert existing_payload is not None
         if question_bank_db_path is None:
@@ -938,9 +942,35 @@ def _run_config_generation_job_impl(
                     source_revision=source_revision,
                 )
             stored = {**value, "_bank_intake_receipt": intake_receipt} if intake_receipt else value
+            if score_receipt:
+                stored = {**stored, "_score_allocation_receipt": score_receipt}
             _write_json_atomic(_draft_path(upload_config_dir, context.job_id), stored)
         if check_cancel:
             context.raise_if_cancelled()
+
+    def score_rubric(rubric_payload: dict[str, Any], scoring_blocks: list[dict[str, Any]]) -> bool:
+        from backend.config_generation.exam_score_allocation import allocate_exam_scores, request_exam_scores
+
+        def request_scores(plan: dict[str, Any]) -> dict[int, float]:
+            fingerprint = hashlib.sha256(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+            if score_receipt:
+                if fingerprint == score_receipt.get("fingerprint") and "points" in score_receipt:
+                    return {point["id"]: point["score"] for point in score_receipt["points"]}
+                raise ValueError("上次配分没有可复用的结果，请在本场赋分核对。")
+            if local_only or tagging_ai_service_factory is None:
+                raise ValueError("本机没有可复用的配分结果，请在本场赋分核对。")
+            service = tagging_ai_service_factory()
+            score_receipt["fingerprint"] = fingerprint
+            checkpoint(rubric_payload)
+            scores = request_exam_scores(service._protocol_adapter(), str(service.model), plan,
+                                         operation_id=f"exam-scores-{input_id}", should_stop=context.is_cancel_requested)
+            score_receipt["points"] = [{"id": index, "score": score} for index, score in scores.items()]
+            checkpoint(rubric_payload, check_cancel=False)
+            return scores
+
+        return allocate_exam_scores(rubric_payload, scoring_blocks,
+                                    use_printed_scores=inputs.get("use_printed_scores") is True,
+                                    request_scores=request_scores)
 
     analysis_artifact: DeferredAnalysisArtifact | None = None
     intake_classified: dict[str, Any] | None = None
@@ -1514,12 +1544,14 @@ def _run_config_generation_job_impl(
                     if import_mode:
                         payload = structure
                     else:
-                        if inputs.get("use_printed_scores"):
+                        model_scoring_authorized = inputs.get("score_allocation_request_limit") == 1
+                        if inputs.get("use_printed_scores") and not model_scoring_authorized:
                             from backend.document_parsing.question_blocks import printed_question_scores
                             meta["printed_question_scores"] = printed_question_scores(confirmed_blocks)
                         payload = allocate_grading_config_scores(
                             structure, confirmed_blocks, document_text, report=report,
                             q_images=question_images or None, checkpoint=checkpoint,
+                            score_rubric=score_rubric if model_scoring_authorized else None,
                         )
     fill_missing_stem_summaries(payload, confirmed_blocks)
     if not targeted_mode:
@@ -1593,7 +1625,7 @@ def _run_config_generation_job_impl(
     if intake_classified is not None:
         _apply_intake_summary(summary, intake_classified)
         if scoring_ready:
-            summary["classification_pending_source_refs"] = summary["exam_intake_failed_source_refs"]
+            summary["classification_pending_source_refs"] = intake_classified["classification_pending_source_refs"]
     summary["questions"] = project_question_states(
         [
             str(block.get("question_id") or "").strip()
@@ -1888,7 +1920,10 @@ def _publish_config_generation(
                     Path(upload_config_dir),
                     payload,
                     job_id=context.job_id,
-                    preserve_scores=targeted_mode or import_mode or prepared.get("teacher_confirmed") is True,
+                    preserve_scores=(
+                        targeted_mode or import_mode or prepared.get("teacher_confirmed") is True
+                        or payload["meta"].get("score_allocation_mode") == SOURCE_OR_MODEL_SCORE_ALLOCATION
+                    ),
                     allow_unknown_scores=import_mode,
                 )
                 context.raise_if_cancelled()
@@ -2311,6 +2346,8 @@ def _classify_exam_paper_intake(
             reason = '本轮候选无匹配，待查六册词表。'
         elif row.get('completeness_error'):
             kind, reason = 'required', send_issues.get(qid) or row['completeness_error']
+        elif _has_pending_first_pass_fields(row):
+            kind, reason = 'classification_review', '首轮标签或典型错法待补，已保存评分依据。'
         else:
             continue
         notes.append({'question_id': row['source_question_ref'], 'kind': kind, 'reason': reason})
@@ -2342,6 +2379,13 @@ def _classify_exam_paper_intake(
     return classified
 
 
+def _has_pending_first_pass_fields(adoption: Mapping[str, Any]) -> bool:
+    fields = set(adoption.get("classification_pending_fields") or [])
+    if adoption.get("intake_complete") is True:
+        fields.discard("question_type_labels")
+    return bool(fields)
+
+
 def _exam_intake_status(intake_result: dict[str, Any]) -> dict[str, Any]:
     classified = classify_intake_result(intake_result)
     classified["adoption_results"] = adopted = list(intake_result.get("adoption_results") or ())
@@ -2350,6 +2394,10 @@ def _exam_intake_status(intake_result: dict[str, Any]) -> dict[str, Any]:
     classified["exam_intake_failed_source_refs"] = list(dict.fromkeys([
         *(row["source_question_ref"] for row in adopted if row["question_id"] in failed_ids),
         *(intake_result.get("unresolved_question_ids") or ()),
+    ]))
+    classified["classification_pending_source_refs"] = list(dict.fromkeys([
+        *classified["exam_intake_failed_source_refs"],
+        *(row["source_question_ref"] for row in adopted if _has_pending_first_pass_fields(row)),
     ]))
     if intake_result.get("intake_message"):
         classified["message"] = intake_result["intake_message"]
@@ -2371,7 +2419,7 @@ def _complete_exam_classification(
             link_runner=link_runner, link_gateway_factory=link_gateway_factory,
         )
         _apply_intake_summary(summary, classified)
-        summary["classification_pending_source_refs"] = classified["exam_intake_failed_source_refs"]
+        summary["classification_pending_source_refs"] = classified["classification_pending_source_refs"]
         _refresh_saved_exam_links(upload_config_dir, session_id, question_bank_db_path, data_root,
                                   classified["adoption_results"])
     except JobCancellationRequested:

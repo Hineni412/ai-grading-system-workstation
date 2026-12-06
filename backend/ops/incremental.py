@@ -9,15 +9,19 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from datetime import datetime
 from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from backend.files.data_transfer_service import ExportEntry, ensure_controlled_path, write_export_zip
+from .archive import ArchiveReader, OpsArchivePolicy
 
 MANIFEST = "backup_manifest.json"
 _NAME = re.compile(r"backup_\d{8}_\d{6}_[a-z_]+(?:_[0-9a-f]{8})?\.zip")
@@ -29,11 +33,17 @@ class BackupDependencyError(ValueError):
 
 def backup_manifest(path: Path) -> dict | None:
     with zipfile.ZipFile(path) as archive:
-        if MANIFEST not in archive.namelist():
-            return None
-        if archive.getinfo(MANIFEST).file_size > 16 * 1024 * 1024:
-            raise BackupDependencyError("备份清单过大")
-        value = json.loads(archive.read(MANIFEST))
+        return _read_manifest(archive)
+
+
+def _read_manifest(archive: zipfile.ZipFile) -> dict | None:
+    try:
+        info = archive.getinfo(MANIFEST)
+    except KeyError:
+        return None
+    if info.file_size > 16 * 1024 * 1024:
+        raise BackupDependencyError("备份清单过大")
+    value = json.loads(archive.read(info))
     if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("files"), dict):
         raise BackupDependencyError("备份清单格式不受支持")
     for name, entry in value["files"].items():
@@ -55,7 +65,7 @@ def _digest(stream) -> str:
     return digest.hexdigest()
 
 
-def _original_dependency(item: dict, backups_dir: Path):
+def _original_dependency(item: dict, backups_dir: Path, sources: _BackupSources):
     name = "user_data/archives/answer_page_originals/" + item["path"]
     fallback = Path(backups_dir).parent / "archives" / "answer_page_originals" / item["path"]
     ensure_controlled_path(fallback, Path(backups_dir).parent)
@@ -67,10 +77,8 @@ def _original_dependency(item: dict, backups_dir: Path):
     if _NAME.fullmatch(owner) is None:
         raise BackupDependencyError("答卷原图备份名称无效")
     path = Path(backups_dir) / owner
-    ensure_controlled_path(path, backups_dir)
     member = item.get("backup_member", "user_data/" + item["path"])
-    with zipfile.ZipFile(path) as archive:
-        info = archive.getinfo(member)
+    info = sources.archive(path).getinfo(member)
     if item.get("original_bytes", info.file_size) != info.file_size:
         raise BackupDependencyError("答卷原图备份大小不一致")
     return name, {"owner": owner, "member": member, "size": info.file_size,
@@ -125,8 +133,14 @@ def write_complete_backup(entries, destination: Path, *, backups_dir: Path) -> P
             _storage_lifecycle_118.enter_context(track_storage_files(_StoragePath(raw)))
             source = Path(raw) / "source.zip"
             write_export_zip(entries, source)
-            with materialized_backup(source, backups_dir=backups_dir) as complete:
-                shutil.copyfile(complete, destination)
+            if backup_manifest(source) is None:
+                complete_staged_backup(source, backups_dir=Path(backups_dir), working=Path(raw))
+                os.replace(source, destination)
+            else:
+                with materialized_backup(source, backups_dir=backups_dir) as complete:
+                    staged = Path(raw) / "complete.zip"
+                    shutil.copyfile(complete, staged)
+                    os.replace(staged, destination)
     return destination
 
 
@@ -153,7 +167,12 @@ def write_incremental_backup(entries, destination: Path, *, filename: str, backu
     reused = 0
     stored_count = 0
     from backend.files.storage_ledger import track_storage_files
-    with track_storage_files(destination), zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+    with (
+        track_storage_files(destination),
+        zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive,
+        ExitStack() as stack,
+    ):
+        sources = _BackupSources(destination, Path(backups_dir), filename, stack, reuse_last_owner=True)
         for entry in entries:
             source = Path(entry.source_path)
             ensure_controlled_path(source, entry.source_root or source.parent)
@@ -189,7 +208,7 @@ def write_incremental_backup(entries, destination: Path, *, filename: str, backu
             if receipt.get("state") == "restored":
                 continue
             for item in receipt["files"]:
-                name, original, fallback = _original_dependency(item, backups_dir)
+                name, original, fallback = _original_dependency(item, backups_dir, sources)
                 if fallback is not None:
                     digest, size = original["sha256"], original["size"]
                     existing = contents.get((size, digest))
@@ -211,8 +230,9 @@ def write_incremental_backup(entries, destination: Path, *, filename: str, backu
             "file_count": len(files)}
 
 
-def _full_backup_manifest(path: Path, root: Path, working: Path):
-    with zipfile.ZipFile(path) as archive:
+def _full_backup_manifest(path: Path, root: Path, working: Path, sources: _BackupSources):
+    archive = sources.archive(path)
+    with ExitStack() as nested_stack:
         receipts = list(_archive_receipts(archive))
         if not receipts:
             return None
@@ -221,11 +241,13 @@ def _full_backup_manifest(path: Path, root: Path, working: Path):
                  for info in archive.infolist() if not info.is_dir()}
         if any("user_data/archives/answer_page_originals/" + item["path"] not in files
                for _receipt, items in receipts for item in items):
-            from .archive import OpsArchivePolicy, inspect_zip
-            inspect_zip(path, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config", "logs"})
+            from .archive import inspect_zip
+            inspect_zip(archive, policy=OpsArchivePolicy(), allowed_roots={"user_data", "config", "logs"})
+        embedded_name = None
+        embedded_archive = None
         for _receipt, items in receipts:
             for item in items:
-                if not (_receipt_page_names(item) & set(files)):
+                if files.keys().isdisjoint(_receipt_page_names(item)):
                     raise BackupDependencyError("存档回执缺少对应答卷页面")
                 name = "user_data/archives/answer_page_originals/" + item["path"]
                 if name in files:
@@ -235,23 +257,25 @@ def _full_backup_manifest(path: Path, root: Path, working: Path):
                 embedded = "user_data/backups/" + item["backup"]
                 if embedded in files:
                     # Older full transfers may carry the owning ZIP inside them.
-                    saved = working / "embedded.zip"
-                    with archive.open(embedded) as source, saved.open("wb") as target:
-                        shutil.copyfileobj(source, target)
+                    if embedded_archive is None or embedded_name != embedded:
+                        nested_stack.close()
+                        saved = working / "embedded.zip"
+                        with archive.open(embedded) as source, saved.open("wb") as target:
+                            shutil.copyfileobj(source, target, length=1024 * 1024)
+                        embedded_archive = nested_stack.enter_context(zipfile.ZipFile(saved))
+                        embedded_name = embedded
                     source_path = working / f"original-{len(files)}"
                     member = item.get("backup_member", "user_data/" + item["path"])
-                    with zipfile.ZipFile(saved) as nested:
-                        from .archive import OpsArchivePolicy
-                        if nested.getinfo(member).file_size > OpsArchivePolicy().max_member_bytes:
-                            raise BackupDependencyError("答卷原图超过现有恢复上限")
-                        with nested.open(member) as source, source_path.open("wb") as target:
-                            shutil.copyfileobj(source, target)
+                    if embedded_archive.getinfo(member).file_size > OpsArchivePolicy().max_member_bytes:
+                        raise BackupDependencyError("答卷原图超过现有恢复上限")
+                    with embedded_archive.open(member) as source, source_path.open("wb") as target:
+                        shutil.copyfileobj(source, target, length=1024 * 1024)
                     size = source_path.stat().st_size
                     if item.get("original_bytes", size) != size:
                         raise BackupDependencyError("答卷原图备份大小不一致")
                     files[name] = {"size": size, "sha256": item["original_sha256"], "file_source": source_path}
                 else:
-                    name, original, fallback = _original_dependency(item, root)
+                    name, original, fallback = _original_dependency(item, root, sources)
                     files[name] = {**original, "file_source": fallback} if fallback else original
         if needs_expansion:
             return {"filename": path.name, "files": files}
@@ -263,66 +287,230 @@ def _full_backup_manifest(path: Path, root: Path, working: Path):
     return None
 
 
+def _check_expansion_limits(files: dict) -> None:
+    policy = OpsArchivePolicy()
+    if (len(files) > policy.max_members
+            or sum(item["size"] for item in files.values()) > policy.max_expanded_bytes
+            or any(item["size"] > policy.max_member_bytes for item in files.values())):
+        raise BackupDependencyError("备份展开大小超过现有恢复上限")
+
+
+class _BackupSources:
+    def __init__(
+        self, path: Path, root: Path, own_name: str, stack: ExitStack, *, reuse_last_owner: bool = False,
+    ) -> None:
+        self.path = path
+        self.root = root
+        self.own_name = own_name
+        self.stack = stack
+        self.reuse_last_owner = reuse_last_owner
+        self.archives: dict[Path, zipfile.ZipFile] = {}
+
+    def archive(self, source: Path) -> zipfile.ZipFile:
+        if source not in self.archives:
+            if source != self.path:
+                ensure_controlled_path(source, self.root)
+            if source.is_symlink() or not source.is_file():
+                raise FileNotFoundError(source.name)
+            if self.reuse_last_owner:
+                self.stack.close()
+                self.archives.clear()
+            self.archives[source] = self.stack.enter_context(zipfile.ZipFile(source))
+        return self.archives[source]
+
+    def member(self, name: str, item: dict) -> tuple[zipfile.ZipFile, zipfile.ZipInfo]:
+        owner = item["owner"]
+        source = self.path if owner == self.own_name else self.root / owner
+        try:
+            archive = self.archive(source)
+        except (FileNotFoundError, IsADirectoryError) as exc:
+            raise BackupDependencyError(f"缺少备份依赖：{owner}") from exc
+        try:
+            info = archive.getinfo(item.get("member", name))
+        except KeyError as exc:
+            raise BackupDependencyError(f"备份依赖缺少成员：{owner}/{name}") from exc
+        if info.file_size != item["size"]:
+            raise BackupDependencyError(f"备份成员大小不一致：{name}")
+        return archive, info
+
+
+def _logical_info(name: str, info: zipfile.ZipInfo, item: dict) -> zipfile.ZipInfo:
+    logical = copy.copy(info)
+    logical.filename = name
+    if item.get("mtime_ns") is not None:
+        logical.date_time = tuple(datetime.fromtimestamp(item["mtime_ns"] / 1e9).timetuple()[:6])
+    return logical
+
+
+def _write_expanded_member(
+    output: zipfile.ZipFile, name: str, item: dict, sources: _BackupSources,
+) -> None:
+    with ExitStack() as stack:
+        if item.get("file_source") is not None:
+            path = Path(item["file_source"])
+            info = zipfile.ZipInfo.from_file(path, arcname=name)
+            if info.file_size != item["size"]:
+                raise BackupDependencyError("答卷原图恢复资料已变化")
+            info.compress_type = output.compression
+            source = stack.enter_context(path.open("rb"))
+        else:
+            archive, stored = sources.member(name, item)
+            info = _logical_info(name, stored, item)
+            source = stack.enter_context(archive.open(stored))
+        expected = item["sha256"]
+        digest = hashlib.sha256() if expected is not None else None
+        remaining = item["size"]
+        with output.open(info, "w") as target:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise BackupDependencyError(f"备份成员大小不一致：{name}")
+                if digest is not None:
+                    digest.update(chunk)
+                target.write(chunk)
+        if remaining:
+            raise BackupDependencyError(f"备份成员大小不一致：{name}")
+        if digest is not None and digest.hexdigest() != expected:
+            raise BackupDependencyError(f"备份成员内容不一致：{name}")
+
+
+def complete_staged_backup(path: Path, *, backups_dir: Path, working: Path) -> None:
+    """Complete a newly written staging ZIP before it can be published."""
+    from .archive import _normalized_member
+
+    allowed_roots = {"user_data", "config", "logs"}
+    with ExitStack() as stack:
+        sources = _BackupSources(path, backups_dir, path.name, stack)
+        manifest = _full_backup_manifest(path, backups_dir, working, sources)
+        if manifest is None:
+            return
+        files = manifest["files"]
+        _check_expansion_limits(files)
+        with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            present = set(archive.namelist())
+            targets = {"/".join(_normalized_member(name, allowed_roots)).casefold() for name in present}
+            for name, item in files.items():
+                if name in present:
+                    if item["sha256"] is not None:
+                        with archive.open(name) as original:
+                            if _digest(original) != item["sha256"]:
+                                raise BackupDependencyError("备份的答卷原图内容不一致")
+                    continue
+                target = "/".join(_normalized_member(name, allowed_roots)).casefold()
+                if target in targets:
+                    raise BackupDependencyError(f"备份成员路径重复：{name}")
+                targets.add(target)
+                _write_expanded_member(archive, name, item, sources)
+
+
+class _HashedMember:
+    def __init__(self, stream: BinaryIO) -> None:
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        data = self.stream.read(size)
+        self.digest.update(data)
+        return data
+
+
+class _BackupReader:
+    def __init__(self, files: dict, sources: _BackupSources) -> None:
+        self._infos: list[zipfile.ZipInfo] = []
+        self._members: dict[str, tuple[zipfile.ZipFile | Path, zipfile.ZipInfo, str | None]] = {}
+        for name, item in files.items():
+            owner: zipfile.ZipFile | Path
+            if item.get("file_source") is not None:
+                owner = Path(item["file_source"])
+                info = zipfile.ZipInfo.from_file(owner, arcname=name, strict_timestamps=False)
+                if info.file_size != item["size"]:
+                    raise BackupDependencyError("答卷原图恢复资料已变化")
+                info.compress_size = info.file_size
+            else:
+                owner, info = sources.member(name, item)
+            self._infos.append(_logical_info(name, info, item))
+            self._members[name] = (owner, info, item["sha256"])
+
+    def infolist(self) -> list[zipfile.ZipInfo]:
+        return self._infos
+
+    @contextmanager
+    def open(self, name: str, mode: str = "r") -> Iterator[BinaryIO | _HashedMember]:
+        owner, info, expected = self._members[name]
+        with (owner.open("rb") if isinstance(owner, Path) else owner.open(info, mode)) as stream:
+            if expected is None:
+                yield stream
+                return
+            checked = _HashedMember(stream)
+            yield checked
+        if checked.digest.hexdigest() != expected:
+            raise BackupDependencyError(f"备份成员内容不一致：{name}")
+
+    def testzip(self) -> str | None:
+        verified = set()
+        for name, (owner, info, expected) in self._members.items():
+            identity = (owner, info, expected)
+            if identity in verified:
+                continue
+            try:
+                with self.open(name) as stream:
+                    while stream.read(1024 * 1024):
+                        pass
+            except zipfile.BadZipFile:
+                return name
+            verified.add(identity)
+        return None
+
+
+@contextmanager
+def open_backup_archive(path: Path, *, backups_dir: Path | None = None) -> Iterator[ArchiveReader]:
+    """Read logical backup members from their sources without rewriting a ZIP."""
+    from backend.files.storage_ledger import track_storage_files
+
+    path = Path(path)
+    root = Path(backups_dir or path.parent)
+    with ExitStack() as stack:
+        archive = stack.enter_context(zipfile.ZipFile(path))
+        manifest = _read_manifest(archive)
+        own_name = manifest.get("filename", path.name) if manifest is not None else path.name
+        sources = _BackupSources(path, root, own_name, stack)
+        sources.archives[path] = archive
+        if manifest is None:
+            working = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="backup-originals-")))
+            stack.enter_context(track_storage_files(working))
+            manifest = _full_backup_manifest(path, root, working, sources)
+        if manifest is None:
+            yield archive
+            return
+        files = manifest["files"]
+        _check_expansion_limits(files)
+        yield _BackupReader(files, sources)
+
+
 @contextmanager
 def materialized_backup(path: Path, *, backups_dir: Path | None = None):
     """Verify all owners, then present an ordinary ZIP to existing validators."""
     path = Path(path)
     manifest = backup_manifest(path)
     root = Path(backups_dir or path.parent)
-    from .archive import OpsArchivePolicy
-    policy = OpsArchivePolicy()
     from contextlib import ExitStack as _StorageExitStack
     from pathlib import Path as _StoragePath
     from backend.files.storage_ledger import track_storage_files
     with _StorageExitStack() as _storage_lifecycle_266:
         with tempfile.TemporaryDirectory(prefix="TEST-backup-materialize-") as raw, ExitStack() as stack:
             _storage_lifecycle_266.enter_context(track_storage_files(_StoragePath(raw)))
+            own_name = manifest.get("filename", path.name) if manifest is not None else path.name
+            sources = _BackupSources(path, root, own_name, stack)
             if manifest is None:
-                manifest = _full_backup_manifest(path, root, Path(raw))
+                manifest = _full_backup_manifest(path, root, Path(raw), sources)
                 if manifest is None:
                     yield path
                     return
-            items = manifest["files"].values()
-            if (len(manifest["files"]) > policy.max_members
-                    or sum(item["size"] for item in items) > policy.max_expanded_bytes
-                    or any(item["size"] > policy.max_member_bytes for item in items)):
-                raise BackupDependencyError("备份展开大小超过现有恢复上限")
+            _check_expansion_limits(manifest["files"])
             output = Path(raw) / "full.zip"
-            owners = {}
             with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as full:
                 for name, item in manifest["files"].items():
-                    if item.get("file_source") is not None:
-                        with Path(item["file_source"]).open("rb") as source:
-                            if _digest(source) != item["sha256"]:
-                                raise BackupDependencyError("答卷原图恢复资料已变化")
-                        full.write(item["file_source"], name)
-                        continue
-                    owner = item["owner"]
-                    if owner not in owners:
-                        source = path if owner == manifest.get("filename", path.name) else root / owner
-                        if source != path:
-                            ensure_controlled_path(source, root)
-                        if not source.is_file() or source.is_symlink():
-                            raise BackupDependencyError(f"缺少备份依赖：{owner}")
-                        owners[owner] = stack.enter_context(zipfile.ZipFile(source))
-                    archive = owners[owner]
-                    try:
-                        info = archive.getinfo(item.get("member", name))
-                    except KeyError as exc:
-                        raise BackupDependencyError(f"备份依赖缺少成员：{owner}/{name}") from exc
-                    if info.file_size != item["size"]:
-                        raise BackupDependencyError(f"备份成员大小不一致：{name}")
-                    digest = hashlib.sha256()
-                    stored = copy.copy(info)
-                    stored.filename = name
-                    if item.get("mtime_ns") is not None:
-                        stored.date_time = tuple(datetime.fromtimestamp(item["mtime_ns"] / 1e9).timetuple()[:6])
-                    with archive.open(info) as source, full.open(stored, "w") as target:
-                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                            digest.update(chunk)
-                            target.write(chunk)
-                    if item["sha256"] is not None and digest.hexdigest() != item["sha256"]:
-                        raise BackupDependencyError(f"备份成员内容不一致：{name}")
+                    _write_expanded_member(full, name, item, sources)
             yield output
 
 

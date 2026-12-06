@@ -162,7 +162,7 @@ def install_standard(bank: Path, release, plan: dict, replacements: list[dict]) 
             actual = [(point["part_id"], point["evidence_point_id"]) for point in item["points"]]
             if len(actual) != len(set(actual)) or set(actual) != expected:
                 raise ValueError("关联文件必须覆盖该题全部当前判定点，不能遗漏或借用别题判定点")
-            if conn.execute("SELECT 1 FROM evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1",
+            if conn.execute("SELECT 1 FROM own_evidence_point_knowledge_links WHERE evidence_version_id=? AND source_kind='teacher' LIMIT 1",
                             (item["evidence_version_id"],)).fetchone():
                 raise ValueError("受影响题目含教师指定关联，须单独核对后再修订，不能自动覆盖")
         for point in item["points"]:

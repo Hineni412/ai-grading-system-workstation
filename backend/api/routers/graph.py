@@ -238,8 +238,11 @@ def _attach_assessment_evidence(
     )
     if not session_ids or not student_ids:
         return
-    rows = fetch(student_ids=student_ids, session_ids=session_ids,
-                 **({"question_ids": (exam_record.question_id,)} if exam_record else {}))
+    question_ids = (exam_record.question_id,) if exam_record else tuple(sorted({
+        str(item.get("question_id") or "") for item in items if isinstance(item, dict)
+    }))
+    rows = fetch(student_ids=student_ids, session_ids=session_ids, question_ids=question_ids,
+                 include_assessment_state=exam_record is not None)
     index: dict[tuple[int, int, str], dict[str, Any]] = {}
     for row in rows:
         key = (
@@ -248,6 +251,8 @@ def _attach_assessment_evidence(
             str(row.get("question_id") or ""),
         )
         index.setdefault(key, row)
+    data_root = Path(diagnosis_service.db.db_path).parent.parent
+    originals_available: dict[int, bool] = {}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -264,7 +269,9 @@ def _attach_assessment_evidence(
         image = row.get("diagnosis_evidence_url")
         if not image and item["detail_id"] and row.get("result_id"):
             image = f"/api/sessions/{key[0]}/results/{row['result_id']}/details/{row['detail_id']}/crop"
-        item["evidence_url"] = image if originals_state(Path(diagnosis_service.db.db_path).parent.parent, key[0]) not in {"clearing", "cleared"} else None
+        if key[0] not in originals_available:
+            originals_available[key[0]] = originals_state(data_root, key[0]) not in {"clearing", "cleared"}
+        item["evidence_url"] = image if originals_available[key[0]] else None
         if exam_record:
             item["exam_score"] = row.get("score_awarded")
             max_score = row.get("teacher_final_max_score")

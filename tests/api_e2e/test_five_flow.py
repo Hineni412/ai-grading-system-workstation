@@ -17,6 +17,11 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     api_e2e,
     monkeypatch,
 ) -> None:
+    from io import BytesIO
+
+    import fitz
+    from PIL import Image, ImageChops, ImageStat
+
     from integration.semester_mastery_updates import SemesterMasteryUpdates
     from question_bank.database.schema import connect
     from question_bank.services.source_question_link_service import SourceQuestionLinkService
@@ -27,7 +32,24 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     target = curriculum_volume(volume_id=volume)["chapters"][0]["sections"][0]["knowledge_points"][0]["id"]
     worker = SemesterMasteryUpdates(api_e2e.paths, api_e2e.manager)
     assert settle_semester_mastery(worker)["published_semesters"] > 0
-    session_id = api_e2e.create_configured_session()
+    student_pages = api_e2e.paths.scan_pdf.parent
+    with fitz.open() as mixed_scan:
+        for image, rotation in (
+            (student_pages / "SYN-001_front.png", 0),
+            (student_pages / "SYN-001_back.png", 0),
+            (api_e2e.paths.template_back, 0),
+            (student_pages / "SYN-002_back.png", 180),
+            (student_pages / "SYN-002_front.png", 180),
+            (api_e2e.paths.template_front, 0),
+            (None, 0),
+            (api_e2e.paths.template_front, 0),
+        ):
+            page = mixed_scan.new_page(width=120, height=160)
+            if image is not None:
+                page.insert_image(page.rect, filename=str(image), rotate=rotation)
+        original_scan = mixed_scan.tobytes()
+    session_id = api_e2e.create_configured_session(upload=False)
+    api_e2e.upload_scans(session_id, original_scan)
     assert api_e2e.controls.fake_llm_calls == []
     assert api_e2e.client.patch(f"/api/sessions/{session_id}", json={"curriculum_volume_id": volume}).status_code == 200
     with connect(api_e2e.paths.qb_db_path) as bank:
@@ -55,19 +77,65 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     scan_job = api_e2e.scan(session_id)
     assert scan_job["result"]["summary"] == {
         "auto_matched": 2,
-        "issues": 0,
+        "issues": 4,
         "absent_candidates": 0,
-        "total_pages": 4,
+        "total_pages": 8,
     }
+    preflight = api_e2e.client.get(f"/api/sessions/{session_id}/scan/preflight").json()
+    assert preflight["summary"]["ready_to_grade"] == 2
+    assert preflight["summary"]["pending_missing_pages"] == 1
+    assert preflight["pending_issue_count"] == 4
+    assert [(issue["source_label"].split()[-2], issue["issue_type"]) for issue in preflight["issues"]] == [
+        ("3", "orphan_page"),
+        ("6", "page_layout_unconfirmed"),
+        ("7", "page_layout_unconfirmed"),
+        ("8", "page_layout_unconfirmed"),
+    ]
+    assert all(issue["message"] and not issue["back_media_url"] for issue in preflight["issues"])
+    assert preflight["identity"]["model_requests"] == 0
+    corrected = next(row for row in preflight["groups"] if row["student_name"] == "Synthetic Student B")
+    assert corrected["source_label"].endswith("第 5-4 页")
+    preview_pages = {}
+    for side in ("front", "back"):
+        preview = api_e2e.client.get(corrected[f"{side}_media_url"])
+        assert preview.status_code == 200
+        preview_pages[side] = preview.content
+        with Image.open(BytesIO(preview.content)) as displayed, Image.open(student_pages / f"SYN-002_{side}.png") as original:
+            target = original.convert("L")
+            actual = displayed.convert("L").resize(target.size, Image.Resampling.LANCZOS)
+            upright_error = ImageStat.Stat(ImageChops.difference(actual, target)).mean[0]
+            inverted_error = ImageStat.Stat(ImageChops.difference(actual, target.rotate(180))).mean[0]
+            assert upright_error < inverted_error / 2
+    frozen_copy = next((api_e2e.paths.exams_dir / f"session_{session_id}").glob("scan_batches/*/files/*.pdf"))
+    assert frozen_copy.read_bytes() == original_scan
     assert api_e2e.paper_statuses(session_id) == []
     assert settle_semester_mastery(worker) is None
 
-    grading_job = api_e2e.grade(session_id)
+    grading_job = api_e2e.grade(session_id, confirm_pending_issues=True)
     assert grading_job["result"]["state"] == "completed"
     assert grading_job["result"]["summary"]["graded"] == 2
     assert grading_job["result"]["summary"]["failed"] == 0
     assert api_e2e.paper_statuses(session_id) == ["graded", "graded"]
     assert api_e2e.result_scores(session_id) == {"SYN-001": 85.0, "SYN-002": 70.0}
+    answered_on_back = api_e2e.client.get(
+        f"/api/sessions/{session_id}/review/questions/Q4/items",
+        params={"student_id": corrected["student_id"], "scope": "all"},
+    )
+    assert answered_on_back.status_code == 200
+    [corrected_detail] = answered_on_back.json()["items"]
+    assert api_e2e.client.get(corrected_detail["media"]["original_back_url"]).content == preview_pages["back"]
+    assert api_e2e.client.get(corrected_detail["media"]["crop_url"]).status_code == 200
+    invalid_issues = [
+        {"target_type": "issue", "target_id": issue["id"], "action": "invalid"}
+        for issue in preflight["issues"]
+    ]
+    after_grading = api_e2e.client.get(f"/api/sessions/{session_id}/scan/preflight").json()
+    saved_issues = api_e2e.client.put(f"/api/sessions/{session_id}/scan/preflight/decisions", json={
+        "expected_revision": after_grading["revision"],
+        "decisions": after_grading["decisions"] + invalid_issues,
+    })
+    assert saved_issues.status_code == 200, saved_issues.text
+    assert saved_issues.json()["pending_issue_count"] == 0
     before = settle_semester_mastery(worker)
     assert before == {"published_semesters": 1, "reused_fits": 0}
     revision = worker.store.publication_identity(volume)[0]
@@ -353,7 +421,7 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     preflight = client.get(preflight_url).json()
     assert preflight["pending_issue_count"] == 0
     assert preflight["summary"]["ready_to_grade"] == 1
-    assert preflight["summary"]["invalid_papers"] == 0
+    assert preflight["summary"]["invalid_papers"] == len(invalid_issues)
     assert preflight["summary"]["discarded_papers"] == 1
     [excluded] = [item for item in preflight["groups"] + preflight["issues"] if item.get("discarded")]
     assert excluded["assignment_paper_id"] == paper_id
@@ -513,8 +581,16 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     issued = api_e2e.client.post(task_url, json={"limit": 1})
     assert issued.status_code == 200, issued.text
     assert (issued.json()["issued_papers"], issued.json()["pending_papers"]) == (1, 2)
-    task = json.loads(Path(issued.json()["task_file"]).read_text(encoding="utf-8"))
+    task_path = Path(issued.json()["task_file"])
+    task = json.loads(task_path.read_text(encoding="utf-8"))
     paper = task["papers"][0]
+    subjective = {request["question_id"]: request for request in paper["subjective"]}
+    assert list(subjective) == ["Q1", "Q2", "Q6"]
+    assert subjective["Q1"]["images"][-1] == subjective["Q2"]["images"][-1]
+    for request in (paper["objective"], *paper["subjective"]):
+        for name in request["images"]:
+            image = task_path.parent / name
+            assert image.resolve().is_relative_to(task_path.parent.resolve()) and image.is_file()
     response = {"paper_key": paper["paper_key"], "student_id": paper["student_id"], "objective": [], "subjective": []}
     recognized = {"Q3": "b", "Q4": "1", "Q5": "1=x"}
     for spec in paper["objective"]["questions"]:
@@ -1121,6 +1197,8 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     from backend.llm.gateway import LLMGateway
     from backend.llm.llm_client import LLMClient, LLMSettings
     from backend.llm.transport import LLMProtocolAdapter
+    from backend.score_import.cards import iter_filename_metadata
+    from backend.score_import.context import score_import_dir
     from backend.score_import.diagnosis import diagnosis_plan, load_exam
     from backend.score_import.diagnosis_repository import ImportDiagnosisRepository, DiagnosisConflict
     from backend.jobs.import_diagnosis import run_import_diagnosis
@@ -1133,8 +1211,43 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         page.insert_text((20, 30), f'SYNTHETIC CARD {page_number + 1}')
     card_bytes = paper.tobytes()
     paper.close()
-    card_response = client.post(f'/api/sessions/{session_id}/score-import/cards',
-        content=card_bytes, headers={'x-upload-filename': 'SYN-003_Synthetic Student C.pdf'})
+
+    hints = iter_filename_metadata(
+        [{'filename': '【甲 乙】A-2（１）.png'}, {'filename': '甲 乙.pdf'},
+         {'filename': 'A-12_乙.pdf'}, {'filename': r'folder\甲(2).tiff', 'page_number': 2}],
+        [{'id': 1, 'name': '甲', 'student_code': 'A-1'},
+         {'id': 2, 'name': '甲 乙', 'student_code': 'A-2'},
+         {'id': 3, 'name': '乙', 'student_code': 'A-3'}],
+    )
+    assert list(hints) == [
+        {'card_side': 'front', 'filename_student_id': 2},
+        {'card_side': None, 'filename_student_id': None},
+        {'card_side': None, 'filename_student_id': 3},
+        {'card_side': None, 'filename_student_id': 1},
+    ]
+
+    render_card = fitz.Page.get_pixmap
+
+    def fail_second_card(page, *args, **kwargs):
+        if page.number == 1:
+            raise OSError('synthetic late card failure')
+        return render_card(page, *args, **kwargs)
+
+    cards_url = f'/api/sessions/{session_id}/score-import/cards'
+    card_headers = {'x-upload-filename': 'SYN-003_Synthetic Student C.pdf'}
+    with patch.object(fitz.Page, 'get_pixmap', fail_second_card):
+        failed_cards = client.post(cards_url, content=card_bytes, headers=card_headers)
+    assert failed_cards.status_code == 422, failed_cards.json()
+    assert client.get(cards_url).json()['items'] == []
+    assert not list(score_import_dir(api_e2e.paths.data_root, session_id).rglob('*.jpg'))
+
+    with patch.object(ImportDiagnosisRepository, 'add_pages', side_effect=OSError('synthetic card save failure')):
+        failed_save = client.post(cards_url, content=card_bytes, headers=card_headers)
+    assert failed_save.status_code == 422, failed_save.json()
+    assert client.get(cards_url).json()['items'] == []
+    assert not list(score_import_dir(api_e2e.paths.data_root, session_id).rglob('*.jpg'))
+
+    card_response = client.post(cards_url, content=card_bytes, headers=card_headers)
     assert card_response.status_code == 200, card_response.json()
     cards = card_response.json()['items']
     assert len(cards) == 3
@@ -1354,6 +1467,15 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     observations = attach_import_diagnoses(api_e2e.db.db_path, assessment_rows, session_ids=[session_id])
     member = next(r for r in observations if r['student_id'] == student_c_id and r['question_id'] == 'Q6')
     assert member['score_awarded'] is None and member['student_code'] == 'SYN-003'
+    evidence = api_e2e.db.results.get_active_assessment_evidence(
+        session_ids=[session_id], student_ids=list(student_ids.values()),
+        question_ids=('Q6',), include_assessment_state=False,
+    )
+    confirmed_evidence = next(row for row in evidence if row['student_id'] == student_c_id)
+    assert confirmed_evidence['import_diagnosis']['recognized_answer'] == 'teacher checked'
+    assert confirmed_evidence['score_awarded'] is None
+    assert confirmed_evidence['diagnosis_evidence_url'] == member['diagnosis_evidence_url']
+    assert all('import_diagnosis' not in row for row in evidence if row['student_id'] != student_c_id)
     assert api_e2e.result_scores(session_id)['SYN-003'] == 71.0
 
     changed = client.post(

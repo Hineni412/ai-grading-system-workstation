@@ -7,6 +7,7 @@ import hashlib
 import html
 import io
 import json
+import mmap
 import os
 import re
 import tempfile
@@ -15,10 +16,10 @@ import uuid
 import zipfile
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, ContextManager, Literal
+from typing import Any, BinaryIO, ContextManager, Literal
 from urllib.parse import unquote
 
 from PIL import Image
@@ -509,7 +510,8 @@ class ConfigSourceService:
         answer_size: int | None = None,
         activation_guard: Callable[[], ContextManager[None]] | None = None,
         source_read_token: str | None = None,
-    ) -> ConfigSourceRecord:
+        public_only: bool = False,
+    ) -> ConfigSourceRecord | dict[str, Any]:
         clean_session_id = _positive_session_id(session_id)
         if source_read_token is not None and not _SOURCE_ID.fullmatch(source_read_token):
             raise ConfigSourceInvalidError()
@@ -530,10 +532,11 @@ class ConfigSourceService:
             digest = hashlib.sha256()
             prefix = b""
             size_bytes = 0
+            answer_path = None
             completed = False
             try:
                 registry.register(temporary_path)
-                with self._files.create_exclusive(temporary_path) as stream:
+                with self._files.create_exclusive(temporary_path, readable=answer_suffix is not None) as stream:
                     async for raw_chunk in chunks:
                         chunk = bytes(raw_chunk or b"")
                         if not chunk:
@@ -546,42 +549,29 @@ class ConfigSourceService:
                             digest.update(chunk)
                             if len(prefix) < 1024:
                                 prefix += chunk[:1024 - len(prefix)]
-                    stream.flush()
-                if size_bytes <= 0:
-                    raise ConfigSourceInvalidError()
-                # 试卷与答案分两个文件上传时，正文为试卷内容后接答案内容；
-                # 两份原文件都随来源归档；公开试卷大小仍只计题目文件。
-                answer_bytes: bytes | None = None
-                answer_source_file: str | None = None
-                if answer_suffix is not None:
-                    if (
-                        answer_size is None
-                        or answer_size <= 0
-                        or answer_size >= size_bytes
-                    ):
+                    if size_bytes <= 0:
                         raise ConfigSourceInvalidError()
-                    staged = self._files.read_bytes(temporary_path)
-                    paper_content = staged[: size_bytes - answer_size]
-                    answer_bytes = staged[size_bytes - answer_size :]
-                    del staged
-                    _validate_magic(paper_content[:1024], suffix)
-                    _validate_magic(answer_bytes[:1024], answer_suffix)
-                    self._files.atomic_write_bytes(temporary_path, paper_content)
-                    size_bytes = len(paper_content)
-                    source_sha256 = hashlib.sha256(paper_content).hexdigest()
-                    del paper_content
-                    answer_source_file = f"answer-source{answer_suffix}"
-                    _write_bytes_atomic(source_dir / answer_source_file, answer_bytes,
-                                        registry=registry, filesystem=self._files)
-                else:
-                    _validate_magic(prefix, suffix)
-                    source_sha256 = digest.hexdigest()
+                    if answer_suffix is not None:
+                        if answer_size is None or not 0 < answer_size < size_bytes:
+                            raise ConfigSourceInvalidError()
+                        # 双文件请求按试卷、答案的顺序发送。公开大小只统计试卷。
+                        size_bytes -= answer_size
+                        answer_path = source_dir / f"answer-source{answer_suffix}"
+                        source_sha256 = self._split_staged_pair(
+                            stream, (suffix, size_bytes), (answer_path, answer_suffix, answer_size), registry,
+                        )
+                    else:
+                        _validate_magic(prefix, suffix)
+                        source_sha256 = digest.hexdigest()
                 registry.register(source_path, manifest_owned=True)
                 self._files.replace(temporary_path, source_path)
+                answer_source_file = answer_path.name if answer_path is not None else None
 
                 source_before_read = None
                 answer_sha256 = None
+                answer_bytes = None
                 if source_read_token is not None:
+                    answer_bytes = self._files.read_bytes(answer_path) if answer_path is not None else None
                     receipt_path = self._session_dir(clean_session_id) / f"whole-paper-{source_read_token}.json"
                     answer_sha256 = hashlib.sha256(answer_bytes).hexdigest() if answer_bytes is not None else None
                     inputs = {"paper": [safe_filename, source_sha256], "answer": [answer_safe_filename, answer_sha256]}
@@ -591,7 +581,7 @@ class ConfigSourceService:
                         if receipt and receipt.get("inputs") != inputs:
                             raise ConfigSourceParseError("whole_paper_read", "这次识读对应的文件已变更，请重新选择文件。")
                         if receipt and receipt.get("source_before_read") != source_before_read:
-                            return self._recovered_source_read(clean_session_id, source_read_token)
+                            return self._recovered_source_read(clean_session_id, source_read_token, public_only=public_only)
                     parse = asyncio.to_thread(
                         self._parse_staged_whole_paper, clean_session_id, source_path, registry,
                         answer_bytes, answer_suffix, source_read_token, receipt_path, receipt,
@@ -599,7 +589,7 @@ class ConfigSourceService:
                     )
                 else:
                     parse = asyncio.to_thread(self._parse_staged_source, clean_session_id, suffix, source_path,
-                                              source_dir, registry, answer_bytes, answer_suffix)
+                                              source_dir, registry, answer_path)
                 parse_task = asyncio.create_task(parse)
                 try:
                     blocks, document_text, asset_files, whole_page_files = await asyncio.shield(parse_task)
@@ -679,9 +669,11 @@ class ConfigSourceService:
                     guard = activation_guard() if activation_guard is not None else nullcontext()
                     with guard:
                         if source_read_token is not None and self._active_source_identity(clean_session_id) != source_before_read:
-                            return self._recovered_source_read(clean_session_id, source_read_token)
-                        record = self._activate_source_locked(manifest_path, manifest)
+                            return self._recovered_source_read(clean_session_id, source_read_token, public_only=public_only)
+                        record = self._activate_source_locked(manifest_path, manifest, public_only=public_only)
                 completed = True
+                if isinstance(record, _ConfigSourceMetadata):
+                    return record.public_snapshot(source_bytes=self._snapshot_source_bytes(record))
                 return record
             except ConfigSourceError:
                 raise
@@ -696,11 +688,15 @@ class ConfigSourceService:
         self._assert_controlled_path(path)
         return list(self._read_active(session_id)) if path.is_file() else None
 
-    def _recovered_source_read(self, session_id: int, token: str) -> ConfigSourceRecord:
-        active = self.load_active_record(session_id=session_id)
-        if active.whole_paper_read_token != token:
+    def _recovered_source_read(
+        self, session_id: int, token: str, *, public_only: bool,
+    ) -> ConfigSourceRecord | dict[str, Any]:
+        metadata = self._load_active_metadata(session_id)
+        if not metadata.private_blocks or metadata.private_blocks[0].get("whole_paper_read_token") != token:
             raise ConfigSourceChangedError()
-        return active
+        if public_only:
+            return metadata.public_snapshot(source_bytes=self._snapshot_source_bytes(metadata))
+        return self._record_from_metadata(metadata)
 
     def _parse_staged_whole_paper(
         self, session_id: int, source_path: Path, registry: _OwnedFileRegistry,
@@ -747,18 +743,35 @@ class ConfigSourceService:
         self,
         manifest_path: Path,
         manifest: dict[str, Any],
-    ) -> ConfigSourceRecord:
+        *,
+        public_only: bool,
+    ) -> ConfigSourceRecord | _ConfigSourceMetadata:
         self._assert_controlled_directory(manifest_path.parent)
         active_path = self._active_path(manifest["session_id"])
         self._assert_controlled_path(active_path)
         metadata = self._metadata_from_manifest(manifest_path, manifest)
-        record = self._record_from_metadata(metadata)
+        if public_only:
+            self._verify_staged_files(metadata)
+            record = metadata
+        else:
+            record = self._record_from_metadata(metadata)
         self._files.write_json_atomic(manifest_path, manifest)
         self._files.write_json_atomic(
             active_path,
             {"source_id": manifest["source_id"], "source_revision": manifest["source_revision"]},
         )
         return record
+
+    def _verify_staged_files(self, metadata: _ConfigSourceMetadata) -> None:
+        directory = metadata.manifest_path.parent
+        entries = metadata.file_inventory
+        with closing(self._files.open_sibling_files(directory / name for name in entries)) as streams:
+            for name, stream in zip(entries, streams, strict=True):
+                entry = entries[name]
+                if os.fstat(stream.fileno()).st_size != entry["size_bytes"]:
+                    raise ConfigSourceInvalidError()
+                if entry["role"] in {"question_asset", "whole_page"}:
+                    _image_type(stream)
 
     def _parse_staged_source(
         self,
@@ -767,24 +780,24 @@ class ConfigSourceService:
         source_path: Path,
         source_dir: Path,
         registry: _OwnedFileRegistry,
-        answer_bytes: bytes | None = None,
-        answer_suffix: str | None = None,
+        answer_path: Path | None = None,
     ) -> tuple[list[dict[str, Any]], str, dict[str, dict[str, str | None]], list[str]]:
         key = (os.path.normcase(str(self.upload_config_dir)), int(session_id))
         with _PARSE_LOCKS_GUARD:
             parse_lock = _PARSE_LOCKS.setdefault(key, threading.Lock())
         with parse_lock:
             from question_bank.parsers.type_detector import RepeatedQuestionNumberError
+            answer_suffix = answer_path.suffix if answer_path is not None else None
             try:
                 if suffix == ".docx":
                     result = self._parse_docx(source_path, source_dir, registry)
                 else:
                     result = self._parse_pdf(
                         source_path, source_dir, registry,
-                        answer_bytes=answer_bytes if answer_suffix != ".docx" else None,
+                        answer_path=answer_path if answer_suffix == ".pdf" else None,
                     )
-                if answer_bytes is not None and (suffix == ".docx" or answer_suffix == ".docx"):
-                    self._attach_separate_answers(result, answer_bytes, answer_suffix or ".pdf", source_dir, registry)
+                if answer_path is not None and (suffix == ".docx" or answer_suffix == ".docx"):
+                    self._attach_separate_answers(result, answer_path, source_dir, registry)
             except RepeatedQuestionNumberError:
                 raise ConfigSourceParseError("repeated_numbering") from None
             if not result[0]:
@@ -796,29 +809,27 @@ class ConfigSourceService:
                 result[0][0]["printed_question_count"] = expected
             return result
 
-    def _attach_separate_answers(self, result, content, suffix, source_dir, registry) -> None:
+    def _attach_separate_answers(self, result, answer_path: Path, source_dir, registry) -> None:
         """Reuse the same rich Word reader and PDF answer cropper for separate sources."""
         from backend.files.storage_ledger import track_storage_files
         with track_storage_files(source_dir):
             blocks, _text, assets, _pages = result
-            if suffix == ".pdf":
+            if answer_path.suffix == ".pdf":
                 from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
                 from question_bank.importers.batch_importer import _extract_paper
-                from contextlib import ExitStack as _StorageExitStack
-                from pathlib import Path as _StoragePath
-                from backend.files.storage_ledger import track_storage_files
-                with _StorageExitStack() as _storage_lifecycle_653:
-                    with tempfile.TemporaryDirectory(prefix="config-answer-") as temporary:
-                        _storage_lifecycle_653.enter_context(track_storage_files(_StoragePath(temporary)))
-                        root = Path(temporary)
-                        path = root / "answer.pdf"
-                        path.write_bytes(content)
-                        extracted = _extract_paper(path, asset_root=root / "images",
-                            document_pipeline=QuestionDocumentPipeline(root / "ocr"),
-                            operation_id="config-source-answer", colored_layers=False, read_material=True)
-                        raw, table_numbers = _paired_pdf_answers(content, blocks, (extracted.pdf_layout or {}).get("pages"))
-                self._read_pdf_material(content, blocks, "answer", source_dir, registry, table_numbers,
-                                        (extracted.pdf_layout or {}).get("material_pages"))
+
+                with self._open_staged_pdf(answer_path) as document:
+                    with ExitStack() as tracked:
+                        with tempfile.TemporaryDirectory(prefix="config-answer-") as temporary:
+                            root = Path(temporary)
+                            tracked.enter_context(track_storage_files(root))
+                            extracted = _extract_paper(answer_path, asset_root=root / "images",
+                                document_pipeline=QuestionDocumentPipeline(root / "ocr"),
+                                operation_id="config-source-answer", colored_layers=False, read_material=True)
+                    layout = extracted.pdf_layout or {}
+                    raw, table_numbers = _paired_pdf_answers(document, blocks, layout.get("pages"))
+                    self._read_pdf_material(document, blocks, "answer", source_dir, registry, table_numbers,
+                                            layout.get("material_pages"))
                 for block in blocks:
                     qid = str(block["question_id"])
                     image = raw.get(qid, {}).get("question")
@@ -831,6 +842,7 @@ class ConfigSourceService:
                         block["needs_review"] = True
                 return
             from backend.document_parsing.docx import separate_docx_answer_blocks
+            content = self._files.read_bytes(answer_path)
             _validate_docx_archive(content, max_member_bytes=self.max_docx_member_bytes,
                 max_expanded_bytes=self.max_docx_expanded_bytes)
             parser_root = source_dir / "a"
@@ -871,6 +883,38 @@ class ConfigSourceService:
             finally:
                 parser_registry.cleanup()
 
+    def _split_staged_pair(
+        self,
+        staged: io.BufferedRandom,
+        paper: tuple[str, int],
+        answer: tuple[Path, str, int],
+        registry: _OwnedFileRegistry,
+    ) -> str:
+        """Keep the paper in the staging file and stream its appended answer out."""
+        paper_suffix, paper_size = paper
+        answer_path, answer_suffix, answer_size = answer
+        paper_digest = hashlib.sha256()
+        if staged.tell() != paper_size + answer_size:
+            raise ConfigSourceInvalidError()
+        staged.seek(0)
+        _validate_magic(staged.read(min(paper_size, 1024)), paper_suffix)
+        staged.seek(paper_size)
+        _validate_magic(staged.read(min(answer_size, 1024)), answer_suffix)
+        staged.seek(0)
+        remaining = paper_size
+        while remaining:
+            chunk = staged.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise ConfigSourceInvalidError()
+            paper_digest.update(chunk)
+            remaining -= len(chunk)
+        registry.register(answer_path, manifest_owned=True)
+        with self._files.create_exclusive(answer_path) as output:
+            while chunk := staged.read(1024 * 1024):
+                output.write(chunk)
+        staged.truncate(paper_size)
+        return paper_digest.hexdigest()
+
     def _staged_inventory(
         self,
         source_path: Path,
@@ -888,24 +932,31 @@ class ConfigSourceService:
         total_pixels = 0
         for name in sorted(roles.keys() - {source_path.name}):
             role = roles[name]
-            content = self._files.read_bytes(self._owned_path(source_path.parent, name))
+            path = self._owned_path(source_path.parent, name)
+            if role["role"] == "answer_source":
+                with self._files.open_read(path) as stream:
+                    size = os.fstat(stream.fileno()).st_size
+                    digest = answer_sha256 or hashlib.file_digest(stream, "sha256").hexdigest()
+                if not size:
+                    raise ConfigSourceInvalidError()
+                inventory[name] = {**role, "size_bytes": size, "sha256": digest}
+                continue
+            content = self._files.read_bytes(path)
             size = len(content)
             if not size:
                 raise ConfigSourceInvalidError()
-            if role["role"] != "answer_source":
-                if name in budgeted_assets or role["role"] != "question_asset":
-                    width, height = _image_dimensions(content)
-                    pixels = width * height
-                    total_bytes += size
-                    total_pixels += pixels
-                    if (size > self.max_image_bytes or pixels > self.max_image_pixels
-                            or total_bytes > self.max_total_image_bytes
-                            or total_pixels > self.max_total_image_pixels):
-                        raise ConfigSourceInvalidError()
-                else:
-                    _image_type(content)
-            digest = answer_sha256 if role["role"] == "answer_source" else None
-            inventory[name] = {**role, "size_bytes": size, "sha256": digest or hashlib.sha256(content).hexdigest()}
+            if name in budgeted_assets or role["role"] != "question_asset":
+                width, height = _image_dimensions(content)
+                pixels = width * height
+                total_bytes += size
+                total_pixels += pixels
+                if (size > self.max_image_bytes or pixels > self.max_image_pixels
+                        or total_bytes > self.max_total_image_bytes
+                        or total_pixels > self.max_total_image_pixels):
+                    raise ConfigSourceInvalidError()
+            else:
+                _image_type(content)
+            inventory[name] = {**role, "size_bytes": size, "sha256": hashlib.sha256(content).hexdigest()}
         return inventory
 
     def load(
@@ -1073,7 +1124,7 @@ class ConfigSourceService:
         self,
         metadata: _ConfigSourceMetadata,
     ) -> bytes | None:
-        if metadata.suffix != ".docx":
+        if metadata.suffix != ".docx" or _preview_word_paragraphs(metadata.private_blocks) is not None:
             return None
         try:
             return self._files.read_bytes(metadata.source_path)
@@ -1669,13 +1720,35 @@ class ConfigSourceService:
         finally:
             parser_registry.cleanup()
 
+    @contextmanager
+    def _open_staged_pdf(self, path: Path):
+        import fitz
+
+        with ExitStack() as stack:
+            try:
+                stream = stack.enter_context(self._files.open_read(path, stable=True))
+                try:
+                    mapped = stack.enter_context(mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ))
+                except (OSError, ValueError):
+                    document = fitz.open(stream=stream.read(), filetype="pdf")
+                else:
+                    data = stack.enter_context(memoryview(mapped))
+                    try:
+                        document = fitz.open(stream=data, filetype="pdf")
+                    except TypeError:
+                        document = fitz.open(stream=stream.read(), filetype="pdf")
+                stack.enter_context(document)
+            except Exception:
+                raise ConfigSourceInvalidError() from None
+            yield document
+
     def _parse_pdf(
         self,
         source_path: Path,
         source_dir: Path,
         registry: _OwnedFileRegistry,
         *,
-        answer_bytes: bytes | None = None,
+        answer_path: Path | None = None,
     ) -> tuple[
         list[dict[str, Any]],
         str,
@@ -1683,34 +1756,16 @@ class ConfigSourceService:
         list[str],
     ]:
         from backend.files.storage_ledger import track_storage_files
-        with track_storage_files(source_dir):
-            try:
-                import fitz
-
-                file_bytes = self._files.read_bytes(source_path)
-                document = fitz.open(stream=file_bytes, filetype="pdf")
-                try:
-                    page_count = len(document)
-                finally:
-                    document.close()
-            except Exception:
-                raise ConfigSourceInvalidError() from None
-            if page_count > self.max_pdf_pages:
-                raise ConfigSourceTooLargeError()
-            if page_count <= 0:
-                raise ConfigSourceInvalidError()
-            if answer_bytes is not None:
-                try:
-                    answer_document = fitz.open(stream=answer_bytes, filetype="pdf")
-                    try:
-                        answer_page_count = len(answer_document)
-                    finally:
-                        answer_document.close()
-                except Exception:
-                    raise ConfigSourceInvalidError() from None
-                if answer_page_count > self.max_pdf_pages:
+        with track_storage_files(source_dir), ExitStack() as documents:
+            paper_document = documents.enter_context(self._open_staged_pdf(source_path))
+            answer_document = documents.enter_context(self._open_staged_pdf(answer_path)) if answer_path else None
+            for document in (paper_document, answer_document):
+                if document is None:
+                    continue
+                page_count = len(document)
+                if page_count > self.max_pdf_pages:
                     raise ConfigSourceTooLargeError()
-                if answer_page_count <= 0:
+                if page_count <= 0:
                     raise ConfigSourceInvalidError()
 
             from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
@@ -1724,14 +1779,9 @@ class ConfigSourceService:
 
             # Reuse the bank's local PDF extraction, including layout coordinates.
             # Temporary OCR assets never become persistent source references.
-            # The separate answer PDF is parsed from a temporary copy. The
-            # uploaded original stays in the source inventory for review.
-            from contextlib import ExitStack as _StorageExitStack
-            from pathlib import Path as _StoragePath
-            from backend.files.storage_ledger import track_storage_files
-            with _StorageExitStack() as _storage_lifecycle_1469:
+            with ExitStack() as tracked:
                 with tempfile.TemporaryDirectory(prefix="config-pdf-") as workdir:
-                    _storage_lifecycle_1469.enter_context(track_storage_files(_StoragePath(workdir)))
+                    tracked.enter_context(track_storage_files(Path(workdir)))
                     extracted = _extract_paper(
                         source_path, asset_root=Path(workdir) / "images",
                         document_pipeline=QuestionDocumentPipeline(Path(workdir) / "ocr"),
@@ -1741,9 +1791,7 @@ class ConfigSourceService:
                     layout = extracted.pdf_layout
                     answer_layout = {}
                     answer_layout_pages = None
-                    if answer_bytes is not None:
-                        answer_path = Path(workdir) / "answer.pdf"
-                        answer_path.write_bytes(answer_bytes)
+                    if answer_path is not None:
                         # 答案文件里的红字分数不是彩色答案层，跳过按颜色拆层。
                         answer_extracted = _extract_paper(
                             answer_path, asset_root=Path(workdir) / "answer-images",
@@ -1755,9 +1803,9 @@ class ConfigSourceService:
                         )
                         answer_layout = answer_extracted.pdf_layout or {}
                         answer_layout_pages = answer_layout.get("pages")
-            question_pdf = layout.get("question_pdf", file_bytes)
+            question_pdf = layout.get("question_pdf", paper_document)
             regions = locate_pdf_question_regions(question_pdf, layout_pages=layout.get("pages"),
-                                                  original_pdf=file_bytes)
+                                                  original_pdf=paper_document)
             blocks = flag_question_number_gaps(parse_pdf_question_blocks(
                 regions, separate_answer_text=document_text if layout.get("answer_pdf") else "",
                 source_only=True,
@@ -1774,23 +1822,25 @@ class ConfigSourceService:
                     if values["answer"]:
                         positions[qid]["answer"] = positions[qid]["question"]
             else:
-                raw_assets = extract_pdf_question_images(file_bytes, blocks, **crop_options) if blocks else {}
+                raw_assets = extract_pdf_question_images(paper_document, blocks, **crop_options) if blocks else {}
             for block in blocks:
                 block["pdf_regions"] = positions.get(block["question_id"], {})
                 block["pdf_boundaries_checked"] = PDF_BOUNDARY_REVISION
-            if answer_bytes is not None and blocks:
-                answer_assets, table_numbers = _paired_pdf_answers(answer_bytes, blocks, answer_layout_pages)
+            if answer_document is not None and blocks:
+                answer_assets, table_numbers = _paired_pdf_answers(answer_document, blocks, answer_layout_pages)
                 for qid, values in raw_assets.items():
                     values["answer"] = answer_assets.get(qid, {}).get("question")
             if any(not raw_assets.get(str(block.get("question_id")), {}).get("question") for block in blocks):
                 raise ConfigSourceParseError("missing_crops")
             self._read_pdf_material(question_pdf, blocks, "question", source_dir, registry,
                                     recognized=layout.get("material_pages"))
-            self._read_pdf_material(answer_bytes or layout.get("answer_pdf") or file_bytes,
+            answer_pdf = answer_document if answer_document is not None else layout.get("answer_pdf") or paper_document
+            self._read_pdf_material(answer_pdf,
                                     blocks, "answer", source_dir, registry, table_numbers,
-                                    answer_layout.get("material_pages") if answer_bytes is not None else
-                                    layout.get("answer_material_pages" if layout.get("answer_pdf") else "material_pages"))
-            raw_pages = extract_pdf_images(file_bytes)
+                                    answer_layout.get("material_pages") if answer_document is not None else
+                                    layout.get("answer_material_pages" if layout.get("answer_pdf") else "material_pages"),
+                                    complete_answer_crops={qid for qid, images in raw_assets.items() if images.get("answer")})
+            raw_pages = extract_pdf_images(paper_document)
             asset_files: dict[str, dict[str, str | None]] = {}
             known_ids = {str(block.get("question_id") or "") for block in blocks}
             for question_id, values in raw_assets.items():
@@ -1827,7 +1877,8 @@ class ConfigSourceService:
                 whole_page_files.append(output.name)
             return blocks, document_text, asset_files, whole_page_files
 
-    def _read_pdf_material(self, content, blocks, role, source_dir, registry, table_numbers=(), recognized=None):
+    def _read_pdf_material(self, content, blocks, role, source_dir, registry, table_numbers=(),
+                           recognized=None, *, complete_answer_crops=()):
         from backend.document_parsing.pdf_material import read_pdf_material
 
         def save(qid, kind, index, data):
@@ -1835,7 +1886,8 @@ class ConfigSourceService:
             _write_bytes_atomic(path, data, registry=registry, filesystem=self._files)
             return path
 
-        read_pdf_material(content, blocks, role, save, table_numbers=table_numbers, recognized=recognized)
+        read_pdf_material(content, blocks, role, save, table_numbers=table_numbers, recognized=recognized,
+                          complete_answer_crops=complete_answer_crops)
 
     def _metadata_from_manifest(
         self,
@@ -2939,6 +2991,10 @@ def _word_material_refs(block):
     return refs
 
 
+def _preview_word_paragraphs(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    return next((block["_word_paragraphs"] for block in blocks if isinstance(block.get("_word_paragraphs"), list)), None)
+
+
 def _public_questions_with_rich_content(
     questions: Sequence[ConfigQuestionPreview],
     private_blocks: Sequence[dict[str, Any]],
@@ -2950,18 +3006,15 @@ def _public_questions_with_rich_content(
     source_docx: bytes | None = None,
 ) -> list[dict[str, Any]]:
     formula_index: Mapping[str, str] | None = None
-    if source_suffix == ".docx" and source_docx:
+    paragraphs = _preview_word_paragraphs(private_blocks) if source_suffix == ".docx" else None
+    if source_suffix == ".docx" and (paragraphs is not None or source_docx):
         try:
             formula_index = paragraph_xml_index(
                 session_id,
                 source_id,
                 source_revision,
                 source_docx,
-                paragraphs=next(
-                    (block["_word_paragraphs"] for block in private_blocks
-                     if isinstance(block.get("_word_paragraphs"), list)),
-                    None,
-                ),
+                paragraphs=paragraphs,
             )
         except Exception:
             formula_index = None
@@ -3438,9 +3491,10 @@ def _write_bytes_atomic(
     filesystem.atomic_write_bytes(path, content)
 
 
-def _image_type(content: bytes) -> tuple[str, str]:
+def _image_type(content: bytes | BinaryIO) -> tuple[str, str]:
     try:
-        with Image.open(io.BytesIO(content)) as image:
+        stream = content if hasattr(content, "read") else io.BytesIO(content)
+        with Image.open(stream) as image:
             image.verify()
             image_format = str(image.format or "").upper()
     except Exception:
