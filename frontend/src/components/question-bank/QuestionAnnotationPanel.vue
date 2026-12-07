@@ -413,7 +413,8 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                 </p>
                 <div class="qb-patterns__actions">
                   <AppButton type="button" variant="ghost" size="small" @click="patternEdit = null">取消</AppButton>
-                  <AppButton variant="primary" :disabled="patternSaving || !patternName.trim() || !patternCategory" @click="changePattern(patternEdit, 'edit')">{{ patternSaving ? '正在保存…' : '保存错法' }}</AppButton>
+                  <AppButton variant="primary" :disabled="!patternName.trim() || !patternCategory"
+                    :loading="patternSaving" loading-label="正在保存错法" @click="changePattern(patternEdit, 'edit')">保存错法</AppButton>
                 </div>
               </div>
               <FeedbackBanner v-if="patternError" role="alert" tone="error" :description="patternError" />

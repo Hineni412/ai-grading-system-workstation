@@ -272,8 +272,9 @@ function selectStage(id: ScanStageId): void {
           <div class="scan-review-footer">
             <div class="scan-match-actions">
               <AppButton variant="secondary" size="small" data-match-selected
+                :loading="store.busyAction === 'decisions'" loading-label="正在保存匹配结果"
                 :disabled="!selectedMatches.length || !store.canEditDecisions || Boolean(store.busyAction)" @click="submitDecisions(selectedMatches, true)">
-                {{ store.busyAction === 'decisions' ? '正在保存…' : selectedMatches.length ? `一键匹配（${selectedMatches.length} 项）` : '一键匹配' }}
+                一键匹配<template v-if="selectedMatches.length">（{{ selectedMatches.length }} 项）</template>
               </AppButton>
               <small>归属重复的答卷留待手动匹配。</small>
             </div>

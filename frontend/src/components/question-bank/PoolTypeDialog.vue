@@ -318,7 +318,8 @@ watch(() => publishJob.value?.status, status => {
     <template #footer>
       <template v-if="showPending">
         <AppButton variant="secondary" @click="closeDialog">关闭</AppButton>
-        <AppButton variant="primary" :disabled="!!paidAction" @click="paid.find">{{ paidAction === 'submitting' ? '正在提交…' : paidAction === 'checking' ? '正在找回…' : '找回本次任务' }}</AppButton>
+        <AppButton variant="primary" :loading="!!paidAction"
+          :loading-label="paidAction === 'submitting' ? '正在提交' : '正在找回本次任务'" @click="paid.find">找回本次任务</AppButton>
       </template>
       <AppButton v-else-if="state === 'running'" variant="primary" @click="closeDialog">转到后台</AppButton>
       <AppButton v-else-if="state === 'done' || (job && TERMINAL_JOB_STATUSES.has(job.status) && state === 'error')" variant="primary" @click="closeDialog">关闭</AppButton>

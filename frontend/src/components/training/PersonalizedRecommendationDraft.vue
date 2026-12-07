@@ -1183,7 +1183,8 @@ async function editItem(
       <fieldset v-if="targetOptions.length && targetKeys === undefined" class="personalized-targets"><legend>本次训练目标</legend><TCheckbox v-for="target in targetOptions" :key="target.key" :checked="selectedTargets.includes(target.key)" @change="checked => selectedTargets = checked ? [...selectedTargets, target.key] : selectedTargets.filter(value => value !== target.key)" :value="target.key">{{ trainingTargetLabelForKey(diagnosis, target.key) }} · {{ target.label }}</TCheckbox><p v-if="!selectedTargets.length">请勾选至少一个{{ typeMode ? '题型' : '知识点' }}。</p></fieldset>
       <fieldset v-else-if="targetOptions.length" class="personalized-targets"><legend>已选目标</legend><span v-for="(target, index) in selectedTargetLabels" :key="target">{{ trainingTargetLabelForKey(diagnosis, selectedTargets[index] ?? '') }} · {{ knowledgeLeafLabel(target) }}</span><p v-if="!selectedTargets.length">请在知识结构中选择目标。</p></fieldset>
       <p v-else class="training-empty is-compact app-notice">当前范围暂无可用掌握证据。</p>
-      <AppButton variant="primary" data-testid="generate-personalized-draft" :disabled="!canGenerate" @click="generate">{{ state === 'loading' ? '正在生成并核对…' : '生成个性化草稿' }}</AppButton>
+      <AppButton variant="primary" data-testid="generate-personalized-draft" :disabled="!canGenerate"
+        :loading="state === 'loading'" loading-label="正在生成并核对草稿" @click="generate">生成个性化草稿</AppButton>
     </section></details>
     <p v-if="errorMessage" class="training-feedback is-warning app-notice" role="alert">{{ errorMessage }}</p>
 
@@ -1202,7 +1203,8 @@ async function editItem(
               @click="confirmDiscard = true">放弃草稿</AppButton>
             <template v-else>
               <span>放弃后不再自动恢复，出卷设置保留。</span>
-              <AppButton variant="secondary" data-testid="confirm-discard-paper-draft" :disabled="discardingDraft" @click="discardDraft">{{ discardingDraft ? '正在放弃…' : '确认放弃' }}</AppButton>
+              <AppButton variant="secondary" data-testid="confirm-discard-paper-draft" :loading="discardingDraft"
+                loading-label="正在放弃草稿" @click="discardDraft">确认放弃</AppButton>
               <AppButton variant="ghost" :disabled="discardingDraft" @click="confirmDiscard = false">取消</AppButton>
             </template>
           </template>
@@ -1409,17 +1411,20 @@ async function editItem(
           <template v-else>
             <p class="print-state">训练卷生成实名 PDF，可在打印后回收答卷。</p>
             <div v-if="paperBatch" class="print-batch-actions">
-              <AppButton v-if="paperBatch.status === 'creating'" variant="secondary" :disabled="paperCancelBusy" @click="cancelPaperBatch">
-                {{ paperCancelBusy ? '正在停止…' : '停止未开始学生' }}
+              <AppButton v-if="paperBatch.status === 'creating'" variant="secondary" :loading="paperCancelBusy"
+                loading-label="正在停止未开始的出卷" @click="cancelPaperBatch">
+                停止未开始学生
               </AppButton>
               <AppButton v-if="paperBatchNeedsContinuation || paperBatch.failures.length" variant="secondary" :disabled="Boolean(paperBusy)"
-                @click="retryFailedPaperBatch">{{ paperBusy === 'batch-retry' ? '正在处理原批次…' : paperBatchResumeLabel }}</AppButton>
+                :loading="paperBusy === 'batch-retry'" loading-label="正在处理原批次"
+                @click="retryFailedPaperBatch">{{ paperBatchResumeLabel }}</AppButton>
             </div>
             <details v-if="hasPrintablePapers" class="print-more">
               <summary>其他导出与重新出卷</summary>
               <AppButton v-if="paperBatch?.downloads.bundle" variant="secondary" :disabled="Boolean(paperBusy)" @click="downloadBatch('bundle')">下载 DOCX 版 ZIP</AppButton>
               <AppButton variant="secondary" :disabled="Boolean(paperBusy) || !eligiblePaperCount || discardingDraft"
-                @click="createPaperBatch">{{ paperBusy === 'batch' ? '正在逐人生成 PDF…' : '重新生成全部 PDF' }}</AppButton>
+                :loading="paperBusy === 'batch'" loading-label="正在逐人生成 PDF"
+                @click="createPaperBatch">重新生成全部 PDF</AppButton>
             </details>
           </template>
           <FeedbackBanner v-if="actionMessage" role="status" tone="info" :description="actionMessage" />
@@ -1432,8 +1437,9 @@ async function editItem(
               <AppButton :variant="handoutJob?.result.download_url ? 'secondary' : 'primary'"
                 :data-testid="handoutFormat === 'pdf' ? 'export-handout' : 'export-handout-docx'"
                 :disabled="Boolean(paperBusy) || handoutActive || !eligiblePaperCount || handoutBlockedByEmpty || discardingDraft"
+                :loading="paperBusy === 'handout' || handoutActive" loading-label="正在导出讲义"
                 @click="exportHandout(handoutFormat)">
-                {{ paperBusy === 'handout' || handoutActive ? '正在导出讲义…' : `导出 ${handoutCount} 份 ${handoutFormat === 'pdf' ? 'PDF' : 'Word'}` }}
+                导出 {{ handoutCount }} 份 {{ handoutFormat === 'pdf' ? 'PDF' : 'Word' }}
               </AppButton>
               <AppButton v-if="handoutJob?.result.download_url" variant="primary" :disabled="Boolean(paperBusy)" @click="downloadHandout">
                 {{ handoutJob.result.format === 'zip' ? '下载讲义 ZIP' : '下载讲义' }}
@@ -1445,8 +1451,9 @@ async function editItem(
               <AppButton v-if="paperBatch?.downloads.frozen_bundle" variant="primary" :disabled="Boolean(paperBusy)"
                 @click="downloadBatch('frozen_bundle')">下载试卷 PDF ZIP</AppButton>
               <AppButton v-else-if="!hasPrintablePapers" variant="primary"
-                :disabled="Boolean(paperBusy) || paperBatch?.status === 'creating' || !eligiblePaperCount || discardingDraft" @click="createPaperBatch">
-                {{ paperBusy === 'batch' || paperBatch?.status === 'creating' ? '正在逐人生成 PDF…' : `生成 ${eligiblePaperCount} 份 PDF 试卷` }}
+                :disabled="Boolean(paperBusy) || paperBatch?.status === 'creating' || !eligiblePaperCount || discardingDraft"
+                :loading="paperBusy === 'batch' || paperBatch?.status === 'creating'" loading-label="正在逐人生成 PDF" @click="createPaperBatch">
+                生成 {{ eligiblePaperCount }} 份 PDF 试卷
               </AppButton>
             </template>
           </div>

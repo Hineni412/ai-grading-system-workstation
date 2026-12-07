@@ -394,14 +394,15 @@ def _stored_question(row):
 
 def rank_stored(bank, question_id, text, limit):
     """Only a shared feature or wording gram can give a nonzero rule score."""
-    from question_bank.services.question_projection import display_source
+    from question_bank.services.question_projection import display_source, display_source_matches
     from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
 
     state = None
     if bank.execute("SELECT 1 FROM proj.sqlite_master WHERE name='similarity_state'").fetchone():
-        state = bank.execute("SELECT document_count,token_count FROM proj.similarity_state WHERE source=?",
-                             (display_source(bank),)).fetchone()
-    if state is None:
+        state = bank.execute(
+            "SELECT source,document_count,token_count FROM proj.similarity_state WHERE id=1"
+        ).fetchone()
+    if state is None or not display_source_matches(state[0], display_source(bank)):
         raise QuestionBankSnapshotUnavailable("相似题索引尚未整理，请先完成题库资料维护。")
     target_row = bank.execute("SELECT * FROM proj.similarity_question WHERE question_id=?", (question_id,)).fetchone()
     if target_row is None:
@@ -409,7 +410,7 @@ def rank_stored(bank, question_id, text, limit):
     target = _stored_question(target_row)
     grams_count = target_row["gram_count"]
     wanted = {*_feature_terms(target), *(_posting("g", g) for g in grams(clean_text(text)))}
-    n, length_sum = state
+    n, length_sum = state[1:]
     idf = {dim: {} for dim in WEIGHTED_TAGS}
     for term, df in bank.execute("SELECT term,doc FROM proj.similarity_vocab WHERE term >= 't' AND term < 'u'"):
         dim, tag = bytes.fromhex(term[1:]).decode("utf-8").split("\0", 1)

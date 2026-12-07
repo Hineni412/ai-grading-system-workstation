@@ -5,20 +5,13 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from backend.exam_status import read_exam_progress
 from backend.jobs.manager import JobManager
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
-from backend.repositories.results import RubricUnreadableError
 from backend.review.service import ReviewApplicationService
-from backend.review.manual_context import current_manual_context
 from backend.scan_grading.workspace import ScanGradingWorkspace
 from backend.scan_grading.grading_run_store import exam_grading_states
 from backend.session_analysis import infer_data_root
-from integration.data_generation import commit_generation, data_version_token
-from integration.diagnosis_profile_service import _session_error_file_state
-from integration.result_cache import ResultCache
-from path_manager import resolve_stored_file_path
-
-_REVIEW_SUMMARIES = ResultCache(20, max_bytes=256 * 1024)
 
 
 class WorkbenchService:
@@ -109,45 +102,17 @@ class WorkbenchService:
         self, session: dict[str, Any], data_root: Path, grading_state: str | None,
         workspace: ScanGradingWorkspace | None,
     ) -> dict[str, Any]:
-        session_id = int(session["id"])
         summary = _session_summary(session, data_root, grading_state)
-        progress = self.db.papers.get_workbench_progress(session_id)
-        if summary["grading_state"] == "partial":
-            # The last run can stay partial after the missing scores have been saved.
-            try:
-                incomplete_papers = {
-                    row["paper_id"] for row in self.db.results.list_incomplete_results(session_id)
-                    if row["processing_status"] != "failed"
-                }
-            except RubricUnreadableError:
-                pass
-            else:
-                if incomplete_papers:
-                    progress["incomplete_papers"] = len(incomplete_papers)
-                elif not progress["failed_papers"]:
-                    summary["grading_state"] = "completed"
+        exam = read_exam_progress(
+            self.db, session, summary["grading_state"],
+            review_service=self.review_service, workspace=workspace,
+        )
+        summary["grading_state"] = exam.grading_state
         return {
             "session": summary,
-            "progress": progress,
-            "review": self._review_summary(session_id, session, workspace),
+            "progress": exam.progress,
+            "review": exam.review,
         }
-
-    def _review_summary(
-        self, session_id: int, session: dict[str, Any], workspace: ScanGradingWorkspace | None,
-    ) -> dict[str, int]:
-        manual_context = current_manual_context(session_id, workspace, read_only=True) if workspace is not None else None
-        rubric_path = resolve_stored_file_path(session.get("rubric_path"), data_root=infer_data_root(self.db.db_path))
-        key = (str(self.db.db_path), session_id,
-               data_version_token(self.db.db_path, "results") or commit_generation(self.db.db_path),
-               _session_error_file_state(rubric_path),
-               (manual_context.get("scan_batch_id"), manual_context.get("revision")) if manual_context else None)
-
-        def compute():
-            return self.review_service.ai_review_summary(
-                session_id, session, manual_context=manual_context,
-            )
-
-        return _REVIEW_SUMMARIES.get_or_compute(key, compute)
 
     def list_anomalies(self, session_id: int) -> list[dict[str, Any]]:
         """Return stable anomaly rows."""

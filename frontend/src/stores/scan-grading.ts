@@ -89,10 +89,23 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     if (!TERMINAL_JOB_STATUSES.has(summary.status)) return summary.cancel_requested ? 'cancel_requested' : 'starting'
     return summary.status
   })
-  const gradingPresentation = computed(() => gradingRunState(gradingState.value))
+  const gradingPresentation = computed(() => {
+    const state = gradingState.value
+    const exam = useSessionStore().currentSession
+    if ((state === 'partial' || state === 'review_required') && exam?.id === sessionId.value
+      && (exam.grading_state === 'completed' || exam.grading_state === 'review_required')) {
+      return gradingRunState(exam.grading_state)
+    }
+    return gradingRunState(state)
+  })
   watch(gradingState, (state) => {
     if (sessionId.value && workspace.value) {
-      useSessionStore().updateGradingState(sessionId.value, state)
+      const sessions = useSessionStore()
+      if (gradingRunState(state).finished) {
+        void sessions.refreshGradingState(sessionId.value).catch(() => {})
+      } else {
+        sessions.updateGradingState(sessionId.value, state)
+      }
     }
   })
   const preflightJob = computed(() => (

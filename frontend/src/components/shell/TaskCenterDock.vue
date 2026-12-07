@@ -298,10 +298,10 @@ onBeforeUnmount(() => {
           <PopoverContent class="task-center-popover fx-popover" side="top" align="end" :side-offset="12" :collision-padding="12" aria-label="任务中心">
             <header class="task-center-line">
               <strong>任务中心</strong>
+              <span v-if="refreshing" class="task-center-muted" role="status">正在刷新…</span>
               <AppButton variant="ghost" :disabled="!completed.length && !attention.length" @click="jobs.clearCompleted()">清除已结束</AppButton>
             </header>
             <StatePanel v-if="!entries.length && !refreshing" kind="empty" compact title="当前没有任务" />
-            <p v-if="refreshing" class="task-center-muted" role="status">正在刷新…</p>
             <p v-if="downloadError" class="is-error" role="alert">{{ downloadError }}</p>
             <template v-for="group in groups" :key="group.title">
               <section v-if="group.items.length" class="task-center-group" :aria-label="group.title">
@@ -320,7 +320,9 @@ onBeforeUnmount(() => {
                     <div v-else class="task-center-actions">
                       <AppButton v-if="taskTarget(job)" variant="secondary" @click="viewJob(job)">去查看</AppButton>
                       <AppButton v-if="job.job_type === 'personal_report_bundle' && job.status === 'succeeded' && typeof job.result.download_url === 'string' && !downloaded.has(job.id)"
-                        variant="secondary" :disabled="downloading !== null" @click="downloadPersonalReport(job.id)">{{ downloading === job.id ? '正在下载…' : '下载个人报告' }}</AppButton>
+                        variant="secondary" :disabled="downloading !== null"
+                        :loading="downloading === job.id" loading-label="正在下载个人报告"
+                        @click="downloadPersonalReport(job.id)">下载个人报告</AppButton>
                     </div>
                     <p v-if="navigationError?.id === job.id" class="is-error" role="alert">{{ navigationError.message }}</p>
                     <p v-if="jobs.syncErrors[job.id]" class="is-error" role="alert">{{ jobs.syncErrors[job.id]?.message }}</p>

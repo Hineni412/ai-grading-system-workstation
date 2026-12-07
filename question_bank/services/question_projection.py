@@ -231,7 +231,7 @@ def projection_path(db_path: Path, data_root: Path | None) -> Path:
 
 
 def upgrade_read_models(db_path: Path, data_root: Path) -> None:
-    """Prepare existing display data when the rules or storage layout change."""
+    """Upgrade existing display data and resume an incomplete publication."""
     from question_bank.services.similar_question_ranker import needs_postings_compaction
 
     path = projection_path(db_path, data_root).resolve()
@@ -239,11 +239,17 @@ def upgrade_read_models(db_path: Path, data_root: Path) -> None:
         return
     try:
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as store:
+            store.execute('BEGIN')
             layout = store.execute('PRAGMA user_version').fetchone()[0]
+            if not 0 <= layout <= _PROJECTION_LAYOUT:
+                return
             compact_postings = needs_postings_compaction(store)
             try:
-                ready = store.execute("SELECT json_extract(basis,'$.display_source'),json_extract(basis,'$.source[1]') "
-                                      'FROM repair_row_basis WHERE id=1').fetchone()
+                ready = store.execute("""
+                    SELECT json_extract(basis, '$.display_source'), json_extract(basis, '$.source[1]'),
+                           (SELECT source FROM similarity_state WHERE id=1)
+                    FROM repair_row_basis WHERE id=1
+                """).fetchone()
             except sqlite3.OperationalError:
                 ready = None
         display_upgraded = False
@@ -252,14 +258,27 @@ def upgrade_read_models(db_path: Path, data_root: Path) -> None:
                 display_upgraded = _upgrade_paper_title_rule(db_path, path, ready[0])
             except (IndexError, TypeError, ValueError, sqlite3.OperationalError):
                 pass
-        if 0 < layout <= _PROJECTION_LAYOUT:
-            if not display_upgraded and (layout < PROJECTION_RULES or not ready or not ready[0] or ready[1] == -1):
-                maintain_read_models(db_path, data_root)
-            if layout < _PROJECTION_LAYOUT or compact_postings:
-                with _lock(path), _projection_store(path) as store:
-                    _compact_search_indexes(store)
+        if not display_upgraded and (layout < PROJECTION_RULES or not _published_read_models_current(db_path, ready)):
+            maintain_read_models(db_path, data_root)
+        if layout < _PROJECTION_LAYOUT or compact_postings:
+            with _lock(path), _projection_store(path) as store:
+                _compact_search_indexes(store)
     except (sqlite3.Error, OSError):
         logging.getLogger(__name__).warning('题库展示资料未能升级；请运行题库展示资料维护。')
+
+
+def _published_read_models_current(
+    db_path: Path, ready: tuple[str | None, int | None, str | None] | None,
+) -> bool:
+    if ready is None:
+        return False
+    display, materials, similarity = ready
+    if not display or materials == -1 or not similarity:
+        return False
+    with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as bank:
+        bank.execute('BEGIN')
+        source = display_source(bank)
+    return display_source_matches(display, source) and display_source_matches(similarity, source)
 
 
 def _has_stored_keyword_text(store: sqlite3.Connection) -> bool:
@@ -339,6 +358,21 @@ def display_source(bank: sqlite3.Connection) -> str:
     from question_bank.services.question_read_service import _taxonomy_generation_token
     return json.dumps([_identity(bank), _data_version(bank, 'materials'), _data_version(bank, 'materials_global'),
                        _taxonomy_generation_token(), REPAIR_ROW_RULES], ensure_ascii=False)
+
+
+def display_source_matches(published_source: str, current_source: str) -> bool:
+    if published_source == current_source:
+        return True
+    try:
+        published = json.loads(published_source)
+        current = json.loads(current_source)
+        # Without a state file or backup, both paths use the default taxonomy.
+        if published[3][1:] != [None, None] or current[3][1:] != [None, None]:
+            return False
+        published[3] = current[3]
+    except (IndexError, KeyError, TypeError, ValueError):
+        return False
+    return published == current
 
 
 def rebase_display_after_storage_migration(db_path: Path, data_root: Path, previous_source: str) -> None:

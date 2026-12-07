@@ -40,6 +40,7 @@ from question_bank.parsers.type_detector import (
     QUESTION_TYPES,
     SourceQuestionTask,
     source_question_tasks,
+    stored_essay_subtypes,
     subq_mark_labels,
 )
 from question_bank.parsers.paper_markup import strip_inline_html
@@ -395,15 +396,9 @@ class QuestionAnalysisInput:
 
     @property
     def question_type_group(self) -> str:
-        # 子类标签优先：special_type 标签决定解答题题组（证明/画图保持
-        # 单题成批）；无标签时回退题型字符串与题干关键词兜底。
-        special_types = (
-            self.tagging_context.existing_tags_by_dimension.get("special_type")
-            or ()
-        )
-        for subtype in ESSAY_SUBTYPES:
-            if subtype in special_types:
-                return _ESSAY_SUBTYPE_GROUPS[subtype]
+        subtypes = stored_essay_subtypes(self.tagging_context.existing_tags_by_dimension)
+        if subtypes:
+            return _ESSAY_SUBTYPE_GROUPS[subtypes[0]]
         source_type = (self.exam_source_type if self.exam_source_type is not None
                        and not self.question_type_confirmed else self.tagging_context.question_type)
         value = str(source_type or "").casefold()
@@ -501,8 +496,7 @@ class QuestionAnalysisInput:
 class QuestionTypeSuggestion:
     """联合分析返回的题型建议；只是候选，教师确认题型始终优先。
 
-    essay_subtype 是解答题子类（画图/计算/证明）建议，落库时写
-    special_type 标签而不是改动题型枚举。
+    essay_subtype 是独立保存的解答题子类建议（画图、计算、证明）。
     """
 
     question_type: str

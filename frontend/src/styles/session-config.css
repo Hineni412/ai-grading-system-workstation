@@ -1246,9 +1246,14 @@
   white-space: nowrap;
 }
 
-.config-editor__next-link:hover {
+.config-editor__next-link[href]:hover {
   border-color: var(--color-accent);
   color: var(--color-accent);
+}
+
+.config-editor__next-link[aria-disabled='true'] {
+  opacity: var(--opacity-disabled);
+  cursor: default;
 }
 
 .config-editor__save-state {

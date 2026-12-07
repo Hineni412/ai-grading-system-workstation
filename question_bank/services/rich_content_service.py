@@ -275,9 +275,10 @@ def strip_answer_question_echo(
     retained_media = []
     for index, block in enumerate(answer_blocks):
         normalized = _echo_normalized_text(_block_echo_text(block))
-        if normalized and normalized_question and normalized in normalized_question:
-            continue
         images = _block_image_paths(block)
+        standalone_choice = normalized.upper() in {"A", "B", "C", "D"} and not images
+        if normalized and normalized in normalized_question and not standalone_choice:
+            continue
         if not normalized and images and {
             image_identity(path) for path in images
         } <= question_images:

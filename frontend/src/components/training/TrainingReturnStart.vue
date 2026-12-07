@@ -29,7 +29,8 @@ function submit() { emit('import', [...files.value], props.supplement ? undefine
       </Transition>
       <label class="return-dropzone" @dragover.prevent @drop.prevent="drop"><strong>选择或拖入扫描文件</strong><span>PDF / JPG / PNG，可多选</span><input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" :disabled="busy" @change="choose"></label>
       <div v-if="files.length" class="return-files"><span>已选 {{ files.length }} 个文件</span><ul><li v-for="(file, i) in files" :key="i">{{ file.name }}</li></ul></div>
-      <AppButton variant="primary" :disabled="busy || !files.length || (!supplement && !selectedIds.length)" @click="submit">{{ busy ? '正在识别归组…' : `导入并归组（${files.length} 个文件）` }}</AppButton>
+      <AppButton variant="primary" :disabled="!files.length || (!supplement && !selectedIds.length)"
+        :loading="busy" loading-label="正在识别归组" @click="submit">导入并归组（{{ files.length }} 个文件）</AppButton>
     </template>
   </section>
 </template>

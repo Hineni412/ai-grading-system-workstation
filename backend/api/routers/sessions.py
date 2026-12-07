@@ -22,6 +22,7 @@ from backend.api.dependencies import (
     get_session_repository,
     get_taxonomy_suggestion_service,
     get_upload_config_dir,
+    get_scan_grading_read_workspace,
     get_scan_grading_workspace,
     get_review_application_service,
     get_media_service,
@@ -56,6 +57,7 @@ from backend.config_workspace.sources import (
     ConfigSourceError,
     ConfigSourceService,
 )
+from backend.exam_status import FINISHED_GRADING_STATES, read_exam_progress
 from backend.jobs.manager import (
     ActiveJobExistsError,
     JobManager,
@@ -70,7 +72,9 @@ from backend.repositories.sessions import (
     SessionNameConflict,
     SessionRepositoryGateway,
 )
+from backend.review.service import ReviewApplicationService
 from backend.scan_grading.grading_run_store import exam_grading_states
+from backend.scan_grading.workspace import ScanGradingWorkspace
 from question_bank.services.question_read_service import QuestionBankReadService, QuestionReadFilters
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_volume,
@@ -627,14 +631,29 @@ def list_sessions(
     sessions: SessionRepositoryGateway = Depends(get_session_repository),
     templates_dir: Path = Depends(get_templates_dir),
     db: GradingRepositoryAccess = Depends(get_grading_db),
+    review_service: ReviewApplicationService = Depends(get_review_application_service),
+    workspace: ScanGradingWorkspace = Depends(get_scan_grading_read_workspace),
 ) -> SessionListResponse:
     rows = sessions.list_grading_sessions(include_deleted)
     states = exam_grading_states(db.db_path, [row["id"] for row in rows])
-    items = [
-        _session_summary(row, templates_dir, states.get(row["id"]))
-        for row in rows
-    ]
+    items = []
+    for row in rows:
+        item = _session_summary(row, templates_dir, states.get(row["id"]))
+        _apply_exam_grading_state(item, row, db, review_service, workspace)
+        items.append(item)
     return SessionListResponse(items=items, total=len(items))
+
+
+def _apply_exam_grading_state(
+    summary: SessionSummary,
+    row: dict[str, Any],
+    db: GradingRepositoryAccess,
+    review_service: ReviewApplicationService,
+    workspace: ScanGradingWorkspace,
+) -> None:
+    if summary.grading_state in FINISHED_GRADING_STATES:
+        exam = read_exam_progress(db, row, summary.grading_state, review_service=review_service, workspace=workspace)
+        summary.grading_state = exam.grading_state
 
 
 @router.get(
@@ -658,9 +677,14 @@ def get_session(
     sessions: SessionRepositoryGateway = Depends(get_session_repository),
     templates_dir: Path = Depends(get_templates_dir),
     db: GradingRepositoryAccess = Depends(get_grading_db),
+    review_service: ReviewApplicationService = Depends(get_review_application_service),
+    workspace: ScanGradingWorkspace = Depends(get_scan_grading_read_workspace),
 ) -> SessionDetail:
-    return _session_detail(_require_session(sessions, session_id), templates_dir,
-                           exam_grading_states(db.db_path, [session_id]).get(session_id))
+    row = _require_session(sessions, session_id)
+    state = exam_grading_states(db.db_path, [session_id]).get(session_id)
+    detail = _session_detail(row, templates_dir, state)
+    _apply_exam_grading_state(detail, row, db, review_service, workspace)
+    return detail
 
 
 @router.get("/sessions/{session_id}/progress", response_model=SessionProgress)

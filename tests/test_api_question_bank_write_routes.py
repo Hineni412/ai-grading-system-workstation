@@ -135,15 +135,21 @@ def _write_client(service: QuestionBankWriteService) -> TestClient:
     return TestClient(app)
 
 
-def test_question_delete_and_restore_routes(write_seed) -> None:
+def test_question_delete_and_restore_routes(write_seed, monkeypatch) -> None:
     from backend.api.dependencies import get_question_bank_read_service
+    from path_manager import get_path_manager
+    from question_bank.services import similar_question_ranker
+    from question_bank.services.question_projection import upgrade_read_models
 
     service, question_id, _ = write_seed
+    paths = get_path_manager()
+    monkeypatch.setattr(paths, "_taxonomy_state_path", service.data_root / "publish-taxonomy.json")
     with connect(service.db_path, data_root=service.data_root) as conn:
         other_question_id = conn.execute(
             "INSERT INTO questions(paper_id,question_number,question_text) "
             "SELECT paper_id,'2',question_text FROM questions WHERE id=? RETURNING id", (question_id,)
         ).fetchone()[0]
+    monkeypatch.setattr(paths, "_taxonomy_state_path", service.data_root / "serve-taxonomy.json")
     client = _write_client(service)
     client.app.dependency_overrides[get_question_bank_read_service] = lambda: QuestionBankReadService(
         service.db_path, data_root=service.data_root,
@@ -163,13 +169,24 @@ def test_question_delete_and_restore_routes(write_seed) -> None:
     after_delete = client.get(similar_path)
     assert after_delete.status_code == 200
     assert after_delete.json()["items"] == []
-    restored = client.post(
-        f"/api/question-bank/questions/{question_id}/restore",
-        json={"expected_revision": deleted.json()["revision"]},
-    )
+
+    def unavailable_similarity(*_args, **_kwargs):
+        raise OSError("TEST similarity publication interrupted")
+
+    with monkeypatch.context() as publication:
+        publication.setattr(similar_question_ranker, "maintain_similarity", unavailable_similarity)
+        restored = client.post(
+            f"/api/question-bank/questions/{question_id}/restore",
+            json={"expected_revision": deleted.json()["revision"]},
+        )
 
     assert restored.status_code == 200
     assert restored.json()["deleted"] is False
+    pending = client.get(similar_path)
+    assert pending.status_code == 503
+    assert pending.json()["error"]["code"] == "question_bank_snapshot_unavailable"
+
+    upgrade_read_models(service.db_path, service.data_root)
     after_restore = client.get(similar_path)
     assert after_restore.status_code == 200
     assert [item["id"] for item in after_restore.json()["items"]] == [question_id]
@@ -2073,6 +2090,24 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     assert reopened.get_question_for_preview(new_id)['answer_text'] == corrections[new_id]
     assert load_question_rich_content(new_id,
         root=question_import_duplicates_bank['data_root'] / 'question_bank' / 'rich_content') == rich
+
+    from question_bank.document_pipeline.legacy_exports import published_math_metadata
+    from question_bank.exporters.paper_docx_exporter import export_question_paper_docx
+
+    question = reopened.get_questions_for_export([new_id])[0]
+    metadata = published_math_metadata(
+        new_id, data_root=writer.data_root, question_text=question['question_text'],
+        answer_text=question['answer_text'], question_number=question['question_number'],
+        prefer_saved_answer=True,
+    )
+    handout = export_question_paper_docx(
+        writer.db_path, [new_id], tmp_path, title='TEST-修订答案讲义', include_answer=True,
+        strip_answer_echo=True, prepared_questions=[question], prepared_metadata={new_id: metadata},
+    )
+    printed = [paragraph.text for paragraph in Document(handout).paragraphs]
+    answers = '\n'.join(printed[printed.index('答案') + 1:])
+    assert corrections[new_id] in answers
+    assert '【答案】43' not in answers
 
     # The Q19 answer starts with numbered material before its analysis label.
     # The plain-text answer and rich blocks must keep the same main boundary.

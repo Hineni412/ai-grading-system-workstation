@@ -172,7 +172,7 @@ function submit(): void {
           <FeedbackBanner v-if="errorMessage" tone="error" :description="errorMessage" class="template-upload__error" />
           <AppButton type="submit" :disabled="!canUpload" :loading="uploading" loading-label="正在读取样卷"
             variant="primary">
-            {{ uploading ? '正在读取样卷…' : manualAssignment ? '确认页序并上传' : template ? '确认更换样卷' : '上传并打开画框' }}
+            {{ manualAssignment ? '确认页序并上传' : template ? '确认更换样卷' : '上传并打开画框' }}
           </AppButton>
         </form>
       </div>

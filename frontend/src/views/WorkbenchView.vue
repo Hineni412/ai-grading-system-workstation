@@ -125,6 +125,16 @@ function loadOverview() {
   return workbenchStore.loadOverview(sessionStore.selectedSessionId, curriculumScope.selectedVolumeId)
 }
 
+watch(() => workbenchStore.overview, (overview) => {
+  if (!overview) return
+  for (const { session } of overview.recent_sessions) {
+    sessionStore.updateGradingState(session.id, session.grading_state)
+  }
+  if (overview.current_session) {
+    sessionStore.updateGradingState(overview.current_session.id, overview.current_session.grading_state)
+  }
+})
+
 function loadExam() {
   const id = sessionStore.selectedSessionId
   void loadOverview()

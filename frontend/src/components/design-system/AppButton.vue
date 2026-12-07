@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useAttrs, type Component } from 'vue'
-import { BookOpen, ChevronDown } from '@lucide/vue'
+import { BookOpen, ChevronDown, LoaderCircle } from '@lucide/vue'
 
 import { Button } from 'tdesign-vue-next'
 import { Button as LinkButton } from '@/components/ui/button'
@@ -90,7 +90,10 @@ function handleRippleClick(event: MouseEvent): void {
 }
 
 function handleClick(event: MouseEvent): void {
-  if (props.disabled || props.loading) return
+  if (props.disabled || props.loading) {
+    event.preventDefault()
+    return
+  }
   handleRippleClick(event)
   emit('click', event)
 }
@@ -104,7 +107,6 @@ function handleClick(event: MouseEvent): void {
     :variant="polymorphic ? linkVariants[variant] : variantMap[variant]"
     :theme="theme"
     :size="polymorphic ? (size === 'small' ? 'sm' : 'default') : (size === 'small' ? 'small' : 'medium')"
-    :loading="loading"
     :block="block"
     :class="buttonClass"
     :data-variant="variant"
@@ -114,14 +116,16 @@ function handleClick(event: MouseEvent): void {
     :aria-busy="loading || undefined"
     @click="handleClick"
   >
-    <span v-if="$slots.leading || variant === 'preview' || variant === 'disclosure'" class="app-button__icon inline-flex items-center" aria-hidden="true">
-      <slot name="leading">
-        <ChevronDown v-if="variant === 'disclosure'" class="app-button__chevron" :size="14" />
-        <BookOpen v-else :size="15" />
-      </slot>
+    <span class="app-button__content">
+      <span v-if="$slots.leading || variant === 'preview' || variant === 'disclosure'" class="app-button__icon inline-flex items-center" aria-hidden="true">
+        <slot name="leading">
+          <ChevronDown v-if="variant === 'disclosure'" class="app-button__chevron" :size="14" />
+          <BookOpen v-else :size="15" />
+        </slot>
+      </span>
+      <span class="app-button__label inline-flex items-center"><slot /></span>
+      <LoaderCircle v-if="loading" class="app-button__spinner motion-safe:animate-spin" :size="16" aria-hidden="true" />
     </span>
-    <span v-if="polymorphic && loading" class="app-button__spinner size-3.5 animate-spin rounded-full border-2 border-current border-e-transparent" aria-hidden="true" />
-    <span class="app-button__label inline-flex items-center"><slot /></span>
     <span v-if="loading" class="app-button__loading-label sr-only">{{ loadingLabel }}</span>
     <span
       v-if="ripple"
@@ -144,6 +148,18 @@ function handleClick(event: MouseEvent): void {
 </template>
 
 <style scoped>
+.app-button__content {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.is-loading :is(.app-button__icon, .app-button__label) { opacity: 0; }
+.app-button__spinner { position: absolute; inset: 0; margin: auto; }
+
 .app-button__ripple {
   background: currentcolor;
   transform: scale(0);

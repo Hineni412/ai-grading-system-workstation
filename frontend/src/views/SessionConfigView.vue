@@ -139,6 +139,7 @@ const editorLoadError = ref(false)
 const reloadingLatestEditor = ref(false)
 const latestEditorLoadError = ref(false)
 const editorReloadPending = computed(() => editorRefreshing.value || editorLoadError.value || reloadingLatestEditor.value)
+const editorNextLinksDisabled = computed(() => configStore.hasPendingEditorSave || editorReloadPending.value)
 const editorLocked = computed(() => scoringJobActive.value || submissionPending.value || editorRefreshing.value || editorLoadError.value)
 const inlineRegenerationJob = computed(() => inlineRegenerationJobId.value === null
   ? null
@@ -953,20 +954,26 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             />
             <div v-if="configStore.editor?.configured" class="config-editor__save-actions">
               <a
-                v-if="isImportSession && !configStore.hasPendingEditorSave && !editorReloadPending"
+                v-if="isImportSession"
                 class="config-editor__next-link"
-                :href="`/sessions/${sessionStore.currentSession.id}/import`"
+                role="link"
+                :aria-disabled="editorNextLinksDisabled || undefined"
+                :href="editorNextLinksDisabled ? undefined : `/sessions/${sessionStore.currentSession.id}/import`"
               >导入成绩 →</a>
-              <template v-else-if="!isImportSession && !scoringDraft && !configStore.hasPendingEditorSave && !editorReloadPending">
+              <template v-else-if="!scoringDraft">
                 <a
                   class="config-editor__next-link"
-                  :href="`/sessions/${sessionStore.currentSession.id}/regions`"
+                  role="link"
+                  :aria-disabled="editorNextLinksDisabled || undefined"
+                  :href="editorNextLinksDisabled ? undefined : `/sessions/${sessionStore.currentSession.id}/regions`"
                   :title="templateSummary"
                 >样卷题框 · {{ templateAction }} →</a>
                 <a
                   v-if="templateReady"
                   class="config-editor__next-link"
-                  :href="`/sessions/${sessionStore.currentSession.id}/grading-run`"
+                  role="link"
+                  :aria-disabled="editorNextLinksDisabled || undefined"
+                  :href="editorNextLinksDisabled ? undefined : `/sessions/${sessionStore.currentSession.id}/grading-run`"
                 >考试批改 →</a>
               </template>
               <AppButton
@@ -975,8 +982,10 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 name="保存评分依据"
                 class="config-editor__save-primary"
                 :disabled="!saveNeeded || saveBlocked || editorLocked || reloadingLatestEditor"
+                :loading="saving"
+                loading-label="正在保存评分依据"
                 @click="saveEditor"
-              >{{ saving ? '正在保存…' : '保存评分依据' }}</AppButton>
+              >保存评分依据</AppButton>
               <span v-if="saving" class="sr-only" role="status">正在保存评分依据。</span>
               <span v-else-if="!configStore.hasPendingEditorSave && saveBlocked" class="config-editor__save-state is-blocked">
                 需先处理阻断问题

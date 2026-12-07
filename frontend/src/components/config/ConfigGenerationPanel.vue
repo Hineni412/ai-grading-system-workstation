@@ -967,8 +967,10 @@ watch(
           variant="primary"
           class="config-generation__primary"
           :disabled="!estimate || submitting || workspacePending"
+          :loading="submitting"
+          loading-label="正在提交分析任务"
           @click="startGeneration()"
-        >{{ submitting ? '正在提交…' : '开始分析并入库' }}</AppButton>
+        >开始分析并入库</AppButton>
         <AppButton
           v-else-if="terminal && redStateCount > 0 && retryable && !canResumeIntake && !scoringDraftAvailable"
           variant="primary"

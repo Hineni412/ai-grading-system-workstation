@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 # 题干开头的分值标记，如“（12分）”。高分值是解答题的可靠信号。
@@ -202,8 +203,6 @@ def headed_task_labels(text: object) -> tuple[str, ...]:
 _FULL_SOLUTION_SCORE_THRESHOLD = 6
 
 # 题型封闭枚举：本检测器的全部合法输出，也是联合分析题型建议的唯一合法取值。
-# 解答题的"画图/计算/证明"子类不再是题型枚举，由 detect_essay_subtype
-# 产出并写入 special_type 标签。
 QUESTION_TYPES = (
     "选择题",
     "多选题",
@@ -211,8 +210,14 @@ QUESTION_TYPES = (
     "解答题",
 )
 
-# 解答题子类标签的封闭取值（special_type 标签维度）。
+ESSAY_SUBTYPE_TAG = "essay_subtype"
 ESSAY_SUBTYPES = ("画图", "计算", "证明")
+
+
+def stored_essay_subtypes(tags: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
+    values = tags.get(ESSAY_SUBTYPE_TAG) or tags.get("special_type") or ()
+    return tuple(subtype for subtype in ESSAY_SUBTYPES if subtype in values)
+
 
 # None means this is not a section; an empty string is an unknown section
 # that must clear the preceding section's hint.

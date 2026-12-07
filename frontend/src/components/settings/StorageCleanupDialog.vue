@@ -53,7 +53,8 @@ onBeforeUnmount(() => controller.abort())
     </template>
     <template #footer>
       <AppButton variant="secondary" :disabled="busy" @click="close">取消</AppButton>
-      <AppButton variant="primary" :disabled="busy || loading || !summary?.deletable_count" @click="clear">{{ busy ? '正在清理…' : '清理' }}</AppButton>
+      <AppButton variant="primary" :disabled="loading || !summary?.deletable_count"
+        :loading="busy" loading-label="正在清理" @click="clear">清理</AppButton>
     </template>
   </AppDialog>
 </template>

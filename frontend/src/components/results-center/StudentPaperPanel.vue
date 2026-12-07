@@ -1035,8 +1035,10 @@ watch(pageStepMarks, () => {
                   variant="primary"
                   size="small"
                   :disabled="saveDisabled"
+                  :loading="submitting"
+                  loading-label="正在保存评分"
                   @click="submitReviewContext"
-                >{{ submitting ? '正在保存…' : currentDraft.dirty ? '保存' : '确认原分' }}</AppButton>
+                >{{ currentDraft.dirty ? '保存' : '确认原分' }}</AppButton>
                 <AppButton
                   v-if="currentDraft.dirty"
                   variant="ghost"

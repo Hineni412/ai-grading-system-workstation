@@ -35,6 +35,7 @@ from question_bank.models.question import (
     has_complete_analysis_tags,
 )
 from question_bank.models.tag_schema import ERROR_PRONE_CATEGORIES, TagAnalysis
+from question_bank.parsers.type_detector import ESSAY_SUBTYPE_TAG, ESSAY_SUBTYPES
 from question_bank.services.asset_path_service import (
     AmbiguousQuestionBankAssetPathError,
     resolve_question_bank_asset_path,
@@ -473,7 +474,7 @@ _RETIRED_PUBLIC_TAG_TYPES = {
     "teaching_stage",
 }
 _PUBLIC_TAG_TYPES = tuple(
-    sorted(ALLOWED_TAG_TYPES - _RETIRED_PUBLIC_TAG_TYPES)
+    sorted((ALLOWED_TAG_TYPES | {ESSAY_SUBTYPE_TAG}) - _RETIRED_PUBLIC_TAG_TYPES)
 )
 _CURRENT_PREVIEW_ORDER_SQL = "updated_at DESC, id DESC"
 _READ_RESULT_CACHE_LIMIT = 48
@@ -3745,6 +3746,10 @@ def _question_filter_parts(
     )
     expanded_knowledge = expand("knowledge", requested_knowledge)
     expanded_scopes = expand("curriculum", filters.exam_scopes)
+    special_types = tuple(
+        value for value in expand("special_type", filters.special_types)
+        if value.strip() not in ESSAY_SUBTYPES
+    )
     scope_mode = str(filters.scope_mode or "any").strip().casefold()
     scope_clause: tuple[str, list[Any]] | None = None
     if (
@@ -3805,7 +3810,7 @@ def _question_filter_parts(
                 ),
                 (
                     "special_type",
-                    expand("special_type", filters.special_types),
+                    special_types,
                 ),
                 # 错因不在治理维度内，直接精确匹配，不做别名扩展。
                 ("error_type", filters.error_types),
@@ -3820,6 +3825,8 @@ def _question_filter_parts(
         db_path=db_path,
         data_root=data_root,
     )
+    if filters.special_types and not special_types:
+        where.append("1 = 0")
     if requested_knowledge and not expanded_knowledge:
         where.append("1 = 0")
     if filters.essay_terms:
@@ -4014,7 +4021,7 @@ def _controlled_taxonomy_facet(
     public_values: dict[tuple[str, str], str | None] = {}
     for row in rows:
         raw_value = str(row["value"] or "").strip()
-        if not raw_value:
+        if not raw_value or (dimension == "special_type" and raw_value in ESSAY_SUBTYPES):
             continue
         identity = (str(row["tag_type"]), raw_value)
         if identity not in public_values:
@@ -4432,6 +4439,8 @@ def _resolve_public_tag(
     tag_value = _public_tag_value(raw_value)
     if tag_value is None:
         return None
+    if tag_type == "special_type" and tag_value in ESSAY_SUBTYPES:
+        return ESSAY_SUBTYPE_TAG, tag_value
     if tag_type in {"knowledge_point", "prerequisite"}:
         if current_knowledge is None:
             return None

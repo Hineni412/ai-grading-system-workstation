@@ -14,8 +14,19 @@ from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 from lxml.etree import XMLSyntaxError
 
-from question_bank.parsers.paper_numbering import MAIN_QUESTION_MARKER, main_marker_starts_block
-from question_bank.services.rich_content_service import load_question_rich_content
+from question_bank.models.question import normalize_identity_text
+from question_bank.parsers.paper_markup import strip_inline_html
+from question_bank.parsers.paper_numbering import (
+    IMAGE_MARKER,
+    MAIN_QUESTION_MARKER,
+    main_marker_is_decimal,
+    main_marker_starts_block,
+    question_number_key,
+)
+from question_bank.services.rich_content_service import (
+    load_question_rich_content,
+    strip_answer_question_echo,
+)
 
 from .contracts import (
     ExportReceipt,
@@ -34,6 +45,7 @@ class PublishedMathMetadata:
     content_revision: str
     expressions: tuple[MathExpression, ...]
     rich_content: Mapping[str, object] | None
+    render_saved_answer_text: bool = False
 
 
 def data_root_for_database(db_path: str | Path) -> Path:
@@ -51,14 +63,21 @@ def published_math_metadata(
     answer_text: str = "",
     source_file: str | None = None,
     question_number: str = "",
+    prefer_saved_answer: bool = False,
 ) -> PublishedMathMetadata:
     root = Path(data_root).resolve()
     rich_root = root / "question_bank" / "rich_content"
     payload = load_question_rich_content(int(question_id), root=rich_root)
-    if payload and source_file and question_number.isdecimal() and answer_text.rstrip().endswith(("：", ":", "，", ",")):
-        answers = payload.get("answer_blocks") or []
+    render_saved_answer_text = bool(prefer_saved_answer and payload and _saved_answer_differs(
+        payload, answer_text, question_number=question_number, data_root=root,
+    ))
+    answers = (payload.get("answer_blocks") or []) if payload else []
+    if (
+        not render_saved_answer_text and len(answers) >= 2 and source_file
+        and question_number.isdecimal() and answer_text.rstrip().endswith(("：", ":", "，", ","))
+    ):
         source = root / source_file
-        if source.suffix.lower() == ".docx" and source.is_file() and len(answers) >= 2:
+        if source.suffix.lower() == ".docx" and source.is_file():
             tail = _decimal_answer_continuation(source, answers, int(question_number))
             if tail:
                 payload = {**payload, "answer_blocks": [*answers, *tail]}
@@ -76,7 +95,7 @@ def published_math_metadata(
             except (KeyError, TypeError, ValueError):
                 continue
     revision = str(payload.get("content_revision") or "") if payload else ""
-    if len(revision) != 64:
+    if len(revision) != 64 or render_saved_answer_text:
         revision = canonical_hash(
             {
                 "question_id": int(question_id),
@@ -88,7 +107,38 @@ def published_math_metadata(
         content_revision=revision,
         expressions=tuple(expressions),
         rich_content=payload,
+        render_saved_answer_text=render_saved_answer_text,
     )
+
+
+def _answer_text_key(text: str, question_number: str) -> str:
+    visible = strip_inline_html(IMAGE_MARKER.sub("", text)).strip()
+    number = MAIN_QUESTION_MARKER.match(visible)
+    if (
+        number and not main_marker_is_decimal(number)
+        and question_number_key(number["number"]) == question_number_key(question_number)
+    ):
+        visible = visible[number.end():]
+    return normalize_identity_text(visible.lstrip().removeprefix("【答案】"))
+
+
+def _saved_answer_differs(
+    payload: dict[str, object], answer_text: str, *, question_number: str, data_root: Path,
+) -> bool:
+    """Keep archived Word formatting when it still represents the saved answer."""
+    saved = _answer_text_key(answer_text, question_number)
+    answers = payload.get("answer_blocks") or []
+    if not saved or not answers:
+        return False
+
+    def matches(blocks):
+        text = "\n".join(block["text"] for block in blocks)
+        return _answer_text_key(text, question_number) == saved
+
+    if matches(answers):
+        return False
+    without_echo = strip_answer_question_echo(payload.get("question_blocks") or [], answers, data_root=data_root)
+    return not matches(without_echo)
 
 
 def _decimal_answer_continuation(source: Path, answers: list, number: int) -> list[dict]:

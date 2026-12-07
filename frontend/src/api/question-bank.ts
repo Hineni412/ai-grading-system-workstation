@@ -17,6 +17,7 @@ export const QUESTION_BANK_TAG_TYPES = [
   'canonical_knowledge_id',
   'curriculum_section',
   'error_type',
+  'essay_subtype',
   'exam_scope',
   'knowledge_point',
   'measured_skill_name',
@@ -162,8 +163,7 @@ export function skillLeafLabel(value: string): string {
   return knowledgeLeafLabel(value).replace(/^技能·/, '')
 }
 
-// 解答题的"画图/计算/证明"子类是 special_type 标签，不是题型枚举；
-// 题型显示时把命中的子类标签并到题型后（如"解答题 · 证明"）。
+// 作答形式可附带解答子类，如「解答题 · 证明」。
 export const ESSAY_SUBTYPE_TAGS = ['画图', '计算', '证明'] as const
 
 export function questionTypeWithSubtype(
@@ -171,11 +171,10 @@ export function questionTypeWithSubtype(
   tags: QuestionBankTag[],
 ): string {
   const base = (questionType ?? '').trim() || '未分类'
-  const subtype = tags.find((tag) => (
-    tag.tag_type === 'special_type'
-    && (ESSAY_SUBTYPE_TAGS as readonly string[]).includes(tag.tag_value)
-  ))?.tag_value
-  return subtype ? `${base} · ${subtype}` : base
+  const subtypes = tags.filter(tag => ESSAY_SUBTYPE_TAGS.some(value => value === tag.tag_value))
+  const subtype = subtypes.find(tag => tag.tag_type === 'essay_subtype')
+    ?? subtypes.find(tag => tag.tag_type === 'special_type')
+  return subtype ? `${base} · ${subtype.tag_value}` : base
 }
 
 export interface EssayTask {

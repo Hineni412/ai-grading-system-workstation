@@ -743,7 +743,10 @@ onBeforeUnmount(() => {
             </div></details>
             <FeedbackBanner v-if="localError || profilesStore.errorMessage" role="alert" tone="error" :description="localError || profilesStore.errorMessage" />
           </div>
-          <footer class="settings-drawer__footer"><AppButton variant="secondary" :disabled="isBusy" @click="closeDrawer()">取消</AppButton><AppButton variant="primary" type="submit" :disabled="isBusy || !isDirty">{{ isBusy ? '正在保存…' : '保存' }}</AppButton></footer>
+          <footer class="settings-drawer__footer">
+            <AppButton variant="secondary" :disabled="isBusy" @click="closeDrawer()">取消</AppButton>
+            <AppButton variant="primary" type="submit" :disabled="!isDirty" :loading="isBusy" loading-label="正在保存 AI 服务">保存</AppButton>
+          </footer>
         </form>
       </SheetContent>
     </Sheet>

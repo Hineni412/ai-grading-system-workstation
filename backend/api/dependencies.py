@@ -492,6 +492,18 @@ def get_job_manager(request: Request) -> JobManager:
     return manager
 
 
+def get_scan_grading_read_workspace(
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    exams_dir: Path = Depends(get_exams_dir),
+    templates_dir: Path = Depends(get_templates_dir),
+    data_root: Path = Depends(get_data_root),
+) -> ScanGradingWorkspace:
+    return ScanGradingWorkspace(
+        exams_root=exams_dir, templates_root=templates_dir,
+        grading_db_path=db.db_path, data_root=data_root,
+    )
+
+
 def get_scan_grading_workspace(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     manager: JobManager = Depends(get_job_manager),

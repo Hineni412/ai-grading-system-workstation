@@ -33,7 +33,7 @@ from question_bank.models.question import (
     TagCreate,
 )
 from question_bank.models.tag_schema import MAX_TAG_LENGTH, TagAnalysis
-from question_bank.parsers.type_detector import ESSAY_SUBTYPES, QUESTION_TYPES
+from question_bank.parsers.type_detector import ESSAY_SUBTYPE_TAG, ESSAY_SUBTYPES, QUESTION_TYPES
 from question_bank.services.question_revision import question_revision
 from question_bank.solution_evidence.knowledge_links import (
     load_point_links,
@@ -745,8 +745,7 @@ class QuestionBankWriteService:
     ) -> dict[str, Any]:
         """应用联合分析的题型建议；教师确认的题型只登记冲突不改数据。
 
-        子类建议（画图/计算/证明）只写 special_type 标签，题型枚举保持四类；
-        已存在任一子类标签时不覆盖既有标注。
+        子类建议独立保存为 essay_subtype，教师标注优先。
         """
 
         question_id = int(question_id)
@@ -823,11 +822,11 @@ class QuestionBankWriteService:
                         """
                         SELECT 1 FROM question_tags
                         WHERE question_id = ?
-                          AND tag_type = 'special_type'
-                          AND tag_value IN ('画图', '计算', '证明')
+                          AND tag_type IN (?, 'special_type')
+                          AND tag_value IN (?, ?, ?)
                           AND source = 'manual'
                         """,
-                        (question_id,),
+                        (question_id, ESSAY_SUBTYPE_TAG, *ESSAY_SUBTYPES),
                     ).fetchone()
                     if manual_subtype is not None:
                         audit["subtype_action"] = "existing_kept"
@@ -837,21 +836,22 @@ class QuestionBankWriteService:
                             """
                             DELETE FROM question_tags
                             WHERE question_id = ?
-                              AND tag_type = 'special_type'
-                              AND tag_value IN ('画图', '计算', '证明')
+                              AND tag_type IN (?, 'special_type')
+                              AND tag_value IN (?, ?, ?)
                             """,
-                            (question_id,),
+                            (question_id, ESSAY_SUBTYPE_TAG, *ESSAY_SUBTYPES),
                         )
                         conn.execute(
                             """
                             INSERT INTO question_tags (
                                 question_id, tag_type, tag_value,
                                 confidence, source, model_name
-                            ) VALUES (?, 'special_type', ?, 0.8,
+                            ) VALUES (?, ?, ?, 0.8,
                                       'question_type_suggestion', ?)
                             """,
                             (
                                 question_id,
+                                ESSAY_SUBTYPE_TAG,
                                 subtype,
                                 str(model_name or "").strip() or None,
                             ),

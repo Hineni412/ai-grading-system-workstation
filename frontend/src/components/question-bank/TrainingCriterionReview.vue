@@ -450,17 +450,21 @@ defineExpose({ saveDraft, cancelDraft })
         <AppButton
           variant="primary"
           :disabled="writeState !== 'idle' || !validDraft()"
+          :loading="writeState === 'saving'"
+          loading-label="正在保存判定点"
           @click="saveAndClose"
         >
-          {{ writeState === 'saving' ? '正在保存…' : '保存' }}
+          保存
         </AppButton>
         <AppButton variant="primary"
           type="button"
          
           :disabled="writeState !== 'idle'"
+          :loading="writeState === 'generating'"
+          loading-label="正在启动重新生成"
           @click="regenerate"
         >
-          {{ writeState === 'generating' ? '正在启动…' : '重新生成' }}
+          重新生成
         </AppButton>
       </div>
 

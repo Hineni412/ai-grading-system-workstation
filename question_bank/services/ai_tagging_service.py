@@ -1083,10 +1083,8 @@ def _system_prompt(
       answers "what reusable reasoning strategy guided the solution";
       math_model_tags names a stable structure whose defining relations are
       actually present. Never copy a term across these three fields.
-    - 解答题（input.question_type 为“解答题”）若在候选中存在子类词
-      （如“计算”“画图”“证明”），special_type_tags 必须重判并给出最准确
-      的一个子类；依据是本题要求学生产出的形式，不要因为题干出现
-      “求证”等字样就标“证明”。
+    - special_type_tags 按候选定义选择有明确依据的特殊考法，可留空。
+      常规计算、画图和证明由解答任务表达。
     - Only when no approved term fits a field may proposed_tags contain a draft
       for knowledge, ability, method, thought, model or special_type. Curriculum
       stays closed. Each draft must state dimension, name, definition, reason,

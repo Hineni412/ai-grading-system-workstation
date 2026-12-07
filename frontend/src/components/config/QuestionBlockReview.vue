@@ -651,8 +651,9 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
         </summary>
         <div class="question-review__more-options">
           <AppButton v-if="source.suffix === '.docx' && source.read_method !== 'whole_paper'"
-            variant="ghost" :disabled="comparing" :aria-expanded="comparisonOpen" @click="toggleComparison">
-            {{ comparing ? '正在对照…' : comparisonOpen ? '收起归属对照' : '用原卷核对图表归属' }}
+            variant="ghost" :loading="comparing" loading-label="正在对照原卷"
+            :aria-expanded="comparisonOpen" @click="toggleComparison">
+            {{ comparisonOpen && !comparing ? '收起归属对照' : '用原卷核对图表归属' }}
           </AppButton>
           <AppButton variant="ghost" :disabled="materialBusy" :aria-expanded="!!materials" @click="toggleMaterialPreview">
             {{ materials ? '收起待发材料' : '查看待发材料' }}

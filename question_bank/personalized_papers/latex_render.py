@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from question_bank.personalized_papers.rendering import PaperRenderError, training_answer_lines
-from question_bank.services.calculation_layout import SHORT_CALCULATION_EM, calculation_word_layout
+from question_bank.services.calculation_layout import calculation_word_layout
 from question_bank.services.rich_content_service import (
     strip_leading_question_number,
     strip_question_source_score_blocks,
@@ -60,7 +60,7 @@ _LATEX_SPECIAL = {
 }
 
 _OPTION_LETTER = re.compile(r"^\s*[A-DＡ-Ｄ][.、．]")
-_LEADING_NUMBER = re.compile(r"^\s*\d+\s*[.、．]\s*")
+_LEADING_NUMBER = re.compile(r"^\s*\d+\s*[.、．](?!\d)\s*")
 
 
 class LatexRenderError(PaperRenderError):
@@ -600,32 +600,30 @@ def calculation_latex_rows(
     if layout is None:
         return None
     heading = render_paragraph(ET.fromstring(layout.heading)) if layout.heading else ""
-    rows = [rf"\noindent\textbf{{{number}.}} {heading}\par" + "\n"]
     parts = [
-        (rf"\makebox[3.2em][l]{{{_escape_latex(part.label)}}}"
-         + render_paragraph(ET.fromstring(part.body)), part.width_em <= SHORT_CALCULATION_EM)
+        rf"\makebox[3.2em][l]{{{_escape_latex(part.label)}}}"
+        + render_paragraph(ET.fromstring(part.body))
         for part in layout.parts
     ]
-
-    def single(body: str) -> str:
-        return r"{\raggedright\hangindent=3.2em\hangafter=1\noindent " + body + "\\par}\n"
-
-    index = 0
-    while index < len(parts):
-        body, short = parts[index]
-        if short and index + 1 < len(parts) and parts[index + 1][1]:
-            right = parts[index + 1][0]
-            rows.append(
-                r"\begingroup\setbox0=\hbox{" + body + r"}\setbox2=\hbox{" + right + "}"
-                r"\dimen0=\wd0\ifdim\wd2>\dimen0\dimen0=\wd2\fi"
-                r"\ifdim\dimen0>.48\linewidth " + single(body) + single(right)
-                + r"\else\noindent\makebox[.5\linewidth][l]{\box0}\box2\par\fi\endgroup" + "\n"
-            )
-            index += 2
-        else:
-            rows.append(single(body))
-            index += 1
-    return rows
+    # Keep a short expression in box 0 until the next expression is measured.
+    return [
+        rf"\noindent\textbf{{{number}.}} {heading}\par" + "\n",
+        r"""\begingroup
+\setbox0=\hbox{}
+\def\calculationpart#1{%
+  \setbox2=\hbox{#1}%
+  \ifdim\wd2>.48\linewidth
+    \ifdim\wd0>0pt \noindent\box0\par \setbox0=\hbox{}\fi
+    {\raggedright\hangindent=3.2em\hangafter=1\noindent #1\par}%
+  \else
+    \ifdim\wd0>0pt
+      \noindent\makebox[.5\linewidth][l]{\box0}\box2\par \setbox0=\hbox{}%
+    \else \setbox0=\box2 \fi
+  \fi}
+""",
+        *(rf"\calculationpart{{{part}}}" + "\n" for part in parts),
+        "\\ifdim\\wd0>0pt \\noindent\\box0\\par\\fi\n\\endgroup\n",
+    ]
 
 
 def _question_blocks_latex(

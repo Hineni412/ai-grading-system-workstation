@@ -292,7 +292,8 @@ onBeforeUnmount(() => {
     <template v-else-if="source && !running && !ready && !done"><p role="alert">{{ source.error || source.detail || '本次整理没有可确认结果。保留原任务，不会自动追加请求。' }}</p></template>
     <template #footer>
       <AppButton variant="secondary" @click="emit('close')">{{ running ? '转到后台' : '关闭' }}</AppButton>
-      <AppButton v-if="showPending" variant="primary" :disabled="!!paidAction" @click="paid.find">{{ paidAction === 'submitting' ? '正在提交…' : paidAction === 'checking' ? '正在找回…' : '找回本次任务' }}</AppButton>
+      <AppButton v-if="showPending" variant="primary" :loading="!!paidAction"
+        :loading-label="paidAction === 'submitting' ? '正在提交' : '正在找回本次任务'" @click="paid.find">找回本次任务</AppButton>
       <AppButton v-else-if="preparation && !source" variant="primary" :disabled="busy" @click="organize">确认整理 · {{ preparation.question_count }} 题</AppButton>
       <AppButton v-else-if="message && !source" variant="primary" :disabled="busy" @click="loadScope">{{ reviewJobId === null ? '重新查看范围' : '重新读取提案' }}</AppButton>
       <AppButton v-if="savedReturnJobId && savedReturnState === 'error'" variant="secondary" :disabled="busy" @click="loadSavedReturn">重新读取接收状态</AppButton>

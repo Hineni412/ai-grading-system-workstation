@@ -164,7 +164,8 @@ defineExpose({ focusPending })
         <AppButton v-if="assessment" variant="ghost" :disabled="Boolean(row.record?.busy) || busy" @click="emit('recover')">本地恢复判定</AppButton>
       </div>
       <p v-else-if="row.stage === 'cancelled'">这一份没有计入本次回收</p>
-      <AppButton v-else-if="row.stage === 'unknown'" variant="secondary" :disabled="busy || row.record?.loading" @click="emit('query')">{{ row.record?.loading ? '正在读取…' : '重新读取' }}</AppButton>
+      <AppButton v-else-if="row.stage === 'unknown'" variant="secondary" :disabled="busy"
+        :loading="row.record?.loading" loading-label="正在读取判定记录" @click="emit('query')">重新读取</AppButton>
       <template v-else-if="assessment">
         <p v-if="assessment.action_message && assessment.status !== 'succeeded' && !showRequestActions" class="ledger-action">{{ assessment.action_message }}</p>
         <AppButton v-if="recoverable && row.stage !== 'failed'" variant="secondary" :disabled="editingDisabled" @click="emit('recover')">{{ recoverLabel }}</AppButton>

@@ -42,7 +42,7 @@ from question_bank.parsers.paper_text import (
     parse_question_range,
     question_in_range,
 )
-from question_bank.parsers.type_detector import question_type_from_rubric
+from question_bank.parsers.type_detector import ESSAY_SUBTYPE_TAG, question_type_from_rubric
 from question_bank.parsers.word_rich_content import (
     map_rich_content_by_number,
     partition_ambiguous_floating_images,
@@ -949,9 +949,9 @@ def _import_scanned_paper(
                         """
                         INSERT INTO question_tags (
                             question_id, tag_type, tag_value, confidence, source, model_name
-                        ) VALUES (?, 'special_type', ?, 0.8, 'type_detector', NULL)
+                        ) VALUES (?, ?, ?, 0.8, 'type_detector', NULL)
                         """,
-                        (question_id, item.essay_subtype),
+                        (question_id, ESSAY_SUBTYPE_TAG, item.essay_subtype),
                     )
                 if key:
                     # New canonical question: persist its identity key so later

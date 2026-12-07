@@ -334,7 +334,7 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; if (timer) clearTime
   <section class="training-groups" aria-label="跨班训练小组">
     <header class="training-groups__heading">
       <div><h2>{{ chapterName }}</h2><span>{{ effectiveDiagnosis.students.length }} 人<span v-if="result"> · {{ result.groups.length }} 个候选小组</span></span></div>
-      <AppButton :disabled="busy || disabled" @click="refresh(true)">{{ busy ? '正在核对…' : '刷新建议' }}</AppButton>
+      <AppButton :disabled="disabled" :loading="busy" loading-label="正在核对小组建议" @click="refresh(true)">刷新建议</AppButton>
     </header>
     <p v-if="scope.score_rate_min != null || scope.score_rate_max != null" class="training-groups__note">已启用辅助条件：在得分率 {{ Math.round((scope.score_rate_min ?? 0) * 100) }}%–{{ Math.round((scope.score_rate_max ?? 1) * 100) }}% 范围内推荐。</p>
     <FeedbackBanner v-if="message" role="alert" tone="warning" :description="message" />

@@ -235,8 +235,9 @@ function optionalQuestionLimit(event: Event): number | null {
     </div>
     <footer v-if="purpose !== 'wrong_book'" class="paper-sheet-foot">
       <p :class="valid ? 'paper-foot-summary' : 'paper-blocked'" role="status">{{ valid ? summary : blockedReason }}</p>
-      <AppButton variant="primary" block data-testid="go-paper" :disabled="!valid || generating" @click="emit('goPaper')">
-        {{ generating ? '正在生成…' : purpose === 'handout' ? '生成讲义草稿' : '生成训练卷草稿' }}
+      <AppButton variant="primary" block data-testid="go-paper" :disabled="!valid" :loading="generating"
+        loading-label="正在生成草稿" @click="emit('goPaper')">
+        {{ purpose === 'handout' ? '生成讲义草稿' : '生成训练卷草稿' }}
       </AppButton>
     </footer>
   </section>

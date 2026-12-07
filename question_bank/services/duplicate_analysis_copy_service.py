@@ -24,7 +24,7 @@ from question_bank.models.question import (
     duplicate_question_key,
     normalize_identity_text,
 )
-from question_bank.parsers.type_detector import ESSAY_SUBTYPES
+from question_bank.parsers.type_detector import stored_essay_subtypes
 from question_bank.services.file_cache import (
     cached_processed_image_digest,
 )
@@ -920,9 +920,9 @@ def reusable_analysis(
     )
     context = canonical[0].tagging_context
     question_type = str(context.question_type or "")
-    subtypes = set(context.existing_tags_by_dimension.get("special_type", ())).intersection(ESSAY_SUBTYPES)
+    subtypes = stored_essay_subtypes(context.existing_tags_by_dimension)
     if question_type == "解答题" and len(subtypes) == 1:
-        question_type = f"解答题（{subtypes.pop()}）"
+        question_type = f"解答题（{subtypes[0]}）"
     fields = stored_reusable_fields(database, int(bank_question_id))
     return {
         "evidence": evidence,

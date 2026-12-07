@@ -224,6 +224,7 @@ class QuestionTagResponse(_QuestionBankModel):
         "canonical_knowledge_id",
         "curriculum_section",
         "error_type",
+        "essay_subtype",
         "exam_scope",
         "knowledge_point",
         "measured_skill_name",

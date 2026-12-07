@@ -47,8 +47,12 @@ export const useSessionStore = defineStore('session', () => {
   )
 
   async function refreshGradingState(id: number): Promise<void> {
+    const current = sessions.value.find((item) => item.id === id)
+    const previousState = current?.grading_state
     const session = await fetchSessionSummary(id)
-    updateGradingState(id, session.grading_state)
+    if (current && current === sessions.value.find((item) => item.id === id) && current.grading_state === previousState) {
+      updateGradingState(id, session.grading_state)
+    }
   }
 
   async function refreshList(): Promise<void> {

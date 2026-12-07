@@ -1370,9 +1370,10 @@ async function confirmPermanentDelete(): Promise<void> {
               <AppButton
                 variant="primary"
                 type="submit"
-                :disabled="store.paperWriteState === 'saving'"
+                :loading="store.paperWriteState === 'saving'"
+                loading-label="正在保存试卷资料"
               >
-                {{ store.paperWriteState === 'saving' ? '正在保存…' : '保存资料' }}
+                保存资料
               </AppButton>
             </footer>
           </form>
@@ -1415,7 +1416,8 @@ async function confirmPermanentDelete(): Promise<void> {
               variant="danger"
               :disabled="!canConfirmPermanentDelete"
               @click="confirmPermanentDelete"
-            >{{ permanentDeleteState === 'working' ? '正在彻底删除…' : '确认彻底删除' }}</AppButton>
+              :loading="permanentDeleteState === 'working'" loading-label="正在彻底删除"
+            >确认彻底删除</AppButton>
           </footer>
         </template>
     </AppDialog>
@@ -1438,7 +1440,8 @@ async function confirmPermanentDelete(): Promise<void> {
               variant="primary"
               :disabled="answerDraftBusy"
               @click="confirmAnswerDraft"
-            >{{ answerDraftBusy ? '正在提交…' : '确认生成' }}</AppButton>
+              :loading="answerDraftBusy" loading-label="正在提交生成任务"
+            >确认生成</AppButton>
           </footer>
         </template>
     </AppDialog>

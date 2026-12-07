@@ -284,14 +284,9 @@ onMounted(() => {
                   v-if="!deletion.impact.value.can_permanently_delete"
                   class="session-manager__detail-blocked"
                 >{{ deletion.rowMessage.value }}</p>
-                <template v-else>
-                  <button
-                    type="button"
-                    class="session-manager__delete"
-                    :disabled="deletion.state.value === 'working'"
-                    @click="deletion.submitDeletion()"
-                  >{{ deletion.state.value === 'working' ? '正在彻底删除…' : '彻底删除' }}</button>
-                </template>
+                <AppButton v-else variant="danger" size="small"
+                  :loading="deletion.state.value === 'working'" loading-label="正在彻底删除"
+                  @click="deletion.submitDeletion()">彻底删除</AppButton>
                 <button
                   type="button"
                   class="session-manager__cancel"
@@ -574,23 +569,6 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-
-.session-manager__delete {
-  min-height: var(--control-height-small);
-  padding-inline: var(--space-3);
-  border: var(--border-width) solid var(--color-danger);
-  border-radius: var(--radius-control);
-  background: var(--color-danger);
-  color: var(--destructive-foreground);
-  font: inherit;
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-semibold);
-  cursor: pointer;
-}
-
-.session-manager__delete:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-danger) 88%, var(--color-text-primary));
 }
 
 .session-manager__cancel {

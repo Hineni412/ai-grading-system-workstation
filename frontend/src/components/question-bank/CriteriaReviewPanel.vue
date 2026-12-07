@@ -103,10 +103,11 @@ onBeforeUnmount(() => {
           </div>
           <AppButton
             variant="secondary"
-            :disabled="loadState === 'loading'"
+            :loading="loadState === 'loading'"
+            loading-label="正在刷新判定点"
             @click="load"
           >
-            {{ loadState === 'loading' ? '正在读取…' : '刷新' }}
+            刷新
           </AppButton>
         </div>
 

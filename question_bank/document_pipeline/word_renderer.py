@@ -18,9 +18,9 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
 
 from question_bank.services.calculation_layout import (
-    SHORT_CALCULATION_EM,
     calculation_word_layout,
     has_calculation_heading_or_number,
+    word_calculation_width,
 )
 from question_bank.parsers.type_detector import detect_question_type
 
@@ -954,10 +954,11 @@ def reflow_word_calculation(
     font_dxa = max(style.body_size_pt, style.formula_size_pt) * 20
     label_width = round(3.2 * font_dxa)
     widths = _split_widths(style.content_width_dxa, right_fraction=0.5)
-    short_limit = min(SHORT_CALCULATION_EM, (min(widths) - label_width - 160) / font_dxa)
+    short_limit = (min(widths) - label_width - 160) / font_dxa
     parts = []
     for part in layout.parts:
         paragraph = parse_xml(part.body)
+        fits_column = word_calculation_width(paragraph) <= short_limit
         _prepend_inline_prefix((paragraph,), part.label, style=style)
         paragraph.find(qn("w:r")).append(OxmlElement("w:tab"))
         properties = paragraph.get_or_add_pPr()
@@ -971,7 +972,7 @@ def reflow_word_calculation(
         tab.set(qn("w:pos"), str(label_width))
         tabs.append(tab)
         _style_rich_paragraphs(paragraph, line_spacing=style.line_spacing)
-        parts.append((paragraph, part.width_em <= short_limit))
+        parts.append((paragraph, fits_column))
     index = 0
     while index < len(parts):
         paragraph, short = parts[index]

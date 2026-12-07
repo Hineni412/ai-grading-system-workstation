@@ -628,9 +628,11 @@ onBeforeUnmount(() => {
                 pendingProposals.length === 0
                 || store.suggestionState === 'starting'
               "
+              :loading="store.suggestionState === 'starting'"
+              loading-label="正在启动判断任务"
               @click="startSuggestions"
             >
-              {{ store.suggestionState === 'starting' ? '正在启动…' : '请 AI 一键判断' }}
+              请 AI 一键判断
             </AppButton>
             <AppButton
               v-else
@@ -649,10 +651,12 @@ onBeforeUnmount(() => {
             </AppButton>
             <AppButton
               variant="secondary"
-              :disabled="store.loadState === 'loading' || store.writeState === 'saving'"
+              :disabled="store.writeState === 'saving'"
+              :loading="store.loadState === 'loading'"
+              loading-label="正在刷新候选"
               @click="store.load()"
             >
-              {{ store.loadState === 'loading' ? '正在读取…' : '刷新候选' }}
+              刷新候选
             </AppButton>
           </div>
         </div>
@@ -775,10 +779,12 @@ onBeforeUnmount(() => {
             </AppButton>
             <AppButton
               variant="primary"
-              :disabled="store.batchState === 'saving' || selectedBatchCount === 0"
+              :disabled="selectedBatchCount === 0"
+              :loading="store.batchState === 'saving'"
+              loading-label="正在保存已勾选的候选"
               @click="saveBatch"
             >
-              {{ store.batchState === 'saving' ? '正在保存…' : '确认已勾选' }}
+              确认已勾选
             </AppButton>
           </footer>
         </section>

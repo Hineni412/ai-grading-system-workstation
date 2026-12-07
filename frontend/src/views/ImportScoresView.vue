@@ -654,8 +654,8 @@ watch(sessionId, () => {
               <div class="import-file-picker" @dragover.prevent @drop.prevent="uploadFiles($event.dataTransfer?.files ?? null)">
                 <Upload aria-hidden="true" />
                 <div><strong>上传本次考试成绩表</strong><p>拖入文件或点击选择 · XLSX、XLS、CSV · 可多选</p></div>
-                <AppButton variant="secondary" :disabled="uploadBusy" @click="fileInput?.click()">
-                  {{ uploadBusy ? '正在上传…' : '选择成绩表' }}
+                <AppButton variant="secondary" :loading="uploadBusy" loading-label="正在上传成绩表" @click="fileInput?.click()">
+                  选择成绩表
                 </AppButton>
               </div>
             </div>
@@ -667,7 +667,11 @@ watch(sessionId, () => {
               <header class="import-file-heading">
                 <TCheckbox :aria-label="`本次导入使用 ${upload.filename}`" :checked="includedUploadIds.has(upload.upload_id)" :disabled="confirming || !!removingId" @change="checked => setIncluded(upload.upload_id, checked)"><FileSpreadsheet aria-hidden="true" /><strong>{{ upload.filename }}</strong></TCheckbox>
                 <span class="import-note">{{ upload.sheets.length }} 张工作表</span>
-                <AppButton class="is-danger" variant="ghost" size="small" :disabled="confirming || !!removingId || state?.receipt?.upload_ids.includes(upload.upload_id)" :title="state?.receipt?.upload_ids.includes(upload.upload_id) ? '已导入成绩的来源文件，保留备查' : '移除上传的文件，电脑上的原文件保留'" @click="removeUpload(upload)"><Trash2 :size="15" aria-hidden="true" />{{ removingId === upload.upload_id ? '正在移除…' : '移除' }}</AppButton>
+                <AppButton class="is-danger" variant="ghost" size="small" :disabled="confirming || !!removingId || state?.receipt?.upload_ids.includes(upload.upload_id)"
+                  :loading="removingId === upload.upload_id" loading-label="正在移除上传的文件"
+                  :title="state?.receipt?.upload_ids.includes(upload.upload_id) ? '已导入成绩的来源文件，保留备查' : '移除上传的文件，电脑上的原文件保留'" @click="removeUpload(upload)">
+                  <Trash2 :size="15" aria-hidden="true" />移除
+                </AppButton>
               </header>
               <div v-for="original in upload.sheets" :key="original.name" class="import-sheet" :class="{ 'import-sheet--ignored': !includedUploadIds.has(upload.upload_id) || sheetMappings[upload.upload_id]?.[original.name]?.ignore }">
                 <div v-for="sheet in [displayedSheet(upload.upload_id, original)]" :key="sheet.name" class="import-sheet-row">
@@ -859,8 +863,10 @@ watch(sessionId, () => {
             <AppButton
               variant="primary"
               :disabled="!canConfirm"
+              :loading="confirming"
+              loading-label="正在导入成绩"
               @click="confirm"
-            >{{ confirming ? '正在导入…' : '确认导入' }}</AppButton>
+            >确认导入</AppButton>
           </div>
         </footer>
       </div>

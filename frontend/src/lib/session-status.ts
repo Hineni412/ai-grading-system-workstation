@@ -13,7 +13,9 @@ const SESSION_STATUS_LABELS: Record<string, string> = {
 export type SessionStatusTone = 'done' | 'run' | 'danger'
 
 export function examStatusLabel(session: SessionSummary): string {
-  return session.grading_state ? gradingRunState(session.grading_state).label : sessionStatusLabel(session.status)
+  const state = session.grading_state
+  if (!state || state === 'completed') return sessionStatusLabel(state || session.status)
+  return gradingRunState(state).label
 }
 
 export function examStatusTone(session: SessionSummary): SessionStatusTone | null {

@@ -59,7 +59,7 @@ LOGGER = logging.getLogger(__name__)
 IMAGE_MARKER_PATTERN = re.compile(
     r"\[\[IMAGE:(?P<path>[^\]|]+?)(?:\|caption=(?P<caption>[^\]]*))?\]\]"
 )
-LEADING_QUESTION_NUMBER_PATTERN = re.compile(r"^\s*(?:第\s*)?\d{1,3}\s*(?:[.．、]|题)[ \t]*")
+LEADING_QUESTION_NUMBER_PATTERN = re.compile(r"^\s*(?:第\s*)?\d{1,3}\s*(?:[.．、](?!\d)|题)[ \t]*")
 
 _CN_SECTION_NUMS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
                      "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"]
@@ -149,10 +149,7 @@ def _render_question_body(
     if not appended:
         # Keep the raw paths for marker deduplication, but never leak
         # answer-owned pictures into the question body.
-        answer_owned_paths = embedded_paths | _rich_image_paths(rich_content, "answer_blocks", data_root) | {
-            str(_resolve_image_path(p, data_root=data_root) or p)
-            for p in _image_paths_from_text(question.get("answer_text") or "")
-        }
+        answer_owned_paths = embedded_paths | _answer_owned_image_paths(question, rich_content, data_root)
         question_image_extras = [
             str(p)
             for p in (question.get("image_paths") or [])
@@ -178,7 +175,7 @@ def _render_question_body(
         missing_images = _unembedded_image_paths(resolved_all_paths, embedded_paths)
         if missing_images:
             missing_images = _unembedded_image_paths(
-                missing_images, _rich_image_paths(rich_content, "answer_blocks", data_root),
+                missing_images, _answer_owned_image_paths(question, rich_content, data_root),
             )
             if missing_images:
                 _add_images(document, missing_images)
@@ -240,9 +237,9 @@ def _render_answer_body(
     inline_prefix = _question_prefix(index)
     metadata = metadata_by_id[int(question["id"])]
     rich_content = metadata.rich_content
-    answer_blocks = _rich_blocks(rich_content, "answer_blocks")
+    answer_blocks = [] if metadata.render_saved_answer_text else _rich_blocks(rich_content, "answer_blocks")
     removed_images: set[str] = set()
-    if strip_answer_echo:
+    if strip_answer_echo and answer_blocks:
         answer_blocks = strip_answer_question_echo(
             _rich_blocks(rich_content, "question_blocks"),
             answer_blocks,
@@ -876,6 +873,13 @@ def _rich_image_paths(rich_content, key, data_root) -> set[str]:
             if path is not None:
                 paths.add(str(path))
     return paths
+
+
+def _answer_owned_image_paths(question, rich_content, data_root) -> set[str]:
+    return _rich_image_paths(rich_content, "answer_blocks", data_root) | {
+        str(_resolve_image_path(path, data_root=data_root) or path)
+        for path in _image_paths_from_text(question.get("answer_text") or "")
+    }
 
 
 _MD_TABLE_SEP_CELL = re.compile(r":?-{2,}:?")

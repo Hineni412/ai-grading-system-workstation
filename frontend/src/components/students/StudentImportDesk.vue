@@ -79,7 +79,7 @@ async function commit(): Promise<void> {
 <template>
   <div class="student-import-trigger">
     <span class="settings-note">CSV / Excel</span>
-    <AppButton variant="secondary" :disabled="roster.importState === 'previewing'" @click="picker?.click()">{{ roster.importState === 'previewing' ? '正在比对…' : '导入名单' }}</AppButton>
+    <AppButton variant="secondary" :loading="roster.importState === 'previewing'" loading-label="正在比对学生名单" @click="picker?.click()">导入名单</AppButton>
     <input ref="picker" class="sr-only" type="file" aria-label="选择学生名单" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="chooseFile">
   </div>
   <AppDialog
@@ -124,7 +124,8 @@ async function commit(): Promise<void> {
           <span v-if="mappingChanged" class="settings-note" role="status">列对应已更改，请先重新比对。</span>
           <span v-else-if="roster.preview" class="settings-note">已选 {{ roster.selectedImportRows.length }} 行，确认后才会写入。</span>
           <AppButton variant="secondary" :disabled="roster.importState === 'committing'" @click="open = false">取消</AppButton>
-          <AppButton v-if="roster.preview" variant="primary" data-action="commit-import" :disabled="!canWrite" @click="commit">{{ roster.importState === 'committing' ? '正在写入…' : `写入名单（${roster.selectedImportRows.length} 人）` }}</AppButton>
+          <AppButton v-if="roster.preview" variant="primary" data-action="commit-import" :disabled="!canWrite"
+            :loading="roster.importState === 'committing'" loading-label="正在写入学生名单" @click="commit">写入名单（{{ roster.selectedImportRows.length }} 人）</AppButton>
         </footer>
   </AppDialog>
 </template>

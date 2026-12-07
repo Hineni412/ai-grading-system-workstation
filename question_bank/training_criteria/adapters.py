@@ -26,6 +26,7 @@ from question_bank.models.tag_schema import (
     TaggingContext,
     predicted_pattern_categories,
 )
+from question_bank.parsers.type_detector import ESSAY_SUBTYPE_TAG
 from question_bank.services.ai_tagging_service import (
     ABILITY_TAG_INSTRUCTIONS,
     AITaggingService,
@@ -890,24 +891,27 @@ class QuestionAnalysisInputLoader:
             ).fetchall()
             # 解答题子类标签随题一并加载，供题组划分（证明/画图单题成批）；
             # 只进 TaggingContext，不进入任何模型提示词。
-            special_type_rows = connection.execute(
+            tag_rows = connection.execute(
                 f"""
-                SELECT question_id, tag_value
+                SELECT question_id, tag_type, tag_value
                 FROM question_tags
-                WHERE tag_type = 'special_type'
+                WHERE tag_type IN (?, 'special_type')
                   AND question_id IN ({placeholders})
                 ORDER BY question_id, id
                 """,
-                ids,
+                (ESSAY_SUBTYPE_TAG, *ids),
             ).fetchall()
             evidence_parts_by_id = load_evidence_parts_for_tagging(
                 self.db_path, ids, connection=connection,
             ) if include_assets and include_image_content else {}
-        special_types_by_id: dict[int, list[str]] = {}
-        for tag_row in special_type_rows:
-            bucket = special_types_by_id.setdefault(int(tag_row["question_id"]), [])
+        tags_by_id: dict[int, dict[str, list[str]]] = {}
+        for tag_row in tag_rows:
             tag_value = str(tag_row["tag_value"] or "").strip()
-            if tag_value and tag_value not in bucket:
+            if not tag_value:
+                continue
+            question_tags = tags_by_id.setdefault(int(tag_row["question_id"]), {})
+            bucket = question_tags.setdefault(str(tag_row["tag_type"]), [])
+            if tag_value not in bucket:
                 bucket.append(tag_value)
         by_id = {int(row["id"]): row for row in rows}
         # SQLite reads remain on the caller's thread, including when an
@@ -981,11 +985,7 @@ class QuestionAnalysisInputLoader:
                     exam_type=str(row["exam_type"] or ("中考" if "中考" in str(row["paper_title"] or "") and not re.search("模拟|模考|一模|二模|三模|适应性", str(row["paper_title"])) else "")),
                     district=str(row["district"] or ""),
                     has_images=has_images,
-                    existing_tags_by_dimension=(
-                        {"special_type": special_types_by_id[question_id]}
-                        if question_id in special_types_by_id
-                        else {}
-                    ),
+                    existing_tags_by_dimension=tags_by_id.get(question_id, {}),
                     evidence_parts=tuple(
                         evidence_parts_by_id.get(question_id, ())
                     ),

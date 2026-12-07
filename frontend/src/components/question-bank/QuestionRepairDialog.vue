@@ -372,7 +372,8 @@ onBeforeUnmount(() => { controller?.abort(); resultController?.abort() })
     <AppButton v-if="!pending && (state === 'error' || refreshFailed)" variant="secondary" @click="load">重新统计</AppButton>
     <template #footer>
       <AppButton variant="secondary" @click="emit('close')">{{ state === 'running' && job && !TERMINAL_JOB_STATUSES.has(job.status) ? '转到后台' : '关闭' }}</AppButton>
-      <AppButton v-if="pending" variant="primary" :disabled="!!paidAction" @click="paid.find">{{ paidAction === 'submitting' ? '正在提交…' : paidAction === 'checking' ? '正在找回…' : '找回本次任务' }}</AppButton>
+      <AppButton v-if="pending" variant="primary" :loading="!!paidAction"
+        :loading-label="paidAction === 'submitting' ? '正在提交' : '正在找回本次任务'" @click="paid.find">找回本次任务</AppButton>
       <AppButton v-else-if="targetIds.length && state === 'ready'" variant="primary" :disabled="revalidating || refreshFailed" @click="start">确认补齐 · {{ titleCount }} 题</AppButton>
     </template>
   </AppDialog>

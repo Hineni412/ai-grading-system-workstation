@@ -114,7 +114,11 @@ onBeforeUnmount(() => {
       <div class="pe-summary" aria-live="polite">将导出 <b>{{ selected.length }} 人 × {{ exams.length }} 场</b>，其中 {{ loading ? '…' : missingCount }} 份未生成或不可生成，不导出，会列入清单。</div>
       <p class="pe-filename">文件名：{{ filename }}</p>
       <p v-if="error" role="alert" class="pe-error">{{ error }}</p>
-      <footer><AppButton type="button" variant="secondary" @click="emit('close')">取消</AppButton><button class="pe-primary" type="submit" :disabled="!selected.length || !exams.length || loading || submitting || !!error">{{ submitting ? '正在提交…' : '确认导出' }}</button></footer>
+      <footer>
+        <AppButton type="button" variant="secondary" @click="emit('close')">取消</AppButton>
+        <AppButton variant="primary" type="submit" :disabled="!selected.length || !exams.length || loading || !!error"
+          :loading="submitting" loading-label="正在提交导出任务">确认导出</AppButton>
+      </footer>
     </form>
   </AppDialog>
 </template>

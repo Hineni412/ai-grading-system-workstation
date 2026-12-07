@@ -21,6 +21,7 @@ const preview = ref<SkillGapPreview | null>(null)
 const run = ref<SkillCandidateRunInfo | null>(null)
 const suggestionCount = ref<number | null>(null)
 const state = ref<'loading' | 'ready' | 'error' | 'submitting' | 'ambiguous' | 'running'>('loading')
+const submittingAgain = ref(false)
 const message = ref('')
 const showItems = ref(false)
 let controller: AbortController | undefined
@@ -98,6 +99,7 @@ async function finish(runId: string, signal: AbortSignal) {
 
 async function start() {
   if (!preview.value || state.value === 'submitting') return
+  submittingAgain.value = state.value === 'ambiguous'
   if (state.value !== 'ambiguous') {
     token = crypto.randomUUID().replace(/-/g, '')
     pendingFingerprint = preview.value.fingerprint
@@ -289,8 +291,9 @@ onBeforeUnmount(() => { controller?.abort() })
           </p>
           <footer>
             <AppButton variant="secondary" @click="emit('close')">取消</AppButton>
-            <AppButton variant="primary" :disabled="state === 'submitting' || !preview.counts.ready" @click="start">
-              {{ state === 'ambiguous' ? '重新提交' : state === 'submitting' ? '正在提交…' : '确认并开始整理' }}
+            <AppButton variant="primary" :disabled="!preview.counts.ready" :loading="state === 'submitting'"
+              loading-label="正在提交整理任务" @click="start">
+              {{ state === 'ambiguous' || (state === 'submitting' && submittingAgain) ? '重新提交' : '确认并开始整理' }}
             </AppButton>
           </footer>
         </template>

@@ -51,6 +51,7 @@ from .latex_layout import (
 )
 from .paper_docx_exporter import (
     _add_text_and_images,
+    _answer_owned_image_paths,
     _canonical_type_group,
     _dedupe_paths,
     _default_title,
@@ -58,7 +59,6 @@ from .paper_docx_exporter import (
     _image_paths_from_text,
     _resolve_image_path,
     _rich_blocks,
-    _rich_image_paths,
     _safe_filename,
     _section_index_label,
     _unembedded_image_paths,
@@ -88,11 +88,11 @@ def _blocks(
     The temporary Word document lives only in memory; image relationships point
     at original assets. No preview preparation or real data writes occur.
     """
-    blocks = list(_rich_blocks(metadata.rich_content, key))
     answer = key == "answer_blocks"
+    blocks = [] if answer and metadata.render_saved_answer_text else _rich_blocks(metadata.rich_content, key)
     selected_parts = not answer and bool(question.get("_selected_part_count"))
     removed_images: set[str] = set()
-    if answer and strip_echo:
+    if answer and strip_echo and blocks:
         blocks = strip_answer_question_echo(
             list(_rich_blocks(metadata.rich_content, "question_blocks")),
             blocks,
@@ -122,7 +122,7 @@ def _blocks(
             Path(path)
             for path in _unembedded_image_paths(
                 paths,
-                _rich_image_paths(metadata.rich_content, "answer_blocks", data_root),
+                _answer_owned_image_paths(question, metadata.rich_content, data_root),
             )
         ]
     if blocks:
@@ -153,17 +153,17 @@ def _text_blocks(text, paths, metadata, data_root, selected_parts):
     """Use the Word text/LaTeX parser for legacy paragraphs without Word XML."""
     document = Document()
     fallbacks = []
+    marked = [_checked_image(value, data_root) for value in _image_paths_from_text(text)]
     _add_text_and_images(
         document,
         text,
-        extra_image_paths=[str(path) for path in paths],
+        extra_image_paths=_unembedded_image_paths(paths, marked),
         expressions=metadata.expressions,
         fallback_sink=fallbacks,
         data_root=data_root,
     )
     if fallbacks:
         raise LatexRenderError("公式暂不支持 PDF，请检查题目或选择 Word 导出")
-    marked = [_checked_image(value, data_root) for value in _image_paths_from_text(text)]
     by_hash = {hashlib.sha256(path.read_bytes()).digest(): path for path in (*paths, *marked)}
     relationships = {}
     for relationship_id, relationship in document.part.rels.items():

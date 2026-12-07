@@ -365,9 +365,11 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
         type="button"
         data-testid="confirm-batch"
         :disabled="submitDisabled"
+        :loading="submitting"
+        loading-label="正在确认本题"
         variant="primary" @click="submitBatch()"
       >
-        {{ submitting ? '正在确认本题…' : `确认本题处理结果（${actionableItems.length}）` }}
+        确认本题处理结果（{{ actionableItems.length }}）
       </AppButton>
     </footer>
   </section>

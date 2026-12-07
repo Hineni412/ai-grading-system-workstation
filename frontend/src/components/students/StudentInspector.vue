@@ -42,19 +42,24 @@ async function save() {
         <label class="settings-field student-edit-dialog__name"><span>姓名</span><input ref="nameInput" v-model.trim="form.name" class="app-input" name="student-name" required :disabled="busy"></label>
       </div>
       <section class="student-danger" aria-label="删除学生">
-        <AppButton v-if="roster.deletionState === 'idle' || roster.deletionState === 'error'" variant="disclosure" size="small" data-action="review-deletion" @click="roster.loadDeletionImpact()">查看删除影响</AppButton>
-        <p v-else-if="roster.deletionState === 'loading'" role="status">正在核对关联记录…</p>
+        <AppButton v-if="roster.deletionState === 'idle' || roster.deletionState === 'loading' || roster.deletionState === 'error'"
+          variant="disclosure" size="small" data-action="review-deletion"
+          :loading="roster.deletionState === 'loading'" loading-label="正在核对关联记录"
+          @click="roster.loadDeletionImpact()">查看删除影响</AppButton>
         <template v-if="roster.deletionImpact">
           <p>将删除 {{ roster.deletionImpact.counts.deleted_results }} 份成绩、{{ roster.deletionImpact.counts.deleted_details }} 条评分明细、{{ roster.deletionImpact.counts.deleted_annotations }} 条批注记录和 {{ roster.deletionImpact.counts.deleted_attendance }} 条考勤记录，并解除 {{ roster.deletionImpact.counts.unlinked_papers }} 份答卷与该生的关联。删除前会自动备份。</p>
           <label class="settings-field"><span>输入学号 {{ roster.selectedStudent.student_code }} 确认</span><input v-model="deleteConfirmation" class="app-input" name="delete-confirmation" autocomplete="off" :disabled="busy"></label>
-          <AppButton variant="danger" data-action="delete-student" :disabled="!canDelete || busy" @click="roster.deleteSelected()">{{ roster.deletionState === 'deleting' ? '正在备份并删除…' : '备份并删除' }}</AppButton>
+          <AppButton variant="danger" data-action="delete-student" :disabled="!canDelete || busy"
+            :loading="roster.deletionState === 'deleting'" loading-label="正在备份并删除"
+            @click="roster.deleteSelected()">备份并删除</AppButton>
         </template>
       </section>
       <FeedbackBanner v-if="roster.errorMessage" role="alert" tone="error" :description="roster.errorMessage" />
     </form>
     <template #footer>
       <AppButton variant="secondary" :disabled="busy" @click="close">取消</AppButton>
-      <AppButton variant="primary" type="submit" form="student-edit-form" data-action="save-student" :disabled="!form.student_code || !form.name || busy">{{ saving ? '正在保存…' : '保存' }}</AppButton>
+      <AppButton variant="primary" type="submit" form="student-edit-form" data-action="save-student"
+        :disabled="!form.student_code || !form.name || busy" :loading="saving" loading-label="正在保存学生资料">保存</AppButton>
     </template>
   </AppDialog>
 </template>

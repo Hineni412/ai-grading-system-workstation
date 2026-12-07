@@ -335,8 +335,9 @@ async function deleteRecord(recordId: string): Promise<void> {
                 size="small"
                 :disabled="!assembly.selectedQuestionCount || generating || Boolean(primaryReason)"
                 :loading="generating"
+                loading-label="正在生成训练卷"
                 @click="generate"
-              >{{ generating ? '正在生成…' : '生成训练卷' }}</AppButton>
+              >生成训练卷</AppButton>
             </template>
             <template v-else>
               <SheetTrigger as-child>

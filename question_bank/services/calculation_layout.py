@@ -47,12 +47,11 @@ _FORMULA_NESTING = {
 }
 _WORD_NO_CONTENT = frozenset(map(qn, ("w:pPr", "w:proofErr", "w:bookmarkStart", "w:bookmarkEnd")))
 _WORD_MATH = frozenset(map(qn, ("m:oMath", "m:oMathPara")))
-SHORT_CALCULATION_EM = 15
 CALCULATION_CSS = """
 .calculation-parts{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4em 1.25em;margin-block:.35em}
+@media screen{.calculation-parts{overflow-x:auto}}
 .calculation-part{display:grid;grid-template-columns:3.2em minmax(0,1fr);align-items:baseline;
-  flex:1 0 calc(50% - .625em);min-inline-size:min(100%,var(--calculation-width,0px));max-inline-size:100%}
-.calculation-part--wide{flex-basis:100%}
+  flex:1 0 max-content;min-inline-size:calc(50% - .625em);max-inline-size:100%}
 .calculation-label{white-space:nowrap;font-variant-numeric:tabular-nums}
 .calculation-body{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .calculation-body .qm{white-space:normal}
@@ -66,7 +65,6 @@ CALCULATION_CSS = """
 class CalculationPart:
     label: str
     body: str
-    width_em: float
 
 
 @dataclass(frozen=True)
@@ -128,7 +126,8 @@ def _bounds(text: str, *, selected_parts: bool = False) -> tuple[slice, list[tup
         start += len(body) - len(body.lstrip())
         end -= len(body) - len(body.rstrip())
         parts.append((re.sub(r"\s+", "", match[0]), slice(start, end)))
-    return slice(0, len(text[:first.start()].rstrip())), parts
+    prompt = text[:first.start()].rstrip()
+    return slice(len(prompt) - len(prompt.lstrip()), len(prompt)), parts
 
 
 def calculation_text_lines(value: str, *, first_part_only: bool = False) -> list[str] | None:
@@ -170,17 +169,10 @@ def _layout(
                 for offset, piece in zip(offsets, pieces, strict=True)
                 if offset < span.stop and offset + len(piece.text) > span.start]
 
-    def width(selected: list[tuple[_Piece, str]]) -> float:
-        return sum(1 if unicodedata.east_asian_width(char) in ("W", "F") else 0.7
-                   for piece, text in selected for char in (piece.formula_text or text))
-
-    laid_out = []
-    for label, span in parts:
-        selected = select(span)
-        laid_out.append(CalculationPart(label, render(selected), width(selected)))
+    laid_out = tuple(CalculationPart(label, render(select(span))) for label, span in parts)
     if drop_heading_number and (number := _LEADING_NUMBER.match(visible[heading])):
-        heading = slice(number.end(), heading.stop)
-    return CalculationLayout(render(select(heading)) if heading.start < heading.stop else "", tuple(laid_out))
+        heading = slice(heading.start + number.end(), heading.stop)
+    return CalculationLayout(render(select(heading)) if heading.start < heading.stop else "", laid_out)
 
 
 def _numbered_formula_parts(value: str) -> list[tuple[str, str]]:
@@ -286,9 +278,7 @@ def calculation_html(
     return (
         (f'<div class="calculation-heading">{layout.heading}</div>' if layout.heading else "")
         + '<div class="calculation-parts">' + "".join(
-            '<div class="calculation-part' + (
-                " calculation-part--wide" if part.width_em > SHORT_CALCULATION_EM else "") + '"'
-            f' style="--calculation-width:{part.width_em + 4:.2f}em">'
+            '<div class="calculation-part">'
             f'<span class="calculation-label">{html.escape(part.label)}</span>'
             f'<div class="calculation-body">{part.body}</div></div>' for part in layout.parts)
         + "</div>"
@@ -309,6 +299,33 @@ def reflow_calculation_markup(markup: str) -> str:
     lines = re.sub(r"<(?:br\b[^>]*|/p|/div)>", "\n", markup, flags=re.IGNORECASE)
     text = html.unescape(re.sub(r"<[^>]+>", "", lines))
     return calculation_html(({"text": text, "html": markup},)) or markup
+
+
+def word_calculation_width(element: etree._Element) -> float:
+    """Estimate the width in em of the editable Word expression."""
+    if not isinstance(element.tag, str):
+        return 0
+    name = etree.QName(element).localname
+    if name == "t":
+        return sum(1 if unicodedata.east_asian_width(char) in ("W", "F") else 0.7
+                   for char in element.text or "")
+    if name.endswith("Pr"):
+        return 0
+    if name in {"sSub", "sSup", "sSubSup", "sPre"}:
+        base = next((child for child in element if child.tag == qn("m:e")), None)
+        scripts = max((word_calculation_width(child) for child in element if child is not base), default=0)
+        return (word_calculation_width(base) if base is not None else 0) + 0.75 * scripts
+    widths = [word_calculation_width(child) for child in element]
+    if name == "f":
+        fraction_type = element.find(f"{qn('m:fPr')}/{qn('m:type')}")
+        if fraction_type is not None and fraction_type.get(qn("m:val")) in {"lin", "skw"}:
+            return sum(widths) + 0.7
+        return max(widths, default=0) + 0.4
+    if name in {"eqArr", "m", "limLow", "limUpp"}:
+        return max(widths, default=0)
+    if name == "mr":
+        return sum(widths) + max(0, len(widths) - 1)
+    return sum(widths) + {"rad": 1, "d": 1.4, "nary": 1.2}.get(name, 0)
 
 
 def calculation_word_layout(
@@ -333,8 +350,7 @@ def calculation_word_layout(
                 if child.tag in _WORD_NO_CONTENT:
                     continue
                 if child.tag in _WORD_MATH:
-                    formula_text = "".join(node.text or "" for node in child.iter(qn("m:t")))
-                    pieces.append(_Piece(_OBJECT, child, formula_text))
+                    pieces.append(_Piece(_OBJECT, child))
                     continue
                 if child.tag != qn("w:r"):
                     return None
@@ -352,8 +368,7 @@ def calculation_word_layout(
                         if node.tag == qn("w:t"):
                             pieces.append(_Piece(node.text or "", run))
                         else:
-                            formula_text = "".join(item.text or "" for item in node.iter(qn("m:t")))
-                            pieces.append(_Piece(_OBJECT, run, formula_text))
+                            pieces.append(_Piece(_OBJECT, run))
                     else:
                         return None
             pieces.append(_Piece("\n"))

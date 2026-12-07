@@ -105,6 +105,7 @@ async function hydrateFormulas(): Promise<void> {
 // server's layout, so this branch reads only labels separated in the plain text.
 function layoutTextCalculations(container: HTMLElement): void {
   const source = container.innerHTML
+  if (container.querySelector('table, img') || /&lt;(?:table|img)\b|\[\[IMAGE:/i.test(source)) return
   const styled = source.replace(/<(u|sup|sub)>[\s\S]*?<\/\1>/g,
     match => '\uFFFC'.repeat(match.length))
   const maskedParts: string[] = []
@@ -117,7 +118,7 @@ function layoutTextCalculations(container: HTMLElement): void {
   const circled = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
   const labels = [...masked.matchAll(/[（(][ \u3000]*([0-9０-９]{1,2})[ \u3000]*[）)]|([①-⑳])/g)]
   const first = labels[0]
-  if (!first || /&lt;(?:table|img)\b|\[\[IMAGE:/i.test(source)) return
+  if (!first) return
   const heading = masked.slice(0, first.index).trim()
     .replace(/^(?:第\s*)?\d{1,3}\s*(?:[.．、](?!\d)|题)\s*/, '')
     .replace(/[（(]\s*(?:本小题|本题|满分|每题)?\s*\d+(?:\.\d+)?\s*分\s*[）)]/, '').trim()
@@ -134,9 +135,7 @@ function layoutTextCalculations(container: HTMLElement): void {
     const visible = masked.slice(start, end).trim().replace(instruction, '')
     if (number !== index + 1 || /[\u3400-\u9fff]/.test(visible) || !/[0-9０-９+−×÷=√^\uFFFC]/.test(visible)) return
     const body = source.slice(start, end).trim()
-    const width = body.replace(/<[^>]+>/g, '').length * .7
-    const wide = width > 15 ? ' calculation-part--wide' : ''
-    html.push(`<div class="calculation-part${wide}" style="--calculation-width:${width + 4}em"><span class="calculation-label">${label[0].replace(/\s+/g, '')}</span><div class="calculation-body">${body}</div></div>`)
+    html.push(`<div class="calculation-part"><span class="calculation-label">${label[0].replace(/\s+/g, '')}</span><div class="calculation-body">${body}</div></div>`)
   }
   const prompt = source.slice(0, first.index).trim().replace(/^(?:第\s*)?\d{1,3}\s*(?:[.．、](?!\d)|题)\s*/, '')
   container.innerHTML = (prompt ? `<div class="calculation-heading">${prompt}</div>` : '')
@@ -430,16 +429,19 @@ watch([renderedHtml, () => props.typesetText, () => props.inline], hydrateFormul
   margin-block: .35em;
 }
 
+@media screen {
+  .question-html :deep(.calculation-parts) { overflow-x: auto; }
+}
+
 .question-html :deep(.calculation-part) {
   display: grid;
   grid-template-columns: 3.2em minmax(0, 1fr);
   align-items: baseline;
-  flex: 1 0 calc(50% - .625em);
-  min-inline-size: min(100%, var(--calculation-width, 0px));
+  flex: 1 0 max-content;
+  min-inline-size: calc(50% - .625em);
   max-inline-size: 100%;
 }
 
-.question-html :deep(.calculation-part--wide) { flex-basis: 100%; }
 .question-html :deep(.calculation-label) { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .question-html :deep(.calculation-body) { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .question-html :deep(.calculation-body .qm) { white-space: normal; }

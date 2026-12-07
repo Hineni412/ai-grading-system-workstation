@@ -736,7 +736,11 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               <span>{{ (draftContext?.purpose ?? purpose) === 'handout' ? '讲义 · 只打印' : '训练卷 · 可回收' }}</span>
               <AppHelpTooltip v-if="!draftContext" class="paper-settings-summary" label="选题细则"><p>同{{ targetLabel }}{{ maxQuestionsPerSkill ? '最多 ' + maxQuestionsPerSkill + ' 道' : paperMode === 'shared' ? '最多 1 道' : '按失分数自动安排 1–3 道' }} · 解答题最多 {{ maxWrittenQuestions }} 道</p><p>{{ recentActivityCount === 0 ? '不排除近期原题' : purpose === 'handout' ? `排除最近 ${recentActivityCount} 次已批改考试原题 · 可复用历史训练题` : `排除最近 ${recentActivityCount} 次已批改考试与训练原题` }}</p></AppHelpTooltip>
               <RouterLink class="paper-review-bar__back" :to="paperBackTarget">调整出卷设置</RouterLink>
-              <AppButton v-if="workflowStage === 'diagnosis'" variant="primary" data-testid="generate-paper-draft" :disabled="!paperSettingsValid || !paperDiagnosis || draftRequestState === 'loading' || groupChecking || publicationPending || sourceReading" :title="publicationPending ? '请先更新学情' : undefined" @click="generatePaperDraft">{{ groupChecking ? '正在核对小组…' : draftRequestState === 'loading' ? '正在生成并核对…' : `生成 ${expectedPaperCount} 份草稿` }}</AppButton>
+              <AppButton v-if="workflowStage === 'diagnosis'" variant="primary" data-testid="generate-paper-draft"
+                :disabled="!paperSettingsValid || !paperDiagnosis || publicationPending || sourceReading"
+                :loading="groupChecking || draftRequestState === 'loading'"
+                :loading-label="groupChecking ? '正在核对小组' : '正在生成并核对草稿'"
+                :title="publicationPending ? '请先更新学情' : undefined" @click="generatePaperDraft">生成 {{ expectedPaperCount }} 份草稿</AppButton>
             </div>
             <p v-if="workflowStage === 'diagnosis' && !paperSettingsValid" class="paper-review-hint">
               {{ paperMode === 'shared'
