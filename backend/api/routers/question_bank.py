@@ -54,6 +54,7 @@ from backend.api.schemas.question_bank import (
     QuestionRefListItem,
     QuestionRefListResponse,
     QuestionSolutionEvidenceResponse,
+    QuestionTeachingProgressWriteRequest,
     QuestionStateChangeRequest,
     QuestionTaggingJobRequest,
     QuestionRepairJobRequest,
@@ -3425,6 +3426,29 @@ def get_question(
             {"question_id": int(question_id)},
         )
     return QuestionDetailResponse(**item)
+
+
+@router.put(
+    "/questions/{question_id}/teaching-progress",
+    response_model=QuestionDetailResponse,
+    responses={**QUESTION_SNAPSHOT_ERROR_RESPONSES, **QUESTION_WRITE_ERROR_RESPONSES},
+)
+def set_question_teaching_progress(
+    question_id: int,
+    body: QuestionTeachingProgressWriteRequest,
+    service: QuestionBankWriteService = Depends(get_question_bank_write_service),
+    read_service: QuestionBankReadService = Depends(get_question_bank_read_service),
+) -> QuestionDetailResponse:
+    try:
+        service.set_teaching_progress(
+            question_id, expected_revision=body.expected_revision, mode=body.mode,
+            min_volume_id=body.min_volume_id,
+        )
+    except (QuestionWriteNotFound, QuestionWriteConflict) as exc:
+        _raise_question_write_api_error(exc, question_id)
+    except ValueError as exc:
+        raise ApiError(422, "question_teaching_progress_invalid", str(exc)) from exc
+    return get_question(question_id, read_service)
 
 
 @router.patch(

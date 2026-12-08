@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick } from 'vue';
@@ -12,6 +14,127 @@ import StudentPaperPanel from '../components/results-center/StudentPaperPanel.vu
 import { resetRegionWorkspaceCache } from '../components/results-center/student-paper';
 import { useReviewDraftStore } from '../stores/review-drafts';
 import { useReviewQueueStore } from '../stores/review-queue';
+
+function checkClassroomPresentation() {
+  const root = document.createElement('div')
+  const style = document.createElement('style')
+  document.head.append(style)
+  document.body.append(root)
+  const context = {
+    clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+  }
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(context as unknown as CanvasRenderingContext2D)
+  class Observer {
+    constructor(private readonly resized: () => void) {}
+    observe() { this.resized() }
+    disconnect() {}
+  }
+  for (const name of ['player.css', 'player_dom.js', 'player.js']) {
+    const source = readFileSync(resolve('..', 'backend', 'review_lessons', 'assets', name), 'utf8')
+    if (name.endsWith('.css')) style.textContent = source
+    else new Function('window', 'document', 'ResizeObserver', source)(window, document, Observer)
+  }
+  const example = { label: '错卷样本', image: 'sample', answer_html: '合成错答',
+    marks: [{ step: 1, brief: '漏写依据', boxes: [[.2, .2, .4, .3]] }] }
+  const item = { id: 'Q1', label: '1', distribution: [], wrong_answers: [], diagnosis: [{ label: '第 1 步', met: 2, total: 4, first: 2 }],
+    first_total: 2, samples: { wrong: [example, { ...example, label: '第二份合成错卷' }],
+      comparison: [{ ...example, label: '满分卷', image: '', answer_html: '合成对照卷' }] },
+    answer_html: '规范答案', solution: [{ label: '第 1 步', html: ['规范答案'] }] }
+  const card = { id: 'Q1', label: '1', tier: '精讲', kind: 'solution', rate: .4, stem_html: '合成题干',
+    stems: [], figures_q: [], figures_a: [], items: [item],
+    variants: [{ label: '同关键步骤', stem_html: '变式题干', answer_html: '变式答案' }] }
+  const deck = {
+    view: 'themes' as const, title: '合成考试', class_name: '合成班级', revision: 1,
+    blocks: [{ id: 'supplement', title: '补充题', kind: 'supplement', cards: ['Q1', 'Q2'] }],
+    cards: { Q1: card, Q2: { ...card, id: 'Q2', label: '2', tier: '略讲', variants: [] } },
+    opening: { stats: { present: 4 }, themes: [], praise: [{ label: '另解亮点', names: [], count: 1 }], agenda: [] },
+    recap: { themes: [], agenda: [] },
+    assets: { sample: 'data:image/png;base64,AA==' },
+  }
+  const { LessonPlayer } = window as unknown as {
+    LessonPlayer: { mount(host: HTMLElement, input: typeof deck, options: { mode: 'classroom' | 'embedded' }): { destroy(): void } }
+  }
+  const player = LessonPlayer.mount(root, deck, { mode: 'classroom' })
+  const inline = document.createElement('div')
+  document.body.append(inline)
+  const inlinePlayer = LessonPlayer.mount(inline, deck, { mode: 'embedded' })
+  const press = (key: string) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  const click = (label: string) => {
+    const button = [...root.querySelectorAll<HTMLButtonElement>('button')]
+      .find(node => node.textContent === label && !node.hidden)
+    expect(button?.textContent).toBe(label)
+    button!.click()
+  }
+  const ink = root.querySelector<HTMLCanvasElement>('canvas')!
+  Object.defineProperty(ink, 'setPointerCapture', { value: vi.fn() })
+  vi.spyOn(ink, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 200))
+  const touch = (type: string, position: number) => {
+    const event = new MouseEvent(type, { clientX: position, clientY: position, bubbles: true, cancelable: true })
+    Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: 'touch' } })
+    ink.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  try {
+    expect(root.textContent).toContain('另解亮点1 人')
+    expect(root.textContent).not.toContain('合成学生姓名')
+    press('PageDown')
+    expect(root.textContent).toContain('看病灶')
+    expect(root.innerHTML).not.toContain('规范答案')
+    click('画笔')
+    click('红笔')
+    expect(getComputedStyle(ink).touchAction).toBe('none')
+    expect(touch('pointerdown', 10)).toBe(true)
+    expect(touch('pointermove', 30)).toBe(true)
+    touch('pointerup', 30)
+    expect(context.stroke).toHaveBeenCalled()
+    click('画笔')
+    expect(getComputedStyle(ink).pointerEvents).toBe('none')
+    press('ArrowRight')
+    expect(root.textContent).toContain('看真卷 · 找茬对比')
+    expect(root.textContent).toContain('合成题干')
+    expect(root.textContent).not.toContain('合成对照卷')
+    expect(root.textContent).not.toContain('漏写依据')
+    click('样本 2')
+    expect(root.textContent).toContain('第二份合成错卷')
+    click('对照卷')
+    expect(root.textContent).toContain('合成对照卷')
+    click('步骤红框与批注')
+    expect(root.textContent).toContain('漏写依据')
+    expect(root.querySelector('.lp-mark')).not.toBeNull()
+    press(' ')
+    expect(root.textContent).toContain('落通法 · 明规范')
+    expect(root.textContent).toContain('规范答案')
+    click('当堂变式题')
+    expect(root.textContent).toContain('变式题干')
+    expect(root.textContent).not.toContain('变式答案')
+    click('显示答案')
+    expect(root.textContent).toContain('变式答案')
+    press('Escape')
+    expect(root.querySelector('.lp-variation')).toBeNull()
+    context.clearRect.mockClear()
+    context.stroke.mockClear()
+    press('PageDown')
+    expect(root.textContent).toContain('第 2 题')
+    expect(root.textContent).toContain('作答分布与避坑')
+    expect(context.clearRect).toHaveBeenCalled()
+    expect(context.stroke).not.toHaveBeenCalled()
+    press('PageUp')
+    expect(root.textContent).toContain('落通法 · 明规范')
+    press('ArrowLeft')
+    expect(root.textContent).toContain('看真卷 · 找茬对比')
+    expect(root.textContent).not.toContain('漏写依据')
+  } finally {
+    player.destroy()
+    inlinePlayer.destroy()
+    getContext.mockRestore()
+    root.remove()
+    inline.remove()
+    style.remove()
+    const globals = window as unknown as Record<string, unknown>
+    for (const key of ['LessonPlayer', 'LessonPlayerDOM', '__lpStack']) delete globals[key]
+  }
+}
 
 vi.mock('../api/review', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api/review')>(),
@@ -374,6 +497,7 @@ describe('review scoring inspector', () => {
     drafts.updateStep(reopened.key, 1, { scoreText: '3' })
     drafts.updateStep(reopened.key, 1, { scoreText: '0' })
     expect(reopened.stepScores?.[1]?.learningImpact).toBeUndefined()
+    checkClassroomPresentation()
   })
 
   it('keeps the selected student and preserves newer edits during confirmation', async () => {

@@ -332,6 +332,15 @@ class QuestionExamFrequency(_QuestionBankModel):
     final: float | None = Field(default=None, ge=0, le=1)
 
 
+class QuestionTeachingProgress(_QuestionBankModel):
+    effective_min_volume_id: str
+    effective_min_volume_label: str
+    effective_min_volume_order: int = Field(ge=1, le=6)
+    source: Literal["teacher", "ai", "local"] | None
+    evidence: list[str]
+    released: bool
+
+
 class QuestionListItem(_QuestionBankModel):
     essay_summary: dict[str, Any] | None = None
     id: int
@@ -372,11 +381,12 @@ class QuestionListItem(_QuestionBankModel):
     diagnostic_skills: list[QuestionDirectSkill] | None = None
     skill_hits: list[QuestionSkillHit] | None = None
     exam_frequency: QuestionExamFrequency | None = None
+    teaching_progress: QuestionTeachingProgress | None = None
 
     @model_serializer(mode="wrap")
     def serialize_optional_skills(self, handler):
         result = handler(self)
-        for key in ("labels", "skills", "diagnostic_skills", "skill_hits", "evidence_point_count", "duplicate_members", "exam_frequency", "exam_reference", "essay_summary", "essay_parts"):
+        for key in ("labels", "skills", "diagnostic_skills", "skill_hits", "evidence_point_count", "duplicate_members", "exam_frequency", "exam_reference", "essay_summary", "essay_parts", "teaching_progress"):
             if result.get(key) is None:
                 result.pop(key, None)
         return result
@@ -529,6 +539,12 @@ class SimilarQuestionListResponse(_QuestionBankModel):
 class QuestionTagWriteRequest(_QuestionBankModel):
     expected_revision: str = Field(min_length=1, max_length=256)
     tags: list[QuestionTagWriteItem] = Field(max_length=100)
+
+
+class QuestionTeachingProgressWriteRequest(_QuestionBankModel):
+    expected_revision: str = Field(min_length=1, max_length=256)
+    mode: Literal["set", "release", "auto"]
+    min_volume_id: str | None = Field(default=None, max_length=40)
 
 
 class QuestionTagWriteItem(QuestionTagResponse):

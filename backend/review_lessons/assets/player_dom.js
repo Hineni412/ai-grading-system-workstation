@@ -10,230 +10,367 @@
   }
 
   function pct(rate) {
-    return rate == null ? "—" : Math.round(rate * 100) + "%";
+    return rate == null ? "" : Math.round(rate * 100) + "%";
   }
 
-  function hasPart(item) {
-    return item.parts.some(function (part) { return part.included; });
-  }
-
-  function buildBlockScreen(entry, cards, show) {
-    var screen = el("div", "lp-screen lp-block-screen");
-    if (entry.volume) screen.appendChild(el("div", "lp-kicker", entry.volume));
-    screen.appendChild(el("h1", "lp-block-title", entry.title));
-    if (entry.rate != null) {
-      screen.appendChild(el("p", "lp-block-rate", "模块得分率 " + pct(entry.rate)));
-    }
-    if (!cards.length) {
-      screen.appendChild(el("p", "lp-note", "本模块暂无安排的题目"));
-      return screen;
-    }
-    var list = el("div", "lp-block-list");
-    list.appendChild(el("h2", "lp-stage-title", "本模块共 " + cards.length + " 题"));
-    cards.forEach(function (card) {
-      var row = el("button", "lp-block-card");
-      row.type = "button";
-      row.appendChild(el("span", "lp-block-q", "第 " + card.label + " 题"));
-      row.appendChild(el("span", "lp-tier lp-tier-" + card.tier, card.tier));
-      row.appendChild(el("span", "lp-block-score", "得分率 " + pct(card.rate)));
-      row.addEventListener("click", function () { show("c:" + card.id); });
-      list.appendChild(row);
+  function button(label, action) {
+    var control = el("button", "lp-button", label);
+    control.type = "button";
+    control.addEventListener("click", function (event) {
+      action(event);
+      if (event.detail && document.activeElement === control) {
+        var player = control.closest(".lp-root");
+        if (player) player.focus({ preventScroll: true });
+      }
     });
-    screen.appendChild(list);
+    return control;
+  }
+
+  function html(parent, markup, cls) {
+    if (!markup) return;
+    var block = el("div", cls);
+    block.innerHTML = markup;
+    parent.append(block);
+  }
+
+  function image(key, alt) {
+    var node = el("img");
+    node.dataset.lessonAsset = key;
+    node.alt = alt;
+    return node;
+  }
+
+  function section(body, title) {
+    var group = el("section", "lp-group");
+    group.append(el("h3", "lp-group-title", title));
+    body.append(group);
+    return group;
+  }
+
+  function topics(body, entries) {
+    if (!entries.length) return;
+    var group = section(body, "跨题通病");
+    entries.forEach(function (topic) {
+      var row = el("p", "lp-topic");
+      row.append(el("b", "", topic.title), el("span", "", "第 " + topic.questions.join("、") + " 题"));
+      group.append(row);
+    });
+  }
+
+  function overview(deck, data, opening) {
+    var screen = el("article", "lp-overview");
+    screen.append(el("p", "lp-kicker", deck.class_name + " · " + deck.title),
+      el("h1", "lp-screen-title", opening ? "考情与议程" : "收尾复盘"));
+    var content = el("div", "lp-overview-grid");
+    if (opening) {
+      var stats = data.stats;
+      var values = [["参考人数", stats.present == null ? null : stats.present + " 人"],
+        ["平均分", stats.avg == null ? null : stats.avg + (stats.full_score ? " / " + stats.full_score : " 分")],
+        ["中位数", stats.median == null ? null : stats.median + " 分"],
+        ["及格率", pct(stats.pass_rate)]].filter(function (row) { return row[1] != null && row[1] !== ""; });
+      if (values.length) {
+        var grid = el("dl", "lp-stats");
+        values.forEach(function (row) {
+          var stat = el("div", "lp-stat");
+          stat.append(el("dt", "", row[0]), el("dd", "", row[1]));
+          grid.append(stat);
+        });
+        screen.append(grid);
+      }
+      if (data.praise.length) {
+        var praise = section(content, "进步与亮点");
+        data.praise.forEach(function (entry) {
+          var label = entry.label + (entry.question ? " · 第 " + entry.question + " 题" : "");
+          var row = el("p", "lp-topic");
+          row.append(el("b", "", label), el("span", "", entry.names.length ? entry.names.join("、") : entry.count + " 人"));
+          praise.append(row);
+        });
+      }
+    }
+    topics(content, data.themes);
+    if (data.agenda.length && (opening || !data.themes.length)) {
+      var agenda = section(content, opening ? "本课议程" : "本课回顾");
+      data.agenda.forEach(function (entry) {
+        var row = el("p", "lp-topic");
+        row.append(el("b", "", entry.title), el("span", "", "第 " + entry.questions.join("、") + " 题"));
+        agenda.append(row);
+      });
+    }
+    screen.append(content);
     return screen;
   }
 
-  function stemBody(card) {
-    var body = el("div", "lp-stem-body");
-    if (card.stem_html) {
-      var rich = el("div", "lp-stem-item lp-rich-stem");
-      rich.innerHTML = card.stem_html;
-      body.appendChild(rich);
-      return body;
+  function blockScreen(block, cards, show) {
+    var screen = el("article", "lp-overview");
+    screen.append(el("h1", "lp-screen-title", block.title));
+    var list = el("div", "lp-block-list");
+    block.cards.forEach(function (cid) {
+      var card = cards[cid];
+      var title = "第 " + card.label + " 题 · " + card.tier;
+      list.append(button(title, function () { show("c:" + cid); }));
+    });
+    screen.append(list);
+    return screen;
+  }
+
+  function beats(card) {
+    if (card.tier === "精讲") return ["看病灶", "看真卷 · 找茬对比", "落通法 · 明规范"];
+    var hasDiagnosis = card.items.some(function (item) {
+      return item.distribution.length || item.diagnosis.length || item.avoid || item.blank || item.review;
+    });
+    var hasAnswer = card.figures_a.length || card.items.some(function (item) {
+      return item.answer_html || item.solution.length;
+    });
+    if (!hasDiagnosis) return ["参考答案"];
+    return hasAnswer ? ["作答分布与避坑", "参考答案"] : ["作答分布与避坑"];
+  }
+
+  function itemLabel(card, item, body) {
+    if (card.items.length > 1) body.append(el("h4", "lp-item-label", "第 " + item.label + " 问"));
+  }
+
+  function track(value, total, cls) {
+    var bar = el("div", "lp-track " + (cls || ""));
+    var fill = el("span");
+    fill.style.width = Math.max(0, Math.min(100, total ? value / total * 100 : 0)) + "%";
+    bar.append(fill);
+    return bar;
+  }
+
+  function distribution(body, item, reveal) {
+    var chart = el("div", "lp-distribution");
+    chart.append(el("p", "lp-chart-caption", item.has_distribution ? "作答分布" : "常见错答"));
+    var max = Math.max.apply(null, item.distribution.map(function (g) { return g.count; }));
+    item.distribution.forEach(function (group) {
+      var row = el("div", "lp-bar-row");
+      var correct = reveal && group.correct;
+      html(row, correct ? group.revealed_html : group.answer_html, "lp-bar-answer");
+      row.append(track(group.count, item.distribution_total || max, correct ? "lp-track-correct" : ""),
+        el("span", "lp-bar-count", group.count + " 人" + (correct ? " · 正解" : "")));
+      if (group.tag) row.append(el("span", "lp-bar-tag", group.tag));
+      chart.append(row);
+    });
+    body.append(chart);
+  }
+
+  function staircase(body, item) {
+    var chart = el("div", "lp-staircase");
+    var title = "逐步骤达成";
+    if (item.first_total) title += " · 可定位首次失分 " + item.first_total + " 人";
+    chart.append(el("p", "lp-chart-caption", title));
+    item.diagnosis.forEach(function (step, index) {
+      var row = el("div", "lp-step-row");
+      row.style.setProperty("--lp-step-inset", Math.min(index, 4) * 5 + "px");
+      row.append(el("strong", "", step.label), track(step.met, step.total),
+        el("span", "", "达成 " + step.met + "/" + step.total));
+      if (item.first_total) row.append(el("span", "lp-first-loss", "首次失分 " + step.first + " 人"));
+      chart.append(row);
+    });
+    if (item.first_total) {
+      var first = item.diagnosis.find(function (step) { return step.first > 0; });
+      var spread = item.diagnosis.filter(function (step) { return step.first > 0; }).length;
+      if (first) chart.append(el("p", "lp-muted", spread === 1
+        ? "首次失分集中在" + first.label + "，可先核对这一步的局部失误。"
+        : "首次失分分散在多步，可从整体解题方法排查。"));
     }
-    card.stems.forEach(function (html, index) {
-      var stem = el("div", "lp-stem-item");
-      if (card.stems.length > 1) {
-        stem.appendChild(el("div", "lp-item-label", card.items[index] && card.items[index].label));
-      }
-      var block = el("div");
-      block.innerHTML = html;
-      stem.appendChild(block);
-      body.appendChild(stem);
+    body.append(chart);
+  }
+
+  function diagnosis(card, body, brief) {
+    var available = false;
+    card.items.forEach(function (item) {
+      if (!(item.distribution.length || item.diagnosis.length || item.blank || item.review || (brief && item.avoid))) return;
+      available = true;
+      var group = el("section", "lp-item");
+      itemLabel(card, item, group);
+      if (card.kind === "solution" && item.diagnosis.length && (!brief || !item.distribution.length)) staircase(group, item);
+      else if (item.distribution.length) distribution(group, item);
+      var state = [item.blank && "空白 " + item.blank + " 人", item.review && "待核对 " + item.review + " 人"].filter(Boolean);
+      if (state.length) group.append(el("p", "lp-muted", state.join(" · ")));
+      if (brief && item.avoid) group.append(el("p", "lp-avoid", "避坑 · " + item.avoid));
+      body.append(group);
     });
-    (card.figures_q || []).forEach(function (figure) {
-      var image = el("img", "lp-fig");
-      image.src = figure.src;
-      image.alt = "题目配图";
-      body.appendChild(image);
-    });
-    return body;
+    if (!available) body.append(el("p", "lp-muted", "本题暂无可展示的作答分布或步骤诊断。"));
   }
-
-  function buildCardScreen(card, unarranged) {
-    var screen = el("div", "lp-screen lp-card-screen");
-    var stem = el("div", "lp-stem");
-    stem.appendChild(stemBody(card));
-    screen.appendChild(stem);
-    var side = el("div", "lp-side");
-    var strip = el("div", "lp-strip");
-    strip.appendChild(el("span", "lp-strip-question", "第 " + card.label + " 题"));
-    strip.appendChild(el("span", "lp-tier lp-tier-" + card.tier, card.tier));
-    strip.appendChild(el("span", "lp-strip-item", "得分率 " + pct(card.rate)));
-    if (unarranged) strip.appendChild(el("span", "lp-strip-item", "未安排讲评"));
-    side.appendChild(strip);
-    var reveal = el("div", "lp-reveal");
-    side.appendChild(reveal);
-    screen.appendChild(side);
-    return { el: screen, reveal: reveal };
-  }
-
-  function newStage(title, cls) {
-    var stage = el("section", "lp-stage " + cls);
-    stage.hidden = true;
-    stage.appendChild(el("h2", "lp-stage-title", title));
-    return stage;
-  }
-
-  function appendItemLabel(section, card, item) {
-    if (card.items.length > 1) section.appendChild(el("h3", "lp-item-label", "第 " + item.label + " 题"));
-  }
-
-  function answerStage(card, items) {
-    var stage = newStage("参考答案", "lp-answer");
-    var figures = items.length === card.items.length ? (card.figures_a || []) : [];
-    items.forEach(function (item) {
-      appendItemLabel(stage, card, item);
-      if (item.answer_html) {
-        var answer = el("div", "lp-answer-text");
-        answer.innerHTML = item.answer_html;
-        stage.appendChild(answer);
-      } else if (!figures.length) {
-        stage.appendChild(el("p", "lp-note", "暂无已保存的参考答案"));
-      }
-    });
-    figures.forEach(function (figure) {
-      var image = el("img", "lp-fig");
-      image.loading = "lazy";
-      image.src = figure.src;
-      image.alt = "参考答案配图";
-      stage.appendChild(image);
-    });
-    return stage;
-  }
-
-  function wrongRow(group, studentName) {
-    var row = el("div", "lp-wrong-row");
-    if (group.title) row.appendChild(el("p", "lp-wrong-title", group.title));
-    var line = el("span", "lp-wrong-line");
-    var answer = el("span", "lp-wrong-answer");
-    answer.innerHTML = group.answer_html;
-    line.appendChild(answer);
-    line.appendChild(el("span", "lp-count", group.count + " 人"));
-    if (studentName && group.student_ids && group.student_ids.length) {
-      var details = el("details", "lp-wrong-students");
-      var summary = el("summary");
-      summary.appendChild(line);
-      var names = el("p", "lp-student-names");
-      details.append(summary, names);
-      details.addEventListener("toggle", function () {
-        var students = details.open ? group.student_ids.map(studentName).filter(Boolean) : [];
-        names.textContent = details.open ? (students.join("、") || "暂未读取到学生姓名") : "";
-      });
-      row.appendChild(details);
+  function answer(card, body, deep) {
+    var shown = false;
+    if (deep && card.solution_html) {
+      html(body, card.solution_html, "lp-solution");
+      shown = true;
     } else {
-      row.appendChild(line);
-    }
-    return row;
-  }
-
-  function appendSample(row, sample) {
-    if (!sample || !sample.crop) return;
-    var button = el("button", "lp-thumb-button");
-    button.type = "button";
-    button.setAttribute("aria-label", "放大查看原卷题区");
-    var image = el("img", "lp-thumb");
-    image.loading = "lazy";
-    image.alt = "学生原卷题区";
-    image.addEventListener("error", function () { button.remove(); }, { once: true });
-    if (sample.crop.startsWith("asset:")) image.dataset.lessonAsset = sample.crop.slice(6);
-    else image.src = sample.crop;
-    button.appendChild(image);
-    row.appendChild(button);
-  }
-
-  function otherAnswers(groups, studentName) {
-    var details = el("details", "lp-other-answers");
-    details.appendChild(el("summary", "", "其他错误答案 · " + groups.length + " 类"));
-    groups.forEach(function (group) {
-      details.appendChild(wrongRow(group, studentName));
-    });
-    return details;
-  }
-
-  function wrongAnswerGroups(item) {
-    if (item.wrong_answers) return item.wrong_answers;
-
-    var groups;
-    if (item.distribution) {
-      groups = item.distribution.groups.filter(function (group) {
-        return !group.blank && group.count > 0;
-      });
-    } else {
-      var errors = item.parts.filter(function (part) { return part.included; })
-        .flatMap(function (part) { return part.steps || []; })
-        .flatMap(function (step) { return step.errors || []; })
-        .concat(item.errors_unplaced || []);
-      groups = errors.filter(function (error) {
-        return !error.predicted && error.count > 0 && error.transcript_html;
-      }).map(function (error) {
-        return { title: error.title, answer_html: error.transcript_html, count: error.count };
+      card.items.forEach(function (item) {
+        var fragments = (deep || !item.answer_html) && item.solution.length;
+        if (!fragments && !item.answer_html) return;
+        shown = true;
+        var group = el("section", "lp-item lp-solution");
+        itemLabel(card, item, group);
+        if (fragments) {
+          item.solution.forEach(function (step) {
+            var row = el("div", "lp-solution-step");
+            row.append(el("h4", "", step.label));
+            step.html.forEach(function (fragment) { html(row, fragment, "lp-solution-text"); });
+            group.append(row);
+          });
+        } else html(group, item.answer_html, "lp-answer");
+        if (card.kind !== "solution" && item.distribution.some(function (row) { return row.correct; })) {
+          distribution(group, item, true);
+        }
+        body.append(group);
       });
     }
-    groups.sort(function (a, b) { return b.count - a.count; });
-    var frequentCount = Math.min(3, groups.filter(function (group) { return group.count >= 2; }).length);
-    return { frequent: groups.slice(0, frequentCount), other: groups.slice(frequentCount) };
+    card.figures_a.forEach(function (key) { body.append(image(key, "参考解答图")); });
+    if (!shown && !card.figures_a.length) body.append(el("p", "lp-muted", "本题暂无可用参考答案。"));
+    if (card.method) body.append(el("p", "lp-avoid", "方法点评 · " + card.method));
+    if (card.shenzhen_match) body.append(el("p", "lp-reference", "深圳中考同型"));
   }
 
-  function wrongStage(card, items, studentName) {
-    var entries = items.map(function (item) {
-      return { item: item, groups: wrongAnswerGroups(item) };
-    });
-    var frequent = entries.some(function (entry) {
-      return entry.groups.frequent.length > 0;
-    });
-    var stage = newStage(frequent ? "高频错答" : "错答", "lp-wrong-stage");
-    entries.forEach(function (entry) {
-      var item = entry.item;
-      var groups = entry.groups;
-      if (!item.lost && !groups.frequent.length && !groups.other.length) return;
-      var section = el("div", "lp-wrong-section");
-      appendItemLabel(section, card, item);
-      groups.frequent.forEach(function (group) {
-        var row = wrongRow(group, studentName);
-        if (card.kind !== "choice") appendSample(row, group.sample);
-        section.appendChild(row);
-      });
-      if (groups.other.length) section.appendChild(otherAnswers(groups.other, studentName));
-      if (!groups.frequent.length && !groups.other.length) {
-        section.appendChild(el("p", "lp-note", "暂无可核对的错答记录"));
+  function samplePane(sample, marked) {
+    var figure = el("figure", "lp-sample");
+    figure.append(el("figcaption", "", sample.label));
+    if (sample.image) {
+      var frame = el("div", "lp-sample-image");
+      frame.append(image(sample.image, sample.label + "题区"));
+      if (marked) {
+        sample.marks.forEach(function (mark) {
+          mark.boxes.forEach(function (box) {
+            var border = el("span", "lp-mark", String(mark.step));
+            border.setAttribute("aria-hidden", "true");
+            ["left", "top", "width", "height"].forEach(function (property, index) {
+              border.style[property] = box[index] * 100 + "%";
+            });
+            frame.append(border);
+          });
+        });
       }
-      stage.appendChild(section);
-    });
-    return stage.children.length > 1 ? stage : null;
+      figure.append(frame);
+    } else html(figure, sample.answer_html, "lp-transcript");
+    if (marked) {
+      var notes = sample.marks.filter(function (mark) { return mark.brief; });
+      if (notes.length) {
+        var list = el("ul", "lp-mark-notes");
+        notes.forEach(function (mark) { list.append(el("li", "", "第 " + mark.step + " 步 · " + mark.brief)); });
+        figure.append(list);
+      }
+    }
+    return figure;
   }
 
-  function cardStages(card, studentName) {
-    var items = card.items.filter(hasPart);
-    if (!items.length) return [];
-    var stages = [answerStage(card, items)];
-    var wrong = wrongStage(card, items, studentName);
-    if (wrong) stages.push(wrong);
-    return stages;
+  function comparison(card, body, split, enhance) {
+    var any = false;
+    card.items.forEach(function (item) {
+      var samples = item.samples;
+      if (!samples || !(samples.wrong.length || samples.comparison.length || item.wrong_answers.length)) return;
+      any = true;
+      var group = el("section", "lp-item");
+      itemLabel(card, item, group);
+      var controls = el("div", "lp-sample-controls");
+      var materials = el("div", "lp-sample-materials");
+      var current = 0;
+      var compared = false;
+      var marked = false;
+
+      function refresh() {
+        materials.replaceChildren();
+        var wrong = samples.wrong[current];
+        var example = samples.comparison[0];
+        if (wrong) materials.append(samplePane(wrong, marked));
+        else if (item.wrong_answers.length) {
+          html(materials, item.wrong_answers[0].answer_html, "lp-transcript");
+        }
+        if (example && compared) materials.append(samplePane(example, marked));
+        materials.classList.toggle("lp-sample-pair", !!wrong && !!example && compared);
+        choose.forEach(function (control, index) { control.setAttribute("aria-pressed", String(index === current)); });
+        if (compare) compare.setAttribute("aria-pressed", String(compared));
+        if (mark) mark.setAttribute("aria-pressed", String(marked));
+        enhance(materials);
+      }
+
+      var choose = samples.wrong.length < 2 ? [] : samples.wrong.map(function (_sample, index) {
+        return button("样本 " + (index + 1), function () { current = index; refresh(); });
+      });
+      var compare = samples.comparison.length ? button("对照卷", function () { compared = !compared; refresh(); }) : null;
+      var withMarks = samples.wrong.concat(samples.comparison).some(function (sample) { return sample.marks.length; });
+      var mark = withMarks ? button("步骤红框与批注", function () { marked = !marked; refresh(); }) : null;
+      var hasImage = samples.wrong.concat(samples.comparison).some(function (sample) { return sample.image; });
+      controls.append.apply(controls, choose);
+      if (compare) controls.append(compare);
+      if (mark) controls.append(mark);
+      if (hasImage) controls.append(button("加宽答卷", function (event) {
+        var wide = split.classList.toggle("lp-split-wide");
+        event.currentTarget.setAttribute("aria-pressed", String(wide));
+      }));
+      group.append(controls, materials);
+      refresh();
+      body.append(group);
+    });
+    if (!any) body.append(el("p", "lp-muted", "本题暂无可用原卷或错答文字。"));
+  }
+
+  function cardScreen(card, title, beat, enhance) {
+    var frame = el("article", "lp-question");
+    var heading = el("header", "lp-question-head");
+    heading.append(el("p", "lp-kicker", title), el("h1", "lp-screen-title", "第 " + card.label + " 题"),
+      el("span", "lp-level", [card.tier, pct(card.rate)].filter(Boolean).join(" · ")));
+    frame.append(heading);
+    var split = el("div", "lp-split");
+    var stem = el("section", "lp-stem");
+    stem.setAttribute("aria-label", "题干");
+    if (card.stem_html) html(stem, card.stem_html, "lp-stem-text");
+    else card.stems.forEach(function (fragment) { html(stem, fragment, "lp-stem-text"); });
+    card.figures_q.forEach(function (key) { stem.append(image(key, "题图")); });
+    if (!stem.childNodes.length) stem.append(el("p", "lp-muted", "本题暂无题面图文。"));
+    var pane = el("section", "lp-pane");
+    var caption = beats(card)[beat];
+    pane.append(el("h2", "lp-beat-title", caption));
+    if (caption === "看真卷 · 找茬对比") comparison(card, pane, split, enhance);
+    else if (caption === "参考答案" || caption === "落通法 · 明规范") answer(card, pane, card.tier === "精讲");
+    else diagnosis(card, pane, card.tier === "略讲");
+    split.append(stem, pane);
+    frame.append(split);
+    return frame;
+  }
+
+  function variationPanel(variants, close, enhance) {
+    var panel = el("section", "lp-variation");
+    panel.setAttribute("aria-label", "当堂变式题");
+    var header = el("div", "lp-panel-head");
+    header.append(el("h2", "", "当堂变式题"), button("关闭", close));
+    var tabs = el("div", "lp-sample-controls");
+    var body = el("div", "lp-variation-body");
+    function show(index) {
+      var variant = variants[index];
+      body.replaceChildren(el("p", "lp-chart-caption", variant.label));
+      html(body, variant.stem_html, "lp-stem-text");
+      if (variant.answer_html) {
+        var answerNode = el("div", "lp-answer");
+        answerNode.hidden = true;
+        var toggle = button("显示答案", function () {
+          answerNode.hidden = !answerNode.hidden;
+          toggle.textContent = answerNode.hidden ? "显示答案" : "隐藏答案";
+          toggle.setAttribute("aria-expanded", String(!answerNode.hidden));
+          if (!answerNode.hidden && !answerNode.childNodes.length) {
+            answerNode.innerHTML = variant.answer_html;
+            enhance(answerNode);
+          }
+        });
+        toggle.setAttribute("aria-expanded", "false");
+        body.append(toggle, answerNode);
+      }
+      Array.from(tabs.children).forEach(function (tab, position) {
+        tab.setAttribute("aria-pressed", String(position === index));
+      });
+      enhance(body);
+    }
+    if (variants.length > 1) variants.forEach(function (_variant, index) {
+      tabs.append(button("变式 " + (index + 1), function () { show(index); }));
+    });
+    panel.append(header, tabs, body);
+    show(0);
+    return panel;
   }
 
   window.LessonPlayerDOM = {
-    el: el, hasPart: hasPart, buildBlockScreen: buildBlockScreen,
-    buildCardScreen: buildCardScreen, cardStages: cardStages,
+    el: el, button: button, beats: beats, overview: overview, blockScreen: blockScreen,
+    cardScreen: cardScreen, variationPanel: variationPanel
   };
 })();

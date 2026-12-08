@@ -20,7 +20,7 @@ class LLMErrorCategory(str, Enum):
 
 
 class LLMRequestDeferred(RuntimeError):
-    """The caller stopped a request before it was sent."""
+    """The caller stopped before the request completed."""
 
 
 _PARAMETER_MARKERS = (

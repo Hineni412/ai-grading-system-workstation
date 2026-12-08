@@ -57,6 +57,7 @@ from question_bank.services.assembly_workspace_service import (
     AssemblyRecordFileTypeError,
     AssemblyWorkspaceService,
 )
+from question_bank.services.question_projection import PROJECTION_RULES
 from question_bank.services.question_read_service import (
     QuestionBankReadService,
     QuestionBankSnapshotError,
@@ -115,7 +116,7 @@ def _candidate_data_version(db_path, *, purpose, recent_activity_count):
         # Recent practices use completed marking as well as published evidence.
         # Handouts only exclude graded exams, independent of export metadata.
         domains += ("training_ops",)
-    return data_version_token(db_path, *domains) or commit_generation(db_path)
+    return PROJECTION_RULES, (data_version_token(db_path, *domains) or commit_generation(db_path))
 
 
 def _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys, source_exam_item=None):

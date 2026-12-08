@@ -168,11 +168,15 @@ class ReviewMediaService:
         session_id: int,
         result_id: int,
         detail_id: int,
+        *,
+        classroom: bool = False,
     ) -> list[dict[str, Any]] | None:
         """裁剪图每段在原页中的窗口与在成品裁剪图中的位置（比例）。
 
         只取页面尺寸表头，不解码整图；供步骤框映射使用。
         """
+        if classroom:
+            require_original_pages(self.data_root, session_id)
         context = self.db.reviews.get_review_media_context(
             int(session_id),
             int(result_id),
@@ -183,8 +187,12 @@ class ReviewMediaService:
         regions = self._find_regions(
             int(session_id),
             str(context.get("question_id") or ""),
+            student_id=context.get("student_id") if classroom else None,
         )
         if not regions:
+            return None
+        # An imported per-student source has no matching template identity geometry.
+        if classroom and any(region.get("source_key") for region in regions):
             return None
         size_by_page: dict[str, tuple[int, int]] = {}
         for region in regions:
@@ -203,10 +211,27 @@ class ReviewMediaService:
                 ReviewMediaNotFound,
             ):
                 return None
-        return self._crop_layout_segments(
-            regions,
-            lambda page: size_by_page.get(page),
-        )
+        segments = self._crop_layout_segments(regions, size_by_page.get)
+        if classroom and segments:
+            identities = self._regions_with_template_sizes(int(session_id))
+            for segment in segments:
+                page = segment["page"]
+                width, height = size_by_page[page]
+                # Name/number headers can be present even on templates without identity boxes.
+                masks = [{"page": page, "x": 0, "y": 0, "w": 1, "h": .18}]
+                for region in identities:
+                    if str(region.get("page") or "front").lower() != page:
+                        continue
+                    key = _region_question_id(region).casefold()
+                    if key not in {"__student_name__", "student_name", "name", "姓名", "姓名区域",
+                                   "student_id", "student_code", "student_number", "barcode", "qr_code",
+                                   "学号", "考号", "准考证号", "座号", "条形码", "二维码"}:
+                        continue
+                    left, top, right, bottom = scaled_region_bbox(region, width, height)
+                    masks.append(dict(page=page, x=left / width, y=top / height,
+                                      w=(right - left) / width, h=(bottom - top) / height))
+                segment["identity_masks"] = masks
+        return segments
 
     def preflight_crop_layout(
         self,

@@ -268,12 +268,13 @@ def build_package(args: argparse.Namespace) -> Path:
         return target
     if args.include_data and not args.confirm_private_data:
         raise ValueError("复制现有数据须明确提供 --confirm-private-data；日常使用打包.bat 完成确认")
-    for port in (args.port, 8036):
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                raise RuntimeError("系统或助手通道仍在运行，请确认任务结束并关闭两个窗口后再打包")
-        except (ConnectionRefusedError, TimeoutError, OSError):
+    try:
+        with socket.create_connection(("127.0.0.1", args.port), timeout=0.5):
             pass
+    except OSError:
+        pass
+    else:
+        raise RuntimeError("阅卷系统仍在运行，请确认任务结束并关闭系统后再打包")
     output.mkdir(parents=True, exist_ok=True)
     target.mkdir()
     print(f"正在生成：{target}", flush=True)

@@ -14,6 +14,7 @@ from backend.llm.execution import (
     get_default_execution_governors,
     validate_execution_profile_updates,
 )
+from backend.llm.external_assistant import ASSISTANT_BASE_URL, is_assistant_url
 from backend.llm.policy import (
     OPENAI_REASONING_EFFORTS,
     REQUEST_TIMEOUT_MAX,
@@ -340,6 +341,8 @@ def _validated_endpoint(value: str) -> str:
         return ""
     if len(value) > _MAX_ENDPOINT_LENGTH:
         raise ModelProfileInvalid("Model endpoint is too long")
+    if is_assistant_url(value):
+        return ASSISTANT_BASE_URL
     try:
         parsed = urlsplit(value)
         hostname = parsed.hostname
@@ -397,6 +400,8 @@ def _public_endpoint(value: object) -> str:
     endpoint = _clean_existing_text(value)
     if not endpoint:
         return ""
+    if is_assistant_url(endpoint):
+        return ASSISTANT_BASE_URL
     try:
         parsed = urlsplit(endpoint)
         hostname = parsed.hostname

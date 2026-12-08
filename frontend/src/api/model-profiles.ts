@@ -195,8 +195,9 @@ function isBoundedText(
     && !/[\u0000-\u001f\u007f]/.test(value)
 }
 
-function isHttpUrl(value: string, allowBlank: boolean): boolean {
+function isModelEndpoint(value: string, allowBlank: boolean): boolean {
   if (allowBlank && value === '') return true
+  if (value === 'local://assistant') return true
   try {
     const parsed = new URL(value)
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
@@ -216,12 +217,12 @@ function isModelProfile(value: unknown): value is ModelProfile {
     && isBoundedText(value.provider_id, 1, 32)
     && isModelProtocol(value.api_protocol)
     && isBoundedText(value.base_url, 0, MODEL_PROFILE_LIMITS.url)
-    && isHttpUrl(value.base_url, true)
+    && isModelEndpoint(value.base_url, true)
     && typeof value.has_api_key === 'boolean'
     && isBoundedText(value.ocr_model, 0, MODEL_PROFILE_LIMITS.model)
     && isBoundedText(value.grading_model, 0, MODEL_PROFILE_LIMITS.model)
     && isBoundedText(value.config_base_url, 0, MODEL_PROFILE_LIMITS.url)
-    && isHttpUrl(value.config_base_url, true)
+    && isModelEndpoint(value.config_base_url, true)
     && typeof value.has_config_api_key === 'boolean'
     && isBoundedText(value.config_model, 0, MODEL_PROFILE_LIMITS.model)
     && isBoundedText(value.class_teacher_model, 0, MODEL_PROFILE_LIMITS.model)
@@ -454,9 +455,9 @@ function normalizeUrl(
     required,
   )
   if (normalized === '') return ''
-  if (!isHttpUrl(normalized, false)) {
+  if (!isModelEndpoint(normalized, false)) {
     throw new ModelProfileInputError(
-      `${label}需要以 http:// 或 https:// 开头，且不能包含账号或密码。`,
+      `${label}需要填写本机助手地址或 HTTP(S) 地址，且不能包含账号或密码。`,
     )
   }
   return normalized

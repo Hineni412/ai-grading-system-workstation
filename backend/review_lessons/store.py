@@ -88,6 +88,10 @@ class LessonStore:
     def draft_content(self, draft, card_id):
         return self.source_content(draft.get("content_source_id", draft["source_id"]), card_id)
 
+    def working_deck(self, draft):
+        from .plan import apply_plan
+        return apply_plan(self.source_deck(draft["source_id"]), draft["plan"])
+
     def publish_source(self, source_id, deck, contents):
         write_json_atomic(self.source_root(source_id) / "deck.json", deck)
         for card_id, content in contents.items():

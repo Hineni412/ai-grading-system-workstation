@@ -3386,6 +3386,9 @@ def _check_exam_first_pass_format_and_classification():
         deferred_links=True, questions=(full_question,),
         allowed_term_ids={"method": ["TEST-current-method", "TEST-other-question-method"]},
     )["schema"]
+    report_schema = schema["properties"]["results"]["items"]["properties"]["beyond_volume_solution"]
+    assert report_schema["type"] == ["object", "null"]
+    assert len(report_schema["properties"]["required_min_volume_id"]["enum"]) == 6
     items, errors, _ = receive_analysis_results(
         {"results": [standard]}, (2,), output_schema=schema, questions=(full_question,),
     )
@@ -3539,6 +3542,11 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                 if item['question_id'] == 8:
                     item['solution_evidence']['parts'][0]['evidence_points'][0]['answer_kind'] = 'TEST-invalid'
                     item['solution_evidence']['auxiliary_rules'] = ['TEST-保留原件']
+                    item['beyond_volume_solution'] = {
+                        "required_min_volume_id": "bnu24-math-g9-upper",
+                        "concepts": ["相似三角形"],
+                        "reason": "合成参考答案使用三角形相似",
+                    }
                 if state['regenerate']:
                     point = item['solution_evidence']['parts'][0]['evidence_points'][0]
                     point["equivalent_rules"] = ["TEST-接受小写 b"]
@@ -3689,6 +3697,12 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert not seventh.parts[0].evidence_points[0].depends_on
     assert list(seventh.auxiliary_rules) == ['TEST-只修步骤引用']
     assert list(saved.bundle.get('Q8').solution_evidence.auxiliary_rules) == ['TEST-保留原件']
+    assert saved.bundle.get("Q8").beyond_volume_solution == {
+        "required_min_volume_id": "bnu24-math-g9-upper",
+        "concepts": ["相似三角形"],
+        "reason": "合成参考答案使用三角形相似",
+    }
+    assert saved.bundle.get("Q3").beyond_volume_solution is None
     question_one = next(item for item in saved.bundle.items if item.source_question_ref == 'Q1')
     assert question_one.taxonomy_audit['tag_quality_status'] == 'complete'
     assert question_one.solution_evidence.parts[0].canonical_answer == 'B'
@@ -3707,6 +3721,9 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         "content_hash": saved.content_hash,
     }, ensure_ascii=False), encoding="utf-8")
     qb_path = tmp_path / "data" / "databases" / "question_bank.db"
+    from question_bank.services.question_read_service import QuestionBankReadService
+    progress = QuestionBankReadService(qb_path, data_root=tmp_path / "data").get_question(8)["teaching_progress"]
+    assert (progress["effective_min_volume_order"], progress["source"]) == (5, "ai")
     with connect(qb_path) as connection:
         assert markers(connection, [1])[1][('ability', '')]['state'] == 'reviewed_empty'
         assert not connection.execute(
@@ -3800,6 +3817,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     completed = manager.get(received_job_id)
     assert completed.result.get("exam_intake_complete") is True, (completed.error, completed.result)
     assert len(calls) == calls_before_receiving
+    assert QuestionBankReadService(qb_path, data_root=tmp_path / "data").get_question(8)["teaching_progress"] == progress
     with connect(qb_path) as connection:
         assert markers(connection, [1])[1][('ability', '')]['state'] == 'reviewed_empty'
         assert not connection.execute(

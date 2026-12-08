@@ -11,13 +11,19 @@ const props = defineProps<{
   onCycleTier(cardId: string): void
   onArrange(cardId: string, value: boolean): void
   onBatch(tier: '精讲' | '略讲'): void
-  onMove(view: 'chapter' | 'paper', blockId: string, cardId: string, anchorId: string | null, before: boolean): void
+  onMove(view: LessonDeck['view'], blockId: string, cardId: string, anchorId: string | null, before: boolean): void
   onPart(itemId: string, partKey: string, value: boolean): void
 }>()
 
 const dragId = ref<string | null>(null)
+const showSkipped = ref(false)
 const pct = (r: number | null) => r == null ? '—' : Math.round(r * 100) + '%'
 const outlineCards = computed(() => props.blocks.flatMap(({ cards }) => cards))
+const skippedCount = computed(() => outlineCards.value.filter(card => card.tier === '不讲').length)
+const visibleBlocks = computed(() => props.blocks.flatMap(({ block, cards }) => {
+  const visible = cards.filter(card => showSkipped.value || card.tier !== '不讲' || card.id === props.selectedId)
+  return visible.length ? [{ block, cards: visible }] : []
+}))
 const tierStat = (t: '精讲' | '略讲') => {
   const all = outlineCards.value.filter(c => c.tier === t)
   return { n: all.filter(c => c.arranged).length, total: all.length }
@@ -85,13 +91,15 @@ function dragend(e: DragEvent) {
         :disabled="!tierStat(t).total" @change="props.onBatch(t)">
         {{ t }} 已选 {{ tierStat(t).n }}/{{ tierStat(t).total }}
       </TCheckbox>
+      <button v-if="skippedCount" type="button" class="app-text-action rl-skipped" :aria-pressed="showSkipped"
+        @click="showSkipped = !showSkipped">{{ showSkipped ? '收起不讲题' : '显示不讲题' }}（{{ skippedCount }}）</button>
     </div>
-    <div v-for="{ block, cards } in blocks" :key="block.id" class="rl-block">
+    <div v-for="{ block, cards } in visibleBlocks" :key="block.id" class="rl-block">
       <button type="button" class="rl-block-head app-text-action" @click="props.onSelect('block', String(block.id))">
         {{ block.title }}<span class="rl-block-rate">{{ pct(block.rate) }}</span>
       </button>
       <div class="rl-main" @dragover="dragover" @drop="drop($event, block)">
-        <div v-for="card in cards" :key="card.id" class="rl-card"
+        <div v-for="(card, index) in cards" :key="card.id" class="rl-card"
           :class="{ 'rl-card-sel': selectedId === card.id, 'rl-card-off': !card.arranged }"
           draggable="true" :data-cid="card.id" @dragstart="dragstart($event, card)" @dragend="dragend">
           <div class="rl-card-head">
@@ -105,8 +113,7 @@ function dragend(e: DragEvent) {
             <span class="rl-card-rate">{{ pct(card.rate) }}</span>
             <span class="rl-card-nf">未满分 {{ card.not_full }}</span>
           </div>
-          <div v-if="card.links.length || partCount(card) > 1" class="rl-card-body">
-            <div v-if="card.links.length" class="rl-link" :title="card.links.join('\n')">{{ card.links.join('；') }}</div>
+          <div v-if="selectedId === card.id || partCount(card) > 1" class="rl-card-body">
             <template v-if="partCount(card) > 1">
               <template v-for="item in card.items" :key="item.id">
                 <TCheckbox v-for="part in item.parts" :key="part.key" class="rl-part"
@@ -117,6 +124,12 @@ function dragend(e: DragEvent) {
                 </TCheckbox>
               </template>
             </template>
+            <div v-if="selectedId === card.id && cards.length > 1" class="rl-order">
+              <button type="button" class="app-text-action" :disabled="index === 0"
+                @click="props.onMove(view, block.id, card.id, cards[index - 1]?.id ?? null, true)">上移</button>
+              <button type="button" class="app-text-action" :disabled="index === cards.length - 1"
+                @click="props.onMove(view, block.id, card.id, cards[index + 1]?.id ?? null, false)">下移</button>
+            </div>
           </div>
         </div>
       </div>

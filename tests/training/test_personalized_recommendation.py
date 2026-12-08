@@ -1,6 +1,7 @@
 from __future__ import annotations
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 import pytest
@@ -1038,6 +1039,122 @@ def _seed_handout_pool(module, count=120):
     _approve_synthetic_criteria(module.db_path, module.data_root, tuple(row[0] for row in rows))
 
 
+def _check_teaching_progress(module, diagnosis, config, client, read_service, rules):
+    import sqlite3
+    from contextlib import closing
+    from question_bank.services.question_projection import projection_path, upgrade_read_models
+    from question_bank.services.question_read_service import QuestionBankReadService, QuestionReadFilters
+
+    stems = {
+        1100: "过动点作平行线并计算阴影面积",
+        1101: "求折叠后两个顶点之间的距离",
+        1102: "求两条公共边之间的夹角",
+        1103: "两幅图类似，指出图形的相似之处和圆圆的标记",
+        1104: "根据测量图求两根支架之间的距离",
+        1105: "根据点的坐标求线段长度",
+        1106: "求鱼池边缘两处标记之间的距离",
+    }
+    with connect(module.db_path) as conn:
+        _insert_bnu24_questions(conn, tuple((qid, str(qid), "填空题", stem, "7", BNU_TARGET)
+                                           for qid, stem in stems.items()))
+        conn.execute("UPDATE papers SET grade='八年级',semester='上学期' WHERE id=1")
+        conn.executemany(
+            "INSERT INTO papers(id,title,grade,semester,import_status) VALUES (?,?,?,?,'ready')",
+            [(2, "九下合成卷", "九年级", "下学期"), (3, "合成中考真题", None, None)],
+        )
+        conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source) "
+                     "VALUES (1100,'model','相似三角形模型','synthetic')")
+        conn.executemany("UPDATE questions SET paper_id=?,answer_text=? WHERE id=?", [
+            (1, "连接两点，得 △BPD∽△APC。", 1101),
+            (1, "线段 EF 是这个三角形的中位线。", 1102),
+            (1, "先用三角形中位线，再用圆周角求长度。", 1104),
+            (2, "使用圆周角定理。", 1105),
+            (3, "使用圆周角定理。", 1106),
+        ])
+    _approve_synthetic_criteria(module.db_path, module.data_root, tuple(stems))
+
+    filters = QuestionReadFilters(question_ids=tuple(stems))
+    strict = replace(filters, teaching_progress_chapter="bnu24-math-g8-upper-c01")
+    ordinary = read_service.list_questions(filters).items
+    assert {item["id"]: item["teaching_progress"]["effective_min_volume_order"] for item in ordinary} == {
+        1100: 5, 1101: 5, 1102: 4, 1103: 1, 1104: 6, 1105: 1, 1106: 1,
+    }
+    assert {item["id"] for item in read_service.list_questions(strict).items} == {1103, 1105, 1106}
+    strict_volume = replace(filters, scope_mode="strict", curriculum_volume_ids=("bnu24-math-g8-upper",))
+    assert {item["id"] for item in read_service.list_questions(strict_volume).items} == {1103}
+    above = {1100, 1101, 1102, 1104}
+
+    def candidates(scope):
+        items, _, _ = module._source_snapshot(question_ids=tuple(stems), candidate_config=scope)
+        return {item["question_id"] for item in items}
+
+    assert candidates(config) == set(stems) - above
+    assert candidates(replace(config, curriculum_volume_id="bnu24-math-g9-lower")) == set(stems)
+    for token, purpose, paper_mode in (("8", "training", "individual"), ("9", "handout", "individual"),
+                                       ("a", "training", "shared")):
+        profiles = (_direct_diagnosis((("A", .9, 900, BNU_TARGET), ("B", .9, 900, BNU_TARGET)))
+                    if paper_mode == "shared" else diagnosis)
+        draft = module.create(request_token=token * 32,
+            diagnosis=profiles, actor_ref="synthetic", graded_activities=[],
+            config=replace(config, purpose=purpose, paper_mode=paper_mode,
+                           teaching_progress_chapter_id="bnu24-math-g7-lower-c04"))
+        chosen = {item["question_id"] for item in draft["students"][0]["items"]}
+        assert chosen and not above.intersection(chosen), (purpose, paper_mode, chosen)
+        if purpose == "training" and paper_mode == "individual":
+            student = draft["students"][0]
+            with pytest.raises(RecommendationEditInvalid, match="no approved replacement"):
+                module.edit(draft["draft_id"], RecommendationEditCommand(
+                    request_token="b" * 32, expected_revision=draft["revision"], action="replace",
+                    student_id=student["student_id"], item_id=student["items"][0]["item_id"],
+                    actor_ref="synthetic", reason="核对换题时的教学进度", replacement_question_id=1101))
+
+    class_scope = {"class_ids": ["合成班"], "session_ids": [1], "curriculum_volume_id": config.curriculum_volume_id}
+    shortlist = client.post("/api/question-assembly/assistant/candidates", json={
+        **class_scope, "chapter_id": "bnu24-math-g7-lower-c04", "target_keys": [BNU_TARGET]})
+    assert shortlist.status_code == 200, shortlist.text
+    assert shortlist.json()["candidates"]
+    assert not above.intersection(qid for item in shortlist.json()["candidates"]
+                                  for qid in (item["question_id"], *item["similar_question_ids"]))
+    quick = client.post("/api/question-assembly/assistant/quick-draft", json={**class_scope, "rules": rules})
+    assert quick.status_code == 200, quick.text
+    assert quick.json()["question_ids"] and not above.intersection(quick.json()["question_ids"])
+
+    url = "/api/question-bank/questions/1100"
+    detail = client.get(url).json()
+    assert detail["teaching_progress"]["evidence"] == ["模型标签：相似三角形模型"]
+    progress_url = f"{url}/teaching-progress"
+    before = detail["revision"]
+    set_volume = client.put(progress_url, json={"expected_revision": before, "mode": "set",
+                                              "min_volume_id": "bnu24-math-g8-lower"})
+    assert set_volume.status_code == 200, set_volume.text
+    manually_set = set_volume.json()
+    assert manually_set["teaching_progress"]["source"] == "teacher"
+    assert manually_set["teaching_progress"]["effective_min_volume_id"] == "bnu24-math-g8-lower"
+    assert client.put(progress_url, json={"expected_revision": before, "mode": "release"}).status_code == 409
+    released = client.put(progress_url, json={"expected_revision": manually_set["revision"], "mode": "release"})
+    assert released.status_code == 200, released.text
+    assert released.json()["teaching_progress"]["released"] is True
+    assert 1100 in candidates(config)
+    assert {item["id"] for item in read_service.list_questions(strict).items} == {1100, 1103, 1105, 1106}
+    retagged = client.put(f"{url}/tags", json={"expected_revision": released.json()["revision"],
+                           "tags": [{"tag_type": "model", "tag_value": "相似三角形模型"}]})
+    assert retagged.status_code == 200, retagged.text
+    assert client.get(url).json()["teaching_progress"]["released"] is True
+    rebuild_root = module.data_root / "rebuild"
+    old_projection = projection_path(module.db_path, rebuild_root)
+    old_projection.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(old_projection)) as cache:
+        cache.execute("PRAGMA user_version=17")
+    upgrade_read_models(module.db_path, rebuild_root)
+    rebuilt = QuestionBankReadService(module.db_path, data_root=rebuild_root)
+    assert rebuilt.get_question(1100)["teaching_progress"] == released.json()["teaching_progress"]
+    restored = client.put(progress_url, json={"expected_revision": retagged.json()["revision"], "mode": "auto"})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["teaching_progress"] == detail["teaching_progress"]
+    assert 1100 not in candidates(config)
+    assert {item["id"] for item in read_service.list_questions(strict).items} == {1103, 1105, 1106}
+
+
 def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct_module, tmp_path):
     """Teacher selection reuses freezing while retaining evidence-free members."""
     _seed_handout_pool(direct_module, count=8)
@@ -1100,8 +1217,14 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
     from fastapi.testclient import TestClient
     from types import SimpleNamespace
     from backend.api.app import create_app
-    from backend.api.dependencies import get_assembly_workspace_service, get_personalized_recommendation_module, get_request_diagnosis_profile_service
+    from backend.api.dependencies import (
+        get_assembly_workspace_service, get_personalized_recommendation_module,
+        get_question_bank_read_service, get_question_bank_write_service,
+        get_request_diagnosis_profile_service, get_request_personalized_recommendation_module,
+    )
     from question_bank.services.assembly_workspace_service import AssemblyWorkspaceService
+    from question_bank.services.question_read_service import QuestionBankReadService
+    from question_bank.services.question_write_service import QuestionBankWriteService
     workspace = AssemblyWorkspaceService(direct_module.data_root)
     saved = workspace.save_draft(expected_revision=workspace.load_draft().revision,
         draft={'basket_ids':order,'order_ids':order,'title':'TEST-入口卷','practice_rules':{
@@ -1110,7 +1233,17 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
     app = create_app()
     app.dependency_overrides[get_assembly_workspace_service] = lambda: workspace
     app.dependency_overrides[get_personalized_recommendation_module] = lambda: direct_module
-    app.dependency_overrides[get_request_diagnosis_profile_service] = lambda: SimpleNamespace(build_profiles=lambda **_:diagnosis, graded_activities=lambda _:[])
+    app.dependency_overrides[get_request_personalized_recommendation_module] = lambda: direct_module
+    app.dependency_overrides[get_request_diagnosis_profile_service] = lambda: SimpleNamespace(
+        build_profiles=lambda **_: diagnosis, graded_activities=lambda _: [],
+        assembly_exam_questions=lambda **_: {"exams": [{"session_id": 1, "questions": [
+            {"key": "Q900", "session_id": 1, "question_id": "Q900", "class_rate": .6, "skill_keys": [BNU_TARGET]},
+        ]}]},
+    )
+    read_service = QuestionBankReadService(direct_module.db_path, data_root=direct_module.data_root)
+    app.dependency_overrides[get_question_bank_read_service] = lambda: read_service
+    app.dependency_overrides[get_question_bank_write_service] = lambda: QuestionBankWriteService(
+        direct_module.db_path, data_root=direct_module.data_root)
     client = TestClient(app)
     body = {'class_ids':['合成班'],'draft_revision':saved.revision,'rules':saved.practice_rules}
     response = client.post('/api/training/personalized-drafts/from-assembly', json=body)
@@ -1120,6 +1253,7 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
     assert [i['question_id'] for i in result['students'][0]['items']] == order
     assert client.post('/api/training/personalized-drafts/from-assembly', json=body).json() == result
     assert client.post('/api/training/personalized-drafts/from-assembly', json={**body,'draft_revision':'0'*64}).status_code == 409
+    _check_teaching_progress(direct_module, diagnosis, config, client, read_service, saved.practice_rules)
     client.close()
 
     # Draft saves recompute recent original ids on every call; the memoized

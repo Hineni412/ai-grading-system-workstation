@@ -34,6 +34,7 @@ from question_bank.models.question import (
 )
 from question_bank.models.tag_schema import MAX_TAG_LENGTH, TagAnalysis
 from question_bank.parsers.type_detector import ESSAY_SUBTYPE_TAG, ESSAY_SUBTYPES, QUESTION_TYPES
+from question_bank.services.question_progress import PROGRESS_FLOOR_TAG, RELEASED, save_progress_floor_tag, volume_ids
 from question_bank.services.question_revision import question_revision
 from question_bank.solution_evidence.knowledge_links import (
     load_point_links,
@@ -393,6 +394,7 @@ class _TagAnalysisWriteBatch:
         confidence: float | None,
         taxonomy_governance: object | None,
         fill_missing_only: bool = False,
+        beyond_volume_solution: Mapping[str, Any] | None = None,
     ) -> bool:
         resolver = self._resolver
         if not self._entered:
@@ -411,6 +413,7 @@ class _TagAnalysisWriteBatch:
             taxonomy_governance=taxonomy_governance,
             resolver=resolver,
             fill_missing_only=fill_missing_only,
+            beyond_volume_solution=beyond_volume_solution,
             connection=self.connection,
             question_input=self.question_inputs.get(int(question_id)),
             derived_by_question=self.derived,
@@ -502,6 +505,7 @@ class QuestionBankWriteService:
         confidence: float | None = None,
         taxonomy_governance: object | None = None,
         fill_missing_only: bool = False,
+        beyond_volume_solution: Mapping[str, Any] | None = None,
     ) -> bool:
         """Persist one governed analysis without rewriting unrelated tags."""
 
@@ -517,6 +521,7 @@ class QuestionBankWriteService:
                 confidence=confidence,
                 taxonomy_governance=taxonomy_governance,
                 fill_missing_only=fill_missing_only,
+                beyond_volume_solution=beyond_volume_solution,
             )
         initialize_database(self.db_path, data_root=self.data_root)
         resolver = CurrentKnowledgeResolver.from_active_database(self.db_path)
@@ -530,6 +535,7 @@ class QuestionBankWriteService:
             taxonomy_governance=taxonomy_governance,
             resolver=resolver,
             fill_missing_only=fill_missing_only,
+            beyond_volume_solution=beyond_volume_solution,
         )
         if not saved:
             return False
@@ -547,6 +553,7 @@ class QuestionBankWriteService:
         taxonomy_governance: object | None,
         resolver: CurrentKnowledgeResolver,
         fill_missing_only: bool = False,
+        beyond_volume_solution: Mapping[str, Any] | None = None,
         connection=None,
         question_input: Any | None = None,
         derived_by_question: dict[int, Any] | None = None,
@@ -661,6 +668,11 @@ class QuestionBankWriteService:
                 """,
                 rows,
             )
+            if beyond_volume_solution is not None:
+                save_progress_floor_tag(
+                    conn, int(question_id), "ai", beyond_volume_solution,
+                    model_name=_clean_optional(model_name),
+                )
             # 整题难度：有逐小问特征时按公式取最难小问的一位小数分数
             # （如 8.8），限幅到 1.0—10.0；无特征时回退到模型给的整题难度。
             difficulty_value = analysis.difficulty
@@ -1332,6 +1344,26 @@ class QuestionBankWriteService:
                 for question_id in normalized
             }
 
+    def set_teaching_progress(
+        self, question_id: int, *, expected_revision: str, mode: str, min_volume_id: str | None,
+    ) -> None:
+        if mode == "set" and min_volume_id in volume_ids():
+            value = min_volume_id
+        elif mode in {"release", "auto"} and min_volume_id is None:
+            value = RELEASED if mode == "release" else None
+        else:
+            raise ValueError("请选择有效的最低适用册别或操作")
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind="materials") as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            state = _load_question_state(conn, question_id)
+            if state is None or bool(state["is_deleted"]):
+                raise QuestionWriteNotFound("Question not found")
+            current_revision = question_revision(conn, question_id)
+            assert current_revision is not None
+            if expected_revision != current_revision:
+                raise QuestionWriteConflict(current_revision)
+            save_progress_floor_tag(conn, question_id, "manual", value)
+
     def replace_tags(
         self,
         question_id: int,
@@ -1366,8 +1398,8 @@ class QuestionBankWriteService:
             active_standard = conn.execute("SELECT 1 FROM knowledge_graph_releases WHERE status='active'").fetchone() is not None
             normalized = tuple(tag for tag in normalized if tag.tag_type not in {'knowledge_point', 'prerequisite'} or not active_standard)
             conn.execute(
-                "DELETE FROM question_tags WHERE question_id = ?",
-                (question_id,),
+                "DELETE FROM question_tags WHERE question_id = ? AND tag_type <> ?",
+                (question_id, PROGRESS_FLOOR_TAG),
             )
             conn.executemany(
                 """
@@ -2130,10 +2162,10 @@ def _is_exact_manual_tag_state(
         """
         SELECT tag_type, tag_value, confidence, source, model_name
         FROM question_tags
-        WHERE question_id = ?
+        WHERE question_id = ? AND tag_type <> ?
         ORDER BY id
         """,
-        (question_id,),
+        (question_id, PROGRESS_FLOOR_TAG),
     ).fetchall()
     current = tuple(
         ConfirmedQuestionTag(

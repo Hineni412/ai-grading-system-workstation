@@ -5,7 +5,9 @@ Reads only in-memory scope data prepared by deck.py; no writes, no model calls.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from hashlib import sha256
 
+from backend.cause_themes import _theme_for
 from backend.error_patterns import is_blank_answer, normalize_option_answer, normalize_wrong_answer
 from backend.reporting.analysis_report_exporter import _report_inline_math
 
@@ -125,6 +127,77 @@ def classroom_wrong_answers(page, records, label_of, *, choice, objective, canon
                 group["sample"] = samples[0]
         frequent.append(group)
     return {"frequent": frequent, "other": other}
+
+
+def attach_classroom_evidence(item, *, page, records, diagnosis, themes, label_of, preferred_keys):
+    """Read current final-score evidence for the diagnosis and anonymous sample picker."""
+    steps = [step for part in item["parts"] for step in part["steps"]]
+    by_step = {step["id"]: (index, step) for index, step in enumerate(steps, 1)}
+    first = defaultdict(list)
+    item["lost_students"] = [sid for sid, record in records.items() if record["lost"]]
+    evidence = {}
+    for sid, record in records.items():
+        cell = (diagnosis.get(sid) or {}).get(item["id"]) or {}
+        evidence[sid] = entries = {str(e["step_id"]): e for e in cell.get("steps", ())
+                                   if str(e["step_id"]) in by_step}
+        if not 0 < record["score"] < record["max"] or record["answer_state"] in UNUSABLE_ANSWERS:
+            continue
+        for step_id in by_step:
+            state = (entries.get(step_id) or {}).get("state")
+            if state == "independent":
+                first[step_id].append(sid)
+                break
+            if state != "met":
+                break
+    for step_id, (_, step) in by_step.items():
+        step["first_loss_students"] = first[step_id]
+
+    topics = {}
+    relevant = set()
+    for cause in page.get("causes", ()):
+        if cause.get("kind") not in {"error", "process"} or not cause.get("reason"):
+            continue
+        members = {sid for entry in cause.get("evidence") or () for sid in entry.get("student_ids") or ()
+                   if sid in records and records[sid]["lost"]}
+        if not members:
+            continue
+        relevant.update(members)
+        title, category, _ = _theme_for(themes, cause["reason"], str(cause.get("category") or ""))
+        key = "cause-" + sha256(f"{category}|{title}".encode()).hexdigest()[:20]
+        topics.setdefault(key, {"key": key, "kind": "cause", "title": title, "members": set()})
+        topics[key]["members"].update(members)
+    for step in steps:
+        for target in step.get("keys") or ():
+            key = "step-" + sha256(target["key"].encode()).hexdigest()[:20]
+            topics.setdefault(key, {"key": key, "kind": "step", "title": target["name"], "members": set()})
+    item["topics"] = [dict(key=t["key"], kind=t["kind"], title=t["title"], student_ids=sorted(t["members"]))
+                      for t in topics.values()]
+
+    preferred = set(preferred_keys)
+    frequent = {sid for group in item["wrong_answers"]["frequent"] for sid in group["student_ids"]}
+    wrong, comparison = [], []
+    for sid, record in records.items():
+        if not record["key"] or record["max"] <= 0 or not record["crop"]:
+            continue
+        answer = record["answer"] if record["answer_state"] not in UNUSABLE_ANSWERS else ""
+        alternative = record["alternative"] and record["score"] >= record["max"] / 2
+        marks = []
+        for step_id, e in evidence[sid].items():
+            index, _ = by_step[step_id]
+            brief = str(e.get("brief") or e.get("reason") or "").strip()[:96]
+            if brief or e.get("box"):
+                marks.append(dict(step=index, box=e.get("box"), brief=brief))
+        sample = dict(key=record["key"], label=label_of(sid), score=record["score"], max=record["max"],
+                      answer_html=_report_inline_math(answer), marks=marks, alternative=alternative)
+        score_key = (not record["teacher"], -record["score"])
+        if record["lost"] and record["answer_state"] not in UNUSABLE_ANSWERS:
+            wrong.append(((sid not in frequent, sid not in relevant, *score_key), sample))
+        if (not record["lost"] or alternative) and record["answer_state"] not in UNUSABLE_ANSWERS:
+            comparison.append(((not alternative, record["lost"], *score_key), sample))
+    item["lesson_samples"] = {}
+    for name, pool in (("wrong", wrong), ("comparison", comparison)):
+        ordered = [sample for _, sample in sorted(pool, key=lambda row: row[0])]
+        item["lesson_samples"][name] = ordered[:12] + [s for s in ordered[12:] if s["key"] in preferred]
 
 
 def _card(card_id, *, source, predicted, title, category="", count=None,

@@ -16,6 +16,7 @@ from PIL import Image, ImageOps
 
 if TYPE_CHECKING:
     from openai import OpenAI
+    from .external_assistant import AssistantEndpoint
 
 from backend.llm import (
     JsonlCallTraceSink,
@@ -310,7 +311,7 @@ class LLMClient:
         text: str,
         model: str,
         retry_messages: list[dict[str, Any]] | None = None,
-        client: OpenAI | None = None,
+        client: OpenAI | AssistantEndpoint | None = None,
         usage_callback = None,
         extra_kwargs: dict[str, Any] | None = None,
         response_format: Mapping[str, Any] | None = None,
@@ -338,7 +339,7 @@ class LLMClient:
 
     def _create_response(
         self,
-        client: OpenAI,
+        client: OpenAI | AssistantEndpoint,
         model: str,
         inputs: str | list[dict[str, Any]],
         usage_callback = None,
@@ -429,7 +430,7 @@ def _visual_response_input(
     return messages
 
 
-def _create_openai_client(api_key: str, base_url: str, profile: Mapping | None = None) -> OpenAI:
+def _create_openai_client(api_key: str, base_url: str, profile: Mapping | None = None) -> OpenAI | AssistantEndpoint:
     return _shared_create_openai_client(api_key, base_url, profile=profile)
 
 

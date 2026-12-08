@@ -3,6 +3,14 @@ import { decodeJobResponse } from './jobs'
 import { isRecord } from './validation'
 
 export interface LessonSample { key: string; label: string; crop: string | null; score: number; max: number; band?: string }
+export const LESSON_VIEWS = ['chapter', 'paper', 'themes'] as const
+export type LessonView = typeof LESSON_VIEWS[number]
+export const THEME_ORDER = 'theme-order'
+export interface LessonSettings { opening: boolean; recap: boolean; praise_names: boolean }
+export interface LessonVariant { id: number; label: string; match: string; preview?: string }
+export interface LessonSampleOption { key: string; label: string; score: number; max: number; alternative: boolean }
+export interface LessonSampleSelection { wrong: string[]; comparison: string | null }
+export interface LessonTopic { key: string; kind: 'cause' | 'step'; title: string }
 export interface LessonErrorCard {
   id: string; source: string; predicted: boolean; title: string; category: string
   count: number | null; denominator: number | null; details: string[]
@@ -26,6 +34,9 @@ export interface LessonItem {
   distribution: { correct: number; total: number; answer_html: string; groups: LessonDistGroup[] } | null
   blank_line: { blank: number; review: number }
   crop_pool: LessonSample[]
+  topics?: LessonTopic[]
+  lesson_samples?: Record<'wrong' | 'comparison', LessonSampleOption[]>
+  sample_selection: LessonSampleSelection
 }
 export interface LessonCard {
   id: string; label: string; number: number; items: LessonItem[]
@@ -36,14 +47,29 @@ export interface LessonCard {
   key_names: Record<string, string>; kind: string; links: string[]
   figures_q: { role: string; src: string }[]; figures_a: { role: string; src: string }[]
   stem_html?: string; assets?: Record<string, string>; has_solution?: boolean; solution_html?: string
+  variant_candidates?: LessonVariant[]
+  variant_ids: number[]
 }
 export interface LessonBlock { id: string; volume: string; title: string; cards: string[]; rate: number | null; kind: string }
 export interface LessonDeck {
-  view: 'chapter' | 'paper'
-  views: { chapter: LessonBlock[]; paper: LessonBlock[] }
+  view: LessonView
+  views: Record<LessonView, LessonBlock[]>
   cards: Record<string, LessonCard>; card_order: string[]
+  theme_order: string[]
+  settings: LessonSettings
   data_level: { step_records?: boolean; transcripts?: boolean; causes?: boolean; options?: boolean; scans?: boolean; notices: string[] }
   assets?: Record<string, string>
+}
+export interface ClassroomDeck {
+  view: LessonView
+  revision: number
+  title: string
+  class_name: string
+  blocks: Pick<LessonBlock, 'id' | 'title' | 'cards' | 'kind'>[]
+  cards: Record<string, unknown>
+  assets: Record<string, string>
+  opening: unknown
+  recap: unknown
 }
 export interface LessonDraft {
   session_id: number; class_name: string; class_names: string[]; title: string
@@ -63,16 +89,16 @@ export interface LessonCardContent extends Pick<LessonCard, 'figures_q' | 'figur
 export interface PlanStep { prompt_html: string; hint_html: string; task_html: string; results_html: string[] }
 export interface PlanError { included: boolean; sample: string | null; focus: number[] | null; title: string; transcript_html: string; details: string[]; fix_html: string }
 export interface PlanAdded { id: string; step: string; key: string; included: boolean; focus: number[] | null; title: string }
-export interface PlanItem { parts: Record<string, boolean>; steps: Record<string, PlanStep>; errors: Record<string, PlanError>; added: PlanAdded[] }
-export interface PlanCard { tier: '精讲' | '略讲' | '不讲'; arranged: boolean; items: Record<string, PlanItem> }
-export interface LessonPlan { view: 'chapter' | 'paper'; orders: Record<'chapter' | 'paper', Record<string, string[]>>; cards: Record<string, PlanCard> }
+export interface PlanItem { parts: Record<string, boolean>; steps: Record<string, PlanStep>; errors: Record<string, PlanError>; added: PlanAdded[]; samples: LessonSampleSelection }
+export interface PlanCard { tier: '精讲' | '略讲' | '不讲'; arranged: boolean; items: Record<string, PlanItem>; variants: number[] }
+export interface LessonPlan { view: LessonView; orders: Record<LessonView, Record<string, string[]>>; cards: Record<string, PlanCard>; settings: LessonSettings }
 
 function itemErrorCards(item: LessonItem): LessonErrorCard[] {
   return [...item.parts.flatMap(p => p.steps.flatMap(s => s.errors)), ...item.errors_unplaced]
 }
 
 export function extractPlan(deck: LessonDeck): LessonPlan {
-  const orders = { chapter: {} as Record<string, string[]>, paper: {} as Record<string, string[]> }
+  const orders: LessonPlan['orders'] = { chapter: {}, paper: {}, themes: { [THEME_ORDER]: [...deck.theme_order] } }
   for (const view of ['chapter', 'paper'] as const) {
     for (const b of deck.views[view] ?? []) orders[view][String(b.id)] = [...b.cards]
   }
@@ -101,12 +127,12 @@ export function extractPlan(deck: LessonDeck): LessonPlan {
       }
       items[item.id] = {
         parts: Object.fromEntries(item.parts.map(p => [p.key, !!p.included])),
-        steps, errors, added,
+        steps, errors, added, samples: { wrong: [...item.sample_selection.wrong], comparison: item.sample_selection.comparison },
       }
     }
-    cards[cid] = { tier: card.tier, arranged: !!card.arranged, items }
+    cards[cid] = { tier: card.tier, arranged: !!card.arranged, items, variants: [...card.variant_ids] }
   }
-  return { view: deck.view === 'paper' ? 'paper' : 'chapter', orders, cards }
+  return { view: deck.view, orders, cards, settings: { ...deck.settings } }
 }
 
 /* ---------- api ---------- */
@@ -133,6 +159,18 @@ function decodeContent(value: unknown): LessonCardContent {
     || !Object.values(value.assets).every(v => typeof v === 'string'))) throw new Error('Invalid card content')
   return value as unknown as LessonCardContent
 }
+function decodeClassroom(value: unknown): ClassroomDeck {
+  if (!isRecord(value) || !Array.isArray(value.blocks) || !isRecord(value.cards)
+    || !isRecord(value.assets) || !Number.isSafeInteger(value.revision)) throw new Error('课堂预览数据无法读取。')
+  return value as unknown as ClassroomDeck
+}
+function decodeBasketIds(value: unknown): number[] {
+  if (!isRecord(value) || !Array.isArray(value.ids)
+    || !value.ids.every(id => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)) {
+    throw new Error('变式题清单无法读取。')
+  }
+  return value.ids
+}
 function root(sid: number, cls: string, suffix = '') {
   return `/api/sessions/${sid}/review-lesson${suffix}?class_name=${encodeURIComponent(cls)}`
 }
@@ -155,6 +193,19 @@ export const reviewLessonsApi = {
     const path = root(sid, cls, `/cards/${encodeURIComponent(cardId)}/content`)
     const query = sourceId === undefined ? '' : `&source_id=${encodeURIComponent(sourceId)}`
     return apiClient.request(path + query, { readOnly: true, decode: decodeContent })
+  },
+  classroom(sid: number, cls: string, revision: number, cardId?: string, signal?: AbortSignal) {
+    const params = new URLSearchParams({ revision: String(revision) })
+    if (cardId !== undefined) params.set('card_id', cardId)
+    return apiClient.request(root(sid, cls, '/classroom') + '&' + params, {
+      decode: decodeClassroom, signal, timeoutMs: 120000,
+    })
+  },
+  handoutUrl(sid: number, cls: string, revision: number, download = false) {
+    return root(sid, cls, '/handout') + '&' + new URLSearchParams({ revision: String(revision), download: String(download) })
+  },
+  basketIds(sid: number, cls: string, revision: number) {
+    return apiClient.request(root(sid, cls, '/basket-variants') + '&revision=' + revision, { decode: decodeBasketIds })
   },
   export(sid: number, cls: string, revision: number) {
     return apiClient.request(root(sid, cls, '/exports'), {

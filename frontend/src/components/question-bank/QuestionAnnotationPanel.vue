@@ -21,6 +21,7 @@ import { useQuestionBankStore } from '../../stores/question-bank'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import AppButton from '../design-system/AppButton.vue'
+import QuestionTeachingProgress from './QuestionTeachingProgress.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 import QuestionInsights from './QuestionInsights.vue'
@@ -357,6 +358,7 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                   <span v-else class="qb-warning">{{ row.warning }}</span>
                 </div>
                 <div v-if="!hasCurriculumSection" class="qb-tagpanel__row"><span class="qb-tagpanel__label">教材小节</span><span class="qb-warning">小节待标定</span></div>
+                <QuestionTeachingProgress v-if="store.detail.teaching_progress" :key="store.detail.id" :question="store.detail" />
               </div>
             </aside>
             <section v-if="showPatterns" class="qb-paper-section qb-patterns" aria-labelledby="qb-patterns-title">

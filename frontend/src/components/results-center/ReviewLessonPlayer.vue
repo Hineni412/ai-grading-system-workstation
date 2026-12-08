@@ -1,20 +1,15 @@
 <script lang="ts">
-import { reviewLessonsApi, type LessonDeck } from '../../api/review-lessons'
+import { reviewLessonsApi, type ClassroomDeck } from '../../api/review-lessons'
 
 interface LessonPlayerController {
-  show(id: string): void; refresh(): void; destroy(): void
+  destroy(): void
 }
 interface LessonPlayerOptions {
   mode: 'embedded' | 'classroom'
-  view: LessonDeck['view']
-  studentName?: (id: number) => string | undefined
 }
 declare global {
   interface Window {
-    LessonPlayer?: { mount(root: HTMLElement, deck: LessonDeck, opts: LessonPlayerOptions & {
-      initialId?: string
-      onShow?: (id: string) => void
-    }): LessonPlayerController }
+    LessonPlayer?: { mount(root: HTMLElement, deck: ClassroomDeck, opts: LessonPlayerOptions): LessonPlayerController }
   }
 }
 
@@ -38,11 +33,12 @@ async function loadPlayerAssets(sessionId: number): Promise<void> {
       await new Promise<void>((resolve, reject) => {
         const s = document.createElement('script')
         s.src = base + name
-        s.onload = () => resolve(); s.onerror = () => reject(new Error(`player asset ${name} 加载失败`))
+        s.onload = () => resolve()
+        s.onerror = () => { s.remove(); reject(new Error('课堂播放器加载失败。')) }
         document.head.appendChild(s)
       })
     }
-  })()
+  })().catch((error: unknown) => { playerAssetsPromise = null; throw error })
   return playerAssetsPromise
 }
 </script>
@@ -50,32 +46,32 @@ async function loadPlayerAssets(sessionId: number): Promise<void> {
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps<{
-  sessionId: number; deck: LessonDeck; showId?: string
+  sessionId: number; deck: ClassroomDeck
 } & LessonPlayerOptions>()
-const emit = defineEmits<{ show: [id: string] }>()
 const host = ref<HTMLElement | null>(null)
+const loadError = ref('')
 let controller: LessonPlayerController | null = null
+let generation = 0
 
 async function mount() {
-  await loadPlayerAssets(props.sessionId)
+  const current = ++generation
+  loadError.value = ''
   destroy()
-  if (!host.value || !window.LessonPlayer) return
-  controller = window.LessonPlayer.mount(host.value, props.deck, {
-    mode: props.mode, view: props.view, studentName: props.studentName,
-    initialId: props.showId,
-    onShow: props.mode === 'embedded' ? id => emit('show', id) : undefined,
-  })
+  try {
+    await loadPlayerAssets(props.sessionId)
+    if (current !== generation || !host.value || !window.LessonPlayer) return
+    controller = window.LessonPlayer.mount(host.value, props.deck, { mode: props.mode })
+  } catch {
+    if (current === generation) loadError.value = '课堂播放器加载失败。'
+  }
 }
 function destroy() { controller?.destroy(); controller = null }
 onMounted(() => { void mount() })
-watch(() => [props.view, props.deck] as const, () => { void mount() })
-watch(() => props.showId, id => { if (id) controller?.show(id) })
-onBeforeUnmount(destroy)
-defineExpose({
-  refresh: () => controller?.refresh(),
-})
+watch(() => [props.deck, props.mode, props.sessionId] as const, () => { void mount() })
+onBeforeUnmount(() => { generation++; destroy() })
 </script>
 
 <template>
+  <div v-if="loadError" role="alert">{{ loadError }} <button type="button" @click="mount">重试</button></div>
   <div ref="host" class="lesson-player-host" />
 </template>

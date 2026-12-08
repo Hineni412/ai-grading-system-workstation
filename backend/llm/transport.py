@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Callable, Mapping
 from urllib.parse import urlparse
 
 import backend.llm.usage_logger as usage_logger
+from backend.local_http import LOOPBACK_HOSTS, is_loopback_url
 
 from .diagnostics import JsonlDiagnosticJournal
+from .external_assistant import ASSISTANT_BASE_URL, AssistantEndpoint, is_assistant_url
 from .gateway import LLMGateway
 from .policy import LLMRequestKind
 from .trace import (
@@ -21,6 +24,8 @@ _GATEWAY_CONFIG_SALT = "ai-grading-llm-gateway-config-v1"
 
 def normalize_openai_base_url(base_url: str, profile: Mapping | None = None) -> str:
     value = str(base_url or "").strip().rstrip("/")
+    if is_assistant_url(value):
+        return ASSISTANT_BASE_URL
     if not value or (profile or {}).get("provider_id"):
         return value
     parsed = urlparse(value)
@@ -49,11 +54,14 @@ def create_openai_client(
     client_factory=None,
     profile: Mapping | None = None,
 ) -> object:
+    normalized_base_url = normalize_openai_base_url(base_url, profile)
+    effective_base_url = normalized_base_url or os.environ.get("OPENAI_BASE_URL", "")
+    if is_assistant_url(effective_base_url):
+        return AssistantEndpoint()
     if client_factory is None:
         from openai import OpenAI
 
         client_factory = OpenAI
-    normalized_base_url = normalize_openai_base_url(base_url, profile)
     kwargs: dict[str, object] = {
         "api_key": str(api_key or "").strip(),
         "timeout": 120.0,
@@ -61,6 +69,12 @@ def create_openai_client(
     }
     if normalized_base_url:
         kwargs["base_url"] = normalized_base_url
+    if is_loopback_url(effective_base_url):
+        from openai import DefaultHttpxClient
+
+        # Loopback goes directly to the service. Other hosts keep the client's proxy configuration.
+        hosts = (f"[{host}]" if ":" in host else host for host in LOOPBACK_HOSTS)
+        kwargs["http_client"] = DefaultHttpxClient(mounts={f"all://{host}": None for host in hosts})
     return client_factory(**kwargs)
 
 

@@ -513,12 +513,113 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
 
 
 
+@pytest.fixture
+def assistant_app_url(api_e2e, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    import urllib.request
+
+    class Handler(BaseHTTPRequestHandler):
+        def _forward(self):
+            if not self.path.startswith("/"):
+                self.send_error(502, "Local API must bypass the proxy")
+                return
+            size = int(self.headers.get("Content-Length", "0"))
+            response = api_e2e.client.request(
+                self.command, self.path,
+                content=self.rfile.read(size) if size else None,
+                headers={"Content-Type": self.headers.get("Content-Type", "application/json")},
+            )
+            self.send_response(response.status_code)
+            self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
+            self.send_header("Content-Length", str(len(response.content)))
+            self.end_headers()
+            self.wfile.write(response.content)
+
+        do_GET = do_POST = do_PUT = _forward
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        for name in ("HTTP_PROXY", "HTTPS_PROXY"):
+            monkeypatch.setenv(name, url)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield url, server.server_port
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
+def _verify_assistant_routing(client, run_assistant):
+    from urllib.parse import quote
+
+    from backend.llm.api_profiles import get_api_profile_store
+    from tools.assistant_tasks import ASSISTANT_BASE_URL, ASSISTANT_BINDINGS, PROFILE_NAME
+
+    profile_url = "/api/model-profiles"
+    account = client.put(profile_url + "/TEST-teacher", json={
+        "base_url": "https://teacher.example.invalid/v1", "api_key": "TEST-teacher-key",
+        "config_model": "TEST-content", "grading_model": "TEST-grading",
+    })
+    assert account.status_code == 200, account.text
+    original = account.json()["task_bindings"]
+    assert run_assistant("configure")["task_bindings"] == ASSISTANT_BINDINGS
+    assistant = client.get(profile_url).json()["active_profile"]
+    assert assistant["base_url"] == assistant["config_base_url"] == ASSISTANT_BASE_URL
+    assert run_assistant("restore") == {"active_profile_name": "TEST-teacher", "task_bindings": original}
+
+    store = get_api_profile_store()
+    legacy_url = "http://127.0.0.1:8036/assistant/v1"
+    store.update_named(PROFILE_NAME, {
+        "base_url": legacy_url, "config_base_url": legacy_url, "api_key": "TEST-existing-key",
+    })
+    assert run_assistant("configure")["task_bindings"] == ASSISTANT_BINDINGS
+    active_url = f"{profile_url}/{quote(PROFILE_NAME, safe='')}/activate"
+    assert client.post(f"{profile_url}/TEST-teacher/activate").status_code == 200
+    with pytest.raises(RuntimeError, match="模型通道已被修改"):
+        run_assistant("restore")
+    assert client.get(profile_url).json()["active_profile_name"] == "TEST-teacher"
+    assert client.post(active_url).status_code == 200
+    assert run_assistant("restore") == {"active_profile_name": "TEST-teacher", "task_bindings": original}
+    accounts = {row["name"]: row for row in store.load()}
+    assert accounts[PROFILE_NAME]["base_url"] == legacy_url
+    assert accounts[PROFILE_NAME]["api_key"] == "TEST-existing-key"
+    assert accounts["TEST-teacher"]["api_key"] == "TEST-teacher-key"
+
+
 def test_scan_failure_can_be_retried_without_half_published_state(
     api_e2e,
     monkeypatch,
+    assistant_app_url,
+    capsys,
 ) -> None:
     import json
     from copy import deepcopy
+    from urllib.parse import urlsplit
+
+    from tools import assistant_tasks, start_service
+
+    app_url, port = assistant_app_url
+    assert start_service._healthy(port)
+    timeouts = {}
+    open_request = assistant_tasks.open_local_url
+
+    def observe_request(request, *, timeout):
+        timeouts[urlsplit(request.full_url).path] = timeout
+        return open_request(request, timeout=timeout)
+
+    def run_assistant(*args):
+        capsys.readouterr()
+        assert assistant_tasks.main(["--app-url", app_url, *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(assistant_tasks, "open_local_url", observe_request)
 
     config = api_e2e.config_payload()
     for index, kind, forms in [(2, "choice", ["B"]), (3, "fill_blank", ["x=1", "1=x"]),
@@ -578,10 +679,11 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         "total_pages": 4,
     }
 
-    issued = api_e2e.client.post(task_url, json={"limit": 1})
-    assert issued.status_code == 200, issued.text
-    assert (issued.json()["issued_papers"], issued.json()["pending_papers"]) == (1, 2)
-    task_path = Path(issued.json()["task_file"])
+    settings_before = api_e2e.client.get("/api/model-profiles").json()
+    issued = run_assistant("grade-prepare", str(prepared_session_id), "--limit", "1")
+    assert timeouts[task_url] == 60
+    assert (issued["issued_papers"], issued["pending_papers"]) == (1, 2)
+    task_path = Path(issued["task_file"])
     task = json.loads(task_path.read_text(encoding="utf-8"))
     paper = task["papers"][0]
     subjective = {request["question_id"]: request for request in paper["subjective"]}
@@ -630,11 +732,14 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     assert api_e2e.paper_statuses(prepared_session_id) == []
 
     returned = {"result_json": json.dumps(response), "model": "TEST agent"}
-    saved = api_e2e.client.post(submit_url, json=returned)
-    assert saved.status_code == 200, saved.text
-    assert (saved.json()["score"], saved.json()["saved_items"], saved.json()["saved_evidence_boxes"]) == (33, 6, 1)
+    answer_file = task_path.with_name("answer.json")
+    answer_file.write_text(returned["result_json"], encoding="utf-8")
+    saved = run_assistant("grade-submit", str(prepared_session_id), task["task_id"],
+                          "--file", str(answer_file), "--model", returned["model"])
+    assert timeouts[submit_url] == 60
+    assert (saved["score"], saved["saved_items"], saved["saved_evidence_boxes"]) == (33, 6, 1)
     repeated = api_e2e.client.post(submit_url, json=returned).json()
-    assert (repeated["status"], repeated["result_id"]) == ("already_saved", saved.json()["result_id"])
+    assert (repeated["status"], repeated["result_id"]) == ("already_saved", saved["result_id"])
     center = api_e2e.client.get(session_url + "/results-center").json()
     assert (center["summary"]["complete_student_count"], center["summary"]["student_count"]) == (1, 2)
     reviewed = api_e2e.client.get(session_url + "/review/questions/Q1/items", params={
@@ -647,6 +752,8 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     }
     assert api_e2e.client.get(reviewed["media"]["crop_layout_url"]).status_code == 200
     assert api_e2e.controls.fake_llm_calls == []
+    assert api_e2e.client.get("/api/model-profiles").json() == settings_before
+    _verify_assistant_routing(api_e2e.client, run_assistant)
 
 
 def test_partial_grading_uses_completed_semantics_and_failed_only_recovery(

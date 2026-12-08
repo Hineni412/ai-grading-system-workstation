@@ -441,7 +441,7 @@ def report_results__tree_contents(root: Path) -> dict:
 
 @pytest.mark.parametrize('failure', ['no_result', 'replace_failed'])
 def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
-    tmp_path, monkeypatch, failure, api_report_jobs_personal_api,
+    tmp_path, monkeypatch, failure, api_report_jobs_personal_api, question_bank_database,
 ):
     import backend.report_results as results
     from backend.review_lessons.store import LessonStore
@@ -731,6 +731,153 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         saved = causes.load(sid)
         assert {qid: entry["result"] for qid, entry in saved["cause_analysis"]["questions"].items()} == saved_bodies
         assert sorted(qid for qid, entry in saved["error_records"].items() if entry["records"]) == ["Q1", "Q2"]
+        report_results__check_classroom(api_report_jobs_personal_api, tmp_path, monkeypatch, question_bank_database)
+
+
+def report_results__check_classroom(api, root, monkeypatch, question_bank_database):
+    from base64 import b64decode
+    from copy import deepcopy
+    from io import BytesIO
+    from PIL import Image
+
+    from backend.api.dependencies import get_data_root, get_question_bank_db_path
+    from backend.media.service import ReviewMediaService
+    from backend.review_lessons.jobs import run_export
+    from backend.review_lessons.plan import default_plan
+    from backend.review_lessons.source import source_version
+    from backend.review_lessons.store import LessonStore, write_json_atomic
+    from backend.review_lessons.variants import attach_variants
+
+    client, db, sid, _, reports, manager = api
+    bank_path = root / "databases" / "lesson-bank.db"
+    route = f"/api/sessions/{sid}/review-lesson"
+    with monkeypatch.context() as scoped:
+        scoped.setitem(client.app.dependency_overrides, get_data_root, lambda: root)
+        scoped.setitem(client.app.dependency_overrides, get_question_bank_db_path, lambda: bank_path)
+        created = client.post(route)
+        assert created.status_code == 200, created.text
+        store = LessonStore(reports, sid)
+        draft = store.load()
+        deck = store.source_deck(draft["source_id"])
+        first, second = deck["card_order"]
+        roster = deck["classroom"]["roster"]
+        assert roster and deck["classroom"]["stats"]["avg"] is not None
+        student_id = int(next(iter(roster)))
+        student = roster[str(student_id)]
+        name, code = student["name"], student["code"]
+        deck["classroom"]["praise"] = [{"label": "另解亮点", "item_id": first, "student_ids": [student_id]}]
+        topic = dict(key="cause-test", kind="cause", title="忽略条件", student_ids=[student_id])
+        item = deck["cards"][first]["items"][0]
+        for cid in (first, second):
+            card = deck["cards"][cid]
+            card["tier"] = "精讲" if cid == first else "略讲"
+            card["arranged"] = True
+            card["items"][0]["topics"] = [topic]
+            card["items"][0]["parts"][0]["included"] = True
+        answer = f"姓名：{name}；学号：{code}；合成错答"
+        item["wrong_answers"] = {"frequent": [{"answer_html": answer, "count": 1, "student_ids": [student_id]}], "other": []}
+        marks = [dict(step=1, brief=f"{name} 忽略条件", box=dict(page="front", x=.4, y=.4, w=.2, h=.2))]
+        sample = dict(key="503:907", label=name, answer_html=answer, alternative=False, marks=marks)
+        item["lesson_samples"] = {"wrong": [sample, dict(sample, key="503:908")],
+                                  "comparison": [dict(sample, key="504:907", alternative=True)]}
+        part = item["parts"][0]
+        part["steps"] = [dict(id="S1", prompt_html="", hint_html="", task_html="", results_html=["规范步骤甲"],
+                              errors=[], keys=[], counts={"met": 1, "independent": 1}, first_loss_students=[student_id])]
+        item["distribution"] = {"total": 2, "groups": [
+            dict(answer="B", answer_html="B", blank=False, count=1, matches_answer=True, note=None),
+            dict(answer="C", answer_html="C", blank=False, count=1, matches_answer=False,
+                 note={"category": "审题错误"})]}
+
+        question_bank_database(bank_path)
+        with closing(sqlite3.connect(bank_path)) as conn, conn:
+            conn.execute("INSERT INTO papers (id,title,import_status) VALUES (1,'合成变式来源','imported')")
+            conn.executemany("INSERT INTO questions (id,paper_id,question_number,question_text,answer_text) "
+                             "VALUES (?,1,?,?,?)", [(101, "1", "合成原题", "原题答案"), (102, "2", "合成变式题", "变式答案")])
+            conn.executemany("INSERT INTO question_tags(question_id,tag_type,tag_value,source) "
+                             "VALUES (?,'knowledge_point','type-test','manual')", [(101,), (102,)])
+        deck["cards"][first]["bank_id"] = item["bank_id"] = 101
+        item["type_key"] = "type-test"
+        attach_variants(deck["cards"], bank_path, root)
+        assert [v["id"] for v in deck["cards"][first]["variant_candidates"]] == [102]
+        legacy = default_plan(deck)
+        legacy["orders"].pop("themes")
+        legacy.pop("settings")
+        for card in legacy["cards"].values():
+            card.pop("variants")
+            for ip in card["items"].values():
+                ip.pop("samples")
+        store.publish_source(draft["source_id"], deck, {})
+        draft.update(plan=deepcopy(legacy), source_version=source_version(db, sid, reports, bank_path))
+        write_json_atomic(store.path, draft)
+
+        working = client.get(route).json()["deck"]
+        assert working["settings"] == {"opening": True, "recap": True, "praise_names": False}
+        assert working["cards"][second]["tier"] == "略讲"
+        assert working["views"]["chapter"] and working["views"]["paper"]
+        assert working["views"]["themes"][0]["cards"] == [first, second]
+        assert "classroom" not in working and "student_ids" not in working["cards"][first]["items"][0]["topics"][0]
+        plan = default_plan(store.working_deck(draft))
+        plan["view"] = "themes"
+        plan["orders"]["themes"]["theme-order"] = [second, first]
+        plan["cards"][first]["items"][item["id"]]["samples"]["wrong"] = ["503:907"]
+        saved = client.put(route, json={"revision": draft["revision"], "plan": plan})
+        assert saved.status_code == 200, saved.text
+        revision = saved.json()["draft"]["revision"]
+        query = f"?revision={revision}"
+        assert client.get(route + "/basket-variants" + query).json() == {"ids": [102]}
+
+        canvas = BytesIO()
+        with Image.new("RGB", (64, 64), "black") as img:
+            img.save(canvas, format="JPEG")
+        layout = [dict(page="front", x=0, y=0, w=1, h=1, left=0, top=0, width=1, height=1,
+                       identity_masks=[dict(page="front", x=0, y=0, w=1, h=.18)])]
+        crops = []
+        scoped.setattr(ReviewMediaService, "detail_crop_layout", lambda *_args, **_kwargs: layout)
+
+        def crop(_self, _sid, result_id, detail_id, **_kwargs):
+            crops.append((result_id, detail_id))
+            return canvas.getvalue()
+
+        scoped.setattr(ReviewMediaService, "render_detail_crop", crop)
+        projected = client.get(route + "/classroom" + query)
+        assert projected.status_code == 200, projected.text
+        public = projected.json()
+        assert public["blocks"][0]["cards"] == [second, first]
+        assert public["opening"]["themes"] == public["recap"]["themes"]
+        assert name not in projected.text and "503:907" not in projected.text and answer not in projected.text
+        assert crops == [(503, 907), (504, 907)]
+        assert len(public["assets"]) == 1
+        image = next(iter(public["assets"].values())).split(",", 1)[1]
+        with Image.open(BytesIO(b64decode(image))) as masked:
+            assert masked.getpixel((20, 4)) == (255, 255, 255)
+            assert masked.getpixel((20, 50)) == (0, 0, 0)
+        assert public["cards"][first]["items"][0]["solution"][0]["html"] == ["规范步骤甲"]
+        assert public["cards"][first]["variants"][0]["answer_html"] == "<div class=\"pb\">变式答案</div>"
+        assert "samples" not in public["cards"][second]["items"][0]
+        handout = client.get(route + "/handout" + query + "&download=true")
+        assert handout.status_code == 200 and name in handout.text
+        assert handout.text.index("第 2 题 ·") < handout.text.index("第 1 题 · 精讲")
+        assert "attachment" in handout.headers["Content-Disposition"]
+
+        manager.register("review_lesson_export", lambda context: run_export(
+            context, db_path=db.db_path, reports_dir=reports, data_root=root, bank_path=bank_path))
+        job_id = client.post(route + "/exports", json={"revision": revision}).json()["id"]
+        manager.wait(job_id, timeout=20)
+        job = manager.get(job_id)
+        assert job.status == "succeeded" and job.result["model_calls"] == 0
+        document = client.get(f"{route}/exports/{job_id}/html").text
+        payload = document.split('id="lesson-data">', 1)[1].split("</script>", 1)[0]
+        assert json.loads(payload) == public
+        assert "font/woff2;base64" in document and "https://cdn" not in document
+        assert name not in document
+
+        scoped.setattr(ReviewMediaService, "detail_crop_layout", lambda *_args, **_kwargs: None)
+        plan["settings"] = {"opening": True, "recap": False, "praise_names": True}
+        saved = client.put(route, json={"revision": revision, "plan": plan}).json()["draft"]
+        degraded = client.get(route + "/classroom", params={"revision": saved["revision"]}).json()
+        assert degraded["opening"]["praise"][0]["names"] == [name] and degraded["recap"] is None
+        example = degraded["cards"][first]["items"][0]["samples"]["wrong"][0]
+        assert not example["image"] and "合成错答" in example["answer_html"] and name not in example["answer_html"]
 
 
 def report_results__write_legacy_results(root: Path, style: str, session_id: int = 7) -> dict[int, dict]:

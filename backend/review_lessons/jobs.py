@@ -1,10 +1,13 @@
 """Free classroom export jobs and their frozen input snapshots."""
 from __future__ import annotations
 
+import json
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
 from backend.file_access import ControlledFileError
+from backend.files.session_originals import originals_state
 from backend.reporting.export_names import safe_filename_fragment
 from backend.repositories.grading_database import open_grading_repositories
 from backend.media.service import ReviewMediaService
@@ -13,19 +16,23 @@ from question_bank.atomic_files import write_json_atomic, write_bytes_atomic
 from .content import classroom_deck
 from .exporter import render_deck
 from .store import LessonError, LessonStore, read_json
+from .variants import selected_variant_content
 
 
-_EXPORT_LAYOUT_VERSION = 3
+_EXPORT_LAYOUT_VERSION = 4
 
 
-def submit_export(store, draft, manager, file_service):
+def submit_export(store, draft, manager, file_service, *, bank_path, data_root):
     """The caller holds the lesson lock across score sync and submission."""
     revision = draft["revision"]
+    original_state = originals_state(data_root, draft["session_id"])
+    version = sha256(json.dumps([draft["source_version"], original_state], ensure_ascii=False).encode()).hexdigest()
     jobs, _ = manager.list(session_id=draft["session_id"], job_types=("review_lesson_export",), limit=100)
     for job in jobs:
         payload = job.payload
         if payload.get("format") != "deck" or payload.get("class_name") != draft["class_name"] \
-                or payload.get("revision") != revision or payload.get("layout_version") != _EXPORT_LAYOUT_VERSION:
+                or payload.get("revision") != revision or payload.get("layout_version") != _EXPORT_LAYOUT_VERSION \
+                or payload.get("source_version") != version:
             continue
         if job.status in {"queued", "running"}:
             return job
@@ -36,10 +43,12 @@ def submit_export(store, draft, manager, file_service):
             except ControlledFileError:
                 pass
     input_id = uuid4().hex
-    write_json_atomic(store.root / "exports" / f"{input_id}.json", draft)
+    deck = store.working_deck(draft)
+    variants = selected_variant_content(deck, bank_path, data_root)
+    write_json_atomic(store.root / "exports" / f"{input_id}.json", {**draft, "variant_content": variants})
     return manager.submit("review_lesson_export", dict(
         session_id=draft["session_id"], class_name=draft["class_name"],
-        revision=revision, input_id=input_id, format="deck", layout_version=_EXPORT_LAYOUT_VERSION,
+        revision=revision, input_id=input_id, format="deck", layout_version=_EXPORT_LAYOUT_VERSION, source_version=version,
         report_type="review_lesson_html"))
 
 
@@ -57,7 +66,8 @@ def run_export(context, *, db_path, reports_dir, data_root, bank_path):
     try:
         media = ReviewMediaService(db, data_root=Path(data_root), exams_dir=Path(data_root) / "exams",
             templates_dir=Path(data_root) / "templates", enable_crop_cache=False)
-        deck = classroom_deck(store, draft, media, cancel_check=context.raise_if_cancelled)
+        deck = classroom_deck(store, draft, media, bank_path=bank_path, data_root=data_root,
+                              variants=draft.get("variant_content"), cancel_check=context.raise_if_cancelled)
         context.report(.85, "review_lesson_export", "正在内嵌公式、图片与课堂交互")
         html = render_deck(deck)
         context.raise_if_cancelled()

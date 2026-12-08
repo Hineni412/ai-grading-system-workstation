@@ -55,6 +55,8 @@ class RecordingPacer:
         config_key: str,
         kind: LLMRequestKind,
         requests_per_minute: int,
+        *,
+        should_stop=None,
     ) -> None:
         self.calls.append((config_key, kind, requests_per_minute))
 
@@ -223,7 +225,7 @@ def test_retry_budget_exhaustion_reraises_last_error():
     assert [call["timeout"] for call in operation.calls[1:]] == [min(2 * initial, 1200)] * 2
 
 
-def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
+def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path, monkeypatch):
     error = StatusError(429)
     operation = FakeCreate([error])
     sleeper_calls: list[float] = []
@@ -250,129 +252,275 @@ def test_allow_retry_false_makes_exactly_one_physical_request(tmp_path):
     assert sleeper_calls == []
     assert gateway.governors.status(gateway.governor_scope)["physical_request_count"] == 1
 
-    # The external channel answers this same single-request workflow. Replaying
-    # its transport or reply must not ask the paid model to solve it twice.
+    _verify_assistant_file_exchange(tmp_path, monkeypatch)
+    _verify_assistant_image_maintenance(tmp_path)
+
+
+def _verify_assistant_file_exchange(tmp_path, monkeypatch):
+    import base64
     import json
+    import sys
     import time
     from concurrent.futures import ThreadPoolExecutor
-    import httpx
-    from fastapi.testclient import TestClient
-    from openai import OpenAI
-    from backend.llm.external_assistant import AssistantTasks, create_assistant_app
-    from tools.assistant_image_maintenance import maintain_assistant_images
+    from threading import Event
+
+    from backend.llm.errors import LLMRequestDeferred
+    from backend.llm.external_assistant import ASSISTANT_BASE_URL, AssistantTaskError, AssistantTasks
+    from backend.llm.structured_output import LLMResponseFormatError
+    from path_manager import get_path_manager
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setattr("backend.llm.gateway.send_request", lambda *_: pytest.fail("Unexpected HTTP request"))
 
     assistant_data = tmp_path / "assistant-data"
     task_root = assistant_data / "assistant_tasks"
-    broker = create_assistant_app(task_root, wait_seconds=10)
-    with TestClient(broker) as local, ThreadPoolExecutor(max_workers=1) as pool:
-        sent = []
-        def forward(request):
-            sent.append(request)
-            response = local.request(request.method, request.url.path,
-                                     content=request.content, headers=dict(request.headers))
-            return httpx.Response(response.status_code, content=response.content, headers=response.headers)
-        with httpx.Client(transport=httpx.MockTransport(forward)) as http:
-            client = OpenAI(api_key="local-no-key", base_url="http://127.0.0.1:8036/assistant/v1", http_client=http, max_retries=0)
-            request_args = dict(request_kind=LLMRequestKind.TAGGING, client=client,
-                                model="external-assistant", kwargs={"input": "TEST-question", "text": {"format": {**TEST_FORMAT, "schema": {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}, "required": ["tags"], "additionalProperties": False}}}}, request_id="TEST-one-logical-request")
-            future = pool.submit(_gateway().responses, **request_args)
-            deadline = time.monotonic() + 5
-            pending = []
-            while not pending and time.monotonic() < deadline:
-                pending = local.get("/tasks").json()["tasks"]
-                time.sleep(0.01)
-            assert len(pending) == 1
-            task_id = pending[0]["id"]
-            body = {"result": {"tags": ["TEST-知识点"]}, "model": "TEST-model"}
-            assert local.post(f"/tasks/{task_id}/reply", json=body).status_code == 200
-            assert json.loads(future.result(timeout=5).output_text) == body["result"]
-            assert sent[0].headers["x-ai-grading-request-id"] == "TEST-one-logical-request"
-            assert local.post(f"/tasks/{task_id}/reply", json=body).json()["already_received"] is True
-            assert local.post(f"/tasks/{task_id}/reply", json={**body, "result": {"tags": []}}).status_code == 409
-            assert json.loads(_gateway().responses(**request_args).output_text) == body["result"]
-            reopened = AssistantTasks(task_root)
-            assert reopened.read(task_id)["executor_model"] == "TEST-model"
-            assert len(list(task_root.glob("*/state.json"))) == 1
-            assert local.post("/assistant/v1/responses", headers={"x-ai-grading-request-id": "TEST-one-logical-request"},
-                              json={"input": "changed"}).status_code == 409
-            stopped = reopened.prepare("chat", {"model": "local", "messages": []}, "TEST-stopped")
-            reopened.abandon(stopped, "expired")
-            assert local.post(f"/tasks/{stopped}/reply", json=body).status_code == 409
+    monkeypatch.setattr(get_path_manager(), "_data_root", assistant_data)
+    monkeypatch.setenv("AI_GRADING_WORKTREE_DATA_DIR", str(assistant_data))
+    monkeypatch.setenv("AI_GRADING_API_PROFILES_PATH", str(tmp_path / "synthetic-profiles.json"))
+    project = Path(__file__).resolve().parents[1]
+    cli = [sys.executable, "-B", "tools/run_project_module.py", "tools.assistant_tasks"]
+    if sys.platform == "win32" and (project / "runtime/python/python.exe").is_file():
+        cli = ["cmd.exe", "/d", "/c", "助手工具.bat"]
 
-            import base64
-            import hashlib
-            from io import BytesIO
-            from random import Random
+    def command(*args):
+        return subprocess.run([*cli, *args], cwd=project, capture_output=True, encoding="utf-8", timeout=15)
 
-            from PIL import Image
-            from fastapi import HTTPException
-            from backend.llm.external_assistant import _CHUNK_CHARS
+    def json_command(*args):
+        outcome = command(*args)
+        assert outcome.returncode == 0, outcome.stderr
+        return json.loads(outcome.stdout)
 
-            buffer = BytesIO()
-            with Image.frombytes("RGB", (192, 160), Random(12).randbytes(192 * 160 * 3)) as image:
-                image.save(buffer, format="PNG")
-            image_bytes = buffer.getvalue()
-            prompt = {
-                "model": "TEST-模型",
-                "input": "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii"),
-                "metadata": {"notes": [None, False, -0.0, '多行\n"批语"']},
-            }
-            legacy_hash = hashlib.sha256(
-                b"responses" + json.dumps(prompt, sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
-            ).hexdigest()
-            shared = []
-            legacy_tasks = []
-            for request_id in ("TEST-image-a", "TEST-image-b"):
-                image_task = reopened.prepare("responses", prompt, request_id)
-                state = reopened.read(image_task)
-                assert state["input_fingerprint"] == legacy_hash
-                assert reopened.prepare("responses", dict(reversed(list(prompt.items()))), request_id) == image_task
-                prompt_path = Path(state["prompt_file"])
-                reference = json.loads(prompt_path.read_bytes())["input"]["local_image"]
-                shared.append((prompt_path.parent / reference).resolve(strict=True))
-                legacy_tasks.append((request_id, image_task, prompt_path))
-            assert shared[0] == shared[1] and shared[0].read_bytes() == image_bytes
-            invalid = {**prompt, "input": prompt["input"][:-1] + "!"}
-            with pytest.raises(HTTPException) as error:
-                reopened.prepare("responses", invalid, "TEST-invalid-image")
-            assert error.value.status_code == 422
-            assert list(shared[0].parent.iterdir()) == [shared[0]]
+    tasks = AssistantTasks(task_root)
 
-            # Legacy strict base64 accepts extra trailing padding after a full quartet.
-            boundary_bytes = b"test" * (_CHUNK_CHARS * 3 // 16)
-            padded = base64.b64encode(boundary_bytes).decode("ascii") + "===="
-            padded_task = reopened.prepare("responses", {"input": "data:image/png;base64," + padded}, "TEST-padded-image")
-            saved_prompt = Path(reopened.read(padded_task)["prompt_file"])
-            saved_image = json.loads(saved_prompt.read_bytes())["input"]["local_image"]
-            assert (saved_prompt.parent / saved_image).resolve(strict=True).read_bytes() == boundary_bytes
+    def pending_task():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if pending := tasks.pending():
+                [task] = pending
+                return task
+            time.sleep(0.02)
+        pytest.fail("Gateway did not publish the assistant task")
 
-            # Simulate archived tasks from before the broker shared its images.
-            legacy_prompt = json.dumps({**prompt, "input": {"local_image": "page.png"}}, ensure_ascii=False).encode()
-            legacy_states = {}
-            for _, image_task, prompt_path in legacy_tasks:
-                reopened.reply(image_task, body["result"], body["model"])
-                prompt_path.write_bytes(legacy_prompt)
-                (prompt_path.parent / "page.png").write_bytes(image_bytes)
-                legacy_states[image_task] = (prompt_path.parent / "state.json").read_bytes()
-            shared[0].unlink()
-            backup = {"apply": True, "backup_name": "TEST-assistant.zip"}
-            assert maintain_assistant_images(assistant_data)["image_bytes_saved"] == len(image_bytes)
-            assert maintain_assistant_images(assistant_data, **backup)["image_bytes_saved"] == len(image_bytes)
-            assert maintain_assistant_images(assistant_data, **backup)["image_bytes_saved"] == 0
-            for request_id, image_task, prompt_path in legacy_tasks:
-                assert not (prompt_path.parent / "page.png").exists()
-                reference = json.loads(prompt_path.read_bytes())["input"]["local_image"]
-                assert (prompt_path.parent / reference).resolve(strict=True).read_bytes() == image_bytes
-                assert reopened.prepare("responses", prompt, request_id) == image_task
-                assert (prompt_path.parent / "state.json").read_bytes() == legacy_states[image_task]
-            assert maintain_assistant_images(assistant_data, restore=True, **backup)["status"] == "restored"
-            for _, _, prompt_path in legacy_tasks:
-                assert prompt_path.read_bytes() == legacy_prompt
-                assert (prompt_path.parent / "page.png").read_bytes() == image_bytes
+    image_bytes = b"TEST same synthetic image"
+    image = {"type": "input_image", "image_url": "data:image/png;base64," + base64.b64encode(image_bytes).decode()}
+    schema = {"type": "object", "properties": {
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "details": {"type": "object", "properties": {"evidence": {"type": "string"}},
+                    "required": ["evidence"], "additionalProperties": False},
+    }, "required": ["tags", "details"], "additionalProperties": False}
+    kwargs = {"input": [{"role": "user", "content": [{"type": "input_text", "text": "TEST 动态题干"}, image, image]}],
+              "instructions": "TEST 系统提示", "text": {"format": {**TEST_FORMAT, "schema": schema}}}
+    transport = llm_transport__transport()
+    client = transport.create_openai_client("", ASSISTANT_BASE_URL,
+                                            client_factory=lambda **_: pytest.fail("Created an SDK client for file exchange"))
+    request_args = dict(request_kind=LLMRequestKind.TAGGING, client=client, model="external-assistant",
+                        kwargs=kwargs, request_id="TEST-one-logical-request", retry_timeouts_twice=True)
+    sink = RecordingSink()
+    outcomes = [
+        {"tags": ["TEST-知识点"], "details": {"evidence": "TEST 证据"}},
+        {"tags": [], "details": {"evidence": "TEST 另一份证据"}},
+    ]
+    filenames = [tmp_path / f"answer-{index}.json" for index in range(len(outcomes))]
+    for filename, outcome in zip(filenames, outcomes):
+        filename.write_text(json.dumps(outcome, ensure_ascii=False), encoding="utf-8")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        future = pool.submit(_gateway(profile={"request_timeout_seconds": 30}, sink=sink).responses, **request_args)
+        task_id = pending_task()["id"]
+        [listed] = json_command("pending")["tasks"]
+        assert listed["id"] == task_id
+        shown = json_command("show", task_id)
+        prompt_file = Path(shown["prompt_file"])
+        prompt = json.loads(prompt_file.read_bytes())
+        assert shown["status"] == "pending"
+        assert prompt["text"] == kwargs["text"] and prompt["instructions"] == kwargs["instructions"]
+        text, first, second = prompt["input"][0]["content"]
+        assert text["text"] == "TEST 动态题干" and first == second
+        image_path = (prompt_file.parent / first["image_url"]["local_image"]).resolve(strict=True)
+        assert image_path.read_bytes() == image_bytes
+        assert list((task_root / "image_assets").iterdir()) == [image_path]
+        replies = [pool.submit(command, "reply", task_id, "--file", str(path), "--model", f"TEST-model-{index}")
+                   for index, path in enumerate(filenames)]
+        receipts = [reply.result(timeout=15) for reply in replies]
+        [winner] = [index for index, receipt in enumerate(receipts) if receipt.returncode == 0]
+        assert "已有不同返回" in receipts[1 - winner].stderr
+        response = future.result(timeout=5)
+        assert response.model == f"TEST-model-{winner}" and response.usage is None
+        assert json.loads(response.output_text) == outcomes[winner]
+        assert sink.events[0].actual_model_used == response.model and sink.events[0].usage_reported is False
+        repeated = json_command("reply", task_id, "--file", str(filenames[winner]), "--model", response.model)
+        assert repeated == {"id": task_id, "status": "completed", "already_received": True}
+        assert tasks.read(task_id)["result"] == outcomes[winner]
+
+        legacy = {**request_args, "client": SimpleNamespace(base_url="http://localhost:8036/assistant/v1/")}
+        assert json.loads(_gateway().responses(**legacy).output_text) == outcomes[winner]
+        with pytest.raises(AssistantTaskError, match="输入发生变化"):
+            _gateway().responses(**{**legacy, "kwargs": {**kwargs, "input": "changed"}})
+        assert len(list(task_root.glob("*/state.json"))) == 1
+
+        cancel = Event()
+        future = pool.submit(_gateway().responses, **{**request_args, "request_id": "TEST-cancel"},
+                             should_stop=cancel.is_set)
+        stopped_id = pending_task()["id"]
+        cancel.set()
+        with pytest.raises(LLMRequestDeferred, match="已停止等待"):
+            future.result(timeout=3)
+        assert tasks.read(stopped_id)["status"] == "cancelled"
+        assert command("reply", stopped_id, "--file", str(filenames[0]), "--model", "TEST-model").returncode == 1
+
+        future = pool.submit(_gateway().responses, **{**request_args, "request_id": "TEST-invalid-schema"})
+        invalid_id = pending_task()["id"]
+        tasks.reply(invalid_id, {"tags": ["缺少详情"]}, "TEST-invalid-model")
+        with pytest.raises(LLMResponseFormatError):
+            future.result(timeout=3)
+
+    before = set(task_root.glob("*/state.json"))
+    with pytest.raises(TimeoutError, match="等待外部助手超时"):
+        _gateway(sink=sink).responses(**{**request_args, "request_id": "TEST-timeout"}, timeout_override_seconds=1)
+    [expired] = set(task_root.glob("*/state.json")) - before
+    assert tasks.read(expired.parent.name)["status"] == "expired"
+    with pytest.raises(AssistantTaskError, match="已结束或过期"):
+        tasks.reply(expired.parent.name, outcomes[0], "TEST-model")
+    assert [event.attempt for event in sink.events] == [1, 1]
+    assert sink.events[-1].error_category == "timeout"
+    assert json_command("pending") == {"tasks": []}
+
+
+def _verify_assistant_image_maintenance(tmp_path):
+    import base64
+    import hashlib
+    import json
+    from io import BytesIO
+    from random import Random
+
+    from PIL import Image
+    from backend.llm.external_assistant import AssistantTaskError, AssistantTasks, _CHUNK_CHARS
+    from tools.assistant_image_maintenance import maintain_assistant_images
+
+    data_root = tmp_path / "legacy-assistant-data"
+    tasks = AssistantTasks(data_root / "assistant_tasks")
+    buffer = BytesIO()
+    with Image.frombytes("RGB", (192, 160), Random(12).randbytes(192 * 160 * 3)) as image:
+        image.save(buffer, format="PNG")
+    image_bytes = buffer.getvalue()
+    prompt = {
+        "model": "TEST-模型",
+        "input": "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii"),
+        "metadata": {"notes": [None, False, -0.0, '多行\n"批语"']},
+    }
+    legacy_hash = hashlib.sha256(
+        b"responses" + json.dumps(prompt, sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    shared = []
+    legacy_tasks = []
+    for request_id in ("TEST-image-a", "TEST-image-b"):
+        image_task = tasks.prepare("responses", prompt, request_id)
+        state = tasks.read(image_task)
+        assert state["input_fingerprint"] == legacy_hash
+        assert tasks.prepare("responses", dict(reversed(list(prompt.items()))), request_id) == image_task
+        prompt_path = Path(state["prompt_file"])
+        reference = json.loads(prompt_path.read_bytes())["input"]["local_image"]
+        shared.append((prompt_path.parent / reference).resolve(strict=True))
+        legacy_tasks.append((request_id, image_task, prompt_path))
+    assert shared[0] == shared[1] and shared[0].read_bytes() == image_bytes
+    invalid = {**prompt, "input": prompt["input"][:-1] + "!"}
+    with pytest.raises(AssistantTaskError, match="图片数据无效"):
+        tasks.prepare("responses", invalid, "TEST-invalid-image")
+    assert list(shared[0].parent.iterdir()) == [shared[0]]
+
+    boundary_bytes = b"test" * (_CHUNK_CHARS * 3 // 16)
+    padded = base64.b64encode(boundary_bytes).decode("ascii") + "===="
+    padded_task = tasks.prepare("responses", {"input": "data:image/png;base64," + padded}, "TEST-padded-image")
+    saved_prompt = Path(tasks.read(padded_task)["prompt_file"])
+    saved_image = json.loads(saved_prompt.read_bytes())["input"]["local_image"]
+    assert (saved_prompt.parent / saved_image).resolve(strict=True).read_bytes() == boundary_bytes
+
+    legacy_prompt = json.dumps({**prompt, "input": {"local_image": "page.png"}}, ensure_ascii=False).encode()
+    legacy_states = {}
+    for _, image_task, prompt_path in legacy_tasks:
+        tasks.reply(image_task, {"tags": ["TEST-知识点"]}, "TEST-model")
+        prompt_path.write_bytes(legacy_prompt)
+        (prompt_path.parent / "page.png").write_bytes(image_bytes)
+        legacy_states[image_task] = (prompt_path.parent / "state.json").read_bytes()
+    shared[0].unlink()
+    backup = {"apply": True, "backup_name": "TEST-assistant.zip"}
+    assert maintain_assistant_images(data_root)["image_bytes_saved"] == len(image_bytes)
+    assert maintain_assistant_images(data_root, **backup)["image_bytes_saved"] == len(image_bytes)
+    assert maintain_assistant_images(data_root, **backup)["image_bytes_saved"] == 0
+    for request_id, image_task, prompt_path in legacy_tasks:
+        assert not (prompt_path.parent / "page.png").exists()
+        reference = json.loads(prompt_path.read_bytes())["input"]["local_image"]
+        assert (prompt_path.parent / reference).resolve(strict=True).read_bytes() == image_bytes
+        assert tasks.prepare("responses", prompt, request_id) == image_task
+        assert (prompt_path.parent / "state.json").read_bytes() == legacy_states[image_task]
+    assert maintain_assistant_images(data_root, restore=True, **backup)["status"] == "restored"
+    for _, _, prompt_path in legacy_tasks:
+        assert prompt_path.read_bytes() == legacy_prompt
+        assert (prompt_path.parent / "page.png").read_bytes() == image_bytes
 
 
 def llm_transport__transport():
     return importlib.import_module("backend.llm.transport")
+
+
+def _verify_loopback_model_transport(monkeypatch):
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from openai import APIConnectionError
+
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({
+                "id": "TEST-loopback", "object": "response", "created_at": 0, "model": "TEST-model",
+                "status": "completed", "output": [{"id": "TEST-message", "role": "assistant", "type": "message",
+                                                   "status": "completed", "content": [
+                                                       {"type": "output_text", "text": '{"ok":true}', "annotations": []},
+                                                   ]}],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_CONNECT(self):
+            requests.append(self.path)
+            self.send_error(502, "TEST HTTPS proxy")
+
+        def log_message(self, *_args):
+            pass
+
+    transport = llm_transport__transport()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        proxy = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("HTTP_PROXY", proxy)
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        server_thread = Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            for base_url in (proxy, f"http://localhost:{server.server_port}", "http://model.example.invalid"):
+                with transport.create_openai_client("TEST synthetic", base_url) as client:
+                    assert client.responses.create(model="TEST-model", input="TEST", timeout=3).output_text == '{"ok":true}'
+            monkeypatch.setenv("OPENAI_BASE_URL", f"http://localhost:{server.server_port}/v1")
+            with transport.create_openai_client("TEST synthetic", "") as client:
+                assert client.responses.create(model="TEST-model", input="TEST", timeout=3).output_text == '{"ok":true}'
+            with transport.create_openai_client("TEST synthetic", "https://model.example.invalid") as client:
+                with pytest.raises(APIConnectionError):
+                    client.responses.create(model="TEST-model", input="TEST", timeout=3)
+        finally:
+            server.shutdown()
+            server_thread.join(timeout=3)
+    assert requests == ["/v1/responses", "/v1/responses", "http://model.example.invalid/v1/responses",
+                        "/v1/responses", "model.example.invalid:443"]
 
 
 def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monkeypatch, tmp_path) -> None:
@@ -406,6 +554,7 @@ def test_sdk_client_disables_sdk_retries_and_uses_a_bounded_default_timeout(monk
             "max_retries": 0,
         }
     ]
+    _verify_loopback_model_transport(monkeypatch)
 
     requests = []
 

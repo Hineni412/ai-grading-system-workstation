@@ -46,6 +46,7 @@ from question_bank.parsers.type_detector import (
 from question_bank.parsers.paper_markup import strip_inline_html
 from question_bank.parsers.paper_numbering import MAIN_QUESTION_MARKER
 from question_bank.question_types import is_type_key
+from question_bank.services.question_progress import BEYOND_VOLUME_FIELD, normalize_beyond_volume, volume_ids
 from question_bank.solution_evidence.contracts import QuestionSolutionEvidence
 from question_bank.solution_evidence.normalization import SourceTaskContractError, model_question_id
 from question_bank.taxonomy.snapshot import QuestionTaxonomySnapshot
@@ -821,6 +822,7 @@ class TagProjectionWriter(Protocol):
         model_name: str,
         operation_id: str,
         classification_pending_fields: Sequence[str] = (),
+        beyond_volume_solution: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
         ...
 
@@ -2004,11 +2006,15 @@ class CombinedQuestionAnalysisModule:
                 raw = normalize_question_type_result(question, raw)
                 payload = raw["tag_analysis"]
             evidence_payload = raw.get("solution_evidence")
+            progress_report = (normalize_beyond_volume(
+                raw[BEYOND_VOLUME_FIELD], source_volume_id=question.tagging_context.curriculum_volume_id or "",
+            ) if BEYOND_VOLUME_FIELD in raw else None)
             normalized = self.tag_writer.write(
                 _with_evidence_part_references(question, raw),
                 payload,
                 model_name=model_name,
                 operation_id=operation_id,
+                **({BEYOND_VOLUME_FIELD: progress_report} if progress_report is not None else {}),
             )
             if question.taxonomy_contract.get("question_type_mode") is True and not isinstance(evidence_payload, Mapping):
                 self._record_dropped_type_note(
@@ -3846,6 +3852,7 @@ def combined_response_format(
     include_type_labels: bool = False,
     type_only: bool = False,
     questions: Sequence[QuestionAnalysisInput] = (),
+    include_beyond_volume: bool = True,
 ) -> dict[str, Any]:
     selected = _selected_projections(_projection(projection))
     ids = {
@@ -3865,6 +3872,15 @@ def combined_response_format(
         })
     if "tag" in selected and not type_only:
         item_properties["tag_analysis"] = _tag_schema(ids, defs=defs)
+    if deferred_links and projection == "both" and not type_only and include_beyond_volume:
+        item_properties[BEYOND_VOLUME_FIELD] = {
+            **_output_object({
+                "required_min_volume_id": {"type": "string", "enum": list(volume_ids())},
+                "concepts": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+                "reason": {"type": "string"},
+            }),
+            "type": ["object", "null"],
+        }
     if "training_criteria" in selected:
         from question_bank.essay_tasks import output_schema
         if not type_only:
@@ -3937,6 +3953,8 @@ def combined_response_format(
             }
             if kind == "fill_blank":
                 fields["accepted_forms"] = {"type": "array", "items": {"type": "string", "pattern": r"\S"}}
+            if BEYOND_VOLUME_FIELD in item_properties:
+                fields[BEYOND_VOLUME_FIELD] = item_properties[BEYOND_VOLUME_FIELD]
             if "question_type_labels" in item_properties:
                 fields["question_type_labels"] = item_properties["question_type_labels"]
             repairs.append(_output_object(fields))
@@ -4144,13 +4162,14 @@ def validate_combined_output(
         raise _InvalidAnalysisValues({path: f"{location} 超出允许的值"})
     if kind == "object":
         properties = schema["properties"]
-        missing = [key for key in schema["required"] if key not in value and key != "essay_tasks"]
+        supplements = {"essay_tasks", BEYOND_VOLUME_FIELD}
+        missing = [key for key in schema["required"] if key not in value and key not in supplements]
         extra = [key for key in value if key not in properties]
         if missing or extra:
             raise _AnalysisFieldsMismatch(path, missing, extra)
         for key, content in value.items():
-            # This supplement is accepted part by part after the paid mathematics result.
-            if key == "essay_tasks":
+            # Supplements are checked separately so they cannot trigger a paid retry.
+            if key in supplements:
                 continue
             validate_combined_output(content, properties[key], definitions=definitions, path=f"{path}.{key}" if path else key)
     elif kind == "array":
@@ -4618,6 +4637,13 @@ def receive_analysis_results(
                 classification_pending = None
                 if not compact:
                     properties = schema["properties"]
+                    previous = repair.get("previous_result") or {}
+                    retained_progress = {}
+                    if BEYOND_VOLUME_FIELD in previous and BEYOND_VOLUME_FIELD not in properties:
+                        # A scoped repair checks the new output contract and
+                        # carries forward the report already returned in step A.
+                        retained_progress[BEYOND_VOLUME_FIELD] = previous[BEYOND_VOLUME_FIELD]
+                        raw_item = {key: value for key, value in raw_item.items() if key != BEYOND_VOLUME_FIELD}
                     if "result_answer" in properties:
                         raw_item = _normalize_exam_result_alias(raw_item, choice="accepted_forms" not in properties)
                     if (question is not None and question.exam_source_type is not None and not repair
@@ -4630,6 +4656,8 @@ def receive_analysis_results(
                         validate_combined_output(raw_item, schema, definitions=definitions, path="")
                     if question is not None and "result_answer" in properties:
                         raw_item = _expand_exam_result(raw_item, question)
+                    if retained_progress:
+                        raw_item = {**raw_item, **retained_progress}
                 normalized = [_materialize_combined_result(
                     raw_item, question, classification_pending=classification_pending,
                 )]

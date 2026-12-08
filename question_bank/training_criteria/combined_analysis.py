@@ -22,6 +22,7 @@ from question_bank.parsers.type_detector import (
 )
 from question_bank.question_types import is_type_key
 from question_bank.services.ai_tagging_service import converge_tag_analysis
+from question_bank.services.question_progress import BEYOND_VOLUME_FIELD, normalize_beyond_volume
 from question_bank.solution_evidence.contracts import (
     CoreResolution,
     FineTermResolver,
@@ -200,6 +201,7 @@ class DeferredCombinedAnalysisItem:
     reused_from_question_id: int | None = None
     question_type_labels: Mapping[str, Any] | None = None
     essay_tasks: tuple[Mapping[str, Any], ...] = ()
+    beyond_volume_solution: Mapping[str, Any] | None = None
     _checkpoint_resolver: FineTermResolver | None = field(default=None, repr=False, compare=False)
     _checkpoint_data: Mapping[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -521,6 +523,9 @@ class DeferredCombinedAnalysisItem:
         if self.essay_tasks:
             payload["schema_version"] = "deferred-combined-analysis-item-v10"
             payload["essay_tasks"] = list(self.essay_tasks)
+        if self.beyond_volume_solution is not None:
+            payload["schema_version"] = "deferred-combined-analysis-item-v11"
+            payload[BEYOND_VOLUME_FIELD] = dict(self.beyond_volume_solution) or None
         return {**payload, "content_hash": canonical_hash(payload)}
 
     def to_checkpoint_dict(self) -> Mapping[str, Any]:
@@ -595,10 +600,11 @@ class DeferredCombinedAnalysisItem:
                 raise ValueError(
                     "deferred analysis item fields do not match the contract"
                 )
-        elif version == "deferred-combined-analysis-item-v10":
-            required = common_keys | {"taxonomy_audit", "reference_assessment", "reference_assessment_reason", "essay_tasks"}
+        elif version in {"deferred-combined-analysis-item-v10", "deferred-combined-analysis-item-v11"}:
+            required = common_keys | {"taxonomy_audit", "reference_assessment", "reference_assessment_reason"}
+            required.add(BEYOND_VOLUME_FIELD if version.endswith("-v11") else "essay_tasks")
             optional = {"part_assessments", "question_type_suggestion", "reused_from_question_id",
-                        "question_type_labels", "reference_process_notes"}
+                        "question_type_labels", "reference_process_notes", "essay_tasks"}
             if not required <= set(payload) <= required | optional:
                 raise ValueError("deferred analysis item fields do not match the contract")
         elif version in {"deferred-combined-analysis-item-v7", "deferred-combined-analysis-item-v8", "deferred-combined-analysis-item-v9"}:
@@ -671,6 +677,8 @@ class DeferredCombinedAnalysisItem:
             reference_assessment=str(payload.get("reference_assessment") or "insufficient") if not version.endswith("-v2") else "insufficient",
             reference_assessment_reason=str(payload.get("reference_assessment_reason") or "") if not version.endswith("-v2") else "",
             essay_tasks=tuple(payload.get("essay_tasks", ())),
+            beyond_volume_solution=(normalize_beyond_volume(payload[BEYOND_VOLUME_FIELD])
+                                    if BEYOND_VOLUME_FIELD in payload else None),
             model_name=str(payload.get("model_name") or ""),
             question_type_suggestion=(
                 dict(payload["question_type_suggestion"])
@@ -2042,6 +2050,10 @@ class DeferredCombinedQuestionAnalysisModule:
         if pending_fields:
             taxonomy_audit["status"] = "needs_review"
             taxonomy_audit["classification_pending_fields"] = pending_fields
+        progress_report = (normalize_beyond_volume(raw[BEYOND_VOLUME_FIELD], source_volume_id=curriculum_volume_id)
+                           if BEYOND_VOLUME_FIELD in raw else None)
+        if progress_report is None and preserved_item is not None:
+            progress_report = preserved_item.beyond_volume_solution
         return DeferredCombinedAnalysisItem(
             source_question_ref=source.source_question_ref,
             analysis_question_id=question.question_id,
@@ -2059,6 +2071,7 @@ class DeferredCombinedQuestionAnalysisModule:
             essay_tasks=tuple(r for r in raw.get("essay_tasks", []) if isinstance(r, Mapping))
                         if isinstance(raw.get("essay_tasks"), list) else (),
             question_type_labels=(raw.get("question_type_labels") if question.taxonomy_contract.get("question_type_mode") is True else None),
+            beyond_volume_solution=progress_report,
             model_name=model_name,
             operation_id=operation_id,
         )
@@ -2566,6 +2579,7 @@ class DeferredCombinedProjectionWriter:
                 model_name=item.model_name,
                 operation_id=item.operation_id,
                 **({"classification_pending_fields": pending_fields} if pending_fields else {}),
+                **({BEYOND_VOLUME_FIELD: item.beyond_volume_solution} if item.beyond_volume_solution is not None else {}),
             )
         except TaxonomyProjectionReviewRequired:
             tag_status = "needs_taxonomy_review"
@@ -2733,7 +2747,9 @@ class DeferredCombinedProjectionWriter:
             with self._write_phase():
                 self.tag_writer.write(question, item.tag_analysis, model_name=item.model_name,
                                       operation_id=item.operation_id,
-                                      **({"classification_pending_fields": pending_fields} if pending_fields else {}))
+                                      **({"classification_pending_fields": pending_fields} if pending_fields else {}),
+                                      **({BEYOND_VOLUME_FIELD: item.beyond_volume_solution}
+                                         if item.beyond_volume_solution is not None else {}))
                 # 标签替换会清除非手工子类，按已订正的作答形式补写。
                 if accepted_type_suggestion is not None and accepted_type_suggestion.essay_subtype is not None:
                     self.question_type_writer.apply(

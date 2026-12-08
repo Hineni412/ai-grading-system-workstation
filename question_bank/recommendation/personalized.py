@@ -55,6 +55,7 @@ from question_bank.services.question_identity import (
     same_question_ids,
     stored_exact_keys,
 )
+from question_bank.services.question_progress import progress_volume_order
 from question_bank.services.similarity_service import strip_leading_score
 from question_bank.stored_json import (
     encode_stored_json,
@@ -357,9 +358,16 @@ def _single_chapter(config):
     return None
 
 
+def _progress_volume_order(config: PersonalizedRecommendationConfig) -> int | None:
+    return progress_volume_order(config.teaching_progress_chapter_id or config.curriculum_volume_id)
+
+
 def _question_scope_allowed(candidate: Mapping[str, Any], config: PersonalizedRecommendationConfig,
                             allowed_keys: frozenset[str] | None,
                             resolver: CurrentKnowledgeResolver | None = None) -> bool:
+    progress_order = _progress_volume_order(config)
+    if progress_order and candidate.get("effective_min_volume_order", 1) > progress_order:
+        return False
     required = set(candidate.get("required_keys", candidate["stable_keys"]))
     facets = candidate.get("target_facets", ())
     context_keys = {key for part in facets for key in part.get("topic_keys", ())}
@@ -4034,7 +4042,7 @@ class PersonalizedRecommendationModule:
                 # Exact/secondary hits survive without a text comparison.
                 # Nearby-section hits need the same stem threshold as matching.
                 direct_keys = set(candidate_config.target_keys) | set(source_secondary_keys)
-                nearby_ids = [qid for qid, deferred, keys, _ in selected
+                nearby_ids = [qid for qid, deferred, keys, _, _ in selected
                               if not deferred and not direct_keys.intersection(keys)]
                 near_matches = set()
                 if nearby_ids:
@@ -4049,8 +4057,8 @@ class PersonalizedRecommendationModule:
                                     if secondary or any(compare_stems(source, str(text or ""))
                                                         >= TYPE_NEAR_MATCH_SIMILARITY for source in source_texts)}
                 # Retain the original representative and candidate order.
-                selected = [(qid, deferred, keys, source) for qid, deferred, keys, source in selected
-                            if deferred or direct_keys.intersection(keys) or qid in near_matches]
+                selected = [entry for entry in selected
+                            if entry[1] or direct_keys.intersection(entry[2]) or entry[0] in near_matches]
             if (candidate_config is not None and candidate_config.purpose == "handout"
                     and candidate_config.paper_mode == "individual" and candidate_config.max_unmeasured_questions
                     and candidate_config.curriculum_volume_id):
@@ -4062,18 +4070,19 @@ class PersonalizedRecommendationModule:
                     titles = [title for title in titles if title]
                     if titles:
                         source_paper_groups.update(dict.fromkeys(titles, titles[0]))
-        readable = [qid for qid, deferred, _, _ in selected if not deferred]
+        readable = [qid for qid, deferred, _, _, _ in selected if not deferred]
         if readable:
             candidates, relations, _ = self._load_candidate_materials(
                 question_ids=readable, include_relations=include_relations)
         else:
             candidates, relations = (), self._candidate_relations() if include_relations else ()
         by_id = {item["question_id"]: item for item in candidates}
-        if candidate_config is not None:
-            for qid, _, _, source in selected:
-                item = by_id.get(qid)
-                if item is None:
-                    continue
+        for qid, _, _, source, floor in selected:
+            item = by_id.get(qid)
+            if item is None:
+                continue
+            item["effective_min_volume_order"] = floor
+            if candidate_config is not None:
                 item["training_target_keys"] = sorted(training_keys(
                     item["stable_keys"], self.current_knowledge, candidate_config.curriculum_volume_id))
                 if qid in core_scope_keys:
@@ -4086,7 +4095,7 @@ class PersonalizedRecommendationModule:
         # Excluded originals need only their identity for the existing warning
         # counts. They cannot enter matching, printing or per-paper selection.
         result = tuple({"question_id": qid, "difficulty": None, "stable_keys": keys} if deferred else by_id[qid]
-                       for qid, deferred, keys, _ in selected if deferred or qid in by_id)
+                       for qid, deferred, keys, _, _ in selected if deferred or qid in by_id)
         return result, relations, ""
 
     def _candidate_relations(self) -> tuple:

@@ -266,9 +266,14 @@ def _render_answer_body(
     missing_images = _unembedded_image_paths(resolved_all_paths, embedded_paths)
 
     if not appended:
+        answer_text = str(question.get("answer_text") or "")
+        if strip_answer_echo:
+            answer_text = _strip_plain_answer_echo(
+                question, rich_content, answer_text, data_root, removed_images,
+            )
         _add_text_and_images(
             document,
-            question.get("answer_text") or "暂无答案",
+            answer_text or "暂无答案",
             strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
             config=config,
             question_id=f"question-{int(question['id'])}-answer",
@@ -776,6 +781,20 @@ def _rich_blocks(rich_content: dict[str, object] | None, key: str) -> list[dict[
                 continue
         result.append(block)
     return result
+
+
+def _strip_plain_answer_echo(
+    question, rich_content, answer_text: str, data_root: Path, removed_images: set[str],
+) -> str:
+    question_blocks = _rich_blocks(rich_content, "question_blocks") or [
+        {"text": line} for line in str(question.get("question_text") or "").splitlines()
+    ]
+    answer_blocks = [{"text": line} for line in answer_text.strip().splitlines()]
+    retained = strip_answer_question_echo(
+        question_blocks, answer_blocks, data_root=data_root, removed_image_paths=removed_images,
+        require_complete_question=True,
+    )
+    return "\n".join(str(block["text"]) for block in retained)
 
 
 def _separate_inline_subquestions(paragraph) -> bool:

@@ -195,6 +195,25 @@ export interface EssayPart {
 }
 export interface EssayCatalog { groups: Record<string, string[]>; tools: string[]; objects: string[] }
 
+export interface QuestionTeachingProgress {
+  effective_min_volume_id: string
+  effective_min_volume_label: string
+  effective_min_volume_order: number
+  source: 'teacher' | 'ai' | 'local' | null
+  evidence: string[]
+  released: boolean
+}
+
+export const teachingProgressSourceLabels = {
+  teacher: '教师设定',
+  ai: 'AI 标注',
+  local: '本地检测',
+}
+
+export type QuestionTeachingProgressChange =
+  | { mode: 'set'; min_volume_id: string }
+  | { mode: 'release' | 'auto' }
+
 export interface QuestionBankListItem {
   essay_summary?: { title: string; matches: Record<string, string[]> }
   exam_reference?: ExamAssessment
@@ -239,6 +258,7 @@ export interface QuestionBankListItem {
   diagnostic_skills?: { stable_key: string; display_name: string }[]
   skill_hits?: { point_id: string; point_label: string }[]
   exam_frequency?: { midterm: number | null; final: number | null } | null
+  teaching_progress?: QuestionTeachingProgress
 }
 
 export interface QuestionBankListResponse {
@@ -796,7 +816,7 @@ function hasExactQuestionKeys(value: Record<string, unknown>, keys: readonly str
     Array.isArray(part.tasks) && part.tasks.every(task => isRecord(task) &&
       ['kind', 'tool', 'object', 'basis'].every(key => typeof task[key] === 'string') && typeof task.grid === 'boolean' && typeof task.application === 'boolean')))) return false
   const base = Object.fromEntries(Object.entries(value).filter(([key]) =>
-    !['essay_summary', 'essay_parts', 'duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'diagnostic_skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference'].includes(key)))
+    !['essay_summary', 'essay_parts', 'duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'diagnostic_skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference', 'teaching_progress'].includes(key)))
   return hasExactKeys(base, keys)
 }
 
@@ -849,9 +869,23 @@ function isQuestionLabelSummary(value: unknown): boolean {
     && Array.isArray(value.knowledge_points) && value.knowledge_points.every(ref)
 }
 
+function isTeachingProgress(value: unknown): value is QuestionTeachingProgress {
+  return isRecord(value) && hasExactKeys(value, [
+    'effective_min_volume_id', 'effective_min_volume_label', 'effective_min_volume_order',
+    'source', 'evidence', 'released',
+  ])
+    && typeof value.effective_min_volume_id === 'string'
+    && typeof value.effective_min_volume_label === 'string'
+    && isPositiveInteger(value.effective_min_volume_order) && value.effective_min_volume_order <= 6
+    && (value.source === null || value.source === 'teacher' || value.source === 'ai' || value.source === 'local')
+    && isStringArray(value.evidence)
+    && typeof value.released === 'boolean'
+}
+
 function hasQuestionBankListFields(value: Record<string, unknown>): boolean {
   return (
     (value.exam_reference === undefined || isExamAssessment(value.exam_reference)) &&
+    (value.teaching_progress === undefined || isTeachingProgress(value.teaching_progress)) &&
     (value.labels === undefined || isQuestionLabelSummary(value.labels)) &&
     (value.evidence_point_count === undefined || isNonnegativeInteger(value.evidence_point_count)) &&
     (value.duplicate_members === undefined || (Array.isArray(value.duplicate_members) && value.duplicate_members.every(member => isRecord(member) && hasExactKeys(member, ['id', 'paper_id', 'question_number', 'paper_title']) && isPositiveInteger(member.id) && isNullableInteger(member.paper_id) && typeof member.question_number === 'string' && isNullableString(member.paper_title)))) &&
@@ -3072,6 +3106,19 @@ export const questionBankApi = {
     return apiClient.request(`/api/question-bank/questions/${questionId}`, {
       decode: decodeQuestionDetailResponse,
       signal,
+    })
+  },
+
+  setTeachingProgress(
+    questionId: number,
+    expectedRevision: string,
+    change: QuestionTeachingProgressChange,
+  ): Promise<QuestionBankDetail> {
+    if (!isPositiveInteger(questionId)) throw new Error('Invalid question id')
+    return apiClient.request(`/api/question-bank/questions/${questionId}/teaching-progress`, {
+      method: 'PUT',
+      body: { expected_revision: expectedRevision, ...change },
+      decode: decodeQuestionDetailResponse,
     })
   },
 

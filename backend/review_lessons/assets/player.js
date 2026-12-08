@@ -33,313 +33,318 @@
     });
   }
 
-  function resolveAssets(root, card, deckAssets) {
+  function enhance(root, assets) {
     root.querySelectorAll("img[data-lesson-asset]").forEach(function (image) {
-      var key = image.dataset.lessonAsset;
-      var uri = (card.assets && card.assets[key]) || (deckAssets && deckAssets[key]);
-      if (uri) image.src = uri;
+      var uri = assets[image.dataset.lessonAsset];
+      if (uri && image.getAttribute("src") !== uri) image.src = uri;
     });
+    renderMath(root);
   }
 
-  function isPlayable(card) {
-    return card.arranged && card.tier !== "不讲" && card.items.some(DOM.hasPart);
+  function drawing(frame, dock) {
+    var surface = DOM.el("canvas", "lp-ink");
+    surface.setAttribute("aria-hidden", "true");
+    frame.append(surface);
+    var context = surface.getContext("2d");
+    var panel = DOM.el("div", "lp-pen-panel");
+    panel.hidden = true;
+    var strokes = [];
+    var current = null;
+    var mode = null;
+    var pen = DOM.button("画笔", function () {
+      panel.hidden = !panel.hidden;
+      pen.setAttribute("aria-expanded", String(!panel.hidden));
+      if (panel.hidden) select(null);
+    });
+    pen.setAttribute("aria-expanded", "false");
+    var brushes = [
+      { id: "red", label: "红笔", color: "#c92432", width: 3 },
+      { id: "blue", label: "蓝笔", color: "#154fb3", width: 3 },
+      { id: "highlight", label: "荧光笔", color: "#edb000", width: 20, alpha: .28 },
+      { id: "erase", label: "橡皮", color: "#000", width: 28, erase: true }
+    ];
+    var tools = brushes.map(function (brush) {
+      var control = DOM.button(brush.label, function () { select(mode === brush ? null : brush); });
+      control.setAttribute("aria-pressed", "false");
+      panel.append(control);
+      return control;
+    });
+    panel.append(DOM.button("清屏", clear));
+    dock.append(pen, panel);
+
+    function select(brush) {
+      current = null;
+      mode = brush;
+      surface.classList.toggle("lp-ink-active", !!mode);
+      tools.forEach(function (tool, index) {
+        tool.setAttribute("aria-pressed", String(brushes[index] === mode));
+      });
+    }
+
+    function clear() {
+      current = null;
+      strokes.length = 0;
+      paint();
+    }
+
+    function paint() {
+      if (!context) return;
+      var width = surface.width;
+      var height = surface.height;
+      context.clearRect(0, 0, width, height);
+      var ratio = Math.min(window.devicePixelRatio || 1, 2);
+      strokes.forEach(function (stroke) {
+        var brush = stroke.brush;
+        context.globalCompositeOperation = brush.erase ? "destination-out" : "source-over";
+        context.globalAlpha = brush.alpha || 1;
+        context.lineCap = context.lineJoin = "round";
+        context.strokeStyle = brush.color;
+        context.lineWidth = brush.width * ratio;
+        context.beginPath();
+        var start = stroke.points[0];
+        context.moveTo(start[0] * width, start[1] * height);
+        if (stroke.points.length === 1) context.lineTo(start[0] * width + .1, start[1] * height);
+        stroke.points.slice(1).forEach(function (point) { context.lineTo(point[0] * width, point[1] * height); });
+        context.stroke();
+      });
+      context.globalAlpha = 1;
+      context.globalCompositeOperation = "source-over";
+    }
+
+    function point(event) {
+      var rect = surface.getBoundingClientRect();
+      return [(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height];
+    }
+
+    surface.addEventListener("pointerdown", function (event) {
+      if (!mode || current || event.button !== 0) return;
+      event.preventDefault();
+      current = { pointer: event.pointerId, brush: mode, points: [point(event)] };
+      strokes.push(current);
+      surface.setPointerCapture(event.pointerId);
+      paint();
+    });
+    surface.addEventListener("pointermove", function (event) {
+      if (!current || current.pointer !== event.pointerId) return;
+      event.preventDefault();
+      current.points.push(point(event));
+      paint();
+    });
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (type) {
+      surface.addEventListener(type, function (event) {
+        if (current && current.pointer === event.pointerId) current = null;
+      });
+    });
+    surface.addEventListener("wheel", function (event) {
+      if (mode) event.preventDefault();
+    }, { passive: false });
+    var observer = new ResizeObserver(function () {
+      var ratio = Math.min(window.devicePixelRatio || 1, 2);
+      var width = Math.max(1, Math.round(frame.clientWidth * ratio));
+      var height = Math.max(1, Math.round(frame.clientHeight * ratio));
+      if (surface.width === width && surface.height === height) return;
+      surface.width = width;
+      surface.height = height;
+      paint();
+    });
+    observer.observe(frame);
+    return { clear: clear, destroy: function () { observer.disconnect(); } };
   }
 
-  function button(label, action, cls) {
-    var node = DOM.el("button", cls || "lp-btn", label);
-    node.type = "button";
-    node.addEventListener("click", action);
-    return node;
-  }
-
-  function progressMeter(name) {
-    var label = DOM.el("span", "lp-meter-label");
-    var bar = DOM.el("progress", "lp-meter-bar");
-    bar.setAttribute("aria-label", name);
-    var meter = DOM.el("div", "lp-meter");
-    meter.append(label, bar);
-    return {
-      node: meter,
-      update: function (position, total, title) {
-        var count = position + " / " + total;
-        label.textContent = name + " " + count + (title ? " · " + title : "");
-        bar.max = Math.max(total, 1);
-        bar.value = position;
-        bar.setAttribute("aria-valuetext", count + (title ? "，" + title : ""));
-      },
-    };
+  function screensFor(deck, embedded) {
+    var screens = [];
+    if (!embedded && deck.opening) screens.push({ id: "opening", title: "考情与议程", opening: deck.opening });
+    deck.blocks.forEach(function (block) {
+      if (!embedded && block.kind !== "supplement") screens.push({ id: "b:" + block.id, title: block.title, block: block });
+      block.cards.forEach(function (cid) {
+        var card = deck.cards[cid];
+        screens.push({ id: "c:" + cid, title: "第 " + card.label + " 题", topic: block.title, card: card });
+      });
+    });
+    if (!embedded && deck.recap) screens.push({ id: "recap", title: "收尾复盘", recap: deck.recap });
+    return screens;
   }
 
   function mount(root, deck, opts) {
     opts = opts || {};
-    var state = { screens: [], index: 0, stages: [], step: 0, modules: 0, questions: 0 };
-
-    var progress = DOM.el("div", "lp-lesson-progress");
-    var moduleMeter = progressMeter(opts.view === "paper" ? "卷面分段" : "知识模块");
-    var questionMeter = progressMeter("全课题目");
-    progress.append(moduleMeter.node, questionMeter.node);
-    var stage = DOM.el("div", "lp-stage-area");
-    var foot = DOM.el("div", "lp-foot");
-    var stepMeter = progressMeter("本题");
-    foot.append(button("‹ 上一步", prev), button("下一步 ›", next), stepMeter.node,
-      button("重置", render), button("上一题", prevScreen), button("下一题", nextScreen),
-      button("目录", outline), button("全屏", fullscreen));
-    var toast = DOM.el("div", "lp-toast");
-    toast.setAttribute("role", "status");
+    var embedded = opts.mode === "embedded";
+    var screens = screensFor(deck, embedded);
+    var initial = screens.findIndex(function (screen) { return screen.id === opts.initialId; });
+    var index = Math.max(initial, 0);
+    var beat = 0;
+    var stage = DOM.el("main", "lp-stage-area");
+    var frame = DOM.el("div", "lp-frame");
+    frame.append(stage);
+    var progress = DOM.el("span", "lp-progress");
+    progress.setAttribute("aria-live", "polite");
+    var foot = DOM.el("footer", "lp-foot");
+    var dock = DOM.el("div", "lp-dock");
+    var backward = DOM.button("‹ 上一步", function () { move(-1); root.focus({ preventScroll: true }); });
+    var forward = DOM.button("下一步 ›", function () { move(1); root.focus({ preventScroll: true }); });
+    var contents = DOM.button("目录", showDirectory);
+    var variant = DOM.button("当堂变式题", showVariant);
+    contents.setAttribute("aria-expanded", "false");
+    variant.setAttribute("aria-expanded", "false");
+    if (embedded) contents.hidden = true;
+    foot.append(backward, forward, progress, dock);
+    if (!embedded) dock.append(contents);
+    dock.append(variant);
+    var ink = embedded ? null : drawing(frame, dock);
+    if (!embedded) dock.append(DOM.button("全屏", fullscreen));
     root.classList.add("lp-root");
     root.tabIndex = -1;
-    root.replaceChildren(progress, stage, foot, toast);
+    root.replaceChildren(frame, foot);
 
-    var toastTimer;
-    function hint(text) {
-      toast.textContent = text;
-      toast.classList.add("lp-toast-on");
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(function () { toast.classList.remove("lp-toast-on"); }, 2200);
-    }
+    var directory = null;
+    var variation = null;
 
-    function buildScreens() {
-      var screens = [];
-      var modules = 0;
-      var questions = 0;
-      var embedded = opts.mode === "embedded";
-      var view = opts.view === "paper" ? "paper" : "chapter";
-      (deck.views[view] || []).forEach(function (entry) {
-        var cards = entry.cards.map(function (id) { return deck.cards[id]; }).filter(Boolean);
-        var arranged = cards.filter(isPlayable);
-        var visible = embedded ? cards.filter(function (card) { return card.tier !== "不讲"; }) : arranged;
-        if (!visible.length) return;
-        if (arranged.length) modules += 1;
-        screens.push({ id: "b:" + entry.id, entry: entry, arranged: arranged,
-          title: entry.title, module: modules, question: questions });
-        visible.forEach(function (card) {
-          var active = isPlayable(card);
-          if (active) questions += 1;
-          screens.push({ id: "c:" + card.id, entry: entry, card: card, unarranged: !active,
-            title: "第 " + card.label + " 题", module: modules, question: questions });
-        });
-      });
-      state.modules = modules;
-      state.questions = questions;
-      return screens;
-    }
-
-    function drawProgress() {
-      var screen = state.screens[state.index];
-      moduleMeter.update(screen ? screen.module : 0, state.modules, screen && screen.entry.title);
-      questionMeter.update(screen ? screen.question : 0, state.questions,
-                           screen && screen.card && !screen.unarranged ? screen.title : "");
-      stepMeter.node.hidden = !screen || !screen.card || !state.stages.length;
-      if (!stepMeter.node.hidden) stepMeter.update(state.step, state.stages.length);
-    }
+    function enhanceStage(node) { enhance(node, deck.assets); }
 
     function render() {
-      var screen = state.screens[state.index];
-      state.stages = [];
-      state.step = 0;
-      if (!screen) {
-        stage.replaceChildren(DOM.el("p", "lp-empty", "暂无安排的讲评题目"));
-      } else if (screen.card) {
-        var built = DOM.buildCardScreen(screen.card, screen.unarranged);
-        state.stages = DOM.cardStages(screen.card, opts.studentName);
-        built.reveal.append.apply(built.reveal, state.stages);
-        stage.replaceChildren(built.el);
-        resolveAssets(stage, screen.card, deck.assets);
-        renderMath(stage.querySelector(".lp-stem"));
-      } else {
-        stage.replaceChildren(DOM.buildBlockScreen(screen.entry, screen.arranged, show));
-      }
-      drawProgress();
+      dismissDirectory();
+      dismissVariant();
+      var screen = screens[index];
+      var card = screen && screen.card;
+      var beats = card ? DOM.beats(card) : [];
+      if (!screen) stage.replaceChildren(DOM.el("p", "lp-empty", "暂无安排的讲评题目"));
+      else if (card) {
+        stage.replaceChildren(DOM.cardScreen(card, screen.topic, beat, enhanceStage));
+        enhanceStage(stage);
+      } else if (screen.block) stage.replaceChildren(DOM.blockScreen(screen.block, deck.cards, show));
+      else stage.replaceChildren(DOM.overview(deck, screen.opening || screen.recap, !!screen.opening));
+      progress.textContent = screen ? [screen.title, beats.length ? (beat + 1) + "/" + beats.length + " 拍" : "",
+        embedded ? "" : (index + 1) + "/" + screens.length + " 屏"].filter(Boolean).join(" · ") : "";
+      backward.disabled = index === 0 && beat === 0;
+      forward.disabled = !screen || (index === screens.length - 1 && beat >= Math.max(0, beats.length - 1));
+      variant.hidden = !card || !card.variants.length || beat !== beats.length - 1;
       if (screen && opts.onShow) opts.onShow(screen.id);
     }
 
+    function setScreen(position, lastBeat) {
+      if (position < 0 || position >= screens.length) return;
+      if (position !== index && ink) ink.clear();
+      index = position;
+      var card = screens[index].card;
+      beat = lastBeat && card ? DOM.beats(card).length - 1 : 0;
+      render();
+    }
+
     function show(id) {
-      var index = state.screens.findIndex(function (screen) { return screen.id === id; });
-      if (index >= 0 && index !== state.index) {
-        state.index = index;
+      var position = screens.findIndex(function (screen) { return screen.id === id; });
+      setScreen(position, false);
+    }
+
+    function move(direction) {
+      var screen = screens[index];
+      var beats = screen && screen.card ? DOM.beats(screen.card).length : 0;
+      if (beat + direction >= 0 && beat + direction < beats) {
+        beat += direction;
         render();
-      }
+      } else setScreen(index + direction, direction < 0);
+    }
+    function dismissDirectory() {
+      if (!directory) return;
+      directory.remove();
+      directory = null;
+      contents.setAttribute("aria-expanded", "false");
     }
 
-    function nextScreen() {
-      if (state.index >= state.screens.length - 1) { hint("已经是最后一屏"); return; }
-      state.index += 1;
-      render();
-    }
-
-    function prevScreen() {
-      if (state.index <= 0) { hint("已经是第一屏"); return; }
-      state.index -= 1;
-      render();
-    }
-
-    function reveal(section) {
-      section.hidden = false;
-      if (!section.dataset.rendered) {
-        renderMath(section);
-        section.dataset.rendered = "true";
-      }
-      state.step += 1;
-    }
-
-    function next() {
-      if (!state.stages.length) { nextScreen(); return; }
-      if (state.step >= state.stages.length) {
-        hint("本题已全部展开，按 PageDown 进入下一题");
-        return;
-      }
-      var section = state.stages[state.step];
-      reveal(section);
-      drawProgress();
-      requestAnimationFrame(function () {
-        var pane = section.parentElement;
-        if (!pane || !section.isConnected || section.hidden) return;
-        pane.scrollTo({ top: pane.scrollTop + section.getBoundingClientRect().top
-                        - pane.getBoundingClientRect().top - 16, behavior: "auto" });
+    function showDirectory() {
+      if (directory) { dismissDirectory(); return; }
+      dismissVariant();
+      directory = DOM.el("nav", "lp-directory");
+      directory.setAttribute("aria-label", "讲评目录");
+      var heading = DOM.el("div", "lp-panel-head");
+      heading.append(DOM.el("h2", "", "讲评目录"), DOM.button("关闭", function () {
+        dismissDirectory();
+        contents.focus();
+      }));
+      var list = DOM.el("div", "lp-directory-list");
+      var active;
+      screens.forEach(function (screen, position) {
+        var row = DOM.button(screen.title, function () {
+          setScreen(position, false);
+          root.focus({ preventScroll: true });
+        });
+        if (position === index) {
+          row.setAttribute("aria-current", "step");
+          active = row;
+        }
+        list.append(row);
       });
+      directory.append(heading, list);
+      root.append(directory);
+      contents.setAttribute("aria-expanded", "true");
+      if (active) active.focus();
     }
 
-    function prev() {
-      if (state.step <= 0) return;
-      state.step -= 1;
-      var section = state.stages[state.step];
-      section.querySelectorAll("details[open]").forEach(function (details) { details.open = false; });
-      section.hidden = true;
-      drawProgress();
+    function dismissVariant() {
+      if (!variation) return;
+      variation.remove();
+      variation = null;
+      variant.setAttribute("aria-expanded", "false");
     }
 
-    var overlay = null;
-    var previousFocus = null;
-    function closeOverlay() {
-      if (!overlay) return;
-      overlay.remove();
-      overlay = null;
-      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
-      previousFocus = null;
-    }
-
-    function openOverlay(box) {
-      closeOverlay();
-      previousFocus = document.activeElement;
-      overlay = DOM.el("div", "lp-overlay");
-      box.setAttribute("role", "dialog");
-      box.setAttribute("aria-modal", "true");
-      overlay.appendChild(box);
-      overlay.addEventListener("click", function (event) {
-        if (event.target === overlay) closeOverlay();
-      });
-      root.appendChild(overlay);
-      var first = box.querySelector("[aria-current]") || box.querySelector("button");
-      if (first) first.focus();
-    }
-
-    function outline() {
-      var box = DOM.el("div", "lp-outline");
-      box.setAttribute("aria-label", "本课目录");
-      var heading = DOM.el("div", "lp-outline-head");
-      heading.append(DOM.el("h2", "", "本课目录"), button("关闭", closeOverlay));
-      box.appendChild(heading);
-      state.screens.forEach(function (screen, index) {
-        var row = button(screen.title, function () {
-          show(screen.id);
-          closeOverlay();
-        }, "lp-outline-row " + (screen.card ? "lp-outline-question" : "lp-outline-module"));
-        if (index === state.index) row.setAttribute("aria-current", "true");
-        box.appendChild(row);
-      });
-      openOverlay(box);
-    }
-
-    function zoom(image) {
-      var box = DOM.el("div", "lp-zoom");
-      box.setAttribute("aria-label", "放大查看图片");
-      var large = DOM.el("img", "lp-zoom-img");
-      large.src = image.src;
-      large.alt = image.alt;
-      var actions = DOM.el("div", "lp-zoom-bar");
-      actions.appendChild(button("关闭", closeOverlay));
-      box.append(large, actions);
-      openOverlay(box);
+    function showVariant() {
+      if (variation) { dismissVariant(); return; }
+      dismissDirectory();
+      var card = screens[index] && screens[index].card;
+      if (!card || !card.variants.length) return;
+      variation = DOM.variationPanel(card.variants, function () {
+        dismissVariant();
+        variant.focus();
+      }, enhanceStage);
+      frame.append(variation);
+      variant.setAttribute("aria-expanded", "true");
+      variation.querySelector("button").focus();
     }
 
     function fullscreen() {
-      var request = document.fullscreenElement
-        ? document.exitFullscreen()
-        : root.requestFullscreen && root.requestFullscreen();
-      if (request && request.catch) {
-        request.catch(function () { hint("无法进入全屏，窗口模式继续使用"); });
-      }
+      if (document.fullscreenElement === root) void document.exitFullscreen().catch(function () {});
+      else if (root.requestFullscreen) void root.requestFullscreen().catch(function () {});
     }
 
-    stage.addEventListener("click", function (event) {
-      var thumb = event.target.closest(".lp-thumb-button");
-      var image = thumb ? thumb.querySelector("img")
-        : event.target.closest(".lp-stem img, .lp-answer img");
-      if (image && image.complete && image.naturalWidth) zoom(image);
-    });
-
     function onKey(event) {
-      if (opts.mode === "embedded" && !root.contains(document.activeElement)) return;
       var stack = window.__lpStack || [];
-      if (stack[stack.length - 1] !== controller) return;
-      if (overlay) {
-        if (event.key === "Escape") { closeOverlay(); event.preventDefault(); }
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      var classroom = stack.findLast(function (player) { return player.classroom; });
+      if (classroom ? classroom !== controller : !root.contains(document.activeElement)) return;
+      if (event.key === "Escape" && (directory || variation)) {
+        var control = directory ? contents : variant;
+        dismissDirectory();
+        dismissVariant();
+        control.focus();
+        event.preventDefault();
+        event.stopPropagation();
         return;
       }
       var target = event.target;
       if (target.closest && target.closest("input, textarea, select, [contenteditable=true]")) return;
-      if ((event.key === " " || event.key === "Enter") &&
-          target.closest && target.closest("button, summary, a")) return;
+      if (event.key === " " && target.closest && target.closest("button, summary, a")) return;
       switch (event.key) {
-        case "ArrowRight": case " ": case "Enter": next(); event.preventDefault(); break;
-        case "ArrowLeft": case "Backspace": prev(); event.preventDefault(); break;
-        case "PageDown": nextScreen(); event.preventDefault(); break;
-        case "PageUp": prevScreen(); event.preventDefault(); break;
-        case "n": case "N": nextScreen(); break;
-        case "p": case "P": prevScreen(); break;
-        case "r": case "R": render(); break;
-        case "Home": state.index = 0; render(); break;
-        case "o": case "O": outline(); break;
-        case "f": case "F": fullscreen(); break;
+        case "ArrowRight": case " ": case "PageDown": move(1); break;
+        case "ArrowLeft": case "PageUp": move(-1); break;
+        case "Home": setScreen(0, false); break;
+        default: return;
       }
+      event.preventDefault();
     }
     document.addEventListener("keydown", onKey);
 
-    var observer = new ResizeObserver(function () {
-      root.classList.toggle("lp-compact", root.clientWidth > 0 && root.clientWidth < 1000);
-    });
-    observer.observe(root);
-
     var controller = {
+      classroom: !embedded,
       show: show,
-      refresh: function () {
-        var previous = state.screens[state.index];
-        var id = previous ? previous.id : opts.initialId;
-        var step = state.step;
-        var screens = buildScreens();
-        if (screens.length !== state.screens.length) closeOverlay();
-        state.screens = screens;
-        var index = state.screens.findIndex(function (screen) { return screen.id === id; });
-        state.index = Math.max(index, 0);
-        render();
-        if (index >= 0) {
-          state.stages.slice(0, step).forEach(reveal);
-          drawProgress();
-        }
-      },
       destroy: function () {
         document.removeEventListener("keydown", onKey);
-        clearTimeout(toastTimer);
-        observer.disconnect();
-        closeOverlay();
+        if (ink) ink.destroy();
         var stack = window.__lpStack;
-        var index = stack.indexOf(controller);
-        if (index >= 0) stack.splice(index, 1);
+        var position = stack.indexOf(controller);
+        if (position >= 0) stack.splice(position, 1);
         root.replaceChildren();
-      },
+      }
     };
     (window.__lpStack = window.__lpStack || []).push(controller);
-    controller.refresh();
+    render();
     return controller;
   }
 

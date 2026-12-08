@@ -45,6 +45,7 @@ from question_bank.services.rich_content_service import (
 from question_bank.solution_evidence.repository import (
     load_evidence_parts_for_tagging,
 )
+from question_bank.services.question_progress import BEYOND_VOLUME_FIELD, save_progress_floor_tag
 from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 from question_bank.training_criteria.analysis import (
     AnalysisProjection,
@@ -101,6 +102,7 @@ class ExistingTagProjectionWriter:
         model_name: str,
         operation_id: str,
         classification_pending_fields: Sequence[str] = (),
+        beyond_volume_solution: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
         analysis = TagAnalysis.from_dict(dict(payload))
         contract = question.taxonomy_snapshot
@@ -116,6 +118,12 @@ class ExistingTagProjectionWriter:
             allow_missing_ability=self.allow_classification_gaps,
         )
         if not is_auto_saveable_result(checked):
+            if beyond_volume_solution is not None:
+                with connect(self.write_service.db_path, data_root=self.write_service.data_root,
+                             external_connection=self.connection, projection_write_kind="materials") as connection:
+                    save_progress_floor_tag(
+                        connection, question.question_id, "ai", beyond_volume_solution, model_name=model_name,
+                    )
             reasons = "；".join(
                 str(note).strip()
                 for note in checked.quality_notes
@@ -174,6 +182,7 @@ class ExistingTagProjectionWriter:
             confidence=checked.analysis.confidence,
             taxonomy_governance=self.tagging_service.taxonomy_governance,
             fill_missing_only=self.fill_missing_only,
+            beyond_volume_solution=beyond_volume_solution,
         ):
             raise RuntimeError("tag projection could not be saved")
         if (self.allow_classification_gaps and not checked.analysis.ability_tags
@@ -531,6 +540,16 @@ class OpenAICombinedAnalysisGateway:
             scope = next(iter(repair_scopes))
             if scope in {('tag',), ('training_criteria',)}:
                 request_projection = scope[0]
+        archive = self.response_archive
+        include_beyond_volume = (self.deferred_links and request_projection == "both"
+                                 and not any(question.repair_context for question in batch.questions))
+        if include_beyond_volume and archive is not None:
+            previous = archive.load(operation_id, request_id)
+            if previous is not None and archive.state(previous) == "not_sent":
+                previous_schema = saved_analysis_output_schema(previous)
+                if previous_schema is not None:
+                    include_beyond_volume = any(
+                        BEYOND_VOLUME_FIELD in fields for fields in _result_properties(previous_schema))
         output_format = combined_response_format(
             request_projection,
             allowed_term_ids=allowed_ids,
@@ -538,6 +557,7 @@ class OpenAICombinedAnalysisGateway:
             include_type_labels=any(q.taxonomy_contract.get("question_type_mode") is True for q in batch.questions),
             type_only=request_projection == "tag" and set(batch.question_ids).issubset(self.type_only_question_ids),
             questions=batch.questions,
+            include_beyond_volume=include_beyond_volume,
         )
         request = {
             "text": {"format": output_format},
@@ -545,7 +565,6 @@ class OpenAICombinedAnalysisGateway:
                 batch, request_projection, output_format["schema"], deferred_links=self.deferred_links,
             ),
         }
-        archive = self.response_archive
         backfill_receipt = archive is not None and self.criterion_revisions is not None
         receipt_options = {"criterion_revisions": {
             str(qid): self.criterion_revisions[qid] for qid in batch.question_ids
@@ -1460,14 +1479,19 @@ def model_image_parts(question_id, images):
     return parts
 
 
+def _result_properties(output_schema: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    item_schema = output_schema["properties"]["results"]["items"]
+    return [option["properties"] for option in item_schema.get("anyOf", [item_schema])]
+
+
 def _combined_prompt(
     batch: PlannedAnalysisBatch,
     projection: AnalysisProjection,
     output_schema: Mapping[str, Any],
     *, deferred_links: bool = False,
 ) -> list[dict[str, Any]]:
-    item_schema = output_schema["properties"]["results"]["items"]
-    variants = [option["properties"] for option in item_schema.get("anyOf", [item_schema])]
+    variants = _result_properties(output_schema)
+    report_beyond_volume = any(BEYOND_VOLUME_FIELD in fields for fields in variants)
     regular_fields = [fields for fields in variants if "dependencies" not in fields]
     output_fields = next((fields for fields in regular_fields if "result_answer" not in fields),
                          regular_fields[0] if regular_fields else {})
@@ -1501,6 +1525,12 @@ def _combined_prompt(
         "validation_issues、allowed_changes、immutable_fields 和 previous_result；"
         "只修复已列出的问题，保留正确内容，按本次格式返回该范围的完整结果。"
     )
+    if report_beyond_volume:
+        instructions += (
+            "按 curriculum_volume_id 核对题干和所附参考答案。若解题必须用到后续学期知识，"
+            "或参考答案实际用了后续知识，在 beyond_volume_solution 填最早适用册别、超册概念和简短原因。"
+            "只判断实际使用的知识。未超册、只有设想中的超册另解或无法确认时填 null。"
+        )
     if dependency_choices:
         instructions += (
             "带 dependency_choices 的题只返回 question_id 和 dependencies。逐个检查列出的步骤在原解答中实际用到"
@@ -1676,6 +1706,8 @@ def _combined_prompt(
             questions.append({
                 "question_id": item.question_id, "source_result": item.clear_exam_result(),
                 "question": material, "reference_solution": dict(item.reference_solution),
+                **({"curriculum_volume_id": item.tagging_context.curriculum_volume_id}
+                   if report_beyond_volume else {}),
                 "candidate_contract": _prompt_candidate_contract(
                     item.taxonomy_contract, include_knowledge=False, include_tags=True,
                 ),

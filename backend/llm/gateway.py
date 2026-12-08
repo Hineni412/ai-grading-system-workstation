@@ -13,6 +13,7 @@ from .execution import (
     execution_snapshot_from_profile,
     get_default_execution_governors,
 )
+from .external_assistant import AssistantTasks, assistant_task_root, is_assistant_url
 from .structured_output import LLMResponseFormatError, parse_strict_json, response_contract_error, response_validator
 from .pacing import LLMPacerRegistry
 from .provider_catalog import profile_protocol, profile_provider
@@ -159,9 +160,14 @@ class LLMGateway:
         _record_attempt: Callable[[int], Callable[[], None] | None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> object:
-        host = safe_endpoint_host(getattr(client, "base_url", "")) or self.endpoint_host
+        base_url = getattr(client, "base_url", "")
+        external_assistant = is_assistant_url(base_url)
+        host = safe_endpoint_host(base_url) or self.endpoint_host
         provider = profile_provider(self.profile, host)
         protocol = profile_protocol(self.profile, provider)
+        if external_assistant:
+            provider = "custom"
+            protocol = LLMProtocol.CHAT if protocol == LLMProtocol.CHAT else LLMProtocol.RESPONSES
         kind = LLMRequestKind(request_kind)
         logical_request_id = str(
             uuid.uuid4() if request_id is None else request_id
@@ -170,9 +176,6 @@ class LLMGateway:
             logical_request_id if operation_id is None else operation_id
         )
         policy = policy_from_profile(kind, self.profile)
-        external_assistant = str(getattr(client, "base_url", "")).rstrip("/").startswith(
-            ("http://127.0.0.1:", "http://localhost:")
-        ) and str(getattr(client, "base_url", "")).rstrip("/").endswith("/assistant/v1")
         retry_limit = 2 if retry_timeouts_twice else policy.max_retries if allow_retry else 0
         if external_assistant:
             retry_limit = 0
@@ -206,10 +209,9 @@ class LLMGateway:
 
         path, payload = prepare_request(provider, protocol, model, prepared_kwargs)
         if external_assistant:
-            payload["extra_headers"] = {
-                **dict(payload.get("extra_headers") or {}),
-                "X-AI-Grading-Request-ID": logical_request_id,
-            }
+            payload.pop("extra_headers", None)
+            payload.pop("extra_query", None)
+            payload.update(payload.pop("extra_body", None) or {})
         stop_options = {"should_stop": should_stop} if should_stop is not None else {}
         for retry_index in range(retry_limit + 1):
             request_timeout_seconds = (min(2 * initial_timeout_seconds, REQUEST_TIMEOUT_MAX)
@@ -275,7 +277,12 @@ class LLMGateway:
                 raise
             try:
                 execution_permit.mark_sent()
-                response = send_request(client, protocol, path, payload, request_timeout_seconds)
+                if external_assistant:
+                    tasks = AssistantTasks(assistant_task_root(), wait_seconds=request_timeout_seconds)
+                    task_id = tasks.prepare("chat" if protocol == LLMProtocol.CHAT else "responses", payload, logical_request_id)
+                    response = tasks.wait(task_id, should_stop=should_stop)
+                else:
+                    response = send_request(client, protocol, path, payload, request_timeout_seconds)
             except Exception as exc:
                 try:
                     category = classify_llm_error(exc, include_http_520=retry_server_errors)
@@ -472,12 +479,15 @@ class LLMGateway:
         try:
             normalized_usage = usage_fields(response)
             diagnostics = response_diagnostics(response)
+            usage = response.get("usage") if isinstance(response, Mapping) else getattr(response, "usage", None)
             event = LLMUsageEvent(
                 request_id=request_id,
                 attempt=attempt,
                 request_kind=request_kind.value,
                 protocol=protocol.value,
                 model=str(model),
+                actual_model_used=actual_model_label(response, model),
+                usage_reported=usage is not None,
                 latency_ms=latency_ms,
                 success=True,
                 compatibility_fallback=compatibility_fallback,

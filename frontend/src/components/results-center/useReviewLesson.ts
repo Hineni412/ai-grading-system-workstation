@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import {
   reviewLessonsApi as api, extractPlan,
-  type LessonDeck, type LessonDraft, type LessonState,
+  type LessonBlock, type LessonCard, type LessonDeck, type LessonDraft, type LessonState, type LessonView,
 } from '../../api/review-lessons'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { registerReviewLessonSave } from '../../composables/useSessionSwitch'
@@ -12,17 +12,46 @@ export interface ReviewLessonProps { sessionId: number; className: string; focus
 const TIERS = ['精讲', '略讲', '不讲'] as const
 function message(error: unknown) { return error instanceof ApiError || error instanceof Error ? error.message : '操作未完成，请保留当前编辑并重试。' }
 
+function isArranged(card: LessonCard) {
+  return card.arranged && card.tier !== '不讲' && card.items.some(item => item.parts.some(part => part.included))
+}
+
+function themeBlocks(deck: LessonDeck): LessonBlock[] {
+  const remaining = new Set(deck.theme_order.filter(id => isArranged(deck.cards[id]!)))
+  const topics = new Map<string, { title: string; kind: string; ids: Set<string> }>()
+  for (const id of remaining) {
+    for (const item of deck.cards[id]!.items.filter(i => i.parts.some(p => p.included))) {
+      for (const topic of item.topics ?? []) {
+        const group = topics.get(topic.key) ?? { ...topic, ids: new Set<string>() }
+        group.ids.add(id)
+        topics.set(topic.key, group)
+      }
+    }
+  }
+  const blocks: LessonBlock[] = []
+  const assigned = new Set<string>()
+  const ranked = [...topics].sort(([, a], [, b]) =>
+    Number(a.kind !== 'cause') - Number(b.kind !== 'cause') || b.ids.size - a.ids.size)
+  for (const [id, group] of ranked) {
+    const cards = [...group.ids].filter(cid => remaining.has(cid))
+    if (cards.length < 2) continue
+    blocks.push({ id, title: group.title, cards, volume: '', rate: null, kind: 'block' })
+    for (const cid of cards) { remaining.delete(cid); assigned.add(cid) }
+  }
+  const cards = deck.theme_order.filter(cid => !assigned.has(cid))
+  if (cards.length) blocks.push({ id: 'theme-supplement', title: '补充题', cards, volume: '', rate: null, kind: 'supplement' })
+  return blocks
+}
+
 export function useReviewLesson(props: ReviewLessonProps) {
   const draft = ref<LessonDraft | null>(null), deck = ref<LessonDeck | null>(null)
   const loading = ref(false), creating = ref(false), error = ref(''), saving = ref(false), saveError = ref('')
   const sourceChanged = ref(false), legacyDraft = ref(false)
   const syncingScores = ref(false), pendingExport = ref(false)
   const exportJob = ref<number | null>(null), notice = ref('')
-  const structureVersion = ref(0)
+  const preparing = ref(false)
   const selected = ref<{ type: 'block' | 'card'; id: string } | null>(null)
   const sid = ref(props.sessionId), cls = ref(props.className), jobs = useJobStore()
-  const contentRequests = new Map<string, Promise<boolean>>()
-  const contentError = ref('')
   const savedSignature = ref('')
   const saveUnconfirmed = ref<{ revision: number; signature: string } | null>(null)
   let savePromise: Promise<boolean> | null = null, saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -32,23 +61,23 @@ export function useReviewLesson(props: ReviewLessonProps) {
   const planSignature = computed(() => deck.value ? JSON.stringify(extractPlan(deck.value)) : '')
   const hasLocalEdits = computed(() => planSignature.value !== savedSignature.value)
   const dirty = computed(() => hasLocalEdits.value || saveUnconfirmed.value !== null)
-  const actionBusy = computed(() => syncingScores.value || pendingExport.value)
+  const actionBusy = computed(() => syncingScores.value || pendingExport.value || preparing.value)
   const outlineBlocks = computed(() => {
     const current = deck.value
     if (!current) return []
-    return current.views[current.view].flatMap(block => {
-      const cards = block.cards.flatMap(id => {
-        const candidate = current.cards[id]
-        return candidate && candidate.tier !== '不讲' ? [candidate] : []
-      })
+    const groups = current.view === 'themes' ? themeBlocks(current) : current.views[current.view]
+    return groups.flatMap(block => {
+      const cards = block.cards.map(id => current.cards[id]!).filter(Boolean)
       return cards.length ? [{ block, cards }] : []
     })
   })
   const outlineCards = computed(() => outlineBlocks.value.flatMap(entry => entry.cards))
   const cardCount = computed(() => outlineCards.value.length)
-  const arrangedCards = computed(() => Object.values(deck.value?.cards ?? {}).filter(card =>
-    card.arranged && card.tier !== '不讲' && card.items.some(item => item.parts.some(part => part.included)),
-  ))
+  const arrangedCards = computed(() => Object.values(deck.value?.cards ?? {}).filter(isArranged))
+  const hasVariants = computed(() => arrangedCards.value.some(card => card.tier === '精讲' && card.variant_ids.length))
+  const selectedCard = computed(() => selected.value?.type === 'card' ? card(selected.value.id) : null)
+  const selectedBlock = computed(() => selected.value?.type === 'block'
+    ? outlineBlocks.value.find(({ block }) => block.id === selected.value?.id) : undefined)
   const arrangedCount = computed(() => arrangedCards.value.length)
   const classNames = computed(() => draft.value?.class_names ?? props.classNames ?? [])
   const saveStatus = computed(() => {
@@ -60,7 +89,6 @@ export function useReviewLesson(props: ReviewLessonProps) {
   const exportState = computed(() => exportJob.value ? jobs.jobs[exportJob.value] : null)
 
   function card(id: string) { return deck.value?.cards[id] ?? null }
-  function touch() { structureVersion.value += 1 }
 
   function currentScope() {
     return { sessionId: sid.value, className: cls.value, sourceId: draft.value?.source_id, generation: scopeGeneration }
@@ -78,13 +106,10 @@ export function useReviewLesson(props: ReviewLessonProps) {
   }
   function accept(state: LessonState) {
     applyDraftState(state)
-    contentRequests.clear()
-    contentError.value = ''
     deck.value = state.deck
     savedSignature.value = state.deck ? JSON.stringify(extractPlan(state.deck)) : ''
     saveUnconfirmed.value = null
     saveError.value = ''
-    touch()
   }
 
   function clearSaveTimer() {
@@ -188,8 +213,6 @@ export function useReviewLesson(props: ReviewLessonProps) {
     saveUnconfirmed.value = null
     exportJob.value = null; creating.value = false
     selected.value = null
-    contentRequests.clear()
-    contentError.value = ''
     try {
       let state = await api.get(nextSid, nextClass, controller.signal)
       if (generation !== scopeGeneration || controller.signal.aborted) return
@@ -221,8 +244,8 @@ export function useReviewLesson(props: ReviewLessonProps) {
       const hit = outlineCards.value.find(c => c.items.some(i => i.id === focus))
       if (hit) { selectEntry('card', hit.id); return }
     }
-    const first = outlineBlocks.value[0]?.block
-    selected.value = first ? { type: 'block', id: first.id } : null
+    const first = outlineCards.value.find(c => c.tier !== '不讲') ?? outlineCards.value[0]
+    selected.value = first ? { type: 'card', id: first.id } : null
   }
   async function create() {
     if (creating.value || loading.value || draft.value) return
@@ -243,7 +266,6 @@ export function useReviewLesson(props: ReviewLessonProps) {
     c.tier = TIERS[(TIERS.indexOf(c.tier) + 1) % TIERS.length]!
     if (c.tier === '不讲') return setArranged(cardId, false)
     if (prev === '不讲') return setArranged(cardId, true)
-    touch()
   }
   function setArranged(cardId: string, value: boolean) {
     const c = card(cardId); if (!c) return
@@ -252,7 +274,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
       const parts = c.items.flatMap(item => item.parts)
       if (!parts.some(part => part.included)) parts.forEach(part => { part.included = true })
     }
-    c.arranged = value; touch()
+    c.arranged = value
   }
   function batchTier(tier: '精讲' | '略讲') {
     const targets = Object.values(deck.value?.cards ?? {}).filter(c => c.tier === tier)
@@ -260,22 +282,23 @@ export function useReviewLesson(props: ReviewLessonProps) {
     const value = !targets.every(c => c.arranged)
     targets.forEach(c => setArranged(c.id, value))
   }
-  function moveCard(view: 'chapter' | 'paper', blockId: string, cardId: string, anchorId: string | null, before: boolean) {
-    const block = deck.value?.views[view].find(b => String(b.id) === blockId)
-    if (!block) return
-    const from = block.cards.indexOf(cardId)
+  function moveCard(view: LessonView, blockId: string, cardId: string, anchorId: string | null, before: boolean) {
+    const current = deck.value
+    const shown = outlineBlocks.value.find(({ block }) => block.id === blockId)?.block.cards
+    const order = view === 'themes' ? current?.theme_order : current?.views[view].find(b => b.id === blockId)?.cards
+    if (!order || !shown?.includes(cardId) || (anchorId !== null && !shown.includes(anchorId))) return
+    const from = order.indexOf(cardId)
     if (from < 0) return
     let to: number
-    if (anchorId === null) to = block.cards.length
+    if (anchorId === null) to = order.indexOf(shown.at(-1)!) + 1
     else {
-      const at = block.cards.indexOf(anchorId)
+      const at = order.indexOf(anchorId)
       if (at < 0) return
       to = at + (before ? 0 : 1)
     }
-    block.cards.splice(from, 1)
+    order.splice(from, 1)
     if (to > from) to -= 1
-    block.cards.splice(to, 0, cardId)
-    touch()
+    order.splice(to, 0, cardId)
   }
   function findItem(itemId: string) {
     for (const c of Object.values(deck.value?.cards ?? {})) {
@@ -287,49 +310,17 @@ export function useReviewLesson(props: ReviewLessonProps) {
   function setPartIncluded(itemId: string, partKey: string, value: boolean) {
     const hit = findItem(itemId); if (!hit) return
     const part = hit.item.parts.find(p => p.key === partKey); if (!part) return
-    part.included = value; touch()
+    part.included = value
   }
-  async function loadContent(cardId: string) {
-    const workingDeck = deck.value
-    const currentCard = card(cardId)
-    const scope = currentScope()
-    if (!workingDeck || !currentCard || !scope.sourceId) return false
-    const pending = contentRequests.get(cardId)
-    if (pending) return pending
-    const request = api.cardContent(scope.sessionId, scope.className, cardId, scope.sourceId)
-      .then(value => {
-        if (!isCurrentSource(scope) || deck.value !== workingDeck) return false
-        currentCard.stem_html = value.stem_html
-        currentCard.figures_q = value.figures_q
-        currentCard.figures_a = value.figures_a
-        currentCard.assets = value.assets
-        touch()
-        return true
-      })
-      .catch(() => {
-        if (isCurrentSource(scope) && deck.value === workingDeck) {
-          contentError.value = '题图暂时无法读取，请重新选择题卡后重试。'
-        }
-        return false
-      })
-      .then(loaded => {
-        if (!loaded && contentRequests.get(cardId) === request) contentRequests.delete(cardId)
-        return loaded
-      })
-    contentRequests.set(cardId, request)
-    return request
-  }
-  async function ensureContents() {
-    const workingDeck = deck.value
-    if (!workingDeck) return false
-    contentError.value = ''
-    const loaded = await Promise.all(arrangedCards.value.map(c => loadContent(c.id)))
-    return deck.value === workingDeck && loaded.every(Boolean)
-  }
+
   function selectEntry(type: 'block' | 'card', id: string) {
     selected.value = { type, id }
-    contentError.value = ''
-    if (type === 'card') void loadContent(id)
+  }
+
+  function setView(view: LessonView) {
+    if (!deck.value) return
+    deck.value.view = view
+    if (selected.value?.type === 'block' && !selectedBlock.value) chooseInitial()
   }
 
   function acceptSynced(state: LessonState) {
@@ -337,6 +328,34 @@ export function useReviewLesson(props: ReviewLessonProps) {
     accept(state)
     if (entry?.type === 'card' && outlineCards.value.some(c => c.id === entry.id)) selectEntry('card', entry.id)
     else if (entry?.type !== 'block' || !outlineBlocks.value.some(({ block }) => block.id === entry.id)) chooseInitial()
+  }
+
+  function withSavedLesson<T>(run: (current: LessonDraft) => Promise<T>): Promise<T | null> {
+    if (!draft.value || actionBusy.value || loading.value) return Promise.resolve(null)
+    const scope = currentScope()
+    preparing.value = true
+    error.value = ''
+    let value: T | null = null
+    actionPromise = (async () => {
+      if (!await saveDraft() || !isCurrentSource(scope) || !draft.value) return false
+      try {
+        const old = draft.value
+        const state = await api.syncScores(scope.sessionId, scope.className, old.revision)
+        if (!isCurrentSource(scope) || !state.draft) return false
+        if (state.draft.revision !== old.revision || state.draft.source_id !== old.source_id) acceptSynced(state)
+        else applyDraftState(state)
+        if (state.source_changed) throw new Error('成绩仍在更新，请稍后重试。')
+        value = await run(state.draft)
+        return scope.generation === scopeGeneration
+      } catch (failure) {
+        if (scope.generation === scopeGeneration) error.value = message(failure)
+        return false
+      }
+    })().finally(() => {
+      preparing.value = false
+      actionPromise = null
+    })
+    return actionPromise.then(ok => ok ? value : null)
   }
 
   function exportLesson() {
@@ -392,11 +411,11 @@ export function useReviewLesson(props: ReviewLessonProps) {
     clearSaveTimer()
     window.removeEventListener('beforeunload', unload)
   })
-  return reactive({ draft, deck, loading, creating, error, contentError, saving, saveError, dirty, sourceChanged, legacyDraft,
-    outlineBlocks, cardCount, arrangedCount, classNames, saveStatus, selected, structureVersion,
-    syncingScores, actionBusy, pendingExport, exportJob, exportState, notice, sid, cls,
-    cycleTier, setArranged, batchTier, moveCard, setPartIncluded, selectEntry, ensureContents,
-    flush, load, create, exportLesson, cancelExport,
+  return reactive({ draft, deck, loading, creating, error, saving, saveError, dirty, sourceChanged, legacyDraft,
+    outlineBlocks, cardCount, arrangedCount, hasVariants, classNames, saveStatus, selectedCard, selectedBlock, selected,
+    syncingScores, preparing, actionBusy, pendingExport, exportJob, exportState, notice, sid, cls,
+    cycleTier, setArranged, batchTier, moveCard, setPartIncluded, selectEntry, setView,
+    flush, load, create, exportLesson, cancelExport, withSavedLesson,
     htmlUrl: (jobId: number) => api.htmlUrl(sid.value, cls.value, jobId),
     terminal: (status: string) => ['succeeded', 'failed', 'cancelled'].includes(status),
   })

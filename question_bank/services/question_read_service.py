@@ -42,6 +42,7 @@ from question_bank.services.asset_path_service import (
 )
 from question_bank.services.calculation_layout import layout_calculation_preview
 from question_bank.services.preview_html import block_preview_html
+from question_bank.services.question_progress import progress_volume_order
 from question_bank.services.question_revision import (
     question_revision,
     question_revisions,
@@ -1724,6 +1725,20 @@ class QuestionBankReadService:
             db_path=self.db_path,
             data_root=self.data_root,
         )
+        progress_order = progress_volume_order(filters.teaching_progress_chapter)
+        if not filters.teaching_progress_chapter and filters.scope_mode == "strict":
+            progress_order = max(
+                (progress_volume_order(key) or 0 for key in
+                 (*filters.curriculum_volume_ids, *filters.exam_scopes, *filters.curriculum_sections)),
+                default=0,
+            )
+        if progress_order:
+            from question_bank.services.question_projection import attach_projection
+            with _read_connection(self.db_path) as conn:
+                attach_projection(conn, self.db_path, self.data_root)
+            where.append("EXISTS (SELECT 1 FROM proj.question_projection progress "
+                         "WHERE progress.question_id=q.id AND progress.effective_min_volume_order<=?)")
+            params.append(progress_order)
         if across_semesters:
             from question_bank.services.question_projection import attach_projection
             from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node
@@ -1986,8 +2001,10 @@ class QuestionBankReadService:
                 from question_bank.services.essay_tasks import add_matching_labels
                 add_matching_labels(conn, essay_summaries, filters.essay_terms)
             rows = [dict(by_id[int(row["id"])], question_number=row["question_number"]) for row in page_rows]
-            tags_by_question = self._display_page_tags(conn, [int(row['id']) for row in rows])
-            revisions = question_revisions(conn, [int(row["id"]) for row in rows])
+            from question_bank.services.question_projection import load_progress_floors
+            tags_by_question = self._display_page_tags(conn, page_ids)
+            progress_by_question = load_progress_floors(conn, self.db_path, self.data_root, page_ids)
+            revisions = question_revisions(conn, page_ids)
             review_ids = self._criteria_needs_review_ids(
                 conn,
                 [int(row["id"]) for row in rows],
@@ -2014,6 +2031,7 @@ class QuestionBankReadService:
                 conn, self.db_path, self.data_root, [int(item["id"]) for item in items])
         for item in items:
             item["criteria_needs_review"] = int(item["id"]) in review_ids
+            item["teaching_progress"] = progress_by_question.get(item["id"])
             if item["id"] in essay_summaries:
                 item["essay_summary"] = essay_summaries[item["id"]]
             item["exam_reference"] = assessments.get(int(item["id"]))
@@ -2971,6 +2989,8 @@ class QuestionBankReadService:
         return items
 
     def get_question(self, question_id: int) -> dict[str, Any] | None:
+        from question_bank.services.question_projection import load_progress_floors
+
         with _read_connection(self.db_path) as conn:
             row = conn.execute(
                 f"""
@@ -3021,6 +3041,7 @@ class QuestionBankReadService:
             essay_parts = task_details(conn, self.db_path, question_id, self.data_root) if row["question_type"] == "解答题" else None
             revision = question_revision(conn, int(question_id))
             review_ids = self._criteria_needs_review_ids(conn, [int(question_id)])
+            progress = load_progress_floors(conn, self.db_path, self.data_root, [int(question_id)])
             from question_bank.services.error_pattern_service import (
                 list_patterns,
                 pattern_skill_index,
@@ -3044,6 +3065,7 @@ class QuestionBankReadService:
             revision=revision,
         )
         item["criteria_needs_review"] = int(question_id) in review_ids
+        item["teaching_progress"] = progress.get(int(question_id))
         snapshot = self._skill_snapshot(question_ids=(int(question_id),))
         item["labels"] = _question_labels(snapshot, int(question_id))
         item["essay_parts"] = essay_parts

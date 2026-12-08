@@ -61,6 +61,7 @@ from .paper_docx_exporter import (
     _rich_blocks,
     _safe_filename,
     _section_index_label,
+    _strip_plain_answer_echo,
     _unembedded_image_paths,
 )
 
@@ -92,14 +93,17 @@ def _blocks(
     blocks = [] if answer and metadata.render_saved_answer_text else _rich_blocks(metadata.rich_content, key)
     selected_parts = not answer and bool(question.get("_selected_part_count"))
     removed_images: set[str] = set()
-    if answer and strip_echo and blocks:
-        blocks = strip_answer_question_echo(
-            list(_rich_blocks(metadata.rich_content, "question_blocks")),
-            blocks,
-            data_root=data_root,
-            removed_image_paths=removed_images,
-        )
     text = str(question.get("answer_text" if answer else "question_text") or "")
+    if answer and strip_echo:
+        if blocks:
+            blocks = strip_answer_question_echo(
+                _rich_blocks(metadata.rich_content, "question_blocks"),
+                blocks,
+                data_root=data_root,
+                removed_image_paths=removed_images,
+            )
+        else:
+            text = _strip_plain_answer_echo(question, metadata.rich_content, text, data_root, removed_images)
     if not answer:
         blocks = strip_question_source_score_blocks(
             blocks, question_number=str(question.get("question_number") or ""),

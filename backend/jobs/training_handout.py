@@ -51,7 +51,7 @@ def submit_handout_export(db_path: Path, manager: JobManager,
     payload = {"draft_id": draft_id, "expected_revision": revision, "format": fmt}
     versions = data_versions(db_path)
     if versions is not None:
-        payload.update(layout_version=3, materials=versions.get("materials", 0),
+        payload.update(layout_version=4, materials=versions.get("materials", 0),
                        materials_global=versions.get("materials_global", 0))
         existing = manager.store.find_latest_job_by_payload(
             job_type="personalized_handout_export", payload_equals=payload, statuses=("succeeded",),

@@ -5,8 +5,9 @@ import { Ellipsis, Files } from '@lucide/vue'
 import { Card } from 'tdesign-vue-next'
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { isEntranceQuestion, knowledgeLeafLabel, questionTypeWithSubtype, type QuestionBankListItem } from '../../api/question-bank'
+import { isEntranceQuestion, knowledgeLeafLabel, questionTypeWithSubtype, teachingProgressSourceLabels, type QuestionBankListItem } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
+import { curriculumVolumeAbbrev } from '../../lib/curriculum-label'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
@@ -34,6 +35,14 @@ const detailsId = `qb-annotation-${useId()}`
 const expanded = computed(() => !props.compact && bank.selectedQuestionId === props.question.id)
 const inBasket = computed(() => isInBasket(props.question.id))
 const entrance = computed(() => isEntranceQuestion(props.question.exam_reference))
+const progressBadge = computed(() => {
+  const progress = (bank.detail?.id === props.question.id ? bank.detail.teaching_progress : undefined)
+    ?? props.question.teaching_progress
+  if (!progress?.source || progress.released) return ''
+  const volume = curriculumVolumeAbbrev(progress.effective_min_volume_label)
+  const label = progress.source === 'teacher' ? `最低适用 ${volume}` : `含超纲解法（建议≥${volume}）`
+  return `${label} · ${teachingProgressSourceLabels[progress.source]}`
+})
 const knowledgePoints = computed(() => props.question.labels
   ? props.question.labels.knowledge_points
   : props.question.tags
@@ -120,6 +129,7 @@ watch(expanded, async (value, wasExpanded) => {
         <div class="qb-inline-card__tags">
           <span class="qb-dim-tag is-form">{{ questionTypeWithSubtype(question.question_type, question.tags) }}</span>
           <span class="qb-dim-tag is-diff">难度 {{ question.difficulty || '待定' }}</span>
+          <span v-if="progressBadge" class="qb-dim-tag is-chapter">{{ progressBadge }}</span>
           <span v-if="paperMode && question.labels?.primary_type" class="qb-dim-tag is-main" :title="`主题型：${question.labels.primary_type.label}`">{{ typeLabel(question.labels.primary_type.label) }}</span>
           <span v-for="type in question.labels?.secondary_types ?? []" :key="type.key" class="qb-dim-tag is-sub" :title="`次题型：${type.label}`">{{ typeLabel(type.label) }}</span>
           <span v-for="point in knowledgePoints.slice(0, 2)" :key="point.key" class="qb-dim-tag is-kp" :title="point.label">{{ knowledgeLeafLabel(point.label) }}</span>

@@ -176,7 +176,7 @@ def _echo_normalized_text(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     stripped = strip_question_source_score(text)
     visible, _ = _stem_visible_characters(stripped)
-    visible = re.sub(r"^\s*\d+\s*[.。、．]\s*", "", visible)
+    visible = re.sub(r"^\s*\d+\s*[.。、．](?!\d)\s*", "", visible)
     return re.sub(r"\s+", "", visible)
 
 
@@ -212,12 +212,26 @@ def _block_image_paths(block: dict[str, object]) -> set[str]:
     return paths
 
 
+def _complete_question_echo_end(question_text: str, answer_blocks: list[dict[str, object]]) -> int | None:
+    if not question_text:
+        return None
+    for index, block in enumerate(answer_blocks, 1):
+        text = _echo_normalized_text(_block_echo_text(block))
+        if not question_text.startswith(text):
+            return None
+        question_text = question_text[len(text):]
+        if not question_text:
+            return index
+    return None
+
+
 def strip_answer_question_echo(
     question_blocks: list[dict[str, object]],
     answer_blocks: list[dict[str, object]],
     *,
     data_root: Path | None = None,
     removed_image_paths: set[str] | None = None,
+    require_complete_question: bool = False,
 ) -> list[dict[str, object]]:
     """Drop leading answer blocks that merely reprint the question.
 
@@ -230,11 +244,19 @@ def strip_answer_question_echo(
     them, falling back to the stored path). Stripping stops at the first
     block that is not an echo. If every block would be removed the original
     list is returned unchanged.
+
+    When comparing plain text, require a complete copy of the question so
+    a short answer that also occurs in the stem cannot be removed.
     """
     normalized_question = "".join(
         _echo_normalized_text(_block_echo_text(block))
         for block in question_blocks
     )
+    echo_end = None
+    if require_complete_question:
+        echo_end = _complete_question_echo_end(normalized_question, answer_blocks)
+        if echo_end is None:
+            return list(answer_blocks)
     identity_cache: dict[str, str] = {}
 
     def image_identity(path: str) -> str:
@@ -277,7 +299,10 @@ def strip_answer_question_echo(
         normalized = _echo_normalized_text(_block_echo_text(block))
         images = _block_image_paths(block)
         standalone_choice = normalized.upper() in {"A", "B", "C", "D"} and not images
-        if normalized and normalized in normalized_question and not standalone_choice:
+        text_echo = index < echo_end if echo_end is not None else (
+            normalized in normalized_question and not standalone_choice
+        )
+        if normalized and text_echo:
             continue
         if not normalized and images and {
             image_identity(path) for path in images

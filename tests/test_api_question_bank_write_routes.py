@@ -2059,7 +2059,9 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
         assert source_id in print_versions and new_id in print_versions
     writer = QuestionBankWriteService(question_import_duplicates_bank['db'],
         data_root=question_import_duplicates_bank['data_root'])
-    corrections = {source_id: 'TEST-核对答案42', new_id: 'TEST-核对答案43'}
+    corrected_answer = 'TEST-核对答案43'
+    corrections = {source_id: 'TEST-核对答案42',
+                   new_id: f'{imported_question["question_text"]}\n{corrected_answer}'}
     # The seeded difficulty on the source stands for a pre-feature analysis.
     # The conflicting import did not inherit that difficulty.
     assert original_rows[source_id]['difficulty'] == '4'
@@ -2106,7 +2108,8 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     )
     printed = [paragraph.text for paragraph in Document(handout).paragraphs]
     answers = '\n'.join(printed[printed.index('答案') + 1:])
-    assert corrections[new_id] in answers
+    assert corrected_answer in answers
+    assert question_import_duplicates_QUESTION_TEXT not in answers
     assert '【答案】43' not in answers
 
     # The Q19 answer starts with numbered material before its analysis label.

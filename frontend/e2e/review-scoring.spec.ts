@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 
 import type { LessonState } from '../src/api/review-lessons'
@@ -194,6 +195,7 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
       expect((await confirmed).status()).toBe(200)
       await expect(resultScores(stalePage)).resolves.toEqual({ 'SYN-001': 90, 'SYN-002': 70 })
 
+      await page.getByRole('button', { name: '按通病串讲', exact: true }).click()
       await page.getByRole('button', { name: '导出 HTML 课件', exact: true }).click()
       const htmlLink = page.getByRole('link', { name: '打开课件', exact: true })
       await expect(htmlLink).toBeVisible()
@@ -202,6 +204,7 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
       const html = await htmlResponse.text()
       const exportedDeck: unknown = JSON.parse(html.match(/id="lesson-data">([^<]+)<\/script>/)![1]!)
       expect(exportedDeck).toMatchObject({
+        view: 'themes',
         cards: { Q1: { rate: expect.closeTo((17 + 10) / 34), items: [{ lost: 1 }] } },
       })
       expect(html).not.toMatch(/SYN-00[12]|Synthetic Student [AB]/)
@@ -210,6 +213,60 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
       const savedItem = refreshed.draft!.plan.cards.Q1!.items[q1.id]!
       expect(savedItem.steps[stepId]!.prompt_html).toBe('TEST-教师保留的讲解')
       expect(savedItem.added.map(sample => sample.key)).toEqual([secondSample.key])
+
+      await page.getByRole('button', { name: '全屏预览', exact: true }).click()
+      const classroom = page.getByRole('dialog', { name: '全屏预览整堂课' })
+      await expect(classroom.getByRole('heading', { name: '考情与议程' })).toBeVisible()
+      const preview = await page.request.get(lessonUrl + '/classroom', { params: { revision: refreshed.draft!.revision } })
+      expect(await preview.json()).toEqual(exportedDeck)
+      await classroom.getByRole('button', { name: '目录', exact: true }).click()
+      await classroom.getByRole('navigation', { name: '讲评目录' }).getByRole('button', { name: '第 1 题', exact: true }).click()
+      await expect(classroom.getByRole('heading', { name: '看病灶' })).toBeVisible()
+      await expect(classroom.locator('.lp-solution')).toHaveCount(0)
+      await page.keyboard.press('PageDown')
+      await expect(classroom.getByRole('heading', { name: '看真卷 · 找茬对比' })).toBeVisible()
+      await expect(classroom.getByRole('region', { name: '题干' })).toBeVisible()
+      await expect(classroom).not.toContainText(/SYN-00[12]|Synthetic Student [AB]/)
+      await page.keyboard.press('ArrowRight')
+      await expect(classroom.getByRole('heading', { name: '落通法 · 明规范' })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(classroom).toHaveCount(0)
+
+      await page.getByRole('button', { name: '教师手持讲评单', exact: true }).click()
+      const handout = page.getByRole('dialog', { name: '教师手持讲评单 · 含学生名单' })
+      await expect(handout.frameLocator('iframe').getByText('Synthetic Student B', { exact: false }).first()).toBeVisible()
+      await handout.getByRole('button', { name: '关闭', exact: true }).click()
+
+      const downloaded = page.waitForEvent('download')
+      await page.getByTestId('lesson-download').click()
+      const standalone = testInfo.outputPath('classroom-offline.html')
+      await (await downloaded).saveAs(standalone)
+      const offline = await browser.newContext({ offline: true, hasTouch: true, viewport: { width: 1280, height: 850 } })
+      try {
+        const projector = await offline.newPage()
+        await projector.goto(pathToFileURL(standalone).href)
+        await expect(projector.getByRole('heading', { name: '考情与议程' })).toBeVisible()
+        await projector.getByRole('button', { name: '目录', exact: true }).click()
+        await projector.getByRole('navigation', { name: '讲评目录' }).getByRole('button', { name: '第 1 题', exact: true }).click()
+        const canvas = projector.locator('canvas')
+        const blank = await canvas.evaluate((element: HTMLCanvasElement) => element.toDataURL())
+        await projector.getByRole('button', { name: '画笔', exact: true }).click()
+        await projector.getByRole('button', { name: '红笔', exact: true }).click()
+        const rect = (await canvas.boundingBox())!
+        await projector.touchscreen.tap(rect.x + 60, rect.y + 90)
+        expect(await canvas.evaluate((element: HTMLCanvasElement) => element.toDataURL())).not.toBe(blank)
+        await projector.getByRole('button', { name: '画笔', exact: true }).click()
+        await expect(canvas).toHaveCSS('pointer-events', 'none')
+        await projector.keyboard.press('PageDown')
+        await projector.keyboard.press('Space')
+        await expect(projector.getByRole('heading', { name: '落通法 · 明规范' })).toBeVisible()
+        await projector.keyboard.press('PageDown')
+        expect(await canvas.evaluate((element: HTMLCanvasElement) => element.toDataURL())).toBe(blank)
+        await projector.keyboard.press('PageUp')
+        await expect(projector.getByRole('heading', { name: '落通法 · 明规范' })).toBeVisible()
+      } finally {
+        await offline.close()
+      }
       await page.screenshot({ path: testInfo.outputPath('lesson-score-synced.png') })
     })
 

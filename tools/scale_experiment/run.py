@@ -26,7 +26,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 PYTHON = PROJECT / "runtime" / "python" / "python.exe"
 REAL = (PROJECT / "user_data").resolve()
 CACHE_DIRS = ("cache", "reports/.training_diagnosis")
-FORBIDDEN_PORTS = {8035, 8036}
+APP_PORT = 8035
 
 
 def log(*parts: object) -> None:
@@ -138,8 +138,8 @@ def main() -> None:
     args = parser.parse_args()
     root = args.root.resolve()
     data = root / "data"
-    if args.port in FORBIDDEN_PORTS:
-        raise SystemExit("ports 8035/8036 belong to the real service and another task")
+    if args.port == APP_PORT:
+        raise SystemExit(f"port {APP_PORT} belongs to the real service")
     if REAL == data or REAL in data.parents or not (data / "databases").is_dir():
         raise SystemExit(f"invalid scale root: {root}")
     out = root / "runs" / args.label

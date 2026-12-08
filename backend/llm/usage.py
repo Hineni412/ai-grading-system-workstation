@@ -40,6 +40,8 @@ class LLMUsageEvent:
     model: str
     latency_ms: int
     success: bool
+    actual_model_used: str = ""
+    usage_reported: bool | None = None
     error_category: str = ""
     compatibility_fallback: str = ""
     prompt_tokens: int = 0

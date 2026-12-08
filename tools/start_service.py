@@ -14,7 +14,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -30,6 +29,7 @@ def _prefer_current_project() -> None:
 
 _prefer_current_project()
 
+from backend.local_http import open_local_url  # noqa: E402
 from backend.startup_storage_preflight import (  # noqa: E402
     TaxonomyStoragePreflightError,
     preflight_taxonomy_storage,
@@ -98,7 +98,7 @@ def _listener_exists(port: int) -> bool:
 
 def _healthy(port: int) -> bool:
     try:
-        with urllib.request.urlopen(
+        with open_local_url(
             f"http://127.0.0.1:{port}/api/healthz",
             timeout=0.8,
         ) as response:

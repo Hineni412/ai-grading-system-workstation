@@ -12,9 +12,10 @@ from collections import defaultdict
 from question_bank.services.calculation_layout import reflow_calculation_markup
 
 from .store import LessonError
+from .topics import THEME_ORDER, VIEWS, theme_blocks
 
 TIERS = ("精讲", "略讲", "不讲")
-VIEWS = ("chapter", "paper")
+DEFAULT_SETTINGS = {"opening": True, "recap": True, "praise_names": False}
 STALE = "讲评稿与当前来源不一致，请重新载入后再编辑。"
 
 
@@ -39,12 +40,33 @@ def _error_plan(error):
     }
 
 
+def _sample_selection(item, plan):
+    samples = item.get("lesson_samples") or {}
+    available = {kind: [s["key"] for s in samples.get(kind, [])]
+                 for kind in ("wrong", "comparison")}
+    saved = plan.get("samples")
+    if saved is None:
+        preferred = [e["sample"] for e in plan["errors"].values() if e["included"] and e["sample"]]
+        preferred.extend(e["key"] for e in plan["added"] if e["included"])
+        default = list(dict.fromkeys([key for key in preferred if key in available["wrong"]]
+                                     + available["wrong"]))
+        return {"wrong": default[:2], "comparison": next(iter(available["comparison"]), None)}
+    return {"wrong": [key for key in saved["wrong"] if key in available["wrong"]],
+            "comparison": saved["comparison"] if saved["comparison"] in available["comparison"] else None}
+
+
+def _variant_selection(card, saved):
+    available = [variant["id"] for variant in card.get("variant_candidates", ())]
+    return available[:1] if saved is None else [qid for qid in saved if qid in available]
+
+
 def extract_plan(deck):
     plan = {"view": deck.get("view") if deck.get("view") in VIEWS else "chapter",
-            "orders": {}, "cards": {}}
-    for view in VIEWS:
+            "orders": {}, "cards": {}, "settings": dict(deck.get("settings") or DEFAULT_SETTINGS)}
+    for view in ("chapter", "paper"):
         plan["orders"][view] = {str(b["id"]): list(b["cards"])
                                 for b in deck["views"].get(view) or []}
+    plan["orders"]["themes"] = {THEME_ORDER: list(deck.get("theme_order", deck["card_order"]))}
     for cid, card in deck["cards"].items():
         items = {}
         for item in card["items"]:
@@ -58,8 +80,10 @@ def extract_plan(deck):
                 "errors": {e["id"]: _error_plan(e) for e in _item_error_cards(item)},
                 "added": [],
             }
+            items[item["id"]]["samples"] = item.get("sample_selection") or _sample_selection(item, items[item["id"]])
         plan["cards"][cid] = {"tier": card["tier"],
-                              "arranged": bool(card["arranged"]), "items": items}
+                              "arranged": bool(card["arranged"]), "items": items,
+                              "variants": _variant_selection(card, card.get("variant_ids"))}
     return plan
 
 
@@ -82,7 +106,9 @@ def _added_card(item, entry, sample):
 def apply_plan(source, plan):
     deck = copy.deepcopy(source)
     deck["view"] = plan["view"]
-    for view in VIEWS:
+    deck["settings"] = {**DEFAULT_SETTINGS, **(plan.get("settings") or {})}
+    deck["theme_order"] = list(plan["orders"].get("themes", {}).get(THEME_ORDER, deck["card_order"]))
+    for view in ("chapter", "paper"):
         orders = plan["orders"].get(view) or {}
         for block in deck["views"].get(view) or []:
             wanted = orders.get(str(block["id"]))
@@ -93,8 +119,10 @@ def apply_plan(source, plan):
         if card.get("stems"):
             card["stems"] = [reflow_calculation_markup(stem) for stem in card["stems"]]
         card["tier"], card["arranged"] = cplan["tier"], bool(cplan["arranged"])
+        card["variant_ids"] = _variant_selection(card, cplan.get("variants"))
         for iid, iplan in cplan["items"].items():
             item = next(i for i in card["items"] if i["id"] == iid)
+            item["sample_selection"] = _sample_selection(item, iplan)
             for part in item["parts"]:
                 part["included"] = bool(iplan["parts"][part["key"]])
             for step in _item_steps(item):
@@ -122,6 +150,7 @@ def apply_plan(source, plan):
             for entry in iplan["added"]:
                 by_step[entry["step"]]["errors"].append(
                     _added_card(item, entry, pool[entry["key"]]))
+    deck["views"]["themes"] = theme_blocks(deck["cards"], deck["theme_order"])
     return deck
 
 
@@ -147,26 +176,40 @@ def validate_plan(source, plan):
     orders, cards = plan.get("orders"), plan.get("cards")
     _require(isinstance(orders, dict) and isinstance(cards, dict))
     _require(set(cards) == set(source.get("cards") or {}))
-    for view in VIEWS:
+    settings = plan.get("settings", DEFAULT_SETTINGS)
+    _require(isinstance(settings, dict) and set(settings) == set(DEFAULT_SETTINGS)
+             and all(isinstance(v, bool) for v in settings.values()))
+    themes = orders.get("themes", {THEME_ORDER: source["card_order"]})
+    _require(isinstance(themes, dict) and set(themes) == {THEME_ORDER}
+             and _matches_order(themes[THEME_ORDER], source["card_order"]))
+    for view in ("chapter", "paper"):
         view_orders = orders.get(view)
         _require(isinstance(view_orders, dict))
         blocks = source["views"].get(view) or []
         _require(set(view_orders) == {str(b["id"]) for b in blocks})
         for block in blocks:
-            wanted = view_orders[str(block["id"])]
-            _require(isinstance(wanted, list)
-                     and all(isinstance(x, str) for x in wanted))
-            _require(sorted(wanted) == sorted(block["cards"]))
+            _require(_matches_order(view_orders[str(block["id"])], block["cards"]))
     for cid, cplan in cards.items():
         card = source["cards"][cid]
         _require(isinstance(cplan, dict))
         _require(cplan.get("tier") in TIERS)
         _require(isinstance(cplan.get("arranged"), bool))
+        variants = cplan.get("variants")
+        if variants is not None:
+            _require(isinstance(variants, list) and len(variants) <= 2
+                     and all(type(qid) is int for qid in variants)
+                     and len(set(variants)) == len(variants)
+                     and variants == _variant_selection(card, variants))
         items = cplan.get("items")
         src_items = {i["id"]: i for i in card["items"]}
         _require(isinstance(items, dict) and set(items) == set(src_items))
         for iid, iplan in items.items():
             _validate_item(src_items[iid], iplan)
+
+
+def _matches_order(wanted, expected):
+    return (isinstance(wanted, list) and all(isinstance(x, str) for x in wanted)
+            and sorted(wanted) == sorted(expected))
 
 
 def _validate_item(item, iplan):
@@ -217,6 +260,14 @@ def _validate_item(item, iplan):
         if entry.get("focus") is not None:
             _require(_valid_focus(entry["focus"]))
         _require_str(entry.get("title"))
+    samples = iplan.get("samples")
+    if samples is not None:
+        _require(isinstance(samples, dict) and set(samples) == {"wrong", "comparison"})
+        wrong = samples["wrong"]
+        _require(isinstance(wrong, list) and len(wrong) <= 3
+                 and all(isinstance(key, str) for key in wrong) and len(set(wrong)) == len(wrong))
+        _require(samples["comparison"] is None or isinstance(samples["comparison"], str))
+        _require(samples == _sample_selection(item, iplan))
 
 
 def carry_over(old_plan, new_source):
@@ -227,11 +278,16 @@ def carry_over(old_plan, new_source):
     their previous counts are reported for teacher review.
     """
     plan = extract_plan(new_source)
+    plan["settings"].update((old_plan or {}).get("settings") or {})
     old_cards = (old_plan or {}).get("cards") or {}
     if (old_plan or {}).get("view") in VIEWS:
         plan["view"] = old_plan["view"]
     old_orders = (old_plan or {}).get("orders") or {}
-    for view in VIEWS:
+    old_order = (old_orders.get("themes") or {}).get(THEME_ORDER, [])
+    new_order = new_source["card_order"]
+    plan["orders"]["themes"][THEME_ORDER] = ([cid for cid in old_order if cid in new_order]
+                                             + [cid for cid in new_order if cid not in old_order])
+    for view in ("chapter", "paper"):
         flat = [cid for lst in (old_orders.get(view) or {}).values() for cid in lst]
         for block in new_source["views"].get(view) or []:
             members = set(block["cards"])
@@ -249,10 +305,13 @@ def carry_over(old_plan, new_source):
             cplan["arranged"] = old_c["arranged"]
         old_items = old_c.get("items") or {}
         card = new_source["cards"][cid]
+        cplan["variants"] = _variant_selection(card, old_c.get("variants"))
+        src_items = {item["id"]: item for item in card["items"]}
         for iid, iplan in cplan["items"].items():
             old_i = old_items.get(iid)
             if not isinstance(old_i, dict):
                 continue
+            iplan["samples"] = _sample_selection(src_items[iid], old_i)
             old_parts = old_i.get("parts") or {}
             for pkey in iplan["parts"]:
                 if isinstance(old_parts.get(pkey), bool):
@@ -328,12 +387,20 @@ def _sync_item_choices(old_item, new_item, plan):
 def sync_score_plan(plan, old_deck, new_deck):
     """Keep the teaching plan and retire only choices whose evidence changed."""
     updated = copy.deepcopy(plan)
+    updated["settings"] = {**DEFAULT_SETTINGS, **(updated.get("settings") or {})}
+    updated["orders"].setdefault("themes", {THEME_ORDER: list(new_deck["card_order"])})
     review_items = []
     for cid in new_deck["card_order"]:
+        card = new_deck["cards"][cid]
+        cplan = updated["cards"][cid]
+        cplan["variants"] = _variant_selection(card, cplan.get("variants"))
         for previous, current in zip(old_deck["cards"][cid]["items"], new_deck["cards"][cid]["items"]):
-            item_plan = updated["cards"][cid]["items"][current["id"]]
+            item_plan = cplan["items"][current["id"]]
             for part in current["parts"]:
                 item_plan["parts"].setdefault(part["key"], part["included"])
-            if _sync_item_choices(previous, current, item_plan):
+            saved_samples = item_plan.get("samples")
+            item_plan["samples"] = _sample_selection(current, item_plan)
+            if (_sync_item_choices(previous, current, item_plan)
+                    or (saved_samples is not None and saved_samples != item_plan["samples"])):
                 review_items.append(current["label"])
     return updated, review_items

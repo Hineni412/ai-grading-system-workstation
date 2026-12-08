@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from backend.api.app import ApiError
 from backend.api.dependencies import (
@@ -17,10 +17,13 @@ from backend.api.routers.jobs import _job_response
 from backend.api.schemas.review_lessons import LessonRevision, LessonSave, LessonRefresh
 from backend.review_lessons.store import LOCK, LessonStore, LessonError
 from backend.review_lessons.source import build, source_version
-from backend.review_lessons.plan import apply_plan
+from backend.review_lessons.content import classroom_deck
+from backend.review_lessons.exporter import render_handout
 from backend.review_lessons.jobs import submit_export
+from backend.review_lessons.variants import live_variant_ids
 from backend.file_access import ControlledFileError
 from backend.files.service import JobFileNotFound, JobFileUnavailable
+from backend.media.service import ReviewMediaService
 
 router = APIRouter(prefix="/sessions/{session_id}/review-lesson", tags=["reports"])
 
@@ -50,13 +53,27 @@ class Scope:
         return self.store.sync_scores(revision, self.results_version, self.build)
 
     def results_version(self):
-        return source_version(self.db, self.session_id, self.reports_dir)
+        return source_version(self.db, self.session_id, self.reports_dir, self.bank_path)
 
     def response(self, draft, *, deck=True, sample_review=()):
         changed = bool(draft and self.results_version() != draft["source_version"])
         working = None
         if deck and draft:
-            working = apply_plan(self.store.source_deck(draft["source_id"]), draft["plan"])
+            working = self.store.working_deck(draft)
+            working.pop("classroom", None)
+            for card in working["cards"].values():
+                for item in card["items"]:
+                    for field in ("lost_students", "wrong_answers"):
+                        item.pop(field, None)
+                    for topic in item.get("topics", ()):
+                        topic.pop("student_ids", None)
+                    for part in item["parts"]:
+                        for step in part["steps"]:
+                            step.pop("first_loss_students", None)
+                    for pool in (item.get("lesson_samples") or {}).values():
+                        for sample in pool:
+                            sample.pop("marks", None)
+                            sample.pop("answer_html", None)
         public_draft = None if draft is None else {
             key: value for key, value in draft.items() if key not in {"backup_slots", "content_source_id"}}
         return dict(draft=public_draft, deck=working, source_changed=changed,
@@ -116,6 +133,37 @@ def card_content(card_id: str, source_id: str | None = None, ctx: Scope = Depend
     return ctx.store.draft_content(draft, card_id)
 
 
+@router.get("/classroom")
+def classroom_preview(revision: int, card_id: str | None = None, ctx: Scope = Depends(scope)):
+    draft = ctx.store.check_revision(revision)
+    if card_id is not None and card_id not in draft["plan"]["cards"]:
+        raise LessonError("当前讲评来源中没有这张题卡。", status=404)
+    media = ReviewMediaService(ctx.db, data_root=ctx.data_root, exams_dir=ctx.data_root / "exams",
+                               templates_dir=ctx.data_root / "templates", enable_crop_cache=False)
+    deck = classroom_deck(ctx.store, draft, media, bank_path=ctx.bank_path,
+                          data_root=ctx.data_root, card_id=card_id)
+    return JSONResponse(deck, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/handout", response_class=HTMLResponse)
+def teacher_handout(revision: int, download: bool = False, ctx: Scope = Depends(scope)):
+    draft = ctx.store.check_revision(revision)
+    document = render_handout(ctx.store.working_deck(draft), draft)
+    headers = {"Cache-Control": "no-store"}
+    if download:
+        from urllib.parse import quote
+        filename = quote(f"教师手持讲评单_v{revision}.html")
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{filename}"
+    return HTMLResponse(document, headers=headers)
+
+
+@router.get("/basket-variants")
+def basket_variants(revision: int, ctx: Scope = Depends(scope)):
+    draft = ctx.store.check_revision(revision)
+    ids = live_variant_ids(ctx.store.working_deck(draft), ctx.bank_path)
+    return JSONResponse({"ids": ids}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/exports")
 def export_lesson(request: LessonRevision, ctx: Scope = Depends(scope), manager=Depends(get_job_manager),
                   file_service=Depends(get_job_file_service)):
@@ -124,7 +172,8 @@ def export_lesson(request: LessonRevision, ctx: Scope = Depends(scope), manager=
         state = ctx.response(draft, deck=synced, sample_review=review)
         if state["source_changed"]:
             raise LessonError("成绩仍在更新，请稍后重试导出。", "review_lesson_source_changed", 409)
-        job = _job_response(submit_export(ctx.store, draft, manager, file_service)).model_dump()
+        job = _job_response(submit_export(ctx.store, draft, manager, file_service,
+                                         bank_path=ctx.bank_path, data_root=ctx.data_root)).model_dump()
         return {**job, "lesson": state if synced else None}
 
 

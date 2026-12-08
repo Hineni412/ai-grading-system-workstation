@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from question_bank.services.question_progress import compute_progress_floors
 from question_bank.services.repair_row_basis import read_repair_row_basis, write_repair_row_basis
 from question_bank.solution_evidence.knowledge_links import load_point_links
 from question_bank.solution_evidence.part_assessments import load_profiles
@@ -34,9 +35,9 @@ if TYPE_CHECKING:
     from question_bank.services.similarity_service import QuestionTextProfile
 
 # Bump when the published calculations change. The SQLite layout has its own version.
-PROJECTION_RULES = 16
+PROJECTION_RULES = 18
 _CONTENTLESS_KEYWORDS = sqlite3.sqlite_version_info >= (3, 43, 0)
-_PROJECTION_LAYOUT = 17 if _CONTENTLESS_KEYWORDS else PROJECTION_RULES
+_PROJECTION_LAYOUT = 19 if _CONTENTLESS_KEYWORDS else PROJECTION_RULES
 _KEYWORD_TOKENIZER = "tokenize='trigram'"
 _KEYWORD_COMPACT_OPTIONS = f"{_KEYWORD_TOKENIZER}, content='', contentless_delete=1"
 _BATCH = 500
@@ -141,7 +142,8 @@ CREATE TABLE IF NOT EXISTS question_projection (
     order_rowid INTEGER NOT NULL,
     teacher_versions TEXT NOT NULL,
     payload TEXT NOT NULL,
-    knowledge_covered INTEGER NOT NULL
+    knowledge_covered INTEGER NOT NULL,
+    effective_min_volume_order INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS question_projection_type (
     type_key TEXT NOT NULL,
@@ -169,7 +171,8 @@ CREATE TABLE IF NOT EXISTS question_candidate_filter (
     direct_scope TEXT NOT NULL,
     target_keys TEXT NOT NULL,
     stable_keys TEXT NOT NULL,
-    duplicate_identity TEXT NOT NULL
+    duplicate_identity TEXT NOT NULL,
+    effective_min_volume_order INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS candidate_difficulty ON question_candidate_filter(difficulty, question_id);
 CREATE TABLE IF NOT EXISTS question_candidate_target (
@@ -729,6 +732,7 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
     except CurrentKnowledgeUnavailable:
         resolver = None
     public_tags = _load_page_tags(bank, question_ids, current_knowledge=resolver)
+    progress_floors = compute_progress_floors(bank, texts, public_tags)
     teacher: dict[int, set[str]] = {}
     for qid, version_id in bank.execute(
             f"SELECT DISTINCT question_id, evidence_version_id FROM own_evidence_point_knowledge_links "
@@ -744,6 +748,7 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
                     "knowledge": sorted(part["knowledge"]), "coverage": sorted(part["coverage"])}
                    if part else {})
         payload['public_tags'] = public_tags.get(qid, [])
+        payload['teaching_progress'] = progress_floors[qid]
         payload['card_types'] = card_types[qid]
         payload['statistics'] = _question_tag_statistics(statistics, qid)
         rows.append((
@@ -759,12 +764,14 @@ def _compute_rows(bank: sqlite3.Connection, db_path: Path, data_root: Path | Non
             json.dumps(sorted(teacher.get(qid, ()))),
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
             int(bool(part and part["coverage"])),
+            progress_floors[qid]["effective_min_volume_order"],
         ))
     return rows, texts
 
 
 def _candidate_filter_rows(db_path: Path, data_root: Path | None, question_ids: list[int],
-                           release_id: str) -> tuple[list[tuple], list[tuple], dict[int, str]]:
+                           release_id: str, floor_orders: dict[int, int]
+                           ) -> tuple[list[tuple], list[tuple], dict[int, str]]:
     """Persist only selection fields, using the original material reader in bounded batches."""
     if not release_id:
         return [], [], {}
@@ -790,7 +797,7 @@ def _candidate_filter_rows(db_path: Path, data_root: Path | None, question_ids: 
                          json.dumps(sorted(required)), json.dumps(sorted(direct)),
                          json.dumps(sorted(set(candidate["stable_keys"]) | context)),
                          json.dumps(candidate["stable_keys"]),
-                         _stored_identity(candidate["duplicate_identity"])))
+                         _stored_identity(candidate["duplicate_identity"]), floor_orders[qid]))
             targets.extend((key, qid) for key in selection_keys.get(qid, ()))
     return rows, targets, originals
 
@@ -998,7 +1005,8 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                 candidate_batch = batch if selected is None else [qid for qid in batch if qid in selected[1]]
                 candidate_rows, candidate_targets, originals = [], [], []
                 if candidate_batch:
-                    candidate_rows, candidate_targets, original_keys = _candidate_filter_rows(db_path, data_root, candidate_batch, release_id)
+                    candidate_rows, candidate_targets, original_keys = _candidate_filter_rows(
+                        db_path, data_root, candidate_batch, release_id, {row[0]: row[-1] for row in rows})
                     originals = _original_identity_rows(bank, data_root or db_path.parent.parent, candidate_batch, original_keys)
                 with store:
                     marks = ",".join("?" for _ in batch)
@@ -1015,12 +1023,12 @@ def refresh_projection(db_path: Path, data_root: Path | None, bank: sqlite3.Conn
                                       (json.dumps(changed_stems),))
                     store.executemany('INSERT OR REPLACE INTO question_print_version VALUES (?,?)',
                                       [(qid, versions[qid]) for qid in changed_stems])
-                    store.executemany("INSERT INTO question_candidate_filter VALUES (?,?,?,?,?,?,?,?)", candidate_rows)
+                    store.executemany("INSERT INTO question_candidate_filter VALUES (?,?,?,?,?,?,?,?,?)", candidate_rows)
                     store.executemany("INSERT INTO question_candidate_target VALUES (?,?)", candidate_targets)
                     store.executemany("INSERT OR REPLACE INTO question_original_identity VALUES (?,?,?,?)", originals)
                     store.executemany("INSERT INTO question_wording_profile VALUES (?,?,?,?)", wording_profiles)
                     store.executemany("INSERT INTO question_wording_character VALUES (?,?,?)", wording_characters)
-                    store.executemany("INSERT OR REPLACE INTO question_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                    store.executemany("INSERT OR REPLACE INTO question_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
                     store.executemany("INSERT INTO question_projection_type VALUES (?, ?)", types)
                     for row in rows:
                         payload = json.loads(row[13])
@@ -1344,12 +1352,25 @@ def attach_projection(bank: sqlite3.Connection, db_path: Path, data_root: Path |
             raise QuestionBankSnapshotUnavailable('题库展示资料尚未发布，请先完成题库资料维护。')
 
 
+def load_progress_floors(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
+                         question_ids: list[int]) -> dict[int, dict[str, Any]]:
+    if not question_ids:
+        return {}
+    attach_projection(bank, db_path, data_root)
+    return {qid: json.loads(payload) for qid, payload in bank.execute(
+        "SELECT question_id,json_extract(payload,'$.teaching_progress') "
+        "FROM proj.question_projection WHERE question_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(question_ids),),
+    )}
+
+
 def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: Path | None, *,
                            knowledge_keys, config, resolver, question_ids=(), excluded=(), deferred=(),
-                           matching_keys=None, secondary_targets=(), core_scope_keys=None) -> list[tuple[int, bool, list[str], tuple[str, str] | None]]:
+                           matching_keys=None, secondary_targets=(), core_scope_keys=None
+                           ) -> list[tuple[int, bool, list[str], tuple[str, str] | None, int]]:
     """Filter all eligible identities in SQL; never cap the candidate set."""
     from question_bank.recommendation.personalized import (
-        _allowed_keys_for_config, _progress_chapter, _scope_descendants, _single_chapter)
+        _allowed_keys_for_config, _progress_chapter, _progress_volume_order, _scope_descendants, _single_chapter)
     attach_projection(bank, db_path, data_root)
     conditions, parameters = [], []
     source_conditions = []
@@ -1411,6 +1432,9 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
     if config is not None:
         conditions.append("c.difficulty BETWEEN ? AND ?")
         parameters.extend((config.difficulty_min, config.difficulty_max))
+        if progress_order := _progress_volume_order(config):
+            conditions.append("c.effective_min_volume_order <= ?")
+            parameters.append(progress_order)
         allowed = _allowed_keys_for_config(config, resolver)
         if allowed is not None:
             conditions.append("json_array_length(c.required_keys)>0 AND NOT EXISTS "
@@ -1435,10 +1459,12 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
     # The original source reader folds exact duplicates after scope/difficulty,
     # before recent-original exclusions. Preserve that representative and order.
     sql = ("WITH " + source_ctes + "qualified AS (SELECT c.question_id, c.stable_keys, c.target_keys, "
+           "c.effective_min_volume_order, "
            + source_columns + ", " + core_column + " AS core_key, ROW_NUMBER() OVER "
            "(PARTITION BY c.duplicate_identity ORDER BY c.question_id) AS position "
            "FROM proj.question_candidate_filter c" + source_join + " WHERE " + where + ") "
-           "SELECT question_id, question_id IN (SELECT value FROM json_each(?)), stable_keys, source_title, source_number, core_key "
+           "SELECT question_id, question_id IN (SELECT value FROM json_each(?)), stable_keys, "
+           "source_title, source_number, core_key, effective_min_volume_order "
            "FROM qualified WHERE position=1")
     parameters.append(json.dumps(sorted(deferred)))
     if matching_keys is not None:
@@ -1452,10 +1478,11 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
         parameters.extend((json.dumps(sorted(matching_keys)), json.dumps(sorted(secondary_targets))))
     sql += " ORDER BY question_id"
     result = []
-    for qid, skip, keys, title, number, core in bank.execute(sql, parameters):
+    for qid, skip, keys, title, number, core, floor in bank.execute(sql, parameters):
         if core_scope_keys is not None and core:
             core_scope_keys[int(qid)] = core
-        result.append((int(qid), bool(skip), json.loads(keys), (title, str(number or qid)) if title is not None else None))
+        result.append((int(qid), bool(skip), json.loads(keys),
+                       (title, str(number or qid)) if title is not None else None, floor))
     return result
 
 

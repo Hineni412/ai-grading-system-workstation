@@ -24,7 +24,7 @@ from backend.reporting.analysis_report_exporter import (
 )
 from backend.score_import.context import is_import_session_data_root
 from backend.session_analysis import (
-    assemble_session_analysis, enrich_personal_questions,
+    _grading_detail_map, assemble_session_analysis, enrich_personal_questions,
     parent_question_id, split_session_analysis_by_class,
 )
 from backend.step_diagnosis import build_session_step_diagnosis
@@ -37,9 +37,11 @@ from question_bank.solution_evidence.evidence_snapshot import load_snapshot
 from backend.question_id_contract import question_id_coordinates
 
 from . import solution
-from .errors import attach_error_cards, classroom_wrong_answers, item_tier
+from .classroom_results import opening_results
+from .errors import attach_classroom_evidence, attach_error_cards, classroom_wrong_answers, item_tier
 from .source import source_version
 from .store import LessonError
+from .variants import attach_variants
 
 CHOICE_KINDS = {"choice", "single_choice", "multi_choice", "multiple_choice"}
 FILL_KINDS = {"fill_blank", "fill_in_blank", "direct_answer", "judgement", "true_false"}
@@ -169,7 +171,7 @@ def _result_pages(data, reports_dir, data_root, bank_path, session_id):
                         question_bank_path=bank_path,
                         option_only=is_import_session_data_root(data_root, session_id))
     apply_answer_distribution(page, data, saved)
-    return {q["question_id"]: q for q in page["questions"]}, (saved or {}).get("option_analysis") or {}
+    return {q["question_id"]: q for q in page["questions"]}, saved or {}
 
 
 def _records_by_question(db, session_id, students):
@@ -179,6 +181,8 @@ def _records_by_question(db, session_id, students):
             "SELECT d.result_id,d.question_id,MAX(d.id) AS detail_id FROM session_details d "
             "JOIN session_results r ON r.id=d.result_id WHERE r.session_id=? "
             "GROUP BY d.result_id,d.question_id", (session_id,))}
+        metadata = {r["id"]: _grading_detail_map(r["raw_json"]) for r in conn.execute(
+            "SELECT id, raw_json FROM session_results WHERE session_id=?", (session_id,))}
     by_question = {}
     for student in students:
         for record in student.records:
@@ -190,6 +194,7 @@ def _records_by_question(db, session_id, students):
                 "lost_points": record.lost_points, "teacher": record.teacher_confirmed,
                 "answer": str(record.student_answer or "").strip(),
                 "answer_state": record.answer_state,
+                "alternative": metadata.get(student.result_id, {}).get(qid, {}).get("alternative_solution_detected") is True,
                 "crop": (f"/api/sessions/{session_id}/results/{student.result_id}"
                          f"/details/{detail}/crop?outline=0" if detail else None)}
     return by_question
@@ -199,7 +204,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
                       bank_path, bank_connection=None, saved_deck=None, saved_plan=None, version=None):
     """Build teaching materials once, then refresh only their result fields."""
     if version is None:
-        version = source_version(db, session_id, reports_dir)
+        version = source_version(db, session_id, reports_dir, bank_path)
     data_root = Path(data_root)
     full = assemble_session_analysis(db, session_id, data_root=data_root,
                                      page_only=True, include_answer_evidence=True)
@@ -218,20 +223,15 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
         diagnosis = build_session_step_diagnosis(
             db, session_id, student_ids=[s.student_id for s in data.students],
             include_patterns=False, question_bank_path=bank_path)
-    pages, option_state = _result_pages(data, reports_dir, data_root, bank_path, session_id)
+    pages, state = _result_pages(data, reports_dir, data_root, bank_path, session_id)
     records_by_question = _records_by_question(db, session_id, data.students)
     results = dict(pages=pages, records_by_question=records_by_question, labels=labels,
-                   diagnosis=diagnosis, option_state=option_state,
+                   diagnosis=diagnosis, option_state=state.get("option_analysis") or {},
+                   themes=(state.get("cause_themes") or {}).get("patterns") or {},
                    answers={q.question_id: q.canonical_answer for q in data.questions})
+    opening = opening_results(db, data, full, data_root, records_by_question)
     meta = {"session_id": session_id, "class_name": class_name, "class_names": class_names,
             "title": data.session_name, "student_count": len(data.students), "source_version": version}
-    if saved_deck is not None:
-        _sync_deck_results(saved_deck, saved_plan, data, results)
-        previews = {}
-        if not saved_deck.get("has_bank_previews"):
-            previews = _stem_previews(saved_deck["cards"], bank_path, data_root)
-            saved_deck["has_bank_previews"] = True
-        return meta, saved_deck, previews
 
     resolver, refs, ep_map = None, {}, {}
     if Path(bank_path).is_file():
@@ -239,6 +239,17 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             resolver = CurrentKnowledgeResolver.from_active_database(bank_path)
         except CurrentKnowledgeUnavailable:
             resolver = None
+    if saved_deck is not None:
+        saved_deck["classroom"] = opening
+        _sync_deck_results(saved_deck, saved_plan, data, results)
+        attach_variants(saved_deck["cards"], bank_path, data_root, resolver)
+        previews = {}
+        if not saved_deck.get("has_bank_previews"):
+            previews = _stem_previews(saved_deck["cards"], bank_path, data_root)
+            saved_deck["has_bank_previews"] = True
+        return meta, saved_deck, previews
+
+    if Path(bank_path).is_file():
         projection = QuestionTagProjectionService(
             bank_path, external_connection=bank_connection, data_root=data_root
         ).project_session(grading_session_id=session_id, rubric=data.rubric)
@@ -330,7 +341,6 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
         _set_item_results(item, results, bank_patterns=patterns.get(item["bank_id"] or -1, ()),
                           evidence_points=ref.evidence_points if ref else {})
         # 题库解析内容：分析→思路(客观题 hint)、解答→分组讲解、点评→方法要点。
-        tier_i = item["_tier"]
         bid = item.get("bank_id")
         row = bank_rows.get(int(bid)) if bid else None
         entry = solution.bank_entry(int(bid), row, bank_path, data_root,
@@ -338,7 +348,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
         res = solution.apply_item(
             item, is_obj=item["kind"] in CHOICE_KINDS | FILL_KINDS,
             entry=entry, labels=_labels_for(parent), ep=ep_map.get(qid),
-            item_count=parent_counts.get(parent, 1), tier=tier_i)
+            item_count=parent_counts.get(parent, 1), tier="精讲")
         cb = card_bank.setdefault(parent, {"dp": [], "seen": set(),
                                            "full": None, "has": False})
         if res.get("entry") and (res["entry"].get("解答")
@@ -404,13 +414,14 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
 
     totals = _set_card_results(cards, records_by_question)
     _finish(cards, order)
+    attach_variants(cards, bank_path, data_root, resolver)
     for cid, preview in _stem_previews(cards, bank_path, data_root, bank_cache=bank_cache).items():
         contents[cid]["stem_html"] = preview["stem_html"]
         contents[cid]["assets"].update(preview["assets"])
     deck = {"view": "chapter", "views": None, "cards": cards,
-            "card_order": order, "data_level": None, "has_bank_previews": True}
+            "card_order": order, "data_level": None, "has_bank_previews": True, "classroom": opening}
     deck["views"] = _views(cards, order, totals)
-    deck["data_level"] = _data_level(cards, data, diagnosis, option_state)
+    deck["data_level"] = _data_level(cards, data, diagnosis, results["option_state"])
     return meta, deck, contents
 
 
@@ -438,7 +449,7 @@ def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, 
     diagnosis = results["diagnosis"]
     state = results["option_state"]
     options = (state.get(parent_question_id(qid)) or state.get(qid) or {}).get("analysis") or {}
-    old_notes = {g["answer"]: g["note"] for g in (item["distribution"] or {}).get("groups", [])}
+    old_notes = {g["answer"]: g["note"] for g in (item.get("distribution") or {}).get("groups", [])}
     is_choice = item["kind"] in CHOICE_KINDS
     item["wrong_answers"] = classroom_wrong_answers(
         qpage, records, results["labels"].__getitem__, choice=is_choice,
@@ -462,7 +473,8 @@ def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, 
                     note = {key: str(raw.get(key) or "") for key in ("category", "pattern", "explanation")}
             groups.append({"answer": answer, "answer_html": _report_inline_math(answer or "（空白）"),
                            "count": len(group.get("student_ids") or ()),
-                           "blank": bool(group.get("blank")), "note": note})
+                           "blank": bool(group.get("blank")), "matches_answer": bool(group.get("matches_answer")),
+                           "note": note})
         item["distribution"] = {
             "correct": int(dist.get("correct") or 0), "total": int(dist.get("total") or 0),
             "answer_html": item["answer_html"], "groups": groups}
@@ -473,6 +485,10 @@ def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, 
         "is_choice": is_choice, "has_distribution": bool(item["distribution"]),
         "option_analysis": options,
         "preferred_keys": preferred_keys or ()})
+    attach_classroom_evidence(item, page=qpage, records=records,
+                              diagnosis=diagnosis.students if diagnosis else {},
+                              themes=results["themes"], label_of=results["labels"].__getitem__,
+                              preferred_keys=preferred_keys or ())
 
 
 def _sync_deck_results(deck, plan, data, results):
@@ -483,6 +499,11 @@ def _sync_deck_results(deck, plan, data, results):
             qid = item["id"]
             saved = card_plan["items"][qid]
             preferred = {e["sample"] for e in saved["errors"].values() if e["sample"]}
+            preferred.update(e["key"] for e in saved["added"])
+            samples = saved.get("samples") or {}
+            preferred.update(samples.get("wrong", ()))
+            if samples.get("comparison"):
+                preferred.add(samples["comparison"])
             entries = diagnosis.questions.get(qid, []) if diagnosis else []
             by_step = {str(e.get("step_id")): e for e in entries}
             steps = [s for p in item["parts"] for s in p["steps"]]
@@ -490,6 +511,7 @@ def _sync_deck_results(deck, plan, data, results):
             unplaced = [e for e in item["errors_unplaced"] if e["predicted"]]
             for step in steps:
                 step["counts"] = _count_payload(by_step.get(step["id"]))
+                step["keys"] = (by_step.get(step["id"]) or {}).get("key_steps") or step["keys"]
                 step["errors"] = []
             _set_item_results(item, results, preferred_keys=preferred)
             for step, kept in zip(steps, predictions):
@@ -498,6 +520,7 @@ def _sync_deck_results(deck, plan, data, results):
             item["errors_unplaced"].extend(e for e in unplaced if e["id"] not in present)
             for error in [*unplaced, *(e for kept in predictions for e in kept)]:
                 error["denominator"] = item["lost"]
+        _set_card_keys(card)
         missing_parts = [item for item in card["items"] if not item["parts"]]
         if missing_parts:
             keep = _default_item_ids(card["items"], card_plan["tier"])
@@ -568,10 +591,7 @@ def _finish(cards, order):
         main = max(typed, key=lambda i: i["max"]) if typed else None
         card["type_key"] = (main or {}).get("type_key") or ""
         card["type_display"] = (main or {}).get("type_display") or ""
-        card["key_steps"] = sorted({t["key"] for i in items for part in i["parts"]
-                                    for s in part["steps"] for t in s["keys"]})
-        card["key_names"] = {t["key"]: t["name"] for i in items for part in i["parts"]
-                             for s in part["steps"] for t in s["keys"]}
+        _set_card_keys(card)
         card["kind"] = ("choice" if items[0]["kind"] in CHOICE_KINDS else
                         "fill" if items[0]["kind"] in FILL_KINDS else "solution")
     # 编辑提示：共用关键步骤 / 同属题型，每卡至多 3 条（需在全部卡片定档后计算）。
@@ -589,6 +609,13 @@ def _finish(cards, order):
             if card["type_key"] and card["type_key"] == other["type_key"]:
                 links.append(f"与第{other['label']}题同属题型：{str(card['type_display']).split('｜')[-1]}")
         card["links"] = links[:3]
+
+
+def _set_card_keys(card):
+    names = {target["key"]: target["name"] for item in card["items"] for part in item["parts"]
+             for step in part["steps"] for target in step["keys"]}
+    card["key_steps"] = sorted(names)
+    card["key_names"] = names
 
 
 def _set_chapter_rate(block, totals):

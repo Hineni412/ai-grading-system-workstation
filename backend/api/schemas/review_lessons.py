@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 
 class LessonModel(BaseModel):
@@ -40,23 +40,37 @@ class LessonAddedPlan(LessonModel):
     title: str = Field(default="", max_length=4000)
 
 
+class LessonSamplePlan(LessonModel):
+    wrong: list[_ID] = Field(max_length=3)
+    comparison: _ID | None = None
+
+
 class LessonItemPlan(LessonModel):
     parts: dict[Annotated[str, Field(max_length=200)], bool]
     steps: dict[Annotated[str, Field(max_length=200)], LessonStepPlan]
     errors: dict[Annotated[str, Field(max_length=200)], LessonErrorPlan]
     added: list[LessonAddedPlan] = Field(default_factory=list, max_length=50)
+    samples: LessonSamplePlan | None = None
 
 
 class LessonCardPlan(LessonModel):
     tier: Literal["精讲", "略讲", "不讲"]
     arranged: bool
     items: dict[Annotated[str, Field(max_length=200)], LessonItemPlan]
+    variants: list[PositiveInt] | None = Field(default=None, max_length=2)
+
+
+class LessonSettings(LessonModel):
+    opening: bool = True
+    recap: bool = True
+    praise_names: bool = False
 
 
 class LessonPlan(LessonModel):
-    view: Literal["chapter", "paper"]
-    orders: dict[Literal["chapter", "paper"], dict[Annotated[str, Field(max_length=200)], list[Annotated[str, Field(max_length=200)]]]]
+    view: Literal["chapter", "paper", "themes"]
+    orders: dict[Literal["chapter", "paper", "themes"], dict[_ID, list[_ID]]]
     cards: dict[Annotated[str, Field(max_length=200)], LessonCardPlan]
+    settings: LessonSettings = Field(default_factory=LessonSettings)
 
 
 class LessonRevision(LessonModel):
