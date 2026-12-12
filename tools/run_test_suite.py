@@ -28,8 +28,8 @@ RUN_PARENT = (
     if PROJECT_ROOT.parent.name == ".test-runs" and (PROJECT_ROOT / ".git").is_file()
     else PROJECT_ROOT / ".test-runs"
 )
-TEST_FILE_LIMIT = 19
-TEST_FUNCTION_LIMIT = 95
+TEST_FILE_LIMIT = 21
+TEST_FUNCTION_LIMIT = 102
 BACKEND_CASE_LIMIT = 85
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
