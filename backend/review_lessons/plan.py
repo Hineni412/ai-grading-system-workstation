@@ -15,7 +15,7 @@ from .store import LessonError
 from .topics import THEME_ORDER, VIEWS, theme_blocks
 
 TIERS = ("精讲", "略讲", "不讲")
-DEFAULT_SETTINGS = {"opening": True, "recap": True, "praise_names": False}
+DEFAULT_SETTINGS = {"opening": True, "theme_names": True, "recap": False, "praise_names": False}
 STALE = "讲评稿与当前来源不一致，请重新载入后再编辑。"
 
 
@@ -62,7 +62,7 @@ def _variant_selection(card, saved):
 
 def extract_plan(deck):
     plan = {"view": deck.get("view") if deck.get("view") in VIEWS else "chapter",
-            "orders": {}, "cards": {}, "settings": dict(deck.get("settings") or DEFAULT_SETTINGS)}
+            "orders": {}, "cards": {}, "settings": {**DEFAULT_SETTINGS, **(deck.get("settings") or {})}}
     for view in ("chapter", "paper"):
         plan["orders"][view] = {str(b["id"]): list(b["cards"])
                                 for b in deck["views"].get(view) or []}
@@ -177,7 +177,7 @@ def validate_plan(source, plan):
     _require(isinstance(orders, dict) and isinstance(cards, dict))
     _require(set(cards) == set(source.get("cards") or {}))
     settings = plan.get("settings", DEFAULT_SETTINGS)
-    _require(isinstance(settings, dict) and set(settings) == set(DEFAULT_SETTINGS)
+    _require(isinstance(settings, dict) and settings.keys() <= DEFAULT_SETTINGS.keys()
              and all(isinstance(v, bool) for v in settings.values()))
     themes = orders.get("themes", {THEME_ORDER: source["card_order"]})
     _require(isinstance(themes, dict) and set(themes) == {THEME_ORDER}

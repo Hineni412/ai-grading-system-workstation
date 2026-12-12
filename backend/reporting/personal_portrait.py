@@ -164,9 +164,9 @@ def _state(tier: Any, obs: int, full: int) -> str:
         return "stable"
     if obs >= 1 and full == obs:
         return "allright"
-    if tier == "weak" and obs >= 2:
+    if tier == "weak" and obs:
         return "weak"
-    if tier == "unsteady" and obs >= 2:
+    if tier == "unsteady" and obs:
         return "unsteady"
     return "watch"
 

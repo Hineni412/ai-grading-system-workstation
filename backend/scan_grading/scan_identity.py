@@ -69,7 +69,7 @@ def build_vocabulary(roster: Sequence[RosterEntry]) -> list[str]:
     chars: set[str] = set()
     for entry in roster:
         chars.update(entry.name)
-    chars |= LABEL_CHARS | TAIL_CHARS
+    chars |= LABEL_CHARS | TAIL_CHARS | {"别"}
     return ["<blank>", *sorted(chars)]
 
 
@@ -80,11 +80,19 @@ def _softmax(row: np.ndarray) -> np.ndarray:
 
 
 def _handwriting_segment(probs: np.ndarray, column_chars: Sequence[str]) -> np.ndarray:
-    """Drop frames of the printed '姓名：' prefix and the '班/级' tail when present."""
+    """Isolate the handwritten name when the recognizer joins printed fields."""
     arg = probs.argmax(axis=1)
     conf = probs.max(axis=1)
     start, end = 0, probs.shape[0]
-    for t in range(probs.shape[0]):
+
+    # Both printed fields may be detected as one line, with the class first.
+    new_character = np.r_[True, arg[1:] != arg[:-1]]
+    character_frames = np.flatnonzero(new_character & (arg != 0) & (conf > _CONFIDENT_FRAME))
+    recognized = "".join(column_chars[arg[frame]] for frame in character_frames)
+    if prefix := re.match(r"班[级别].*?(?P<name_label>姓名)", recognized):
+        start = int(character_frames[prefix.start("name_label")])
+
+    for t in range(start, probs.shape[0]):
         if arg[t] != 0 and conf[t] > _CONFIDENT_FRAME:
             if column_chars[arg[t]] not in LABEL_CHARS:
                 break

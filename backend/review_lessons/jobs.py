@@ -19,7 +19,7 @@ from .store import LessonError, LessonStore, read_json
 from .variants import selected_variant_content
 
 
-_EXPORT_LAYOUT_VERSION = 4
+_EXPORT_LAYOUT_VERSION = 5
 
 
 def submit_export(store, draft, manager, file_service, *, bank_path, data_root):
@@ -60,6 +60,9 @@ def run_export(context, *, db_path, reports_dir, data_root, bank_path):
     # The source-ID parser also validates our identically shaped export UUID.
     store.source_root(input_id)
     draft = read_json(store.root / "exports" / f"{input_id}.json")
+    if context.payload.get("layout_version") != _EXPORT_LAYOUT_VERSION:
+        # An already queued export used the privacy choices available at submission.
+        draft["plan"]["settings"] = {**(draft["plan"].get("settings") or {}), "theme_names": False}
     context.raise_if_cancelled()
     context.report(.1, "review_lesson_export", "正在装配题面、答案与高频错答")
     db = open_grading_repositories(Path(db_path))

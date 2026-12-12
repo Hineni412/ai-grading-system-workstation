@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import tempfile
 import zipfile
+from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from backend.jobs.manager import JobContext, JobManager
@@ -28,6 +32,33 @@ def _target_note(item: dict) -> str | None:
     if name.startswith(prefix):
         name = name[len(prefix):]
     return f"{label}：{name}"
+
+
+def recent_handout_exports(db_path: Path, *, days: int, as_of: datetime) -> tuple[tuple[str, int], ...]:
+    """Find successfully exported revisions using the job store's local timestamps."""
+    if days == 0 or not db_path.is_file():
+        return ()
+    now = as_of.astimezone().replace(tzinfo=None)
+    since = now - timedelta(days=min(days, (now - datetime.min).days))
+    revisions = set()
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.execute("PRAGMA query_only = ON")
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone() is None:
+            return ()
+        for (payload_json,) in connection.execute("""
+            SELECT payload_json FROM jobs
+            WHERE job_type = 'personalized_handout_export' AND status = 'succeeded'
+              AND julianday(COALESCE(NULLIF(finished_at, ''), created_at))
+                  BETWEEN julianday(?) AND julianday(?)
+              AND json_valid(payload_json)
+            """, (since.isoformat(sep=" "), now.isoformat(sep=" "))):
+            payload = json.loads(payload_json)
+            if not isinstance(payload, dict):
+                continue
+            draft_id, revision = payload.get("draft_id"), payload.get("expected_revision")
+            if isinstance(draft_id, str) and type(revision) is int and revision > 0:
+                revisions.add((draft_id, revision))
+    return tuple(sorted(revisions))
 
 
 def checked_handout_draft(db_path: Path, draft_id: str,

@@ -22,7 +22,7 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 _VALUE_PREFIX = b"SMV1\0"
 _KEY_STEP_EVIDENCE = "key-step-evidence-v3:"
 # Bump when the published projections change. Fitting uses the model's formula version.
-_PUBLICATION_VERSION = "semester-mastery-v7"
+_PUBLICATION_VERSION = "semester-mastery-v9"
 _PAGE_PREFIX = b"SMP1\0"
 _SCOPE_FIELD = b'"scope_revision":'
 
@@ -36,6 +36,7 @@ def _read_value(blob, contexts):
         return pickle.loads(blob)
     index, body = pickle.loads(blob[len(_VALUE_PREFIX):])
     key, name, version = contexts[index]
+    # New optional fields are appended so older packed bodies still construct.
     return CurrentMastery(key, name, *body[:4], version, *body[4:])
 
 
@@ -350,6 +351,20 @@ def semester_source_revisions(service, volumes, previous, observed_revision):
         active_graph = [list(row) for row in bank.execute(
             "SELECT content_hash,taxonomy_revision FROM knowledge_graph_releases WHERE status='active' ORDER BY release_id"
         )]
+        bank_difficulty = None
+        if any(graded.values()) or any(training.values()):
+            material_version = bank.execute("SELECT version FROM data_versions WHERE domain='materials'").fetchone()
+            bank_token = [_PUBLICATION_VERSION, identity[1], active_graph, material_version[0] if material_version else 0]
+            for _, saved_hint in previous.values():
+                hint = json.loads(saved_hint) if saved_hint else []
+                cached = hint[2].get("bank_difficulty") if len(hint) == 3 else None
+                if cached and cached[0] == bank_token:
+                    bank_difficulty = cached
+                    break
+            if bank_difficulty is None:
+                resolver = CurrentKnowledgeResolver.from_connection(bank)
+                calculator = CurrentMasteryCalculator(service.question_bank_db_path, resolver, read_connection=bank)
+                bank_difficulty = [bank_token, _digest(calculator.bank_difficulty_medians())]
         roster = _digest([tuple(row) for row in grading.execute(
             "SELECT id,student_code,name,class_name,created_at FROM students ORDER BY id"
         )])
@@ -389,10 +404,12 @@ def semester_source_revisions(service, volumes, previous, observed_revision):
             else:
                 training_inputs = _digest([])
             revisions[volume] = json.dumps(
-                [_PUBLICATION_VERSION, volume, [identity, active_graph, roster], exams, training_inputs],
+                [_PUBLICATION_VERSION, volume, [identity, active_graph, roster], exams, training_inputs,
+                 bank_difficulty[1] if bank_difficulty and (exams or training[volume]) else None],
                 separators=(",", ":"))
             classified[volume] = json.dumps(
-                [*global_observation, {"exams": hints, "training": training_hint, "cause_files": cause_files}],
+                [*global_observation, {"exams": hints, "training": training_hint, "cause_files": cause_files,
+                                       "bank_difficulty": bank_difficulty}],
                 separators=(",", ":"))
         return revisions, classified
 
@@ -611,7 +628,7 @@ class SemesterMasteryStore:
                     "ORDER BY session_id,question_id,student_id", (volume_id, sessions, students)):
                 availability[(int(sid), str(qid))]["reasons_by_student"][int(student)] = reason
             errors = {}
-            columns = ("kind,category,pattern,pattern_status,step_id,step_ids_json"
+            columns = ("kind,category,pattern,pattern_status,step_id,step_ids_json,standard_cause_id"
                        if include_error_details else "category")
             distinct = "" if include_error_details else "DISTINCT "
             order = "record_order" if include_error_details else "category"
@@ -624,9 +641,11 @@ class SemesterMasteryStore:
                     (volume_id, sessions, students)):
                 sid, student, qid = error_row[:3]
                 if include_error_details:
-                    kind, category, pattern, status, step, steps = error_row[3:]
+                    kind, category, pattern, status, step, steps, standard_id = error_row[3:]
                     record = {"kind": kind, "category": category, "pattern": pattern,
                               "pattern_status": status, "step_id": step, "step_ids": json.loads(steps)}
+                    if standard_id:
+                        record["standard_cause_id"] = standard_id
                 else:
                     record = {"category": error_row[3]}
                 errors.setdefault((int(sid), int(student), str(qid)), []).append(record)
@@ -850,11 +869,11 @@ class SemesterMasteryStore:
             connection.executemany(
                 "INSERT INTO semester_assembly_error_records "
                 "(volume_id,session_id,student_id,question_id,record_order,kind,category,pattern,"
-                "pattern_status,step_id,step_ids_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "pattern_status,step_id,step_ids_json,standard_cause_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 ((volume_id, sid, str(student), qid, order,
                   item.get("kind"), item.get("category"), item.get("pattern"),
                   item.get("pattern_status"), item.get("step_id"),
-                  json.dumps(item.get("step_ids") or [], ensure_ascii=False))
+                  json.dumps(item.get("step_ids") or [], ensure_ascii=False), item.get("standard_cause_id"))
                  for (sid, student, qid), items in errors.items()
                  for order, item in enumerate(items)))
         return True

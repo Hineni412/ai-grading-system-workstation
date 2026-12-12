@@ -109,6 +109,8 @@ const todoHint = computed(() => {
 })
 async function prefetchRepairPreview() {
   summaryController?.abort()
+  // The processing page reads the same summary and publishes it to the badge.
+  if (tab.value === 'todo') { summaryLoading.value = true; return }
   const controller = new AbortController()
   summaryController = controller
   summaryLoading.value = true
@@ -118,6 +120,15 @@ async function prefetchRepairPreview() {
   } catch { if (!controller.signal.aborted) repairPreview.value = null }
   finally { if (!controller.signal.aborted) summaryLoading.value = false }
 }
+function showTodoSummary(value: QuestionRepairPreview | null) {
+  summaryController?.abort()
+  summaryLoading.value = false
+  repairPreview.value = value
+}
+watch(tab, (value, previous) => {
+  if (value === 'todo') summaryController?.abort()
+  else if (previous === 'todo' && summaryLoading.value) void prefetchRepairPreview()
+})
 watch(() => scope.selectedVolumeId, () => { repairOpen.value = false }, { immediate: true })
 watch(() => bank.readRevision, prefetchRepairPreview)
 function afterRepairRefresh() {
@@ -321,7 +332,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     <div v-content-change="tab" class="qb-workspace">
     <QuestionTagBrowser v-if="tab === 'tag'" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" />
     <div v-show="tab === 'paper'" class="qb-paper-layout">
-      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="setTab('todo')" @review-criteria="openCriteriaReview" /></aside>
+      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :defer-analysis="tab === 'todo'" :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="setTab('todo')" @review-criteria="openCriteriaReview" /></aside>
       <main class="qb-paper-detail qb-browse-pane">
         <template v-if="activePaper">
           <header class="qb-paper-heading">
@@ -346,7 +357,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     </div>
     <ChapterExamProfile v-if="tab === 'exam'" />
     <ExamReferencePanel v-if="tab === 'entrance'" />
-    <QuestionBankTodo v-if="tab === 'todo'" :index="index" :pending-count="taxonomyReview.pendingCount" @question="openCriteriaQuestion" @open-question="openCandidateQuestion" @skill="openSkill" @criteria="openCriteriaReview" @taxonomy="openTaxonomyReview" @repair="openRepair" />
+    <QuestionBankTodo v-if="tab === 'todo'" :index="index" :pending-count="taxonomyReview.pendingCount" @summary="showTodoSummary" @question="openCriteriaQuestion" @open-question="openCandidateQuestion" @skill="openSkill" @criteria="openCriteriaReview" @taxonomy="openTaxonomyReview" @repair="openRepair" />
     </div>
     <QuestionBasketDrawer v-model:open="basketOpen" context="bank" />
     </div>

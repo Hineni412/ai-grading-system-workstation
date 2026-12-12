@@ -6,7 +6,7 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -2079,12 +2079,17 @@ class JobStore:
         expected_answer_key_path: str | None = None,
         template_config_path: str | None = None,
         preserve_question_bank_sync: bool = False,
+        invalidate_template: bool = True,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
         clean_session_id = _positive_int(session_id)
         if (expected_rubric_path is None) != (expected_answer_key_path is None):
             raise ValueError("expected config paths must be provided together")
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        if connection is not None and not connection.in_transaction:
+            raise ValueError("config binding requires an active transaction")
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")
             try:
                 current = conn.execute(
                     """
@@ -2095,7 +2100,8 @@ class JobStore:
                     (clean_session_id,),
                 ).fetchone()
                 if current is None:
-                    conn.rollback()
+                    if connection is None:
+                        conn.rollback()
                     return False
                 config_changed = (
                     str(current["rubric_path"] or "") != str(rubric_path)
@@ -2184,23 +2190,27 @@ class JobStore:
                         ),
                     )
                 if cursor.rowcount != 1:
-                    conn.rollback()
+                    if connection is None:
+                        conn.rollback()
                     return False
-                conn.execute(
-                    """
-                    UPDATE session_templates
-                    SET is_confirmed = 0,
-                        regions_snapshot_pending = 0,
-                        regions_snapshot_token = NULL,
-                        updated_at = datetime('now','localtime')
-                    WHERE session_id = ?
-                    """,
-                    (clean_session_id,),
-                )
-                conn.commit()
+                if invalidate_template:
+                    conn.execute(
+                        """
+                        UPDATE session_templates
+                        SET is_confirmed = 0,
+                            regions_snapshot_pending = 0,
+                            regions_snapshot_token = NULL,
+                            updated_at = datetime('now','localtime')
+                        WHERE session_id = ?
+                        """,
+                        (clean_session_id,),
+                    )
+                if connection is None:
+                    conn.commit()
                 return True
             except BaseException:
-                conn.rollback()
+                if connection is None:
+                    conn.rollback()
                 raise
 
     def update_session_config_with_source_if_idle(

@@ -60,7 +60,7 @@ def sample_marks(marks, layout, text):
     output = []
     for mark in marks:
         boxes = [rect for segment in layout if (rect := _in_segment(mark.get("box"), segment))]
-        brief = text(mark.get("brief"), student=True)
+        brief = text(mark.get("brief"), student=True)[:96]
         if brief or boxes:
             output.append(dict(step=mark["step"], brief=brief, boxes=boxes))
     return output

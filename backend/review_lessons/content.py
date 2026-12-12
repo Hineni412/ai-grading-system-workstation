@@ -10,6 +10,10 @@ from .topics import included_items, ordered_cards, recurring_topics
 from .variants import selected_variant_content
 
 
+_ANSWER_PART = re.compile(r"(?:\A|<br\s*/?>|；)\s*(?:【小题\s*)?[（(](\d+)[）)]】?\s*", re.I)
+_PART_LABEL = re.compile(r"[（(](\d+)[）)]$")
+
+
 def classroom_deck(store, draft, media, *, bank_path=None, data_root=None, variants=None,
                    cancel_check=lambda: None, card_id=None):
     """Allowlist the presentation data shared by live preview and offline HTML."""
@@ -30,10 +34,13 @@ def classroom_deck(store, draft, media, *, bank_path=None, data_root=None, varia
         images = content["assets"]
         stem = assets.fragment(content.get("stem_html"), images)
         all_parts = all(part["included"] for item in card["items"] for part in item["parts"])
-        items = [_item(item, card["kind"], images, assets) for item in included_items(card)]
-        if deep:
-            for item, placement in zip(included_items(card), items):
-                placement["samples"] = _samples(item, media, draft["session_id"], assets, crops, cancel_check)
+        items = []
+        for item in included_items(card):
+            samples = (_samples(item, media, draft["session_id"], assets, crops, cancel_check)
+                       if deep and card["kind"] != "choice" else None)
+            for part in item["parts"]:
+                if part["included"]:
+                    items.append(_item(item, part, card["kind"], images, assets, samples))
         cards[cid] = {key: card[key] for key in ("id", "label", "tier", "rate", "kind")}
         cards[cid].update(
             items=items, stem_html=stem, stems=[] if stem else [assets.fragment(h, images) for h in card["stems"]],
@@ -52,17 +59,23 @@ def classroom_deck(store, draft, media, *, bank_path=None, data_root=None, varia
         if ids:
             blocks.append(dict(id=block["id"], title=assets.text(block["title"]), cards=ids, kind=block["kind"]))
     agenda = [dict(title=b["title"], questions=[cards[cid]["label"] for cid in b["cards"]]) for b in blocks]
-    themes = [dict(title=assets.text(topic["title"], student=True), questions=topic["questions"])
-              for topic in recurring_topics(deck)]
     settings = deck["settings"]
-    opening = recap = None
+    opening = theme_diagnosis = recap = None
     if card_id is None:
         if settings["opening"]:
-            opening = dict(stats=context.get("stats") or {}, praise=_praise(context, ordered, settings, assets),
-                           themes=themes, agenda=agenda)
+            praise_names = settings["theme_names"] and settings["praise_names"]
+            opening = dict(stats=context.get("stats") or {}, praise=_praise(context, ordered, praise_names, assets),
+                           agenda=agenda)
+        themes = _diagnostic_topics(deck, context, draft["class_name"], assets)
+        if settings["opening"] or themes:
+            theme_diagnosis = dict(themes=themes)
         if settings["recap"]:
-            recap = dict(themes=themes, agenda=agenda)
+            recap = dict(corrections=[
+                dict(question=card["label"], parts=[item["label"] for item in card["items"] if item["subquestion"]])
+                for card in cards.values()
+            ])
     return dict(view=view, blocks=blocks, cards=cards, assets=assets.images, opening=opening, recap=recap,
+                theme_diagnosis=theme_diagnosis,
                 title=assets.text(draft["title"]), class_name=assets.text(draft["class_name"] or "全部班级"),
                 revision=draft["revision"])
 
@@ -86,9 +99,75 @@ def _method(card, assets):
     return assets.text(method)
 
 
-def _item(item, kind, images, assets):
-    parts = [p for p in item["parts"] if p["included"]]
-    steps = [step for part in parts for step in part["steps"]]
+def _short_note(assets, value, limit):
+    cleaned = " ".join(unescape(re.sub(r"<[^>]+>", " ", str(value or ""))).split())
+    cleaned = assets.text(cleaned, student=True)
+    return cleaned if len(cleaned) <= limit else cleaned[:limit - 1] + "…"
+
+
+def _wrong_answer_rows(item, assets):
+    wrong = item.get("wrong_answers") or {}
+    return [dict(answer_html=assets.fragment(group["answer_html"], student=True), count=group["count"],
+                 tag=_short_note(assets, group.get("title"), 44), blank=False)
+            for group in [*wrong.get("frequent", ()), *wrong.get("other", ())]]
+
+
+def _distribution(item, kind, fallback, images, assets):
+    dist = item.get("distribution") or {}
+    correct = dist.get("correct")
+    reference = assets.fragment(dist.get("answer_html") or item["answer_html"], images)
+    if kind == "solution":
+        return fallback[:6], None, "", item.get("attempts"), False
+    groups = []
+    for group in sorted(dist.get("groups", ()), key=lambda row: (-row["count"], row["answer"]))[:6]:
+        note = group.get("note") or {}
+        answer = group["answer_html"]
+        if group.get("matches_answer"):
+            answer = "与参考作答相同但未判为答对"
+        groups.append(dict(answer_html=assets.fragment(answer, student=True), count=group["count"],
+                           blank=group["blank"], correct=False,
+                           tag=_short_note(assets, note.get("pattern") or note.get("reason") or note.get("category"), 44),
+                           explanation=_short_note(assets, note.get("explanation"), 65)))
+    groups = groups or fallback[:6]
+    total = dist.get("total") or item.get("attempts")
+    if correct is not None:
+        remaining = (total or 0) - correct - sum(group["count"] for group in groups)
+        if remaining > 0:
+            groups.append(dict(answer_html="其他或无法归类的作答", count=remaining, correct=False))
+        reveal = reference if kind == "choice" else ""
+        groups.insert(0, dict(answer_html=reveal or "答对", count=correct, correct=True, blank=False))
+    return groups, correct, reference, total, bool(dist.get("groups") or correct is not None)
+
+
+def _specific_causes(errors, assets):
+    causes = {}
+    for error in sorted(errors, key=lambda entry: -(entry.get("count") or 0)):
+        if error["predicted"] or error["source"] not in {"整理错因", "前问延续"} or not error.get("count"):
+            continue
+        title = _short_note(assets, error["title"], 44)
+        if title and title not in causes:
+            example = next((detail for detail in error["details"] if detail.strip()), error["transcript_html"])
+            causes[title] = dict(title=title, count=error["count"], example=_short_note(assets, example, 65))
+    return list(causes.values())[:3]
+
+
+def _reference_for_part(item, part):
+    answer = item["answer_html"]
+    if len(item["parts"]) == 1:
+        return answer, ""
+    labels = [_PART_LABEL.search(entry["label"]) for entry in item["parts"]]
+    markers = list(_ANSWER_PART.finditer(answer))
+    if (not markers or markers[0].start() != 0 or not all(labels)
+            or [int(match[1]) for match in markers] != [int(match[1]) for match in labels]):
+        return "", answer
+    index = item["parts"].index(part)
+    end = markers[index + 1].start() if index + 1 < len(markers) else len(answer)
+    return answer[markers[index].end():end].strip(), ""
+
+
+def _item(item, part, kind, images, assets, samples):
+    combined = len(item["parts"]) > 1
+    steps = part["steps"]
     lost = sum(len(s.get("first_loss_students") or ()) for s in steps)
     diagnosis = []
     for index, step in enumerate(steps, 1):
@@ -97,25 +176,16 @@ def _item(item, kind, images, assets):
         if observed:
             diagnosis.append(dict(label=f"第 {index} 步", met=counts.get("met", 0), total=observed,
                                   first=len(step.get("first_loss_students") or ())))
-    errors = [*item["errors_unplaced"], *(e for step in steps for e in step["errors"])]
+    errors = [e for step in steps for e in step["errors"]]
+    if not combined:
+        errors.extend(item["errors_unplaced"])
     errors.sort(key=lambda e: (e["predicted"], not e["included"], -(e.get("count") or 0)))
-    dist = item.get("distribution") or {}
-    groups = []
-    for group in sorted(dist.get("groups", ()), key=lambda g: (-g["count"], g["answer"]))[:8]:
-        note = group.get("note") or {}
-        # Free-form correct answers stay covered until the answer beat. All choices use neutral bars.
-        answer = "其他同类作答" if kind == "fill" and group.get("matches_answer") else group["answer_html"]
-        correct = bool(group.get("matches_answer"))
-        groups.append(dict(answer_html=assets.fragment(answer, student=True), count=group["count"], correct=correct,
-                           revealed_html=assets.fragment(group["answer_html"], student=True) if correct else "",
-                           blank=group["blank"], tag=assets.text(note.get("category"), student=True)))
-    wrong = item.get("wrong_answers") or {}
-    fallback = [dict(answer_html=assets.fragment(g["answer_html"], student=True), count=g["count"],
-                     tag=assets.text(g.get("title"), student=True), blank=False)
-                for g in [*wrong.get("frequent", ()), *wrong.get("other", ())][:6]]
+    fallback = _wrong_answer_rows(item, assets) if not combined else []
+    groups, correct, reference, total, has_distribution = (
+        _distribution(item, kind, fallback, images, assets) if not combined else ([], None, "", None, False))
     note = next((e.get("title") for e in errors if not e["predicted"] and e.get("count")
                  and e["source"] != "批改记录"), "")
-    avoid = note or next((g["tag"] for g in groups if g["tag"]), "")
+    avoid = note or next((g["tag"] for g in groups if g.get("tag")), "")
     if not avoid and kind != "solution":
         avoid = next((_phrase(s["hint_html"]) for s in steps if s["hint_html"]), "")
     solution = []
@@ -123,13 +193,31 @@ def _item(item, kind, images, assets):
         html = [assets.fragment(fragment, images) for fragment in step["results_html"] if fragment]
         if html:
             solution.append(dict(label=assets.text(step.get("title") or f"第 {index} 步"), html=html))
-    counts = item.get("blank_line") or {}
-    return dict(id=item["id"], label=item["label"], rate=item.get("rate"), lost=item["lost"], distribution=groups or fallback,
-                wrong_answers=fallback,
-                distribution_total=dist.get("total") or item.get("attempts"), has_distribution=bool(groups),
-                diagnosis=diagnosis, first_total=lost, blank=counts.get("blank") or None,
-                review=counts.get("review") or None, avoid=assets.text(avoid, student=True),
-                answer_html=assets.fragment(item["answer_html"], images), solution=solution)
+    counts = (item.get("blank_line") or {}) if not combined else {}
+    answer, shared_answer = _reference_for_part(item, part)
+    placement = dict(id=f"{item['id']}::{part['key']}" if combined else item["id"],
+                     label=part["label"] or item["label"], subquestion=bool(part["label"]),
+                     rate=item.get("rate") if not combined else None, lost=item["lost"], distribution=groups,
+                     wrong_answers=fallback[:6], correct=correct, correct_answer_html=reference,
+                     distribution_total=total, has_distribution=has_distribution, diagnosis=diagnosis,
+                     causes=_specific_causes(errors, assets) if kind == "solution" else [], first_total=lost,
+                     blank=counts.get("blank") or None, review=counts.get("review") or None,
+                     avoid=_short_note(assets, avoid, 65), answer_html=assets.fragment(answer, images),
+                     shared_answer_html=assets.fragment(shared_answer, images), solution=solution,
+                     analysis_html=[assets.fragment(step["hint_html"], images) for step in steps
+                                    if kind in {"choice", "fill"} and step.get("hint_html")])
+    if samples is not None:
+        placement["samples"] = _part_samples(samples, item, steps) if combined else samples
+    return placement
+
+
+def _part_samples(samples, item, steps):
+    displayed = {step["id"]: number for number, step in enumerate(steps, 1)}
+    original = (step for part in item["parts"] for step in part["steps"])
+    numbers = {index: displayed[step["id"]] for index, step in enumerate(original, 1) if step["id"] in displayed}
+    return {kind: [{**sample, "label": sample["label"] + " · 整题题区",
+                    "marks": [dict(mark, step=numbers[mark["step"]]) for mark in sample["marks"]
+                              if mark["step"] in numbers]} for sample in pool] for kind, pool in samples.items()}
 
 
 def _samples(item, media, sid, assets, crops, cancel_check):
@@ -173,11 +261,27 @@ def visible_praise(context, cards):
             if "item_id" not in entry or entry["item_id"] in labels]
 
 
-def _praise(context, cards, settings, assets):
+def _diagnostic_topics(deck, context, class_name, assets):
+    roster = context.get("roster") or {}
+    output = []
+    for topic in recurring_topics(deck):
+        names = []
+        if deck["settings"]["theme_names"]:
+            for sid in topic["student_ids"]:
+                student = roster.get(str(sid), {})
+                if name := student.get("name"):
+                    group = assets.text(student.get("class_name"))
+                    names.append(f"{name}（{group}）" if not class_name and group else name)
+        output.append(dict(title=assets.text(topic["title"], student=True), questions=topic["questions"],
+                           count=len(topic["student_ids"]), names=names))
+    return output
+
+
+def _praise(context, cards, show_names, assets):
     roster = context.get("roster") or {}
     output = []
     for entry, question in visible_praise(context, cards)[:6]:
         members = entry["student_ids"]
-        names = [roster.get(str(sid), {}).get("name", "") for sid in members] if settings["praise_names"] else []
+        names = [roster.get(str(sid), {}).get("name", "") for sid in members] if show_names else []
         output.append(dict(label=assets.text(entry["label"]), question=question, count=len(members), names=list(filter(None, names))))
     return output

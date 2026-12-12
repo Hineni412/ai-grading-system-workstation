@@ -50,7 +50,8 @@ import {
   type PaperKindKey,
 } from './paper-labels'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
+  deferAnalysis?: boolean
   pendingTaxonomyCount?: number
   pendingTaxonomyState?: 'idle' | 'loading' | 'ready' | 'empty' | 'error'
   headerTarget?: string
@@ -400,6 +401,7 @@ const analysisComplete = computed(() => store.papers.every(paper => paper.analys
 const analysisReadError = ref(false)
 let analysisReadVersion = 0
 const visibleAnalysisPapers = computed(() => {
+  if (props.deferAnalysis) return []
   if (onlyIssues.value || progressStatus.value) return store.papers.filter(paper => paper.analysis_loaded === false)
   return pageFolders.value.filter(folder => !collapsedFolderKeys.value.has(folder.key) || keyword.value.trim())
     .flatMap(folder => folder.visiblePapers).filter(paper => paper.analysis_loaded === false)
@@ -456,12 +458,14 @@ let refRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(
   () => [
+    props.deferAnalysis,
     libraryJobs.value.map((job) => `${job.id}:${job.status}`).join('|'),
     store.papers.map((paper) => `${paper.id}:${paper.analysis_loaded}:${paper.complete_analysis_count}:${paper.criteria_needs_review_count}:${paper.question_count}`).join('|'),
     [...jobPaperLinks.value.entries()].map(([jobId, paperId]) => `${jobId}:${paperId}`).join('|'),
   ].join('/'),
   () => {
     if (refRefreshTimer !== null) clearTimeout(refRefreshTimer)
+    if (props.deferAnalysis) return
     refRefreshTimer = setTimeout(() => {
       refRefreshTimer = null
       void refreshQuestionRefs()

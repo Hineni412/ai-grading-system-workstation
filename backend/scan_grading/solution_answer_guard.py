@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from backend.scan_grading.answer_normalizer import normalize_answer_text
+from backend.scan_grading.equivalence_engine import read_system_solution
 
 SOLUTION_TYPES = {"proof", "calculation", "comprehensive"}
 NON_PROCESS_RESPONSE_MODES = {"exact_objective", "short_answer_points", "visual_construction"}
@@ -279,6 +280,97 @@ def final_simplification_deduction(detail: dict[str, Any], score: float) -> int:
     if not str(assessment.get("student_evidence") or "").strip() or not str(assessment.get("requirement_evidence") or "").strip():
         return 0
     return 1
+
+
+_ORDERED_PAIR = re.compile(r"(?:\([A-Za-z],[A-Za-z]\)=)?\([^,()=]+,[^,()=]+\)")
+_MISSING_BRACE_ONLY = re.compile(
+    r"(?:只|仅)?(?:没有|没写|未(?:写出?|使用|用|加上?)|漏(?:写|加)|缺(?:少|失)?)(?:联立)?左?大括号(?:联立)?"
+)
+
+
+def _is_ordered_pair(text: str) -> bool:
+    return _ORDERED_PAIR.fullmatch((normalize_answer_text(text) or "").strip("$。")) is not None
+
+
+def apply_system_solution_format(
+    detail: dict[str, Any],
+    *,
+    rubric: dict[str, Any],
+    question_id: str,
+    answer_forms: list[str],
+    assessments: list[dict[str, Any]] | None,
+    observed_answer: str,
+    score: float,
+) -> tuple[float, str | None]:
+    """Apply the system format rule to the credited result while preserving other points."""
+    steps = rubric_scoring_unit_steps(rubric, question_id)
+    reference = next(
+        (system for text in [*answer_forms, *(step.get("answer_anchor") for step in steps)]
+         if (system := read_system_solution(text)) is not None),
+        None,
+    )
+    if reference is None:
+        return score, None
+
+    result_step = next(
+        (
+            step for step in reversed(steps)
+            if any(
+                (system := read_system_solution(text, allow_unbraced=True)) is not None and reference.matches(system)
+                for text in [step.get("answer_anchor"), *(step.get("required_elements") or [])]
+            )
+        ),
+        None,
+    )
+    if result_step is None and steps and re.search(r"方程组|最终(?:结果|答案)", str(steps[-1].get("core_goal") or "")):
+        result_step = steps[-1]
+    result = next(
+        (step for step in assessments or [] if result_step is not None
+         and step["step_id"] == result_step["step_id"]
+         and step.get("part_id", result_step["part_id"]) == result_step["part_id"]),
+        None,
+    )
+    texts = (observed_answer, str((result or {}).get("student_evidence") or ""))
+    for text in texts:
+        final_line = re.split(r"\n|[。∴]|(?:所以|因此|故|解得|解为)\s*[:：]?", text.rstrip("。 \r\n"))[-1].strip()
+        for written in dict.fromkeys((text, final_line)):
+            system = read_system_solution(written, allow_unbraced=True)
+            if system is not None:
+                if system.braced or not reference.matches(system):
+                    return score, None
+                if result is not None and result["achievement"] == "none":
+                    missing = re.sub(r"\s+", "", result["missing_or_error"]).strip("。")
+                    if not _MISSING_BRACE_ONLY.fullmatch(missing):
+                        return score, None
+                    step_max = integer_business_score(result_step.get("step_score"))
+                    if step_max is not None:
+                        result.update(achievement="full", score_awarded=step_max, missing_or_error="",
+                                      student_evidence=written, reason="各变量及其数值正确，表达扣分另计。")
+                        result.pop("brief", None)
+                        result.pop("learning_impact", None)
+                        score += step_max
+                if result is None and any(step["achievement"] == "none" for step in assessments or []):
+                    return score, None
+                return score, "missing_braces"
+            if _is_ordered_pair(written):
+                if answer_only_correct_flag(detail.get("answer_only_correct")) is True:
+                    detail["answer_only_correct"] = False
+                    return 0, "ordered_pair"
+                if result is None:
+                    result = next(
+                        (step for step in reversed(assessments or []) if _is_ordered_pair(step["student_evidence"])),
+                        None,
+                    )
+                if result is not None:
+                    score -= result["score_awarded"]
+                    result.update(achievement="none", score_awarded=0, student_evidence=written,
+                                  missing_or_error="将方程组的解写成有序数对",
+                                  reason="有序数对不满足方程组的解的书写要求。", brief="写成有序数对",
+                                  learning_impact="local")
+                elif not response_mode_requires_process(rubric_response_mode(rubric, question_id)):
+                    score = 0
+                return score, "ordered_pair"
+    return score, None
 
 
 def normalize_candidate_scores(value: Any) -> list[dict[str, Any]]:

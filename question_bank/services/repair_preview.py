@@ -160,7 +160,7 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准、本规则或实际已发布字段候选变化时重算补齐结论。
 # 词表观察变化不等于候选变化。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 14
+REPAIR_ROW_RULES = 15
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -179,6 +179,7 @@ CREATE INDEX IF NOT EXISTS repair_row_lane ON question_repair_row(
     json_extract(item, '$.lane'), question_id);
 """
 _REPAIR_ROW_LOCK = threading.Lock()
+_TEACHER_LINK_REVIEW = '教师已确认关联，请打开题目人工核对'
 
 
 def _repair_basis(conn) -> str:
@@ -539,6 +540,53 @@ def _repair_metadata(service: QuestionBankReadService, store, *, keep_facet_cata
     return metadata
 
 
+def manual_skill_points(item: dict[str, Any]) -> set[tuple[str, str]]:
+    """Only unresolved steps on teacher-protected versions are manually fillable."""
+    if (item.get('blocked_kind') != 'review' or 'skills' not in item.get('missing', ())
+            or item.get('blocked_reason') != _TEACHER_LINK_REVIEW):
+        return set()
+    reasons = item.get('skill_point_reasons') or {}
+    return {(p['part_id'], p['point_id']) for p in item.get('skill_gap_points', ())
+            if not p.get('prerequisite_skill_linked') and not reasons.get(p['point_id'])}
+
+
+def _manual_skill_page(service: QuestionBankReadService, preview: dict[str, Any]) -> None:
+    # Existing stored rows number steps across the whole question. The review
+    # panel numbers them within each part, so join by ID, never by position.
+    gaps = {item['id']: points for item in preview['items'] if (points := manual_skill_points(item))}
+    if not gaps:
+        return
+    with _read_connection(service.db_path) as conn:
+        profiles = load_profiles(service.db_path, list(gaps), connection=conn, data_root=service.data_root)
+        for item in preview['items']:
+            qid = item['id']
+            profile = profiles.get(qid)
+            if (not profile or not profile.get('available')
+                    or profile['evidence_version_id'] != item['evidence_version_id']):
+                continue
+            locations = [
+                {'part_id': part['part_id'], 'point_id': point['evidence_point_id'],
+                 'part_number': part_no, 'point_number': point_no}
+                for part_no, part in enumerate(profile['evidence']['parts'], 1)
+                for point_no, point in enumerate(part['evidence_points'], 1)
+                if (part['part_id'], point['evidence_point_id']) in gaps[qid]]
+            if locations:
+                item['manual_skill_gaps'] = locations
+                first = locations[0]
+                location = f"第 {first['part_number']} 问第 {first['point_number']} 个判定点"
+                if len(locations) > 1:
+                    location += f"等 {len(locations)} 处"
+                item['attention_reason'] = location + '缺少关键步骤'
+        rows = conn.execute(
+            "SELECT n.release_id,n.stable_key,n.display_name FROM knowledge_graph_node_profiles n "
+            "JOIN knowledge_graph_releases r ON n.release_id=r.release_id "
+            "WHERE r.status='active' AND n.status='active' AND substr(n.stable_key,1,3)='sk_' "
+            "ORDER BY n.display_name,n.stable_key").fetchall()
+        if rows:
+            preview['skill_catalog'] = {'release_id': rows[0][0], 'options': [
+                {'key': key, 'label': name} for _, key, name in rows]}
+
+
 def stored_repair_preview(service: QuestionBankReadService, *, kind: str = 'all',
                           response_mode: str = 'full', lane: str | None = None,
                           page: int = 1, page_size: int = 20, step: str | None = None) -> dict[str, Any]:
@@ -588,6 +636,8 @@ def stored_repair_preview(service: QuestionBankReadService, *, kind: str = 'all'
                 preview['criteria_review'].append(value['review'])
             if response_mode == 'full' and not conditions:
                 preview['completion_by_question'][int(qid)] = value['completion']
+    if response_mode == 'page' and lane in ('manual', 'source'):
+        _manual_skill_page(service, preview)
     return preview
 
 
@@ -671,9 +721,9 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
             type_reviews.setdefault(int(review[0]), []).append(str(review[1]))
         heads = {int(row['question_id']): dict(row) for row in conn.execute(
             f'SELECT * FROM training_criterion_heads WHERE question_id IN ({marks})', ids)}
-        from question_bank.services.intake_classification import SIX_VOLUME_FIELDS, markers
+        from question_bank.services.intake_classification import SIX_VOLUME_FIELDS, current_markers
         from question_bank.services.intake_classification import reconcile_marker_sends
-        intake_marks = reconcile_marker_sends(markers(conn, ids), service.data_root)
+        intake_marks = reconcile_marker_sends(current_markers(conn, ids), service.data_root)
         from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node
         fine_points = {(int(qid), version, pid) for qid, version, pid, key in conn.execute(
             f"SELECT question_id,evidence_version_id,evidence_point_id,stable_key FROM effective_evidence_point_knowledge_links "
@@ -822,9 +872,6 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 elif not snapshot['release']:
                     blocked = '当前知识标准不可用'
                     blocked_kind = 'standard'
-                elif any(part in missing for part in ('skills', 'knowledge_points')) and str(profile.get('evidence_version_id', '')) in teacher:
-                    blocked = '教师已确认关联，请打开题目人工核对'
-                    blocked_kind = 'review'
                 if pending_states[qid]['workspace'].get('state') == 'rejected':
                     blocked = '训练判定已拒绝，请先核对题面或人工修正'
                     blocked_kind = 'review'
@@ -886,6 +933,11 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                                    if (qid, profile.get('evidence_version_id'), point['evidence_point_id']) not in fine_points}
                 if 'knowledge_points' in missing and required_points and required_points <= set(knowledge_reasons):
                     no_match['knowledge_points'] = '已核对六册，无合适细项知识点'
+                # Protect teacher links against new writes. An already settled gap needs no write.
+                if (not blocked and profile.get('evidence_version_id') in teacher
+                        and any(field in missing and field not in no_match for field in ('skills', 'knowledge_points'))):
+                    blocked = _TEACHER_LINK_REVIEW
+                    blocked_kind = 'review'
                 # First-round reasons cover only the candidates shown then. Keep the
                 # six-volume work pending, while distinguishing it from missing answers.
                 from question_bank.services.intake_classification import valid_no_match_reason

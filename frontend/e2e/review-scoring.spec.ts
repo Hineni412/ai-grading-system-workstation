@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import type { LessonState } from '../src/api/review-lessons'
 import type { ResultsCenterStudent } from '../src/api/results-center'
@@ -45,7 +45,28 @@ async function resultScores(page: Page) {
   ]))
 }
 
+async function expectClassroomFont(locator: Locator) {
+  await expect(locator).toBeVisible()
+  expect(await locator.evaluate(node => Number.parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(24)
+}
+
+async function imageDimensions(locator: Locator, maxViewportHeight: number) {
+  await expect.poll(() => locator.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
+  const actual = await locator.evaluate((image: HTMLImageElement) => ({
+    width: image.getBoundingClientRect().width,
+    height: image.getBoundingClientRect().height,
+    maxHeight: Number.parseFloat(getComputedStyle(image).maxHeight),
+    ratio: image.naturalWidth / image.naturalHeight,
+    viewport: window.innerHeight,
+  }))
+  expect(actual.maxHeight).toBeLessThanOrEqual(actual.viewport * maxViewportHeight + 1)
+  expect(actual.height).toBeLessThanOrEqual(actual.maxHeight + 1)
+  expect(actual.width / actual.height).toBeCloseTo(actual.ratio, 2)
+  return actual
+}
+
 test('teacher score survives refresh, a stale window and reopening', async ({ page, browser, baseURL }, testInfo) => {
+  testInfo.setTimeout(125_000)
   // Use a process-required question so the teacher can record learning impact.
   const configUrl = '/api/sessions/1/config'
   const configResponse = await page.request.get(configUrl)
@@ -74,6 +95,7 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
   const firstSample = q1.crop_pool.find(sample => sample.score === 12)!
   const secondSample = q1.crop_pool.find(sample => sample.score === 10)!
   const plan = initialLesson.draft!.plan
+  plan.settings.theme_names = false
   const firstCard = plan.cards.Q1!
   firstCard.tier = '精讲'
   firstCard.arranged = true
@@ -216,7 +238,7 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
 
       await page.getByRole('button', { name: '全屏预览', exact: true }).click()
       const classroom = page.getByRole('dialog', { name: '全屏预览整堂课' })
-      await expect(classroom.getByRole('heading', { name: '考情与议程' })).toBeVisible()
+      await expect(classroom.getByRole('heading', { name: '考情与亮点表扬' })).toBeVisible()
       const preview = await page.request.get(lessonUrl + '/classroom', { params: { revision: refreshed.draft!.revision } })
       expect(await preview.json()).toEqual(exportedDeck)
       await classroom.getByRole('button', { name: '目录', exact: true }).click()
@@ -245,7 +267,9 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
       try {
         const projector = await offline.newPage()
         await projector.goto(pathToFileURL(standalone).href)
-        await expect(projector.getByRole('heading', { name: '考情与议程' })).toBeVisible()
+        await expect(projector.getByRole('heading', { name: '考情与亮点表扬' })).toBeVisible()
+        await projector.keyboard.press('PageDown')
+        await expect(projector.getByRole('heading', { name: '本场通病诊断' })).toBeVisible()
         await projector.getByRole('button', { name: '目录', exact: true }).click()
         await projector.getByRole('navigation', { name: '讲评目录' }).getByRole('button', { name: '第 1 题', exact: true }).click()
         const canvas = projector.locator('canvas')
@@ -268,6 +292,92 @@ test('teacher score survives refresh, a stale window and reopening', async ({ pa
         await offline.close()
       }
       await page.screenshot({ path: testInfo.outputPath('lesson-score-synced.png') })
+    })
+
+    await test.step('classroom shows named themes, two-beat choices and one part at a time', async () => {
+      execFileSync(process.env.AI_GRADING_REVIEW_PYTHON!, [
+        '-B', 'tools/run_project_module.py', 'tests.api_e2e.harness', '--seed-classroom-round-two', '1',
+      ], { cwd: '..', encoding: 'utf8', windowsHide: true })
+      await page.reload()
+      await expect(page.getByLabel('通病页显示人名')).toBeChecked()
+      const embeddedStem = page.locator('.lp-embedded .lp-stem-text').getByText('合成大屏题干', { exact: true })
+      await expect(embeddedStem).toBeVisible()
+      expect(await embeddedStem.evaluate(node => Number.parseFloat(getComputedStyle(node).fontSize))).toBeLessThan(24)
+      await page.getByRole('button', { name: '全屏预览', exact: true }).click()
+      const projector = page.getByRole('dialog', { name: '全屏预览整堂课' })
+      await expectClassroomFont(projector.locator('.lp-stat dt').first())
+      await page.keyboard.press('PageDown')
+      await expect(projector.getByRole('heading', { name: '本场通病诊断' })).toBeVisible()
+      await expectClassroomFont(projector.locator('.lp-theme-count'))
+      await expect(projector).toContainText('第 1、6 题 · 涉及 1 人')
+      await expect(projector).toContainText('Synthetic Student B（Synthetic Class）')
+
+      await projector.getByRole('button', { name: '目录', exact: true }).click()
+      await projector.getByRole('navigation', { name: '讲评目录' }).getByRole('button', { name: /第 1 题.*（1）问/ }).click()
+      await expectClassroomFont(projector.getByText('合成大屏题干', { exact: true }))
+      await expectClassroomFont(projector.locator('.lp-cause-example'))
+      await expect(projector).toContainText('漏写等量依据')
+      await expect(projector).toContainText('未核对给定等式')
+      await expect(projector).not.toContainText(/Synthetic Student|SYN-00[12]|首次失分分散在多步/)
+      await imageDimensions(projector.getByRole('region', { name: '题干' }).getByRole('img'), .35)
+      await page.keyboard.press('PageDown')
+      const pair = projector.locator('.lp-sample-pair')
+      await expect(pair.locator('figure')).toHaveCount(2)
+      await expect(projector.getByRole('button', { name: '对照卷', exact: true })).toHaveCSS('min-height', '44px')
+      const sample = pair.getByRole('img', { name: '错卷样本', exact: true })
+      const fitted = await imageDimensions(sample, .55)
+      await projector.getByRole('button', { name: '放大错卷样本', exact: true }).click()
+      await expect(projector.locator('.lp-sample-zoomed')).toBeVisible()
+      expect((await sample.boundingBox())!.width).toBeGreaterThan(fitted.width)
+      await expect(projector.getByRole('region', { name: '题干' })).toBeVisible()
+      await projector.getByRole('button', { name: '还原错卷样本', exact: true }).click()
+      await imageDimensions(sample, .55)
+
+      await page.keyboard.press('PageDown')
+      await expect(projector.locator('.lp-answer-box')).toContainText('第一问参考值')
+      await expectClassroomFont(projector.getByText('第一问独立推导', { exact: true }))
+      await expect(projector).not.toContainText('第二问独立推导')
+      await page.keyboard.press('PageDown')
+      await expect(projector.locator('.lp-item-label')).toHaveText('当前小问 （2）')
+      await projector.getByRole('group', { name: '小问快捷切换' }).getByRole('button', { name: '（1）', exact: true }).click()
+      await expect(projector.locator('.lp-item-label')).toHaveText('当前小问 （1）')
+      await projector.getByRole('button', { name: '目录', exact: true }).click()
+      await projector.getByRole('navigation', { name: '讲评目录' }).getByRole('button', { name: '第 6 题', exact: true }).click()
+      await expectClassroomFont(projector.locator('.lp-correct-answer'))
+      await expect(projector.locator('.lp-correct-answer')).toContainText('答对 1 人')
+      await expect(projector.locator('.lp-bar-correct .lp-bar-answer')).toHaveText('C')
+      await expectClassroomFont(projector.getByText('把充分条件当成必要条件', { exact: true }))
+      await expect(projector).toContainText('把推理方向倒置')
+      await page.keyboard.press('PageDown')
+      await expect(projector.getByRole('heading', { name: '落通法 · 明规范' })).toBeVisible()
+      await expect(projector.locator('.lp-answer-box')).toHaveText('参考答案C')
+      await expect(projector).toContainText('由已知条件逐项验证')
+      await page.keyboard.press('PageDown')
+      await expect(projector.getByRole('heading', { name: '订正清单' })).toBeVisible()
+      await expect(projector).not.toContainText('忽略已知条件')
+      await page.keyboard.press('Escape')
+      await expect(projector).toHaveCount(0)
+
+      const htmlLink = page.getByRole('link', { name: '打开课件', exact: true })
+      async function exportHtml() {
+        await page.getByRole('button', { name: '导出 HTML 课件', exact: true }).click()
+        await expect(htmlLink).toBeVisible()
+        return (await page.request.get((await htmlLink.getAttribute('href'))!)).text()
+      }
+      const named = await exportHtml()
+      expect(named).toContain('Synthetic Student B（Synthetic Class）')
+      expect(named).not.toContain('SYN-002')
+      await page.getByLabel('通病页显示人名').uncheck()
+      await expect(htmlLink).toHaveCount(0)
+      const anonymous = await exportHtml()
+      expect(anonymous).toContain('忽略已知条件')
+      expect(anonymous).not.toMatch(/Synthetic Student|SYN-00[12]/)
+      await page.getByRole('button', { name: '全屏预览', exact: true }).click()
+      await expect(projector.getByRole('heading', { name: '考情与亮点表扬' })).toBeVisible()
+      await page.keyboard.press('PageDown')
+      await expect(projector).toContainText('第 1、6 题 · 涉及 1 人')
+      await expect(projector).not.toContainText('Synthetic Student B')
+      await page.keyboard.press('Escape')
     })
 
     expect(browserErrors).toEqual([])

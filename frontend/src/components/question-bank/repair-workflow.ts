@@ -1,4 +1,4 @@
-import type { QuestionRepairPart, QuestionRepairPreview } from '../../api/question-bank'
+import type { ManualSkillGap, QuestionRepairPart, QuestionRepairPreview, SkillCatalog } from '../../api/question-bank'
 
 export type RepairItem = QuestionRepairPreview['items'][number]
 export type RepairStage = 'analysis' | 'matching' | 'organize' | 'review'
@@ -61,7 +61,15 @@ export function todoLane(item: RepairItem, inCriteria: boolean): 'ai' | TodoKind
   return 'ai'
 }
 
-export interface TodoRow { id: number; kind: TodoKind; question_number: string; paper_title: string; problem: string }
+export interface ManualSkillReview {
+  version: string
+  gaps: ManualSkillGap[]
+  catalog: SkillCatalog
+}
+export interface TodoRow {
+  id: number; kind: TodoKind; question_number: string; paper_title: string; problem: string
+  skillReview?: ManualSkillReview
+}
 
 // 页签提示与待处理清单共用归位结果；分类储备另计。
 export function groupTodoItems(preview: QuestionRepairPreview | null) {
@@ -81,7 +89,10 @@ export function groupTodoItems(preview: QuestionRepairPreview | null) {
       : kind === 'pool' ? item.blocked_reason || item.no_match?.types || item.type_pending_reason || ''
       : kind === 'no_link' ? item.missing.map(part => noMatchReason(item, part)).filter(Boolean).join('；') || item.blocked_reason
       : item.attention_reason || item.blocked_reason
-    rows.push({ id: item.id, kind, question_number: item.question_number, paper_title: item.paper_title, problem })
+    const skillReview = kind === 'source' && item.manual_skill_gaps?.length && item.evidence_version_id && preview?.skill_catalog
+      ? { version: item.evidence_version_id, gaps: item.manual_skill_gaps, catalog: preview.skill_catalog }
+      : undefined
+    rows.push({ id: item.id, kind, question_number: item.question_number, paper_title: item.paper_title, problem, skillReview })
   }
   for (const question of preview?.criteria_review ?? []) {
     if (seen.has(question.id)) continue

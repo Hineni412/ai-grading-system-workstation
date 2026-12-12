@@ -31,6 +31,7 @@ from backend.api.schemas.config import (
     ConfigEditorSaveResponse,
     ConfigGenerationQuestionStatesResponse,
     ConfigGenerationRetryRequest,
+    ConfigScanReviewRequest,
     ConfigSourceDuplicatesResponse,
     ConfigSourceGenerationRequest,
     ConfigSourceResponse,
@@ -45,6 +46,7 @@ from backend.config_workspace.editor import (
     ConfigEditorValidationError,
     apply_config_editor_changes,
     validate_config_editor_candidate,
+    ManualPartAnswerInput,
     ManualPartInput,
     ManualEvidenceInput,
     ManualEvidenceLink,
@@ -190,6 +192,11 @@ async def upload_config_source(
             raise ConfigSourceTooLargeError()
         filename = decode_upload_filename(request.headers.get("x-upload-filename"))
         read_token = request.headers.get("x-source-read-token")
+        receive_read = request.headers.get("x-source-read-receive-only") == "1"
+        raw_read_count = request.headers.get("x-source-read-question-count")
+        read_question_count = int(raw_read_count) if raw_read_count is not None else None
+        if read_question_count is not None and not 1 <= read_question_count <= 500:
+            raise ValueError("invalid source question count")
         answer_filename = None
         answer_size = None
         if request.headers.get("x-answer-filename") is not None:
@@ -220,7 +227,11 @@ async def upload_config_source(
             answer_size=answer_size,
             activation_guard=lambda: _source_activation_guard(manager, session_id),
             public_only=True,
-            **({"source_read_token": read_token} if read_token is not None else {}),
+            **({
+                "source_read_token": read_token,
+                "receive_read_only": receive_read,
+                "read_question_count": read_question_count,
+            } if read_token is not None else {}),
         )
     except BaseException as exc:
         if isinstance(exc, (TypeError, ValueError)):
@@ -309,6 +320,28 @@ def get_config_source(
             session_id=session_id,
             source_id=source_id,
         )
+    except ConfigSourceError as exc:
+        raise _source_api_error(exc) from None
+
+
+@router.put("/sessions/{session_id}/config/sources/{source_id}/questions/{question_id}/scan-review",
+            response_model=ConfigSourceResponse, responses=CONFIG_SOURCE_ERROR_RESPONSES)
+def save_config_scan_review(
+    session_id: int, source_id: str, question_id: str, request: ConfigScanReviewRequest,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    manager: JobManager = Depends(get_job_manager),
+    source_service: ConfigSourceService = Depends(get_config_source_service),
+) -> dict[str, Any]:
+    _require_active_session(db, session_id)
+    _require_ungraded_for_generation(db, session_id)
+    try:
+        return source_service.save_scan_question(
+            session_id=session_id, source_id=source_id, source_revision=request.source_revision,
+            question_id=question_id, draft=request.draft,
+            activation_guard=lambda: _source_activation_guard(manager, session_id),
+        )
+    except ConfigSourceActivationBusyError as exc:
+        raise _config_busy_error(session_id) from exc
     except ConfigSourceError as exc:
         raise _source_api_error(exc) from None
 
@@ -547,6 +580,13 @@ def _editor_commands(values: list[Any]) -> tuple[Any, ...]:
                     parts=tuple(
                         ManualQuestionPartInput(
                             part_id=part.part_id,
+                            answer_update=ManualPartAnswerInput(
+                                canonical_answer=part.answer_update.canonical_answer,
+                                accepted_forms=tuple(part.answer_update.accepted_forms),
+                                full_answer=part.answer_update.full_answer,
+                                deduction_policy=tuple(part.answer_update.deduction_policy)
+                                if part.answer_update.deduction_policy is not None else None,
+                            ) if part.answer_update is not None else None,
                             steps=tuple(
                                 ManualStepInput(
                                     step_id=step.step_id, score=step.score, core_goal=step.core_goal,

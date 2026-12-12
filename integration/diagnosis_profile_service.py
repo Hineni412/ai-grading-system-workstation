@@ -1345,6 +1345,9 @@ class DiagnosisProfileService:
                     "logit_mean": current.logit_mean,
                     "logit_sd": current.logit_sd,
                     "difficulty_slope": current.difficulty_slope,
+                    "reference_difficulty": current.reference_difficulty,
+                    "focus_priority": current.focus_priority,
+                    "reason": current.reason,
                     "mastery": float(current.value) if current.value is not None else None,
                     "evidence_count": int(current.evidence_count),
                     "effective_weight": float(current.effective_weight),
@@ -1903,6 +1906,8 @@ class DiagnosisProfileService:
                         if existing is None:
                             existing = {name: row.get(name) for name in
                                         ("kind", "category", "pattern", "pattern_status", "step_id")}
+                            if row.get("standard_cause_id"):
+                                existing["standard_cause_id"] = row["standard_cause_id"]
                             existing["step_ids"] = (
                                 [row["step_id"]] if row.get("step_id") else [])
                             seen.append(existing)

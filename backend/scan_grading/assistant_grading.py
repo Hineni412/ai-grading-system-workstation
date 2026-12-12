@@ -38,7 +38,8 @@ from backend.scan_grading.objective_batch_recognition_service import (
 from backend.scan_grading.paper_assignment import corrected_scan_decisions, graded_paper_assignments
 from backend.scan_grading.scanner import ScanAnalysis
 from backend.scan_grading.scoring_prompt_rules import (
-    CHOICE_READING_RULES, DISCARDED_WORK_RULES, FILL_UNDERLINE_READING_RULES, major_response_format, objective_response_format,
+    CHOICE_READING_RULES, DISCARDED_WORK_RULES, FILL_UNDERLINE_READING_RULES, OBJECTIVE_CAUSE_RULE,
+    major_response_format, objective_response_format,
 )
 from backend.scan_grading.solution_answer_guard import integer_business_score, rubric_scoring_unit_steps
 from integration.question_tag_projection_service import QuestionTagProjectionService
@@ -65,13 +66,13 @@ def _observation_schema(specs):
     return object_schema(**fields)
 
 
-def _result_format(specs):
+def _result_format(specs, *, with_causes=False):
     return strict_format(
         "assistant_scan_grading",
         paper_key=STRING,
         student_id=INTEGER,
         objective=array_of(_observation_schema(specs)),
-        subjective=array_of(major_response_format()["schema"]),
+        subjective=array_of(major_response_format(with_causes=with_causes)["schema"]),
     )
 
 
@@ -288,11 +289,14 @@ def prepare_assistant_grading(db, workspace, session_id, *, limit=None, confirm_
             task = {
                 "session_id": session_id, "session_name": session["session_name"], "task_id": task_id,
                 "source": binding, "confirm_pending_issues": confirm_pending_issues, "papers": papers,
+                "issued_cause_ids": {qid: [item["id"] for item in row["standard_causes"]]
+                                     for qid, row in tags.items() if row.get("standard_causes")},
                 "instructions": (
                     "每份答卷交一个 JSON，照抄 paper_key、student_id 和各题号。\n"
                     f"{DISCARDED_WORK_RULES}\n"
                     f"{CHOICE_READING_RULES}\n"
                     f"{FILL_UNDERLINE_READING_RULES}\n"
+                    f"{OBJECTIVE_CAUSE_RULE}\n"
                     "选择题把笔迹的直接读法照录到 answer_evidence。填空题逐字照录有效作答，勿补写变量。"
                     "额外写了且未作废的填空答案也照录。"
                     "用 answer_state 区分 clear、blank、discarded_only、uncertain。"
@@ -305,7 +309,8 @@ def prepare_assistant_grading(db, workspace, session_id, *, limit=None, confirm_
                     "引用笔迹的步骤须附作答证据，坐标以各题最后一张图为准。"
                     "没有本步骤笔迹时，student_evidence 留空，evidence_box 填 null，并在 reason 交代原因。"
                 ),
-                "result_schema": _result_format(specs)["schema"],
+                "result_schema": _result_format(
+                    specs, with_causes=any(row.get("standard_causes") for row in tags.values()))["schema"],
             }
             write_json_atomic(staging / "task.json", task)
             os.replace(staging, target)
@@ -586,9 +591,10 @@ def submit_assistant_grading(db, workspace, session_id, task_id, text, model):
         raise AssistantGradingError("请记录实际使用的 Agent 模型名称。")
     root = workspace.data_root or workspace.exams_root.parent
     with workspace.assistant_grading_inputs(session_id, confirm_pending_issues=task["confirm_pending_issues"]) as inputs:
-        if inputs[0] != task["source"]:
+        binding, analysis, decisions = inputs
+        if binding != task["source"]:
             raise AssistantGradingError("评分依据、答卷批次或归属已变化，请重新领取批改任务。")
-        _, config = _load_configuration(db, session_id, inputs[0])
+        _, config = _load_configuration(db, session_id, binding)
         specs = build_objective_question_specs(
             session_id, config["rubric"], config["answer_key"], allow_legacy_sources=False,
         )
@@ -608,10 +614,14 @@ def submit_assistant_grading(db, workspace, session_id, task_id, text, model):
         bank_path = root / "databases" / "question_bank.db"
         tags = (QuestionTagProjectionService(bank_path).project_session(grading_session_id=session_id, rubric=config["rubric"])
                 .context_by_item() if bank_path.is_file() else {})
+        for qid, row in tags.items():
+            if row.get("standard_causes"):
+                issued = (task.get("issued_cause_ids") or {}).get(qid, [])
+                row["standard_causes"] = [item for item in row["standard_causes"] if item["id"] in issued]
         result = _grading_result(data, paper, config, specs, tags)
-        result.raw_json.update(assistant_task_id=task_id, executor_model=model)
+        result.raw_json.update(assistant_task_id=task_id, assistant_scan_batch_id=binding["scan_batch_id"],
+                               executor_model=model)
         expected_boxes = _evidence_locations(result.raw_json)
-        binding, analysis, decisions = inputs
         paper_id = _current_paper_id(db, session_id, paper, analysis, decisions, root)
         with track_storage_paths(root, original):
             write_json_atomic(original, {"model": model, "result_json": text})

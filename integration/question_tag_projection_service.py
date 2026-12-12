@@ -34,6 +34,8 @@ class ProjectedQuestionTags:
     point_links: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     is_single_result: bool = False
     source_practice_metadata: Mapping[str, Any] = field(default_factory=dict)
+    # 诊断可把整题投影到题型；选错因仍须优先看原小问各步的技能。
+    cause_step_targets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def is_graph_eligible(self) -> bool:
@@ -43,6 +45,7 @@ class ProjectedQuestionTags:
 @dataclass(frozen=True, slots=True)
 class QuestionTagProjection:
     items: tuple[ProjectedQuestionTags, ...]
+    cause_bank_path: Path | None = field(default=None, compare=False, repr=False)
 
     @property
     def total_items(self) -> int:
@@ -60,8 +63,10 @@ class QuestionTagProjection:
             if item.missing_reason
         }
 
-    def context_by_item(self) -> dict[str, dict[str, list[str]]]:
-        return {
+    def context_by_item(self) -> dict[str, dict[str, list[Any]]]:
+        from backend.cause_catalog import load_catalog, projected_candidates
+
+        context = {
             item.item_ref: {
                 tag_type: list(values)
                 for tag_type, values in item.tags.items()
@@ -69,6 +74,9 @@ class QuestionTagProjection:
             for item in self.items
             if item.bank_question_id is not None and item.tags
         }
+        for ref, choices in projected_candidates(self, load_catalog(self.cause_bank_path)).items():
+            context.setdefault(ref, {})["standard_causes"] = choices
+        return context
 
 
 class QuestionTagProjectionService:
@@ -135,6 +143,7 @@ class QuestionTagProjectionService:
             tags = tags_by_question.get(bank_question_id, {}) if bank_question_id is not None else {}
             assessment: dict[str, Any] = {"granularity": "whole_question", "reason": "part_assessment_not_prepared"}
             step_point_map: dict[str, tuple[str, ...]] = {}
+            cause_step_targets: dict[str, tuple[str, ...]] = {}
             item_step_payloads: tuple[dict[str, Any], ...] = ()
             evidence_points: dict[str, Mapping[str, Any]] = {}
             point_links: dict[str, tuple[Mapping[str, Any], ...]] = {}
@@ -160,6 +169,7 @@ class QuestionTagProjectionService:
                 and snapshot_question.get("usable")
             ):
                 frozen_links = snapshot_question.get("links") or {}
+                frozen_question = snapshot_question
                 if type_key:
                     # 题型诊断使用整题归属，小问配题另读冻结的评分点关联。
                     snapshot_question = _type_overlaid_question(
@@ -190,6 +200,11 @@ class QuestionTagProjectionService:
                     )
                     for step in item_steps
                     if str(step.get("step_id") or "")
+                }
+                cause_step_targets = {
+                    str(step["step_id"]): resolved_direct_keys(
+                        frozen_question, [str(pid) for pid in step.get("evidence_point_ids") or ()])
+                    for step in item_steps if step.get("step_id")
                 }
                 item_part_id = str(
                     _item.get("part_id") or _question.get("question_id")
@@ -264,6 +279,7 @@ class QuestionTagProjectionService:
                     missing_reason=missing_reason,
                     assessment=assessment,
                     step_targets=step_point_map,
+                    cause_step_targets=cause_step_targets,
                     steps=item_step_payloads,
                     evidence_points=evidence_points,
                     point_links=point_links,
@@ -271,7 +287,7 @@ class QuestionTagProjectionService:
                     source_practice_metadata=source_practice_metadata,
                 )
             )
-        return QuestionTagProjection(tuple(projected))
+        return QuestionTagProjection(tuple(projected), self.db_path)
 
     def _current_target_links(self, question_ids: set[int], resolver: Any) -> tuple[dict, dict]:
         if resolver is None or not question_ids:

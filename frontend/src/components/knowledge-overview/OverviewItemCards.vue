@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { TrainingOverviewNode } from '../../api/training'
-import { formatPercent, shortNodeName } from './model'
-import { nodeMastery } from './metrics'
+import { examCoverageLabel, formatPercent, nodeMastery, shortNodeName } from './model'
 import OverviewTierBar from './OverviewTierBar.vue'
 
 const props = defineProps<{
@@ -36,7 +35,7 @@ const bands = computed(() => {
 
 function cardLabel(node: TrainingOverviewNode): string {
   const rate = node.evidence_student_count > 0
-    ? `群体掌握度 ${formatPercent(nodeMastery(node))}，明显薄弱 ${node.distribution.weak} 人 / 有证据 ${node.evidence_student_count} 人`
+    ? `群体掌握度 ${formatPercent(nodeMastery(node))}，明显薄弱 ${node.distribution.weak} 人 / 有证据 ${node.evidence_student_count} 人，${examCoverageLabel(node)}`
     : '无证据'
   return `${node.display_name}，${KIND_LABELS[node.kind] ?? node.kind}，${rate}`
 }

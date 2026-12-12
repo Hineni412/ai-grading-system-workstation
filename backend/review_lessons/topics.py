@@ -60,7 +60,8 @@ def recurring_topics(deck):
         for item in all_cards[cid]["items"]:
             for topic in item.get("topics", ()):
                 affected[topic["key"]].update(topic.get("student_ids", ()))
-    groups = [t for t in _topics(all_cards, order, all_items=True) if t["kind"] == "cause" and len(t["cards"]) > 1]
+    groups = [topic for topic in _topics(all_cards, order, all_items=True)
+              if topic["kind"] == "cause" and len(topic["cards"]) > 1 and affected[topic["key"]]]
     groups.sort(key=lambda t: (-len(affected[t["key"]]), -len(t["cards"])))
-    return [{"title": t["title"], "questions": [all_cards[cid]["label"] for cid in t["cards"]]}
-            for t in groups[:3]]
+    return [dict(title=topic["title"], questions=[all_cards[cid]["label"] for cid in topic["cards"]],
+                 student_ids=sorted(affected[topic["key"]])) for topic in groups[:4]]

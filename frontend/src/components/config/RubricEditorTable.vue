@@ -360,7 +360,7 @@ const detailRules = computed(() => {
   if (common) {
     sections.push(
       { label: detailUsesConditions.value ? '参考解答与示例答案' : '参考解答', items: [common.standard_answer ?? ''] },
-      { label: '等价答案', items: common.accepted_answers },
+      { label: '等价答案', items: distinctAcceptedAnswers(common.accepted_answers, common.standard_answer) },
       { label: '小问统一扣分规则', items: common.part_deduction_rules },
       { label: '最终答案规则', items: common.require_final_answer ? [common.final_answer_rule ?? ''] : [] },
     )
@@ -393,7 +393,7 @@ const unknownQuestionNumbers = computed(() => {
 })
 
 function compactPreview(value: string | readonly string[], fallback = '未填写'): string {
-  const source = typeof value === 'string' ? value : value.join('\n')
+  const source = typeof value === 'string' ? rubricMath(value) : value.map(rubricMath).join('\n')
   const compacted = source
     .replace(/\r\n?|\u2028|\u2029/g, '\n')
     .split(/\n+/)
@@ -489,9 +489,34 @@ function textEdit(row: ConfigEditorRow, field: 'standard_answer', event: Event):
   emit('edit', { row_id: row.row_id, [field]: (event.currentTarget as HTMLTextAreaElement).value })
 }
 
+const casesFormula = /\\begin\{cases\}[\s\S]*?\\end\{cases\}/g
+
+function flattenCases(text: string): string {
+  return text.replace(casesFormula, formula => formula.replace(/\r?\n/g, ' '))
+}
+
+function rubricMath(text: string): string {
+  const flattened = flattenCases(text).trim()
+  return /^\\begin\{cases\}.*\\end\{cases\}$/.test(flattened) ? '$' + flattened + '$' : flattened
+}
+
+function distinctAcceptedAnswers(answers: string[], standard: string | null | undefined): string[] {
+  function key(text: string): string {
+    return text.replace(/[\uFF01-\uFF5E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+      .trim().replace(/^\$\$?|\$\$?$|^\\[([]|\\[)\]]$/g, '').replace(/\s+/g, '')
+  }
+  const seen = new Set([key(standard ?? '')])
+  return answers.map(answer => flattenCases(answer).trim()).filter(answer => {
+    const normalized = key(answer)
+    if (seen.has(normalized)) return false
+    seen.add(normalized)
+    return true
+  })
+}
+
 function acceptedEdit(row: ConfigEditorRow, event: Event): void {
-  const accepted_answers = (event.currentTarget as HTMLTextAreaElement).value
-    .split(/\r?\n/).map((answer) => answer.trim()).filter(Boolean)
+  const typed = flattenCases((event.currentTarget as HTMLTextAreaElement).value)
+  const accepted_answers = distinctAcceptedAnswers(typed.split(/\r?\n/), row.standard_answer)
   emit('edit', { row_id: row.row_id, accepted_answers })
 }
 
@@ -1090,7 +1115,7 @@ function focusSelectedWarning(): void {
                 <textarea class="app-input" rows="3"
                   data-edit-field="accepted_answers"
                   :aria-label="`${identity(commonDetailRow)} 等价答案`"
-                  :value="commonDetailRow.accepted_answers.join('\n')"
+                  :value="distinctAcceptedAnswers(commonDetailRow.accepted_answers, commonDetailRow.standard_answer).join('\n')"
                   :disabled="disabled"
                   @change="acceptedEdit(commonDetailRow, $event)"
                 />
@@ -1151,10 +1176,10 @@ function focusSelectedWarning(): void {
               <div v-for="section in detailRules" :key="section.label">
                 <dt>{{ section.label }}</dt>
                 <dd>
-                  <QuestionHtmlBlock v-if="section.items.length === 1" :text="section.items[0]!" />
+                  <QuestionHtmlBlock v-if="section.items.length === 1" :text="rubricMath(section.items[0]!)" />
                   <ul v-else>
                     <li v-for="(item, index) in section.items" :key="index">
-                      <QuestionHtmlBlock :text="item" />
+                      <QuestionHtmlBlock :text="rubricMath(item)" />
                     </li>
                   </ul>
                 </dd>

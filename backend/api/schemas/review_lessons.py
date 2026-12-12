@@ -62,7 +62,8 @@ class LessonCardPlan(LessonModel):
 
 class LessonSettings(LessonModel):
     opening: bool = True
-    recap: bool = True
+    theme_names: bool = True
+    recap: bool = False
     praise_names: bool = False
 
 

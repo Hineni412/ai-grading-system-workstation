@@ -87,7 +87,7 @@ from backend.api.schemas.training import (
 from backend.api.routers.jobs import _job_response
 from backend.api.schemas.jobs import JobResponse
 from backend.jobs.manager import JobManager
-from backend.jobs.training_handout import submit_handout_export
+from backend.jobs.training_handout import recent_handout_exports, submit_handout_export
 from backend.training_assessment import (
     AssessmentActionCommand,
     AssessmentInputInvalid,
@@ -975,7 +975,7 @@ def create_personalized_recommendation_draft(
             for student in diagnosis.get("students", [])
             if student.get("weak_points")
             or (body.paper_mode == "individual" and (body.max_unmeasured_questions > 0
-                or body.purpose == "handout" and body.max_consolidation_questions > 0))
+                or body.max_consolidation_questions > 0))
             or str(student.get("student_id") or "") in explicitly_included
         ]
         if not diagnosis["students"]:
@@ -991,10 +991,11 @@ def create_personalized_recommendation_draft(
                 loss_step_matching=body.loss_step_matching,
                 adaptive_training_quota="max_questions_per_skill" not in body.model_fields_set,
                 max_unmeasured_questions=body.max_unmeasured_questions if body.paper_mode == "individual" else 0,
-                max_consolidation_questions=body.max_consolidation_questions if body.paper_mode == "individual" and body.purpose == "handout" else 0,
+                max_consolidation_questions=body.max_consolidation_questions if body.paper_mode == "individual" else 0,
                 question_count=body.question_count,
                 purpose=body.purpose, max_questions_per_skill=body.max_questions_per_skill,
                 max_written_questions=body.max_written_questions, recent_activity_count=body.recent_activity_count,
+                recent_handout_days=body.recent_handout_days,
                 expected_minutes=body.expected_minutes,
                 difficulty_min=body.difficulty_min,
                 difficulty_max=body.difficulty_max,
@@ -1018,6 +1019,8 @@ def create_personalized_recommendation_draft(
             ),
             actor_ref="local_teacher",
             graded_activities=graded_activities,
+            recent_handout_exports=recent_handout_exports(
+                diagnosis_service.grading_db_path, days=body.recent_handout_days, as_of=module.clock()),
         )
     except RecommendationSourceChanged as exc:
         raise ApiError(409, "personalized_recommendation_source_changed",
@@ -1056,8 +1059,8 @@ def create_training_from_assembly(
     if draft.revision != body.draft_revision:
         raise ApiError(409, 'assembly_draft_conflict', '试卷草稿已变化，请重新加载。')
     rules = body.rules.model_dump()
-    if rules['purpose'] != 'training' or draft.practice_rules != rules or not 8 <= len(draft.order_ids) <= 12:
-        raise ApiError(422, 'assembly_practice_rule', '请保存训练卷设置，并选入 8–12 道题。')
+    if rules['purpose'] != 'training' or draft.practice_rules != rules or not 4 <= len(draft.order_ids) <= 12:
+        raise ApiError(422, 'assembly_practice_rule', '请保存训练卷设置，并选入 4–12 道题。')
     context = draft.assembly_context or {}
     classes = sorted(set(body.class_ids))
     if classes != sorted(context.get('class_ids', [])) or not context.get('curriculum_volume_id'):

@@ -88,6 +88,32 @@ small {
   background: linear-gradient(var(--app-notice-tint), var(--app-notice-tint)), var(--color-bg-surface);
 }
 
+.entrance-question-card {
+  position: relative;
+  background-color: var(--color-bg-surface);
+}
+.entrance-question-card::after {
+  content: '';
+  position: absolute;
+  inset-block: var(--space-2);
+  inset-inline-start: 0;
+  inline-size: 3px;
+  border-radius: var(--radius-tag);
+  background: var(--color-accent);
+  pointer-events: none;
+  z-index: 7;
+}
+.entrance-question-source {
+  flex: none;
+  color: var(--color-accent-active);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+.entrance-question-source + strong {
+  border-inline-start: 1px solid var(--color-border-default);
+  padding-inline-start: var(--space-2);
+}
+
 :where(button) {
   min-height: var(--control-height-default);
   padding: 0 var(--space-3);
@@ -672,6 +698,7 @@ h3 {
 .app-table--interactive tbody tr:hover { background: var(--color-bg-subtle); }
 .app-table--interactive tbody tr { transition: background-color var(--duration-fast) ease; }
 .app-table--sticky thead th { position: sticky; top: 0; z-index: 1; background: var(--color-bg-surface); }
+.app-table.app-table--preview :is(th, td) { border-color: var(--color-preview-table-border); }
 
 /* 统计/热力表：分离边框的色块瓷贴，素色容器内横向滚动，无斑马纹。
    色阶通过 --heat-cell-* 逐页覆盖，颜色含义不得改变

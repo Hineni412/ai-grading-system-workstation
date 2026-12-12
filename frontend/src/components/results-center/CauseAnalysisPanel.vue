@@ -22,6 +22,21 @@ import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.v
 const props = defineProps<{ sessionId: number | null; revision?: number }>()
 
 const overview = ref<CauseOverview | null>(null)
+const quality = computed(() => overview.value?.quality)
+const previousName = computed(() => overview.value?.earlier_sessions
+  .find((s) => s.id === quality.value?.previous?.session_id)?.name)
+
+function flaggedRate(counts: { groups: number; flagged_groups: number }): string {
+  return counts.groups ? (counts.flagged_groups * 100 / counts.groups).toFixed(1) + '%' : '—'
+}
+
+function issueText(item: { generic_groups: number; weak_detail_groups: number; possible_reserve_groups: number }): string {
+  return [
+    item.generic_groups && `名称笼统 ${item.generic_groups} 组`,
+    item.weak_detail_groups && `表现待补 ${item.weak_detail_groups} 组`,
+    item.possible_reserve_groups && `可能匹配备选 ${item.possible_reserve_groups} 组`,
+  ].filter(Boolean).join(' · ')
+}
 const loading = ref(false)
 const errorText = ref('')
 const scope = ref('')
@@ -183,6 +198,34 @@ async function saveThemeEdit(): Promise<void> {
       :title="errorText || loading ? '上次读取的内容没有错因' : '本场还没有整理错因'"
       :description="errorText || loading ? undefined : '点页面顶部「AI 整理」。'" />
     <template v-else-if="overview">
+      <details v-if="quality?.groups" class="cause-quality panel">
+        <summary>
+          <strong>错因质量</strong>
+          本场 {{ quality.groups }} 组，{{ quality.flagged_groups }} 组描述可改进（{{ flaggedRate(quality) }}）
+          <span v-if="quality.previous && previousName">
+            {{ previousName }} {{ quality.previous.flagged_groups }}/{{ quality.previous.groups }} 组（{{ flaggedRate(quality.previous) }}）
+          </span>
+        </summary>
+        <div class="cause-quality__body">
+          <div class="cause-quality__counts">
+            <span>名称笼统 <b>{{ quality.generic_groups }} 组</b></span>
+            <span>具体表现待补 <b>{{ quality.weak_detail_groups }} 组</b></span>
+            <span>已用标准词 <b>{{ quality.standard_groups }} 组</b></span>
+            <span>已归入备选 <b>{{ quality.reserve_groups }} 组</b></span>
+          </div>
+          <p v-if="quality.graded_summaries">对应的 {{ quality.graded_summaries }} 条批改摘要中，有 {{ quality.generic_summaries }} 条只写了“计算错误”等笼统说法。</p>
+          <p>同一小问、同一大类下的同名错因计一组。名称笼统，或具体表现缺失、笼统、重复名称时提醒，同组只计一次。提示不影响判分和报告。</p>
+          <p v-if="quality.previous && previousName">对照同册中当前所选学生最近一次有错因记录的考试。题目和参与学生可能不同。</p>
+          <ul v-if="quality.questions.length" class="cause-quality__questions">
+            <li v-for="q in quality.questions" :key="q.question_id">
+              <button type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`"
+                @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
+              {{ issueText(q) }}
+            </li>
+          </ul>
+          <p v-if="quality.questions.some((q) => q.possible_reserve_groups)">可能匹配的备选来自同册以往考试，待核对后才计入备选证据。</p>
+        </div>
+      </details>
       <p v-if="!errorText && !loading && overview.themes_state.unmapped_patterns > 0" class="cause-overview__banner app-notice" data-testid="cause-unmapped">
         本场有 {{ overview.themes_state.unmapped_patterns }} 条错法尚未归成主题，暂按原名称显示；点页面顶部「AI 整理」可归类（约 1 次小请求）。
       </p>

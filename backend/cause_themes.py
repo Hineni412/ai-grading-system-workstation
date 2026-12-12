@@ -376,9 +376,10 @@ def carry_theme_on_rename(store: Any, session_id: int, *, old_reason: str,
 
 def _theme_for(saved_patterns: dict[str, Any], reason: str,
                category: str) -> tuple[str, str, str]:
-    """错法→主题：有映射用映射（cat 随映射），否则主题即错法名。"""
+    """同名错法可能来自不同大类，只沿用与本条大类一致的主题。"""
     entry = saved_patterns.get(reason)
-    if isinstance(entry, dict) and str(entry.get("theme") or "").strip():
+    if (isinstance(entry, dict) and str(entry.get("theme") or "").strip()
+            and (not category or not entry.get("category") or entry["category"] == category)):
         return (str(entry["theme"]).strip(),
                 str(entry.get("category") or category or "").strip() or category,
                 str(entry.get("source") or "ai"))
@@ -392,6 +393,8 @@ def build_cause_overview(repositories: Any, session_id: int,
     from backend.class_analysis import (
         ClassAnalysisStateStore,
         session_error_records, student_error_map, _index_saved_error_records)
+    from backend.cause_curation import ReserveMatches
+    from backend.cause_quality import CauseQuality
     from backend.session_analysis import assemble_session_analysis, split_session_analysis_by_class
 
     store = ClassAnalysisStateStore(Path(reports_dir))
@@ -412,6 +415,9 @@ def build_cause_overview(repositories: Any, session_id: int,
         else list(scope_group.students if scope_group is not None else []))
     scope_ids = {int(s.student_id) for s in scope_students}
     prepared = _index_saved_error_records(state, data)
+    quality = CauseQuality()
+    reserves = ReserveMatches()
+    previous_quality = None
 
     # 主题/表现/学生三套累计：主题键 (category, theme)。
     acc: dict[tuple[str, str], dict[str, Any]] = {}
@@ -420,6 +426,7 @@ def build_cause_overview(repositories: Any, session_id: int,
         sid = int(student.student_id)
         mapped = student_error_map(
             state, student, None, data, _prepared=prepared)
+        assessed = set()
         for qid, rows in mapped.items():
             for row in rows:
                 if not isinstance(row, dict):
@@ -430,6 +437,9 @@ def build_cause_overview(repositories: Any, session_id: int,
                 reason = str(row.get("pattern") or "").strip()
                 if not reason or (allowed and reason not in allowed):
                     continue
+                quality.add(qid, row)
+                if kind in _THEME_KINDS:
+                    assessed.add(qid)
                 category = str(row.get("category") or "").strip()
                 theme, tcat, source = _theme_for(mapping, reason, category)
                 key = (tcat, theme)
@@ -445,12 +455,17 @@ def build_cause_overview(repositories: Any, session_id: int,
                 man["students"].add(sid)
                 man["questions"].setdefault(qid, set()).add(sid)
                 per_student.setdefault((sid, key), set()).add(qid)
+        for record in student.records:
+            if record.question_id in assessed and record.lost:
+                quality.add_summary(record)
 
     # 同册旧场：同主题出现记录（按各场自己的主题映射归并，未映射按原名）。
     earlier_rows = earlier_sessions(repositories, session_id)
     earlier_hits: dict[tuple[int, tuple[str, str]], dict[int, set[str]]] = {}
     for index, es in enumerate(earlier_rows):
         estate = store.load(int(es["id"])) or {}
+        reserves.add_prior(estate)
+        earlier_quality = CauseQuality()
         emap = _themes_state(estate)["patterns"]
         eallowed = _allowed_reasons(estate)
         try:
@@ -472,10 +487,14 @@ def build_cause_overview(repositories: Any, session_id: int,
                     reason = str(row.get("pattern") or "").strip()
                     if not reason or (eallowed and reason not in eallowed):
                         continue
+                    earlier_quality.add(qid, row)
                     category = str(row.get("category") or "").strip()
                     theme, tcat, _ = _theme_for(emap, reason, category)
                     hits = earlier_hits.setdefault((sid, (tcat, theme)), {})
                     hits.setdefault(index, set()).add(qid)
+        # 旧场按时间升序，取本次所选学生有可比错因的最近一场。
+        if earlier_quality.groups:
+            previous_quality = {"session_id": int(es["id"]), **earlier_quality.counts()}
 
     # 旧场独有、本场未见的学生：同主题只在旧场出现。
     earlier_only: dict[tuple[str, str], set[int]] = {}
@@ -613,6 +632,7 @@ def build_cause_overview(repositories: Any, session_id: int,
         },
         "class_name": class_name or None,
         "class_names": class_names,
+        "quality": quality.overview(reserves.current_keys(session_id, state), previous_quality, sort_key=_natural_key),
         "earlier_sessions": [{
             "id": int(r["id"]),
             "name": str(r.get("session_name") or ""),

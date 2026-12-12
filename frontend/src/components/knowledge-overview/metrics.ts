@@ -12,9 +12,6 @@ export function rateBand(value: number | null | undefined): typeof RATE_BANDS[nu
   if (value == null) return 'none'
   return RATE_BANDS.find(band => value < band.upper)?.key ?? 'none'
 }
-export function nodeMastery(node: TrainingOverviewNode): number | null {
-  return node.evidence_student_count > 0 ? node.group_mastery : null
-}
 export const isItem = (node: TrainingOverviewNode) => node.kind === 'topic' || node.kind === 'skill' || node.kind === 'type'
 export const isTypeMode = (data: Pick<TrainingOverview, 'target_kind'>) => data.target_kind === 'type'
 export const volumeItems = (nodes: TrainingOverviewNode[]) => nodes.filter(node => node.in_volume !== false && isItem(node))

@@ -6,7 +6,7 @@ import WrongQuestionBookExport from './WrongQuestionBookExport.vue'
 import { computed, ref, useId } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { LossStepMatching, TrainingQuestionSourceFilters } from '../../api/training'
-import { EMPTY_SOURCE_FILTERS, questionSourceSummary } from '../../features/training/paper-selection-session'
+import { DEFAULT_RECENT_HANDOUT_DAYS, EMPTY_SOURCE_FILTERS, questionSourceSummary, TRAINING_PRESETS, TRAINING_QUESTION_COUNT_MIN, TRAINING_QUESTION_COUNT_MAX } from '../../features/training/paper-selection-session'
 import { useQuestionBankStore } from '../../stores/question-bank'
 const props = defineProps<{ studentIds: string[]; selectedStudents: { id: string; name: string }[]; summary: string; volumeId: string; scopeKeys: string[]; valid: boolean; blockedReason?: string; generating?: boolean; targetKind?: 'skill' | 'type' | 'knowledge' | 'mixed' }>()
 const targetLabel = computed(() => (props.targetKind === 'type' ? '题型' : props.targetKind === 'knowledge' ? '知识点' : props.targetKind === 'mixed' ? '训练目标' : '关键步骤'))
@@ -18,6 +18,7 @@ const difficultyMax = defineModel<number>('difficultyMax', { required: true })
 const maxQuestionsPerSkill = defineModel<number>('maxQuestionsPerSkill', { default: 1 })
 const maxWrittenQuestions = defineModel<number>('maxWrittenQuestions', { default: 2 })
 const recentActivityCount = defineModel<number>('recentActivityCount', { default: 3 })
+const recentHandoutDays = defineModel<number>('recentHandoutDays', { default: DEFAULT_RECENT_HANDOUT_DAYS })
 const sourceFilters = defineModel<TrainingQuestionSourceFilters>('sourceFilters', { required: true })
 const maxConsolidationQuestions = defineModel<number | null>('maxConsolidationQuestions', { default: null })
 const maxUnmeasuredQuestions = defineModel<number | null>('maxUnmeasuredQuestions', { default: null })
@@ -29,6 +30,21 @@ const includeSourceLabel = defineModel<boolean>('includeSourceLabel', { default:
 const includeAnswerSpace = defineModel<boolean>('includeAnswerSpace', { default: true })
 const filterCurrentNeeds = defineModel<boolean>('filterCurrentNeeds', { default: true })
 const questionCountLabel = computed(() => purpose.value === 'handout' && paperMode.value === 'individual' ? '每人题数上限' : '每卷题数')
+const activePreset = computed(() => TRAINING_PRESETS.find(preset =>
+  preset.questionCount === questionCount.value && preset.difficultyMax === difficultyMax.value
+  && preset.maxWrittenQuestions === maxWrittenQuestions.value
+  && preset.maxUnmeasuredQuestions === (maxUnmeasuredQuestions.value ?? 0)
+  && preset.maxConsolidationQuestions === (maxConsolidationQuestions.value ?? 0)))
+
+function applyPreset(preset: (typeof TRAINING_PRESETS)[number]) {
+  questionCount.value = preset.questionCount
+  difficultyMax.value = preset.difficultyMax
+  maxWrittenQuestions.value = preset.maxWrittenQuestions
+  maxUnmeasuredQuestions.value = preset.maxUnmeasuredQuestions
+  maxConsolidationQuestions.value = preset.maxConsolidationQuestions
+  maxQuestionsPerSkill.value = Math.min(maxQuestionsPerSkill.value, preset.questionCount)
+}
+
 const hintId = useId()
 const namePreviewCount = 4
 const namesExpanded = ref(false)
@@ -119,12 +135,18 @@ function optionalQuestionLimit(event: Event): number | null {
               : '有明确失分任务时，只选能练到该任务的题。' }}</p>
           </template>
 
+          <div v-if="purpose === 'training' && paperMode === 'individual'" class="app-segmented paper-presets"
+            role="group" aria-label="教学预设">
+            <button v-for="preset in TRAINING_PRESETS" :key="preset.label" type="button"
+              :aria-pressed="activePreset === preset" @click="applyPreset(preset)">{{ preset.label }}</button>
+          </div>
+
           <div class="paper-settings-grid">
             <label>
               {{ questionCountLabel }}
               <input v-model.number="questionCount" class="app-input" :aria-label="questionCountLabel" :aria-describedby="`${hintId}-count`"
-                type="number" :min="purpose === 'training' ? 8 : 1" :max="purpose === 'training' ? 12 : undefined" step="1">
-              <small :id="`${hintId}-count`">{{ purpose === 'training' ? '8–12 题' : '至少 1 题' }}</small>
+                type="number" :min="purpose === 'training' ? TRAINING_QUESTION_COUNT_MIN : 1" :max="purpose === 'training' ? TRAINING_QUESTION_COUNT_MAX : undefined" step="1">
+              <small :id="`${hintId}-count`">{{ purpose === 'training' ? '4–12 题' : '至少 1 题' }}</small>
             </label>
             <label>
               难度上限
@@ -179,7 +201,12 @@ function optionalQuestionLimit(event: Event): number | null {
                   </label>
                   <label v-if="purpose === 'training' && paperMode === 'individual'">
                     <span>未测新题最多</span>
-                    <input :value="maxUnmeasuredQuestions ?? 0" @input="maxUnmeasuredQuestions = optionalQuestionLimit($event) ?? 0" class="app-input" aria-label="未测新题最多" type="number" min="0" :max="questionCount" step="1">
+                    <input :value="maxUnmeasuredQuestions ?? 0" @input="maxUnmeasuredQuestions = optionalQuestionLimit($event) ?? 0" class="app-input" aria-label="未测新题最多" :aria-describedby="`${hintId}-training-composition`" type="number" min="0" :max="questionCount" step="1">
+                    <span class="paper-unit">道</span>
+                  </label>
+                  <label v-if="purpose === 'training' && paperMode === 'individual'">
+                    <span>巩固题最多</span>
+                    <input :value="maxConsolidationQuestions ?? 0" @input="maxConsolidationQuestions = optionalQuestionLimit($event) ?? 0" class="app-input" aria-label="巩固题最多" :aria-describedby="`${hintId}-training-composition`" type="number" min="0" :max="questionCount" step="1">
                     <span class="paper-unit">道</span>
                   </label>
                   <label>
@@ -192,11 +219,20 @@ function optionalQuestionLimit(event: Event): number | null {
                     <input v-model.number="recentActivityCount" class="app-input" aria-label="近期原题排除次数" :aria-describedby="`${hintId}-recent`" type="number" min="0" step="1">
                     <span class="paper-unit">次</span>
                   </label>
+                  <label>
+                    <span>近期已导出讲义排除天数</span>
+                    <input v-model.number="recentHandoutDays" class="app-input" aria-label="近期已导出讲义排除天数"
+                      :aria-describedby="`${hintId}-recent-handout`" type="number" min="0" step="1">
+                    <span class="paper-unit">天</span>
+                  </label>
                 </div>
-                <p v-if="purpose === 'training' && paperMode === 'individual'" class="paper-note">同一目标留空时，按个人失分目标数安排 1–3 道。未测新题填 0 时只出补弱题。</p>
+                <p v-if="purpose === 'training' && paperMode === 'individual'" :id="`${hintId}-training-composition`" class="paper-note">
+                  同一目标留空时，按个人失分目标数安排 1–3 道。两类补充题都填 0 时只安排补弱。给优生拔高时，可增加巩固题名额，并按需提高难度和解答题上限。
+                </p>
                 <p :id="`${hintId}-recent`" class="paper-note">{{ purpose === 'handout'
                   ? '只排除考试原题，可复用历史训练题。填 0 不排除。'
                   : '排除近期考试与训练原题。填 0 不排除。' }}</p>
+                <p :id="`${hintId}-recent-handout`" class="paper-note">按讲义成功导出的时间计算。填 0 可复用讲义原题。</p>
               </div>
             </details>
 
@@ -325,6 +361,8 @@ function optionalQuestionLimit(event: Event): number | null {
   line-height: var(--line-height-body);
 }
 .paper-note a { color: var(--color-accent); }
+.paper-presets { flex-wrap: wrap; }
+
 .paper-settings-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

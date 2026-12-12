@@ -8,11 +8,27 @@ const RULES_VERSION = 10
 
 export interface PracticeRules {
   questionCount: number; difficultyMax: number; maxQuestionsPerSkill: number
-  maxWrittenQuestions: number; recentActivityCount: number
+  maxWrittenQuestions: number; recentActivityCount: number; recentHandoutDays: number
   maxConsolidationQuestions: number | null; maxUnmeasuredQuestions: number | null
   lossStepMatching: LossStepMatching
   sourceFilters?: TrainingQuestionSourceFilters
 }
+export const TRAINING_QUESTION_COUNT_MIN = 4
+export const TRAINING_QUESTION_COUNT_MAX = 12
+
+export function validPaperQuestionCount(purpose: string, count: number): boolean {
+  return Number.isInteger(count) && (purpose === 'training'
+    ? count >= TRAINING_QUESTION_COUNT_MIN && count <= TRAINING_QUESTION_COUNT_MAX
+    : count >= 1)
+}
+
+type TrainingPreset = Pick<PracticeRules, 'questionCount' | 'difficultyMax' | 'maxWrittenQuestions' | 'maxUnmeasuredQuestions' | 'maxConsolidationQuestions'> & { label: string }
+export const TRAINING_PRESETS: readonly TrainingPreset[] = [
+  { label: '精准补弱', questionCount: 6, difficultyMax: 8, maxWrittenQuestions: 2, maxUnmeasuredQuestions: 0, maxConsolidationQuestions: 0 },
+  { label: '综合摸底', questionCount: 10, difficultyMax: 8, maxWrittenQuestions: 3, maxUnmeasuredQuestions: 5, maxConsolidationQuestions: 0 },
+  { label: '优生拔高', questionCount: 6, difficultyMax: 10, maxWrittenQuestions: 4, maxUnmeasuredQuestions: 3, maxConsolidationQuestions: 3 },
+]
+
 export const EMPTY_SOURCE_FILTERS: TrainingQuestionSourceFilters = { source_years: [], source_exam_types: [] }
 
 export function questionSourceSummary(filters: TrainingQuestionSourceFilters | Record<string, unknown>): string {
@@ -23,10 +39,11 @@ export function questionSourceSummary(filters: TrainingQuestionSourceFilters | R
     Array.isArray(papers) && papers.length ? `指定 ${papers.length} 份试卷` : '',
   ].filter(Boolean).join(' · ')
 }
+export const DEFAULT_RECENT_HANDOUT_DAYS = 30
 export const DEFAULT_TRAINING_RULES: PracticeRules = { questionCount: 10, difficultyMax: 8,
-  maxQuestionsPerSkill: 0, maxWrittenQuestions: 2, recentActivityCount: 3, maxConsolidationQuestions: 0, maxUnmeasuredQuestions: 0, lossStepMatching: 'preferred' }
+  maxQuestionsPerSkill: 0, maxWrittenQuestions: 2, recentActivityCount: 3, recentHandoutDays: DEFAULT_RECENT_HANDOUT_DAYS, maxConsolidationQuestions: 0, maxUnmeasuredQuestions: 0, lossStepMatching: 'preferred' }
 export const DEFAULT_HANDOUT_RULES: PracticeRules = { questionCount: 60, difficultyMax: 8,
-  maxQuestionsPerSkill: 3, maxWrittenQuestions: 8, recentActivityCount: 3, maxConsolidationQuestions: null, maxUnmeasuredQuestions: null, lossStepMatching: 'preferred' }
+  maxQuestionsPerSkill: 3, maxWrittenQuestions: 8, recentActivityCount: 3, recentHandoutDays: DEFAULT_RECENT_HANDOUT_DAYS, maxConsolidationQuestions: null, maxUnmeasuredQuestions: null, lossStepMatching: 'preferred' }
 
 export type ChapterGroupSort = 'size' | 'weakness' | 'similarity'
 
@@ -59,6 +76,7 @@ export interface PaperSelectionSession {
   maxQuestionsPerSkill?: number
   maxWrittenQuestions?: number
   recentActivityCount?: number
+  recentHandoutDays?: number
   questionCount: number
   expectedMinutes?: number
   difficultyMin?: number
@@ -135,6 +153,7 @@ export function loadPaperSelectionSession(): PaperSelectionSession | null {
       maxQuestionsPerSkill: parsed.maxQuestionsPerSkill ?? 1,
       maxWrittenQuestions: parsed.maxWrittenQuestions ?? 2,
       recentActivityCount: parsed.recentActivityCount ?? 3,
+      recentHandoutDays: parsed.recentHandoutDays ?? DEFAULT_RECENT_HANDOUT_DAYS,
       difficultyMax: (parsed.rulesVersion ?? 0) >= 7 ? difficultyMax : parsed.rulesVersion === 6 ? Math.min(8, difficultyMax) : 8,
       rulesVersion: RULES_VERSION,
       excludeCurrentOriginals: true,
@@ -203,6 +222,8 @@ function restoreRules(value: Partial<PracticeRules> | undefined, legacy: Partial
     const candidate = source[key as keyof typeof source]
     return [key, typeof fallback !== 'string' && typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : fallback]
   })) as unknown as PracticeRules
+  if (!Number.isSafeInteger(rules.recentHandoutDays) || rules.recentHandoutDays < 0)
+    rules.recentHandoutDays = DEFAULT_RECENT_HANDOUT_DAYS
   if (value?.lossStepMatching === 'required' || value?.lossStepMatching === 'preferred') {
     rules.lossStepMatching = value.lossStepMatching
   }

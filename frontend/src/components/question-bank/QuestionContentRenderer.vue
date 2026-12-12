@@ -6,6 +6,7 @@ import AppDialog from '../design-system/AppDialog.vue'
 import { computed, nextTick, ref } from 'vue'
 
 import type { QuestionBankRichBlock, QuestionBankRichInlineSegment } from '../../api/question-bank'
+import { restoreTableMarkup } from '../../lib/question-preview-markup'
 import QuestionInlineSegment from './QuestionInlineSegment.vue'
 import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 
@@ -34,6 +35,7 @@ const props = withDefaults(defineProps<{
   emptyLabel: '内容暂未录入',
   imageAlt: '题目图片',
   typesetText: true,
+  fallbackTables: true,
   paperMediaFlow: false,
   compactMediaWithText: undefined,
   supplementalImageUrls: () => [],
@@ -329,10 +331,19 @@ function fallbackHtml(block?: QuestionBankRichBlock): string {
 
 const fallbackMarkup = computed(() => {
   const html = fallbackHtml()
-  if (!props.fallbackTables) return html
-  // Saved stems represent tables with bare tags. Keep surrounding text escaped.
-  return html.replace(/&lt;table&gt;[\s\S]*?&lt;\/table&gt;/gi, table =>
-    table.replace(/&lt;(\/?(?:table|thead|tbody|tfoot|tr|th|td)|br\s*\/?)&gt;/gi, '<$1>'))
+  return props.fallbackTables ? restoreTableMarkup(html) : html
+})
+
+const tableMarkupByBlock = computed(() => {
+  const tables = new Map<QuestionBankRichBlock, string>()
+  for (const block of props.blocks) {
+    if (block.html || (block.kind !== 'table' && !props.fallbackTables) || !/<table>/i.test(block.text)) continue
+    // The stored text keeps nested tables that can be lost in the flat row list.
+    const escaped = fallbackText(block.text)
+    const restored = restoreTableMarkup(escaped)
+    if (restored !== escaped) tables.set(block, restored)
+  }
+  return tables
 })
 </script>
 
@@ -371,8 +382,8 @@ const fallbackMarkup = computed(() => {
           }"
         >
           <QuestionHtmlBlock
-            v-if="block.html || (typesetText && block.kind !== 'table')"
-            :html="block.html || fallbackHtml(block)"
+            v-if="block.html || tableMarkupByBlock.has(block) || (typesetText && block.kind !== 'table')"
+            :html="block.html || tableMarkupByBlock.get(block) || fallbackHtml(block)"
             :typeset-text="typesetText"
             :image-alt="imageAlt"
             @open-image="(url) => openImage(url, imageAlt)"
@@ -731,7 +742,7 @@ const fallbackMarkup = computed(() => {
 }
 
 .question-content td {
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-preview-table-border);
   min-width: 0;
   overflow-wrap: anywhere;
   padding: var(--question-cell-padding);

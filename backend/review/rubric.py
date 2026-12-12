@@ -12,6 +12,7 @@ from backend.question_id_contract import (
     QuestionIdContractError,
     canonicalize_grading_config_payload,
 )
+from backend.review.question_preview import review_display_text
 from backend.scan_grading.solution_answer_guard import part_requires_process
 
 
@@ -167,16 +168,16 @@ def load_review_rubric_section(
                 part_id=row.part_id,
                 part_label=row.part_label,
                 step_id=row.step_id,
-                core_goal=row.core_goal,
+                core_goal=review_display_text(row.core_goal),
                 score=float(row.score),
-                standard_answer=row.standard_answer,
-                accepted_answers=tuple(row.accepted_answers),
+                standard_answer=review_display_text(row.standard_answer),
+                accepted_answers=tuple(map(review_display_text, row.accepted_answers)),
                 match_rule=row.match_rule,
-                required_elements=tuple(row.required_elements),
-                deduction_rules=tuple(row.deduction_rules),
+                required_elements=tuple(map(review_display_text, row.required_elements)),
+                deduction_rules=tuple(map(review_display_text, row.deduction_rules)),
                 answer_only_max_score=row.answer_only_max_score,
                 require_final_answer=row.require_final_answer,
-                final_answer_rule=row.final_answer_rule,
+                final_answer_rule=review_display_text(row.final_answer_rule),
                 answer_kind=row.answer_kind,
                 process_required=part_requires_process(
                     normalized_rubric,

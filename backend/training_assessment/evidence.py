@@ -205,12 +205,14 @@ class TrainingEvidencePublisher:
         clock: Callable[[], datetime] | None = None,
         semester_mastery: Callable | None = None,
         next_round_profile: Callable | None = None,
+        handout_export_db_path: Path | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.data_root = Path(data_root)
         self.outcome_loader = outcome_loader
         self.semester_mastery = semester_mastery
         self.next_round_profile = next_round_profile
+        self.handout_export_db_path = handout_export_db_path
         self.sink = sink or SQLiteTrainingEvidenceSink(self.db_path)
         self.clock = clock or (lambda: datetime.now().astimezone())
         try:
@@ -1089,12 +1091,19 @@ class TrainingEvidencePublisher:
                 if rules["inferred_progress"] == "all_learned":
                     rules["scope_keys"] = ()
             config = PersonalizedRecommendationConfig(**rules)
+            handout_exports = ()
+            if self.handout_export_db_path is not None and config.recent_handout_days:
+                from backend.jobs.training_handout import recent_handout_exports
+
+                handout_exports = recent_handout_exports(
+                    self.handout_export_db_path, days=config.recent_handout_days, as_of=self.clock())
             token = stable_hash({"kind": "training-next-round-v3", "submission_id": context["submission_id"],
                                  "submission_revision": context["submission_revision"], "evidence_version": evidence_version})[:32]
             draft = PersonalizedRecommendationModule(db_path=self.db_path, data_root=self.data_root,
                 semester_mastery=self.semester_mastery, clock=self.clock).create(
                 request_token=token, diagnosis=next_diagnosis, config=config, actor_ref=actor_ref,
-                graded_activities=graded_activities, completed_paper_instance_id=context.get("paper_instance_id"))
+                graded_activities=graded_activities, completed_paper_instance_id=context.get("paper_instance_id"),
+                recent_handout_exports=handout_exports)
         except Exception:
             return {
                 "status": "source_unavailable",

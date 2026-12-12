@@ -6,6 +6,7 @@ import { questionBankApi, type QuestionBankListResponse } from '../../api/questi
 import { fetchStudentKeyStepRepeats, type KeyStepRepeatItem } from '../../api/students'
 import type { TrainingEvidenceReference, TrainingWeakPointSummary } from '../../api/training'
 import { formatScore } from '../../lib/format'
+import { masteryDetail } from '../knowledge-overview/model'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
@@ -19,26 +20,30 @@ const props = defineProps<{
   readState: 'idle' | 'loading' | 'ready' | 'error'
 }>()
 defineEmits<{ close: []; retry: [] }>()
-const tab = ref<'wrong' | 'bank'>('wrong')
+const tab = ref<'exam' | 'bank'>('exam')
+const showAll = ref(false)
 const page = ref(1)
 const retryBank = ref(0)
 const bank = shallowRef<QuestionBankListResponse | null>(null)
 const bankState = ref<'loading' | 'ready' | 'error'>('loading')
 const opened = ref('')
 const body = ref<HTMLElement | null>(null)
-const references = computed(() => props.point?.source_question_refs.filter(r => r.source_kind !== 'historical_exam') ?? [])
-const wrong = computed(() => references.value.filter(row => row.full_score > 0 && row.score_awarded < row.full_score - 1e-6)
+const references = computed(() => (props.point?.source_question_refs ?? []).filter(r => r.source_kind !== 'historical_exam')
   .sort((a, b) => (b.occurred_at ?? '').localeCompare(a.occurred_at ?? '') || b.session_id - a.session_id
     || a.question_id.localeCompare(b.question_id, 'zh-CN', { numeric: true })))
+const losses = computed(() => references.value.filter(row => row.full_score > 0 && row.score_awarded < row.full_score - 1e-6))
+const records = computed(() => showAll.value || !losses.value.length ? references.value : losses.value)
 function rowKey(row: Pick<TrainingEvidenceReference, 'session_id' | 'question_id'>) {
   return `${row.session_id}:${row.question_id}`
 }
 function scoreText(row: TrainingEvidenceReference) {
-  return typeof row.question_score_awarded === 'number' && row.question_full_score != null && row.question_full_score > 0
-    ? `${formatScore(row.question_score_awarded)} / ${formatScore(row.question_full_score)} 分` : '有失分记录'
+  if (typeof row.question_score_awarded === 'number' && row.question_full_score != null && row.question_full_score > 0) {
+    return `${formatScore(row.question_score_awarded)} / ${formatScore(row.question_full_score)} 分`
+  }
+  return row.combined_group_id ? '合并给分' : '暂无单题得分'
 }
-watch(() => props.targetKey, () => { page.value = 1 }, { flush: 'sync' })
-watch([() => props.targetKey, () => wrong.value[0] ? rowKey(wrong.value[0]) : ''], ([, first]) => {
+watch(() => props.targetKey, () => { page.value = 1; showAll.value = false }, { flush: 'sync' })
+watch([() => props.targetKey, () => records.value[0] ? rowKey(records.value[0]) : ''], ([, first]) => {
   opened.value = first
 }, { immediate: true })
 watch([tab, page, () => props.targetKey], () => { void nextTick(() => body.value?.scrollTo(0, 0)) })
@@ -53,7 +58,7 @@ function toggleRecord(row: TrainingEvidenceReference) {
   opened.value = opened.value === key ? '' : key
 }
 watch([tab, opened], ([view, key]) => {
-  if (view === 'wrong' && key) wantsSteps.value = true
+  if (view === 'exam' && key) wantsSteps.value = true
 }, { immediate: true })
 watch([() => props.studentId, () => props.volumeId, wantsSteps, retrySteps], async ([student, volume, wanted], _, cleanup) => {
   lossSteps.value = new Map()
@@ -102,19 +107,25 @@ watch([tab, page, () => props.targetKey, references, retryBank], async ([view, c
         <AppIconButton label="收起左栏" @click="$emit('close')"><PanelLeftClose :size="18" /></AppIconButton>
       </div>
       <div class="app-segmented" role="group" aria-label="题型详情内容">
-        <button type="button" :aria-pressed="tab === 'wrong'" @click="tab = 'wrong'">该生错题</button>
+        <button type="button" :aria-pressed="tab === 'exam'" @click="tab = 'exam'">该生作答</button>
         <button type="button" :aria-pressed="tab === 'bank'" @click="tab = 'bank'">同题型题目</button>
       </div>
     </header>
     <div ref="body" v-content-change="tab + ':' + page" class="student-target__body">
+      <p v-if="point?.reason || point?.reference_difficulty != null" class="student-target__meta">{{ masteryDetail(point) }}</p>
       <StatePanel v-if="!point && readState === 'error'" kind="error" title="考试作答暂时无法读取" retry-label="重试" @retry="$emit('retry')" />
       <StatePanel v-else-if="!point && readState === 'loading'" kind="loading" title="正在读取本学期作答…" />
       <StatePanel v-else-if="!point" kind="empty" compact title="本次学情中暂无该题型的作答资料" />
-      <template v-else-if="tab === 'wrong'">
-        <p v-if="wrong.length" class="student-target__meta">本学期 {{ references.length }} 条关联考试作答，{{ wrong.length }} 条失分</p>
-        <StatePanel v-else kind="empty" title="本学期暂无该题型的考试失分记录"
-          :description="point?.precise_training_evidence_count ? '该生在这个题型上有已发布训练记录。' : undefined" compact />
-        <article v-for="row in wrong" :key="rowKey(row)" class="student-target__item">
+      <template v-else-if="tab === 'exam'">
+        <div v-if="references.length" class="student-target__record-summary">
+          <p class="student-target__meta">本学期 {{ references.length }} 条关联考试作答，{{ losses.length }} 条失分</p>
+          <AppButton v-if="losses.length && losses.length < references.length" size="small" variant="ghost" @click="showAll = !showAll">
+            {{ showAll ? '只看失分' : '查看全部作答' }}
+          </AppButton>
+        </div>
+        <StatePanel v-else kind="empty" title="本学期暂无该题型的考试作答"
+          :description="point.precise_training_evidence_count ? '已有该题型的已发布训练记录。' : undefined" compact />
+        <article v-for="row in records" :key="rowKey(row)" class="student-target__item">
           <button type="button" class="student-target__record app-disclosure" :aria-expanded="opened === rowKey(row)" @click="toggleRecord(row)">
             <span>{{ row.session_name }} · {{ row.question_id }}</span><b>{{ scoreText(row) }}</b>
             <ChevronDown :size="16" aria-hidden="true" />
@@ -154,6 +165,8 @@ watch([tab, page, () => props.targetKey, references, retryBank], async ([view, c
 .student-target__body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--space-4) var(--space-6); }
 .student-target__meta, .student-target__bank-item header span, .student-target__pages span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .student-target__meta { margin: 0 0 var(--space-3); }
+.student-target__record-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
+.student-target__record-summary .student-target__meta { margin: 0; }
 .student-target__item { border-bottom: 1px solid var(--color-border-subtle); }
 .student-target__record { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 44px; text-align: left; }
 .student-target__record span { flex: 1; overflow-wrap: anywhere; }

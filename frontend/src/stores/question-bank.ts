@@ -190,8 +190,27 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     paperAnalysisRequests.clear()
     cancelQuestionRead()
   }
+  // The editor writes a draft and then its approval. Refresh once, even if
+  // approval fails and all that persisted was the draft.
+  const criterionSaves = new Map<number, boolean>()
+  async function saveCriterionReview(id: number, persist: () => Promise<boolean>) {
+    if (criterionSaves.has(id)) return false
+    criterionSaves.set(id, false)
+    try {
+      return await persist()
+    } finally {
+      const written = criterionSaves.get(id)
+      criterionSaves.delete(id)
+      if (written) invalidateReadSnapshots()
+    }
+  }
   function onDataWritten(event: Event): void {
     const route = String((event as CustomEvent<string>).detail)
+    const criterion = route.match(/^\/api\/question-bank\/criteria\/questions\/(\d+)\/(?:drafts|review)$/)
+    if (criterion && criterionSaves.has(Number(criterion[1]))) {
+      criterionSaves.set(Number(criterion[1]), true)
+      return
+    }
     // The saving action applies its response and decides whether analysis changed.
     if (route !== paperSaveRoute && route.startsWith('/api/question-bank/')) invalidateReadSnapshots()
   }
@@ -680,6 +699,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     entranceProfiles,
     loadChapterExamProfile,
     invalidateReadSnapshots,
+    saveCriterionReview,
     cancelQuestionRead,
     appliedFilters,
     filterDraft,

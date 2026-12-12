@@ -115,7 +115,11 @@ describe('ConfigSaveResult', () => {
     const conflict = new ApiError({ kind: 'conflict', status: 409,
       code: 'config_revision_conflict', message: 'conflict', details: {}, requestId: 'safe', retryable: false })
     const saver = vi.fn(async () => { throw conflict })
-    const mounted = await mountView({ saver, loader })
+    const initial = editor()
+    const system = String.raw`\begin{cases} y=2 \\ x=1 \end{cases}`
+    const duplicate = system.replace(/=/g, '＝')
+    initial.rows[0]!.accepted_answers = [system, duplicate, initial.rows[0]!.standard_answer!]
+    const mounted = await mountView({ saver, loader, initialEditor: initial })
     mounted.workspace.updateEditor({ row_id: 'row-q12-p1-s1', score: 101 })
     await nextTick()
     mounted.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.click()
@@ -128,8 +132,17 @@ describe('ConfigSaveResult', () => {
 
     mounted.host.querySelector<HTMLButtonElement>('.rubric-part__reference')!.click()
     await nextTick()
+    const alternatives = [...mounted.host.querySelectorAll('.rubric-detail__rules > div')]
+      .find(section => section.querySelector('dt')?.textContent === '等价答案')!
+    await vi.waitFor(() => expect(alternatives.querySelectorAll('.katex')).toHaveLength(1))
+    expect(alternatives.querySelector('.katex .mopen')?.textContent).toContain('{')
     mounted.host.querySelector<HTMLButtonElement>('button[aria-label="编辑参考解答与小问规则"]')!.click()
     await nextTick()
+    const alternativesInput = mounted.host.querySelector<HTMLTextAreaElement>('[data-edit-field="accepted_answers"]')!
+    expect(alternativesInput.value).toBe(system)
+    alternativesInput.value = system.replace(' y=2 ', '\ny=2\n') + '\n' + duplicate
+    alternativesInput.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(mounted.workspace.effectiveEditorRows[0]?.accepted_answers).toEqual([system])
     const answer = mounted.host.querySelector<HTMLTextAreaElement>('[aria-label="Q12 P1 S1 标准答案"]')!
     answer.focus()
     answer.value = '请求之后的新草稿'

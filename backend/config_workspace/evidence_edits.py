@@ -9,7 +9,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from backend.config_workspace.editor import ConfigEditorValidationError, ReplaceQuestionStructureCommand
+from backend.config_workspace.editor import (
+    ConfigEditorValidationError, ManualPartAnswerInput, ReplaceQuestionStructureCommand,
+)
+from backend.scan_grading.equivalence_engine import (
+    accepted_equivalent_forms, equivalent_form_key, read_system_solution,
+)
 from question_bank.knowledge_graph_release.contracts import stable_record_hash
 from question_bank.solution_evidence.contracts import CoreResolution, QuestionSolutionEvidence
 from question_bank.solution_evidence.evidence_snapshot import (
@@ -110,6 +115,39 @@ def attach_editor_evidence(rows: list[dict[str, Any]], payload: dict[str, Any],
                                        "operation_id": frozen.get("editor_operation_id")}
 
 
+def _update_linked_part_answer(
+    source_part: dict[str, Any], answer_part: dict[str, Any], rubric_part: dict[str, Any],
+    update: ManualPartAnswerInput,
+) -> None:
+    canonical = update.canonical_answer.strip()
+    system = read_system_solution(canonical)
+    if system is not None:
+        canonical = system.as_latex()
+    reference_keys = {
+        equivalent_form_key(text)
+        for text in (source_part.get("full_answer"), answer_part.get("answer"), update.full_answer)
+    }
+    forms = accepted_equivalent_forms(
+        canonical,
+        [form for form in update.accepted_forms if equivalent_form_key(form) not in reference_keys],
+        expand=False,
+    )
+    source_part.update(canonical_answer=canonical, accepted_forms=forms)
+    answer_part.update(canonical_answer=canonical, accepted_forms=forms, _manual_accepted_forms=True)
+    if update.full_answer is not None:
+        full_answer = update.full_answer.strip()
+        source_part["full_answer"] = full_answer
+        if answer_part.get("analysis") == answer_part.get("answer"):
+            answer_part["analysis"] = full_answer
+        answer_part["answer"] = full_answer or canonical
+        if "standard_answer" in answer_part:
+            answer_part["standard_answer"] = answer_part["answer"]
+    if update.deduction_policy is not None:
+        policy = list(dict.fromkeys(rule.strip() for rule in update.deduction_policy if rule.strip()))
+        source_part["deduction_policy"] = policy
+        rubric_part["deduction_policy"] = policy
+
+
 def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
                           snapshot: dict[str, Any], command: ReplaceQuestionStructureCommand,
                           session_id: int, bank_db_path: Path) -> dict[str, Any]:
@@ -127,6 +165,8 @@ def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
     if [p.part_id for p in command.parts] != list(old_parts):
         raise invalid_evidence("同步题库时只能调整现有小问内的步骤，不能新增、删除或移动小问。")
     new_parts = {str(p["part_id"]): p for p in new_question["parts"]}
+    answer_item = next(q for q in candidate["answer_key"]["questions"] if q["question_id"] == qid)
+    answer_parts = {str(p["part_id"]): p for p in answer_item["parts"]}
     names = _link_names({qid: frozen}, bank_db_path)[qid]
     evidence = copy.deepcopy(frozen["evidence"])
     evidence_parts = {p["part_id"]: p for p in evidence["parts"]}
@@ -137,6 +177,11 @@ def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
         source_part = evidence_parts.get(part_key)
         if source_part is None:
             raise invalid_evidence("小问没有明确的题库判定关联，不能同步。")
+        if part_input.answer_update is not None:
+            _update_linked_part_answer(
+                source_part, answer_parts[part_input.part_id], new_parts[part_input.part_id],
+                part_input.answer_update,
+            )
         old_steps = {str(s["step_id"]): s for s in old_part.get("steps", [])}
         source_ids = [sid for step in part_input.steps for sid in (step.source_step_ids or ())]
         if source_ids != list(old_steps):
@@ -214,13 +259,27 @@ def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
             for key in ("goal", "criterion", "description", "alternative_methods", "equivalent_answers", "rubrics"):
                 rubric_step.pop(key, None)
             rubric_step.update(
-                core_goal=point["target"], required_elements=[point["observable_evidence"]], deduction_rules=[],
+                core_goal=point["target"], required_elements=[point["observable_evidence"]],
+                deduction_rules=point["counterexamples"] if part_input.answer_update is not None else [],
                 justification=point["justification"], answer_anchor=point["answer_anchor"],
                 observable_evidence=point["observable_evidence"], depends_on=dependencies,
                 equivalent_rules=point["equivalent_rules"], counterexamples=point["counterexamples"],
                 answer_kind=point["answer_kind"], evidence_point_ids=[point["evidence_point_id"]],
             )
         source_part["evidence_points"] = [point for _, point, _ in prepared]
+    if any(part.answer_update is not None for part in command.parts):
+        if len(answer_parts) == 1:
+            answer_part = next(iter(answer_parts.values()))
+            answer_item.update(
+                canonical_answer=answer_part["canonical_answer"],
+                accepted_forms=answer_part["accepted_forms"],
+            )
+        else:
+            answer_item["canonical_answer"] = "；".join(
+                f"（{index}）{part['canonical_answer']}"
+                for index, part in enumerate(answer_parts.values(), 1) if part.get("canonical_answer")
+            )
+            answer_item["accepted_forms"] = []
     model = {key: evidence[key] for key in ("question_id", "parts", "auxiliary_rules", "rationale", "confidence")}
     model["schema_version"] = "question-solution-evidence-v2"
     try:

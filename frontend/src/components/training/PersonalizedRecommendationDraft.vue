@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { RouterLink } from 'vue-router'
 import ExamReferenceBadge from '../question-bank/ExamReferenceBadge.vue'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { subscribeTaskUpdates, TERMINAL_JOB_STATUSES } from '../../api/jobs'
@@ -23,7 +24,7 @@ import {
   type TrainingStage,
   type TrainingStudentScopeRequest,
 } from '../../api/training'
-import { isEntranceQuestion, knowledgeLeafLabel, questionBankApi, type QuestionBankListItem } from '../../api/question-bank'
+import { isEntranceQuestion, questionBankApi, skillLeafLabel, type QuestionBankListItem } from '../../api/question-bank'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { difficultyLevel } from '../../lib/utils'
@@ -37,7 +38,8 @@ import StatusBadge from '../design-system/StatusBadge.vue'
 import TrainingScanBatchPanel from './TrainingScanBatchPanel.vue'
 import QuestionPreviewDialog from './QuestionPreviewDialog.vue'
 import type { InitialFocus, ReturnPhase } from '../../features/training/training-return'
-import { questionSourceSummary } from '../../features/training/paper-selection-session'
+import { DEFAULT_RECENT_HANDOUT_DAYS, questionSourceSummary, validPaperQuestionCount } from '../../features/training/paper-selection-session'
+import { estimatedTimeLabel } from '../../features/training/training-papers'
 import {
   clearPaperDraftSession,
   loadPaperDraftSession,
@@ -55,6 +57,7 @@ const props = defineProps<{
   maxQuestionsPerSkill?: number
   maxWrittenQuestions?: number
   recentActivityCount?: number
+  recentHandoutDays?: number
   sourceFilters?: TrainingQuestionSourceFilters
   maxConsolidationQuestions?: number | null
   maxUnmeasuredQuestions?: number | null
@@ -160,7 +163,7 @@ watch(() => draft.value?.draft_id, async (draftId) => {
   viewStep.value = 'review'; scanProgress.value = { received: 0, total: 0, completed: false, phase: null }; scanSection.value = null; confirmDiscard.value = false
   keyStepController?.abort()
   keyStepMatches.value = {}
-  if (!draftId) return
+  if (!draftId || !draft.value?.students.some(student => student.items.some(item => item.estimated_minutes == null))) return
   const active = new AbortController()
   keyStepController = active
   try {
@@ -434,23 +437,24 @@ const selectedTargetsAreGoverned = computed(() => selectedTargets.value.every((k
 
 const supplementLimits = computed(() => ({
   max_unmeasured_questions: props.paperMode === 'shared' ? 0 : props.purpose === 'handout' ? props.maxUnmeasuredQuestions ?? props.questionCount : props.maxUnmeasuredQuestions ?? 0,
-  max_consolidation_questions: props.paperMode === 'shared' || props.purpose !== 'handout' ? 0 : props.maxConsolidationQuestions ?? props.questionCount,
+  max_consolidation_questions: props.paperMode === 'shared' ? 0 : props.maxConsolidationQuestions ?? (props.purpose === 'handout' ? props.questionCount : 0),
 }))
 const lossStepMatching = computed(() => props.purpose === 'handout' && props.paperMode !== 'shared'
   ? props.lossStepMatching ?? 'preferred'
   : 'preferred')
 
+const recentHandoutDays = computed(() => props.recentHandoutDays ?? DEFAULT_RECENT_HANDOUT_DAYS)
 const canGenerate = computed(() => (
   Boolean(props.diagnosis)
   && !props.disabled
   && state.value !== 'loading'
   && state.value !== 'editing'
   && !discardingDraft.value
-  && Number.isInteger(props.questionCount)
-  && (props.purpose === 'handout' ? props.questionCount >= 1 : props.questionCount >= 8 && props.questionCount <= 12)
+  && validPaperQuestionCount(props.purpose ?? 'training', props.questionCount)
   && Number.isInteger(props.maxQuestionsPerSkill ?? 1) && (props.maxQuestionsPerSkill ?? 1) >= (props.purpose === 'handout' ? 1 : 0) && (props.maxQuestionsPerSkill ?? 1) <= props.questionCount
   && Number.isInteger(props.maxWrittenQuestions ?? 2) && (props.maxWrittenQuestions ?? 2) >= 0 && (props.maxWrittenQuestions ?? 2) <= props.questionCount
   && Number.isInteger(props.recentActivityCount ?? 3) && (props.recentActivityCount ?? 3) >= 0
+  && Number.isSafeInteger(recentHandoutDays.value) && recentHandoutDays.value >= 0
   && Object.values(supplementLimits.value).every(value => Number.isInteger(value) && value >= 0 && value <= props.questionCount)
   && Number.isInteger(difficultyMax.value)
   && difficultyMax.value >= 1
@@ -485,6 +489,7 @@ const requestSettings = computed(() => JSON.stringify({
   maxQuestionsPerSkill: props.maxQuestionsPerSkill ?? 1,
   maxWrittenQuestions: props.maxWrittenQuestions ?? 2,
   recentActivityCount: props.recentActivityCount ?? 3,
+  recentHandoutDays: recentHandoutDays.value,
   sourceFilters: props.sourceFilters,
   scope: props.scope,
   examScope: props.examScope,
@@ -540,13 +545,33 @@ async function restoreDraft(): Promise<void> {
   }
 }
 
+const gapReasons = [
+  ['missing_criteria', '缺训练判定点'],
+  ['beyond_progress', '含未教内容'],
+  ['difficulty', '超出难度范围'],
+  ['recent', '近期做过原题'],
+  ['recent_handout', '近期已导出讲义排除'],
+  ['quota', '受解答题或同型上限限制'],
+] as const
+
+const visibleGapReasons = computed(() => {
+  const gap = selectedDraftStudent.value?.gap_breakdown
+  return gapReasons.flatMap(([key, label]) => {
+    const count = gap?.[key] ?? 0
+    return count > 0 ? [{ key, label, count, unit: key === 'recent_handout' ? '道' : '题' }] : []
+  })
+})
+const stalledTargets = computed(() => selectedDraftStudent.value?.targets
+  .filter(target => target.repeated_stall && target.display_name)
+  .map(target => skillLeafLabel(target.display_name ?? '')) ?? [])
+
 const uncoveredGroups = computed(() => {
   const groups = new Map<string, string[]>()
   for (const item of selectedDraftStudent.value?.coverage?.uncovered ?? []) {
     const label = item.reason === 'capacity' ? '有合适题，本卷未排入'
       : item.reason === 'no_candidate' ? '当前条件下无合适题' : '其他未覆盖目标'
     const names = groups.get(label) ?? []
-    names.push(knowledgeLeafLabel(item.display_name))
+    names.push(skillLeafLabel(item.display_name))
     groups.set(label, names)
   }
   return Array.from(groups, ([label, names]) => ({ label, names }))
@@ -643,10 +668,11 @@ function itemLabel(item: PersonalizedRecommendationItem): string {
   return item.selection_kind === 'supplement' ? '补充练习' : stageLabel(item.stage)
 }
 
-function keyStepTagFor(studentId: string, questionId: number | null | undefined): string {
-  if (!questionId) return ''
-  const matches = keyStepMatches.value[studentId]?.[String(questionId)] ?? []
-  return matches.map(entry => entry.name).join('、')
+function keyStepTagFor(studentId: string, item: PersonalizedRecommendationItem): string {
+  const names = item.estimated_minutes != null
+    ? item.step_match_names ?? []
+    : (keyStepMatches.value[studentId]?.[String(item.question_id)] ?? []).map(entry => entry.name)
+  return [...new Set(names.map(skillLeafLabel).filter(Boolean))].join('、')
 }
 
 function difficultySummary(items: PersonalizedRecommendationItem[]): string {
@@ -689,14 +715,17 @@ function evidenceRefsFor(
   )?.source_question_refs ?? []
 }
 
-function evidenceRefLabel(evidence: TrainingEvidenceReference): string {
-  const question = String(evidence.question_id ?? '').trim()
-  const questionLabel = /第|题/.test(question) ? question : `第 ${question} 题`
-  return `${evidence.session_name} · ${questionLabel} · 得 ${evidence.score_awarded}/${evidence.full_score} 分`
+function sourceQuestionLabel(number: string): string {
+  const question = number.trim()
+  return !question || /第|题/.test(question) ? question : `第 ${question} 题`
 }
 
-// 代表错题：优先本次考试，再按失分最重排序的第一条；
-// 其余依据仍可在“全部依据”里逐条查看。
+function evidenceRefLabel(evidence: TrainingEvidenceReference): string {
+  return [evidence.session_name, sourceQuestionLabel(String(evidence.question_id ?? '')),
+    `得 ${evidence.score_awarded}/${evidence.full_score} 分`].filter(Boolean).join(' · ')
+}
+
+// 代表错题优先取本次考试，再按失分从高到低选取。
 function representativeEvidence(
   refs: TrainingEvidenceReference[],
 ): TrainingEvidenceReference | null {
@@ -741,33 +770,39 @@ function aggregateEvidenceRefs(
 const previewQuestionId = ref<number | null>(null)
 const previewTitle = ref('')
 
-// 每个推荐题的错题依据展示：一道代表错题 + 可展开的完整列表。
-const evidenceDisplay = computed(() => {
-  const map = new Map<string, {
-    representative: TrainingEvidenceReference | null
-    refs: TrainingEvidenceReference[]
-  }>()
-  for (const student of draft.value?.students ?? []) {
-    for (const item of student.items) {
-      const refs = aggregateEvidenceRefs(evidenceRefsFor(student.student_id, item))
-      map.set(`${student.student_id}:${item.item_id}`, {
-        representative: representativeEvidence(refs),
-        refs,
-      })
-    }
+function reviewReason(item: PersonalizedRecommendationItem, hasEvidence: boolean, keySteps: string): string {
+  if (item.practice_purpose === 'new') {
+    return item.target.diagnostic_check === true
+      ? '用短题确认原卷的失分环节。'
+      : '暂无直接作答记录，按适合的难度安排。'
   }
-  return map
-})
-
-function evidenceDisplayFor(
-  studentId: string,
-  item: PersonalizedRecommendationItem,
-): { representative: TrainingEvidenceReference | null; refs: TrainingEvidenceReference[] } {
-  return evidenceDisplay.value.get(`${studentId}:${item.item_id}`) ?? {
-    representative: null,
-    refs: [],
+  const target = skillLeafLabel(item.target.display_name ?? '')
+  if (target && item.relation?.relation_type === 'prerequisite') return `为「${target}」补先修。`
+  if (target && item.relation?.relation_type === 'related') return `用相关题练习「${target}」。`
+  if (item.practice_role === 'type_practice' && !keySteps) {
+    return '按原题型补练，具体失分步骤待确认。'
   }
+  if (hasEvidence) return item.evidence_confidence === 'sparse' ? '目前作答证据较少。' : ''
+  if (item.selection_kind === 'supplement') return '按本次范围补充练习。'
+  return props.diagnosis ? '暂无逐题作答记录。' : '逐题作答依据暂未载入。'
 }
+
+const reviewCards = computed(() => {
+  const studentId = selectedDraftStudent.value?.student_id
+  if (!studentId) return []
+  return displayedReviewItems.value.map(item => {
+    const refs = aggregateEvidenceRefs(evidenceRefsFor(studentId, item))
+    const evidence = representativeEvidence(refs)
+    const keySteps = keyStepTagFor(studentId, item)
+    return {
+      item,
+      keySteps,
+      reason: reviewReason(item, evidence !== null, keySteps),
+      evidence,
+      otherEvidence: refs.filter(ref => ref !== evidence),
+    }
+  })
+})
 
 function openPreview(questionId: number, title: string): void {
   previewTitle.value = title
@@ -827,6 +862,7 @@ async function generate(): Promise<void> {
       max_questions_per_skill: props.maxQuestionsPerSkill || (props.paperMode === 'shared' ? 1 : undefined),
       max_written_questions: props.maxWrittenQuestions ?? 2,
       recent_activity_count: props.recentActivityCount ?? 3,
+      recent_handout_days: recentHandoutDays.value,
       ...props.sourceFilters,
       difficulty_max: difficultyMax.value,
       paper_mode: props.paperMode ?? 'individual',
@@ -1181,7 +1217,7 @@ async function editItem(
     <details v-if="!externalSetup" class="personalized-settings" :open="!draft"><summary>训练设置</summary><section>
       <label class="personalized-edit-reason">难度上限<input v-model.number="difficultyMax" class="app-input" type="number" min="1" max="10"></label>
       <fieldset v-if="targetOptions.length && targetKeys === undefined" class="personalized-targets"><legend>本次训练目标</legend><TCheckbox v-for="target in targetOptions" :key="target.key" :checked="selectedTargets.includes(target.key)" @change="checked => selectedTargets = checked ? [...selectedTargets, target.key] : selectedTargets.filter(value => value !== target.key)" :value="target.key">{{ trainingTargetLabelForKey(diagnosis, target.key) }} · {{ target.label }}</TCheckbox><p v-if="!selectedTargets.length">请勾选至少一个{{ typeMode ? '题型' : '知识点' }}。</p></fieldset>
-      <fieldset v-else-if="targetOptions.length" class="personalized-targets"><legend>已选目标</legend><span v-for="(target, index) in selectedTargetLabels" :key="target">{{ trainingTargetLabelForKey(diagnosis, selectedTargets[index] ?? '') }} · {{ knowledgeLeafLabel(target) }}</span><p v-if="!selectedTargets.length">请在知识结构中选择目标。</p></fieldset>
+      <fieldset v-else-if="targetOptions.length" class="personalized-targets"><legend>已选目标</legend><span v-for="(target, index) in selectedTargetLabels" :key="target">{{ trainingTargetLabelForKey(diagnosis, selectedTargets[index] ?? '') }} · {{ skillLeafLabel(target) }}</span><p v-if="!selectedTargets.length">请在知识结构中选择目标。</p></fieldset>
       <p v-else class="training-empty is-compact app-notice">当前范围暂无可用掌握证据。</p>
       <AppButton variant="primary" data-testid="generate-personalized-draft" :disabled="!canGenerate"
         :loading="state === 'loading'" loading-label="正在生成并核对草稿" @click="generate">生成个性化草稿</AppButton>
@@ -1218,6 +1254,7 @@ async function editItem(
               <strong>{{ effectivePaperMode === 'shared' ? '共同试题' : selectedDraftStudent.student_name || selectedDraftStudent.student_code || selectedDraftStudent.student_id }}</strong>
               <span v-if="effectivePaperMode === 'individual'">{{ compositionSummary(selectedDraftStudent.items) }}</span>
               <span v-else>{{ selectedDraftStudent.items.length }} 题</span>
+              <span v-if="estimatedTimeLabel(selectedDraftStudent.estimated_minutes)">{{ estimatedTimeLabel(selectedDraftStudent.estimated_minutes) }}</span>
               <StatusBadge v-if="selectedDraftStudent.selection_mode !== 'mastery_targeted'"
                 :tone="selectedDraftStudent.selection_mode === 'maintenance_fallback' ? 'warning' : 'info'"
                 :label="selectedDraftStudent.selection_mode === 'maintenance_fallback' ? '保守复习' : '教师固定选题'" />
@@ -1228,6 +1265,15 @@ async function editItem(
                 <button v-for="purpose in reviewPurposes" :key="purpose.value" type="button"
                   :aria-pressed="reviewPurpose === purpose.value" @click="setReviewPurpose(purpose.value)">{{ purpose.label }}</button>
               </div>
+            </div>
+            <div v-if="stalledTargets.length" class="review-stalled-targets">
+              <StatusBadge tone="danger" label="反复卡点 · 建议面批" />
+              <span>{{ stalledTargets.join('、') }}</span>
+            </div>
+            <div v-if="visibleGapReasons.length" class="review-gap-reasons" aria-label="配题缺口原因">
+              <span v-for="reason in visibleGapReasons" :key="reason.key">{{ reason.label }} {{ reason.count }} {{ reason.unit }}</span>
+              <RouterLink v-if="selectedDraftStudent.gap_breakdown?.missing_criteria"
+                to="/question-bank?tab=todo" class="review-repair-link">去题库补齐资料</RouterLink>
             </div>
             <div v-if="draft.config.assembly_source || effectivePaperMode === 'shared'" class="review-notices">
               <p v-if="draft.config.assembly_source" class="personalized-shared-note">班级组卷 · 全班：{{ (draft.config.assembly_source as { title?: string }).title }}。换题请返回班级组卷调整后重新生成。</p>
@@ -1255,12 +1301,12 @@ async function editItem(
               <ol class="review-scroll">
                 <template v-for="(item, index) in reviewItems" :key="item.item_id">
                   <li v-if="item.knowledge_section && (index === 0 || reviewItems[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)"
-                    class="review-directory__section">{{ item.knowledge_section.title }}</li>
+                    class="review-directory__section">{{ skillLeafLabel(item.knowledge_section.title) }}</li>
                   <li>
                     <button type="button" :aria-pressed="currentReviewItem?.item_id === item.item_id" @click="showReviewItem(item)">
                       <span class="review-directory__number">{{ item.item_order }}</span>
                       <span class="review-directory__label">
-                        <strong>{{ knowledgeLeafLabel(item.primary_skill_name || item.matched_name) }}</strong>
+                        <strong>{{ skillLeafLabel(item.primary_skill_name || item.matched_name) }}</strong>
                         <small>{{ reviewPurposes.find(purpose => purpose.value === (item.practice_purpose ?? 'remediation'))?.label }} · {{ item.difficulty }} 级<span v-if="item.locked"> · 已锁定</span></small>
                       </span>
                     </button>
@@ -1278,42 +1324,67 @@ async function editItem(
                 <StatePanel v-if="!displayedReviewItems.length" kind="empty" compact
                   :title="selectedDraftStudent.items.length ? '该类练习暂无题目。' : '该学生的草稿暂无题目。'" />
                 <ol v-else class="personalized-match-list">
-                  <template v-for="(item, index) in displayedReviewItems" :key="item.item_id">
+                  <template v-for="({ item, keySteps, reason, evidence, otherEvidence }, index) in reviewCards" :key="item.item_id">
                     <li v-if="reviewLayout === 'continuous' && item.knowledge_section && (index === 0 || displayedReviewItems[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)"
-                      class="personalized-section-heading">{{ item.knowledge_section.title }}</li>
+                      class="personalized-section-heading">{{ skillLeafLabel(item.knowledge_section.title) }}</li>
                     <li class="personalized-match" :data-review-item="item.item_id"
-                      :class="{ 'is-entrance': isEntranceQuestion(item.exam_reference), 'is-exam-preferred': item.exam_reference?.status === 'matched' }">
+                      :class="{ 'entrance-question-card': isEntranceQuestion(item.exam_reference) }">
                       <div class="personalized-match__material" :tabindex="reviewLayout === 'directory' ? 0 : undefined">
                         <div class="personalized-match__head">
+                          <span v-if="isEntranceQuestion(item.exam_reference)" class="entrance-question-source">中考真题</span>
                           <strong>第 {{ item.item_order }} 题</strong>
                           <span class="personalized-stage-badge" :class="`is-${item.stage}`">{{ itemLabel(item) }}</span>
                           <StatusBadge v-if="item.locked" tone="success" label="已锁定" />
-                          <span v-if="keyStepTagFor(selectedDraftStudent.student_id, item.question_id)" class="key-step-match-tag"
-                            title="只作说明，不改变选题和排序">对应卡点：{{ keyStepTagFor(selectedDraftStudent.student_id, item.question_id) }}</span>
+                          <span v-if="keySteps" class="key-step-match-tag">对应卡点 · {{ keySteps }}</span>
+                          <StatusBadge v-if="item.repeated_stall" tone="danger" label="反复卡点 · 建议面批" />
+                          <span v-if="item.mastery_level_label" class="review-water-level">{{ item.mastery_level_label }}</span>
+                          <span v-if="estimatedTimeLabel(item.estimated_minutes)">{{ estimatedTimeLabel(item.estimated_minutes) }}</span>
                           <span class="personalized-match__difficulty">难度 {{ item.difficulty }} · {{ item.criterion_point_count }} 个判定点</span>
                         </div>
-                        <p class="personalized-skill-note">{{ knowledgeLeafLabel(item.primary_skill_name || item.matched_name) }}</p>
+                        <p class="personalized-skill-note">{{ skillLeafLabel(item.primary_skill_name || item.matched_name) }}</p>
                         <ExamReferenceBadge :assessment="item.exam_reference" />
                         <QuestionContentRenderer class="personalized-match__stem"
                           :blocks="questionSources.get(item.question_id)?.rich_content?.question_blocks"
                           :fallback="questionSources.get(item.question_id)?.question_text || item.question_text"
                           empty-label="草稿中暂无题干，请预览原题。" image-alt="题目配图" fallback-tables />
                         <details class="personalized-match__evidence">
-                          <summary>推荐依据与来源<span v-if="item.source_paper"> · {{ item.source_paper }} 第 {{ item.question_number }} 题</span></summary>
-                          <p>{{ item.reason }}</p><p>{{ item.matched_name }}</p>
-                          <p v-if="item.difficulty_band">{{ { starter: '起步练习', consolidation: '巩固练习', stretch: '少量突破' }[item.difficulty_band] }}</p>
-                          <p v-if="item.part_assessment">小问难度（1–10）：{{ item.part_assessment.parts.map((part, partIndex) => `${part.label || `(${partIndex + 1})`} ${part.difficulty ?? '暂无'}${part.direct_keys.includes(item.matched_key) ? ' · 本次目标' : ''}`).join('；') }}。按整题出卷。</p>
-                          <p v-if="item.relation">已确认{{ item.relation.relation_type === 'prerequisite' ? '先修' : '相关' }}关系：{{ item.relation.rationale }}</p>
-                          <template v-if="evidenceDisplayFor(selectedDraftStudent.student_id, item).refs.length">
-                            <div v-for="evidence in evidenceDisplayFor(selectedDraftStudent.student_id, item).refs"
-                              :key="`${evidence.session_id}-${evidence.question_id}-${evidence.bank_question_id}`">
-                              <span>{{ evidenceRefLabel(evidence) }}</span>
-                              <AppButton v-if="evidence.bank_question_id" size="small" aria-haspopup="dialog" variant="preview"
-                                @click="openPreview(evidence.bank_question_id, '作答原题')">预览原题</AppButton>
-                            </div>
-                          </template>
-                          <small v-else>{{ item.selection_kind === 'supplement' ? '范围内的新练习，不认定为已证实薄弱。'
-                            : !diagnosis ? '完整出卷依据尚未读取，请重试后查看逐题依据。' : '当前范围暂无逐题失分记录。' }}</small>
+                          <summary>推荐理由</summary>
+                          <div class="personalized-evidence-body">
+                            <p v-if="reason" class="personalized-evidence-lead">{{ reason }}</p>
+                            <dl v-if="evidence || item.source_paper" class="personalized-evidence-facts">
+                              <div v-if="evidence" class="personalized-evidence-row">
+                                <dt>作答依据</dt>
+                                <dd class="personalized-evidence-ref">
+                                  <span>{{ evidenceRefLabel(evidence) }}</span>
+                                  <AppButton v-if="evidence.bank_question_id" size="small" aria-haspopup="dialog" variant="preview"
+                                    @click="openPreview(evidence.bank_question_id, '作答原题')">预览原题</AppButton>
+                                </dd>
+                              </div>
+                              <div v-if="item.source_paper" class="personalized-evidence-row">
+                                <dt>来源</dt>
+                                <dd>{{ item.source_paper }}<span v-if="item.question_number"> · {{ sourceQuestionLabel(item.question_number) }}</span></dd>
+                              </div>
+                            </dl>
+                            <details v-if="otherEvidence.length" class="personalized-evidence-extra">
+                              <summary>另 {{ otherEvidence.length }} 道作答记录</summary>
+                              <ul class="personalized-evidence-list">
+                                <li v-for="ref in otherEvidence" :key="`${ref.session_id}-${ref.question_id}`" class="personalized-evidence-ref">
+                                  <span>{{ evidenceRefLabel(ref) }}</span>
+                                  <AppButton v-if="ref.bank_question_id" size="small" aria-haspopup="dialog" variant="preview"
+                                    @click="openPreview(ref.bank_question_id, '作答原题')">预览原题</AppButton>
+                                </li>
+                              </ul>
+                            </details>
+                            <details v-if="item.part_assessment && item.part_assessment.parts.length > 1" class="personalized-evidence-extra">
+                              <summary>小问难度</summary>
+                              <ul class="personalized-evidence-list">
+                                <li v-for="(part, partIndex) in item.part_assessment.parts" :key="part.part_id">
+                                  {{ part.label || `第 ${partIndex + 1} 问` }} · {{ part.difficulty ?? '暂无' }}
+                                  <strong v-if="part.direct_keys.includes(item.matched_key)">（本次重点）</strong>
+                                </li>
+                              </ul>
+                            </details>
+                          </div>
                         </details>
                       </div>
                       <footer class="personalized-item-actions">
@@ -1502,6 +1573,9 @@ async function editItem(
             <template v-if="effectivePaperMode === 'individual' && draft.config.max_unmeasured_questions != null"><dt>新练习</dt><dd>{{ draft.config.max_unmeasured_questions ? '最多 ' + draft.config.max_unmeasured_questions + ' 道' : '不安排' }}</dd></template>
             <template v-if="effectivePaperMode === 'individual' && draft.config.max_consolidation_questions != null"><dt>巩固题</dt><dd>{{ draft.config.max_consolidation_questions ? '最多 ' + draft.config.max_consolidation_questions + ' 道' : '不安排' }}</dd></template>
             <template v-if="draft.config.recent_activity_count != null"><dt>近期原题</dt><dd>{{ recentExclusionLabel }}</dd></template>
+            <template v-if="typeof draft.config.recent_handout_days === 'number'">
+              <dt>近期已导出讲义</dt><dd>{{ draft.config.recent_handout_days ? `排除最近 ${draft.config.recent_handout_days} 天` : '可复用讲义原题' }}</dd>
+            </template>
             <template v-if="isHandout && effectivePaperMode === 'individual' && draft.config.loss_step_matching">
               <dt>失分步骤</dt><dd>{{ draft.config.loss_step_matching === 'preferred' ? '优先匹配' : '必须匹配' }}</dd>
             </template>
@@ -1531,8 +1605,6 @@ async function editItem(
 </template>
 
 <style scoped>
-.personalized-match.is-entrance{background:var(--color-entrance-surface)}
-.personalized-match.is-exam-preferred{border-color:var(--color-accent)}
 .personalized-draft{min-width:0;background:var(--color-bg-surface);border:1px solid var(--color-border-default);border-radius:var(--radius-panel);padding:var(--space-5)}
 .personalized-draft.is-external-setup{border:0;padding:0;background:transparent}
 .personalized-draft h3,.personalized-draft p{margin:0}
@@ -1570,6 +1642,17 @@ async function editItem(
 }
 .personalized-shared-note { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .review-summary > .review-gap { color: var(--color-warning); }
+.review-gap-reasons, .review-stalled-targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: 0 var(--space-4) var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+.review-repair-link { color: var(--color-accent); text-decoration: underline; }
+.review-water-level { padding: 1px var(--space-2); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-sm); }
 .review-notes { display: grid; gap: var(--space-4); }
 .review-notes h3 { margin: 0 0 var(--space-2); font-size: var(--font-size-dense); }
 .review-notes dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; }
@@ -1644,9 +1727,17 @@ async function editItem(
 .personalized-match__material { padding: var(--space-3) var(--space-4); min-width: 0; }
 .personalized-match__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); font-size: var(--font-size-dense); }
 .personalized-match__head > strong { font-size: var(--font-size-h3); }
-.personalized-match__head > span:not(.personalized-stage-badge) { color: var(--color-text-secondary); }
+.personalized-match__head > span:not(.personalized-stage-badge, .entrance-question-source, .key-step-match-tag) { color: var(--color-text-secondary); }
 .personalized-match__difficulty { margin-left: auto; font-size: var(--font-size-caption); }
-.personalized-match__head > .key-step-match-tag { padding: 1px var(--space-2); border: 1px dashed var(--color-warning); border-radius: var(--radius-sm); color: var(--color-warning); font-size: var(--font-size-caption); cursor: help; }
+.key-step-match-tag {
+  min-width: 0;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-tag);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
 .personalized-stage-badge { padding: 2px var(--space-2); border-radius: var(--radius-tag); font-size: var(--font-size-caption); background: var(--color-accent-subtle); color: var(--color-accent); }
 .personalized-stage-badge.is-prerequisite { background: var(--color-warning-subtle); color: var(--color-warning); }
 .personalized-stage-badge.is-transfer { background: var(--color-ai-subtle); color: var(--color-ai); }
@@ -1664,14 +1755,40 @@ async function editItem(
 .review-reader__steps { display: flex; gap: var(--space-2); margin-inline-start: auto; }
 .personalized-match__evidence {
   margin-top: var(--space-2);
-  padding: var(--space-2) 0;
-  font-size: var(--font-size-caption);
-  color: var(--color-text-secondary);
+  font-size: var(--font-size-dense);
   border-top: 1px solid var(--color-border-subtle);
 }
-.personalized-match__evidence summary { color: var(--color-accent); cursor: pointer; overflow-wrap: anywhere; }
-.personalized-match__evidence p { margin-top: var(--space-2); }
-.personalized-match__evidence > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.personalized-match__evidence summary {
+  width: fit-content;
+  padding-block: var(--space-2);
+  color: var(--color-accent);
+  cursor: pointer;
+  font-weight: var(--font-weight-semibold);
+}
+.personalized-evidence-body {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 2px solid var(--color-accent);
+  border-radius: var(--radius-control);
+  background: var(--color-accent-subtle);
+  color: var(--color-text-primary);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+.personalized-evidence-lead { font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
+.personalized-evidence-facts { display: grid; gap: var(--space-2); margin: 0; }
+.personalized-evidence-row {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.personalized-evidence-row dt { color: var(--color-accent-active); font-weight: var(--font-weight-semibold); }
+.personalized-evidence-row dd { margin: 0; }
+.personalized-evidence-ref { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.personalized-evidence-extra summary { padding-block: var(--space-1); }
+.personalized-evidence-list { display: grid; gap: var(--space-1); margin: 0; padding-inline-start: var(--space-4); }
 .personalized-draft .personalized-skill-note { margin-top: var(--space-2); color: var(--color-text-secondary); font-weight: var(--font-weight-semibold); font-size: var(--font-size-caption); }
 .personalized-section-heading {
   padding: var(--space-2) var(--space-4);

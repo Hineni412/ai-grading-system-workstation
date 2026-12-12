@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Option as TOption } from 'tdesign-vue-next'
 import { ApiError } from '../../api/errors'
+import { vSelectInput } from '../../lib/utils'
 import {
   questionBankApi, teachingProgressSourceLabels,
   type QuestionBankDetail, type QuestionTeachingProgressChange,

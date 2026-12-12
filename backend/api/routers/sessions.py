@@ -57,7 +57,7 @@ from backend.config_workspace.sources import (
     ConfigSourceError,
     ConfigSourceService,
 )
-from backend.exam_status import FINISHED_GRADING_STATES, read_exam_progress
+from backend.exam_status import read_exam_grading_state
 from backend.jobs.manager import (
     ActiveJobExistsError,
     JobManager,
@@ -651,9 +651,10 @@ def _apply_exam_grading_state(
     review_service: ReviewApplicationService,
     workspace: ScanGradingWorkspace,
 ) -> None:
-    if summary.grading_state in FINISHED_GRADING_STATES:
-        exam = read_exam_progress(db, row, summary.grading_state, review_service=review_service, workspace=workspace)
-        summary.grading_state = exam.grading_state
+    if summary.kind == "scan":
+        summary.grading_state = read_exam_grading_state(
+            db, row, summary.grading_state, review_service=review_service, workspace=workspace,
+        )
 
 
 @router.get(

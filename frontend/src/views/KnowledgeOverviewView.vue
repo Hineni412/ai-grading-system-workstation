@@ -19,8 +19,9 @@ import OverviewTierBar from '../components/knowledge-overview/OverviewTierBar.vu
 import StudentStandingView from '../components/knowledge-overview/StudentStandingView.vue'
 import StudentTierChips from '../components/knowledge-overview/StudentTierChips.vue'
 import TypeStuckChainDialog from '../components/knowledge-overview/TypeStuckChainDialog.vue'
-import { STANDING_TIER_META, compareFocusNodes, formatPercent, shortNodeName, tierOf } from '../components/knowledge-overview/model'
-import { chapterMetrics, nodeMastery, rateBand, isItem, nodeLocation, relatedNodes, volumeItems } from '../components/knowledge-overview/metrics'
+import { STANDING_TIER_META, compareFocusNodes, examCoverageLabel, focusHeatSteps, formatPercent, isFocusStudent,
+  nodeMastery, priorityFocusCounts, shortNodeName, sortStudentChips, studentChipTitle, studentWeakShares } from '../components/knowledge-overview/model'
+import { chapterMetrics, rateBand, isItem, nodeLocation, relatedNodes, volumeItems } from '../components/knowledge-overview/metrics'
 import { saveEvidenceScope, semesterEvidenceQuery } from '../features/evidence-scope/session'
 import { openStudentStuckChain } from '../features/student-stuck-chain/dialog'
 import { presetFocusedTraining } from '../features/training/paper-selection-session'
@@ -47,15 +48,24 @@ watch(view, async (current, previous) => {
   await nextTick()
   workspace.scrollTop = viewScroll[current]
 })
-const studentMetricNote = computed(() => view.value === 'students'
+const overviewMetricNote = computed(() => view.value === 'students'
   ? `学情关注显示该生本册${typeMode.value ? '题型' : '训练目标'}的档位与作答覆盖，点击表头按明显薄弱项数排序。位置和最近走势按学生视图选定的考试范围计算。`
-  : undefined)
+  : '优先讲评指数结合优先补弱占比、同难度掌握差距、考频和常考难度。还不稳的优先补弱项按 0.45 人计入占比。')
 const targets = computed(() => volumeItems(overview.value?.nodes ?? [])
   .filter(node => node.target_kind === 'knowledge' ? node.kind === 'topic'
     : node.kind === (node.target_kind === 'type' || typeMode.value ? 'type' : 'skill')))
-const ranked = computed(() => targets.value.slice().sort(compareFocusNodes))
-const priorities = computed(() => ranked.value.filter(node => node.distribution.weak > 0).slice(0, 5))
-const priorityRanks = computed(() => new Map(priorities.value.map((node, index) => [node.knowledge_key, index + 1])))
+const studentsById = computed(() => new Map((overview.value?.students ?? []).map(s => [s.student_id, s])))
+const weakShares = computed(() => studentWeakShares(targets.value))
+const priorities = computed(() => targets.value.slice().sort(compareFocusNodes)
+  .map(node => ({ node, counts: priorityFocusCounts(node) }))
+  .filter(({ node, counts }) => node.distribution.weak > 0 || (counts?.unsteady ?? 0) > 0)
+  .slice(0, 5)
+  .map(({ node, counts }) => ({
+    node,
+    priorityCount: counts ? counts.weak + counts.unsteady : null,
+    chips: sortStudentChips(node.students.filter(isFocusStudent), studentsById.value, weakShares.value),
+  })))
+const priorityRanks = computed(() => new Map(priorities.value.map(({ node }, index) => [node.knowledge_key, index + 1])))
 const selectedKey = computed(() => typeof route.query.focus === 'string' ? route.query.focus : '')
 const selected = computed(() => view.value === 'types'
   ? overview.value?.nodes.find(n => isItem(n) && n.knowledge_key === selectedKey.value) ?? null : null)
@@ -73,11 +83,6 @@ const openKeyStep = ref('')
 const typicalOpen = ref(false)
 const openOtherGroups = ref<Set<string>>(new Set())
 
-const studentsById = computed(() =>
-  new Map((overview.value?.students ?? []).map(s => [s.student_id, s])))
-function weakStudents(node: TrainingOverviewNode) {
-  return node.students.filter(s => tierOf(s.tier) === 'weak')
-}
 function tierDotColor(studentId: string): string {
   const tier = studentsById.value.get(studentId)?.standing?.semester?.tier
   return tier ? STANDING_TIER_META[tier].color : 'var(--color-border-strong)'
@@ -85,22 +90,7 @@ function tierDotColor(studentId: string): string {
 function jumpToStudent(studentId: string) {
   void router.push({ name: 'knowledge-overview', query: { view: 'students', student: studentId } })
 }
-function studentChipTitle(studentId: string): string {
-  const student = studentsById.value.get(studentId)
-  const tier = student?.standing?.semester?.tier
-  return `${student?.student_name ?? studentId} · ${tier ? STANDING_TIER_META[tier].label : '场次不足'}`
-}
-
-const heatSteps = computed(() => {
-  const items = targets.value.filter(n => n.evidence_student_count > 0)
-  const ratios = items.map(n => n.distribution.weak / n.evidence_student_count).sort((a, b) => a - b)
-  const map = new Map<string, number>()
-  for (const node of items) {
-    const rank = ratios.indexOf(node.distribution.weak / node.evidence_student_count)
-    map.set(node.knowledge_key, Math.min(4, Math.floor(rank * 5 / ratios.length)))
-  }
-  return map
-})
+const heatSteps = computed(() => focusHeatSteps(targets.value))
 function chapterItems(items: TrainingOverviewNode[]) {
   return typeMode.value ? items.filter(n => n.kind !== 'type' || n.evidence_student_count > 0) : items
 }
@@ -283,7 +273,7 @@ onBeforeUnmount(() => {
     <PageHeader title="知识与训练" title-id="knowledge-graph-title" class="knowledge-training-header">
       <template #navigation><KnowledgeTrainingTabs /></template>
     </PageHeader>
-    <OverviewScopeBar :weak-share-note="studentMetricNote">
+    <OverviewScopeBar :weak-share-note="overviewMetricNote">
       <template #scope-status>
         <div v-if="overview && showRefreshStatus && store.loadState !== 'stale-error'" class="overview-refresh-status">
           <PopoverRoot>
@@ -335,30 +325,34 @@ onBeforeUnmount(() => {
         <p class="overview-types-legend">
           <span class="mastery-tier-legend overview-distribution-key"><span class="is-weak">明显薄弱</span><span class="is-unsteady">还不稳</span><span class="is-stable">较稳定</span><span class="is-insufficient">证据不足</span></span>
           <span>数字是明显薄弱人数</span>
-          <span>颜色：<i v-for="i in 5" :key="i" class="heat-swatch" :class="`heat-${i - 1}`" />明显薄弱人数占比 相对高低</span>
+          <span>优先讲评指数 <i v-for="i in 5" :key="i" class="heat-swatch" :class="`heat-${i - 1}`" aria-hidden="true" /> 底色越深，越优先讲评</span>
           <span v-if="typeMode && hiddenTypeCount">尚未考查的 {{ hiddenTypeCount }} 个题型已隐藏</span>
         </p>
         <section class="overview-card overview-top5" aria-label="先讲这几个">
-          <header class="overview-card__header"><h2>先讲这几个</h2><span>当前范围明显薄弱人数最多的 5 项</span></header>
-          <StatePanel v-if="!priorities.length" kind="empty" compact title="当前范围没有明显薄弱的训练目标。" />
+          <header class="overview-card__header"><h2>先讲这几个</h2><span>当前范围优先讲评指数前 5 项</span></header>
+          <StatePanel v-if="!priorities.length" kind="empty" compact title="当前范围暂无明显薄弱或优先补弱的目标。" />
           <div class="top5-grid">
-            <article v-for="(node, index) in priorities" :key="node.knowledge_key" class="overview-top-card"
+            <article v-for="({ node, priorityCount, chips }, index) in priorities" :key="node.knowledge_key" class="overview-top-card"
               :class="{ 'is-selected': selectedKey === node.knowledge_key }" :data-knowledge="node.knowledge_key"
               role="button" tabindex="0" :aria-pressed="selectedKey === node.knowledge_key"
-              @click="select(node, $event)" @keydown.enter.prevent="select(node)" @keydown.space.prevent="select(node)">
+              @click="select(node, $event)" @keydown.enter.self.prevent="select(node)" @keydown.space.self.prevent="select(node)">
               <div class="overview-top-title"><span class="overview-item-rank">{{ '①②③④⑤'[index] }}</span><strong>{{ shortNodeName(node) }}</strong></div>
               <small class="overview-location">{{ nodeLocation(node, overview.nodes) }}</small>
-              <div class="overview-top-weak"><b>{{ node.distribution.weak }}</b>人明显薄弱</div>
+              <small class="overview-top-mast">{{ examCoverageLabel(node) }}</small>
+              <div class="overview-top-weak">
+                <span>优先补弱 <b class="overview-top-priority-count">{{ priorityCount ?? '—' }}</b>{{ priorityCount != null ? ' 人' : '' }}</span>
+                <span>明显薄弱 <b>{{ node.distribution.weak }}</b> 人</span>
+              </div>
               <OverviewTierBar :distribution="node.distribution" />
               <small class="overview-top-mast">掌握度 {{ formatPercent(nodeMastery(node)) }}</small>
               <div class="overview-top-chips">
-                <button v-for="entry in weakStudents(node).slice(0, 8)" :key="entry.student_id" type="button"
-                  class="standing-chip" :title="studentChipTitle(entry.student_id)" @click.stop="jumpToStudent(entry.student_id)">
+                <button v-for="entry in chips.slice(0, 8)" :key="entry.student_id" type="button"
+                  class="standing-chip" :title="studentChipTitle(entry, studentsById.get(entry.student_id))" @click.stop="jumpToStudent(entry.student_id)">
                   <i :style="{ background: tierDotColor(entry.student_id) }" />{{ studentsById.get(entry.student_id)?.student_name ?? entry.student_id }}
                 </button>
-                <span v-if="weakStudents(node).length > 8" class="more-n">+{{ weakStudents(node).length - 8 }}</span>
+                <span v-if="chips.length > 8" class="more-n">+{{ chips.length - 8 }}</span>
               </div>
-              <button type="button" class="drawer-inline-toggle app-text-action" @click.stop="train(node)">给这 {{ node.distribution.weak }} 人出训练</button>
+              <button v-if="node.distribution.weak > 0" type="button" class="drawer-inline-toggle app-text-action" @click.stop="train(node)">给明显薄弱的 {{ node.distribution.weak }} 人出训练</button>
             </article>
           </div>
         </section>
@@ -393,7 +387,7 @@ onBeforeUnmount(() => {
           <button :aria-expanded="definitionOpen" v-if="definitionOpen || definitionClamped" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" @click="toggleDefinition">{{ definitionOpen ? '收起' : '展开' }}</button>
         </template>
         <div class="mastery-map-overview">
-          <div class="mastery-map-mastery"><span>群体掌握度</span><strong>{{ formatPercent(selected.group_mastery) }}</strong><small>80% 群体区间 {{ formatPercent(selected.group_interval_low) }}–{{ formatPercent(selected.group_interval_high) }}</small></div>
+          <div class="mastery-map-mastery"><span>群体掌握度</span><strong>{{ formatPercent(nodeMastery(selected)) }}</strong><small>80% 群体区间 {{ formatPercent(selected.group_interval_low) }}–{{ formatPercent(selected.group_interval_high) }}</small></div>
           <p class="overview-location">有证据 {{ selected.evidence_student_count }} 人</p>
         </div>
         <div class="mastery-map-tier-strip"><OverviewTierBar :distribution="selected.distribution" show-counts /></div>
@@ -428,8 +422,8 @@ onBeforeUnmount(() => {
           <button :aria-expanded="keyStepsAll" v-if="typeKeySteps.length > 5" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" @click="keyStepsAll = !keyStepsAll">{{ keyStepsAll ? '收起' : `展开全部（${typeKeySteps.length}）` }}</button>
         </section>
         <p v-else-if="selected.kind === 'type' && keyStepStatsLoading" class="overview-location">正在汇总关键步骤…</p>
-        <p v-if="selected.kind === 'type'" class="drawer-section-label">明显薄弱学生（姓名旁为考试得分率）</p>
-        <StudentTierChips :node="selected" :students="overview.students" :weak-only="selected.kind === 'type'" />
+        <p v-if="selected.kind === 'type'" class="drawer-section-label">优先补弱和明显薄弱学生（姓名旁为考试得分率）</p>
+        <StudentTierChips :node="selected" :students="overview.students" :weak-shares="weakShares" :focus-only="selected.kind === 'type'" />
         <section v-if="selected.kind === 'type' && selected.typical_question" class="mastery-map-typical">
           <p class="mastery-map-typical-lead">典型题：本班考过的这类题中得分率最低的一道 · {{ sessionShortName(selected.typical_question.session_name) }} 第{{ questionParent(selected.typical_question.question_label) }}题 · 本班得分率 {{ formatPercent(selected.typical_question.class_rate) }}</p>
           <div class="mastery-map-typical-stem fx-disclosure-clamp" :class="{ 'is-clamped': !typicalOpen }"><QuestionContentRenderer v-if="typicalQuestion" :blocks="typicalQuestion.rich_content?.question_blocks" :fallback="typicalQuestion.question_text" typeset-text /></div>

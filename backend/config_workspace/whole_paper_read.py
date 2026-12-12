@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from backend.config_workspace.sources import ConfigSourceError, ConfigSourceParseError, _image_type
 from backend.document_parsing.pdf_material import PDF_CAPTION, pdf_caption_boxes, without_external_caption
+from backend.document_parsing.pdf_scan_material import draft_table_rows
 from backend.document_parsing.question_blocks import (
     apply_printed_section_score,
     parse_rich_question_blocks,
@@ -74,10 +75,10 @@ class _WholePaper(_ReadModel):
     general_notes: list[str]
 
 
-_PROMPT = r"""你是数学试卷的逐题录入员。只照录提供的试卷与参考答案，按原题号配对。
+_PROMPT = r"""你是数学试卷的逐题录入员。只照录提供的试卷与参考答案，按原卷分节和题号配对。
 paper 为试卷，answer 为参考答案。合在一个文件时，答案也使用该文件的物理页或内容块编号。
 PDF 按物理页从 1 开始，以页面所见为准。Word 按提供的内容块号和 I 编号抄录，图表贴近哪道题看题意与图意，不能只看它在哪个相邻段落。
-照录所有大题，跨页接续。小问、步骤序号和公式中的数字不是大题号。横表答案按题号和格列配对，每题只抄对应格。
+照录所有大题，跨页接续。number 按大题在全卷出现的顺序从 1 连续编号，即使原卷某节从 1 重新编号也要接着编。小问、步骤序号和公式中的数字不是大题号。横表答案按题号和格列配对，每题只抄对应格。
 保留小标题、限制条件、选项、空格线、单位、表格、小问、全部解答步骤与其他解法。表格用 Markdown 行。
 kind 只填原卷明确标注的大类：选择题、多选题、填空题、解答题。印刷的计算、证明、作图分节归解答题，原卷未标明则填其他。
 逐行保留原评分标准，印刷的给分紧跟对应步骤。重复、笔误及前后不一致处照原文录入。
@@ -219,6 +220,7 @@ def materialize_read(
     token: str,
     separate_answer: bool,
     max_image_pixels: int,
+    teacher_count: int | None = None,
 ) -> tuple[list[dict], str, dict[str, dict[str, str | None]], list[str]]:
     if receipt.get("strict_output_error"):
         raise ConfigSourceParseError("whole_paper_read", receipt["strict_output_error"])
@@ -232,16 +234,27 @@ def materialize_read(
     numbers = [question.number for question in read.questions]
     actual = len(numbers)
     printed = printed_paper_question_count(paper.text)
-    if (not 0 < actual <= 500 or numbers != list(range(1, actual + 1))
-            or any(total is not None and total != actual for total in (printed, read.declared_total))):
-        raise ConfigSourceParseError("whole_paper_read", "整卷识读稿的题号或总题数未通过核对。请核对原卷。")
+    if not 0 < actual <= 500:
+        raise ConfigSourceParseError("whole_paper_read", "本次回执没有可用的题目清单。可改用「上传并拆题」。")
+    if printed is not None and printed != actual:
+        raise ConfigSourceParseError("whole_paper_read",
+            f"原卷印有 {printed} 题，本次返回了 {actual} 题。请用「上传并拆题」按原卷核对。")
+    if numbers != list(range(1, actual + 1)) and not _matches_printed_pdf_order(paper.pdf, read.questions):
+        raise ConfigSourceParseError("whole_paper_read",
+            f"本次返回 {actual} 题，题号有缺漏、重复或顺序冲突，无法与原卷逐题对应。可改用「上传并拆题」核对。")
+    if teacher_count is not None and teacher_count != actual:
+        raise ConfigSourceParseError("whole_paper_question_count",
+            f"你填写了 {teacher_count} 题，本次识读返回 {actual} 题。请按原卷填写，题数一致才能接收。")
+    if printed is None and teacher_count is None and read.declared_total not in (None, actual):
+        raise ConfigSourceParseError("whole_paper_question_count",
+            f"本次逐题识读返回 {actual} 题，模型报告的总数是 {read.declared_total}。请按原卷填写总题数，再接收本次识读。")
     if separate_answer and not any(q.answer_lines for q in read.questions):
         raise ConfigSourceParseError("answer_unmatched")
 
     blocks = []
     assets = {}
     previews: dict[tuple[str, int], bytes] = {}
-    for q in read.questions:
+    for number, q in enumerate(read.questions, 1):
         figures = {figure.ref: figure for figure in q.figures}
         references = Counter(ref for line in [*q.question_lines, *q.answer_lines] for ref in _FIGURE_MARKER.findall(line))
         if (len(figures) != len(q.figures) or references != Counter(figures.keys())
@@ -249,7 +262,7 @@ def materialize_read(
                 or any("[[IMAGE:" in line.upper() for line in [*q.question_lines, *q.answer_lines])):
             raise _invalid_question(q, "配图编号")
 
-        qid = f"Q{q.number}"
+        qid = f"Q{number}"
         role_parts = {}
         role_regions = {}
         role_assets = {"question": None, "answer": None}
@@ -302,7 +315,7 @@ def materialize_read(
         question_blocks, answer_blocks = role_parts["question"], role_parts["answer"]
         if not question_blocks:
             raise _invalid_question(q, "题面")
-        block = parse_rich_question_blocks(q.number, question_blocks, answer_blocks, {},
+        block = parse_rich_question_blocks(number, question_blocks, answer_blocks, {},
                                            section_type=_QUESTION_TYPES.get(q.kind, ""), source_only=True)
         if block is None:
             raise _invalid_question(q, "题面")
@@ -330,7 +343,26 @@ def _invalid_question(q: _Question, field: str) -> ConfigSourceParseError:
     return ConfigSourceParseError("whole_paper_read", f"整卷识读稿第 {q.number} 题的{field}未通过核对，原返回已保存。")
 
 
-_TABLE_SEPARATOR = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+\s*")
+def _matches_printed_pdf_order(pdf: fitz.Document | None, questions: list[_Question]) -> bool:
+    """Use the independently located section numbers and pages to verify a numbering reset."""
+    if pdf is None:
+        return False
+    from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions
+    from question_bank.parsers.type_detector import RepeatedQuestionNumberError
+
+    try:
+        layout = locate_pdf_question_regions(pdf)
+    except RepeatedQuestionNumberError:
+        return False
+    marks = layout["question_marks"]
+    printed = layout["printed_numbers"]
+    return bool(printed) and not layout["issues"] and len(marks) == len(questions) and all(
+        question.number == printed.get(index, int(qid[1:]))
+        and bool(question.question_pages) and min(question.question_pages) == position[0] + 1
+        for question, (position, qid, index) in zip(questions, marks)
+    )
+
+
 _SUBPART = re.compile(r"^(?:【[^】]+】\s*)?(?:\$\s*)?[（(]([1-9])[）)]")
 _FORMULA_SUBPART = re.compile(r"^(?P<prefix>(?:【[^】]+】\s*)?)\$\s*\((?P<label>[1-9])\)(?P<formula>[^$]*)\$")
 
@@ -338,21 +370,22 @@ _FORMULA_SUBPART = re.compile(r"^(?P<prefix>(?:【[^】]+】\s*)?)\$\s*\((?P<lab
 def _rich_lines(lines: list[str]) -> list[dict[str, str]]:
     labels = {m[1] for line in lines if (m := _SUBPART.match(line.strip()))}
     paragraphs = []
-    rows = []
+    table_lines = []
 
     def flush_table() -> None:
-        if rows:
-            paragraphs.append({"text": "<table>" + "".join(rows) + "</table>"})
-            rows.clear()
+        if table_lines:
+            rows = ["<tr><td>" + "</td><td>".join(html.escape(cell, quote=False) for cell in row) + "</td></tr>"
+                    for row in draft_table_rows(table_lines)]
+            if rows:
+                paragraphs.append({"text": "<table>" + "".join(rows) + "</table>"})
+            table_lines.clear()
 
     for raw in lines:
         line = raw.strip()
         if not line:
             continue
         if line.startswith("|") and line.endswith("|") and "|" in line[1:-1]:
-            if not _TABLE_SEPARATOR.fullmatch(line):
-                cells = [html.escape(cell.strip(), quote=False) for cell in line[1:-1].split("|")]
-                rows.append("<tr><td>" + "</td><td>".join(cells) + "</td></tr>")
+            table_lines.append(line)
             continue
         flush_table()
         if "1" in labels and len(labels) > 1:

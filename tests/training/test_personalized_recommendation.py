@@ -1,15 +1,23 @@
 from __future__ import annotations
 import hashlib
 import json
+import pickle
+import re
+import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 from question_bank.database.schema import connect
 from question_bank.knowledge_graph_release import bootstrap_release, load_release_for_taxonomy_revision
 from question_bank.knowledge_graph_release.contracts import KnowledgeGraphRelease
-from question_bank.recommendation.personalized import PersonalizedRecommendationConfig, PersonalizedRecommendationModule, RecommendationEditCommand, RecommendationEditInvalid, RecommendationRevisionConflict
-from question_bank.stored_json import load_stored_json
+from question_bank.recommendation.personalized import (
+    PersonalizedRecommendationConfig, PersonalizedRecommendationModule, RecommendationEditCommand,
+    RecommendationEditInvalid, RecommendationRevisionConflict, _choose_practice_entries, _difficulty_plan, _draft_item,
+    _estimated_minutes, _estimated_success, _gap_breakdown, _loss_refs, _personal_step_needs, _scaffold_rank, _type_reference_loss,
+)
+from question_bank.stored_json import encode_stored_json, load_stored_json
 from question_bank.training_criteria import QuestionAnalysisInputLoader
 
 
@@ -724,13 +732,399 @@ def _make_direct(module, *, diagnosis=None, token="a", **settings):
     )
 
 
+def _check_recent_result_and_difficulty():
+    profile = _direct_diagnosis()["students"][0]
+    point = profile["weak_points"][0]
+    lost = {**point["source_question_refs"][0], "occurred_at": "2026-07-01T08:00:00+08:00"}
+    lost["assessment"] = {**lost["assessment"], "part_difficulty": 1.7}
+    passed = {**lost, "session_id": 2, "source_kind": "historical_exam", "occurred_at": "2026-07-08T08:00:00+08:00",
+              "score_awarded": 5, "question_id": "EX2",
+              "assessment": {**lost["assessment"], "part_difficulty": 6.0}}
+    target = {**point, "tier": "stable", "logit_mean": 2.3, "difficulty_slope": 0.55}
+    assert _loss_refs({**target, "source_question_refs": [passed, lost]}) == []
+    assert _loss_refs({**target, "tier": "shaky", "source_question_refs": [passed, lost]}) == []
+
+    returned = {**passed, "source_kind": "training", "training_activity": "TRAINING1"}
+    refs = [returned, lost]
+    assert _loss_refs({**target, "source_question_refs": refs}) == []
+    assert _loss_refs({**target, "tier": "shaky", "source_question_refs": refs}) == [lost]
+
+    same_exam = {**passed, "session_id": lost["session_id"], "occurred_at": lost["occurred_at"]}
+    for refs in ([lost], [lost, same_exam]):
+        plan = _difficulty_plan({}, profile["score_rate"], 9, {**target, "source_question_refs": refs}, profile)
+        assert plan["minimum"] > 2 and plan["aim"] > 5.5
+    no_model = {**target, "logit_mean": None, "source_question_refs": [lost, same_exam]}
+    assert _difficulty_plan({}, profile["score_rate"], 9, no_model, profile)["aim"] == 6
+
+    hardest = {**lost, "assessment": {**lost["assessment"], "part_difficulty": 8.5}}
+    refs = [hardest, same_exam]
+    assert _loss_refs({**target, "source_question_refs": refs}) == [hardest]
+    plan = _difficulty_plan({}, profile["score_rate"], 9, {**target, "source_question_refs": refs}, profile)
+    assert plan["aim"] >= 7.5 and plan["maximum"] >= 8.5
+    assert _type_reference_loss([lost, hardest], {"reference_exam_key": ["1", lost["question_id"]]}, stable=True) == hardest
+
+    reference = 5.5
+    old = {**target, "logit_sd": 0.2, "source_question_refs": [lost]}
+    shifted = {**old, "tier": "unsteady", "reference_difficulty": reference,
+               "logit_mean": old["logit_mean"] - old["difficulty_slope"] * (reference - 3.1)}
+    assert _loss_refs({**shifted, "source_question_refs": [returned, lost]}) == []
+    legacy_plan, shifted_plan = (_difficulty_plan({}, profile["score_rate"], 9, variant, profile)
+                                 for variant in (old, shifted))
+    assert "reference_difficulty" not in shifted_plan  # Reserved for a source exam question.
+    for field in ("minimum", "aim", "maximum", "uncapped_maximum"):
+        assert shifted_plan[field] == pytest.approx(legacy_plan[field])
+    assert _estimated_success(shifted_plan, 5) == pytest.approx(_estimated_success(old, 5))
+
+
+def _check_mastery_reference_and_evidence():
+    from integration.semester_mastery_store import _VALUE_PREFIX, _read_value
+    from question_bank.mastery.current import CurrentMasteryCalculator, mastery_fit_basis, representative_difficulties
+    from question_bank.mastery.model import MasteryParameters, classify_evidence, week_of
+
+    def row(student, key, activity, item, level, score, **extra):
+        occurred = NOW + timedelta(days=activity)
+        return dict(student=student, item=(activity, item), activity=("exam", activity), source="exam",
+                    occurred_at=occurred, week=week_of(occurred), d=level, y=score, links={key: 1.}, **extra)
+
+    resolver = SimpleNamespace(relations=(), nodes=(), node=lambda key: None, release_id="synthetic",
+                               resolve=lambda key: [SimpleNamespace(stable_key=key)] if key else [])
+    with sqlite3.connect(":memory:") as bank:
+        bank.executescript("""
+            CREATE TABLE questions(id INTEGER PRIMARY KEY, difficulty REAL, is_deleted INTEGER);
+            CREATE TABLE question_tags(id INTEGER PRIMARY KEY, question_id INTEGER, tag_type TEXT, tag_value TEXT);
+            INSERT INTO questions VALUES (1, NULL, 0), (2, NULL, 0), (3, 3, 0), (4, 9, 1), (5, 4, 0);
+            INSERT INTO question_tags VALUES (1, 1, 'knowledge_point', 'basic'), (2, 2, 'knowledge_point', 'stretch'),
+                                             (3, 3, 'knowledge_point', 'single'), (4, 4, 'knowledge_point', 'single'),
+                                             (5, 5, 'knowledge_point', 'recover');
+        """)
+        calculator = CurrentMasteryCalculator(Path("synthetic.db"), resolver, read_connection=bank)
+        assert calculator.bank_difficulty_medians() == {"single": 3.0, "recover": 4.0}
+        bank.executescript("""
+            CREATE TABLE question_part_difficulty_features(question_id INTEGER, part_id TEXT, formula_difficulty REAL, is_active INTEGER);
+            INSERT INTO question_part_difficulty_features VALUES (1, 'p1', 3, 1), (1, 'p2', 5, 1),
+                                                                 (1, 'p2', 9, 0), (2, 'p1', 6, 1), (4, 'p1', 10, 1);
+        """)
+        priors = calculator.bank_difficulty_medians()
+        assert priors == {"single": 3.0, "basic": 4.0, "stretch": 6.0, "recover": 4.0}
+
+    sparse = [row(student, "basic", 1, 1, 6., 1) for student in ("one", "two", "three")]
+    dense = [row("one", "stretch", activity, 1, level, 1) for activity, level in enumerate((7., 9., 8.))]
+    references = representative_difficulties([*sparse, *dense], {"basic": "parent", "stretch": "parent"}, priors)
+    assert references["basic"] == pytest.approx((6 + 2 * 4) / 3)
+    assert references["stretch"] == 6.0
+    assert references["parent"] == pytest.approx((references["basic"] + 6) / 2)
+    assert representative_difficulties(sparse, {}, {})["basic"] == 4.0
+    params = MasteryParameters()
+    inputs = (None, params, params.formula_version, "synthetic", sparse, [("basic", "Basic")], [], {}, priors)
+    changed = (*inputs[:8], {**priors, "basic": 5.0})
+    assert mastery_fit_basis(inputs) != mastery_fit_basis(changed)
+    assert mastery_fit_basis(inputs[:8]) is not None
+    later = [row("one", "basic", activity, 1, level, 1) for activity, level in ((2, 4.), (3, 5.))]
+    full_inputs = (*inputs[:4], [*sparse, *later], *inputs[5:])
+    changed_full = (*full_inputs[:8], changed[8])
+    assert mastery_fit_basis(full_inputs) == mastery_fit_basis(changed_full)
+    cutoff = sparse[0]["occurred_at"]
+    assert mastery_fit_basis(full_inputs, cutoff=cutoff, observed_only=True) != mastery_fit_basis(
+        changed_full, cutoff=cutoff, observed_only=True)
+
+    observed = []
+    for item in range(30):
+        level = 3 + item % 5
+        observed.extend([row("strong", "anchor", 0, item, level, 1), row("support", "anchor", 0, item, level, 0),
+                         row("control", "anchor", 0, item, level, int(level < 5))])
+    observed += [row("strong", "single", 1, 1, 3., 1), row("support", "basic", 1, 1, 4., 0),
+                 row("support", "basic", 2, 1, 4., 0), row("support", "stretch", 1, 2, 6., 0),
+                 row("support", "stretch", 2, 2, 6., 0), row("strong", "recover", 1, 3, 4., 0),
+                 row("strong", "recover", 2, 3, 4., 1), row("strong", "recover", 3, 3, 4., 1),
+                 row("strong", "mixed", 1, 4, 4., 0), row("strong", "mixed", 2, 4, 4., 0),
+                 row("strong", "single", 1, 5, 3., 0, learning_impact="local")]
+    results = CurrentMasteryCalculator(Path("synthetic.db"), resolver).calculate(
+        {}, prepared_observations=observed, bank_difficulties=priors, include_unobserved=False)
+    single = results["strong", "single"]
+    assert (single.observation_count, single.tier) == (1, "stable") and single.interval_low >= .70
+    mixed = results["strong", "mixed"]
+    assert mixed.value >= .75 and mixed.tier == "weak" and "2 处失分且最近仍错" in mixed.reason
+    assert results["strong", "recover"].tier == "stable"
+    assert results["support", "basic"].focus_priority == "priority"
+    stretch = results["support", "stretch"]
+    assert stretch.focus_priority == "stretch" and stretch.reference_difficulty == 6.0
+    assert pickle.loads(pickle.dumps(stretch)) == stretch
+    fields = stretch.__reduce__()[1]
+    packed = _VALUE_PREFIX + pickle.dumps((0, fields[2:6] + fields[7:-2]))
+    legacy = _read_value(packed, ((fields[0], fields[1], fields[6]),))
+    assert legacy == replace(stretch, reference_difficulty=None, focus_priority=None)
+
+    for estimate, low, n, correct, lost_activities, streak, expected in (
+        (.8, .5, 2, 2, 0, 2, "stable"), (.79, .5, 2, 2, 0, 2, "insufficient"),
+        (.74, .5, 3, 2, 1, 2, "unsteady"), (.9, .75, 2, 1, 1, 1, "stable"),
+        (.9, .7, 3, 1, 2, 1, "unsteady"), (.54, .3, 1, 0, 1, 0, "weak"),
+        (.55, .3, 1, 0, 1, 0, "unsteady"), (.75, .3, 1, 0, 1, 0, "insufficient"),
+    ):
+        tier, _ = classify_evidence(estimate, low, 5.5, observations=n, full_correct=correct,
+                                    failed_activities=lost_activities, correct_streak=streak)
+        assert tier == expected
+
+
+def _check_phase_two_evidence(module, monkeypatch):
+    from types import SimpleNamespace
+    from question_bank.training_criteria import TrainingCriterionModule
+
+    for count in (4, 12):
+        assert PersonalizedRecommendationConfig(question_count=count).question_count == count
+    for count in (3, 13):
+        with pytest.raises(ValueError, match="between 4 and 12"):
+            PersonalizedRecommendationConfig(question_count=count)
+
+    fill = {"question_type": "填空题", "difficulty": 4}
+    easy = {**fill, "question_type": "选择题", "difficulty": 2}
+    base = {**fill, "question_type": "解答题", "difficulty": 8}
+    written = {**base, "part_assessment": {"parts": [{"part_id": "p1", "difficulty": 4},
+                                                       {"part_id": "p2", "difficulty": 8}]},
+               "difficulty_features": [{"part_id": "p2", "features": {"reasoning": 3, "computation": 3,
+                                                                           "cases": 2, "hidden": 2, "context": 2}}]}
+    assert _estimated_minutes(easy, {}) < _estimated_minutes(fill, {}) < _estimated_minutes(base, {})
+    assert _estimated_minutes(base, {}) < _estimated_minutes(written, {"exam_standing_tier": "top"})
+    assert _estimated_minutes(written, {"exam_standing_tier": "top"}) < _estimated_minutes(written, {"exam_standing_tier": "support"})
+
+    def response(n, level, score, kind="historical_exam"):
+        return {"source_kind": kind, "session_id": n, "question_id": str(n),
+                "occurred_at": f"2026-07-0{n}T12:00:00+00:00",
+                "score_awarded": score, "full_score": 5,
+                "assessment": {"eligible": True, "granularity": "part", "part_difficulty": level}}
+
+    def plan(*attempts):
+        target = {"source_question_refs": attempts, "tier": "stable", "value": .82,
+                  "logit_mean": 2.3, "difficulty_slope": .55}
+        return _difficulty_plan({}, .81, 10, target, {"weak_points": [{"evidence_count": 4}]})
+
+    basic, mid, advanced = response(1, 2, 5), response(2, 5, 5), response(3, 8, 2)
+    assert plan(basic, mid, advanced)["mastery_level_label"] == "基础稳 · 压轴未过"
+    assert plan(basic, response(2, 5, 1))["mastery_level_label"] == "中档待稳"
+    assert plan(response(1, 2, 1))["mastery_level_label"] == "基础待固"
+    assert plan(basic, mid, response(3, 8, 5))["mastery_level_label"] == "各档已稳"
+    repeat = response(4, 8, 1, "training")
+    after = plan(basic, mid, advanced, repeat)
+    assert after["repeated_stall"]
+    assert .5 <= plan(basic, mid, advanced)["aim"] - after["aim"] <= 1
+    assert not plan(basic, mid, repeat).get("repeated_stall")
+    assert not plan(basic, mid, advanced, repeat, response(5, 8, 5, "training")).get("repeated_stall")
+
+    typ, step = "kp_bnu24_math_g8_upper_4_2_t01", BNU_TARGET
+    profile = {"student_id": "SYN", "score_rate": .7, "practice_evidence": {
+        "loss_types": [], "step_attempts": {typ: {step: [(basic["occurred_at"], True), (mid["occurred_at"], True)]}}}}
+    stalled = set()
+    losses, needs = _personal_step_needs(profile, {}, stalled_types=stalled)
+    assert losses == stalled == {typ}
+    assert needs == {typ: {step}}
+    candidate = {"question_id": 11, "question_number": "1", "question_type": "填空题", "difficulty": 3.5,
+                 "question_text": "合成列式题", "stable_keys": [typ], "stable_names": {typ: "合成题型"},
+                 "practice_tags": {"knowledge_point": [typ]}, "source_paper": "合成卷",
+                 "target_facets": [{"part_id": "p1", "type_keys": [typ], "direct_keys": [typ, step]}],
+                 "criterion_version_id": "syn", "criterion_point_count": 1}
+    unaligned = {**candidate, "question_id": 12, "criterion_point_count": 3}
+    evidence_point = {"evidence_point_id": "point1", "fine_term_links": [
+        {"role": "direct", "core_resolution": {"status": "resolved", "stable_keys": [step]}}]}
+    version = {"version_id": "syn", "status": "approved", "quality_status": "passed", "source_content_hash": "hash",
+               "criteria": {"points": [{"point_id": "point1"}], "solution_evidence": {
+                   "parts": [{"part_id": "p1", "evidence_points": [evidence_point]}]}}}
+    unaligned_version = {**version, "criteria": {"points": [{"point_id": "other"}]}}
+    with monkeypatch.context() as mock:
+        mock.setattr(module, "_exam_reference_candidates", lambda candidates: candidates)
+        mock.setattr(QuestionAnalysisInputLoader, "load", lambda self, ids, **kwargs: [
+            SimpleNamespace(question_id=qid, criterion_source_content_hash="hash") for qid in ids])
+        mock.setattr(TrainingCriterionModule, "read_many", lambda *args, **kwargs: {
+            11: {"versions": [version]}, 12: {"versions": [unaligned_version]}})
+        facts = module._step_candidate_facts([candidate, unaligned], "training", {"SYN": (losses, needs)})
+        handout = module._step_candidate_facts([candidate, unaligned], "handout", {"SYN": (losses, needs)})
+        assert handout[12][2] == {step} and facts[12][2] == set()
+        assert facts[11][2] == {step}
+        entries, _ = module._candidate_entries(profile=profile, targets=({
+            "stable_key": typ, "loss_step_keys": [step], "repeated_step_loss": True,
+            "source_question_refs": [response(2, 3.5, 2)]},),
+            candidates=[candidate, unaligned], metadata={}, config=PersonalizedRecommendationConfig(question_count=4),
+            supplement_keys=(), recent=set(), excluded=set(), step_facts=facts)
+    aligned, fallback = entries
+    assert _scaffold_rank(aligned) < _scaffold_rank(fallback)
+    items = [_draft_item(e["candidate"], stage="direct", slot=index, student_id="SYN",
+                         target=e["target"], matched_key=typ, maintenance=False,
+                         match_details=e, practice_entries=[e]) for index, e in enumerate(entries, 1)]
+    assert items[0]["practice_role"] == "step_practice" and items[0]["step_match_keys"] == [step]
+    assert "回收后可逐点核对" in items[0]["reason"] and "对应尚未确认" not in items[0]["reason"]
+    assert "反复卡点 · 建议面批" in items[0]["reason"]
+    assert "本题涉及失分步骤" in items[1]["reason"] and "训练判定点暂按整题型回收" in items[1]["reason"]
+
+    row = {"question_id": 1, "type_key": typ, "required_keys": [typ], "criteria_ready": True,
+           "difficulty": 4, "effective_min_volume_order": 1, "original_key": None}
+    rows = [{**row, "criteria_ready": False}, {**row, "question_id": 2, "required_keys": [typ, "unlearned"]},
+            {**row, "question_id": 3, "difficulty": 9}, {**row, "question_id": 4},
+            {**row, "question_id": 11}, {**row, "question_id": 6}]
+    quota = PersonalizedRecommendationConfig(question_count=4, max_questions_per_skill=1)
+    assert _gap_breakdown(rows, types={typ}, selections=[{**candidate, "question_id": 10}],
+                         pool=entries, recent={4}, rejections={(typ, 6): "difficulty"}, config=quota,
+                         allowed=frozenset({typ}), pair_memo={}) == {
+        "missing_criteria": 1, "beyond_progress": 1, "difficulty": 2, "recent": 1, "quota": 1,
+    }
+
+
+def _check_precise_remediation(module, monkeypatch):
+    typ = "kp_bnu24_math_g8_upper_4_2_t01"
+    other_type = "kp_bnu24_math_g8_upper_4_2_t02"
+    loss = {"source_kind": "historical_exam", "question_id": "SYN-LOSS", "session_id": 1,
+            "occurred_at": "2026-07-01T00:00:00+00:00", "score_awarded": 0, "full_score": 4,
+            "assessment": {"part_difficulty": 5.3, "granularity": "part", "eligible": True}}
+    passed = {**loss, "session_id": 2, "occurred_at": "2026-07-02T00:00:00+00:00", "score_awarded": 4}
+    target = {"stable_key": typ, "value": .38, "tier": "unsteady", "logit_mean": 0.,
+              "difficulty_slope": .55, "source_question_refs": [loss]}
+    pupil = {"student_id": "SYN", "score_rate": .6, "weak_points": [{"evidence_count": 1}],
+             "practice_evidence": {"step_results": {typ: {BNU_TARGET: [loss["occurred_at"], True]}}}}
+    rules = PersonalizedRecommendationConfig(question_count=6, max_questions_per_skill=2, max_written_questions=2,
+                                              difficulty_max=6, remediation_only=True)
+
+    def question(qid, key, text, difficulty=5.):
+        return {"question_id": qid, "question_type": "解答题", "question_text": text,
+                "stable_keys": [key], "difficulty": difficulty, "target_facets": []}
+
+    with monkeypatch.context() as mock:
+        from question_bank.recommendation import personalized
+        mock.setattr(personalized, "is_training_target", lambda key, *_: key in {typ, other_type})
+        mock.setattr(module, "_exam_reference_candidates", lambda values: values)
+        mock.setattr(module, "_source_practice_metadata", lambda *args, **kwargs: {})
+        mock.setattr(module, "_links_for_metadata", lambda metadata: {})
+        latest = {**target, "tier": "stable", "value": .955, "source_question_refs": [loss, passed]}
+        result = module.evaluate_candidates(diagnosis={"students": [pupil]}, config=rules, candidates=[],
+                                            mastery={("SYN", typ): latest}, recent={"SYN": set()})
+        row, = result["targets"]["SYN"]
+        assert _loss_refs(row) == []
+        assert not row.get("loss_step_keys") and not result["step_needs"]
+        assert not row.get("repeated_stall")
+
+        within = question(4, typ, "合成多边形应用", 5.8)
+        over_cap = question(5, typ, "合成方程求交点", 6.1)
+        on_level = question(6, typ, "合成图形计算", 4.2)
+
+        def options(candidates, profile=pupil):
+            return module._candidate_entries(profile=profile, targets=[target], candidates=candidates,
+                                             metadata={}, config=rules, supplement_keys=(), recent=set(), excluded=set())[0]
+
+        only, = options([within, over_cap])
+        assert only["candidate"] == within
+        assert only["target"]["difficulty_plan"]["maximum"] == 6
+        assert "常规窗口无候选，上限放宽至失分题难度 + 1 级" in only["difficulty_basis"]
+        assert [entry["candidate"] for entry in options([within, on_level])] == [on_level]
+        assert not options([within], {**pupil, "exam_standing_tier": "support"})
+
+    def entry(qid, key, text, step):
+        return {"candidate": question(qid, key, text), "key": key, "matched_key": key,
+                "student_id": "SYN", "selection_kind": "direct", "practice_purpose": "remediation",
+                "distance": 0., "preference": 0., "loss": 1., "reference_radius": 1, "match_level": 1,
+                "reference_stem_similarity": 0., "prefer_type_match": True,
+                "practice_role": "step_practice" if step else "type_practice",
+                "task_evidence_level": "observed_step" if step else "target_only"}
+
+    options = [entry(1, typ, "用图形构造辅助线的测试", True),
+               entry(2, typ, "合成正方形的投影关系", True),
+               entry(3, other_type, "设出速度与距离的关系", False)]
+    paper = _choose_practice_entries(options, 6, rules)
+    assert {row["key"] for _, group in paper for row in group} == {typ, other_type}
+
+
+def _check_training_supplements(module, monkeypatch):
+    rows = (
+        (469, "469", "填空题", "合成图案对称轴", "1.7", BNU_PREREQ_NEAR),
+        (470, "470", "填空题", "合成路径比较短答", "5.2", BNU_TRANSFER_SIBLING),
+        (471, "471", "填空题", "合成图形平移坐标", "4.8", BNU_TRANSFER_SIBLING),
+        (472, "472", "填空题", "合成面积关系推断", "6.5", BNU_PREREQ_EARLIER),
+        (473, "473", "解答题", "合成直角三角形综合证明", "7.5", BNU_TARGET),
+        (474, "474", "填空题", "合成角度关系进阶应用", "7.2", BNU_TARGET),
+        (475, "475", "填空题", "合成旋转动点超出个人难度窗口", "7.7", BNU_TRANSFER_SIBLING),
+        (476, "476", "填空题", "合成线段长度比较", "6.0", BNU_TRANSFER_OTHER),
+    )
+    with connect(module.db_path) as conn:
+        _insert_bnu24_questions(conn, rows)
+        conn.execute("INSERT INTO papers (id, title, exam_type, import_status) VALUES (2, '合成中考题源', '中考', 'ready')")
+        conn.executemany("UPDATE questions SET paper_id=2 WHERE id=?", [(r[0],) for r in rows])
+        conn.execute("""INSERT INTO question_part_difficulty_features
+            (question_id, part_id, features_json, formula_difficulty, formula_version, is_active)
+            VALUES (900, 'part1', '{}', 2.5, 'synthetic', 0), (900, 'part1', '{}', 7.3, 'synthetic', 1)""")
+    _approve_synthetic_criteria(module.db_path, module.data_root, tuple(row[0] for row in rows))
+
+    diagnosis = _direct_diagnosis()
+    point = diagnosis["students"][0]["weak_points"][0]
+    source = point["source_question_refs"][0]
+    enriched = module._enrich_source_ref(source, module._source_practice_metadata(diagnosis))
+    assert enriched["assessment"]["part_difficulty"] == 7.3
+    assert "part_difficulty" not in source["assessment"]
+
+    part_id = "part1"
+    evidence_version = hashlib.sha256(b"synthetic frozen exam evidence").hexdigest()
+    evidence = {"parts": [{"part_id": part_id, "evidence_points": []}]}
+    with connect(module.db_path) as conn:
+        conn.execute("""INSERT INTO question_solution_evidence_versions
+            (evidence_version_id, question_id, source_content_hash, schema_version, content_hash, evidence_json,
+             status, source_kind, source_reference, created_by, graph_release_id, evidence_semantic_version_id)
+            VALUES (?, 900, ?, 'question-solution-evidence-v2', ?, ?, 'approved', 'combined_model',
+                    'synthetic exam evidence', 'synthetic', ?, ?)""",
+            (evidence_version, evidence_version, evidence_version, encode_stored_json(json.dumps(evidence)),
+             module.current_knowledge.release_id, evidence_version))
+    frozen = {"bank_question_id": 900, "evidence_version_id": evidence_version, "evidence_part_id": part_id}
+    frozen_ref = {**source, "source_kind": "historical_exam",
+                  "assessment": {**source["assessment"], "evidence_version_id": evidence_version, "evidence_part_id": part_id}}
+    point["source_question_refs"] = [frozen_ref]
+    diagnosis["_exam_source_metadata"] = {"1": {source["question_id"]: frozen}}
+    metadata = module._source_practice_metadata(diagnosis)
+    assert module._enrich_source_ref(frozen_ref, metadata)["assessment"]["part_difficulty"] == 7.3
+    assert "part_difficulty" not in frozen_ref["assessment"]
+    point["source_question_refs"] = [source]
+    diagnosis.pop("_exam_source_metadata")
+
+    source["score_awarded"] = source["full_score"]
+    stable = {**point, "tier": "stable", "value": 0.95}
+    unmeasured = {"value": None, "evidence_count": 0, "source_question_refs": []}
+    mastery = {
+        ("A", BNU_TARGET): {**stable, "stable_key": BNU_TARGET, "logit_mean": 4.2, "difficulty_slope": 0.55},
+        ("A", BNU_TRANSFER_OTHER): {**stable, "stable_key": BNU_TRANSFER_OTHER, "logit_mean": 2.4, "difficulty_slope": 0.55},
+        **{("A", key): {**unmeasured, "stable_key": key, "logit_mean": 3.6, "difficulty_slope": 0.8}
+           for key in (BNU_TRANSFER_SIBLING, BNU_PREREQ_NEAR)},
+        ("A", BNU_PREREQ_EARLIER): {**unmeasured, "stable_key": BNU_PREREQ_EARLIER, "logit_mean": 2.4, "difficulty_slope": 0.55},
+    }
+    settings = {"remediation_only": True, "difficulty_max": 8, "source_exam_types": ("中考",),
+                "target_keys": tuple(key for _, key in mastery), "max_written_questions": 1}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_mastery_snapshot", lambda *args, **kwargs: mastery)
+        draft = _make_direct(module, diagnosis=diagnosis, token="0", max_questions_per_skill=3,
+            max_unmeasured_questions=4, max_consolidation_questions=2, **settings)
+        limit_two_new = _make_direct(module, diagnosis=diagnosis, token="1", max_questions_per_skill=1,
+            max_unmeasured_questions=2, **settings)
+        limit_one_new = _make_direct(module, diagnosis=diagnosis, token="8", max_questions_per_skill=1,
+            max_unmeasured_questions=1, **settings)
+
+    student = draft["students"][0]
+    fresh = [item for item in student["items"] if item["practice_purpose"] == "new"]
+    assert {item["question_id"] for item in fresh} == {469, 470, 471, 472}
+    assert {item["question_id"] for item in fresh if "下限放宽" in item["reason"]} == {469, 470, 471}
+    assert all(re.search(r"目标难度 \d+\.\d 级", item["reason"]) for item in fresh)
+    assert {item["question_id"] for item in student["items"] if item["practice_purpose"] == "consolidation"} == {473, 476}
+    assert student["coverage"]["loss_target_count"] == 0
+    assert {item["question_id"] for item in limit_two_new["students"][0]["items"]} == {470, 472}
+    assert [item["question_id"] for item in limit_one_new["students"][0]["items"]] == [472]
+    assert module.get(draft["draft_id"]) == draft
+
+
 
 
 def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatch):
+    _check_recent_result_and_difficulty()
+    _check_mastery_reference_and_evidence()
+    _check_phase_two_evidence(direct_module, monkeypatch)
+    _check_precise_remediation(direct_module, monkeypatch)
     draft = _make_direct(direct_module, difficulty_max=10)
     item = next(
         q for q in draft["students"][0]["items"] if q["question_id"] in range(100, 114)
     )
+    assert item["target"]["difficulty_plan"]["evidence_count"] == 1
+    assert "原题整体难度 8.0 级" in item["reason"]
+    assert re.search(r"目标 \d+\.\d 级", item["reason"])
 
     def command(action, token, revision, replacement=None):
         return RecommendationEditCommand(
@@ -800,6 +1194,7 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatc
         len(removed["students"][0]["items"]) == len(draft["students"][0]["items"]) - 1
     )
     assert direct_module.get(draft["draft_id"]) == removed
+    assert removed["students"][0]["estimated_minutes"] == sum(q["estimated_minutes"] for q in removed["students"][0]["items"])
     assert [q["item_order"] for q in removed["students"][0]["items"]] == list(
         range(1, len(items))
     )
@@ -887,6 +1282,7 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatc
         item_id=target["item_id"], actor_ref="synthetic", reason="保留题来源失效时尝试换题"))
     assert failed_replace == {**updated, "needs_update": True}
     assert direct_module.get(draft["draft_id"]) == failed_replace
+    _check_training_supplements(direct_module, monkeypatch)
 
 
 

@@ -1,5 +1,9 @@
 import type { TrainingPaperStage, TrainingPaperSummary } from '../../api/training'
 
+export function estimatedTimeLabel(minutes: number | null | undefined): string {
+  return typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? `预计约 ${minutes} 分钟` : ''
+}
+
 export interface PaperStageInfo {
   label: string
   tone: 'danger' | 'warning' | 'info' | 'neutral' | 'ai' | 'success'

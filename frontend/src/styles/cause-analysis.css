@@ -35,6 +35,30 @@
   background: var(--color-bg-surface);
 }
 
+.cause-quality {
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  line-height: 1.7;
+}
+
+.cause-quality summary { cursor: pointer; }
+.cause-quality summary strong, .cause-quality b { color: var(--color-text-primary); }
+.cause-quality summary strong { margin-right: var(--space-2); font-size: var(--font-size-dense); }
+.cause-quality summary span { margin-left: var(--space-2); }
+.cause-quality__body { margin-top: var(--space-2); }
+.cause-quality__body p { margin: var(--space-1) 0; }
+.cause-quality__counts, .cause-quality__questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: var(--space-2) 0;
+  padding: 0;
+  list-style: none;
+}
+.cause-quality__questions li { display: flex; align-items: center; gap: var(--space-1); }
+
 .cause-highlights {
   display: flex;
   flex-wrap: wrap;

@@ -140,6 +140,7 @@ class ConfigSourceParseError(ConfigSourceInvalidError):
             "material_unconfirmed",
             "question_count_unconfirmed",
             "whole_paper_read",
+            "whole_paper_question_count",
         ],
         message: str | None = None,
     ) -> None:
@@ -154,6 +155,7 @@ class ConfigSourceParseError(ConfigSourceInvalidError):
             "material_unconfirmed": "待发题目资料不完整，请核对原件。",
             "question_count_unconfirmed": "请对照原卷确认全卷题数。",
             "whole_paper_read": "整卷识读未完成。",
+            "whole_paper_question_count": "请按原卷填写总题数，再接收本次识读。",
         }[reason])
 
 
@@ -212,6 +214,11 @@ class ConfigSourceRecord:
         return self.private_blocks[0].get("whole_paper_read_token") if self.private_blocks else None
 
     def require_analysis_layout(self) -> None:
+        pending_scan_questions = [block["question_id"][1:] for block in self.private_blocks
+                                  if block.get("scan_review", {}).get("issues")]
+        if pending_scan_questions:
+            raise ConfigSourceParseError("material_unconfirmed",
+                f"第 {'、'.join(pending_scan_questions)} 题的扫描识别稿待核对。请在拆题结果中打开「核对并修改题面」。")
         issues = [issue for block in self.private_blocks for issue in block.get("material_issues", ())]
         if issues:
             raise ConfigSourceParseError("material_unconfirmed", " ".join(dict.fromkeys(issues)))
@@ -316,6 +323,7 @@ class _ConfigSourceMetadata:
     session_id: int
     source_id: str
     source_revision: str
+    activation_revision: str
     safe_filename: str
     suffix: Literal[".docx", ".pdf"]
     size_bytes: int
@@ -510,10 +518,14 @@ class ConfigSourceService:
         answer_size: int | None = None,
         activation_guard: Callable[[], ContextManager[None]] | None = None,
         source_read_token: str | None = None,
+        receive_read_only: bool = False,
+        read_question_count: int | None = None,
         public_only: bool = False,
     ) -> ConfigSourceRecord | dict[str, Any]:
         clean_session_id = _positive_session_id(session_id)
         if source_read_token is not None and not _SOURCE_ID.fullmatch(source_read_token):
+            raise ConfigSourceInvalidError()
+        if (receive_read_only or read_question_count is not None) and source_read_token is None:
             raise ConfigSourceInvalidError()
         safe_filename, suffix = _safe_filename(filename)
         answer_safe_filename: str | None = None
@@ -578,6 +590,9 @@ class ConfigSourceService:
                     with session_config_lock(self.upload_config_dir, clean_session_id):
                         source_before_read = self._active_source_identity(clean_session_id)
                         receipt = self._read_json_object(receipt_path) if receipt_path.is_file() else {}
+                        if not receipt and (receive_read_only or read_question_count is not None):
+                            raise ConfigSourceParseError("whole_paper_read",
+                                "找不到本次识读回执。可用「上传并拆题」继续，或清除选择后发起新识读。")
                         if receipt and receipt.get("inputs") != inputs:
                             raise ConfigSourceParseError("whole_paper_read", "这次识读对应的文件已变更，请重新选择文件。")
                         if receipt and receipt.get("source_before_read") != source_before_read:
@@ -586,6 +601,7 @@ class ConfigSourceService:
                         self._parse_staged_whole_paper, clean_session_id, source_path, registry,
                         answer_bytes, answer_suffix, source_read_token, receipt_path, receipt,
                         {"inputs": inputs, "source_before_read": source_before_read},
+                        read_question_count,
                     )
                 else:
                     parse = asyncio.to_thread(self._parse_staged_source, clean_session_id, suffix, source_path,
@@ -701,7 +717,7 @@ class ConfigSourceService:
     def _parse_staged_whole_paper(
         self, session_id: int, source_path: Path, registry: _OwnedFileRegistry,
         answer_bytes: bytes | None, answer_suffix: str | None, token: str,
-        receipt_path: Path, receipt: dict, identity: dict,
+        receipt_path: Path, receipt: dict, identity: dict, read_question_count: int | None,
     ) -> tuple[list[dict[str, Any]], str, dict[str, dict[str, str | None]], list[str]]:
         from backend.config_workspace.whole_paper_read import materialize_read, open_read_document, request_read
 
@@ -737,6 +753,7 @@ class ConfigSourceService:
                 receipt, paper, answer or paper, source_dir=source_dir, token=token,
                 separate_answer=answer is not None, max_image_pixels=self.max_image_pixels,
                 write_asset=lambda path, data: _write_bytes_atomic(path, data, registry=registry, filesystem=self._files),
+                teacher_count=read_question_count,
             )
 
     def _activate_source_locked(
@@ -855,6 +872,8 @@ class ConfigSourceService:
             try:
                 answer_blocks = separate_docx_answer_blocks(content, blocks,
                     asset_root=parser_root, write_created_file=write_asset)
+                _require_unambiguous_grid_answer_numbers(
+                    blocks, {b["question_id"] for b in answer_blocks if b.get("answer_blocks")})
                 copied, answer_assets = _copy_docx_assets(answer_blocks, source_dir=source_dir,
                     parser_root=parser_root, registry=registry, filesystem=self._files,
                     existing_candidates=sum(len(b.get("_ambiguous_assets", ())) for b in blocks))
@@ -1013,6 +1032,31 @@ class ConfigSourceService:
             source_bytes=self._snapshot_source_bytes(metadata),
         )
 
+    def save_scan_question(
+        self, *, session_id: int, source_id: str, source_revision: str, question_id: str,
+        draft: str, activation_guard: Callable[[], ContextManager[None]],
+    ) -> dict[str, Any]:
+        from backend.document_parsing.pdf_scan_material import compile_scan_draft
+
+        with session_config_lock(self.upload_config_dir, session_id), activation_guard():
+            metadata = self._load_metadata(session_id=session_id, source_id=source_id, require_active=True)
+            if metadata.source_revision != source_revision:
+                raise ConfigSourceChangedError()
+            block = next((item for item in metadata.private_blocks if item["question_id"] == question_id), None)
+            if block is None or not (review := block.get("scan_review")):
+                raise ConfigSourceNotFoundError()
+            try:
+                compile_scan_draft(draft, review["figures"], strict=True)
+            except ValueError as exc:
+                raise ConfigSourceParseError("material_unconfirmed", str(exc)) from None
+            manifest = self._read_json_object(metadata.manifest_path)
+            manifest.setdefault("scan_question_corrections", {})[question_id] = draft.strip()
+            if len((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")) > self.max_manifest_bytes:
+                raise ConfigSourceTooLargeError()
+            corrected = self._metadata_from_manifest(metadata.manifest_path, manifest)
+            self._files.write_json_atomic(metadata.manifest_path, manifest)
+        return corrected.public_snapshot()
+
     def compare_word_material(self, *, session_id: int, source_id: str) -> dict[str, Any]:
         metadata = self._load_metadata(session_id=session_id, source_id=source_id,
                                        require_active=True, include_media=False)
@@ -1116,7 +1160,7 @@ class ConfigSourceService:
             raise
         except Exception:
             raise ConfigSourceInvalidError() from None
-        if metadata.source_revision != source_revision:
+        if metadata.activation_revision != source_revision:
             raise ConfigSourceChangedError()
         return metadata
 
@@ -1191,7 +1235,7 @@ class ConfigSourceService:
                 raise ConfigSourceChangedError() from None
             if (
                 active_source_id != metadata.source_id
-                or active_revision != metadata.source_revision
+                or active_revision != metadata.activation_revision
             ):
                 raise ConfigSourceChangedError()
         return metadata
@@ -1611,7 +1655,7 @@ class ConfigSourceService:
                     source_id=active_source_id,
                     require_active=False,
                 )
-                if active_metadata.source_revision != active_revision:
+                if active_metadata.activation_revision != active_revision:
                     return ()
             except ConfigSourceError:
                 return ()
@@ -1833,7 +1877,8 @@ class ConfigSourceService:
             if any(not raw_assets.get(str(block.get("question_id")), {}).get("question") for block in blocks):
                 raise ConfigSourceParseError("missing_crops")
             self._read_pdf_material(question_pdf, blocks, "question", source_dir, registry,
-                                    recognized=layout.get("material_pages"))
+                                    recognized=layout.get("material_pages"),
+                                    complete_question_crops={qid for qid, images in raw_assets.items() if images.get("question")})
             answer_pdf = answer_document if answer_document is not None else layout.get("answer_pdf") or paper_document
             self._read_pdf_material(answer_pdf,
                                     blocks, "answer", source_dir, registry, table_numbers,
@@ -1878,7 +1923,7 @@ class ConfigSourceService:
             return blocks, document_text, asset_files, whole_page_files
 
     def _read_pdf_material(self, content, blocks, role, source_dir, registry, table_numbers=(),
-                           recognized=None, *, complete_answer_crops=()):
+                           recognized=None, *, complete_answer_crops=(), complete_question_crops=()):
         from backend.document_parsing.pdf_material import read_pdf_material
 
         def save(qid, kind, index, data):
@@ -1887,7 +1932,7 @@ class ConfigSourceService:
             return path
 
         read_pdf_material(content, blocks, role, save, table_numbers=table_numbers, recognized=recognized,
-                          complete_answer_crops=complete_answer_crops)
+                          complete_answer_crops=complete_answer_crops, complete_question_crops=complete_question_crops)
 
     def _metadata_from_manifest(
         self,
@@ -2089,10 +2134,38 @@ class ConfigSourceService:
         }:
             raise ConfigSourceInvalidError()
 
+        activation_revision = source_revision
+        corrections = manifest.get("scan_question_corrections", {})
+        if corrections:
+            from backend.document_parsing.pdf_scan_material import compile_scan_draft
+            from backend.document_parsing.question_blocks import apply_printed_section_score
+
+            if not isinstance(corrections, dict):
+                raise ConfigSourceInvalidError()
+            by_id = {block["question_id"]: block for block in private_blocks}
+            for qid, draft in corrections.items():
+                block = by_id.get(qid, {})
+                if not isinstance(draft, str) or not (review := block.get("scan_review")):
+                    raise ConfigSourceInvalidError()
+                try:
+                    parts = compile_scan_draft(draft, review["figures"], strict=True)
+                except ValueError:
+                    raise ConfigSourceInvalidError() from None
+                value = "\n".join(part["text"] for part in parts)
+                block.update(question_text=value, question_html=value, question_blocks=parts, image_paths=[])
+                block["image_paths"] = _block_image_paths(block, "question")
+                review.update(draft=draft, issues=[])
+                apply_printed_section_score(block, block.get("section_item_points", ""))
+            current_questions = _question_previews(private_blocks, normalized_assets)
+            source_revision = hashlib.sha256(
+                (activation_revision + json.dumps(corrections, ensure_ascii=False, sort_keys=True)).encode("utf-8")
+            ).hexdigest()
+
         return _ConfigSourceMetadata(
             session_id=session_id,
             source_id=source_id,
             source_revision=source_revision,
+            activation_revision=activation_revision,
             safe_filename=safe_filename,
             suffix=suffix,
             size_bytes=size_bytes,
@@ -2298,6 +2371,16 @@ class ConfigSourceService:
     def _active_path(self, session_id: int) -> Path:
         return self._session_dir(session_id) / "active.json"
 
+def _require_unambiguous_grid_answer_numbers(blocks, answer_ids):
+    paper_ids = {block["question_id"] for block in blocks}
+    original_ids = {f"Q{block['pdf_printed_question_number']}" for block in blocks
+                    if "pdf_printed_question_number" in block}
+    if answer_ids != paper_ids and answer_ids & original_ids:
+        raise ConfigSourceParseError(
+            "answer_numbering_mismatch",
+            "试卷分节重新编号，答案中的题号可能对应不同分节。请按拆题后的连续题号提供完整答案。")
+
+
 def _paired_pdf_answers(content, blocks, layout_pages):
     from backend.document_parsing.rubric_auto_cropper import (
         add_pdf_layout_issues, extract_pdf_question_images, locate_pdf_question_regions,
@@ -2311,6 +2394,8 @@ def _paired_pdf_answers(content, blocks, layout_pages):
     paper_ids = {block["question_id"] for block in blocks}
     if any(f"Q{n}" not in paper_ids for n in table_numbers):
         raise ConfigSourceParseError("answer_numbering_mismatch")
+    _require_unambiguous_grid_answer_numbers(
+        blocks, {qid for qid, asset in images.items() if asset.get("question")})
     unmatched_marks = [(pos, qid) for pos, qid, _ in regions["question_marks"] if qid not in paper_ids]
     if not images and (unmatched_marks or not unassigned_image_pages):
         raise ConfigSourceParseError("answer_unmatched")
@@ -3068,6 +3153,10 @@ def _public_questions_with_rich_content(
         else:
             warnings.extend(parse_warnings)
         payload["parse_warnings"] = [str(value)[:200] for value in warnings][:20]
+        if (block or {}).get("scan_review"):
+            review = block["scan_review"]
+            payload["scan_review"] = {"draft": review["draft"], "issues": review["issues"]}
+            payload["needs_review"] = payload["needs_review"] or bool(review["issues"])
         if block and "word_material_refs" in block:
             if block["word_material_refs"] and not question.has_question_asset:
                 payload["needs_review"] = True

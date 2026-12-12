@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.scan_grading.answer_normalizer import normalize_answer_text
+from backend.scan_grading.answer_normalizer import match_fill_blank_answer, normalize_answer_text
 from backend.error_causes import (
     CAUSE_CATEGORIES,
     CAUSE_KIND_CATEGORIES,
@@ -465,19 +465,25 @@ def find_answer_patterns(
     store: Any,
     session_id: int,
     parent_question_id: int | str,
-    linked_session_ids: Iterable[int],
+    linked_session_ids: Iterable[int | tuple[int, str]],
 ) -> dict[str, dict[str, Any]]:
     """合并本场次与关联场次的填空错法库；键冲突时本场次优先。"""
     parent = str(parent_question_id)
     merged: dict[str, dict[str, Any]] = {}
-    for other_id in linked_session_ids:
+    ambiguous = set()
+    for link in linked_session_ids:
+        other_id, other_parent = link if isinstance(link, tuple) else (link, parent)
         if int(other_id) == int(session_id):
             continue
-        bucket = answer_pattern_map(store.load(int(other_id))).get(parent) or {}
+        bucket = answer_pattern_map(store.load(int(other_id))).get(str(other_parent)) or {}
         for answer, entry in bucket.items():
             if answer.startswith("_") or not isinstance(entry, dict):
                 continue
-            merged.setdefault(answer, dict(entry))
+            existing = merged.setdefault(answer, dict(entry))
+            if any(existing.get(field) != entry.get(field) for field in ("pattern", "category")):
+                ambiguous.add(answer)
+    for answer in ambiguous:
+        merged.pop(answer, None)
     own = answer_pattern_map(store.load(session_id)).get(parent) or {}
     for answer, entry in own.items():
         if answer.startswith("_") or not isinstance(entry, dict):
@@ -541,6 +547,19 @@ def _pattern_group(
     }
 
 
+def _blank_without_work(evidence: dict) -> bool:
+    return (not evidence.get("student_answer") and not evidence.get("failed_steps")
+            and not evidence.get("evidence_steps") and not evidence.get("teacher_comment")
+            and (evidence.get("answer_state") in {"blank", "blank_or_no_valid_work", "discarded_only"}
+                 or "未作答" in str(evidence.get("text") or "")))
+
+
+def _matches_correct(raw: str, canonical: Any) -> bool:
+    return bool(canonical and (
+        normalize_wrong_answer(raw) == normalize_wrong_answer(canonical)
+        or match_fill_blank_answer(raw, canonical).get("matched") is True))
+
+
 def synthesize_option_result(
     source: dict[str, Any],
     option_patterns: dict[str, dict[str, Any]],
@@ -550,7 +569,7 @@ def synthesize_option_result(
     未作答证据进 response_state/未作答 组；识别不到选项字母或该选项
     没有诊断条目的计入 uncertain_ids（页面上显示为“原因未明”），不猜。
     """
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    out_groups = []
     uncertain: list[str] = []
     blank_ids: list[str] = []
     for evidence in source.get("evidence") or []:
@@ -558,7 +577,7 @@ def synthesize_option_result(
         raw_answer = str(evidence.get("student_answer") or "").strip()
         letter = normalize_option_answer(raw_answer)
         if not letter:
-            (blank_ids if not raw_answer else uncertain).append(evidence_id)
+            (blank_ids if _blank_without_work(evidence) else uncertain).append(evidence_id)
             continue
         pattern = option_patterns.get(letter)
         if not isinstance(pattern, dict):
@@ -568,18 +587,11 @@ def synthesize_option_result(
         if kind is None:
             uncertain.append(evidence_id)
             continue
-        key = (str(pattern.get("category") or ""), str(pattern.get("pattern") or ""))
-        bucket = groups.setdefault(key, {"kind": kind, "category": key[0], "reason": key[1],
-                                         "manifestation": "", "evidence_ids": []})
-        bucket["evidence_ids"].append(evidence_id)
         explanation = str(pattern.get("explanation") or "").strip() or f"选择{letter}项"
-        if not bucket["manifestation"]:
-            bucket["manifestation"] = explanation
-    out_groups = [
-        _pattern_group(bucket["kind"], bucket["category"], bucket["reason"],
-                       bucket["manifestation"] or "选项作答表现", bucket["evidence_ids"])
-        for bucket in groups.values() if bucket["reason"]
-    ]
+        if pattern.get("pattern"):
+            out_groups.append(_pattern_group(kind, pattern["category"], pattern["pattern"], explanation, [evidence_id]))
+        else:
+            uncertain.append(evidence_id)
     if blank_ids:
         out_groups.append(_pattern_group(
             "response_state", CAUSE_CATEGORY_UNANSWERED, "未作答或无法辨认",
@@ -594,17 +606,18 @@ def synthesize_answer_result(
     canonical_answer: Any,
 ) -> dict[str, Any] | None:
     """填空错法库全覆盖时返回 v3 负载形状；出现库外/等价正确答案返回 None。"""
-    canonical = normalize_wrong_answer(canonical_answer)
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    out_groups = []
     blank_ids: list[str] = []
     for evidence in source.get("evidence") or []:
         evidence_id = str(evidence.get("id") or "")
         raw_answer = str(evidence.get("student_answer") or "").strip()
         if not raw_answer:
+            if not _blank_without_work(evidence):
+                return None
             blank_ids.append(evidence_id)
             continue
         normalized = normalize_wrong_answer(raw_answer)
-        if not normalized or (canonical and normalized == canonical):
+        if not normalized or _matches_correct(raw_answer, canonical_answer):
             return None
         pattern = library.get(normalized)
         if not isinstance(pattern, dict):
@@ -612,18 +625,10 @@ def synthesize_answer_result(
         kind = kind_for_category(pattern.get("category"))
         if kind is None:
             return None
-        key = (str(pattern.get("category") or ""), str(pattern.get("pattern") or ""))
-        bucket = groups.setdefault(key, {"kind": kind, "category": key[0], "reason": key[1],
-                                         "manifestation": "", "evidence_ids": []})
-        bucket["evidence_ids"].append(evidence_id)
+        if not pattern.get("pattern"):
+            return None
         explanation = str(pattern.get("explanation") or "").strip() or f"作答“{normalized}”"
-        if not bucket["manifestation"]:
-            bucket["manifestation"] = explanation
-    out_groups = [
-        _pattern_group(bucket["kind"], bucket["category"], bucket["reason"],
-                       bucket["manifestation"] or "错误答案", bucket["evidence_ids"])
-        for bucket in groups.values() if bucket["reason"]
-    ]
+        out_groups.append(_pattern_group(kind, pattern["category"], pattern["pattern"], explanation, [evidence_id]))
     if blank_ids:
         out_groups.append(_pattern_group(
             "response_state", CAUSE_CATEGORY_UNANSWERED, "未作答或无法辨认",
@@ -643,8 +648,8 @@ def additions_from_v3_result(
         for item in source.get("evidence") or []
         if not (item.get("teacher_confirmed") and item.get("teacher_comment"))
     }
-    canonical = normalize_wrong_answer(canonical_answer)
     additions: dict[str, dict[str, Any]] = {}
+    ambiguous = set()
     for group in result.get("groups") or []:
         if group.get("kind") not in CAUSE_KIND_CATEGORIES:
             continue
@@ -654,24 +659,26 @@ def additions_from_v3_result(
         pattern = str(group.get("reason") or "").strip()
         if not pattern:
             continue
-        explanation = "；".join(
-            str(item.get("description") or "")
-            for item in group.get("manifestations") or []
-            if item.get("description")
-        )[:80]
         for evidence_id in group.get("evidence_ids") or []:
             raw_answer = str((evidence_by_id.get(str(evidence_id)) or {}).get("student_answer") or "").strip()
             normalized = normalize_wrong_answer(raw_answer)
-            if not normalized or (canonical and normalized == canonical):
+            if is_blank_answer(normalized) or _matches_correct(raw_answer, canonical_answer):
                 continue
-            additions.setdefault(normalized, {
+            explanation = "；".join(
+                str(item.get("description") or "") for item in group.get("manifestations") or []
+                if evidence_id in item.get("evidence_ids", []) and item.get("description")
+            )[:80]
+            previous = additions.setdefault(normalized, {
                 "answer": normalized,
                 "category": category,
                 "pattern": pattern,
                 "explanation": explanation,
                 "source": "cause_v3",
             })
-    return list(additions.values())
+            if (previous["pattern"], previous["category"], previous["explanation"]) != (
+                    pattern, category, explanation):
+                ambiguous.add(normalized)
+    return [row for answer, row in additions.items() if answer not in ambiguous]
 
 
 def build_option_analysis_input(
@@ -738,6 +745,7 @@ def cause_group_bank_triggers(
         for row in records or []
         if isinstance(row, dict)
         and str(row.get("kind") or "") == str(group.get("kind") or "")
+        and (not group.get("category") or row.get("category") == group["category"])
         and str(row.get("pattern") or "").strip() == str(group.get("reason") or "").strip()
     ]
     if not any("evidence_point_ids" in row for row in rows):

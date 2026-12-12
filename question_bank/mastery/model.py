@@ -4,23 +4,25 @@ from __future__ import annotations
 import json
 import math
 from collections import defaultdict
-from dataclasses import astuple, dataclass, fields
+from dataclasses import astuple, dataclass
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 
 CHINA = timezone(timedelta(hours=8))
+LEGACY_REFERENCE_DIFFICULTY = 3.1
+LEGACY_MASTERY_FORMULA_VERSION = "mastery-v3-hierarchical-logistic-local-neutral-v1"
 TIER_LABELS = {"stable": "较稳定", "unsteady": "还不稳", "weak": "明显薄弱", "insufficient": "证据不足"}
 
 
 @dataclass(frozen=True)
 class MasteryParameters:
-    formula_version: str = "mastery-v3-hierarchical-logistic-local-neutral-v1"
+    formula_version: str = "mastery-v4-representative-difficulty-evidence-tiers"
     sigma_theta: float = 1.0
     sigma_kc: float = 1.5
     sigma_section: float = 0.75
     sigma_chapter: float = 0.75
     sigma_item: float = 1.0
-    reference_difficulty: float = 3.1
+    reference_difficulty: float = LEGACY_REFERENCE_DIFFICULTY
     tau_theta: float = 0.0
     tau_kc: float = 0.0
     slip: float = 0.0
@@ -46,8 +48,7 @@ class MasteryParameters:
 
     @cached_property
     def fit_parameters(self):
-        return tuple(getattr(self, field.name) for field in fields(self)
-                     if field.name not in {"stable_threshold", "weak_threshold", "confidence"})
+        return astuple(self)
 
     @property
     def varies_by_week(self) -> bool:
@@ -169,7 +170,8 @@ def build_exam_observations(rows, resolver, session_times):
         identity = (student, item)
         observations[identity] = dict(student=student, item=item, qkey=(session, question),
             activity=("exam", session), session=session, source="exam", occurred_at=occurred,
-            week=week, d=difficulty, y=min(max(float(y), 0), 1),
+            week=week, d=difficulty, observed_difficulty=difficulty if assessment.get("part_difficulty") else None,
+            y=min(max(float(y), 0), 1),
             links={k: v / total for k, v in sorted(links.items())},
             **({"learning_impact": learning_impact} if learning_impact in {"local", "method", "unknown"} else {}))
 
@@ -234,6 +236,7 @@ def sigmoid(value):
 
 
 def classify(mean, sd, parameters=MasteryParameters()):
+    """Legacy tier used by the established difficulty and loss filters."""
     def probability_below(threshold):
         q = threshold / (1 - parameters.slip)
         cut = math.log(q / (1 - q))
@@ -248,6 +251,37 @@ def classify(mean, sd, parameters=MasteryParameters()):
     if stable_below >= parameters.confidence:
         return "unsteady"
     return "insufficient"
+
+
+def classify_evidence(value, interval_low, reference_difficulty, *, observations, full_correct,
+                      failed_activities, correct_streak):
+    reference = f"常考难度 {reference_difficulty:.1f}"
+    losses = observations - full_correct
+    if not observations:
+        return "insufficient", f"{reference}，暂无有效作答"
+    if not losses:
+        if interval_low >= .70 or (observations >= 2 and value >= .80):
+            return "stable", f"{reference}，暂未出错，结合整体水平较稳定"
+        return "insufficient", f"{reference}，暂未出错，证据还不足以确认稳定"
+
+    evidence = f"{reference}，本学期 {losses} 处失分"
+    if correct_streak >= 2:
+        if value >= .75:
+            return "stable", f"{evidence}，最近连续 {correct_streak} 次活动全对"
+        return "unsteady", f"{evidence}，最近连续全对，常考题把握仍不足 75%"
+    if losses == 1 and correct_streak == 1 and interval_low >= .75:
+        return "stable", f"{evidence}，最近一次活动全对，常考题把握已稳定"
+
+    if failed_activities >= 2 or (losses >= 2 and not correct_streak):
+        evidence += "且最近仍错" if not correct_streak else "，尚未连续全对"
+        if value < .65 or (full_correct * 2 <= observations and not correct_streak):
+            return "weak", evidence
+        return "unsteady", evidence
+    if value < .55:
+        return "weak", f"{evidence}，常考题预计做对率低于 55%"
+    if value < .75:
+        return "unsteady", f"{evidence}，常考题把握还不稳"
+    return "insufficient", f"{evidence}，还需作答确认是否补牢"
 
 
 def lbfgs(objective, initial, iterations=600, memory=10):
@@ -455,7 +489,11 @@ class MasteryModel:
                 np.add.at(hessian.ravel(), np.concatenate(coordinates), np.concatenate(increments))
             self.cov[student] = position, np.linalg.inv(hessian)
 
-    def mastery(self, student, node, week):
+    def mastery(self, student, node, week, *, reference_difficulty=None):
+        if reference_difficulty is not None:
+            mean, sd = self.mastery(student, node, week)
+            shift = self.difficulty_slope * (reference_difficulty - self.parameters.reference_difficulty)
+            return mean - shift, sd
         identity = student, node, week
         if identity in self._mastery_states:
             return self._mastery_states[identity]
@@ -500,15 +538,21 @@ class MasteryModel:
         """Logit change per difficulty level; requires a completed fit."""
         return float(self.x[self.index[("beta1",)]]) / 4.5
 
-    def probability(self, student, node, week):
-        mean, _sd = self.mastery(student, node, week)
+    def probability(self, student, node, week, *, reference_difficulty=None):
+        mean, _sd = self.mastery(student, node, week, reference_difficulty=reference_difficulty)
         return float((1-self.parameters.slip)*sigmoid(mean))
 
-    def result(self, student, node, week):
-        mean, sd = self.mastery(student, node, week)
-        scale = 1-self.parameters.slip
-        return {"value": self.probability(student, node, week), "interval_low": float(scale*sigmoid(mean-1.2816*sd)),
-                "interval_high": float(scale*sigmoid(mean+1.2816*sd)), "tier": classify(mean, sd, self.parameters)}
+    def overall_probability(self, student, week, difficulty):
+        mean = sum(c * self.x[i] for i, c in self._state(("theta", student), week, False))
+        mean -= self.x[self.index[("beta0",)]] + self.difficulty_slope * (difficulty - 5.5)
+        return float((1 - self.parameters.slip) * sigmoid(mean))
+
+    def estimate(self, student, node, week, reference_difficulty):
+        mean, sd = self.mastery(student, node, week, reference_difficulty=reference_difficulty)
+        scale = 1 - self.parameters.slip
+        return {"value": float(scale * sigmoid(mean)), "logit_mean": mean, "logit_sd": sd,
+                "interval_low": float(scale * sigmoid(mean - 1.2816 * sd)),
+                "interval_high": float(scale * sigmoid(mean + 1.2816 * sd))}
 
     def predict(self, observation):
         eta = sum(c*self.x[i] for i, c in self._entries(observation, False).items())

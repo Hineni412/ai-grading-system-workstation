@@ -11,6 +11,7 @@
   --color-border-subtle: #e8ebf3;
   --color-border-default: #dfe2ed;
   --color-border-strong: #c2c9dc;
+  --color-preview-table-border: color-mix(in srgb, var(--color-text-secondary) 72%, var(--color-bg-surface));
 
   --color-text-primary: #292b48;
   --color-text-secondary: #565e78;
@@ -36,7 +37,6 @@
   --color-ai-subtle: #efeff7;
   --color-teacher: #255f49;
   --color-teacher-subtle: #e9f3ee;
-  --color-entrance-surface: #f6eedf;
 
   /* 鸢尾蓝与雾银导航，状态色继续表达原有业务含义。 */
   --sidebar-bg: #edf0f8;

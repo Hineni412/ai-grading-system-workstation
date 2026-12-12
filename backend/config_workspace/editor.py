@@ -125,9 +125,18 @@ class SyncEvidenceInput:
 
 
 @dataclass(frozen=True, slots=True)
+class ManualPartAnswerInput:
+    canonical_answer: str
+    accepted_forms: tuple[str, ...]
+    full_answer: str | None = None
+    deduction_policy: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ManualQuestionPartInput:
     part_id: str
     steps: tuple[ManualStepInput, ...]
+    answer_update: ManualPartAnswerInput | None = None
 
 
 @dataclass(frozen=True, slots=True)

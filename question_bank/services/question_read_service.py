@@ -2988,6 +2988,14 @@ class QuestionBankReadService:
             items.append(item)
         return items
 
+    def has_active_question(self, question_id: int) -> bool:
+        """Check visibility without building the card a second time for its evidence."""
+        with _read_connection(self.db_path) as conn:
+            return conn.execute(
+                f"SELECT 1 FROM questions q LEFT JOIN papers p ON p.id=q.paper_id "
+                f"WHERE {_ACTIVE_QUESTION_PREDICATE_SQL}", (int(question_id),)
+            ).fetchone() is not None
+
     def get_question(self, question_id: int) -> dict[str, Any] | None:
         from question_bank.services.question_projection import load_progress_floors
 

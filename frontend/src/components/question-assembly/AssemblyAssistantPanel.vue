@@ -794,9 +794,10 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     <FeedbackBanner v-if="assistant.message" role="status" tone="info" :description="assistant.message" />
     <FeedbackBanner v-if="actionMessage" role="status" tone="info" :description="actionMessage" />
     <StatePanel v-if="candidateCountReady && !candidatePool.length" kind="empty" compact :title="candidateEmptyTitle" />
-    <article v-for="(c,index) in candidates" :key="c.question_id" class="ca-candidate assistant-question" :class="{'is-in-basket':assembly.draft.basket_ids.includes(c.question_id),'is-entrance':isEntranceQuestion(c.question.exam_reference),'is-exam-preferred':c.question.exam_reference?.status==='matched'}">
+    <article v-for="(c,index) in candidates" :key="c.question_id" class="ca-candidate assistant-question" :class="{ 'is-in-basket': isInBasket(c.question_id), 'entrance-question-card': isEntranceQuestion(c.question.exam_reference) }">
       <header class="ca-cand-head">
         <div class="ca-cand-title">
+          <span v-if="isEntranceQuestion(c.question.exam_reference)" class="entrance-question-source">中考真题</span>
           <strong>候选 {{index+1}} · {{c.question.question_type}} · 难度 {{c.difficulty??c.question.difficulty??'待定'}}<template v-if="originalDifficulty"> · {{difficultyRelation(c.difficulty)}}</template></strong>
           <p v-if="c.task_labels?.length" class="ca-candidate-task">练习 {{ c.task_labels.join('、') }}</p>
         </div>

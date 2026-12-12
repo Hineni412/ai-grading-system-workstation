@@ -343,11 +343,12 @@ class FineTermCoreMappingRepository:
 def _evidence_has_history_reference(connection, row, data_root: Path, replacing_criterion_id: str | None) -> bool:
     from question_bank.training_criteria.versioning import _criterion_has_history_reference
     from question_bank.solution_evidence.evidence_snapshot import has_saved_exam_reference
+    from question_bank.solution_evidence.point_continuity import has_point_decision
     identifier = str(row["evidence_version_id"])
     payload = load_stored_json(row["evidence_json"])
     identifiers = tuple(dict.fromkeys((identifier, str(payload.get("version_id") or identifier))))
     reference = str(row["source_reference"])
-    if reference.startswith("deferred-linked:"):
+    if reference.startswith("deferred-linked:") or has_point_decision(connection, row["question_id"], identifier):
         return True
     if reference.startswith("analysis:"):
         operation_id = reference[len("analysis:"):].rsplit(":", 1)[0]

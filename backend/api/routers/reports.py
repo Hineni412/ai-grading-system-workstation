@@ -565,13 +565,16 @@ def put_cause_theme(
 def get_class_question_preview(
     session_id: int,
     question_id: str,
+    current_part_only: bool = False,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     source_service: ConfigSourceService = Depends(get_config_source_service),
 ) -> dict[str, object]:
     from backend.class_analysis import class_question_preview
 
     _require_session(db.sessions, session_id)
-    return class_question_preview(db, session_id, question_id, source_service=source_service)
+    return class_question_preview(
+        db, session_id, question_id, source_service=source_service, current_part_only=current_part_only,
+    )
 
 
 @router.put(

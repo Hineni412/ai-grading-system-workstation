@@ -37,19 +37,27 @@ function checkClassroomPresentation() {
   }
   const example = { label: '错卷样本', image: 'sample', answer_html: '合成错答',
     marks: [{ step: 1, brief: '漏写依据', boxes: [[.2, .2, .4, .3]] }] }
-  const item = { id: 'Q1', label: '1', distribution: [], wrong_answers: [], diagnosis: [{ label: '第 1 步', met: 2, total: 4, first: 2 }],
+  const item = { id: 'Q1', label: '1（1）', subquestion: true, distribution: [], wrong_answers: [], diagnosis: [{ label: '第 1 步', met: 2, total: 4, first: 2 }],
+    causes: [{ title: '漏写等量条件', count: 2, example: '直接列式' }],
     first_total: 2, samples: { wrong: [example, { ...example, label: '第二份合成错卷' }],
       comparison: [{ ...example, label: '满分卷', image: '', answer_html: '合成对照卷' }] },
-    answer_html: '规范答案', solution: [{ label: '第 1 步', html: ['规范答案'] }] }
+    answer_html: '参考值甲', solution: [{ label: '第 1 步', html: ['规范步骤甲'] }] }
+  const second = { ...item, id: 'Q1(P2)', label: '1（2）', causes: [], answer_html: '参考值乙',
+    solution: [{ label: '第 1 步', html: ['规范步骤乙'] }] }
+  const choice = { ...item, id: 'Q2', label: '2', subquestion: false, diagnosis: [], correct_answer_html: 'C', correct: 3,
+    distribution: [{ answer_html: 'C', count: 3, correct: true },
+      { answer_html: 'A', count: 1, correct: false, tag: '漏检验分母', explanation: '直接代入' }],
+    answer_html: 'C', solution: [{ label: '第 1 步', html: ['选项检验过程'] }] }
   const card = { id: 'Q1', label: '1', tier: '精讲', kind: 'solution', rate: .4, stem_html: '合成题干',
-    stems: [], figures_q: [], figures_a: [], items: [item],
+    stems: [], figures_q: [], figures_a: [], items: [item, second],
     variants: [{ label: '同关键步骤', stem_html: '变式题干', answer_html: '变式答案' }] }
   const deck = {
     view: 'themes' as const, title: '合成考试', class_name: '合成班级', revision: 1,
     blocks: [{ id: 'supplement', title: '补充题', kind: 'supplement', cards: ['Q1', 'Q2'] }],
-    cards: { Q1: card, Q2: { ...card, id: 'Q2', label: '2', tier: '略讲', variants: [] } },
-    opening: { stats: { present: 4 }, themes: [], praise: [{ label: '另解亮点', names: [], count: 1 }], agenda: [] },
-    recap: { themes: [], agenda: [] },
+    cards: { Q1: card, Q2: { ...card, id: 'Q2', label: '2', kind: 'choice', items: [choice] } },
+    opening: { stats: { present: 4 }, praise: [{ label: '另解亮点', names: [], count: 1 }], agenda: [] },
+    theme_diagnosis: { themes: [{ title: '条件遗漏', questions: ['1', '2'], count: 1, names: ['合成姓名（合成班级）'] }] },
+    recap: { corrections: [{ question: '1', parts: ['1（1）', '1（2）'] }] },
     assets: { sample: 'data:image/png;base64,AA==' },
   }
   const { LessonPlayer } = window as unknown as {
@@ -77,10 +85,17 @@ function checkClassroomPresentation() {
   }
   try {
     expect(root.textContent).toContain('另解亮点1 人')
-    expect(root.textContent).not.toContain('合成学生姓名')
+    expect(root.textContent).not.toContain('合成姓名')
+    press('PageDown')
+    expect(root.textContent).toContain('本场通病诊断')
+    expect(root.textContent).toContain('第 1、2 题 · 涉及 1 人')
+    expect(root.textContent).toContain('合成姓名（合成班级）')
     press('PageDown')
     expect(root.textContent).toContain('看病灶')
-    expect(root.innerHTML).not.toContain('规范答案')
+    expect(root.textContent).toContain('当前小问 （1）')
+    expect(root.textContent).toContain('漏写等量条件')
+    expect(root.textContent).not.toContain('合成姓名')
+    expect(root.innerHTML).not.toContain('参考值甲')
     click('画笔')
     click('红笔')
     expect(getComputedStyle(ink).touchAction).toBe('none')
@@ -93,10 +108,13 @@ function checkClassroomPresentation() {
     press('ArrowRight')
     expect(root.textContent).toContain('看真卷 · 找茬对比')
     expect(root.textContent).toContain('合成题干')
-    expect(root.textContent).not.toContain('合成对照卷')
+    expect(root.textContent).toContain('合成对照卷')
+    expect(root.querySelector('.lp-sample-pair')).not.toBeNull()
     expect(root.textContent).not.toContain('漏写依据')
     click('样本 2')
     expect(root.textContent).toContain('第二份合成错卷')
+    click('对照卷')
+    expect(root.textContent).not.toContain('合成对照卷')
     click('对照卷')
     expect(root.textContent).toContain('合成对照卷')
     click('步骤红框与批注')
@@ -104,7 +122,9 @@ function checkClassroomPresentation() {
     expect(root.querySelector('.lp-mark')).not.toBeNull()
     press(' ')
     expect(root.textContent).toContain('落通法 · 明规范')
-    expect(root.textContent).toContain('规范答案')
+    expect(root.querySelector('.lp-answer-box')?.textContent).toContain('参考值甲')
+    expect(root.textContent).toContain('规范步骤甲')
+    expect(root.textContent).not.toContain('规范步骤乙')
     click('当堂变式题')
     expect(root.textContent).toContain('变式题干')
     expect(root.textContent).not.toContain('变式答案')
@@ -115,8 +135,8 @@ function checkClassroomPresentation() {
     context.clearRect.mockClear()
     context.stroke.mockClear()
     press('PageDown')
-    expect(root.textContent).toContain('第 2 题')
-    expect(root.textContent).toContain('作答分布与避坑')
+    expect(root.textContent).toContain('当前小问 （2）')
+    expect(root.textContent).toContain('看病灶')
     expect(context.clearRect).toHaveBeenCalled()
     expect(context.stroke).not.toHaveBeenCalled()
     press('PageUp')
@@ -124,6 +144,21 @@ function checkClassroomPresentation() {
     press('ArrowLeft')
     expect(root.textContent).toContain('看真卷 · 找茬对比')
     expect(root.textContent).not.toContain('漏写依据')
+    click('（2）')
+    press('PageDown')
+    press('PageDown')
+    expect(root.textContent).toContain('规范步骤乙')
+    expect(root.textContent).not.toContain('规范步骤甲')
+    press('PageDown')
+    expect(root.textContent).toContain('正确答案C· 答对 3 人')
+    expect(root.textContent).toContain('漏检验分母')
+    expect(root.querySelector('.lp-bar-correct .lp-track-correct')).not.toBeNull()
+    press('PageDown')
+    expect(root.textContent).toContain('选项检验过程')
+    expect(root.textContent).not.toContain('看真卷')
+    press('PageDown')
+    expect(root.textContent).toContain('订正清单')
+    expect(root.textContent).not.toContain('条件遗漏')
   } finally {
     player.destroy()
     inlinePlayer.destroy()

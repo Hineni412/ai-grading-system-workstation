@@ -422,13 +422,50 @@ def test_schema_gate_rejects_unknown_future_migration(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("target", ["grading"])
-def test_current_schema_contract_does_not_replace_migration_checksum_validation(
+def test_current_schema_contract_preserves_legacy_report_and_validates_migrations(
     tmp_path: Path,
     target: str,
 ) -> None:
     database = tmp_path / f"{target}.db"
     ensure_schema_current(target, database)
     with sqlite3.connect(database) as connection:
+        connection.execute("""
+            CREATE TABLE exam_score_reports (
+                id INTEGER PRIMARY KEY,
+                session_id INTEGER NOT NULL REFERENCES grading_sessions(id) ON DELETE CASCADE,
+                title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+                author_model TEXT NOT NULL CHECK(length(trim(author_model)) > 0),
+                source_fingerprint TEXT NOT NULL CHECK(length(source_fingerprint) = 64),
+                body_markdown TEXT NOT NULL CHECK(length(trim(body_markdown)) > 0),
+                metrics_json TEXT NOT NULL CHECK(json_valid(metrics_json) AND json_type(metrics_json) = 'object'),
+                content_sha256 TEXT NOT NULL UNIQUE CHECK(length(content_sha256) = 64),
+                created_at TEXT NOT NULL
+            )
+        """)
+        connection.execute(
+            "INSERT INTO grading_sessions (id, session_name, rubric_path, answer_key_path) "
+            "VALUES (1, 'Synthetic exam', 'fixture', 'fixture')"
+        )
+        connection.execute(
+            "INSERT INTO exam_score_reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (1, 1, "Synthetic report", "stub", "a" * 64, "Saved report", "{}", "b" * 64, "fixture"),
+        )
+
+    assert not ensure_schema_current(target, database).pending
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT body_markdown FROM exam_score_reports").fetchall() == [("Saved report",)]
+        connection.execute("CREATE TABLE unexpected_report (id INTEGER PRIMARY KEY)")
+    with pytest.raises(SchemaVersionError, match="differs from the current schema contract"):
+        ensure_schema_current(target, database)
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE unexpected_report")
+        connection.execute("ALTER TABLE exam_score_reports ADD COLUMN unexpected TEXT")
+    with pytest.raises(SchemaVersionError, match="differs from the current schema contract"):
+        ensure_schema_current(target, database)
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("ALTER TABLE exam_score_reports DROP COLUMN unexpected")
         connection.execute(
             "UPDATE schema_migrations SET checksum = 'changed' WHERE id = "
             "(SELECT MIN(id) FROM schema_migrations)"

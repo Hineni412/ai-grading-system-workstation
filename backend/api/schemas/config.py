@@ -73,6 +73,18 @@ class ConfigRichContentResponse(BaseModel):
     answer_blocks: list[ConfigRichBlockResponse] = Field(max_length=5_000)
 
 
+class ConfigScanReviewResponse(BaseModel):
+    draft: str
+    issues: list[str]
+
+
+class ConfigScanReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    draft: str = Field(min_length=1, max_length=24_000)
+
+
 class ConfigQuestionPreviewResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -85,6 +97,7 @@ class ConfigQuestionPreviewResponse(BaseModel):
     parse_warnings: list[str] = Field(default_factory=list, max_length=20)
     word_material_refs: list[Literal["figure", "table"]] = Field(default_factory=list)
     placement_notes: list[str] = Field(default_factory=list)
+    scan_review: ConfigScanReviewResponse | None = None
     local_answer_trusted: bool
     has_question_asset: bool
     has_answer_asset: bool
@@ -485,11 +498,21 @@ class ManualStepRequest(BaseModel):
     evidence: ManualEvidenceRequest | None = None
 
 
+class ManualPartAnswerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_answer: str = Field(max_length=20_000)
+    accepted_forms: list[str] = Field(max_length=3)
+    full_answer: str | None = Field(default=None, max_length=40_000)
+    deduction_policy: list[str] | None = Field(default=None, max_length=200)
+
+
 class ManualQuestionPartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     part_id: str = Field(min_length=1, max_length=100)
     steps: list[ManualStepRequest] = Field(min_length=1, max_length=100)
+    answer_update: ManualPartAnswerRequest | None = None
 
 
 class ReplaceQuestionStructureRequest(BaseModel):
@@ -506,8 +529,11 @@ class ReplaceQuestionStructureRequest(BaseModel):
         if self.sync_evidence is not None:
             if any(step.source_step_ids is None or step.evidence is None for step in steps):
                 raise ValueError("同步题库时，每个步骤都必须提交已确认的判定资料和原步骤标识。")
-        elif any(step.source_step_ids is not None or step.evidence is not None for step in steps):
-            raise ValueError("判定资料必须与 sync_evidence 一起提交。")
+        elif (
+            any(step.source_step_ids is not None or step.evidence is not None for step in steps)
+            or any(part.answer_update is not None for part in self.parts)
+        ):
+            raise ValueError("判定资料和小问答案必须与 sync_evidence 一起提交。")
         return self
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import copy
+import re
 from dataclasses import replace
 from pathlib import Path
 from shutil import copytree
@@ -404,6 +405,308 @@ def _check_pdf_answer_marker_after_page_break():
         assert any("疑似第 2 题" in issue for issue in layout["issues"]) == competing_marker
 
 
+def _check_pdf_calculation_grid():
+    import fitz
+
+    from backend.config_workspace.sources import _paired_pdf_answers
+    from backend.document_parsing.pdf_material import read_pdf_material
+    from backend.document_parsing.rubric_auto_cropper import (
+        extract_pdf_question_images, locate_pdf_question_regions, parse_pdf_question_blocks,
+    )
+
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((40, 65), "一、计算题（4分一题）", fontname="china-s")
+        for first in (1, 4, 7):
+            numbers = range(first, min(first + 3, 9))
+            y = 102 + (first - 1) * 28
+            row = (" " * 32).join(f"({n}) x + y = {20+n}" for n in numbers)
+            page.insert_text((40, y), row)
+            for n in numbers:
+                page.insert_text((62 + (n - first) * 167, y + 20), f"x - y = {40+n}")
+        page.insert_text((40, 387), "二、解答题", fontname="china-s")
+        page.insert_text((40, 426), "1. Solve these equations.")
+        page.insert_text((55, 456), "(1) Find x.")
+        page.insert_text((40, 545), "2. Explain your answer.")
+        page.insert_text((260, 780), "第1页共1页", fontname="china-s")
+        page.insert_text((40, 811), "Hidden producer metadata", fontsize=8, render_mode=3)
+
+        regions = locate_pdf_question_regions(pdf)
+        blocks = parse_pdf_question_blocks(regions, source_only=True)
+        assert [block["question_id"] for block in blocks] == [f"Q{n}" for n in range(1, 11)]
+        assert not regions["issues"]
+        for n, block in enumerate(blocks[:8], 1):
+            assert f"x + y = {20+n}" in block["question_text"]
+            assert f"x - y = {40+n}" in block["question_text"]
+            assert block["question_text"].count("x + y") == 1
+            assert block["question_text"].count("x - y") == 1
+            assert block["section_item_points"] == "4"
+        assert "(1) Find x." in blocks[8]["question_text"]
+        assert regions["body_bounds"][0][3] < 780
+        positions = {}
+        assets = extract_pdf_question_images(pdf, blocks, question_regions=regions, crop_positions=positions)
+        assert set(assets) == {block["question_id"] for block in blocks}
+        assert all(entry["question"] for entry in assets.values())
+        for block in blocks:
+            block["pdf_regions"] = positions[block["question_id"]]
+        read_pdf_material(pdf, blocks, "question", lambda *_: "test-image")
+        assert blocks[0]["question_text"].startswith("（4分）")
+        assert blocks[8]["question_text"].startswith("Solve these equations.")
+
+        with fitz.open() as key:
+            key.new_page().insert_text((40, 75), "1. Existing answer")
+            with pytest.raises(ConfigSourceParseError, match="题号可能对应不同分节"):
+                _paired_pdf_answers(key, blocks, None)
+
+
+def _check_pdf_native_equation_system():
+    import fitz
+
+    from backend.document_parsing.pdf_material import read_pdf_material
+    from question_bank.document_pipeline.math_omml import parse_restricted_latex
+
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=370, height=200)
+        page.insert_text((47, 80), "(1) {")
+        page.insert_text((75, 62), "3x-2", fontsize=9)
+        page.draw_line((74, 68), (95, 68), width=.5)
+        page.insert_text((82, 78), "7", fontsize=9)
+        page.insert_text((99, 71), "+y=8")
+        page.insert_text((75, 94), "x-y=6")
+        block = {"question_id": "Q1", "pdf_grid_cell": True,
+                 "pdf_regions": {"question": [{"page": 1, "bbox": [41, 48, 155, 113]}]}}
+        read_pdf_material(pdf, [block], "question", lambda *_: "test-image")
+        formula = r"$\begin{cases}\frac{3x-2}{7}+y=8\\x-y=6\end{cases}$"
+        assert block["question_text"].strip() == formula
+        assert not block["image_paths"]
+        parse_restricted_latex(formula)
+
+        page = pdf.new_page(width=460, height=200)
+        page.insert_text((32, 83), "1. 已知方程组", fontname="china-s")
+        page.insert_text((120, 83), "{")
+        page.insert_text((125, 76), "p+q=8")
+        page.insert_text((125, 90), "2p-q=1")
+        page.insert_text((164, 83), "和", fontname="china-s")
+        page.insert_text((184, 83), "{")
+        page.insert_text((189, 76), "p+aq=b")
+        page.insert_text((189, 90), "ap-q=4")
+        page.insert_text((237, 83), "有相同的解。", fontname="china-s")
+        page.insert_text((43, 124), "(1) 求出这个解。", fontname="china-s")
+        page.insert_text((43, 155), "(2) 求出常数。", fontname="china-s")
+        stem = {"question_id": "Q1", "pdf_regions": {"question": [{"page": 2, "bbox": [25, 58, 360, 175]}]}}
+        read_pdf_material(pdf, [stem], "question", lambda *_: "test-image")
+        left = r"$\begin{cases}p+q=8\\2p-q=1\end{cases}$"
+        right = r"$\begin{cases}p+aq=b\\ap-q=4\end{cases}$"
+        assert re.search(re.escape(left) + r"\s*和\s*" + re.escape(right), stem["question_text"])
+        assert "(1)" in stem["question_text"] and "(2)" in stem["question_text"]
+        assert not stem["image_paths"] and not stem.get("material_issues")
+
+
+def _check_pdf_shared_stem_table():
+    import fitz
+
+    from backend.document_parsing.pdf_material import read_pdf_material
+
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=400, height=200)
+        page.insert_text((38, 45), "1. 资料如右表所示。", fontname="china-s")
+        page.insert_text((43, 78), "(1) 求第一组数值。", fontname="china-s")
+        page.insert_text((43, 114), "(2) 求第二组数值。", fontname="china-s")
+        page.draw_rect(fitz.Rect(258, 53, 353, 131))
+        page.draw_line((258, 95), (353, 95))
+        page.draw_line((303, 53), (303, 131))
+        page.insert_text((272, 78), "A")
+        page.insert_text((314, 78), "B")
+        page.insert_text((272, 116), "5")
+        page.insert_text((314, 116), "x²+1")
+        table = {"kind": "table", "text": "|A|B|\n|5|x²+1|", "bbox": (.645, .265, .8825, .655)}
+        block = {"question_id": "Q1", "question_text": "资料如右表所示。\n(1) 求第一组数值。\n(2) 求第二组数值。",
+                 "pdf_regions": {"question": [{"page": 1, "bbox": [30, 26, 370, 150]}]}}
+        read_pdf_material(pdf, [block], "question", lambda *_: "test-image", recognized={0: [table]},
+                          complete_question_crops={"Q1"})
+        assert block["semantic_source"] == "text"
+        assert block["question_text"].count("<table>") == 1
+        assert "<td>$x^{2}+1$</td>" in block["question_text"]
+        assert not block.get("image_paths") and not block.get("material_issues")
+        assert "(1)" in block["question_text"] and "(2)" in block["question_text"]
+
+
+def _check_whole_paper_receipt_numbering(client, session_id, monkeypatch):
+    import fitz
+
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=440, height=365)
+        page.insert_text((38, 50), "一、计算题", fontname="china-s")
+        page.insert_text((38, 89), "(1) p+q=8")
+        page.insert_text((220, 89), "(2) p-q=2")
+        page.insert_text((38, 137), "二、解答题", fontname="china-s")
+        page.insert_text((38, 180), "1. 求出 p 的值。", fontname="china-s")
+        page.insert_text((38, 250), "2. 检验 q 的值。", fontname="china-s")
+        paper = pdf.tobytes()
+
+    calls = []
+    numbers = (1, 2, 1, 2)
+
+    def read(*_args, token, record_attempt, **_kwargs):
+        record_attempt(1)
+        calls.append(token)
+        result = {"paper_title": "TEST", "declared_total": 2, "general_notes": [],
+            "questions": [{"number": n, "kind": "解答题", "max_score": None,
+                "question_pages": [1], "answer_pages": [], "figures": [],
+                "question_lines": lines, "answer_lines": []}
+                for n, lines in zip(numbers, (["$p+q=8$"], ["$p-q=2$"],
+                    ["求出 p 的值。", "|变量|值|", "|$|p|$|4|"], ["检验 q 的值。"]))]}
+        return {"status": "completed", "finish_reason": "stop", "raw": json.dumps(result)}
+
+    base = f"/api/sessions/{session_id}/config"
+    endpoint = base + "/sources"
+    previous = client.get(endpoint + "/active")
+    headers = {"x-upload-filename": "sections.pdf", "x-source-read-token": "7" * 32}
+    receive = {**headers, "x-source-read-receive-only": "1"}
+    with monkeypatch.context() as patch:
+        patch.setattr("backend.config_workspace.whole_paper_read.request_read", read)
+        missing = client.post(endpoint, content=paper, headers=receive)
+        assert missing.status_code == 422 and "找不到本次识读回执" in missing.json()["error"]["message"]
+        assert calls == []
+        pending = client.post(endpoint, content=paper, headers=headers)
+        assert pending.status_code == 422
+        assert pending.json()["error"]["details"]["reason"] == "whole_paper_question_count"
+        wrong = client.post(endpoint, content=paper, headers={**receive, "x-source-read-question-count": "3"})
+        assert wrong.status_code == 422 and wrong.json()["error"]["details"]["reason"] == "whole_paper_question_count"
+        assert client.get(endpoint + "/active").status_code == previous.status_code
+        if previous.is_success:
+            assert client.get(endpoint + "/active").json() == previous.json()
+        adopted = client.post(endpoint, content=paper, headers={**receive, "x-source-read-question-count": "4"})
+        assert adopted.status_code == 201, adopted.text
+        source = adopted.json()
+        assert source["read_method"] == "whole_paper"
+        assert [q["question_id"] for q in source["questions"]] == ["Q1", "Q2", "Q3", "Q4"]
+        material = client.post(base + "/generation-preview?include_material=true", json={
+            "source_id": source["source_id"], "source_revision": source["source_revision"],
+            "expected_question_count": 4,
+        })
+        assert material.status_code == 200, material.text
+        question = material.json()["materials"]["Q3"]["question_text"]
+        assert "求出 p" in question and "$|p|$ | 4" in question
+        assert calls == [headers["x-source-read-token"]]
+
+        numbers = (1, 2, 2, 1)
+        bad = client.post(endpoint, content=paper, headers={**headers, "x-source-read-token": "8" * 32})
+        assert bad.status_code == 422 and "题号有缺漏、重复或顺序冲突" in bad.json()["error"]["message"]
+        assert client.get(endpoint + "/active").json() == source
+
+
+def _upload_synthetic_scan(client, session_id, monkeypatch):
+    from types import SimpleNamespace
+
+    import fitz
+
+    with fitz.open() as original:
+        page = original.new_page(width=390, height=395)
+        page.insert_text((35, 56), "1. Find the value.")
+        page.insert_text((48, 103), "x+y=3")
+        page.draw_rect(fitz.Rect(43, 138, 202, 196))
+        page.draw_line((43, 166), (202, 166))
+        page.draw_line((121, 138), (121, 196))
+        for x, y, text in ((55, 155, "A"), (133, 155, "B"), (55, 185, "x+1"), (133, 185, "y²+1")):
+            page.insert_text((x, y), text)
+        page.draw_circle((300, 159), 22)
+        page.insert_text((35, 276), "2. Explain the result.")
+        page.insert_text((48, 322), "x+y=4")
+        with fitz.open() as raster:
+            target = raster.new_page(width=390, height=395)
+            target.insert_image(target.rect, pixmap=page.get_pixmap(matrix=fitz.Matrix(2, 2)))
+            source = raster.tobytes()
+
+    def item(kind, box, text):
+        x0, y0, x1, y1 = box
+        return {"kind": kind, "bbox": (x0/390, y0/395, x1/390, y1/395), "text": text,
+                **({"confidence": .99} if kind == "scan_line" else {})}
+
+    headings = [
+        item("text", (33, 45, 134, 63), "1. Find the value."),
+        item("text", (33, 265, 153, 283), "2. Explain the result."),
+    ]
+    records = [
+        *headings,
+        *(dict(row, kind="scan_line", confidence=.99) for row in headings),
+        item("text", (45, 91, 97, 109), "$$x+y=3$$"),
+        item("scan_line", (45, 91, 97, 109), "x+y=3"),
+        item("table", (40, 135, 205, 199), "|A|B|\n|---|---|\n|x+1|y²+1|"),
+        item("scan_line", (53, 145, 144, 161), "A B"),
+        item("scan_line", (53, 175, 162, 191), "x+1 y²+1"),
+        item("image", (275, 134, 325, 184), ""),
+        item("text", (45, 310, 97, 329), "$$x+y=9$$"),
+        item("scan_line", (45, 310, 97, 329), "x+y=4"),
+    ]
+    with monkeypatch.context() as local:
+        local.setattr("question_bank.importers.batch_importer._extract_paper", lambda _path, **_kw:
+                      SimpleNamespace(text="1. Find the value.\n2. Explain the result.",
+                                      pdf_layout={"pages": {0: headings}, "material_pages": {0: records}}))
+        url = f"/api/sessions/{session_id}/config"
+        uploaded = client.post(f"{url}/sources", content=source, headers={"x-upload-filename": "scan-reviews.pdf"})
+    assert uploaded.status_code == 201, uploaded.text
+    return uploaded.json()
+
+
+def _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    from question_bank.importers.batch_importer import ScannedPaper, import_scanned_papers
+
+    url = f"/api/sessions/{session_id}/config"
+    initial = _upload_synthetic_scan(client, session_id, monkeypatch)
+    first, second = initial["questions"]
+    assert first["scan_review"]["issues"] == []
+    assert second["scan_review"]["issues"]
+    assert "$x+1$" in first["scan_review"]["draft"]
+    assert first["scan_review"]["draft"].count("[[图1]]") == 1
+    source_id, revision = initial["source_id"], initial["source_revision"]
+    stem_url = f"{url}/sources/{source_id}/questions/Q2/assets/question"
+    assert client.get(stem_url).status_code == 200
+    preview = {"source_id": source_id, "source_revision": revision, "expected_question_count": 2}
+    assert client.post(f"{url}/generation-preview?include_material=true", json=preview).status_code == 422
+    review_url = f"{url}/sources/{source_id}/questions/Q2/scan-review"
+    assert client.put(review_url, json={"source_revision": revision, "draft": "$x+y=4"}).status_code == 422
+    saved = client.put(review_url, json={"source_revision": revision, "draft": "Explain the result.\n$x+y=4$"})
+    assert saved.status_code == 200, saved.text
+    current = saved.json()
+    assert current["source_revision"] != revision
+    assert current["questions"][1]["scan_review"]["issues"] == []
+    assert client.put(review_url, json={"source_revision": revision, "draft": "$x+y=5$"}).status_code == 409
+    assert client.get(f"{url}/sources/active").json()["source_revision"] == current["source_revision"]
+    assert client.post(f"{url}/generation-preview?include_material=true", json=preview).status_code == 409
+    preview["source_revision"] = current["source_revision"]
+    prepared = client.post(f"{url}/generation-preview?include_material=true", json=preview)
+    assert prepared.status_code == 200, prepared.text
+    material = prepared.json()["materials"]
+    assert "$x+y=4$" in material["Q2"]["question_text"]
+    assert "A | B" in material["Q1"]["question_text"] and "$x+1$ | $y^{2}+1$" in material["Q1"]["question_text"]
+    assert len(material["Q1"]["question_assets"]) == 1 and not material["Q2"]["question_assets"]
+    service = ConfigSourceService(tmp_path / "uploaded")
+    record = service.load_for_generation(session_id=session_id, source_id=source_id, source_revision=preview["source_revision"])
+    bank_root = tmp_path / "scan-review-bank"
+    bank = bank_root / "databases" / "questions.db"
+    imported = import_scanned_papers(
+        [ScannedPaper(str(record.private_source_path), "pdf")], bank,
+        data_root=bank_root, source_answers=record.bank_source_material(),
+    ).files[0]
+    assert imported.imported, imported.message
+    with closing(sqlite3.connect(bank)) as conn:
+        first, second = conn.execute("SELECT question_text, image_paths FROM questions ORDER BY id").fetchall()
+    assert "<table>" in first[0] and "$x+1$" in first[0] and "$y^{2}+1$" in first[0]
+    assert len(json.loads(first[1])) == 1
+    assert "$x+y=4$" in second[0] and not json.loads(second[1] or "[]")
+    without_figure = initial["questions"][0]["scan_review"]["draft"].replace("[[图1]]", "")
+    revised = client.put(f"{url}/sources/{source_id}/questions/Q1/scan-review",
+                         json={"source_revision": current["source_revision"], "draft": without_figure})
+    assert revised.status_code == 200, revised.text
+    preview["source_revision"] = revised.json()["source_revision"]
+    prepared = client.post(f"{url}/generation-preview?include_material=true", json=preview)
+    assert prepared.status_code == 200 and prepared.json()["materials"]["Q1"]["question_assets"] == []
+
+
 def _check_subpart_material(client, session_id, monkeypatch):
     from io import BytesIO
     import re
@@ -526,6 +829,9 @@ def _check_subpart_material(client, session_id, monkeypatch):
         assert any(r-b > 80 for r, g, b in pixels) and any(b-r > 80 for r, g, b in pixels)
 
     _check_pdf_answer_marker_after_page_break()
+    _check_pdf_calculation_grid()
+    _check_pdf_native_equation_system()
+    _check_pdf_shared_stem_table()
     _check_scored_formula_order(client, session_id, monkeypatch)
 
 
@@ -991,14 +1297,8 @@ def _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch):
 
 def _check_scanned_material(client, service, session_id, root, monkeypatch):
     """Hold the two OCR readings fixed. Vary real printed pixels, alignment and missing material."""
-    import base64
-    from dataclasses import replace
-    from io import BytesIO
     from types import SimpleNamespace
-    import cv2
     import fitz
-    import numpy as np
-    from PIL import Image
     from backend.jobs.config_generation import config_analysis_source_questions
     from question_bank.training_criteria.analysis import PlannedAnalysisBatch
     from question_bank.training_criteria.adapters import _combined_prompt
@@ -1050,45 +1350,42 @@ def _check_scanned_material(client, service, session_id, root, monkeypatch):
         return {"source_id":row["source_id"],"source_revision":row["source_revision"],
                 "curriculum_volume_id":"bnu24-math-g8-upper","sync_to_question_bank":True}
 
+    def correct(req):
+        for qid, draft in (("Q1", r"（4分）$\sqrt{x-5}$ 的取值范围是 ____。"),
+                           ("Q2", "对于自定义运算 $a※b$")):
+            saved = client.put(
+                f"{url}/sources/{req['source_id']}/questions/{qid}/scan-review",
+                json={"source_revision": req["source_revision"], "draft": draft},
+            )
+            assert saved.status_code == 200, saved.text
+            req["source_revision"] = saved.json()["source_revision"]
+
     with monkeypatch.context() as fixtures:
         fixtures.setattr("question_bank.importers.batch_importer._extract_paper", lambda path, **kw: papers[path.read_bytes()])
         fixtures.setattr("backend.api.routers.config._submit_config_generation", lambda *a,**kw: pytest.fail("invalid material reached the paid queue"))
         for offset in (0, 22):
             paper, key = scanned(offset=offset), scanned(True,offset=offset)
             req = upload(paper,key)
+            blocked = client.post(url+"/generate-from-source", json=req)
+            assert blocked.status_code == 422 and "扫描识别稿待核对" in blocked.text
+            correct(req)
             response = client.post(url+"/generation-preview", json=req)
             assert response.status_code == 200, response.text
             rec = service.load_for_generation(session_id=session_id,source_id=req["source_id"],source_revision=req["source_revision"])
             prep = service.prepare_generation_input(rec, [], "batched")
             sources,_ = config_analysis_source_questions(prep.confirmed_blocks,prep.question_images, curriculum_volume_id=req["curriculum_volume_id"],volume={})
             schema = {"properties":{"results":{"items":{"properties":{}}}}}
-            with fitz.open(stream=paper,filetype="pdf") as doc:
-                for i,source in enumerate(sources):
-                    parts = _combined_prompt(PlannedAnalysisBatch((source.question,),0,0), "combined",schema)[-1]["content"]
-                    item = json.loads(parts[0]["text"])["questions"][0]["question"]
-                    assert item["answer_text"] == "BCD"[i]
-                    if i == 0:
-                        assert "（3分）" not in item["question_text"]  # 题号旁的 4 分仍在原图。
-                    if i==2:
-                        continue
-                    assert "取值范围是C" not in item["question_text"] and "≤" not in item["question_text"]
-                    assert "〔题图1〕" in item["question_text"]
-                    area = fitz.Rect((100+offset,55,191+offset,73) if i==0 else (30+offset,118,164+offset,132))
-                    gray = doc[0].get_pixmap(matrix=fitz.Matrix(2,2),clip=area,colorspace=fitz.csGRAY)
-                    template = np.frombuffer(gray.samples,np.uint8).reshape(gray.height,gray.width)
-                    ys,xs = np.where(template<175)
-                    template = template[min(ys):max(ys)+1,min(xs):max(xs)+1]
-                    images = [np.array(Image.open(BytesIO(base64.b64decode(p["image_url"].split(",")[1]))).convert("L"))
-                              for p in parts if p["type"]=="input_image"]
-                    assert any(img.shape[0]>=template.shape[0] and img.shape[1]>=template.shape[1] and
-                               cv2.matchTemplate(img,template,cv2.TM_CCOEFF_NORMED).max() > .997 for img in images)
-        with monkeypatch.context() as damaged:
-            damaged.setattr(type(service),"prepare_generation_input",lambda *a,**kw: replace(prep,
-                question_images={**prep.question_images,"Q2":{"question": None, "answer": prep.question_images["Q1"].get("question")}}))
-            for op in ("generation-preview","generate-from-source"):
-                blocked=client.post(url+"/"+op,json=req)
-                assert blocked.status_code==422 and "Q2" in blocked.json()["error"]["message"],blocked.text
+            for i, source in enumerate(sources):
+                parts = _combined_prompt(PlannedAnalysisBatch((source.question,),0,0), "combined",schema)[-1]["content"]
+                item = json.loads(parts[0]["text"])["questions"][0]["question"]
+                assert item["answer_text"] == "BCD"[i]
+                if i == 0:
+                    assert r"\sqrt{x-5}" in item["question_text"] and "（3分）" not in item["question_text"]
+                if i == 1:
+                    assert "a※b" in item["question_text"] and "≤" not in item["question_text"]
+                assert "〔题图1〕" not in item["question_text"]
         req = upload(paper,scanned(True,cover=True,offset=22))
+        correct(req)
         for op in ("generation-preview","generate-from-source"):
             blocked = client.post(url+"/"+op,json=req)
             assert blocked.status_code==422 and "第 2 题答案表" in blocked.json()["error"]["message"],blocked.text
@@ -2042,6 +2339,8 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         assert client.get(urls[material["question_assets"][0]]).content == stem_figure
         assert client.get(urls[material["answer_assets"][0]]).content == answer_figure
 
+    _check_whole_paper_receipt_numbering(client, session_id, monkeypatch)
+
     uploaded = client.post(
         f"/api/sessions/{session_id}/config/sources",
         content=paper_bytes + answer_bytes,
@@ -2183,6 +2482,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     examples = Path(__file__).parent / "fixtures" / "pdf_layout"
     _check_same_word_pdf_material(client, service, session_id, tmp_path)
     _check_subpart_material(client, session_id, monkeypatch)
+    _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path)
     _check_scanned_material(client, service, session_id, tmp_path, monkeypatch)
     # Reprint at a different scale with physical crop marks; changing only TrimBox
     # must not turn a clean footer into a cut through a continuation or a score.
@@ -2737,6 +3037,134 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
         reopened = client.get(url)
     assert reopened.status_code == 200
     assert reopened.json() == before_move.json()
+
+    monkeypatch.setattr(evidence_save, "replace_point_links", original_link_write)
+    canonical = r"$\begin{cases} x=1 \\ y=2 \end{cases}$"
+    alternative = r"$\begin{cases} y=2 \\ x=1 \end{cases}$"
+    full_answer = f"TEST 先消元，再写出解 {canonical}"
+    policy = ["TEST 只漏大括号时按表达不规范扣 1 分"]
+    atomic_command = {
+        "kind": "replace_question_structure", "question_id": "Q1",
+        "sync_evidence": {"operation_id": "TEST-atomic-answers", "evidence_version_id": new_version},
+        "parts": [{"part_id": part_id, "steps": [explicit_step(row) for row in score_only.json()["rows"]
+                    if row["question_id"] == "Q1" and row["part_id"] == part_id]}
+                  for part_id in ("Q1(P1)", "Q1(P2)")],
+    }
+    atomic_command["parts"][0]["answer_update"] = {
+        "canonical_answer": canonical, "accepted_forms": ["(1,2)", "x=1,y=2", "{y=2,x=1}"],
+        "full_answer": full_answer, "deduction_policy": policy,
+    }
+    atomic_request = {"revision": score_only.json()["revision"], "edits": [], "commands": [atomic_command]}
+    uploaded = tmp_path / "uploaded"
+    old_files = {path.name for path in uploaded.iterdir()}
+    old_snapshot_bytes = (uploaded / snapshot_name).read_bytes()
+    old_bank = SolutionEvidenceRepository(bank).latest(1)
+    old_session = db.sessions.get_grading_session(session_id)
+    atomic_status = url + "?evidence_operation_id=TEST-atomic-answers"
+    # A grading note changes the stored point ID but not the operation being classified.
+    from question_bank.services.intake_classification import save_marker, markers, scope_proof, complete_candidates
+    from question_bank.taxonomy.governance import governance_for_database
+    from question_bank.solution_evidence.knowledge_links import review_skill_requirement, reviewed_skill_points
+    atomic_command["parts"][0]["steps"][1]["evidence"]["counterexamples"] = ["TEST-修订扣分说明"]
+    prior_point = added_id
+    prior_version = new_version
+    scope = scope_proof("skills", complete_candidates(governance_for_database(bank))["skills"],
+                        release_id=adopted["graph_release_id"], taxonomy_revision=None)
+    conclusion = {"field": "skills", "point_id": prior_point, "evidence_version_id": prior_version,
+                  "source_hash": old_bank["evidence"]["source_content_hash"], "scope": scope,
+                  "state": "no_match", "full_scope": True, "reason": "TEST-六册词表未覆盖此操作"}
+    with connect(bank) as conn:
+        save_marker(conn, 1, conclusion)
+        review_skill_requirement(conn, question_id=1, evidence_version_id=prior_version,
+                                 point_reasons={prior_point: "TEST-无需独立技能"}, source_reference="TEST-skip")
+    reached_snapshot = False
+    with monkeypatch.context() as rollback:
+        def fail_after_snapshot(*args, **kwargs):
+            nonlocal reached_snapshot
+            stage_snapshot(*args, **kwargs)
+            reached_snapshot = True
+            raise OSError("TEST-failure-after-both-writes")
+
+        rollback.setattr(evidence_save, "stage_snapshot_publication", fail_after_snapshot)
+        assert client.put(url, json=atomic_request).status_code == 500
+    assert reached_snapshot
+    assert db.sessions.get_grading_session(session_id) == old_session
+    assert SolutionEvidenceRepository(bank).latest(1) == old_bank
+    assert (uploaded / snapshot_name).read_bytes() == old_snapshot_bytes
+    assert {path.name for path in uploaded.iterdir()} == old_files
+    assert client.get(atomic_status).json()["evidence_save"] == {"bank_saved": False, "config_saved": False}
+
+    score_only = client.put(url, json=atomic_request)
+    assert score_only.status_code == 200, score_only.json()
+    bank_after_save = SolutionEvidenceRepository(bank).latest(1)
+    bank_after_failure = bank_after_save["evidence"]
+    new_version = bank_after_save["evidence_version_id"]
+    assert new_version != old_bank["evidence_version_id"]
+    bank_part = bank_after_failure["parts"][0]
+    assert (bank_part["canonical_answer"], bank_part["accepted_forms"]) == (canonical, [alternative])
+    assert bank_part["full_answer"] == full_answer and bank_part["deduction_policy"] == policy
+    saved_session = db.sessions.get_grading_session(session_id)
+    answer_file = Path(saved_session["answer_key_path"])
+    answer = json.loads(answer_file.read_text(encoding="utf-8"))["questions"][0]
+    assert (answer["parts"][0]["canonical_answer"], answer["parts"][0]["accepted_forms"]) == (canonical, [alternative])
+    saved_snapshot = load_snapshot(uploaded, session_id)
+    assert saved_snapshot["questions"]["Q1"]["evidence"] == bank_after_failure
+    first_part = next(row for row in score_only.json()["rows"] if row["part_id"] == "Q1(P1)")
+    assert first_part["standard_answer"] == full_answer and first_part["accepted_answers"] == [alternative]
+    assert first_part["part_deduction_rules"] == policy
+    assert client.get(atomic_status).json()["evidence_save"]["config_saved"] is True
+    assert client.put(url, json=atomic_request).json()["revision"] == score_only.json()["revision"]
+
+    added_id = bank_part["evidence_points"][1]["evidence_point_id"]
+    assert added_id != prior_point
+    with connect(bank) as conn:
+        assert added_id in reviewed_skill_points(conn, [1])[new_version]
+        review_skill_requirement(conn, question_id=1, evidence_version_id=new_version,
+                                 point_reasons={added_id: "TEST-撤回"}, required=True, source_reference="TEST-revoke")
+        assert not reviewed_skill_points(conn, [1]).get(new_version)
+    reader = QuestionBankReadService(bank, data_root=tmp_path)
+    reopened = next(item for item in repair_preview(reader, "all")["items"] if item["id"] == 1)
+    assert reopened["skill_point_reasons"] == {added_id: conclusion["reason"]}
+    assert "skills" in reopened["no_match"]
+    with connect(bank) as conn:
+        # Keep the original receipt. A changed catalog must still invalidate its conclusion.
+        assert markers(conn, [1])[1]["skills", prior_point]["evidence_version_id"] == prior_version
+        save_marker(conn, 1, {**conclusion, "scope": {**scope, "candidate_fingerprint": "changed"}})
+
+    # 补关联只写入尚缺的那一个判定点，不改本场冻结依据或教师保留的其他关联。
+    from backend.api.dependencies import get_question_bank_read_service, get_question_bank_write_service
+    from question_bank.services.question_write_service import QuestionBankWriteService
+    writer = QuestionBankWriteService(bank, data_root=tmp_path)
+    client.app.dependency_overrides[get_question_bank_read_service] = lambda: QuestionBankReadService(bank, data_root=tmp_path)
+    client.app.dependency_overrides[get_question_bank_write_service] = lambda: writer
+    manual_url = "/api/question-bank/repair-preview?response_mode=page&lane=manual"
+    manual = client.get(manual_url).json()
+    item = next(row for row in manual["items"] if row["id"] == 1)
+    assert item["manual_skill_gaps"] == [{"part_id": "part-1", "point_id": added_id,
+                                          "part_number": 1, "point_number": 2}]
+    assert skills[1] in {row["key"] for row in manual["skill_catalog"]["options"]}
+    assert manual["model_calls"] == 0
+    link_url = "/api/question-bank/questions/1/skill-link"
+    link = {"expected_revision": writer.get_revision(1), "evidence_version_id": new_version,
+            "graph_release_id": manual["skill_catalog"]["release_id"], "part_id": "part-1",
+            "point_id": added_id, "skill_key": skills[1]}
+    previous_links = load_point_links(bank, [new_version], None)[new_version]
+    assert client.put(link_url, json={**link, "point_id": merged_id}).status_code == 409
+    assert client.put(link_url, json={**link, "graph_release_id": "TEST-old"}).status_code == 409
+    assert client.put(link_url, json={**link, "skill_key": "sk_missing"}).status_code == 422
+    saved_link = client.put(link_url, json=link)
+    assert saved_link.status_code == 200, saved_link.text
+    assert saved_link.json()["revision"] != link["expected_revision"]
+    assert client.put(link_url, json={**link, "skill_key": skills[0]}).status_code == 409
+    reopened_links = load_point_links(bank, [new_version], None)[new_version]
+    assert [(row.stable_key, row.role, row.source_kind) for row in reopened_links.pop(added_id)] == [
+        (skills[1], "direct", "teacher")]
+    assert reopened_links == previous_links
+    assert not any(row.get("manual_skill_gaps") for row in client.get(manual_url).json()["items"])
+    assert SolutionEvidenceRepository(bank).latest(1)["evidence"] == bank_after_failure
+    assert load_snapshot(uploaded, session_id) == saved_snapshot
+    assert history_path.read_bytes() == history_bytes
+
     from backend.domain_models import GradingResult, QuestionGradingDetail
     from backend.repositories.students import StudentRecord
     db.students.upsert_students([StudentRecord("TEST-evidence-student", "TEST-student")])
@@ -2774,6 +3202,7 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     from question_bank.solution_evidence.part_assessments import load_profiles
 
     exam_snapshot = load_snapshot(tmp_path / "uploaded", session_id)
+    _check_regrouped_decisions(bank, conclusion)
     writer = QuestionBankWriteService(bank, data_root=tmp_path)
     writer.replace_reference_answers({1: "TEST-修订参考答案"}, expected_revisions={1: writer.get_revision(1)})
     assert not load_profiles(bank, [1])
@@ -2781,6 +3210,61 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     assert history_path.read_bytes() == history_bytes
     assert db.reviews.list_teacher_score_locks(session_id) == locks_before
     assert db.results.get_result_details(result_id) == results_before
+
+
+def _check_regrouped_decisions(bank, conclusion):
+    from question_bank.database.schema import connect
+    from question_bank.services.intake_classification import current_markers, save_marker
+
+    # Model the persisted source mapping of a regrouped exam. Only the second
+    # part came from the original, even though the first one has the same goal.
+    original = {"part_id": "p", "response_mode": "process_required", "evidence_points": [
+        {"evidence_point_id": "a", "target": "TEST-移项", "observable_evidence": "TEST-等式"},
+        {"evidence_point_id": "b", "target": "TEST-求解", "depends_on": ["a"]}]}
+    regrouped = {**original, "part_id": "p2", "evidence_points": [
+        {**original["evidence_points"][0], "evidence_point_id": "c", "counterexamples": ["TEST-扣分"]},
+        {**original["evidence_points"][1], "evidence_point_id": "d", "depends_on": ["c"]}]}
+    with connect(bank, update_read_models=False) as conn:
+        conn.execute("BEGIN")
+        conn.executemany("INSERT INTO questions(id,paper_id,question_number,question_type,source_file,question_text) "
+                         "VALUES(?,?,?,'解答题','TEST-file',?)",
+                         [(101, None, "2", "TEST-B"), (102, 1, "10", "TEST-A TEST-B")])
+        conn.execute("INSERT INTO grading_question_links(grading_session_id,source_question_id,bank_question_id,"
+                     "link_method,status,evidence_json) VALUES('TEST-merge','Q10',102,'teacher_manual','confirmed',?)",
+                     (json.dumps({"original_source_question_ids": ["Q1", "Q2"]}),))
+        conn.executemany("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,"
+                         "source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,"
+                         "source_reference,created_by) VALUES(?,?,?,'question-solution-evidence-v2',?,?,"
+                         "'approved','teacher_manual',?,'teacher')", [
+            ("a"*64, 101, "b"*64, "c"*64, json.dumps({"parts": [original]}), "exam-editor:TEST-merge:1"),
+            ("d"*64, 102, "e"*64, "f"*64, json.dumps({"parts": [original, regrouped]}), "local-regroup:TEST")])
+        for pid, field in (("a", "knowledge"), ("b", "skills")):
+            save_marker(conn, 101, {**conclusion, "point_id": pid, "field": field,
+                                    "source_hash": "b"*64, "evidence_version_id": "a"*64})
+        mapped = current_markers(conn, [102])[102]
+        assert set(mapped) == {("knowledge", "c"), ("skills", "d")}
+        assert mapped["skills", "d"]["source_hash"] == "e"*64
+        assert mapped["skills", "d"]["evidence_version_id"] == "d"*64
+        # A changed goal invalidates dependent work. Ambiguous matches and
+        # an unconfirmed regroup must not import a decision from another question.
+        for points in ([{**regrouped["evidence_points"][0], "target": "TEST-不同目标"},
+                        regrouped["evidence_points"][1]],
+                       [regrouped["evidence_points"][0], {**regrouped["evidence_points"][0], "evidence_point_id": "x"}]):
+            conn.execute("UPDATE question_solution_evidence_versions SET evidence_json=? WHERE question_id=102",
+                         (json.dumps({"parts": [original, {**regrouped, "evidence_points": points}]}),))
+            assert not current_markers(conn, [102])
+        conn.execute("UPDATE question_solution_evidence_versions SET evidence_json=? WHERE question_id=102",
+                     (json.dumps({"parts": [original, regrouped]}),))
+        conn.execute("UPDATE grading_question_links SET status='rejected' WHERE bank_question_id=102")
+        assert not current_markers(conn, [102])
+        conn.execute("UPDATE grading_question_links SET status='confirmed' WHERE bank_question_id=102")
+        conn.execute("INSERT INTO question_solution_evidence_versions(evidence_version_id,question_id,"
+                     "source_content_hash,schema_version,content_hash,evidence_json,status,source_kind,"
+                     "source_reference,created_by) SELECT ?,question_id,?,schema_version,?,evidence_json,"
+                     "status,source_kind,'exam-editor:TEST-merge:2',created_by "
+                     "FROM question_solution_evidence_versions WHERE question_id=102", ("1"*64, "2"*64, "3"*64))
+        assert not current_markers(conn, [102])
+        conn.rollback()
 
 
 def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(editor_env) -> None:
@@ -2792,7 +3276,39 @@ def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(edito
     payload["rubric"]["reference_process_notes"] = {"Q5": [{
         "part_id": "part-1", "evidence_point_id": "part-1-step-1", "message": "旧版提醒", "reviewed": True,
     }]}
+    reference = "解：消去 y 得 2x=1。\n代入得 x=0.5, y=2。"
+    system_answer = r"$\begin{cases} x=0.5 \\ y=2 \end{cases}$"
+    swapped = r"$\begin{cases} y=2 \\ x=0.5 \end{cases}$"
+    fraction = r"$\begin{cases} x=\frac{1}{2} \\ y=2 \end{cases}$"
+    swapped_fraction = r"$\begin{cases} y=2 \\ x=\frac{1}{2} \end{cases}$"
+    payload["rubric"]["questions"].append({
+        "question_id": "Q6", "question_type": "calculation", "question_type_confirmed": True,
+        "stem_summary": "解方程组", "max_score": 5,
+        "parts": [{"part_id": "Q6", "part_score": 5, "steps": [
+            {"step_id": "S1", "core_goal": "消去 y", "required_elements": ["2x=1"], "step_score": 2},
+            {"step_id": "S2", "core_goal": "写出方程组的解",
+             "required_elements": ["各变量和值正确"], "step_score": 3,
+             "equivalent_rules": ["(x,y)=(0.5,2)", "x=0.5, y=2", swapped],
+             "deduction_rules": ["用有序数对表示方程组的解"]},
+        ]}],
+    })
+    payload["answer_key"]["questions"].append({
+        "question_id": "Q6", "canonical_answer": "x=0.5, y=2",
+        "parts": [{"part_id": "Q6", "answer": reference, "canonical_answer": "x=0.5, y=2",
+                   "accepted_forms": [reference, "(0.5,2)", "x＝0.5，y＝2", "{y=2,x=0.5}", "{x=5,y=2}"],
+                   "step_milestones": [{"step_id": "S2", "answer_anchor": "x=0.5, y=2",
+                                        "equivalent_rules": ["(0.5,2)", swapped]}]}],
+    })
     normalize_new_generated_config_payload(payload)
+    answer = payload["answer_key"]["questions"][1]
+    assert answer["canonical_answer"] == system_answer
+    assert answer["parts"][0]["answer"] == reference
+    assert answer["parts"][0]["accepted_forms"] == [swapped, fraction, swapped_fraction]
+    assert answer["parts"][0]["step_milestones"][0]["equivalent_rules"] == [swapped]
+    steps = payload["rubric"]["questions"][1]["parts"][0]["steps"]
+    assert steps[0]["deduction_rules"] == []
+    assert steps[1]["deduction_rules"] == ["用有序数对表示方程组的解"]
+    assert steps[1]["equivalent_rules"] == [swapped]
     session_id = _write_config(tmp_path, db, payload)
     first = client.get(f"/api/sessions/{session_id}/config/editor").json()
     assert first["rows"][0]["answer_kind"] == "conditions"
@@ -2813,6 +3329,10 @@ def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(edito
     assert reopened[0]["standard_answer"] == "100"
     assert reopened[0]["required_elements"] == ["答案是整数且大于 2"]
     assert "reference_notes" not in reopened[0] and "reviewed_reference_notes" not in reopened[0]
+    system_rows = [row for row in reopened if row["question_id"] == "Q6"]
+    assert system_rows[0]["standard_answer"] == reference
+    assert system_rows[0]["accepted_answers"] == [swapped, fraction, swapped_fraction]
+    assert any("表达不规范单扣1分" in rule for rule in system_rows[0]["part_deduction_rules"])
 
 
 def api_config_generation_jobs__client(
@@ -3351,9 +3871,9 @@ def _check_exam_first_pass_format_and_classification():
 
     from backend.jobs.config_generation import _exam_intake_status, config_analysis_source_questions
     from question_bank.models.tag_schema import predicted_pattern_categories
-    from question_bank.training_criteria.adapters import OpenAICombinedAnalysisGateway
+    from question_bank.training_criteria.adapters import OpenAICombinedAnalysisGateway, _combined_prompt
     from question_bank.training_criteria.analysis import (
-        combined_response_format, plan_analysis_batches, receive_analysis_results,
+        PlannedAnalysisBatch, combined_response_format, plan_analysis_batches, receive_analysis_results,
     )
 
     rows = [
@@ -3368,6 +3888,24 @@ def _check_exam_first_pass_format_and_classification():
         {}, curriculum_volume_id="bnu24-math-g8-upper", volume={},
     )
     questions = tuple(source.question for source in sources)
+    mixed_sources, _ = config_analysis_source_questions(
+        [{"question_id": "Q1", "question_type": "选择题", "printed_question_type": "选择题",
+          "question_text": rows[0][1], "answer_text": rows[0][2]},
+         {"question_id": "Q2", "question_type": "解答题", "printed_question_type": "解答题",
+          "question_text": "解方程组 x+y=3，x-y=1。"}],
+        {}, curriculum_volume_id="bnu24-math-g8-upper", volume={},
+    )
+    scope_questions = tuple(source.question for source in mixed_sources)
+    scope_schema = combined_response_format(deferred_links=True, questions=scope_questions)["schema"]
+    scope_batch = PlannedAnalysisBatch(scope_questions, 0, 0)
+    prompt = json.loads(_combined_prompt(scope_batch, "combined", scope_schema)[-1]["content"][0]["text"])
+    volume_id = "bnu24-math-g8-upper"
+    assert "solution_scope" not in prompt["questions"][0]
+    assert prompt["questions"][1]["solution_scope"] == volume_id
+    assert set(prompt["solution_chapters"]) == {volume_id}
+    assert len(prompt["solution_chapters"][volume_id]) == 3
+    assert any("二元一次方程组" in title for title in prompt["solution_chapters"][volume_id][-1]["章节"])
+    assert "必须只使用清单中的章节知识" in prompt["rules"]
     full_question = replace(questions[1], taxonomy_contract={
         "candidates": {"method": [{"id": "TEST-current-method", "name": "合成方法"}]},
     })

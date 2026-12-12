@@ -61,7 +61,7 @@ def _source(ref):
 
 def prepare_summaries(profile, connection, *, db_path, volume_id):
     """Prepare response bodies using the same frozen identities as diagnosis."""
-    from question_bank.recommendation.personalized import _difficulty_plan
+    from question_bank.recommendation.personalized import _difficulty_plan, _stable_for_difficulty
     from question_bank.solution_evidence.part_assessments import load_profiles
     from backend.students.wrong_question_parts import independent_calculation
 
@@ -180,7 +180,7 @@ def prepare_summaries(profile, connection, *, db_path, volume_id):
                         difficulty = _number((ref.get("assessment") or {}).get("part_difficulty"))
                         if mode is not None and difficulty is not None:
                             proofs.append((when, difficulty, mode))
-            stable = point.get("target_kind") == "type" and point.get("tier") == "stable"
+            stable = point.get("target_kind") == "type" and _stable_for_difficulty(point)
             for ref in refs:
                 if ref.get("source_kind") == "training" or not _failed(ref):
                     continue

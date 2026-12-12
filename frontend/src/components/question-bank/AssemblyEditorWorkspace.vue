@@ -16,6 +16,7 @@ import {
 } from '../../api/assembly'
 import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import { useAssemblyStore } from '../../stores/assembly'
+import { TRAINING_QUESTION_COUNT_MIN, TRAINING_QUESTION_COUNT_MAX, validPaperQuestionCount } from '../../features/training/paper-selection-session'
 import { useConfirm } from '../../composables/useConfirm'
 import { useJobStore } from '../../stores/jobs'
 import AppButton from '../design-system/AppButton.vue'
@@ -70,24 +71,23 @@ watch(rules, (value) => { settings.value = { ...value } }, { immediate: true })
 const rulesChanged = computed(() => JSON.stringify(settings.value) !== JSON.stringify(rules.value))
 const violations = computed(() => assembly.draft.rule_violations ?? [])
 const trainingCountOutOfRange = computed(() => isTraining.value
-  && (assembly.selectedQuestionCount < 8 || assembly.selectedQuestionCount > 12))
+  && !validPaperQuestionCount('training', assembly.selectedQuestionCount))
 const countNeedsAdjustment = computed(() => trainingCountOutOfRange.value
   || violations.value.some((violation) => violation.code === 'count'))
 const settingsMessage = ref('')
 const rulesOpen = ref(false)
 
 function valid(value: PaperRules): boolean {
-  return [value.question_count, value.max_questions_per_skill, value.max_written_questions, value.recent_activity_count, value.difficulty_max].every(Number.isInteger)
-    && value.question_count >= 1
+  return validPaperQuestionCount(value.purpose, value.question_count)
+    && [value.max_questions_per_skill, value.max_written_questions, value.recent_activity_count, value.difficulty_max].every(Number.isInteger)
     && value.max_questions_per_skill >= 1 && value.max_questions_per_skill <= value.question_count
     && value.max_written_questions >= 0 && value.max_written_questions <= value.question_count
     && value.recent_activity_count >= 0
     && value.difficulty_max >= 1 && value.difficulty_max <= 10
-    && (value.purpose !== 'training' || (value.question_count >= 8 && value.question_count <= 12))
 }
 
 async function saveSettings(): Promise<void> {
-  if (!valid(settings.value)) { settingsMessage.value = '请核对设置范围；训练卷题数为 8–12。'; return }
+  if (!valid(settings.value)) { settingsMessage.value = '请核对设置范围；训练卷题数为 4–12。'; return }
   const ok = await assembly.save({
     ...assembly.draft,
     practice_rules: { ...settings.value },
@@ -127,7 +127,7 @@ const primaryReason = computed(() => (
       ? '出卷设置尚未保存，请重试。'
       : violations.value[0]?.message
         ?? (trainingCountOutOfRange.value
-          ? '训练卷需要 8–12 道题，请继续调整。'
+          ? '训练卷需要 4–12 道题，请继续调整。'
           : '')
 ))
 
@@ -272,7 +272,7 @@ async function deleteRecord(recordId: string): Promise<void> {
         >
           <summary>出卷设置 <span v-if="rulesChanged" class="assembly-badge">已改动</span><small>{{ rules.question_count }} 题 · 同{{ targetLabel }} ≤ {{ rules.max_questions_per_skill }} · 解答 ≤ {{ rules.max_written_questions }}</small></summary>
           <div class="assembly-rules-grid" @change="saveSettings">
-            <label>每卷题数<input v-model.number="settings.question_count" class="app-input" aria-label="每卷题数" type="number" :min="settings.purpose === 'training' ? 8 : 1" :max="settings.purpose === 'training' ? 12 : undefined"></label>
+            <label>每卷题数<input v-model.number="settings.question_count" class="app-input" aria-label="每卷题数" type="number" :min="settings.purpose === 'training' ? TRAINING_QUESTION_COUNT_MIN : 1" :max="settings.purpose === 'training' ? TRAINING_QUESTION_COUNT_MAX : undefined"></label>
             <label>难度上限<input v-model.number="settings.difficulty_max" class="app-input" aria-label="难度上限" type="number" min="1" max="10"></label>
             <label>同一{{ targetLabel }}最多<input v-model.number="settings.max_questions_per_skill" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number" min="1" :max="settings.question_count"></label>
             <label>解答题最多<input v-model.number="settings.max_written_questions" class="app-input" aria-label="解答题最多" type="number" min="0" :max="settings.question_count"></label>

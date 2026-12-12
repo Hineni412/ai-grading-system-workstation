@@ -1,79 +1,146 @@
-.key-step-card__head {
+.student-stuck-chain {
+  display: grid;
+  grid-template-columns: minmax(0, 43fr) minmax(0, 57fr);
+  height: 100%;
+  border-block: 1px solid var(--color-border-subtle);
+}
+.student-stuck-chain__navigation,
+.student-stuck-chain__detail {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2) var(--space-3);
-  margin-bottom: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
 }
-.key-step-card__head small,
-.key-step-card__empty {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-dense);
+.student-stuck-chain__navigation {
+  border-inline-end: 1px solid var(--color-border-default);
+  background: var(--color-bg-app);
 }
-.key-step-card__legend {
-  display: inline-flex;
-  align-items: center;
+.student-stuck-chain__head {
+  display: grid;
   gap: var(--space-1);
+  flex: none;
+  padding: var(--space-4) var(--space-6);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.student-stuck-chain__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.student-stuck-chain__head h3 {
+  margin: 0;
+  font-size: var(--font-size-h3);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}
+.student-stuck-chain__head p {
+  margin: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }
-.key-step-card__legend i {
-  width: 12px;
-  height: 12px;
-  border: 1.5px solid var(--color-warning);
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-bg-surface));
+.student-stuck-chain__counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1);
+  font-variant-numeric: tabular-nums;
 }
-.key-step-card__legend i.is-red {
-  border-color: var(--color-danger);
-  background: color-mix(in srgb, var(--color-danger) 14%, var(--color-bg-surface));
+.student-stuck-chain__counts b { color: var(--color-text-primary); }
+.student-stuck-chain__counts span {
+  margin-inline-start: var(--space-2);
+  padding-inline-start: var(--space-2);
+  border-inline-start: 1px solid var(--color-border-default);
 }
 
-.key-step-card__row {
+.student-stuck-chain__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: var(--space-4) var(--space-6) var(--space-5);
+}
+.student-stuck-chain__legend {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
+  gap: var(--space-1) var(--space-3);
+  margin-bottom: var(--space-3);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
 }
-.key-step-card__row + .key-step-card__row { border-top: 1px dashed var(--color-border-subtle); }
-.key-step-card__row.is-highlighted {
+.student-stuck-chain__legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.student-stuck-chain__legend i {
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-control);
   background: var(--color-warning-subtle);
-  outline: 1px solid var(--color-warning);
 }
-.key-step-card__row.is-single .key-step-card__name {
-  color: var(--color-text-secondary);
-  font-weight: normal;
+.student-stuck-chain__legend .is-red {
+  border-color: var(--color-danger);
+  background: var(--color-danger-subtle);
 }
-.key-step-card__name { font-weight: var(--font-weight-semibold); }
-.key-step-card__stat {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-dense);
+
+.student-stuck-chain__singles.has-chain {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--color-border-default);
 }
-.key-step-card__toggle {
-  margin-top: var(--space-1);
+.student-stuck-chain__toggle,
+.student-stuck-chain__single {
+  width: 100%;
+  min-height: var(--control-height-default);
+  padding: var(--space-2);
   border: 0;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  font-size: var(--font-size-dense);
-}
-.key-step-card__empty { margin: var(--space-1) 0; }
-.key-step-card__evidence-list {
-  display: grid;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
-.key-step-card__single-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  border: 0;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--color-text-primary);
+  text-align: start;
   cursor: pointer;
-  text-align: left;
 }
-.key-step-card__single-head:hover .key-step-card__name { text-decoration: underline; }
+.student-stuck-chain__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-dense);
+}
+.student-stuck-chain__toggle span {
+  margin-inline-start: auto;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.student-stuck-chain__singles ul {
+  margin: 0;
+  padding: 0 0 0 var(--space-3);
+  list-style: none;
+}
+.student-stuck-chain__single {
+  font-size: var(--font-size-dense);
+  overflow-wrap: anywhere;
+}
+.student-stuck-chain__single[aria-pressed="true"] {
+  background: var(--color-bg-selected);
+  color: var(--color-accent-active);
+  font-weight: var(--font-weight-semibold);
+}
+.student-stuck-chain__single:hover { background: var(--color-bg-subtle); }
+.student-stuck-chain__single[aria-pressed="true"]:hover { background: var(--color-bg-selected); }
+.student-stuck-chain__evidence {
+  display: grid;
+  gap: var(--space-3);
+}
+
+@media (max-width: 820px) {
+  .student-stuck-chain {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .student-stuck-chain__navigation {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--color-border-default);
+  }
+  .student-stuck-chain__scroll { overflow: visible; }
+}

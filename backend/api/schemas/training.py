@@ -52,6 +52,7 @@ class TrainingPaperStudentRow(_TrainingModel):
     student_name: str
     class_label: str = ""
     item_count: int = 0
+    estimated_minutes: int | None = Field(default=None, ge=0)
     paper_instance_id: str | None = None
     submission_id: str | None = None
     print: Literal["printed", "failed", "not_printed"] | None = None
@@ -147,14 +148,15 @@ class RecommendationRulesRequest(_TrainingModel):
 
     @model_validator(mode="after")
     def validate_rules(self):
-        if self.purpose == "training" and not 8 <= self.question_count <= 12:
-            raise ValueError("training question_count must be between 8 and 12")
+        if self.purpose == "training" and not 4 <= self.question_count <= 12:
+            raise ValueError("training question_count must be between 4 and 12")
         if self.max_questions_per_skill > self.question_count or self.max_written_questions > self.question_count:
             raise ValueError("paper quotas cannot exceed question_count")
         return self
 
 
 class PersonalizedRecommendationRulesRequest(RecommendationRulesRequest):
+    recent_handout_days: int = Field(default=30, ge=0, strict=True)
     source_years: list[str] = Field(default_factory=list)
     source_exam_types: list[str] = Field(default_factory=list)
     source_paper_ids: list[PositiveInt] = Field(default_factory=list)
@@ -532,6 +534,7 @@ class TrainingEvidenceReference(_TrainingModel):
     full_score: float
     question_score_awarded: float | None = None
     question_full_score: float | None = None
+    combined_group_id: str | None = None
     score_rate: float | None = None
     source_kind: Literal["current_exam", "historical_exam"] = "current_exam"
     assessment: dict[str, Any] = Field(default_factory=dict)
@@ -576,6 +579,9 @@ class TrainingWeakPoint(_TrainingModel):
     logit_mean: float | None = None
     logit_sd: float | None = None
     difficulty_slope: float | None = None
+    reference_difficulty: float | None = None
+    focus_priority: Literal["priority", "stretch"] | None = None
+    reason: str | None = None
 
 
 class TrainingStudentProfile(_TrainingModel):
@@ -649,6 +655,9 @@ class TrainingWeakPointSummary(_TrainingModel):
     tier: Literal["stable", "unsteady", "weak", "insufficient"] = "insufficient"
     observation_count: int = Field(default=0, ge=0)
     full_correct_count: int = Field(default=0, ge=0)
+    reference_difficulty: float | None = None
+    focus_priority: Literal["priority", "stretch"] | None = None
+    reason: str | None = None
     score_sum: float
     full_score_sum: float
     deduction_count: int
@@ -790,6 +799,9 @@ class TrainingOverviewNodeStudent(_TrainingModel):
     recent_trend: str | None = None
     parameter_version: str | None = None
     tier_counts: dict[str, int] = Field(default_factory=dict)
+    reference_difficulty: float | None = None
+    focus_priority: Literal["priority", "stretch"] | None = None
+    reason: str | None = None
     student_id: str
     mastery: float
 
@@ -818,6 +830,8 @@ class TrainingOverviewNode(_TrainingModel):
     chapter_key: str
     section_key: str
     group_mastery: float | None = None
+    reference_difficulty: float | None = Field(default=None, ge=3.0, le=6.0)
+    exam_session_count: int | None = Field(default=None, ge=0)
     tier: str = "insufficient"
     evidence_student_count: int = Field(ge=0)
     distribution: TrainingOverviewDistribution
@@ -875,6 +889,11 @@ class TrainingOverviewStudent(_TrainingModel):
     )
 
 
+class TrainingOverviewPriorityCounts(_TrainingModel):
+    weak: int = Field(ge=0)
+    unsteady: int = Field(ge=0)
+
+
 class TrainingOverviewSummary(_TrainingModel):
     target_count: int = Field(default=0, ge=0)
     student_count: int = Field(ge=0)
@@ -887,6 +906,7 @@ class TrainingOverviewSummary(_TrainingModel):
     weak_skill_count: int = Field(ge=0)
     type_count: int = Field(default=0, ge=0)
     weak_type_count: int = Field(default=0, ge=0)
+    priority_counts_by_target: dict[str, TrainingOverviewPriorityCounts] = Field(default_factory=dict)
 
 
 class TrainingOverviewAssociation(_TrainingModel):

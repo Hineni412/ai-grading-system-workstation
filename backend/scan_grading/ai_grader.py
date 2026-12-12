@@ -48,16 +48,21 @@ def _without_legacy_knowledge_fields(value: Any) -> Any:
 
 
 def _normalize_question_tag_context(
-    raw: Mapping[str, Mapping[str, Sequence[str]]] | None,
-) -> dict[str, dict[str, list[str]]]:
-    result: dict[str, dict[str, list[str]]] = {}
+    raw: Mapping[str, Mapping[str, Sequence[Any]]] | None,
+) -> dict[str, dict[str, list[Any]]]:
+    result: dict[str, dict[str, list[Any]]] = {}
     for raw_question_id, raw_tags in (raw or {}).items():
         question_id = str(raw_question_id or "").strip()
         if not question_id or not isinstance(raw_tags, Mapping):
             continue
-        tags: dict[str, list[str]] = {}
+        tags: dict[str, list[Any]] = {}
         for raw_tag_type, raw_values in raw_tags.items():
             tag_type = str(raw_tag_type or "").strip()
+            if tag_type == "standard_causes":
+                rows = [dict(row) for row in raw_values or [] if isinstance(row, Mapping) and row.get("id")]
+                if rows:
+                    tags[tag_type] = rows[:5]
+                continue
             if tag_type not in _QUESTION_TAG_CONTEXT_TYPES:
                 continue
             values = [raw_values] if isinstance(raw_values, str) else list(raw_values or [])

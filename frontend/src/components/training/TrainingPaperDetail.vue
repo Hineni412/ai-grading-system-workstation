@@ -4,7 +4,7 @@ import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import StepProgress from '../design-system/StepProgress.vue'
 import type { TrainingPaperDetail, TrainingPaperStudentRow } from '../../api/training'
-import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
+import { estimatedTimeLabel, PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
 
 const props = defineProps<{ detail: TrainingPaperDetail; busy?: boolean }>()
 const emit = defineEmits<{ action: []; viewQuestions: []; dismiss: [] }>()
@@ -27,7 +27,16 @@ const steps = computed(() => {
 })
 const meta = computed(() => {
   const bits = [`${summary.value.created_at.slice(5, 10).replace('-', '月')}日生成`]
-  if (summary.value.question_count != null) bits.push(`每人 ${summary.value.question_count} 题`)
+  const counts = props.detail.students.map(row => row.item_count)
+  const target = summary.value.question_count
+  const questionCounts = []
+  if (counts.length) {
+    const low = Math.min(...counts)
+    const high = Math.max(...counts)
+    questionCounts.push(`实配 ${low === high ? high : `${low}–${high}`} 题`)
+  }
+  if (target != null) questionCounts.push(`目标 ${target} 题`)
+  if (questionCounts.length) bits.push(questionCounts.join(' / '))
   if (summary.value.paper_mode) bits.push(summary.value.paper_mode === 'shared' ? '多人同卷' : '一人一卷')
   return bits.join(' · ')
 })
@@ -38,7 +47,10 @@ const stats = computed(() => {
       ? [`已导出 ${props.detail.handout.exported_at.slice(0, 16).replace('T', ' ')}`, `格式 ${props.detail.handout.format.toUpperCase()}`]
       : [`${summary.value.student_count} 名学生`, '还没有导出']
   }
-  if (summary.value.stage === 'draft' || summary.value.stage === 'to_print') {
+  if (summary.value.stage === 'draft') {
+    return [`${summary.value.student_count} 名学生的草稿`, '等待审核']
+  }
+  if (summary.value.stage === 'to_print') {
     return [`${summary.value.student_count} 名学生的草稿`,
       c.failed_print ? `${c.failed_print} 人打印失败` : '等待打印']
   }
@@ -96,7 +108,10 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
         </thead>
         <tbody>
           <tr v-for="r in shownRows" :key="r.student_id">
-            <td>{{ r.student_name }}</td>
+            <td>
+              {{ r.student_name }}
+              <small v-if="estimatedTimeLabel(r.estimated_minutes)" class="tpd__minutes">{{ estimatedTimeLabel(r.estimated_minutes) }}</small>
+            </td>
             <td>{{ r.class_label }}</td>
             <td v-if="isHandout || isDraftLike">{{ r.item_count }} 题</td>
             <template v-else>
@@ -123,6 +138,7 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
 .tpd { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow: auto; min-width: 0; height: 100%; }
 .tpd__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .tpd__title { font-size: 17px; font-weight: 600; margin: 0; color: var(--color-text-primary); }
+.tpd__minutes { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .tpd__meta { margin: 4px 0 0; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .tpd__actions { display: flex; gap: 8px; flex: none; }
 .tpd__stats { display: flex; flex-wrap: wrap; gap: 18px; padding: 10px 14px; background: var(--color-bg-subtle); border-radius: 8px; }

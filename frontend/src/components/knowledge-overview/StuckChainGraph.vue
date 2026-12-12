@@ -20,21 +20,21 @@ const COL = 192
 const ROW = 62
 const PAD_L = 16
 const PAD_T = 34
+const PAD_B = 8
 
 const props = defineProps<{
   nodes: StuckChainGraphNode[]
   cols: number
-  rows: number
   earlierCols: number
   selectedId: number | null
 }>()
 const emit = defineEmits<{ select: [id: number | null] }>()
 
 const markerId = useId()
-const canvasSize = computed(() => ({
-  width: PAD_L + (props.cols || 1) * COL,
-  height: PAD_T + (props.rows + 1) * ROW,
-}))
+const canvasSize = computed(() => {
+  const lastRow = props.nodes.reduce((last, node) => Math.max(last, node.row), 0)
+  return { width: PAD_L + (props.cols || 1) * COL, height: PAD_T + lastRow * ROW + NODE_H + PAD_B }
+})
 const dividerLeft = computed(() => props.earlierCols > 0 ? PAD_L + props.earlierCols * COL - 12 : null)
 
 function nodeLeft(node: StuckChainGraphNode): number { return PAD_L + node.col * COL }
@@ -88,7 +88,7 @@ const edges = computed(() => {
         <span class="stuck-chain__zone" :style="{ right: `${canvasSize.width - dividerLeft + 6}px` }">之前学期</span>
         <span class="stuck-chain__zone" :style="{ left: `${dividerLeft + 8}px` }">本学期</span>
       </template>
-      <span v-else class="stuck-chain__zone" :style="{ left: `${PAD_L}px` }">本学期 · 这些链路没有连到之前学期</span>
+      <span v-else class="stuck-chain__zone" :style="{ left: `${PAD_L}px` }">本学期</span>
       <button
         v-for="node in nodes"
         :key="node.id"

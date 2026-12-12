@@ -13,6 +13,7 @@ from backend.schema_contracts import (
     CurrentSchemaContract,
     current_schema_contract_path,
     load_current_schema_contract,
+    matches_current_schema_contract,
     schema_signature_document,
 )
 from update_tools.migrate_db import MigrationFile, run_migrations
@@ -389,10 +390,12 @@ def _inspect_schema_connection(
             if str(row[1] or "").strip() != checksum:
                 raise SchemaVersionError(f"recorded migration checksum does not match: {name}")
         try:
-            actual = schema_signature_document(database, connection=connection)
+            matches_contract = matches_current_schema_contract(
+                target, database, contract, connection=connection,
+            )
         except (sqlite3.DatabaseError, OSError) as exc:
             raise SchemaVersionError("database schema cannot be inspected") from exc
-        if actual != contract.signature:
+        if not matches_contract:
             raise SchemaVersionError("database schema differs from the current schema contract")
         return SchemaGateResult(target, applied[-1], applied)
     migrations = tuple(MigrationFile.from_path(path) for path in _manifest_files(migration_root))

@@ -15,7 +15,7 @@ const targetLabel = computed(() => typeMode.value ? '题型' : '训练目标')
 const evidenceCount = computed(() => targets.value.filter(node => node.evidence_student_count > 0).length)
 const attention = computed(() => targets.value
   .filter(node => node.distribution.weak + node.distribution.unsteady > 0)
-  .sort(compareFocusNodes))
+  .sort((left, right) => compareFocusNodes(left, right, props.overview?.summary.priority_counts_by_target)))
 const scopeLabel = computed(() => props.scope === 'all' ? '全部学生' : /^\d+$/.test(props.scope) ? `${props.scope} 班` : props.scope)
 </script>
 <template>
@@ -43,7 +43,7 @@ const scopeLabel = computed(() => props.scope === 'all' ? '全部学生' : /^\d+
       <p v-else-if="!evidenceCount" class="workbench-insight-empty">本册 {{ targets.length }} 项{{ targetLabel }}在当前范围还没有可用作答证据。</p>
       <p v-else-if="!attention.length" class="workbench-insight-empty">已有证据的{{ targetLabel }}暂无明显薄弱或还不稳</p>
       <template v-else>
-        <p class="workbench-insight-caption">优先关注</p>
+        <p class="workbench-insight-caption">优先讲评</p>
         <button v-for="(node, index) in attention.slice(0, 3)" :key="node.knowledge_key" type="button"
           class="workbench-target" :data-knowledge="node.knowledge_key"
           :aria-label="`查看${shortNodeName(node)}学情`"

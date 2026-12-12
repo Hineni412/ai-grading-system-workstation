@@ -25,6 +25,7 @@ from integration.data_generation import data_version_token
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.link_storage import delete_own_links, insert_own_links
 from question_bank.solution_evidence.part_assessments import reading
+from question_bank.solution_evidence.point_continuity import decision_rows
 
 LINK_JOB_KIND = "link_job"
 MIGRATED_KIND = "migrated_from_embedded"
@@ -50,18 +51,9 @@ def constrain_skill_links(links: Sequence[Mapping[str, Any]], *, objective: bool
 
 
 def reviewed_skill_points(connection, question_ids) -> dict[str, dict[str, str]]:
-    """Teacher decisions are bound to evidence versions, not vocabulary releases."""
-    ids = sorted(set(int(qid) for qid in question_ids))
+    """A teacher decision follows unchanged work, including explicit withdrawals."""
     result: dict[str, dict[str, str]] = {}
-    if not ids:
-        return result
-    for row in connection.execute(
-            "SELECT tag_value FROM question_tags WHERE tag_type='tag_status' "
-            "AND question_id IN (SELECT value FROM json_each(?)) "
-            "AND json_valid(tag_value)=1 "
-            "AND json_extract(tag_value,'$.status')='skill_requirement_review' ORDER BY id",
-            (json.dumps(ids),)):
-        record = json.loads(row[0])
+    for _, record in decision_rows(connection, question_ids, 'skill_requirement_review'):
         version = str(record.get('evidence_version_id') or '')
         if not version or record.get('review_source') != 'teacher':
             continue

@@ -2459,15 +2459,6 @@ details[open] > summary > .qb-caret, details[open] > summary > .qb-switcher-care
 .qb-ledger .qb-pagination button { height: var(--control-height-small); min-height: var(--control-height-small); padding: 0 11px; font-size: var(--font-size-caption); border: 1px solid var(--color-border-default); border-radius: 7px; }
 .qb-inline-card { padding: 0; container-type: inline-size; overflow: visible; border-radius: var(--radius-panel); box-shadow: none; background: var(--card); }
 .qb-inline-card::before { display: none; }
-.qb-inline-card.is-entrance::before {
-  display: block;
-  inset-block: var(--space-2);
-  height: auto;
-  border-radius: var(--radius-tag);
-  background: var(--color-accent);
-  pointer-events: none;
-  z-index: 7;
-}
 .qb-inline-card.is-in-basket { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent-subtle) 36%, var(--card)); }
 .qb-inline-card.is-expanded { border-color: var(--color-accent); box-shadow: none; }
 .qb-inline-card__heading { display: flex; align-items: center; gap: 9px; padding: 14px 16px 0; min-height: 0; background: transparent; border-radius: var(--radius-panel) var(--radius-panel) 0 0; }

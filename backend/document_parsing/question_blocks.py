@@ -410,7 +410,10 @@ def _parse_inline_segment(
     return block
 
 
-_EACH_QUESTION_SCORE = re.compile(r"每\s*(?:小|道)?\s*题\s*(?:为|计)?\s*(\d+(?:\.\d+)?)\s*分")
+_EACH_QUESTION_SCORE = re.compile(
+    r"每\s*(?:小|道)?\s*题\s*(?:为|计)?\s*(\d+(?:\.\d+)?)\s*分"
+    r"|(?<!\d)(\d+(?:\.\d+)?)\s*分\s*一\s*(?:小|道)?\s*题"
+)
 _ITEM_SCORE = re.compile(
     r"^(?:\d+\s*[.．、]\s*)?(?:(?:计算|化简|证明|作图|解方程|解答)\s*[：:]?\s*)?"
     r"(?:[（(【]\s*|(?=本[小道]?题))"
@@ -464,7 +467,7 @@ def _question_type_hints_from_section_headings(
         if number is None and in_heading:
             score = _EACH_QUESTION_SCORE.search(value)
             if score:
-                current_score = score[1]
+                current_score = score[1] or score[2]
         if heading_type is not None:
             continue
         if number is not None:

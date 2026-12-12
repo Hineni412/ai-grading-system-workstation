@@ -53,7 +53,6 @@ const selectedStudents = computed(() => (selected.value?.students ?? [])
     <StuckChainGraph
       :nodes="graphNodes"
       :cols="chains.cols"
-      :rows="chains.rows"
       :earlier-cols="chains.earlier_cols"
       :selected-id="selectedId"
       @select="selectedId = $event"

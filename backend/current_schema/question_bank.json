@@ -4,6 +4,7 @@
     "CREATE TABLE authoring_reviews (\n    review_id          TEXT PRIMARY KEY,\n    work_id            TEXT NOT NULL REFERENCES authoring_works(work_id),\n    version_no         INTEGER NOT NULL,\n    status             TEXT NOT NULL\n        CHECK (status IN ('running', 'succeeded', 'failed', 'unknown')),\n    operation_token    TEXT UNIQUE,\n    result_json        TEXT\n        CHECK (result_json IS NULL OR json_valid(result_json)),\n    error_category     TEXT,\n    model_summary_json TEXT\n        CHECK (model_summary_json IS NULL OR json_valid(model_summary_json)),\n    created_at         TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    finished_at        TEXT\n)",
     "CREATE TABLE authoring_work_versions (\n    work_id         TEXT NOT NULL REFERENCES authoring_works(work_id),\n    version_no      INTEGER NOT NULL CHECK (version_no > 0),\n    content_json    TEXT NOT NULL CHECK (json_valid(content_json)),\n    operation_token TEXT UNIQUE,\n    created_at      TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    PRIMARY KEY (work_id, version_no)\n)",
     "CREATE TABLE authoring_works (\n    work_id              TEXT PRIMARY KEY,\n    kind                 TEXT NOT NULL\n        CHECK (kind IN ('decompose', 'adapt')),\n    source_question_id   INTEGER REFERENCES questions(id),\n    source_snapshot_json TEXT NOT NULL CHECK (json_valid(source_snapshot_json)),\n    task_card_json       TEXT NOT NULL DEFAULT '{}'\n        CHECK (json_valid(task_card_json)),\n    title                TEXT NOT NULL DEFAULT '',\n    current_version      INTEGER NOT NULL DEFAULT 0\n        CHECK (current_version >= 0),\n    is_deleted           INTEGER NOT NULL DEFAULT 0\n        CHECK (is_deleted IN (0, 1)),\n    create_token         TEXT UNIQUE,\n    created_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    updated_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))\n)",
+    "CREATE TABLE cause_group_reviews (\n    session_id INTEGER NOT NULL,\n    question_ref TEXT NOT NULL,\n    group_digest TEXT NOT NULL,\n    cause_id TEXT REFERENCES standard_causes(cause_id),\n    decision TEXT NOT NULL CHECK (decision IN ('link', 'reject')),\n    CHECK ((decision = 'link') = (cause_id IS NOT NULL)),\n    PRIMARY KEY (session_id, question_ref, group_digest)\n)",
     "CREATE TABLE data_versions (\n    domain  TEXT PRIMARY KEY,\n    version INTEGER NOT NULL DEFAULT 0\n)",
     "CREATE TABLE essay_task_hits (\n    record_id INTEGER NOT NULL REFERENCES essay_task_records(id) ON DELETE CASCADE,\n    term TEXT NOT NULL,\n    whole INTEGER NOT NULL,\n    labels TEXT NOT NULL,\n    PRIMARY KEY(record_id,term)\n)",
     "CREATE TABLE essay_task_records (\n    id INTEGER PRIMARY KEY,\n    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,\n    source_hash TEXT NOT NULL,\n    layout TEXT NOT NULL,\n    parts TEXT NOT NULL,\n    summary TEXT NOT NULL,\n    active INTEGER NOT NULL DEFAULT 1,\n    UNIQUE(question_id, source_hash, layout)\n)",
@@ -72,12 +73,13 @@
     "CREATE TABLE schema_migrations (\n            id          INTEGER PRIMARY KEY AUTOINCREMENT,\n            migration_name TEXT NOT NULL UNIQUE,\n            applied_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            checksum    TEXT,\n            success     INTEGER NOT NULL DEFAULT 1\n        )",
     "CREATE TABLE semester_assembly_cause_questions (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    status TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, question_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
     "CREATE TABLE semester_assembly_cause_students (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id),\n    FOREIGN KEY (volume_id, session_id, question_id)\n        REFERENCES semester_assembly_cause_questions(volume_id, session_id, question_id) ON DELETE CASCADE\n)",
-    "CREATE TABLE semester_assembly_error_records (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    student_id TEXT NOT NULL,\n    question_id TEXT NOT NULL,\n    record_order INTEGER NOT NULL,\n    kind TEXT,\n    category TEXT,\n    pattern TEXT,\n    pattern_status TEXT,\n    step_id TEXT,\n    step_ids_json TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id, record_order),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
+    "CREATE TABLE semester_assembly_error_records (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    student_id TEXT NOT NULL,\n    question_id TEXT NOT NULL,\n    record_order INTEGER NOT NULL,\n    kind TEXT,\n    category TEXT,\n    pattern TEXT,\n    pattern_status TEXT,\n    step_id TEXT,\n    step_ids_json TEXT NOT NULL, standard_cause_id TEXT,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id, record_order),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_publications (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    profile_blob BLOB NOT NULL,\n    overview_blob BLOB NOT NULL,\n    published_at TEXT NOT NULL DEFAULT (datetime('now'))\n, fit_inputs_blob BLOB, value_contexts_blob BLOB, assembly_ready INTEGER NOT NULL DEFAULT 0, student_source TEXT, scope_revision TEXT)",
     "CREATE TABLE semester_mastery_responses (\n    volume_id TEXT NOT NULL,\n    request_key TEXT NOT NULL,\n    validity TEXT NOT NULL,\n    content BLOB NOT NULL,\n    PRIMARY KEY (volume_id, request_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_students (\n    volume_id TEXT NOT NULL,\n    view_kind TEXT NOT NULL CHECK (view_kind IN ('diagnosis', 'overview')),\n    student_id TEXT NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, view_kind, student_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE semester_mastery_updates (\n    volume_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    natural_week INTEGER NOT NULL,\n    parameter_version TEXT NOT NULL,\n    requested_at TEXT NOT NULL DEFAULT (datetime('now'))\n, observed_revision TEXT NOT NULL DEFAULT '')",
     "CREATE TABLE semester_mastery_values (\n    volume_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    stable_key TEXT NOT NULL,\n    observation_count INTEGER NOT NULL,\n    result_blob BLOB NOT NULL,\n    PRIMARY KEY (volume_id, student_id, stable_key),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id)\n        ON DELETE CASCADE\n)",
+    "CREATE TABLE standard_causes (\n    cause_id TEXT PRIMARY KEY NOT NULL,\n    category TEXT NOT NULL,\n    name TEXT NOT NULL,\n    definition TEXT NOT NULL,\n    exclusions TEXT NOT NULL DEFAULT '',\n    aliases_json TEXT NOT NULL CHECK (json_type(aliases_json) = 'array'),\n    targets_json TEXT NOT NULL CHECK (json_type(targets_json) = 'array'),\n    UNIQUE (category, name)\n)",
     "CREATE TABLE taxonomy_review_applications (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    operation_id TEXT NOT NULL,\n    proposal_id TEXT NOT NULL,\n    question_id INTEGER NOT NULL,\n    question_tag_id INTEGER,\n    tag_type TEXT NOT NULL,\n    tag_value TEXT NOT NULL,\n    preexisting INTEGER NOT NULL DEFAULT 0 CHECK (preexisting IN (0, 1)),\n    before_revision TEXT,\n    after_revision TEXT,\n    write_status TEXT NOT NULL,\n    undo_status TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    UNIQUE(operation_id, proposal_id, question_id, tag_type, tag_value),\n    FOREIGN KEY(question_id) REFERENCES questions(id),\n    FOREIGN KEY(question_tag_id) REFERENCES question_tags(id) ON DELETE SET NULL\n)",
     "CREATE TABLE training_assessment_attempts (\n    attempt_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),\n    operation_token TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    status TEXT NOT NULL\n        CHECK (status IN ('pending', 'running', 'succeeded', 'failed',\n                          'cancelled')),\n    request_count INTEGER NOT NULL DEFAULT 0\n        CHECK (request_count IN (0, 1)),\n    error_code TEXT,\n    model_name TEXT,\n    prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),\n    completion_tokens INTEGER NOT NULL DEFAULT 0\n        CHECK (completion_tokens >= 0),\n    total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),\n    latency_ms INTEGER NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),\n    started_at TEXT,\n    finished_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(attempt_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(request_fingerprint) = 64),\n    UNIQUE(run_id, attempt_number),\n    UNIQUE(operation_token),\n    FOREIGN KEY(run_id) REFERENCES training_assessment_runs(run_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE \"training_assessment_events\" (\n    event_id TEXT PRIMARY KEY,\n    run_id TEXT NOT NULL,\n    operation_token TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('review_point', 'retry', 'pause', 'resume',\n                              'cancel', 'recover', 'manual_start')),\n    actor_ref TEXT NOT NULL CHECK (TRIM(actor_ref) <> ''),\n    from_review_revision INTEGER NOT NULL\n        CHECK (from_review_revision >= 1),\n    to_review_revision INTEGER NOT NULL\n        CHECK (to_review_revision >= from_review_revision),\n    detail_json TEXT NOT NULL DEFAULT '{}',\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(event_id) = 64),\n    CHECK (length(operation_token) = 32),\n    CHECK (length(request_fingerprint) = 64),\n    CHECK (json_valid(detail_json)),\n    UNIQUE(operation_token),\n    FOREIGN KEY(run_id) REFERENCES training_assessment_runs(run_id)\n        ON DELETE CASCADE\n)",
@@ -134,6 +136,9 @@
     "CREATE TRIGGER dv_authoring_works_del AFTER DELETE ON authoring_works FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_authoring_works_ins AFTER INSERT ON authoring_works FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_authoring_works_upd AFTER UPDATE ON authoring_works FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_cause_group_reviews_del AFTER DELETE ON cause_group_reviews FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_cause_group_reviews_ins AFTER INSERT ON cause_group_reviews FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_cause_group_reviews_upd AFTER UPDATE ON cause_group_reviews FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_evidence_link_release_sources_del AFTER DELETE ON evidence_link_release_sources BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='materials';\nEND",
     "CREATE TRIGGER dv_evidence_link_release_sources_ins AFTER INSERT ON evidence_link_release_sources BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='materials';\nEND",
     "CREATE TRIGGER dv_evidence_link_release_sources_upd AFTER UPDATE ON evidence_link_release_sources BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='materials';\nEND",
@@ -290,6 +295,9 @@
     "CREATE TRIGGER dv_questions_del AFTER DELETE ON questions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_questions_ins AFTER INSERT ON questions FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_questions_upd AFTER UPDATE ON questions FOR EACH ROW\nWHEN OLD.\"id\" IS NOT NEW.\"id\"\n    OR OLD.\"paper_id\" IS NOT NEW.\"paper_id\"\n    OR OLD.\"question_number\" IS NOT NEW.\"question_number\"\n    OR OLD.\"question_type\" IS NOT NEW.\"question_type\"\n    OR OLD.\"question_text\" IS NOT NEW.\"question_text\"\n    OR OLD.\"answer_text\" IS NOT NEW.\"answer_text\"\n    OR OLD.\"source_file\" IS NOT NEW.\"source_file\"\n    OR OLD.\"page_range\" IS NOT NEW.\"page_range\"\n    OR OLD.\"image_paths\" IS NOT NEW.\"image_paths\"\n    OR OLD.\"difficulty\" IS NOT NEW.\"difficulty\"\n    OR OLD.\"typicality\" IS NOT NEW.\"typicality\"\n    OR OLD.\"reason\" IS NOT NEW.\"reason\"\n    OR OLD.\"needs_review\" IS NOT NEW.\"needs_review\"\n    OR OLD.\"has_images\" IS NOT NEW.\"has_images\"\n    OR OLD.\"needs_image_review\" IS NOT NEW.\"needs_image_review\"\n    OR OLD.\"is_deleted\" IS NOT NEW.\"is_deleted\"\n    OR OLD.\"deleted_at\" IS NOT NEW.\"deleted_at\"\n    OR OLD.\"created_at\" IS NOT NEW.\"created_at\"\n    OR OLD.\"updated_at\" IS NOT NEW.\"updated_at\"\n    OR OLD.\"paper_delete_operation_id\" IS NOT NEW.\"paper_delete_operation_id\"\nBEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_standard_causes_del AFTER DELETE ON standard_causes FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_standard_causes_ins AFTER INSERT ON standard_causes FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
+    "CREATE TRIGGER dv_standard_causes_upd AFTER UPDATE ON standard_causes FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_taxonomy_review_applications_del AFTER DELETE ON taxonomy_review_applications FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_taxonomy_review_applications_ins AFTER INSERT ON taxonomy_review_applications FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
     "CREATE TRIGGER dv_taxonomy_review_applications_upd AFTER UPDATE ON taxonomy_review_applications FOR EACH ROW BEGIN\n    UPDATE data_versions SET version = version + 1 WHERE domain = 'materials';\nEND",
@@ -935,6 +943,10 @@
     [
       "068_paper_delete_cleanup",
       "701a712a7faf0af310e0e8b2c1f4826f"
+    ],
+    [
+      "069_standard_causes",
+      "6987bc09ef94f64b7b10c771e7b14dee"
     ]
   ],
   "schema": {
@@ -1568,6 +1580,21 @@
         "trigger",
         "dv_authoring_works_upd",
         "create trigger dv_authoring_works_upd after update on authoring_works for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+      ],
+      [
+        "trigger",
+        "dv_cause_group_reviews_del",
+        "create trigger dv_cause_group_reviews_del after delete on cause_group_reviews for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+      ],
+      [
+        "trigger",
+        "dv_cause_group_reviews_ins",
+        "create trigger dv_cause_group_reviews_ins after insert on cause_group_reviews for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+      ],
+      [
+        "trigger",
+        "dv_cause_group_reviews_upd",
+        "create trigger dv_cause_group_reviews_upd after update on cause_group_reviews for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
       [
         "trigger",
@@ -2348,6 +2375,21 @@
         "trigger",
         "dv_questions_upd",
         "create trigger dv_questions_upd after update on questions for each row when old.\"id\" is not new.\"id\" or old.\"paper_id\" is not new.\"paper_id\" or old.\"question_number\" is not new.\"question_number\" or old.\"question_type\" is not new.\"question_type\" or old.\"question_text\" is not new.\"question_text\" or old.\"answer_text\" is not new.\"answer_text\" or old.\"source_file\" is not new.\"source_file\" or old.\"page_range\" is not new.\"page_range\" or old.\"image_paths\" is not new.\"image_paths\" or old.\"difficulty\" is not new.\"difficulty\" or old.\"typicality\" is not new.\"typicality\" or old.\"reason\" is not new.\"reason\" or old.\"needs_review\" is not new.\"needs_review\" or old.\"has_images\" is not new.\"has_images\" or old.\"needs_image_review\" is not new.\"needs_image_review\" or old.\"is_deleted\" is not new.\"is_deleted\" or old.\"deleted_at\" is not new.\"deleted_at\" or old.\"created_at\" is not new.\"created_at\" or old.\"updated_at\" is not new.\"updated_at\" or old.\"paper_delete_operation_id\" is not new.\"paper_delete_operation_id\" begin update data_versions set version = version + 1 where domain = 'materials'; end"
+      ],
+      [
+        "trigger",
+        "dv_standard_causes_del",
+        "create trigger dv_standard_causes_del after delete on standard_causes for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+      ],
+      [
+        "trigger",
+        "dv_standard_causes_ins",
+        "create trigger dv_standard_causes_ins after insert on standard_causes for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
+      ],
+      [
+        "trigger",
+        "dv_standard_causes_upd",
+        "create trigger dv_standard_causes_upd after update on standard_causes for each row begin update data_versions set version = version + 1 where domain = 'materials'; end"
       ],
       [
         "trigger",
@@ -3962,6 +4004,68 @@
           [
             [
               "work_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "cause_group_reviews": {
+        "checks": [
+          "(decision = 'link') = (cause_id is not null)",
+          "decision in ('link', 'reject')"
+        ],
+        "columns": {
+          "cause_id": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "decision": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "group_digest": [
+            "text",
+            1,
+            "none",
+            3,
+            0
+          ],
+          "question_ref": [
+            "text",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "session_id": [
+            "integer",
+            1,
+            "none",
+            1,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "standard_causes",
+            "cause_id",
+            "cause_id",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "session_id",
+              "question_ref",
+              "group_digest"
             ],
             0
           ]
@@ -10677,6 +10781,13 @@
             2,
             0
           ],
+          "standard_cause_id": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
           "step_id": [
             "text",
             0,
@@ -11041,6 +11152,79 @@
               "volume_id",
               "student_id",
               "stable_key"
+            ],
+            0
+          ]
+        ]
+      },
+      "standard_causes": {
+        "checks": [
+          "json_type(aliases_json) = 'array'",
+          "json_type(targets_json) = 'array'"
+        ],
+        "columns": {
+          "aliases_json": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "category": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "cause_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "definition": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "exclusions": [
+            "text",
+            1,
+            "''",
+            0,
+            0
+          ],
+          "name": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "targets_json": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [],
+        "unique_constraints": [
+          [
+            [
+              "category",
+              "name"
+            ],
+            0
+          ],
+          [
+            [
+              "cause_id"
             ],
             0
           ]

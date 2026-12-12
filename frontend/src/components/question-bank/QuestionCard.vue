@@ -98,10 +98,10 @@ watch(expanded, async (value, wasExpanded) => {
 </script>
 
 <template>
-  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'is-entrance': entrance }">
+  <Card :id="`qb-question-${question.id}`" role="article" size="small" :body-style="{ padding: '0' }" class="qb-question-card qb-inline-card" :class="{ 'is-expanded': expanded, 'is-current': expanded, 'is-in-basket': inBasket, 'entrance-question-card': entrance }">
     <header v-if="!compact || entrance" class="qb-inline-card__heading">
       <h3 class="qb-inline-card__title" tabindex="-1">
-        <span v-if="entrance" class="qb-inline-card__entrance">中考真题</span>
+        <span v-if="entrance" class="entrance-question-source">中考真题</span>
         <strong v-if="!compact">第 {{ question.question_number || question.id }} 题</strong>
         <span v-if="!compact && !paperMode" class="qb-inline-card__source" :title="question.paper_title || undefined">{{ question.paper_title || '未命名试卷' }}</span>
         <span v-if="!compact && !paperMode && question.labels?.primary_type" class="qb-dim-tag is-main" :title="`主题型：${question.labels.primary_type.label}`">{{ typeLabel(question.labels.primary_type.label) }}</span>
@@ -173,15 +173,5 @@ watch(expanded, async (value, wasExpanded) => {
 </template>
 
 <style scoped>
-.qb-inline-card__entrance {
-  flex: none;
-  color: var(--color-accent-active);
-  font-weight: var(--font-weight-semibold);
-  white-space: nowrap;
-}
-.qb-inline-card__entrance + strong {
-  border-inline-start: 1px solid var(--color-border-default);
-  padding-inline-start: var(--space-2);
-}
 .qb-inline-card__title .is-main { max-inline-size: 55%; overflow: hidden; text-overflow: ellipsis; }
 </style>

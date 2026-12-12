@@ -7,6 +7,8 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 import {
   knowledgeLeafLabel,
+  skillLeafLabel,
+  type ManualSkillGap,
   type QuestionBankListItem,
   type EssayTask,
   type QuestionSolutionEvidenceResponse,
@@ -14,7 +16,8 @@ import {
   questionTypeWithSubtype,
   type QuestionErrorPattern,
 } from '../../api/question-bank'
-import { questionBankCriteriaApi, type TrainingCriterionWorkspace } from '../../api/question-bank-criteria'
+import type { TrainingCriterionWorkspace } from '../../api/question-bank-criteria'
+import { ApiError } from '../../api/errors'
 import { CAUSE_CATEGORIES } from '../../api/class-analysis'
 import { useConfirm } from '../../composables/useConfirm'
 import { useQuestionBankStore } from '../../stores/question-bank'
@@ -26,13 +29,14 @@ import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 import QuestionInsights from './QuestionInsights.vue'
 import TrainingCriterionReview from './TrainingCriterionReview.vue'
+import type { ManualSkillReview, TodoKind } from './repair-workflow'
 
 const props = defineProps<{
-  question: QuestionBankListItem
+  question: QuestionBankListItem | null
   inlineDetails?: boolean
-  task?: { kind: 'criteria' | 'source' | 'no_link' | 'pool'; title: string; reason: string }
+  task?: { kind: TodoKind; title: string; reason: string; skillReview?: ManualSkillReview }
 }>()
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{ saved: [id: number, skill?: string]; reload: [] }>()
 const store = useQuestionBankStore()
 const { confirm } = useConfirm()
 const evidence = ref<QuestionSolutionEvidenceResponse | null>(null)
@@ -42,10 +46,10 @@ const editing = ref(false)
 const review = ref<InstanceType<typeof TrainingCriterionReview> | null>(null)
 let controller = new AbortController()
 let evidenceRequest: Promise<QuestionSolutionEvidenceResponse>
-let criterionRequest: Promise<TrainingCriterionWorkspace>
 function loadEvidence() { return evidenceRequest }
-function loadCriterion() { return criterionRequest }
-watch([() => store.selectedQuestionId, () => Boolean(props.task)], ([id, isReviewTask]) => {
+// Start both reads together, including when the current question is reloaded.
+watch([() => store.selectedQuestionId, () => store.detailState], ([id, state], [previous]) => {
+  if (id && id === previous && state !== 'loading') return
   controller.abort()
   controller = new AbortController()
   evidence.value = null
@@ -57,9 +61,6 @@ watch([() => store.selectedQuestionId, () => Boolean(props.task)], ([id, isRevie
   evidenceRequest = questionBankApi.getSolutionEvidence(id, signal)
   void evidenceRequest.then((value) => { if (!signal.aborted) evidence.value = value })
     .catch(() => { if (!signal.aborted) evidenceError.value = '判定点关联暂时无法读取，请重新打开题目。' })
-  if (!isReviewTask) return
-  criterionRequest = questionBankCriteriaApi.getWorkspace(id, signal)
-  void criterionRequest.then((value) => { if (!signal.aborted) criterion.value = value }).catch(() => {})
 }, { immediate: true })
 onBeforeUnmount(() => controller.abort())
 const points = computed(() => evidence.value?.available ? evidence.value.evidence?.parts.flatMap((part) => part.evidence_points) ?? [] : [])
@@ -106,6 +107,72 @@ const tagRows = computed(() => {
   return rows
 })
 const pointsSection = ref<HTMLElement | null>(null)
+const skillReview = computed(() => props.task?.skillReview)
+const skillGaps = computed(() => {
+  const task = skillReview.value
+  const response = evidence.value
+  if (!task || !response?.available || response.evidence_version_id !== task.version) return []
+  return task.gaps.filter(gap => {
+    const part = response.evidence?.parts[gap.part_number - 1]
+    return part?.part_id === gap.part_id && part.evidence_points[gap.point_number - 1]?.evidence_point_id === gap.point_id
+  })
+})
+function gapAt(partId: string, pointId: string) {
+  return skillGaps.value.find(gap => gap.part_id === partId && gap.point_id === pointId)
+}
+const selectedSkills = ref<Record<string, string>>({})
+const savingSkill = ref('')
+const skillError = ref('')
+const skillOptions = computed(() => {
+  const used = new Set(Object.values(evidence.value?.point_labels ?? {}).flatMap(row => row.skills))
+  return (skillReview.value?.catalog.options ?? []).map(({ key, label }) => {
+    const name = skillLeafLabel(label)
+    const chapter = label.split(/[｜|/]/).slice(0, -1).join(' · ')
+    return { value: key, label: chapter ? `${name} · ${chapter}` : name, used: used.has(name) }
+  }).sort((a, b) => Number(b.used) - Number(a.used))
+})
+const gapIndex = ref(0)
+const gapTitle = computed(() => {
+  const gap = skillGaps.value[gapIndex.value]
+  if (!gap || skillGaps.value.length < 2) return props.task?.reason
+  return `第 ${gap.part_number} 问第 ${gap.point_number} 个判定点缺少关键步骤（${gapIndex.value + 1} / ${skillGaps.value.length}）`
+})
+function locateGap(index: number) {
+  const rows = pointsSection.value?.querySelectorAll<HTMLElement>('.qb-skill-gap')
+  if (!rows?.length) return
+  gapIndex.value = index % rows.length
+  const row = rows[gapIndex.value]
+  const pane = row?.closest<HTMLElement>('.qb-todo-pane')
+  if (!row || !pane) return
+  const top = pane.querySelector('.qb-task-bar')?.clientHeight ?? 0
+  pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - top - 23
+}
+watch(() => skillGaps.value.map(g => g.point_id).join(','), async ids => {
+  selectedSkills.value = {}
+  savingSkill.value = ''
+  skillError.value = ''
+  if (ids) { await nextTick(); locateGap(0) }
+})
+async function saveSkill(gap?: ManualSkillGap) {
+  const task = skillReview.value
+  const question = store.detail
+  const key = gap && selectedSkills.value[gap.point_id]
+  if (!question || question.id !== props.question?.id || !gap || !task || !key || savingSkill.value) return
+  savingSkill.value = gap.point_id
+  skillError.value = ''
+  try {
+    await questionBankApi.fillSkillLink(question.id, question.revision, task.version, task.catalog.release_id, gap, key)
+    const label = task.catalog.options.find(option => option.key === key)?.label
+    emit('saved', question.id, label ? skillLeafLabel(label) : '关键步骤')
+  } catch (cause) {
+    savingSkill.value = ''
+    skillError.value = cause instanceof ApiError && cause.status === 409
+      ? '题目或词表已更新，请重新读取后核对。'
+      : cause instanceof ApiError && cause.status === 422
+        ? '此关键步骤已不可用，请重新读取后选择。'
+        : '暂时无法确认保存结果，请重新读取后核对。'
+  }
+}
 async function openPointsEditor() {
   editing.value = true
   await nextTick()
@@ -133,8 +200,15 @@ async function saveAnnotation() {
   const saved = await review.value?.saveDraft()
   if (saved) finishAnnotation()
 }
-function finishAnnotation() { editing.value = false; emit('saved') }
-function cancelAnnotation() { review.value?.cancelDraft(); editing.value = false }
+function finishAnnotation() {
+  editing.value = false
+  if (props.question) emit('saved', props.question.id)
+}
+async function cancelAnnotation() {
+  review.value?.cancelDraft()
+  editing.value = false
+  if (skillReview.value) { await nextTick(); locateGap(gapIndex.value) }
+}
 
 const patternEdit = ref<QuestionErrorPattern | null>(null)
 const patternName = ref('')
@@ -266,9 +340,24 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
   <div class="qb-annotation" :class="{ 'qb-annotation--inline': inlineDetails, 'is-editing': editing || patternEdit }">
     <p v-if="store.detailState === 'loading'" role="status">正在打开题目详情…</p>
     <div v-else-if="store.detailState === 'error'" role="alert">{{ store.detailError }} <AppButton variant="ghost" size="small" @click="store.selectQuestion(store.selectedQuestionId)">重新打开</AppButton></div>
-    <template v-else-if="store.detail">
+    <template v-else-if="store.detail && question">
       <div class="qb-expanded-body">
-        <div v-if="task" class="qb-task-bar" :data-kind="task.kind">
+        <div v-if="task && skillReview" class="qb-task-bar qb-skill-task" :data-kind="task.kind">
+          <div class="qb-task-bar__copy">
+            <strong>{{ gapTitle }}</strong>
+            <p v-if="editing">修改判定点不会补上关键步骤。返回缺项后可选择并保存关联。</p>
+            <p v-else-if="skillError" role="alert">{{ skillError }}</p>
+            <p v-else-if="evidence && !skillGaps.length" role="alert">判定点已变化，请重新读取题目。</p>
+            <p v-else>在标出的判定点下选择并保存。没有合适的可以先跳过，不影响考试成绩。</p>
+          </div>
+          <AppButton v-if="editing" variant="secondary" size="small" @click="cancelAnnotation">返回缺项</AppButton>
+          <AppButton v-else-if="skillError || evidenceError || (evidence && !skillGaps.length)"
+            variant="secondary" size="small" @click="emit('reload')">重新读取</AppButton>
+          <AppButton v-else variant="secondary" size="small" :disabled="!skillGaps.length" @click="locateGap(gapIndex + 1)">
+            {{ skillGaps.length > 1 ? '下一处缺项' : '定位缺项' }}
+          </AppButton>
+        </div>
+        <div v-else-if="task" class="qb-task-bar" :data-kind="task.kind">
           <div class="qb-task-bar__copy">
             <strong>{{ task.title }}</strong>
             <p>{{ taskReason }}</p>
@@ -297,13 +386,15 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
               <header class="qb-section-heading">
                 <h3>判定点 <small v-if="points.length">{{ points.length }} 个</small></h3>
                 <AppButton v-if="editing" variant="ghost" size="small" @click="cancelAnnotation">取消编辑</AppButton>
+                <AppButton v-else-if="skillReview" variant="ghost" size="small" :disabled="!!savingSkill" @click="openPointsEditor">修改判定点</AppButton>
               </header>
               <p v-if="editing" class="qb-help">修改不会改写已有考试成绩与报告</p>
               <FeedbackBanner v-if="evidenceError" role="alert" tone="error" :description="evidenceError" />
               <p v-else-if="!points.length" class="qb-help">{{ historicalEvidenceNote || '尚无可用判定点。' }}</p>
               <template v-for="part in evidence?.available ? evidence.evidence?.parts ?? [] : []" :key="part.part_id">
               <p v-show="!editing" class="qb-part-heading">{{ part.label || part.part_id }} · {{ responseModeLabels[part.response_mode] }} · 小问难度 {{ partDifficulty(part.part_id) }} <StatusBadge v-if="partCorrectionNote(part.part_id)" tone="warning" label="已校正" :title="partCorrectionNote(part.part_id)" /></p>
-              <div v-for="(point, index) in part.evidence_points" v-show="!editing" :key="point.evidence_point_id" class="qb-evidence-row">
+              <div v-for="(point, index) in part.evidence_points" v-show="!editing" :key="point.evidence_point_id"
+                class="qb-evidence-row" :class="{ 'qb-skill-gap': gapAt(part.part_id, point.evidence_point_id) }">
                 <span>{{ index + 1 }}</span>
                 <div>
                   <div class="qb-point-title">
@@ -315,6 +406,15 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                   </div>
                   <p v-if="point.observable_evidence !== point.target"><QuestionHtmlBlock :text="point.observable_evidence" inline wrap typeset-text /></p>
                   <p v-if="point.answer_kind === 'conditions'" class="qb-help">按条件判对，参考答案只是示例。</p>
+                  <div v-if="gapAt(part.part_id, point.evidence_point_id)" class="qb-skill-fill">
+                    <span>关键步骤</span>
+                    <TSelect v-select-input v-model="selectedSkills[point.evidence_point_id]" aria-label="选择关键步骤"
+                      :options="skillOptions" :scroll="{ type: 'virtual', rowHeight: 36, threshold: 60 }"
+                      filterable clearable placeholder="输入关键词或选择已有步骤" :disabled="!!savingSkill" />
+                    <AppButton variant="primary" size="small" :disabled="!!savingSkill || !selectedSkills[point.evidence_point_id]"
+                      :loading="savingSkill === point.evidence_point_id" loading-label="正在保存"
+                      @click="saveSkill(gapAt(part.part_id, point.evidence_point_id))">保存关联</AppButton>
+                  </div>
                   <div v-if="pointLabels[point.evidence_point_id]?.skills.length" class="qb-tagpanel__row qb-point-links">
                     <span class="qb-tagpanel__label">关键步骤</span>
                     <div class="qb-tagpanel__values">
@@ -325,8 +425,9 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                 </div>
               </div>
               </template>
-              <div v-if="task && store.selectedQuestionId" v-show="editing">
-                <TrainingCriterionReview ref="review" :question-id="store.selectedQuestionId" :skill-labels="skillLabels" :loader="loadCriterion" :evidence-loader="loadEvidence" @updated="criterion = $event" @saved="finishAnnotation" />
+              <div v-if="task && store.selectedQuestionId && (editing || task.kind === 'criteria')" v-show="editing">
+                <TrainingCriterionReview ref="review" :question-id="store.selectedQuestionId" :skill-labels="skillLabels" :evidence-loader="loadEvidence"
+                  :save-together="store.saveCriterionReview" @updated="criterion = $event" @saved="finishAnnotation" />
               </div>
             </section>
           </div>
@@ -439,4 +540,10 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
 .qb-task-bar__copy p { margin: 4px 0 0; font-size: var(--font-size-caption); line-height: 1.7; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .qb-task-bar__note { color: var(--color-text-muted); }
 .qb-task-bar__actions { display: flex; flex: none; gap: 8px; }
+.qb-skill-task { align-items: center; padding: 10px 14px; box-shadow: 0 0 0 12px var(--card); }
+.qb-skill-task [role="alert"] { color: var(--color-warning); }
+.qb-evidence-row.qb-skill-gap { border-inline-start: 3px solid var(--color-warning); padding: 10px; background: var(--color-warning-subtle); }
+.qb-skill-fill { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; margin-top: var(--space-2); }
+.qb-skill-fill > span { color: var(--color-warning); font-weight: var(--font-weight-semibold); }
+.qb-skill-fill .app-select { min-width: 0; width: 100%; }
 </style>

@@ -184,7 +184,7 @@ def attach_classroom_evidence(item, *, page, records, diagnosis, themes, label_o
         marks = []
         for step_id, e in evidence[sid].items():
             index, _ = by_step[step_id]
-            brief = str(e.get("brief") or e.get("reason") or "").strip()[:96]
+            brief = str(e.get("brief") or e.get("reason") or "").strip()
             if brief or e.get("box"):
                 marks.append(dict(step=index, box=e.get("box"), brief=brief))
         sample = dict(key=record["key"], label=label_of(sid), score=record["score"], max=record["max"],

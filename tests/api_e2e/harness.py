@@ -193,6 +193,8 @@ class FakeLLM:
 class SyntheticOCR:
     """Fixed recognizer output for synthetic grey pages; matching stays real."""
 
+    name_prefix = ""
+
     def __call__(self, image):
         return [], 0.0
 
@@ -206,12 +208,13 @@ class SyntheticOCR:
         if list(columns) == [0]:
             return [("", 0.0, np.ones((1, 1)))]
         name = "Synthetic Student A" if np.median(image) < 216 else "Synthetic Student B"
-        probabilities = np.full((len(name) * 2 + 1, len(self.characters)), 1e-8)
+        recognized = self.name_prefix + name
+        probabilities = np.full((len(recognized) * 2 + 1, len(self.characters)), 1e-8)
         probabilities[:, 0] = 0.99
-        for index, character in enumerate(name):
+        for index, character in enumerate(recognized):
             probabilities[index * 2 + 1, 0] = 1e-8
             probabilities[index * 2 + 1, self.characters.index(character)] = 0.99
-        return [(name, 0.99, probabilities), ("", 0.0, probabilities)]
+        return [(recognized, 0.99, probabilities), ("", 0.0, probabilities)]
 
 
 def _fake_single_question_payload(question_id: str) -> dict[str, Any]:
@@ -880,6 +883,82 @@ def _inspect_score_export(path: Path) -> dict:
         book.close()
 
 
+def _seed_classroom_round_two(session_id: int) -> None:
+    import base64
+    import os
+    from copy import deepcopy
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    from backend.review_lessons.errors import _card
+    from backend.review_lessons.plan import default_plan
+    from backend.review_lessons.store import LessonStore, new_source_id, write_json_atomic
+
+    paths = build_paths(Path(os.environ["AI_GRADING_WORKTREE_DATA_DIR"]).resolve(), prepared=True)
+    if not os.environ.get("AI_GRADING_REVIEW_ARTIFACTS") or not paths.scan_pdf.is_file():
+        raise RuntimeError("The synthetic browser fixture has not been prepared")
+    store = LessonStore(paths.reports_dir, session_id)
+    draft = store.load()
+    deck = store.source_deck(draft["source_id"])
+    contents = {cid: store.draft_content(draft, cid) for cid in deck["card_order"]}
+    member = next(int(sid) for sid, student in deck["classroom"]["roster"].items()
+                  if student["name"] == "Synthetic Student B")
+    theme = dict(key="test-condition", kind="cause", title="忽略已知条件", student_ids=[member])
+    proof = deck["cards"]["Q1"]
+    first = proof["items"][0]
+    first["label"] = first["parts"][0]["label"] = "1（1）"
+    first["topics"] = [theme]
+    first["answer_html"] = "第一问参考值"
+    first["parts"][0]["steps"][0]["results_html"] = ["第一问独立推导"]
+    first["errors_unplaced"] = [
+        _card("syn-cause", source="整理错因", predicted=False, title="漏写等量依据", count=1,
+              details=["Synthetic Student B 直接列式，未核对给定等式"])
+    ]
+    second = deepcopy(first)
+    second["id"] = "Q1(P2)"
+    second["label"] = second["parts"][0]["label"] = "1（2）"
+    second["answer_html"] = "第二问参考值"
+    second["parts"][0]["steps"][0]["results_html"] = ["第二问独立推导"]
+    proof["items"] = [first, second]
+
+    choice = deck["cards"]["Q6"]
+    choice["kind"] = "choice"
+    objective = choice["items"][0]
+    objective.update(kind="choice", answer_html="C", topics=[theme], distribution={
+        "correct": 1, "total": 2, "answer_html": "C",
+        "groups": [dict(answer="A", answer_html="A", count=1, blank=False, matches_answer=False,
+                        note=dict(category="审题", pattern="把充分条件当成必要条件", explanation="把推理方向倒置"))],
+    })
+    steps = objective["parts"][0]["steps"]
+    if not steps:
+        steps.append(dict(id="syn-choice", part_no=1, prompt_html="", hint_html="", task_html="",
+                          title="", counts=None, keys=[], errors=[], evidence_point_ids=[]))
+    steps[0]["results_html"] = ["由已知条件逐项验证"]
+
+    with Image.new("RGB", (960, 1440), "white") as image:
+        ImageDraw.Draw(image).polygon([(110, 970), (515, 180), (830, 970)], outline="#234b95", width=7)
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG")
+    contents["Q1"]["stem_html"] = ('<p style="font-size:11px">合成大屏题干</p>'
+                                  '<img data-lesson-asset="test-figure" alt="图">')
+    contents["Q1"]["assets"]["test-figure"] = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+    for card in deck["cards"].values():
+        card["tier"] = "精讲" if card["id"] in {"Q1", "Q6"} else "不讲"
+        card["arranged"] = card["tier"] == "精讲"
+        for item in card["items"]:
+            for part in item["parts"]:
+                part["included"] = card["arranged"]
+    plan = default_plan(deck)
+    plan["view"] = "themes"
+    plan["settings"]["praise_names"] = True
+    plan["settings"]["recap"] = True
+    source_id = new_source_id()
+    store.publish_source(source_id, deck, contents)
+    write_json_atomic(store.path, {**draft, "source_id": source_id, "content_source_id": source_id,
+                                   "revision": draft["revision"] + 1, "plan": plan})
+
+
 def serve_browser_review() -> None:
     """Serve real application paths with only recognizer/model replies replaced."""
     import argparse
@@ -897,6 +976,7 @@ def serve_browser_review() -> None:
     modes.add_argument("--prepared", action="store_true")
     modes.add_argument("--inspect-score-export", type=Path)
     modes.add_argument("--seed-import-diagnosis", type=int)
+    modes.add_argument("--seed-classroom-round-two", type=int)
     parser.add_argument("--request-metrics", action="store_true")
     args = parser.parse_args()
     if args.inspect_score_export is not None:
@@ -904,6 +984,9 @@ def serve_browser_review() -> None:
         return
     if args.seed_import_diagnosis is not None:
         print(json.dumps(_seed_import_diagnosis(args.seed_import_diagnosis)))
+        return
+    if args.seed_classroom_round_two is not None:
+        _seed_classroom_round_two(args.seed_classroom_round_two)
         return
     if not args.prepare_only and args.port is None:
         parser.error("--port is required when serving")

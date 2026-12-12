@@ -22,7 +22,7 @@ const props = withDefaults(defineProps<{
   sessionId: number
   importLayout?: boolean
   source?: ConfigSource | null
-  uploader?: (sessionId: number, file: File, answerFile?: File, sourceReadToken?: string) => Promise<ConfigSource>
+  uploader?: typeof uploadConfigSource
   beforeUpload?: () => boolean | Promise<boolean>
   activeSourceLoader?: (sessionId: number) => Promise<ConfigSource>
 }>(), {
@@ -42,6 +42,8 @@ const selectedFiles = ref<File[]>([])
 const uploadMethod = ref<'local' | 'whole_paper' | null>(null)
 const uploading = computed(() => uploadMethod.value !== null)
 const readToken = ref('')
+const readCountRequired = ref(false)
+const readCount = ref<number>()
 const readStorageKey = `config-source-read:${props.sessionId}`
 const errorMessage = ref('')
 const { confirm } = useConfirm()
@@ -97,8 +99,9 @@ const fileControlsLocked = computed(() => uploading.value || workspaceLocked.val
 const submitDisabled = computed(() => fileControlsLocked.value
   || selectedFiles.value.length === 0 || Boolean(selectionError.value))
 
-function acceptSource(source: ConfigSource): void {
+function acceptSource(source: ConfigSource, expectedCount?: number): void {
   emit('uploaded', source)
+  if (expectedCount !== undefined) configStore.setExpectedQuestionCount(expectedCount)
   cancelSelection()
 }
 
@@ -112,6 +115,8 @@ function selectedFileSignature(): string {
 
 function restoreReadToken(): void {
   readToken.value = ''
+  readCountRequired.value = false
+  readCount.value = undefined
   try {
     const saved = JSON.parse(sessionStorage.getItem(readStorageKey) ?? 'null')
     if (saved?.files === selectedFileSignature() && /^[0-9a-f]{32}$/.test(saved.token)) {
@@ -157,6 +162,8 @@ function cancelSelection(): void {
   }
   selectedFiles.value = []
   readToken.value = ''
+  readCountRequired.value = false
+  readCount.value = undefined
   errorMessage.value = ''
   replacing.value = false
 }
@@ -164,6 +171,9 @@ function cancelSelection(): void {
 async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> {
   const [file, answerFile] = selectedFiles.value
   if (!file || submitDisabled.value) return
+  const receiving = Boolean(readToken.value)
+  const expectedCount = readCount.value
+  if (method === 'whole_paper' && readCountRequired.value && expectedCount === undefined) return
   uploadMethod.value = method
   try {
     if (!await props.beforeUpload()) return
@@ -182,7 +192,10 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
     }
     errorMessage.value = ''
     if (method === 'whole_paper') {
-      acceptSource(await props.uploader(props.sessionId, file, answerFile, readToken.value))
+      const read = receiving
+        ? { action: 'receive', token: readToken.value, expectedCount } satisfies Parameters<typeof uploadConfigSource>[3]
+        : { action: 'start', token: readToken.value } satisfies Parameters<typeof uploadConfigSource>[3]
+      acceptSource(await props.uploader(props.sessionId, file, answerFile, read), expectedCount)
     } else {
       acceptSource(await props.uploader(props.sessionId, file, answerFile))
     }
@@ -208,6 +221,8 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
         && error.code === 'config_source_invalid'
         && typeof error.details?.reason === 'string'
         ? error.message : ''
+      readCountRequired.value = method === 'whole_paper' && error instanceof ApiError
+        && error.details?.reason === 'whole_paper_question_count'
       const kept = props.source === null ? '' : '当前试卷来源已保留。'
       errorMessage.value = parseMessage
         ? `${parseMessage}${kept ? ` ${kept}` : ''}`
@@ -218,6 +233,13 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
   } finally {
     uploadMethod.value = null
   }
+}
+
+function updateReadCount(event: Event): void {
+  const input = event.currentTarget
+  if (!(input instanceof HTMLInputElement)) return
+  const count = input.valueAsNumber
+  readCount.value = Number.isInteger(count) && count >= 1 && count <= 500 ? count : undefined
 }
 </script>
 
@@ -282,7 +304,8 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
         </div>
         <div v-if="selectedFiles.length || replacing" class="config-source__compact">
           <AppButton variant="ghost" :disabled="uploading" @click="cancelSelection">{{ replacing ? '取消' : '清除选择' }}</AppButton>
-          <AppButton v-if="selectedFiles.length" variant="secondary" :loading="uploadMethod === 'whole_paper'" :disabled="submitDisabled" @click="submit('whole_paper')">
+          <AppButton v-if="selectedFiles.length" variant="secondary" :loading="uploadMethod === 'whole_paper'"
+            :disabled="submitDisabled || (readCountRequired && readCount === undefined)" @click="submit('whole_paper')">
             {{ readToken ? '接收本次识读' : 'AI 整卷识读' }}
           </AppButton>
           <AppButton v-if="selectedFiles.length" type="submit" variant="primary" :loading="uploadMethod === 'local'" :disabled="submitDisabled">
@@ -294,6 +317,13 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
       <div class="config-notice-row config-source__notices">
         <p v-if="source" class="config-source__current app-notice">当前来源 {{ sourceFileNames }}</p>
         <FeedbackBanner v-if="errorMessage" tone="error" :description="errorMessage" />
+        <div v-if="readCountRequired" class="config-source__question-count app-notice">
+          <label for="config-read-question-count">原卷总题数</label>
+          <input id="config-read-question-count" class="app-input" type="number" min="1" max="500" step="1"
+            :disabled="uploading" :value="readCount" aria-describedby="config-read-question-count-help"
+            @input="updateReadCount" @keydown.enter.prevent="submit('whole_paper')" />
+          <span id="config-read-question-count-help">按原卷填写，接收已保存的识读结果</span>
+        </div>
         <div v-if="uploading" class="config-source__progress app-notice" role="status" aria-live="polite">
           <progress v-if="!importLayout" aria-label="上传并拆题进度" />
           <span>{{ uploadMethod === 'whole_paper' ? '正在处理整卷识读，请保持页面打开…' : '正在上传并拆题，请保持页面打开…' }}</span>

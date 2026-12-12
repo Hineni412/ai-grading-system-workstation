@@ -60,7 +60,20 @@ export interface QuestionCompletionSummary {
   classification_unmatched_count: number
   classification_pending_count: number
 }
+export interface ManualSkillGap {
+  part_id: string
+  point_id: string
+  part_number: number
+  point_number: number
+}
+
+export interface SkillCatalog {
+  release_id: string
+  options: { key: string; label: string }[]
+}
+
 export interface QuestionRepairPreview {
+  skill_catalog?: SkillCatalog
   request_plan?: AnalysisRequestPlan
   kind: QuestionRepairKind
   fingerprint: string
@@ -71,7 +84,15 @@ export interface QuestionRepairPreview {
   key_step_volume_ids: string[]
   criteria_review: { id: number; question_number: string; paper_title: string }[]
   counts: Record<QuestionRepairPart, number>
-  items: { id: number; question_number: string; paper_title: string; stem_preview?: string; missing: QuestionRepairPart[]; blocked_reason: string; attention_reason?: string; blocked_kind?: QuestionRepairBlock; type_pending_reason?: string; no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean; type_scope?: 'volume' | 'junior'; curriculum_volume_id?: string | null; revision: string; completion?: QuestionCompletion }[]
+  items: {
+    id: number; question_number: string; paper_title: string; stem_preview?: string
+    missing: QuestionRepairPart[]; blocked_reason: string; attention_reason?: string
+    blocked_kind?: QuestionRepairBlock; type_pending_reason?: string
+    no_match?: Partial<Record<QuestionRepairNoMatchPart, string>>; legacy_unclassified?: boolean
+    type_scope?: 'volume' | 'junior'; curriculum_volume_id?: string | null
+    revision: string; completion?: QuestionCompletion
+    evidence_version_id?: string | null; manual_skill_gaps?: ManualSkillGap[]
+  }[]
   completion_summary?: QuestionCompletionSummary
   model_name?: string | null
   junior_type_candidate_count?: number
@@ -123,12 +144,20 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
       || !Array.isArray(value.items) || !isRecord(value.counts) || value.model_calls !== 0
       || !['skills', 'analysis', 'all'].includes(String(value.kind))
       || !isStringArray(value.key_step_volume_ids)
+      || (value.skill_catalog !== undefined && (!isRecord(value.skill_catalog)
+        || !isRevision(value.skill_catalog.release_id) || !Array.isArray(value.skill_catalog.options)
+        || !value.skill_catalog.options.every(row => isRecord(row) && typeof row.key === 'string'
+          && row.key.startsWith('sk_') && typeof row.label === 'string')))
       || !Array.isArray(value.criteria_review) || !value.criteria_review.every(row => isRecord(row)
         && Number.isSafeInteger(row.id) && typeof row.question_number === 'string' && typeof row.paper_title === 'string')
       || !['scanned_count', 'question_count', 'repairable_count'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)
       || !['tags', 'evidence', 'criteria', 'skills', 'types', 'knowledge_points'].every(key => Number.isSafeInteger((value.counts as Record<string, unknown>)[key]))
       || !value.items.every(item => isRecord(item) && isPositiveInteger(item.id)
         && typeof item.question_number === 'string' && typeof item.paper_title === 'string' && typeof item.blocked_reason === 'string'
+        && (item.manual_skill_gaps === undefined || (isRevision(item.evidence_version_id)
+          && Array.isArray(item.manual_skill_gaps) && item.manual_skill_gaps.every(gap => isRecord(gap)
+            && isRevision(gap.part_id) && isRevision(gap.point_id)
+            && isPositiveInteger(gap.part_number) && isPositiveInteger(gap.point_number))))
         && (item.stem_preview === undefined || typeof item.stem_preview === 'string')
         && (item.type_pending_reason === undefined || typeof item.type_pending_reason === 'string')
         && (item.blocked_kind === undefined || ['', 'source', 'review', 'standard', 'type_pending', 'no_match', 'type_pool'].includes(String(item.blocked_kind)))
@@ -3146,6 +3175,16 @@ export const questionBankApi = {
     const question = detail ?? await questionBankApi.getQuestion(id, signal)
     if (question.answer_text?.trim() || question.rich_content.answer_blocks.length) return { question }
     return { question, evidence: await questionBankApi.getSolutionEvidence(id, signal) }
+  },
+
+  fillSkillLink(questionId: number, revision: string, version: string, release: string,
+    gap: ManualSkillGap, skillKey: string): Promise<QuestionBankWriteResult> {
+    return apiClient.request(`/api/question-bank/questions/${questionId}/skill-link`, {
+      method: 'PUT',
+      body: { expected_revision: revision, evidence_version_id: version, graph_release_id: release,
+        part_id: gap.part_id, point_id: gap.point_id, skill_key: skillKey },
+      decode: decodeQuestionWriteResult,
+    })
   },
 
   getSolutionEvidence(

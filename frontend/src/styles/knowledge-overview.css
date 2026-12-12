@@ -345,6 +345,11 @@
 .standing-target-button:hover { background: var(--color-accent-subtle); }
 .standing-target-identity { display: grid; min-width: 0; font-size: var(--font-size-dense); line-height: var(--line-height-tight); overflow-wrap: anywhere; }
 .standing-target-identity small { margin-top: 2px; }
+.standing-target-focus {
+  display: inline-block; margin-inline-start: var(--space-1); padding-inline: var(--space-1);
+  border-radius: var(--radius-tag); background: var(--color-bg-subtle); white-space: nowrap;
+}
+.standing-target-focus[data-focus="priority"] { background: var(--color-accent-subtle); color: var(--color-text-primary); }
 .standing-target-status { padding: 2px 5px; border-radius: var(--radius-tag); font-size: var(--font-size-caption); white-space: nowrap; }
 .standing-target-status.is-weak { background: var(--color-danger-subtle); }
 .standing-target-status.is-unsteady { background: var(--color-warning-subtle); }
@@ -465,8 +470,9 @@
 .overview-top-card.is-selected { outline: 2px solid var(--color-accent); outline-offset: -1px; }
 .overview-top-title strong { font-size: var(--font-size-dense); }
 .overview-item-rank { font-size: 15px; font-weight: 700; color: var(--color-accent); margin-right: 8px; }
-.overview-top-weak { font-size: 13px; color: var(--color-text-secondary); }
-.overview-top-weak b { font-size: var(--font-size-h2); color: var(--color-danger); margin-right: 4px; }
+.overview-top-weak { display: flex; flex-wrap: wrap; gap: 4px var(--space-3); font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.overview-top-weak b { font-size: var(--font-size-dense); color: var(--color-danger); font-variant-numeric: tabular-nums; }
+.overview-top-weak .overview-top-priority-count { color: var(--color-accent-active); }
 .overview-top-mast { font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .overview-top-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .standing-chip {

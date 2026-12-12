@@ -1,11 +1,13 @@
 """Read ordered question paragraphs inside the cropper's confirmed PDF regions."""
 from __future__ import annotations
 
+import html
 import io
 import re
-from hashlib import sha256
 import unicodedata
+from hashlib import sha256
 from statistics import median
+from threading import Lock
 
 import fitz
 
@@ -14,6 +16,7 @@ from backend.document_parsing.pdf_document import open_pdf
 
 PDF_CAPTION = re.compile(r"备用图(?:\s*\d+)?|第\s*\d+\s*题图(?:\s*\d+)?|图\s*\d+(?:[-－]\d+)?")
 _ORIGINAL_PNG_ENCODER = "Original PDF material encoder"
+_TABLE_READ_LOCK = Lock()  # PyMuPDF uses shared scratch storage for table detection and cell extraction.
 
 
 def pdf_caption_boxes(page):
@@ -214,14 +217,16 @@ def _record_box(page, record):
 
 def _table_cells(page, region, recognized):
     """Locate each numbered answer in the printed grid or an aligned borderless table."""
-    for table in page.find_tables(clip=region).tables:
-        for header, answers in zip(table.rows, table.rows[1:]):
+    with _TABLE_READ_LOCK:
+        grids = [[row.cells for row in table.rows] for table in page.find_tables(clip=region).tables]
+    for rows in grids:
+        for header, answers in zip(rows, rows[1:]):
             def label(cell):
                 return page.get_textbox(fitz.Rect(cell)).strip() if cell else ""
-            if label(header.cells[0]) != "题号" or label(answers.cells[0]) != "答案":
+            if label(header[0]) != "题号" or label(answers[0]) != "答案":
                 continue
             cells = {}
-            for heading, answer in zip(header.cells[1:], answers.cells[1:]):
+            for heading, answer in zip(header[1:], answers[1:]):
                 number = label(heading)
                 if number.isdecimal() and answer:
                     cells[int(number)] = (_padded(fitz.Rect(answer), -.75, -.75), None)
@@ -392,7 +397,7 @@ def _formula_neighbor_rows(box, rows, size):
     return matches
 
 
-def _simple_formula(box, kind, chars):
+def _simple_formula(box, kind, chars, *, allow_fraction_expression=False):
     """Decode only an unambiguous single-line radicand or stacked pair of atoms."""
     if kind not in {"root", "bar"}:
         return None
@@ -409,7 +414,11 @@ def _simple_formula(box, kind, chars):
     if any(not g or max(c[2] for c in g)-min(c[2] for c in g) > 2 for g in groups):
         return None
     atoms = [_line_text(g) for g in groups]
-    if not all(re.fullmatch(r"[-−+]?(?:[0-9]+(?:\.[0-9]+)?|[a-zA-Z])", a) for a in atoms):
+    atom_pattern = r"[-−+]?(?:[0-9]+(?:\.[0-9]+)?|[a-zA-Z])"
+    if kind == "bar" and allow_fraction_expression:
+        atom_pattern = r"[0-9A-Za-z.+−()\-]+"
+        atoms = [unicodedata.normalize("NFKC", atom).replace(" ", "").replace("−", "-") for atom in atoms]
+    if not all(re.fullmatch(atom_pattern, a) for a in atoms):
         return None
     if any(c[0].x0 < box.x0-1.5 or c[0].x1 > box.x1+1.5 for c in selected):
         return None
@@ -588,9 +597,124 @@ def _brace_conditions(box, chars, size, region):
     return clip, None, median(c[2] for c in members)
 
 
-def _subpart_regions(page, region, chars, records):
+def _native_grid_equations(chars, graphics, region):
+    """Read a two-line equation system from a confirmed calculation cell."""
+    from question_bank.document_pipeline.math_omml import RestrictedMathError, parse_restricted_latex
+
+    braces = [item for item in chars if item[1] == "{"]
+    if len(braces) != 1:
+        return None
+    brace = braces[0]
+    size = brace[3]
+    glyphs = [item for item in chars if item[1].strip() and _center(item[0]).x >= brace[0].x1 - .6]
+    equals = sorted((item for item in glyphs if item[1] in {"=", "＝"}), key=lambda item: item[2])
+    if len(equals) != 2 or not brace[2] - 1.8 * size < equals[0][2] < brace[2] < equals[1][2] < brace[2] + 1.8 * size:
+        return None
+
+    rows = [[], []]
+    used = {id(brace)}
+    bounds = [brace[0]]
+    for box, kind in graphics:
+        if kind not in {"bar", "graphic"} or box.height > 2 or box.width < max(3, 3 * box.height):
+            return None
+        row = min(range(2), key=lambda i: abs(equals[i][2] - _center(box).y))
+        if abs(equals[row][2] - _center(box).y) > .65 * size:
+            return None
+        parsed = _simple_formula(box, "bar", [g for g in glyphs if id(g) not in used],
+                                 allow_fraction_expression=True)
+        if parsed is None:
+            return None
+        fraction_glyphs, fraction = parsed
+        used.update(map(id, fraction_glyphs))
+        bounds.append(fraction[0])
+        rows[row].append((fraction[0], fraction[1].strip("$")))
+
+    punctuation = []
+    for item in glyphs:
+        if id(item) in used:
+            continue
+        box, value, baseline, _, _ = item
+        row = min(range(2), key=lambda i: abs(equals[i][2] - baseline))
+        if value in {"。", "．", "，", ".", ","} and abs(equals[row][2] - baseline) > .24 * size:
+            punctuation.append(box)
+            continue
+        normalized = unicodedata.normalize("NFKC", value).replace("−", "-")
+        if abs(equals[row][2] - baseline) > .24 * size or not re.fullmatch(r"[A-Za-z0-9=.+()\-]", normalized):
+            return None
+        rows[row].append((box, normalized))
+        bounds.append(box)
+        used.add(id(item))
+    if any(_center(box).x <= max(b.x1 for b in bounds) for box in punctuation):
+        return None
+
+    expressions = []
+    for row in rows:
+        terms = sorted(row, key=lambda item: item[0].x0)
+        if any(right[0].x0 - left[0].x1 > size for left, right in zip(terms, terms[1:])):
+            return None
+        expression = "".join(value for _, value in terms)
+        if expression.startswith("=") or expression.endswith("="):
+            return None
+        expressions.append(expression)
+    clip = _union(bounds) & region
+    if any(item[1].strip() and _center(item[0]) in clip and id(item) not in used for item in chars):
+        return None
+    formula = r"$\begin{cases}" + r"\\".join(expressions) + r"\end{cases}$"
+    try:
+        parse_restricted_latex(formula)
+    except RestrictedMathError:
+        return None
+    return clip, formula, brace[2]
+
+
+def _native_inline_equations(chars, graphics, region):
+    """Read a system embedded in prose, bounded by the next glyph on the prose baseline."""
+    braces = [item for item in chars if item[1] == "{"]
+    for brace in braces:
+        brace_box, _, baseline, size, _ = brace
+        right_edge = min((
+            box.x0 for box, value, y, _, _ in chars
+            if box.x0 >= brace_box.x1 - .25 and abs(y - baseline) <= .24 * size
+            and re.search(r"[{\u4e00-\u9fff，。；：、]", value)
+        ), default=region.x1)
+        band = fitz.Rect(brace_box.x0, baseline - 1.8 * size, right_edge, baseline + 1.8 * size) & region
+        members = [item for item in chars if _center(item[0]) in band]
+        shapes = [(box, kind) for box, kind in graphics if box.intersects(band)]
+        if system := _native_grid_equations(members, shapes, band):
+            yield system
+
+
+def _native_question_tables(page, region, graphics):
+    """Keep a ruled table with readable native cells as a single rich block."""
+    from backend.document_parsing.pdf_scan_material import draft_cell_text
+
+    if sum(box.intersects(region) and kind != "picture" for box, kind in graphics) < 3:
+        return []
+    grids = []
+    with _TABLE_READ_LOCK:
+        for table in page.find_tables(clip=region, strategy="lines").tables:
+            box = fitz.Rect(table.bbox)
+            if not region.contains(box) or table.row_count < 2 or table.col_count < 2:
+                continue
+            if any(cell is None for row in table.rows for cell in row.cells):
+                continue
+            if any(kind == "picture" and (image & box).get_area() > 4 for image, kind in graphics):
+                continue
+            rows = table.extract()
+            if all(any(value and value.strip() for value in row) for row in rows):
+                grids.append((box, rows))
+    result = []
+    for box, rows in grids:
+        cells = [[html.escape(draft_cell_text(value or ""), quote=False).replace("\n", "<br>")
+                  for value in row] for row in rows]
+        lines = ["<tr><td>" + "</td><td>".join(row) + "</td></tr>" for row in cells]
+        result.append((box, "<table>" + "".join(lines) + "</table>"))
+    return result
+
+
+def _subpart_regions(page, region, chars, records, shared_boxes=()):
     """Find gutters on the printed page before neighbouring glyphs can grow into one image."""
-    from PIL import Image
+    from PIL import Image, ImageDraw
     from backend.document_parsing.question_blocks import source_subpart_starts
 
     native = [item for item in chars if item[1].strip() and _center(item[0]) in region]
@@ -615,7 +739,12 @@ def _subpart_regions(page, region, chars, records):
     scale = 2
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=region, colorspace=fitz.csGRAY, alpha=False)
     img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
-    ink = img.point(lambda v: 255 if v < 230 else 0).getprojection()[1]
+    mask = img.point(lambda v: 255 if v < 230 else 0)
+    cover = ImageDraw.Draw(mask)
+    for box in shared_boxes:
+        scaled = (box * scale).irect
+        cover.rectangle((scaled.x0-pix.x, scaled.y0-pix.y, scaled.x1-pix.x, scaled.y1-pix.y), fill=0)
+    ink = mask.getprojection()[1]
     cuts = [(region.y0, None)]
     conflicts = []
     for pos, (index, label) in enumerate(starts):
@@ -647,14 +776,28 @@ def _subpart_regions(page, region, chars, records):
             for (top, label), bottom in zip(cuts, ends)], conflicts
 
 
-def _paragraphs(page, region, page_items, store_image, recognized, table_cell=False, *, keep_complete_on_conflict=False):
-    bands, conflicts = ([(region, None)], []) if table_cell else _subpart_regions(page, region, page_items[0], recognized)
+def _paragraphs(page, region, page_items, store_image, recognized, table_cell=False, *,
+                keep_complete_on_conflict=False, calculation_cell=False, structured_question=False):
+    tables = _native_question_tables(page, region, page_items[1]) if structured_question else []
+    shared_boxes = [_padded(box, .8, .8) for box, _ in tables]
+    if shared_boxes:
+        chars, graphics = page_items
+        page_items = (
+            [item for item in chars if not any(_center(item[0]) in box for box in shared_boxes)],
+            [(box, kind) for box, kind in graphics if not any(table.contains(box) for table in shared_boxes)],
+        )
+        recognized = [record for record in recognized
+                      if not any(box.contains(_center(_record_box(page, record))) for box in shared_boxes)]
+    bands, conflicts = ([(region, None)], []) if table_cell else _subpart_regions(
+        page, region, page_items[0], recognized, shared_boxes)
     if conflicts and keep_complete_on_conflict:
         return [], False, conflicts
     result = []
     split_expression = False
     for band, label in bands:
-        items, split = _paragraphs_in_region(page, band, page_items, store_image, recognized, table_cell)
+        band_tables = [(box.y0, text) for box, text in tables if band.y0 <= box.y0 < band.y1]
+        items, split = _paragraphs_in_region(page, band, page_items, store_image, recognized,
+                                            table_cell, calculation_cell, structured_question, band_tables)
         if label and items and not any(c[1].strip() and _center(c[0]) in band for c in page_items[0]):
             # Raster formulas carry their original ink. Give their attachment a text owner, too.
             if not re.match(rf"^[（(]\s*{label}\s*[)）]", items[0]["text"]):
@@ -664,7 +807,8 @@ def _paragraphs(page, region, page_items, store_image, recognized, table_cell=Fa
     return result, split_expression, conflicts
 
 
-def _paragraphs_in_region(page, region, page_items, store_image, recognized, table_cell):
+def _paragraphs_in_region(page, region, page_items, store_image, recognized, table_cell,
+                          calculation_cell, structured_question, tables):
     from question_bank.document_pipeline.math_omml import RestrictedMathError, parse_restricted_latex
     chars = [c for c in page_items[0] if _center(c[0]) in region]
     if not any(c[1].strip() for c in chars):
@@ -681,6 +825,16 @@ def _paragraphs_in_region(page, region, page_items, store_image, recognized, tab
     issue_areas = []
     formula_components = []
     glyph_size = median([c[3] for c in chars if c[1].strip()] or [11])
+    systems = []
+    if calculation_cell and (system := _native_grid_equations(chars, graphics, region)):
+        systems.append(system)
+    elif structured_question:
+        systems.extend(_native_inline_equations(chars, graphics, region))
+    for clip, formula, baseline in systems:
+        recovered_cases.append(clip)
+        words.append((clip, formula, baseline, glyph_size, False))
+        chars = [c for c in chars if _center(c[0]) not in clip]
+        graphics = [(r, kind) for r, kind in graphics if not clip.contains(r)]
     literal_braces = [c[0] for c in chars if c[1] == "{" and c[0].height >= 1.7*glyph_size]
     for rect in [*(r for r, _ in graphics), *literal_braces]:
         piecewise = _split_multiline_expression(rect, chars, glyph_size)
@@ -895,17 +1049,17 @@ def _paragraphs_in_region(page, region, page_items, store_image, recognized, tab
             paragraph = {"text": text}
             if any(id(item) in uncertain for item in row):
                 paragraph["uncertain_formula_order"] = True
-            paragraphs.append(paragraph)
+            paragraphs.append((row[0][2], paragraph))
     for area, reason in issue_areas:
         if paragraphs:
-            rows = [r for r in _text_rows([*chars, *words]) if _line_text(r)]
-            closest = min(range(len(rows)), key=lambda i: abs(rows[i][0][2]-_center(area).y))
-            paragraphs[closest].setdefault("formula_issues", []).append(reason)
-    return paragraphs, split_expression
+            _, closest = min(paragraphs, key=lambda entry: abs(entry[0]-_center(area).y))
+            closest.setdefault("formula_issues", []).append(reason)
+    paragraphs.extend((top, {"text": text}) for top, text in tables)
+    return [part for _, part in sorted(paragraphs, key=lambda entry: entry[0])], split_expression
 
 
 def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, table_numbers=(),
-                      recognized=None, complete_answer_crops=()):
+                      recognized=None, complete_answer_crops=(), complete_question_crops=()):
     """Populate the same ordered paragraph/inline-image representation used by Word."""
     pages = {}
     tables = {}
@@ -917,6 +1071,10 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
             paths_by_digest = {}
             can_keep_complete_answer = role == "answer" and qid in complete_answer_crops
             use_complete_answer = False
+            use_complete_question = False
+            question_intro = re.split(r"(?m)^\s*[（(]\s*1\s*[）)]", str(block.get("question_text") or ""), maxsplit=1)[0]
+            can_keep_shared_table = role == "question" and qid in complete_question_crops and re.search(
+                r"(?:下表|右表|上表|表格?所示)", question_intro)
 
             def store(content):
                 digest = sha256(content).digest()
@@ -924,7 +1082,15 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
                     paths_by_digest[digest] = str(save_image(qid, role, len(paths_by_digest)+1, content))
                 return paths_by_digest[digest]
 
-            for item in block.get("pdf_regions", {}).get(role, ()):
+            regions = block.get("pdf_regions", {}).get(role, ())
+            if role == "question" and regions and all(
+                not document[item["page"] - 1].get_text(clip=fitz.Rect(item["bbox"])).strip()
+                for item in regions
+            ):
+                _read_scanned_question(document, regions, block, recognized or {}, store)
+                continue
+
+            for item in regions:
                 index = item["page"]-1
                 page = document[index]
                 region = fitz.Rect(item["bbox"])
@@ -950,11 +1116,18 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
                     continue
                 if index not in pages:
                     pages[index] = _page_items(page)
+                has_shared_table = can_keep_shared_table and any(
+                    record["kind"] == "table" and region.contains(_record_box(page, record))
+                    for record in records)
                 paragraphs, split_expression, conflicts = _paragraphs(
                     page, region, pages[index], store, records,
-                    table_cell=number in table_numbers, keep_complete_on_conflict=can_keep_complete_answer)
-                if can_keep_complete_answer and conflicts:
-                    use_complete_answer = True
+                    table_cell=number in table_numbers,
+                    keep_complete_on_conflict=can_keep_complete_answer or has_shared_table,
+                    calculation_cell=role == "question" and bool(block.get("pdf_grid_cell")),
+                    structured_question=role == "question")
+                if conflicts and (can_keep_complete_answer or has_shared_table):
+                    use_complete_answer = can_keep_complete_answer
+                    use_complete_question = bool(has_shared_table)
                     break
                 for paragraph in paragraphs:
                     parts.append(paragraph)
@@ -971,6 +1144,11 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
                     side = "题面" if role == "question" else "答案"
                     block.setdefault("pdf_layout_issues", []).append(
                         f"第 {number} 题{side}第 {index+1} 页有多行公式的括号与条件分开，请核对原页。")
+            if use_complete_question:
+                block["semantic_source"] = "images"
+                block.setdefault("parse_warnings", []).append(
+                    f"第 {number} 题的表格供多个小问共用，分析时使用完整题面图。")
+                continue
             if use_complete_answer:
                 for key in ("answer_text", "answer_html", "answer_blocks", "canonical_answer", "analysis", "analysis_html"):
                     block.pop(key, None)
@@ -983,9 +1161,14 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
                     block.setdefault("pdf_layout_issues", []).append(f"第 {number} 题的{('题面' if role == 'question' else '答案')}未提取到内容。")
                 continue
             # The stable question number is a separate field. A decimal answer may start with the same digits.
-            parts[0]["text"] = re.sub(
-                rf"^\s*{number}\s*(?:[、]|[.．](?!\d)|[.．](?=\d+[.．]\d))\s*",
-                "", parts[0]["text"], count=1)
+            if role == "question" and block.get("pdf_grid_cell"):
+                from question_bank.parsers.paper_numbering import PAREN_QUESTION_MARKER
+                parts[0]["text"] = PAREN_QUESTION_MARKER.sub("", parts[0]["text"], count=1)
+            else:
+                printed_number = block.get("pdf_printed_question_number", number) if role == "question" else number
+                parts[0]["text"] = re.sub(
+                    rf"^\s*{printed_number}\s*(?:[、]|[.．](?!\d)|[.．](?=\d+[.．]\d))\s*",
+                    "", parts[0]["text"], count=1)
             parts = [p for p in parts if p["text"]]
             value = "\n".join(part["text"] for part in parts)
             block.update({role+"_text": value, role+"_html": value, role+"_blocks": parts,
@@ -995,3 +1178,44 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
                 from backend.document_parsing.question_blocks import apply_printed_section_score
                 apply_printed_section_score(block, block.get("section_item_points", ""))
                 block["image_paths"] = list(dict.fromkeys(re.findall(r"\[\[IMAGE:([^\]]+)\]\]", value)))
+
+
+def _read_scanned_question(document, regions, block, recognized, store):
+    from backend.document_parsing.pdf_scan_material import MAX_SCAN_DRAFT, compile_scan_draft, scan_question_draft
+    from backend.document_parsing.question_blocks import apply_printed_section_score
+
+    lines, issues, figures = [], [], []
+    for item in regions:
+        index = item["page"] - 1
+        page_lines, page_issues = scan_question_draft(
+            document[index], fitz.Rect(item["bbox"]), recognized.get(index, ()), store, figures)
+        if lines:
+            lines.append("")
+        lines.extend(page_lines)
+        issues.extend(page_issues)
+    # The stable question number is already in the surrounding question card.
+    if lines and block.get("pdf_grid_cell"):
+        from question_bank.parsers.paper_numbering import PAREN_QUESTION_MARKER
+        lines[0] = PAREN_QUESTION_MARKER.sub("", lines[0], count=1)
+    elif lines:
+        number = block.get("pdf_printed_question_number", block["question_id"][1:])
+        lines[0] = re.sub(rf"^\s*{number}\s*(?:[、]|[.．](?!\d))\s*", "", lines[0])
+    draft = "\n".join(lines).strip()
+    if len(draft) > MAX_SCAN_DRAFT or re.search(r"\[\[(?:IMAGE|FIG):", draft, re.I):
+        issues.append("部分识别内容无法安全显示，请对照原图补录。")
+        draft = "\n".join(f"[[图{number}]]" for number in range(1, len(figures) + 1))
+    try:
+        parts = compile_scan_draft(draft, figures, strict=True)
+    except ValueError as exc:
+        issues.append(str(exc))
+        try:
+            parts = compile_scan_draft(draft, figures, strict=False)
+        except ValueError:
+            draft = "\n".join(f"[[图{number}]]" for number in range(1, len(figures) + 1))
+            parts = compile_scan_draft(draft, figures, strict=False) if draft else []
+    value = "\n".join(part["text"] for part in parts)
+    block.update(question_text=value, question_html=value, question_blocks=parts,
+                 semantic_source="text", image_paths=figures,
+                 scan_review={"draft": draft, "issues": list(dict.fromkeys(issues)), "figures": figures})
+    block.setdefault("pdf_material_roles", []).append("question")
+    apply_printed_section_score(block, block.get("section_item_points", ""))

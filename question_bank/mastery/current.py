@@ -7,18 +7,24 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
+from itertools import pairwise
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from question_bank.current_knowledge import CurrentKnowledgeResolver
 from question_bank.question_types import is_training_target, question_type_key, target_kind_for_key
 from question_bank.mastery.model import (
-    MasteryModel, MasteryParameters, build_exam_observations, classify, lineage, week_of, method_observations,
+    MasteryModel, MasteryParameters, build_exam_observations, classify_evidence, lineage, week_of, method_observations,
 )
 from question_bank.stored_json import load_stored_json
 
 _CHINA_TIMEZONE = timezone(timedelta(hours=8))
 CURRENT_MASTERY_PARAMETERS = MasteryParameters()
+DEFAULT_REFERENCE_DIFFICULTY = 4.0
+_BANK_PRIOR_WEIGHT = 2
+_PRIORITY_MAX_DIFFICULTY = 4.5
+_PRIORITY_OVERALL_PROBABILITY = 0.60
 TREND_LAST_ERROR = "最近一次出错"
 TREND_JUST_RIGHT = "最近做对了"
 TREND_STREAK_TEMPLATE = "最近 {streak} 次全对 ↑"
@@ -78,6 +84,8 @@ class CurrentMastery:
     logit_mean: float | None = None
     logit_sd: float | None = None
     difficulty_slope: float | None = None
+    reference_difficulty: float | None = None
+    focus_priority: str | None = None
 
     def __reduce__(self):
         # Positional construction beats the per-field dataclass pickle protocol;
@@ -91,6 +99,7 @@ class CurrentMastery:
             self.interval_low, self.interval_high, self.tier,
             self.observation_count, self.full_correct_count, self.recent_trend,
             self.tier_counts, self.logit_mean, self.logit_sd, self.difficulty_slope,
+            self.reference_difficulty, self.focus_priority,
         ))
 
     def to_dict(self) -> dict[str, object]:
@@ -115,6 +124,8 @@ class CurrentMastery:
             "logit_mean": self.logit_mean,
             "logit_sd": self.logit_sd,
             "difficulty_slope": self.difficulty_slope,
+            "reference_difficulty": self.reference_difficulty,
+            "focus_priority": self.focus_priority,
         }
 
 
@@ -130,6 +141,52 @@ def observations_through(observations, cutoff):
         return observations
     return [observation for observation in observations
             if not isinstance(observation.get("occurred_at"), datetime) or observation["occurred_at"] <= cutoff]
+
+
+def _valid_difficulty(value):
+    number = _optional_number(value)
+    return number if number is not None and 1 <= number <= 10 else None
+
+
+def representative_difficulties(observations, parent, bank_difficulties):
+    """Pool distinct exam items over the whole semester population."""
+    observed = set()
+    exams = defaultdict(dict)
+    for row in observations:
+        observed.update(row["links"])
+        if row.get("source") != "exam":
+            continue
+        difficulty = _valid_difficulty(row.get("observed_difficulty", row["d"]))
+        if difficulty is None:
+            continue
+        for key in row["links"]:
+            items = exams[key]
+            items[row["item"]] = min(items.get(row["item"], difficulty), difficulty)
+
+    children = defaultdict(set)
+    for key in observed:
+        for child, ancestor in pairwise(lineage(key, parent)):
+            children[ancestor].add(child)
+
+    references = {}
+    keys = observed | children.keys() | bank_difficulties.keys()
+    for key in sorted(keys, key=lambda key: (-len(lineage(key, parent)), key)):
+        child_references = [references[child] for child in sorted(children[key]) if child in references]
+        if child_references:
+            reference = math.fsum(child_references) / len(child_references)
+        else:
+            items = exams[key]
+            count = len(items)
+            prior = bank_difficulties.get(key)
+            if count >= 3:
+                reference = median(items.values())
+            elif prior is None:
+                reference = DEFAULT_REFERENCE_DIFFICULTY
+            else:
+                exam_weight = count * median(items.values()) if items else 0.0
+                reference = (exam_weight + _BANK_PRIOR_WEIGHT * prior) / (count + _BANK_PRIOR_WEIGHT)
+        references[key] = min(6.0, max(3.0, reference))
+    return references
 
 
 def mastery_fit_basis(inputs, *, cutoff=None, observed_only=False):
@@ -156,11 +213,14 @@ def mastery_fit_basis(inputs, *, cutoff=None, observed_only=False):
         for row in observations
     )
     prediction_week = parameters.prediction_week(cutoff) if cutoff else (week if parameters.varies_by_week else None)
-    return parameters.fit_parameters, prediction_week, paths, evidence
+    bank_difficulties = inputs[8] if len(inputs) > 8 else {}
+    references = representative_difficulties(observations, parent, bank_difficulties)
+    return (parameters.fit_parameters, prediction_week, paths, evidence,
+            {key: references.get(key, DEFAULT_REFERENCE_DIFFICULTY) for key in paths})
 
 
 def refresh_mastery_values(values, observations, resolver, parameters):
-    """Apply current labels and tier boundaries to saved numerical estimates."""
+    """Apply current labels to estimates with a matching fit and tier basis."""
     training_names = {}
     for row in reversed(observations):
         for key, name in row.get("display_names", {}).items():
@@ -172,12 +232,9 @@ def refresh_mastery_values(values, observations, resolver, parameters):
         name = names.get(key, training_names.get((student, key), key))
         if name == value.display_name and parameters.version == value.parameter_version:
             continue
-        tier = value.tier
-        if value.observation_count and parameters.version != value.parameter_version:
-            if value.logit_mean is None or value.logit_sd is None:
-                return None  # Old rows may lack the numerical estimates needed to reclassify tiers.
-            tier = classify(value.logit_mean, value.logit_sd, parameters)
-        updated[student, key] = replace(value, display_name=name, tier=tier, parameter_version=parameters.version)
+        if parameters.version != value.parameter_version:
+            return None
+        updated[student, key] = replace(value, display_name=name)
     return {**values, **updated} if updated else values
 
 
@@ -211,6 +268,7 @@ class CurrentMasteryCalculator:
         as_of: datetime | None = None,
         include_unobserved: bool = True,
         prepared_observations: list | None = None,
+        bank_difficulties: Mapping[str, float] | None = None,
         target_keys: frozenset[str] = frozenset(),
     ) -> dict[tuple[str, str], CurrentMastery]:
         if self.parameters is None:
@@ -237,6 +295,9 @@ class CurrentMasteryCalculator:
         # Never fit a page's selected students: the supplied snapshot determines
         # the population; allowed_student_ids only filters the result.
         parent, model = self._fit_model(observations)
+        if bank_difficulties is None:
+            bank_difficulties = self.bank_difficulty_medians()
+        references = representative_difficulties(observations, parent, bank_difficulties)
         paths = {}
 
         def path_for(key):
@@ -276,6 +337,7 @@ class CurrentMasteryCalculator:
                 continue
             node = self.resolver.node(key)
             trend = None
+            correct_streak = failed_activities = 0
             if records:
                 activities = defaultdict(list)
                 neutral_activities = set()
@@ -285,29 +347,38 @@ class CurrentMasteryCalculator:
                         neutral_activities.add(o["activity"])
                 perfect = [all(v) for activity, v in activities.items()
                            if not (activity in neutral_activities and all(v))]
+                failed_activities = perfect.count(False)
+                correct_streak = next((i for i, v in enumerate(reversed(perfect)) if not v), len(perfect))
                 if perfect and not perfect[-1] and any(perfect[:-1]):
                     trend = TREND_LAST_ERROR
-                elif perfect and perfect[-1] and not all(perfect):
-                    streak = next((i for i, v in enumerate(reversed(perfect)) if not v), len(perfect))
-                    trend = TREND_STREAK_TEMPLATE.format(streak=streak) if streak >= 2 else TREND_JUST_RIGHT
+                elif correct_streak and failed_activities:
+                    trend = (TREND_STREAK_TEMPLATE.format(streak=correct_streak)
+                             if correct_streak >= 2 else TREND_JUST_RIGHT)
                 exam_activities = {(o["activity"], o.get("qkey", o["item"])) for o in records if o["source"] == "exam"}
                 training_activities = {(o["activity"], o["item"][:2]) for o in records if o["source"] == "training"}
             else:
                 exam_activities = training_activities = ()
             direct_records = direct.get((student, key), ())
-            logit_mean, logit_sd = model.mastery(student, key, week)
-            calculated = model.result(student, key, week)
-            if not records:
-                calculated["tier"] = "insufficient"
+            reference = references.get(key, DEFAULT_REFERENCE_DIFFICULTY)
+            calculated = model.estimate(student, key, week, reference)
+            full_correct = sum(o["y"] == 1 for o in records)
+            tier, reason = classify_evidence(calculated["value"], calculated["interval_low"], reference,
+                observations=len(records), full_correct=full_correct, failed_activities=failed_activities,
+                correct_streak=correct_streak)
+            focus_priority = None
+            if tier in {"weak", "unsteady"}:
+                in_reach = (reference <= _PRIORITY_MAX_DIFFICULTY
+                            or model.overall_probability(student, week, reference) >= _PRIORITY_OVERALL_PROBABILITY)
+                focus_priority = "priority" if in_reach else "stretch"
             result[student, key] = CurrentMastery(stable_key=key, display_name=node.display_name if node is not None else next(
                     (o.get("display_names", {}).get(key) for o in records if o.get("display_names", {}).get(key)), key),
                 status="available", evidence_count=len(records), effective_weight=float(len(records)),
                 parameter_version=parameter_version, exam_evidence_count=len(exam_activities),
-                logit_mean=logit_mean, logit_sd=logit_sd, difficulty_slope=difficulty_slope,
+                reference_difficulty=reference, difficulty_slope=difficulty_slope, focus_priority=focus_priority,
                 training_evidence_count=len(training_activities), direct_evidence_count=len(direct_records),
                 precise_training_evidence_count=sum(o["source"] == "training" for o in direct_records),
-                observation_count=len(records), full_correct_count=sum(o["y"] == 1 for o in records),
-                recent_trend=trend, **calculated)
+                observation_count=len(records), full_correct_count=full_correct,
+                recent_trend=trend, tier=tier, reason=reason, **calculated)
         return result
 
     def mean_values(self, profile, *, evidence_until, allowed_student_ids, target_keys,
@@ -321,6 +392,7 @@ class CurrentMasteryCalculator:
         if not observations:
             return {}
         parent, model = self._fit_model(observations, laplace=False)
+        references = representative_difficulties(observations, parent, self.bank_difficulty_medians())
         paths = {}
         identities = set()
         for observation in observations:
@@ -332,7 +404,9 @@ class CurrentMasteryCalculator:
                     paths[key] = set(lineage(key, parent)) & target_keys
                 identities.update((student, target) for target in paths[key])
         week = week_of(self.clock())
-        return {identity: model.probability(*identity, week) for identity in sorted(identities)}
+        return {identity: model.probability(*identity, week,
+                    reference_difficulty=references.get(identity[1], DEFAULT_REFERENCE_DIFFICULTY))
+                for identity in sorted(identities)}
 
     def _calculation_observations(self, profile, excluded, until, prepared):
         observations = (prepared if prepared is not None else
@@ -349,6 +423,74 @@ class CurrentMasteryCalculator:
         model = MasteryModel(parent, self.parameters,
             dynamic_nodes=dynamic_nodes)
         return parent, model.fit(observations, laplace=laplace)
+
+    def bank_difficulty_medians(self) -> dict[str, float]:
+        """Read the active bank's formula difficulties by current target identity."""
+        from question_bank.solution_evidence.knowledge_links import load_point_links
+        from question_bank.solution_evidence.part_assessments import direct_targets, load_profiles, reading
+
+        if self.read_connection is None and not self.db_path.is_file():
+            return {}
+        with reading(self.db_path, self.read_connection) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
+            if not {"questions", "question_tags"} <= tables:
+                return {}
+            eligible = "SELECT q.id, q.difficulty FROM questions q WHERE q.is_deleted=0"
+            if "papers" in tables:
+                eligible += (" AND NOT EXISTS (SELECT 1 FROM papers p WHERE p.id=q.paper_id "
+                             "AND p.import_status='deleted')")
+            questions = {row[0]: _valid_difficulty(row[1]) for row in conn.execute(eligible)}
+            features = defaultdict(dict)
+            if "question_part_difficulty_features" in tables:
+                for qid, part, level in conn.execute(
+                    "SELECT question_id, part_id, formula_difficulty FROM question_part_difficulty_features "
+                    "WHERE is_active=1 AND formula_difficulty BETWEEN 1 AND 10"
+                ):
+                    if qid in questions:
+                        features[qid][part] = float(level)
+            ids = sorted(qid for qid, difficulty in questions.items() if difficulty is not None or qid in features)
+            if not ids:
+                return {}
+            tags = defaultdict(list)
+            for qid, value in conn.execute(
+                "SELECT question_id, tag_value FROM question_tags WHERE tag_type IN ('knowledge_point', 'canonical_knowledge_id') "
+                "AND question_id IN (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(ids),)
+            ):
+                tags[qid].append(value)
+            profiles = {}
+            if {"question_solution_evidence_versions", "training_criterion_versions", "training_criterion_heads",
+                "effective_evidence_point_knowledge_links"} <= tables:
+                for start in range(0, len(ids), 500):
+                    profiles.update(load_profiles(self.db_path, ids[start:start + 500], connection=conn))
+            links = load_point_links(self.db_path, [p["evidence_version_id"] for p in profiles.values()],
+                                     self.resolver.release_id, connection=conn)
+
+        resolved = {}
+
+        def keys_for(values):
+            keys = set()
+            for value in values:
+                if value not in resolved:
+                    resolved[value] = {target.stable_key for target in self.resolver.resolve(value)}
+                keys.update(resolved[value])
+            return keys
+
+        samples = defaultdict(list)
+        for qid in ids:
+            question_keys = keys_for(tags[qid])
+            type_keys = keys_for((question_type_key(tags[qid]),))
+            profile = profiles.get(qid, {})
+            point_links = links.get(profile.get("evidence_version_id"), {})
+            part_keys = {part["part_id"]: keys_for(direct_targets(part, point_links))
+                         for part in (profile.get("evidence") or {}).get("parts", ())}
+            if qid in features:
+                for part, level in features[qid].items():
+                    for key in type_keys | (part_keys.get(part) or question_keys):
+                        samples[key].append(level)
+            else:
+                for key in question_keys.union(*part_keys.values()):
+                    samples[key].append(questions[qid])
+        return {key: median(values) for key, values in samples.items()}
 
     def model_observations(self, profile, *, exclude_training_evidence_ids=frozenset()):
         """Build the same exam/training observations for fitting and validation."""

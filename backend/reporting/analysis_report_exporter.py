@@ -1500,7 +1500,10 @@ def _personal_knowledge_view(data: SessionAnalysisData, student: StudentReportDa
                 'key': key, 'label': re.sub(r'^(?:技能|题型)[·・：:]\s*', '', label), 'kind': kind,
                 'chapter': chapter, 'section': section, 'mastery': value,
                 'target_kind': entry_target_kind,
-                **{field: mastery.get(field) for field in ('interval_low', 'interval_high', 'observation_count', 'full_correct_count', 'recent_trend', 'parameter_version')},
+                **{field: mastery.get(field) for field in (
+                    'interval_low', 'interval_high', 'observation_count', 'full_correct_count', 'recent_trend',
+                    'parameter_version', 'reference_difficulty', 'focus_priority', 'reason',
+                )},
                 'tier': mastery.get('tier') or 'insufficient',
                 'parent_references': parent_references,
                 'evidence_count': int(mastery.get('evidence_count') or 0),
@@ -1570,13 +1573,15 @@ def _knowledge_view_html(view: dict[str, Any]) -> str:
     data_json = json.dumps(view, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c').replace('>', r'\u003e').replace('&', r'\u0026')
     item_label = {'type': '题型', 'knowledge': '知识点', 'mixed': '训练目标'}.get(view.get('target_kind'), '知识与技能')
     title = f'{item_label}掌握图'
-    footnote = ('节点百分比为参考难度步骤做对的可能性，详情附 80% 把握区间；“本卷”分数为相关小问的整体得分，不能直接归因到其中每一步。')
+    difficulty_label = '常考难度' if any(node.get('reference_difficulty') is not None for node in view['nodes']) else '参考难度'
+    footnote = (f'节点百分比是该目标{difficulty_label}下预计做对的可能性，详情附 80% 把握区间。'
+                '“本卷”分数为相关小问的整体得分。')
     help_text = ('点选训练目标，查看本卷表现。' if view.get('target_kind') in {'type', 'knowledge', 'mixed'} else
                  '点选知识点或技能点，查看关联与本卷表现。实线：有同小问依据；虚线：仅同题出现。关联不表示掌握度相同。')
     return (f'<section class="knowledge-map" id="knowledge-map"><div class="kn-heading"><h2>{title}</h2>'
             f'<span class="kn-date">截至 {esc(view["as_of"])}</span></div>'
             f'<p class="kn-intro">{esc(view["note"])}</p>'
-            + '<p class="kn-thresholds">较稳定 / 还不稳 / 明显薄弱 / 证据不足，档位综合估计值与把握程度</p>'
+            + '<p class="kn-thresholds">档位结合有效失分、最近全对活动和常考难度下的估计。</p>'
             + '<div class="kn-legend">'
             + ''.join(f'<span><i class="kn-dot kn-{band}"></i>{label} <b>{counts[band]} 项</b></span>'
                       for band, label in [('low', '明显薄弱'), ('mid', '还不稳'), ('good', '较稳定'), ('missing', '证据不足')])
@@ -4105,6 +4110,7 @@ def plan_cause_calls(
         question_ids=pending,
         known_patterns=known_cause_patterns(
             store, qb_path, int(session_id), state=state,
+            rubric=getattr(prepared_data, "rubric", None),
             bank_context=bank_context, confirmed_by_bank=confirmed_by_bank,
         ),
     )
@@ -4147,7 +4153,7 @@ def plan_cause_calls(
         else:
             estimated_tokens += (
                 estimate_prompt_tokens(
-                    cause_analysis_prompt(source, qtypes.get(source["question_id"], ""))
+                    cause_analysis_prompt(plan.get("pending_source", source), qtypes.get(source["question_id"], ""))
                 ) + 12000
             )
     return {

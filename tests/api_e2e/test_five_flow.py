@@ -18,21 +18,42 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     monkeypatch,
 ) -> None:
     from io import BytesIO
+    from random import Random
 
     import fitz
-    from PIL import Image, ImageChops, ImageStat
+    from PIL import Image, ImageChops, ImageDraw, ImageStat
 
     from integration.semester_mastery_updates import SemesterMasteryUpdates
     from question_bank.database.schema import connect
+    from question_bank.mastery.current import CURRENT_MASTERY_PARAMETERS
     from question_bank.services.source_question_link_service import SourceQuestionLinkService
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
-    from tests.api_e2e.harness import settle_semester_mastery
+    from tests.api_e2e.harness import SyntheticOCR, settle_semester_mastery
 
+    monkeypatch.setattr(SyntheticOCR, "name_prefix", "班级：姓名：")
     volume = "bnu24-math-g8-lower"
-    target = curriculum_volume(volume_id=volume)["chapters"][0]["sections"][0]["knowledge_points"][0]["id"]
+    mastery_target = curriculum_volume(volume_id=volume)["chapters"][0]["sections"][0]["knowledge_points"][0]["id"]
     worker = SemesterMasteryUpdates(api_e2e.paths, api_e2e.manager)
     assert settle_semester_mastery(worker)["published_semesters"] > 0
     student_pages = api_e2e.paths.scan_pdf.parent
+    # Keep the printed layout and name box shared while varying the written answers.
+    for seed, path in (
+        (1, api_e2e.paths.template_front),
+        (2, api_e2e.paths.template_back),
+        (11, student_pages / "SYN-001_front.png"),
+        (12, student_pages / "SYN-001_back.png"),
+        (13, student_pages / "SYN-002_front.png"),
+        (14, student_pages / "SYN-002_back.png"),
+    ):
+        with Image.open(path) as original:
+            written = original.copy()
+        rng = Random(seed)
+        drawing = ImageDraw.Draw(written)
+        for _ in range(26):
+            x, y = rng.randrange(7, 98), rng.randrange(53, 150)
+            stroke = [(x + dx, y + rng.randrange(-3, 4)) for dx in range(0, 16, 3)]
+            drawing.line(stroke, fill="#282828", width=2)
+        written.save(path)
     with fitz.open() as mixed_scan:
         for image, rotation in (
             (student_pages / "SYN-001_front.png", 0),
@@ -56,7 +77,7 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
         bank.execute("INSERT INTO papers(id,title,import_status) VALUES (101,'Synthetic linked paper','ready')")
         bank.execute("INSERT INTO questions(id,paper_id,question_number,question_type,question_text) "
                      "VALUES (101,101,'1','计算题','Synthetic calculation')")
-        bank.execute("INSERT INTO question_tags(question_id,tag_type,tag_value) VALUES (101,'knowledge_point',?)", (target,))
+        bank.execute("INSERT INTO question_tags(question_id,tag_type,tag_value) VALUES (101,'knowledge_point',?)", (mastery_target,))
     SourceQuestionLinkService(api_e2e.paths.qb_db_path).confirm_link(
         grading_session_id=session_id, source_question_id="Q1", bank_question_id=101, link_method="teacher")
 
@@ -141,6 +162,58 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     revision = worker.store.publication_identity(volume)[0]
     before_observations = worker.store.read_model_observations(volume, revision)
     assert before_observations
+
+    published_target = next(iter(before_observations[0]["links"]))
+    old_values, _ = worker.store.read(volume, revision, CURRENT_MASTERY_PARAMETERS,
+                                      target_keys={published_target}, include_unobserved=False)
+    assert old_values and all(value.reference_difficulty == 4.0 for value in old_values.values())
+    # A bank-only formula edit refreshes the fitted reference and published pages.
+    with connect(api_e2e.paths.qb_db_path) as bank:
+        bank.execute("INSERT INTO questions(id,paper_id,question_number,question_type,question_text) "
+                     "VALUES (102,101,'2','计算题','Synthetic practice question')")
+        bank.execute("INSERT INTO question_tags(question_id,tag_type,tag_value) VALUES (102,'knowledge_point',?)", (published_target,))
+        bank.execute("INSERT INTO question_part_difficulty_features "
+                     "(question_id,part_id,features_json,formula_difficulty,formula_version) VALUES (102,'p1','{}',5.8,'synthetic')")
+    assert settle_semester_mastery(worker) == {"published_semesters": 1, "reused_fits": 0}
+    revised = worker.store.publication_identity(volume)[0]
+    assert revised != revision and worker.store.read_model_observations(volume, revised) == before_observations
+    overview_request = {"scope": {"mode": "all"}, "exam_scope": {"mode": "semester", "curriculum_volume_id": volume}}
+    overview = api_e2e.client.post("/api/training/overview", json=overview_request)
+    assert overview.status_code == 200, overview.text
+    overview_body = overview.json()
+    target_overview = next(node for node in overview_body["nodes"] if node["knowledge_key"] == published_target)
+    assert target_overview["reference_difficulty"] == pytest.approx(5.8)
+    assert target_overview["exam_session_count"] == 1
+    evidence = target_overview["students"]
+    assert evidence and all(row["reference_difficulty"] == pytest.approx(5.8) for row in evidence)
+    assert all("常考难度 5.8" in row["reason"] for row in evidence)
+    assert all(row["focus_priority"] in {"priority", "stretch"} if row["tier"] in {"weak", "unsteady"}
+               else row["focus_priority"] is None for row in evidence)
+    marked = [row for row in evidence if row["focus_priority"]]
+    assert marked
+    priority_counts = {tier: sum(row["tier"] == tier and row["focus_priority"] == "priority" for row in marked)
+                       for tier in ("weak", "unsteady")}
+    assert overview_body["summary"]["priority_counts_by_target"][published_target] == priority_counts
+    class_id = next(student["class_id"] for student in overview_body["students"] if student["student_id"] == evidence[0]["student_id"])
+    class_overview = api_e2e.client.post("/api/training/overview", json={
+        **overview_request, "scope": {"mode": "class", "class_ids": [class_id]},
+        "include_student_detail": False,
+    })
+    assert class_overview.status_code == 200, class_overview.text
+    class_body = class_overview.json()
+    class_target = next(node for node in class_body["nodes"] if node["knowledge_key"] == published_target)
+    assert class_target["reference_difficulty"] == target_overview["reference_difficulty"]
+    assert class_target["exam_session_count"] == 1
+    assert class_body["students"] == class_target["students"] == []
+    assert class_body["summary"]["priority_counts_by_target"][published_target] == priority_counts
+    summary = api_e2e.client.post("/api/training/diagnosis", json={
+        "scope": {"mode": "all"}, "exam_scope": {"mode": "semester", "curriculum_volume_id": volume},
+        "include_student_detail": False,
+    })
+    assert summary.status_code == 200, summary.text
+    student = next(student for student in summary.json()["students"] if student["student_id"] == evidence[0]["student_id"])
+    point = next(point for point in student["weak_points"] if point["knowledge_key"] == published_target)
+    assert point["reason"] == evidence[0]["reason"]
 
     questions_response = api_e2e.client.get(
         f"/api/sessions/{session_id}/review/questions"
@@ -485,6 +558,10 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     assert settle_semester_mastery(worker) == {"published_semesters": 1, "reused_fits": 0}
     before_revision = worker.store.publication_identity(volume)[0]
     before_observations = worker.store.read_model_observations(volume, before_revision)
+    two_exams = api_e2e.client.post("/api/training/overview", json=overview_request)
+    assert two_exams.status_code == 200, two_exams.text
+    assert next(node["exam_session_count"] for node in two_exams.json()["nodes"]
+                if node["knowledge_key"] == published_target) == 2
 
     # Changing a score denominator used by an older exam exercises its historical cutoff.
     rubric_path = Path(config["rubric_path"])
@@ -600,7 +677,9 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     capsys,
 ) -> None:
     import json
+    from contextlib import closing
     from copy import deepcopy
+    from threading import Event
     from urllib.parse import urlsplit
 
     from tools import assistant_tasks, start_service
@@ -678,6 +757,7 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         "absent_candidates": 0,
         "total_pages": 4,
     }
+    assert api_e2e.client.get(session_url).json()["grading_state"] is None
 
     settings_before = api_e2e.client.get("/api/model-profiles").json()
     issued = run_assistant("grade-prepare", str(prepared_session_id), "--limit", "1")
@@ -742,6 +822,11 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     assert (repeated["status"], repeated["result_id"]) == ("already_saved", saved["result_id"])
     center = api_e2e.client.get(session_url + "/results-center").json()
     assert (center["summary"]["complete_student_count"], center["summary"]["student_count"]) == (1, 2)
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "partial"
+    overview_url = f"/api/workbench/overview?session_id={prepared_session_id}"
+    partial = api_e2e.client.get(overview_url).json()
+    assert partial["current_session"]["grading_state"] == "partial"
+    assert (partial["progress"]["graded_papers"], partial["progress"]["matched_papers"]) == (1, 2)
     reviewed = api_e2e.client.get(session_url + "/review/questions/Q1/items", params={
         "student_id": paper["student_id"], "scope": "all",
     }).json()["items"][0]
@@ -751,6 +836,98 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         "page": "front", "x": 0.12, "y": 0.12, "w": 0.26, "h": 0.16,
     }
     assert api_e2e.client.get(reviewed["media"]["crop_layout_url"]).status_code == 200
+
+    next_issue = api_e2e.client.post(task_url, json={"limit": 1})
+    assert next_issue.status_code == 200, next_issue.json()
+    next_task = next_issue.json()
+    assert next_task["issued_papers"] == 1
+    [next_paper] = json.loads(Path(next_task["task_file"]).read_text(encoding="utf-8"))["papers"]
+    assert next_paper["paper_key"] != paper["paper_key"]
+    identity = {key: next_paper[key] for key in ("paper_key", "student_id")}
+    second_response = deepcopy(response)
+    second_response.update(identity)
+    for result in second_response["subjective"]:
+        result["items"][0].update(identity)
+    choice = next(item for item in second_response["objective"] if item["question_id"] == "Q3")
+    choice.update(confidence=0.2, answer_state="uncertain")
+    second_saved = api_e2e.client.post(f"{task_url}/{next_task['task_id']}/submit", json={
+        "result_json": json.dumps(second_response), "model": returned["model"],
+    })
+    assert second_saved.status_code == 200, second_saved.json()
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "review_required"
+    [pending] = api_e2e.client.get(session_url + "/review/questions/Q3/items", params={
+        "student_id": next_paper["student_id"], "scope": "ai_review",
+    }).json()["items"]
+    confirmed = api_e2e.client.post(session_url + "/review/questions/Q3/confirm", json={"items": [{
+        "result_id": pending["result_id"], "detail_id": pending["detail_id"], "score_awarded": 17,
+    }]})
+    assert confirmed.status_code == 200, confirmed.json()
+
+    workspace = api_e2e.client.get(session_url + "/grading-workspace").json()
+    batch_id = workspace["upload_batch"]["batch_id"]
+    assert workspace["grading_job"] is None and workspace["grading_run"] is None
+    db = api_e2e.db
+    first_result = db.results.get_student_result_for_retry(prepared_session_id, paper["student_id"])
+    assert first_result["raw_json"]["assistant_scan_batch_id"] == batch_id
+    # Results saved by the old assistant carry a task ID and original page paths.
+    with closing(db._connect()) as conn, conn:
+        conn.execute("UPDATE session_results SET raw_json = json_remove(raw_json, '$.assistant_scan_batch_id') "
+                     "WHERE session_id = ?", (prepared_session_id,))
+    detail = api_e2e.client.get(session_url).json()
+    assert (detail["status"], detail["grading_state"]) == ("created", "completed")
+    [listed] = api_e2e.client.get("/api/sessions").json()["items"]
+    assert listed["grading_state"] == "completed"
+    finished = api_e2e.client.get(overview_url).json()
+    assert finished["current_session"]["grading_state"] == "completed" and finished["review"]["item_count"] == 0
+
+    db.papers.update_exam_paper_status(first_result["paper_id"], "failed", "TEST synthetic paper failure")
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "partial"
+    db.papers.update_exam_paper_status(first_result["paper_id"], "graded", None)
+    with closing(db._connect()) as conn, conn:
+        conn.execute("UPDATE session_details SET question_id = 'TEST-unscored' WHERE id = ?", (reviewed["detail_id"],))
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "partial"
+    with closing(db._connect()) as conn, conn:
+        conn.execute("UPDATE session_details SET question_id = 'Q1' WHERE id = ?", (reviewed["detail_id"],))
+        conn.execute("UPDATE grading_sessions SET status = 'completed' WHERE id = ? AND status = 'created'",
+                     (prepared_session_id,))
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "completed"
+
+    uploads_url = session_url + "/scan-uploads"
+    candidate = api_e2e.client.post(uploads_url + "/replacement").json()
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "created"
+    cancelled = api_e2e.client.post(uploads_url + "/replacement/cancel",
+                                   params={"expected_batch_id": candidate["batch_id"]})
+    assert cancelled.status_code == 200
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "completed"
+
+    started, release = Event(), Event()
+
+    def fail_regular_grading(_context):
+        started.set()
+        assert release.wait(10)
+        raise RuntimeError("synthetic ordinary grading failure")
+
+    monkeypatch.setitem(api_e2e.manager._handlers, "grading_run", fail_regular_grading)
+    preflight = api_e2e.client.get(session_url + "/scan/preflight").json()
+    regular = api_e2e.client.post(session_url + "/grading/run", json={
+        "grading_mode": "ai", "upload_revision": workspace["upload_batch"]["revision"],
+        "decision_revision": preflight["revision"], "confirm_pending_issues": False,
+    })
+    assert regular.status_code == 202, regular.json()
+    try:
+        assert started.wait(5)
+        assert api_e2e.client.get(session_url).json()["grading_state"] == "starting"
+    finally:
+        release.set()
+    api_e2e.poll_job(regular.json()["id"], "failed")
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "failed"
+
+    new_batch = api_e2e.client.post(uploads_url + "/new-batch").json()
+    assert new_batch["batch_id"] != batch_id
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "created"
+    api_e2e.upload_scans(prepared_session_id)
+    api_e2e.scan(prepared_session_id)
+    assert api_e2e.client.get(session_url).json()["grading_state"] == "created"
     assert api_e2e.controls.fake_llm_calls == []
     assert api_e2e.client.get("/api/model-profiles").json() == settings_before
     _verify_assistant_routing(api_e2e.client, run_assistant)
@@ -1293,6 +1470,32 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert {str(row["exam_created_at"]) for row in assessment_rows} == {
         "2026-07-01 08:00:00"
     }
+
+    from question_bank.database.schema import connect
+    from question_bank.services.source_question_link_service import SourceQuestionLinkService
+    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+
+    volume = "bnu24-math-g8-lower"
+    target = curriculum_volume(volume_id=volume)["chapters"][0]["sections"][0]["knowledge_points"][0]["id"]
+    assert client.patch(f"/api/sessions/{session_id}", json={"curriculum_volume_id": volume}).status_code == 200
+    with connect(api_e2e.paths.qb_db_path) as bank:
+        bank.execute("INSERT INTO papers(id,title,import_status) VALUES (101,'Synthetic import paper','ready')")
+        bank.execute("INSERT INTO questions(id,paper_id,question_number,question_type,question_text) "
+                     "VALUES (101,101,'4','选择题','Synthetic imported item')")
+        bank.execute("INSERT INTO question_tags(question_id,tag_type,tag_value) VALUES (101,'knowledge_point',?)", (target,))
+    SourceQuestionLinkService(api_e2e.paths.qb_db_path).confirm_link(
+        grading_session_id=session_id, source_question_id="Q4", bank_question_id=101, link_method="teacher")
+    diagnosis = client.post("/api/training/diagnosis", json={
+        "scope": {"mode": "selected", "student_ids": [str(student_ids["SYN-002"])], "use_historical_fallback": False},
+        "exam_scope": {"mode": "semester", "curriculum_volume_id": volume},
+        "include_student_detail": False,
+    })
+    assert diagnosis.status_code == 200, diagnosis.text
+    [student_b] = diagnosis.json()["students"]
+    [source] = [reference for point in student_b["weak_points"] for reference in point["source_question_refs"]
+                if reference["bank_question_id"] == 101]
+    assert (source["question_id"], source["combined_group_id"], source["question_score_awarded"],
+            source["question_full_score"]) == ("Q4", "G4-6", 0.0, 16.0)
 
     # Originals and unscored evidence share this import lifecycle, while the
     # existing final-score assertions continue to guard formal results.

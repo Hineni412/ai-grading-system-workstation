@@ -853,6 +853,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 :duplicates-unavailable="configStore.duplicatesUnavailable"
                 @update:decisions="configStore.updateDecisions"
                 @update:asset-decisions="configStore.updateAssetDecisions"
+                @scan-saved="configStore.acceptScanRevision"
               />
               <div v-if="configStore.source && !isImportSession" id="config-generation-actions-slot" />
             </template>

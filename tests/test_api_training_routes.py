@@ -675,6 +675,15 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     batch_original = batch_instance.json()
     wrong_docx = download_client.get(batch_original["downloads"]["review_docx"]).content
     instance = training_submissions__freeze(paper, draft, download_client, monkeypatch, wrong_docx)
+    from backend.api.dependencies import get_training_assessment_module
+    from backend.training_assessment import FakeTrainingAssessmentGateway, TrainingAssessmentModule
+    download_app.dependency_overrides[get_training_assessment_module] = lambda: TrainingAssessmentModule(
+        db_path=db_path, data_root=data_root, gateway=FakeTrainingAssessmentGateway(lambda _: {"results": []}))
+    detail = download_client.get(f"/api/training/papers/{draft['draft_id']}")
+    assert detail.status_code == 200, detail.text
+    frozen = next(row for row in detail.json()["students"] if row["paper_instance_id"] == instance["paper_instance_id"])
+    expected = next(student["estimated_minutes"] for student in draft["students"] if student["student_id"] == frozen["student_id"])
+    assert frozen["estimated_minutes"] == expected
     with connect(db_path) as connection:
         assert [
             tuple(row) for row in connection.execute(
@@ -892,9 +901,7 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     from backend.training_assessment import (
         AssessmentActionCommand,
         EvidenceSyncCommand,
-        FakeTrainingAssessmentGateway,
         ReviewPointCommand,
-        TrainingAssessmentModule,
     )
     from question_bank.mastery.current import CurrentMasteryCalculator
     from question_bank.current_knowledge import CurrentKnowledgeResolver
@@ -1169,6 +1176,109 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
         assert conn.execute(
             "SELECT COUNT(*) FROM training_assessment_events WHERE event_type = 'manual_start'"
         ).fetchone()[0] == 1
+    _check_training_consolidation_quota(db_path, data_root, monkeypatch)
+
+
+def _check_training_consolidation_quota(db_path, data_root, monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from backend.api.dependencies import get_diagnosis_profile_service, get_personalized_recommendation_module
+    from backend.jobs.store import JobStore
+
+    diagnosis = personalized_papers__diagnosis(student_ids=("SYN-S01",))
+    profile = diagnosis["students"][0]
+    point = profile["weak_points"][0]
+    for reference in point["source_question_refs"]:
+        reference["score_awarded"] = reference["full_score"]
+    key = point["knowledge_key"]
+    stable = {**point, "stable_key": key, "tier": "stable", "value": 0.95}
+    module = PersonalizedRecommendationModule(db_path=db_path, data_root=data_root, clock=lambda: NOW)
+    jobs = JobStore(data_root / 'handout-jobs-test.db')
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_mastery_snapshot", lambda *args, **kwargs: {(profile["student_id"], key): stable})
+        app = create_app()
+        app.dependency_overrides[get_personalized_recommendation_module] = lambda: module
+        app.dependency_overrides[get_diagnosis_profile_service] = lambda: SimpleNamespace(
+            build_profiles=lambda **kwargs: deepcopy(diagnosis), graded_activities=lambda student_ids: [],
+            grading_db_path=jobs.db_path)
+        request = {"scope": {"mode": "all"}, "exam_scope": diagnosis["exam_scope"], "target_keys": [key]}
+        with TestClient(app) as client:
+            for count in (3, 13):
+                invalid = client.post("/api/training/personalized-drafts", json={**request, "question_count": count})
+                assert invalid.status_code == 422
+            default = client.post("/api/training/personalized-drafts", json=request)
+            assert default.status_code == 200, default.text
+            assert default.json()["config"]["max_consolidation_questions"] == 0
+            assert default.json()["students"][0]["items"] == []
+            result = client.post("/api/training/personalized-drafts", json={
+                **request, "question_count": 4, "max_consolidation_questions": 1})
+            assert result.status_code == 200, result.text
+            draft = result.json()
+            assert draft["config"]["question_count"] == 4
+            assert draft["config"]["max_consolidation_questions"] == 1
+            assert [item["practice_purpose"] for item in draft["students"][0]["items"]] == ["consolidation"]
+            saved = client.get(f"/api/training/personalized-drafts/{draft['draft_id']}").json()
+            assert saved["students"][0]["items"] == draft["students"][0]["items"]
+            student = saved["students"][0]
+            assert student["estimated_minutes"] == sum(q["estimated_minutes"] for q in student["items"]) > 0
+            assert set(student["gap_breakdown"]) == {"missing_criteria", "beyond_progress", "difficulty", "recent", "quota"}
+            shared = client.post("/api/training/personalized-drafts", json={
+                **request, "paper_mode": "shared", "question_count": 12, "max_consolidation_questions": 1})
+            assert shared.status_code == 200, shared.text
+            assert shared.json()["config"]["question_count"] == 12
+            assert shared.json()["config"]["max_consolidation_questions"] == 0
+            _check_recent_handout_exports(client, request, jobs)
+
+
+def _check_recent_handout_exports(client, request, jobs):
+    import sqlite3
+    from datetime import timedelta
+
+    params = {**request, "purpose": "handout", "question_count": 4,
+              "max_consolidation_questions": 1, "recent_activity_count": 0}
+    path = "/api/training/personalized-drafts"
+    for invalid in (-1, 2.5, True):
+        assert client.post(path, json={**params, "recent_handout_days": invalid}).status_code == 422
+
+    handout = client.post(path, json=params)
+    assert handout.status_code == 200, handout.text
+    handout = handout.json()
+    item, = handout["students"][0]["items"]
+    qid = item["question_id"]
+    payload = {"draft_id": handout["draft_id"], "expected_revision": handout["revision"], "format": "pdf"}
+
+    def record(status, age, *, finished=True):
+        job = jobs.create_job("personalized_handout_export", payload)
+        when = (NOW.astimezone() - timedelta(days=age)).strftime("%Y-%m-%d %H:%M:%S")
+        with sqlite3.connect(jobs.db_path) as connection:
+            connection.execute("UPDATE jobs SET status=?, created_at=?, finished_at=? WHERE id=?",
+                               (status, when, when if finished else None, job.id))
+
+    def generate(**options):
+        response = client.post(path, json={**params, **options})
+        assert response.status_code == 200, response.text
+        draft = response.json()
+        student = draft["students"][0]
+        return draft["config"], {item["question_id"] for item in student["items"]}, student.get("gap_breakdown", {})
+
+    record("queued", 1)
+    record("failed", 1)
+    record("succeeded", 31)
+    settings, selected, _ = generate()
+    assert settings["recent_handout_days"] == 30 and qid in selected
+    record("succeeded", 7, finished=False)
+    edited = client.post(f"{path}/{handout['draft_id']}/edits", json={
+        "expected_revision": handout["revision"], "action": "exclude", "student_id": handout["students"][0]["student_id"],
+        "item_id": item["item_id"], "reason": "合成测试更新后续讲义草稿",
+    })
+    assert edited.status_code == 200 and not edited.json()["students"][0]["items"]
+    _, selected, gaps = generate()
+    assert qid not in selected and gaps["recent_handout"] >= 1
+    _, training_items, training_gaps = generate(purpose="training")
+    assert qid not in training_items and training_gaps["recent_handout"] >= 1
+    for days in (0, 5):
+        _, selected, gaps = generate(recent_handout_days=days)
+        assert qid in selected and not gaps.get("recent_handout")
 
 
 
@@ -1828,10 +1938,23 @@ def test_unadopted_model_evidence_is_one_current_result_and_save_failure_rolls_b
         assert before[0]["evidence_version_id"] == updated_id
         assert connection.execute("SELECT COUNT(*) FROM evidence_link_release_sources").fetchone()[0] == 0
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
-    monkeypatch.setattr(knowledge_links, "project_embedded_links", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("TEST-projection-failure")))
-    with pytest.raises(OSError, match="TEST-projection-failure"):
-        repository.save(_next_model_evidence(original, "TEST-failed-third"), source_kind="combined_model",
-            source_reference="TEST-failed-model-save", created_by="TEST-model")
+    with monkeypatch.context() as failed:
+        failed.setattr(knowledge_links, "project_embedded_links", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("TEST-projection-failure")))
+        with pytest.raises(OSError, match="TEST-projection-failure"):
+            repository.save(_next_model_evidence(original, "TEST-failed-third"), source_kind="combined_model",
+                source_reference="TEST-failed-model-save", created_by="TEST-model")
     with connect(path) as connection:
         assert [dict(row) for row in connection.execute("SELECT * FROM question_solution_evidence_versions")] == before
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        # A teacher may review one point before adopting the whole model result.
+        reasons = {"step-1": "TEST-只需记录中间结果"}
+        knowledge_links.review_skill_requirement(connection, question_id=1, evidence_version_id=updated_id,
+            point_reasons=reasons, source_reference="TEST-review")
+    from question_bank.solution_evidence.repository import current_evidence_rows
+    for change, expected in [(replace(second, rationale="TEST-补充说明"), reasons),
+                             (_next_model_evidence(second, "TEST-不同操作"), {})]:
+        latest = repository.save(change, source_kind="combined_model", source_reference=f"TEST-{change.version_id}",
+                                 created_by="TEST-model")
+        with connect(path) as connection:
+            assert [row["evidence_version_id"] for row in current_evidence_rows(connection, [1])] == [latest]
+            assert knowledge_links.reviewed_skill_points(connection, [1]).get(latest, {}) == expected

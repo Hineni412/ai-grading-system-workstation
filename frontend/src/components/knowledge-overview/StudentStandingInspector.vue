@@ -5,7 +5,7 @@ import type { TrainingOverviewNode, TrainingOverviewStanding, TrainingOverviewSt
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import OverviewTierBar from './OverviewTierBar.vue'
-import { STANDING_TIER_META, TIER_LABELS, formatPercent, masteryDetail, shortNodeName, type MasteryTier, type StandingTarget, type StudentStandingTargets } from './model'
+import { FOCUS_LABELS, STANDING_TIER_META, TIER_LABELS, formatPercent, masteryDetail, shortNodeName, type MasteryTier, type StandingTarget, type StudentStandingTargets } from './model'
 import { standingDetailChart, type StandingChartPoint } from './standing-chart'
 
 const props = defineProps<{
@@ -46,8 +46,11 @@ const filters = computed<{ key: TargetFilter; label: string; count: number }[]>(
 ])
 
 const isConcern = (item: StandingTarget) => item.tier === 'weak' || item.tier === 'unsteady'
+const focusOrder = { priority: 0, stretch: 2 }
+const focusRank = (item: StandingTarget) => item.evidence.focus_priority ? focusOrder[item.evidence.focus_priority] : 1
 const compareTargets = (a: StandingTarget, b: StandingTarget) =>
-  tiers.indexOf(a.tier) - tiers.indexOf(b.tier) || a.evidence.mastery - b.evidence.mastery
+  (isConcern(a) && isConcern(b) ? focusRank(a) - focusRank(b) : 0)
+  || tiers.indexOf(a.tier) - tiers.indexOf(b.tier) || a.evidence.mastery - b.evidence.mastery
 const preview = computed(() => props.targets.items.filter(isConcern).sort(compareTargets).slice(0, 3))
 const groups = computed(() => {
   if (panel.value === 'overview') {
@@ -135,10 +138,13 @@ watch([panel, filter, () => props.student.student_id], () => {
                 <button type="button" class="standing-target-button" :title="masteryDetail(item.evidence)" @click="emit('target', item.node)">
                   <span class="standing-target-identity">
                     <span>{{ shortNodeName(item.node) }}</span>
-                    <small v-if="panel === 'overview' || item.evidence.observation_count != null">
+                    <small v-if="panel === 'overview' || item.evidence.observation_count != null || item.evidence.focus_priority">
                       <template v-if="panel === 'overview'">{{ item.chapter }}</template>
                       <template v-if="panel === 'overview' && item.evidence.observation_count != null"> · </template>
                       <template v-if="item.evidence.observation_count != null">作答 {{ item.evidence.observation_count }} 处</template>
+                      <span v-if="item.evidence.focus_priority" class="standing-target-focus" :data-focus="item.evidence.focus_priority">
+                        {{ FOCUS_LABELS[item.evidence.focus_priority] }}
+                      </span>
                     </small>
                   </span>
                   <span class="standing-target-status" :class="`is-${item.tier}`">{{ TIER_LABELS[item.tier] }}</span>

@@ -401,6 +401,7 @@ def database_change_stamp(path: _PATH_TYPE) -> tuple:
 
 _LOCK = threading.Lock()
 _MONITORS: dict[str, _GenerationMonitor] = {}
+_SUSPENDED_MONITORS: dict[Path, int] = {}
 _MONITOR_LIMIT = 64
 
 
@@ -479,6 +480,8 @@ class _GenerationMonitor:
     def versions_connection(self) -> sqlite3.Connection | None:
         """The long-lived read-only connection, or None when unavailable."""
 
+        if self._path in _SUSPENDED_MONITORS:
+            return None
         identity = _file_identity(self._path)
         if identity is None or identity != self._identity:
             self._close()
@@ -533,6 +536,26 @@ def commit_generation(db_path: _PATH_TYPE) -> int:
             monitor = _GenerationMonitor(Path(resolved))
             _MONITORS[resolved] = monitor
         return monitor.generation()
+
+
+@contextmanager
+def suspend_generation_connections(*db_paths: _PATH_TYPE) -> Iterator[None]:
+    """Release retained readers for an operation that needs exclusive SQLite access."""
+    paths = {Path(path).resolve(strict=False) for path in db_paths}
+    with _LOCK:
+        for path in paths:
+            _SUSPENDED_MONITORS[path] = _SUSPENDED_MONITORS.get(path, 0) + 1
+        for monitor in _MONITORS.values():
+            if monitor._path in paths:
+                monitor._close()
+    try:
+        yield
+    finally:
+        with _LOCK:
+            for path in paths:
+                _SUSPENDED_MONITORS[path] -= 1
+                if _SUSPENDED_MONITORS[path] == 0:
+                    del _SUSPENDED_MONITORS[path]
 
 
 def reset_commit_generations() -> None:

@@ -13,6 +13,7 @@ function loadKatex(): Promise<KatexApi | null> {
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import 'katex/dist/katex.min.css'
+import { restoreTableMarkup } from '../../lib/question-preview-markup'
 
 const props = withDefaults(defineProps<{
   html?: string
@@ -42,6 +43,9 @@ const renderedHtml = computed(() => {
   if (props.html) container.innerHTML = props.html
   else if (props.typesetText) appendTextWithMathScripts(container, props.text)
   else container.textContent = props.text
+  if (!props.html && !props.inline && /<table>/i.test(props.text)) {
+    container.innerHTML = restoreTableMarkup(container.innerHTML)
+  }
   if (props.inline) {
     const parts = [...container.querySelectorAll('.calculation-part')]
     if (parts.length > 1) {
@@ -507,8 +511,8 @@ watch([renderedHtml, () => props.typesetText, () => props.inline], hydrateFormul
   white-space: normal;
 }
 
-.question-html :deep(td) {
-  border: 1px solid var(--border);
+.question-html :deep(:is(td, th)) {
+  border: 1px solid var(--color-preview-table-border);
   min-width: 0;
   overflow-wrap: anywhere;
   padding: var(--question-cell-padding, 7px 10px);

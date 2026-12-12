@@ -62,6 +62,7 @@ from backend.api.schemas.question_bank import (
     QuestionPoolTypePublishRequest,
     QuestionTagWriteRequest,
     QuestionTypeWriteRequest,
+    QuestionSkillLinkRequest,
     EssayTasksWriteRequest,
     QuestionTaskContext,
     QuestionWriteResponse,
@@ -1509,6 +1510,21 @@ def replace_essay_tasks(question_id: int, body: EssayTasksWriteRequest,
         raise ApiError(422, "essay_tasks_invalid", str(exc)) from exc
     except (QuestionWriteNotFound, QuestionWriteConflict) as exc:
         _raise_question_write_api_error(exc, question_id)
+    return _question_write_response(result)
+
+
+@router.put("/questions/{question_id}/skill-link", response_model=QuestionWriteResponse,
+            responses={**QUESTION_WRITE_ERROR_RESPONSES, **QUESTION_SNAPSHOT_ERROR_RESPONSES})
+def fill_question_skill_link(question_id: int, body: QuestionSkillLinkRequest,
+        service: QuestionBankWriteService = Depends(get_question_bank_write_service)) -> QuestionWriteResponse:
+    try:
+        result = service.fill_skill_link(question_id, **body.model_dump())
+    except (QuestionWriteNotFound, QuestionWriteConflict) as exc:
+        _raise_question_write_api_error(exc, question_id)
+    except QuestionBankSnapshotError as exc:
+        _raise_question_snapshot_api_error(exc)
+    except ValueError as exc:
+        raise ApiError(422, "skill_link_invalid", "请选择当前词表中可用的关键步骤。") from exc
     return _question_write_response(result)
 
 
@@ -3376,10 +3392,10 @@ def get_question_solution_evidence(
     data_root: Path = Depends(get_data_root),
 ) -> QuestionSolutionEvidenceResponse:
     try:
-        question = service.get_question(question_id)
+        exists = service.has_active_question(question_id)
     except QuestionBankSnapshotError as exc:
         _raise_question_snapshot_api_error(exc)
-    if question is None:
+    if not exists:
         raise ApiError(
             404,
             "question_not_found",

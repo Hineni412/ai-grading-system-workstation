@@ -974,6 +974,7 @@ def _student_answer_map(raw_json: Any) -> dict[str, str]:
 
 _STEP_UNIT_FIELDS = (
     "step_id",
+    "standard_cause_id",
     "part_id",
     "achievement",
     "score_awarded",
@@ -1000,6 +1001,7 @@ def _independently_failed_steps(assessments: Any) -> list[dict[str, Any]]:
             if not note:
                 continue
             item = {**item, "reason": note}
+            item.pop("standard_cause_id", None)
         entry = {
             key: value
             for key in _STEP_UNIT_FIELDS
@@ -1597,6 +1599,9 @@ def _slim_personal_mastery_item(item: dict[str, Any]) -> dict[str, Any]:
         'observation_count': item.get('observation_count'),
         'full_correct_count': item.get('full_correct_count'),
         'recent_trend': item.get('recent_trend'),
+        'reference_difficulty': item.get('reference_difficulty'),
+        'focus_priority': item.get('focus_priority'),
+        'reason': item.get('reason'),
         'parameter_version': item.get('parameter_version'),
         'evidence_count': item.get('evidence_count'),
         'effective_weight': item.get('effective_weight'),
@@ -1614,7 +1619,8 @@ def personal_portrait_items(mastery, student_id, resolver) -> dict[str, dict[str
     parents = {r.target_key for r in resolver.relations if r.relation_type == 'parent'}
     return {
         key: {field: getattr(item, field) for field in
-              ('tier', 'observation_count', 'full_correct_count', 'recent_trend', 'logit_mean', 'logit_sd')}
+              ('tier', 'observation_count', 'full_correct_count', 'recent_trend', 'logit_mean', 'logit_sd',
+               'reference_difficulty', 'focus_priority', 'reason')}
         for (sid, key), item in mastery.items()
         if sid == str(student_id) and key not in parents
         and int(item.observation_count or 0) > 0

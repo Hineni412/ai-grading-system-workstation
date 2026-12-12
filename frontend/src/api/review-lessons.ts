@@ -6,7 +6,7 @@ export interface LessonSample { key: string; label: string; crop: string | null;
 export const LESSON_VIEWS = ['chapter', 'paper', 'themes'] as const
 export type LessonView = typeof LESSON_VIEWS[number]
 export const THEME_ORDER = 'theme-order'
-export interface LessonSettings { opening: boolean; recap: boolean; praise_names: boolean }
+export interface LessonSettings { opening: boolean; theme_names: boolean; recap: boolean; praise_names: boolean }
 export interface LessonVariant { id: number; label: string; match: string; preview?: string }
 export interface LessonSampleOption { key: string; label: string; score: number; max: number; alternative: boolean }
 export interface LessonSampleSelection { wrong: string[]; comparison: string | null }
@@ -25,13 +25,13 @@ export interface LessonStep {
   errors: LessonErrorCard[]
 }
 export interface LessonPart { key: string; label: string; included: boolean; steps: LessonStep[] }
-export interface LessonDistGroup { answer: string; answer_html: string; count: number; blank: boolean; note: { category: string; pattern: string; explanation: string } | null }
+export interface LessonDistGroup { answer: string; answer_html: string; count: number; blank: boolean; note: { category: string | null; pattern: string | null; explanation: string | null } | null }
 export interface LessonItem {
   id: string; label: string; kind: string; max: number; rate: number | null
   attempts: number; lost: number; bank_id: number | null
   stem_html: string; type_key: string; type_display: string; notice: string
   answer_html: string; parts: LessonPart[]; errors_unplaced: LessonErrorCard[]
-  distribution: { correct: number; total: number; answer_html: string; groups: LessonDistGroup[] } | null
+  distribution: { correct: number | null; total: number; answer_html: string; groups: LessonDistGroup[] } | null
   blank_line: { blank: number; review: number }
   crop_pool: LessonSample[]
   topics?: LessonTopic[]
@@ -69,6 +69,7 @@ export interface ClassroomDeck {
   cards: Record<string, unknown>
   assets: Record<string, string>
   opening: unknown
+  theme_diagnosis: unknown
   recap: unknown
 }
 export interface LessonDraft {

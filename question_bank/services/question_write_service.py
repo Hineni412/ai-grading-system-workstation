@@ -1441,6 +1441,66 @@ class QuestionBankWriteService:
             return QuestionWriteResult(question_id, question_revision(conn, question_id), False,
                 tuple(tag for tag in _load_current_tags(conn, question_id) if tag.tag_type in ALLOWED_TAG_TYPES))
 
+    def fill_skill_link(
+        self, question_id: int, *, expected_revision: str, evidence_version_id: str,
+        graph_release_id: str, part_id: str, point_id: str, skill_key: str,
+    ) -> QuestionWriteResult:
+        """Append a single direct key step without rewriting criteria or exam snapshots."""
+        from question_bank.services.question_read_service import QuestionBankReadService
+        from question_bank.services.repair_preview import manual_skill_points, stored_repair_rows
+        from question_bank.solution_evidence.contracts import requires_key_step
+        from question_bank.solution_evidence.knowledge_links import (
+            LINK_JOB_KIND, TEACHER_KIND, carry_forward_effective_links, replace_point_links,
+            reviewed_skill_points,
+        )
+        from question_bank.solution_evidence.part_assessments import load_profiles
+
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            reader = QuestionBankReadService(self.db_path, data_root=self.data_root)
+            if not reader.has_active_question(question_id):
+                raise QuestionWriteNotFound("Question not found")
+            current = question_revision(conn, question_id)
+            active = conn.execute("SELECT release_id FROM knowledge_graph_releases WHERE status='active'").fetchone()
+            if current != expected_revision or not active or active[0] != graph_release_id:
+                raise QuestionWriteConflict(current)
+            if not skill_key.startswith('sk_') or not conn.execute(
+                "SELECT 1 FROM knowledge_graph_node_profiles WHERE release_id=? AND stable_key=? AND status='active'",
+                (graph_release_id, skill_key),
+            ).fetchone():
+                raise ValueError("Unknown key step")
+            item = stored_repair_rows(reader, [question_id]).get(question_id, {})
+            if (item.get('evidence_version_id') != evidence_version_id
+                    or (part_id, point_id) not in manual_skill_points(item)):
+                raise QuestionWriteConflict(current)
+            profile = load_profiles(self.db_path, [question_id], connection=conn, data_root=self.data_root,
+                                    verify_source=True).get(question_id, {})
+            if not profile.get('available') or profile['evidence_version_id'] != evidence_version_id:
+                raise QuestionWriteConflict(current)
+            parts = [part for part in profile['evidence']['parts'] for point in part['evidence_points']
+                     if point['evidence_point_id'] == point_id]
+            if (len(parts) != 1 or parts[0]['part_id'] != part_id or not requires_key_step(parts[0])
+                    or point_id in reviewed_skill_points(conn, [question_id]).get(evidence_version_id, {})):
+                raise QuestionWriteConflict(current)
+            links = load_point_links(self.db_path, [evidence_version_id], graph_release_id, connection=conn)
+            existing = links.get(evidence_version_id, {}).get(point_id, ())
+            if any(link.stable_key.startswith('sk_') and link.resolution_status == 'resolved' for link in existing):
+                raise QuestionWriteConflict(current)
+
+            carry_forward_effective_links(conn, db_path=self.db_path, question_id=question_id,
+                evidence_version_id=evidence_version_id, graph_release_id=graph_release_id, skip_points=())
+            # The reader gives a point's link_job group precedence. Append to
+            # that group if present so none of its other links are hidden.
+            source = LINK_JOB_KIND if any(link.source_kind == LINK_JOB_KIND for link in existing) else TEACHER_KIND
+            replace_point_links(conn, question_id=question_id, evidence_version_id=evidence_version_id,
+                graph_release_id=graph_release_id, source_kind=source, source_reference='teacher_skill_review',
+                replace=False, data_root=self.data_root, points=[{
+                    'part_id': part_id, 'evidence_point_id': point_id,
+                    'links': [{'term_id': skill_key, 'stable_key': skill_key, 'role': 'direct', 'weight': 1.0}],
+                }])
+            return QuestionWriteResult(question_id, question_revision(conn, question_id), False,
+                tuple(tag for tag in _load_current_tags(conn, question_id) if tag.tag_type in ALLOWED_TAG_TYPES))
+
     def replace_question_types(
         self, question_id: int, *, expected_revision: str,
         primary_type_key: str, secondary_type_keys: Iterable[str] = (),

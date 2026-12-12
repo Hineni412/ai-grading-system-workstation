@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from backend.llm.structured_output import NULLABLE_STRING, STRING, STRINGS, array_of, object_schema, strict_format
-
 import json
 import logging
 import os
@@ -14,12 +12,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from backend.error_causes import CAUSE_KIND_CATEGORIES, normalize_cause_category
+from backend import cause_catalog
+from backend.cause_quality import generic_cause
 from backend.jobs.manager import (
     ActiveJobExistsError,
     JobContext,
     JobManager,
 )
 from backend.jobs.store import JobRecord
+from backend.llm.structured_output import STRING, STRINGS, array_of, object_schema, strict_format
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
 from backend.repositories.grading_database import open_grading_repositories
 
@@ -33,7 +35,7 @@ CLASS_ANALYSIS_JOB_TYPE = "class_analysis_generate"
 CLASS_ANALYSIS_STATE_DIRNAME = ".class_analysis"
 CLASS_ANALYSIS_REPORT_KEY = "class:session"
 NARRATIVE_CACHE_DIRNAME = ".analysis_narrative_cache"
-CAUSE_KINDS = frozenset({"error", "process", "response_state", "carry_forward", "review"})
+CAUSE_KINDS = frozenset(CAUSE_KIND_CATEGORIES) | {"carry_forward", "review"}
 
 CAUSE_ANALYSIS_PROMPT = """你是数学教师，依据本场考试的题目、参考解答、已有作答证据与批语整理失分情况，不重新评分。
 evidence 的每个 id 代表相同的批语、作答及前问证据组合，不是学生身份。批语是解释来源，不是不可质疑的事实。
@@ -44,16 +46,22 @@ process：未写依据、关键推导未展示、未完成求解等过程缺项�
 response_state：未作答、全部作废无有效内容、仅无关作答；不能依据低分或默认字段猜空白。
 carry_forward：沿用前问错误量，当前关系在该输入下成立。必须给出该证据 previous_answers 中的 source_question_id。若另有独立新错，可另列 error，不能把每个受影响步骤重复归错。
 review：字迹辨认、标准与参考解答冲突、等价形式争议、证据不足等需要核对的具体问题。仅确认分数不消除辨认疑点；teacher_comment 明确核实或更正作答时，以教师说明为准，不再用旧识别或旧批语推翻已核实内容。
-kind 为 error、process、response_state 时必须给 category，只能从下面 7 个固定大类中选一个；carry_forward 与 review 不填 category：
+error 的 category 只能是概念理解、计算与化简、审题与条件、方法与思路。
+process 的 category 只能是过程与依据、书写与规范。
+response_state 的 category 固定为未作答。carry_forward 和 review 的 category 固定为 null。
+仅 carry_forward 填前问的 source_question_id，其余类型的 source_question_id 固定为 null。
 概念理解：概念、定义、公式、定理本身的理解或记忆有误。
 计算与化简：运算、符号、通分约分、结果没化到最简等。
 审题与条件：读错题意、漏用条件、读图或单位有误、多选漏选。
 方法与思路：选错方法、缺辅助线、漏分类讨论、不会建立模型。
 过程与依据：关键步骤或理由没写、推理断裂、未完成求解。
-书写与规范：答句、单位、格式、书写辨认等规范问题。
+书写与规范：可以确认的答句、单位标注、格式等书写要求缺项。字迹辨认不清归 review。
 未作答：空白、全部作废、只有无关内容。
 evidence 带 failed_steps 时，每个元素是一处独立扣分的评分步骤，附该步要求（core_goal）和阅卷扣分说明，并有自己的 id。error 与 process 组逐步引用这些步骤 id：每个步骤只按它自己的扣分说明和作答判断，不把其他步骤的问题归到这一步；同一步骤可进入多个组。response_state、review 与 carry_forward 可引用整条证据 id。没有 failed_steps 的证据照旧引用整条证据 id。
-known_patterns 列出本题（含同题库的以往考试）或本场其他题已用过的错法名称；同义时必须复用其中的 reason，只有确实不同的错法才允许新命名。
+有 standard_causes 时，先对照定义、排除条件和适用步骤。有充分证据且语义一致才复用该项的 name 作为 reason，照抄其 kind 和 category。仍需写本题的具体表现，不能只凭相同答案猜测同一错因。
+其次参考 known_patterns 中本题或本场已有的名称。同义才复用，确实不同的错法可新命名，不能确定就留待核对。候选名称不改变评分。
+先定位有作答依据的独立偏差，再问换掉题号、字母、数值和情境后，学生要改正的操作或条件是否仍相同。相同就用同一 reason，保留能区分错法的动作和偏差。不要照抄大类、题干或只写“计算错误”“步骤不完整”。
+例如“常数换边仍保留原符号”和“含未知数的项移到等号另一边没变号”都可叫“移项未变号”。“去括号漏变号”需要改正的操作不同，另列一组。manifestation 指明本题实际写法与要求的差异或缺少的具体依据，不重复组名，不补造笔迹。
 reason 为可复用的规范名称，例如“选错目标量的组成部分”；manifestation 为本题具体表现，例如“求绳长时多加水平边”。同一规范错因的不同表现用相同 reason 分别列组，系统合并人数并保留表现。
 每个有分歧的方面单独处理；一份可以同时有过程缺项、确定错误与待核对项。不得用不确定猜测填满数学错因。
 判断边界：只写直角结论没证明是 process；先假设待证直角再据此论证才是循环论证。停在12x=28是未完成求解，算出x=2才是计算错。
@@ -69,18 +77,33 @@ CAUSE_NAME_MERGE_PROMPT = """你是数学教师，负责统一一场考试里各
 fresh 是本场各题新起的规范错因名（reason），library 是题库和本场已有的名称。
 只做一件事：找出 fresh 里与 library 或其他 fresh 项同义的名称，把它们并到一个名称上。
 规则：同一 category 内才能合并；优先并到 library 里已有的名称；两个 fresh 同义时并到更通用、更规范的那个；表现不同但本质相同的错法应合并，只是场景不同的不同错法不要合并；拿不准就不合并。
+忽略题号、数值、字母和情境，核对要纠正的操作和偏差都相同才合并。“等式换边忘记变号”可并到“移项未变号”。不能与“去括号漏变号”合并，也不能把“计算错误”与某种具体错法互换。只用输入中已有的完整名称。
 仅返回 JSON：{"merges":[{"from":"被合并的 fresh 名称","to":"保留的名称"}]}。没有可合并的返回 {"merges":[]}。
 """
 
 FILL_ANSWER_ALIAS_PROMPT = """本题是填空题。除上面的字段外，在同一个 JSON 里再返回 same_answer_ids：把 student_answer 只是写法不同、写的是同一个答案的证据 id 放进同一组，例如“不同”与“不相同”、“平行”与“互相平行”，或只差标点、空格、全角半角、记号写法（如 ½ 与 1/2、x² 与 x^2）。数值、符号、单位、范围不同，多写或少写内容，或者等值但形式不同的式子（如 2/4 与 1/2、0.5 与 1/2）都不能放进同一组；拿不准就不合并。每组至少 2 个 id，只用 evidence 的整条 id（E 开头、不带 .S），一个 id 最多出现在一组；没有可合并的写法时返回 "same_answer_ids":[]。这个字段只用于合并作答分布的显示，不影响 groups、positive_ids、uncertain_ids 的整理。"""
 
 
-def _cause_response_format(qtype):
+def _cause_response_format(qtype: str) -> dict[str, Any]:
     from backend.error_patterns import FILL_TYPES
 
-    fields = dict(groups=array_of(object_schema(kind=STRING, category=STRING, reason=STRING, manifestation=STRING,
-                                                evidence_ids=STRINGS, source_question_id=NULLABLE_STRING)),
-                  positive_ids=STRINGS, uncertain_ids=STRINGS)
+    null = {"type": "null"}
+    category_schemas = {
+        kind: {"type": "string", "enum": sorted(categories)}
+        for kind, categories in CAUSE_KIND_CATEGORIES.items()
+    }
+    group_schemas = [
+        object_schema(
+            kind={"type": "string", "enum": [kind]},
+            category=category_schemas.get(kind, null),
+            reason=STRING,
+            manifestation=STRING,
+            evidence_ids=STRINGS,
+            source_question_id=STRING if kind == "carry_forward" else null,
+        )
+        for kind in sorted(CAUSE_KINDS)
+    ]
+    fields = dict(groups=array_of({"anyOf": group_schemas}), positive_ids=STRINGS, uncertain_ids=STRINGS)
     if qtype in FILL_TYPES:
         fields["same_answer_ids"] = array_of(STRINGS)
     return strict_format("cause_groups", **fields)
@@ -177,6 +200,8 @@ def _cause_evidence(student: Any, record: Any, data: Any = None, *, by_step: boo
                              for item in previous],
     }
     teacher_comment = clean_cause_text(getattr(record, "teacher_comment", None))
+    if getattr(record, "answer_state", ""):
+        evidence["answer_state"] = record.answer_state
     if record.teacher_confirmed and teacher_comment:
         evidence["teacher_comment"] = teacher_comment
     rubric = getattr(data, "rubric", None)
@@ -214,15 +239,16 @@ def _evidence_key(evidence: dict[str, Any]) -> str:
 
 
 def _merge_known_patterns(*groups: Any) -> list[dict[str, Any]]:
-    """合并多个来源的已知错法名，按 reason 去重，控制提示词长度。"""
-    merged: dict[str, dict[str, Any]] = {}
+    """合并多个来源的已知错法名，按大类和名称去重，控制提示词长度。"""
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
     for group in groups:
         for item in group or []:
             if not isinstance(item, dict):
                 continue
             reason = str(item.get("reason") or "").strip()
-            if reason and reason not in merged:
-                merged[reason] = {
+            key = (str(item.get("category") or ""), reason)
+            if reason and key not in merged and not generic_cause(reason):
+                merged[key] = {
                     "reason": reason,
                     "category": item.get("category"),
                     "scope": str(item.get("scope") or "以往整理"),
@@ -294,6 +320,8 @@ def build_cause_inputs(
         "stem_summary": info.stem_summary, "canonical_answer": info.canonical_answer,
         "question_text": info.question_text, "reference_analysis": info.reference_analysis,
         "rubric": _cause_rubric(data, info.question_id),
+        **({"standard_causes": choices}
+           if (choices := (patterns.get("standards") or {}).get(info.question_id)) else {}),
         "evidence": [_numbered_evidence(item, index) for index, (_key, item) in
                      enumerate(sorted(evidence[info.question_id].items()), start=1)],
         "known_patterns": _merge_known_patterns(
@@ -327,11 +355,11 @@ def display_cause_inputs(data: Any, state: Any, *, question_ids: set[str] | None
 def known_cause_patterns(
     store: Any, question_bank_db_path: Path | None, session_id: int, *,
     state: dict[str, Any] | None = None,
+    rubric: dict[str, Any] | None = None,
     bank_context: dict[str, Any] | None = None,
     confirmed_by_bank: dict[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """整理时可复用的错法名：本场其他题已整理的（shared）+ 跨场次同题的（questions）。"""
-    from backend.error_causes import CAUSE_KIND_CATEGORIES
     from backend.session_analysis import parent_question_id
 
     def usable_groups(state: Any) -> Iterable[dict[str, Any]]:
@@ -343,19 +371,19 @@ def known_cause_patterns(
 
     if state is None:
         state = store.load(session_id) or {}
-    shared: dict[str, dict[str, Any]] = {}
+    shared: dict[tuple[str, str], dict[str, Any]] = {}
     for group in usable_groups(state):
         reason = str(group.get("reason") or "").strip()
         if reason:
-            shared.setdefault(reason, {
+            shared.setdefault((str(group.get("category") or ""), reason), {
                 "reason": reason, "category": group.get("category"), "scope": "本场已整理",
             })
-    questions: dict[str, dict[str, dict[str, Any]]] = {}
+    questions: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
 
     def collect(parent: str, reason: Any, category: Any, scope: str) -> None:
         text = str(reason or "").strip()
         if text:
-            questions.setdefault(parent, {}).setdefault(text, {
+            questions.setdefault(parent, {}).setdefault((str(category or ""), text), {
                 "reason": text, "category": category, "scope": scope,
             })
 
@@ -410,6 +438,7 @@ def known_cause_patterns(
                     if isinstance(item, dict):
                         collect(parent, item.get("pattern"), item.get("category"), "同题以往整理")
     return {
+        "standards": cause_catalog.session_candidates(question_bank_db_path, session_id, rubric) if rubric else {},
         "shared": list(shared.values()),
         "questions": {key: list(items.values()) for key, items in questions.items()},
     }
@@ -432,8 +461,6 @@ def normalize_cause_result(payload: Any, source: dict[str, Any]) -> dict[str, An
     step_id 一律忽略，步骤归属以单元引用为准。未被任何组/列表引用的单元
     自动归入待核对。
     """
-    from backend.error_causes import CAUSE_KIND_CATEGORIES, normalize_cause_category
-
     if not isinstance(payload, dict) or not isinstance(payload.get("groups"), list):
         raise ValueError("invalid cause classification")
     units = _step_units(source)
@@ -442,7 +469,7 @@ def normalize_cause_result(payload: Any, source: dict[str, Any]) -> dict[str, An
         units_by_evidence.setdefault(evidence_id, []).append(unit_id)
     known = {item["id"] for item in source["evidence"]} | set(units)
     known_reasons = {
-        str(item.get("reason") or "").strip()
+        (normalize_cause_category(item.get("category")), str(item.get("reason") or "").strip())
         for item in source.get("known_patterns") or []
         if isinstance(item, dict)
     }
@@ -452,71 +479,116 @@ def normalize_cause_result(payload: Any, source: dict[str, Any]) -> dict[str, An
             raise ValueError("invalid evidence reference")
         return {item for item in value if isinstance(item, str) and item in known}
 
-    groups: dict[tuple[str, str], dict[tuple[str, str | None], set[str]]] = {}
-    meta: dict[tuple[str, str], dict[str, Any]] = {}
+    groups: dict[tuple[str, str | None, str], dict[tuple[str, str | None], set[str]]] = {}
+    meta: dict[tuple[str, str | None, str], dict[str, Any]] = {}
+    issues: list[dict[str, Any]] = []
+    standards = source.get("standard_causes") or []
     source_evidence = {item["id"]: item for item in source["evidence"]}
     for group in payload["groups"]:
         if not isinstance(group, dict) or not isinstance(group.get("reason"), str) or not group["reason"].strip():
             raise ValueError("invalid cause label")
         kind, manifestation = group.get("kind"), group.get("manifestation")
-        if kind not in CAUSE_KINDS or not isinstance(manifestation, str) or not manifestation.strip():
+        if (
+            not isinstance(kind, str) or kind not in CAUSE_KINDS
+            or not isinstance(manifestation, str) or not manifestation.strip()
+        ):
             raise ValueError("invalid cause kind or manifestation")
+        members = ids(group.get("evidence_ids"))
+        if not members:
+            issues.append({"type": "unknown_evidence", "evidence_ids": []})
+            continue
         category = None
         if kind in CAUSE_KIND_CATEGORIES:
             category = normalize_cause_category(group.get("category"))
-            if category is None or category not in CAUSE_KIND_CATEGORIES[kind]:
-                raise ValueError("invalid cause category")
-        members = ids(group.get("evidence_ids"))
-        if not members:
-            continue
+            # 旧回执保留原大类和证据，只纠正书写规范组的类型。
+            if kind == "error" and category == "书写与规范":
+                kind = "process"
+            if category not in CAUSE_KIND_CATEGORIES[kind]:
+                issues.append({"type": "invalid_category", "evidence_ids": sorted(members)})
+                continue
         previous_id = group.get("source_question_id")
         if kind == "carry_forward":
-            if not isinstance(previous_id, str) or any(
-                previous_id not in {
+            valid = {key for key in members if isinstance(previous_id, str) and previous_id in {
                     item["question_id"]
                     for item in source_evidence[units.get(key, (key,))[0]].get("previous_answers", [])
-                }
-                for key in members
-            ):
-                raise ValueError("invalid previous question reference")
+                }}
+            if valid != members:
+                issues.append({"type": "invalid_previous", "evidence_ids": sorted(members - valid)})
+                members = valid
         elif previous_id is not None:
-            raise ValueError("unexpected previous question reference")
+            issues.append({"type": "unexpected_previous", "evidence_ids": sorted(members)})
+            continue
         if members:
-            key = (kind, group["reason"].strip())
+            reason = group["reason"].strip()
+            standard = cause_catalog.resolve_name(standards, category, reason) if category else None
+            if standard and standard.get("step_ids"):
+                eligible = {key for key in members if key in units
+                            and units[key][1].get("step_id") in standard["step_ids"]}
+                if not units:
+                    # 没有步骤的旧观察仍可保留名称，不把它升级成某一步的证据。
+                    standard = None
+                elif eligible != members:
+                    issues.append({"type": "wrong_standard_step", "evidence_ids": sorted(members - eligible)})
+                    members = eligible
+                    if not members:
+                        continue
+            if standard:
+                reason = standard["name"]
+            elif cause_catalog.is_code(reason):
+                issues.append({"type": "invalid_standard", "evidence_ids": sorted(members)})
+                continue
+            key = (kind, category, reason)
             groups.setdefault(key, {}).setdefault(
                 (manifestation.strip(), previous_id), set()).update(members)
             meta.setdefault(key, {
-                "category": category,
-                "pattern_status": "existing" if group["reason"].strip() in known_reasons else "candidate",
+                **({"standard_cause_id": standard["id"]} if standard else {}),
+                "pattern_status": "existing" if standard or (category, reason) in known_reasons else "candidate",
             })
     positive = ids(payload.get("positive_ids", []))
     uncertain = ids(payload.get("uncertain_ids", []))
     assigned = {key for variants in groups.values() for members in variants.values() for key in members}
-    if assigned & (positive | uncertain) or positive & uncertain:
-        raise ValueError("conflicting evidence classification")
+    conflicts = (assigned & (positive | uncertain)) | (positive & uncertain)
+    if conflicts:
+        issues.append({"type": "conflicting_classification", "evidence_ids": sorted(conflicts)})
+        positive -= conflicts
+        assigned -= conflicts
+        uncertain |= conflicts
+        for key, variants in list(groups.items()):
+            groups[key] = {variant: refs - conflicts for variant, refs in variants.items() if refs - conflicts}
+            if not groups[key]:
+                del groups[key]
+        if not (assigned or positive or uncertain - conflicts):
+            raise ValueError("conflicting evidence classification")
     covered = assigned | positive | uncertain
-    # 带步骤证据的整条 id：自身或任一步骤单元被引用都视为已覆盖；单元则必须被逐一引用。
+    if known and not covered:
+        raise ValueError("no usable cause evidence")
+    # 整条未作答、待核对或沿用前错已经解释了其下的步骤，避免重复统计原因未明。
+    whole = {key for (kind, _, _), variants in groups.items()
+             if kind in {"response_state", "review", "carry_forward"}
+             for members in variants.values() for key in members} | positive | uncertain
     uncertain |= {
         key for key in known - covered
-        if key in units
-        or not any(unit_id in covered for unit_id in units_by_evidence.get(key, ()))
+        if (units[key][0] not in whole if key in units
+            else not any(unit_id in covered for unit_id in units_by_evidence.get(key, ())))
     }
     result = {
         "groups": [{"kind": kind, "reason": reason,
-                    "category": meta[(kind, reason)]["category"],
+                    "category": category,
+                    **meta[(kind, category, reason)],
                     "step_ids": sorted({
                         str(units[key][1]["step_id"])
                         for members in variants.values() for key in members
                         if key in units and units[key][1].get("step_id")
                     }),
-                    "pattern_status": meta[(kind, reason)]["pattern_status"],
                     "evidence_ids": sorted({key for members in variants.values() for key in members}),
                     "manifestations": [{"description": description, "source_question_id": previous_id,
                                         "evidence_ids": sorted(members)}
                                        for (description, previous_id), members in variants.items()]}
-                   for (kind, reason), variants in groups.items()],
+                   for (kind, category, reason), variants in groups.items()],
         "positive_ids": sorted(positive), "uncertain_ids": sorted(uncertain),
     }
+    if issues:
+        result["review_issues"] = issues
     aliases = _answer_aliases(payload, source)
     if aliases:
         result["answer_aliases"] = aliases
@@ -588,7 +660,6 @@ def student_error_records(
     整条证据成员仍物化为题级记录（step 字段为空）。by_step=False 按 v3
     口径物化兼容输入的结果。
     """
-    from backend.error_causes import CAUSE_KIND_CATEGORIES
     from backend.session_analysis import parent_question_id
     from backend.scan_grading.solution_answer_guard import rubric_scoring_unit_steps
 
@@ -644,6 +715,7 @@ def student_error_records(
                     "kind": group["kind"],
                     "category": group.get("category"),
                     "pattern": group["reason"],
+                    **({"standard_cause_id": group["standard_cause_id"]} if group.get("standard_cause_id") else {}),
                     "pattern_status": group.get("pattern_status") or "candidate",
                     "score": record.score,
                     "max_score": record.max_score,
@@ -668,7 +740,7 @@ def student_error_records(
 
 def save_cause_result(
     store: Any, session_id: int, source: dict[str, Any], payload: Any,
-    *, origin: str = "model", data: Any = None,
+    *, origin: str = "model", data: Any = None, incomplete: bool = False,
 ) -> dict[str, Any]:
     """校验成功后替换本题结果；保存学生归属，不保存内容指纹或分析版本。"""
     result = normalize_cause_result(payload, source)
@@ -676,6 +748,8 @@ def save_cause_result(
     state = store.load(session_id) or {}
     current = state.get("cause_analysis") or {}
     questions = dict(current.get("questions") or {})
+    if incomplete and (questions.get(source["question_id"]) or {}).get("result"):
+        raise ValueError("partial result cannot replace a saved classification")
     saved_input = {**source, "by_step": True}
     if data is not None:
         saved_input["evidence_students"] = {
@@ -685,7 +759,8 @@ def save_cause_result(
     questions[source["question_id"]] = {
         "result": result, "input": saved_input,
         "generated_at": generated_at, "origin": origin,
-        "failed": False, "needs_update": False,
+        "failed": incomplete, "needs_update": False,
+        **({"local_only_partial": True} if incomplete else {}),
     }
     fields: dict[str, Any] = {
         "cause_analysis": {
@@ -751,7 +826,7 @@ def apply_cause_results(
         counts[question_state] += 1
         if _cause_attempt_failed(saved):
             failed_ids.append(question_id)
-            if has_result:
+            if has_result and not saved.get("local_only_partial"):
                 failed_update_ids.append(question_id)
         if not has_result:
             continue
@@ -801,6 +876,7 @@ def apply_cause_results(
             members = {sid for item in items for sid in item["student_ids"]}
             saved_members = {sid for sid, rows in saved_rows.items() if sid in active_ids
                              and any(row.get("pattern") == group.get("reason")
+                                     and (not group.get("category") or row.get("category") == group.get("category"))
                                      and (not group.get("kind") or row.get("kind") == group.get("kind"))
                                      for row in rows)}
             members = saved_members or (members & active_ids)
@@ -825,6 +901,10 @@ def apply_cause_results(
                     cause["step_ids"] = group["step_ids"]
                 if group.get("pattern_status"):
                     cause["pattern_status"] = group["pattern_status"]
+                if group.get("standard_cause_id"):
+                    cause["standard_cause_id"] = group["standard_cause_id"]
+                if group.get("reserve_cause_id"):
+                    cause["reserve_cause_id"] = group["reserve_cause_id"]
                 cause["teacher_edited"] = bool(group.get("teacher_edited"))
                 causes.append(cause)
         question["causes"] = sorted(causes, key=lambda item: -item["count"])
@@ -856,9 +936,10 @@ def apply_cause_results(
         question["causes_by_step"] = by_step
     total = len(sources)
     displayable = counts["current"] + counts["stale"]
-    return {"status": ("ready" if displayable == total else
+    incomplete = sum(bool((stored.get(qid) or {}).get("local_only_partial")) for qid in sources)
+    return {"status": ("ready" if displayable == total and not incomplete else
                        "partial" if displayable or failed_ids else "not_generated"),
-            "pending_questions": counts["missing"],
+            "pending_questions": counts["missing"] + incomplete,
             "total_questions": total,
             "question_states": {
                 "current": counts["current"],
@@ -1049,6 +1130,8 @@ def cause_question_needs_attempt(
     saved: dict[str, Any], *, retry_failed: bool, regenerate_existing: bool,
 ) -> bool:
     """预估和执行共用。已有正文须由教师明确选择更新。"""
+    if saved.get("local_only_partial"):
+        return retry_failed or regenerate_existing
     if isinstance(saved.get("result"), dict):
         return regenerate_existing
     return retry_failed or not _cause_attempt_failed(saved)
@@ -1181,6 +1264,12 @@ def plan_cause_question(
         if payload is not None:
             return {"path": "fill_covered", "needs_call": False, "payload": payload}
         return {"path": "fill_v3", "needs_call": True}
+    if source.get("standard_causes"):
+        local, pending = cause_catalog.partition_evidence(source)
+        if local and not pending["evidence"]:
+            return {"path": "standard", "needs_call": False, "payload": {"groups": local}}
+        if local:
+            return {"path": "v3", "needs_call": True, "local_groups": local, "pending_source": pending}
     return {"path": "v3", "needs_call": True}
 
 
@@ -1286,8 +1375,7 @@ def _fill_answer_library(
         merge_bank_triggers_into_patterns,
     )
 
-    linked_ids = {sid for sid, _ in ctx.get("linked") or set()}
-    library = find_answer_patterns(store, session_id, parent, linked_ids)
+    library = find_answer_patterns(store, session_id, parent, sorted(ctx.get("linked") or set()))
     rows = _bank_pattern_rows(ctx, confirmed_by_bank)
     blocked = {
         str(row.get("trigger_value") or "").strip()
@@ -1329,7 +1417,6 @@ def run_cause_analysis(
     progress_stage: str = "class_analysis",
 ) -> dict[str, object]:
     """默认补缺失；明确选择更新时重整已有结果，成功才替换，失败保留原结果。"""
-    from backend.error_causes import CAUSE_KIND_CATEGORIES
     from backend.error_patterns import (
         FILL_TYPES,
         additions_from_v3_result,
@@ -1357,7 +1444,9 @@ def run_cause_analysis(
         sorted({bid for ctx in bank_context.values() for bid in ctx["bank_ids"]}),
     )
     data = assemble_cause_data(db, session_id, data_root=data_root)
-    known = known_cause_patterns(store, question_bank_path, session_id)
+    known = known_cause_patterns(
+        store, question_bank_path, session_id, rubric=getattr(data, "rubric", None),
+        state=state, bank_context=bank_context, confirmed_by_bank=confirmed_by_bank)
     sources = build_cause_inputs(data, known_patterns=known)
     restore_members = cause_questions_to_restore_members(
         state, (source["question_id"] for source in sources),
@@ -1369,8 +1458,9 @@ def run_cause_analysis(
                  *(row for rows in (known.get("questions") or {}).values()
                    for row in rows)]:
         text = str(item.get("reason") or "").strip()
-        if text:
-            library_names.setdefault(text, item.get("category"))
+        if text and not generic_cause(text):
+            if library_names.setdefault(text, item.get("category")) != item.get("category"):
+                library_names[text] = None
     qtypes = {info.question_id: str(info.question_type or "") for info in data.questions}
     client = None
 
@@ -1383,6 +1473,7 @@ def run_cause_analysis(
     saved_ids: set[str] = set()
     failed_ids: set[str] = set()
     auxiliary_failed_ids: set[str] = set()
+    partial_local_ids: set[str] = set()
     lo, hi = progress_band
     specs: list[dict[str, Any]] = []
     # 第一阶段（主线程，无模型调用）：复用/跳过判定与零调用路径原样执行；
@@ -1433,15 +1524,16 @@ def run_cause_analysis(
                                      plan=plan["option"], get_client=get_client)
                     saved_ids.add(question_id)
                 continue
-            if plan["path"] == "fill_covered":
+            if plan["path"] in {"fill_covered", "standard"}:
                 save_cause_result(store, session_id, source, plan["payload"],
-                                  origin="pattern_library", data=data)
+                                  origin="standard_catalog" if plan["path"] == "standard" else "pattern_library", data=data)
                 saved_ids.add(question_id)
                 continue
             specs.append({
                 "kind": "v3",
                 "source": source,
-                "prompt": cause_analysis_prompt(source, qtype),
+                "plan": plan,
+                "prompt": cause_analysis_prompt(plan.get("pending_source", source), qtype),
                 "qtype": qtype,
                 "ctx": ctx,
             })
@@ -1451,7 +1543,7 @@ def run_cause_analysis(
             _record_failed_cause_attempt(store, session_id, question_id)
     name_merges = 0
     if specs:
-        if get_client() is None:
+        if get_client() is None and not any(spec["plan"].get("local_groups") for spec in specs):
             raise ValueError("content generation model is not configured")
         # 第二阶段（工作线程）：只做模型调用，不写状态；
         # 并发数跟随 AI 服务设置页的并发配置，网关仍按实际限速节流。
@@ -1463,6 +1555,9 @@ def run_cause_analysis(
         saved_v3: dict[str, dict[str, Any]] = {}
 
         def _cause_call(spec: dict[str, Any]) -> Any:
+            context.raise_if_cancelled()
+            if client is None:
+                raise ValueError("content generation model is not configured")
             if spec["kind"] == "option":
                 return _option_model_call(client, spec["plan"], spec["source"])
             return client.json_from_text(
@@ -1496,12 +1591,23 @@ def run_cause_analysis(
                                               plan=spec["plan"], patterns=payload,
                                               source_label="model")
                         else:
+                            payload = cause_catalog.combine_classifications(spec["plan"], payload)
                             result = save_cause_result(
                                 store, session_id, source, payload, data=data)
                     except Exception:
                         context.raise_if_cancelled()
                         failed_ids.add(question_id)
-                        _record_failed_cause_attempt(store, session_id, question_id)
+                        # 首次整理的剩余步骤失败时，保留已经核实的本地证据。更新失败仍沿用旧正文。
+                        local = spec["plan"].get("local_groups")
+                        if local and not (stored_questions.get(question_id) or {}).get("result"):
+                            try:
+                                save_cause_result(store, session_id, source, {"groups": local},
+                                                  data=data, origin="standard_catalog", incomplete=True)
+                                partial_local_ids.add(question_id)
+                            except (OSError, ValueError):
+                                LOGGER.warning("could not retain local cause groups for %s", question_id)
+                        if question_id not in partial_local_ids:
+                            _record_failed_cause_attempt(store, session_id, question_id)
                         if spec["kind"] == "option" and call_error is not None:
                             from backend.error_patterns import save_option_analysis
 
@@ -1529,7 +1635,9 @@ def run_cause_analysis(
                                 LOGGER.warning("could not save cause answer patterns", exc_info=True)
                         for group in result["groups"]:
                             reason = group["reason"]
-                            if group["kind"] not in CAUSE_KIND_CATEGORIES or reason in library_names:
+                            if (group["kind"] not in {"error", "process"} or reason in library_names
+                                    or generic_cause(reason)
+                                    or group.get("standard_cause_id")):
                                 continue
                             entry = fresh.setdefault(reason, {
                                 "reason": reason,
@@ -1537,6 +1645,8 @@ def run_cause_analysis(
                                 "manifestation": "",
                                 "question_ids": [],
                             })
+                            if entry["category"] != group.get("category"):
+                                entry["ambiguous"] = True
                             if not entry["manifestation"]:
                                 entry["manifestation"] = next(
                                     (v["description"] for v in group["manifestations"] if v["description"]), "")
@@ -1549,6 +1659,7 @@ def run_cause_analysis(
                     context.raise_if_cancelled()
         # 第四阶段（主线程）：新错法名不少于 2 个时发一次小请求统一同义名称；
         # 合并失败只记日志，不影响本场整理结果。
+        fresh = {k: v for k, v in fresh.items() if not v.get("ambiguous")}
         if len(fresh) >= 2:
             try:
                 merge_payload = client.json_from_text(
@@ -1556,7 +1667,7 @@ def run_cause_analysis(
                         {
                             "library": [
                                 {"reason": reason, "category": category}
-                                for reason, category in library_names.items()
+                                for reason, category in library_names.items() if category
                             ],
                             "fresh": list(fresh.values()),
                         },
@@ -1601,9 +1712,10 @@ def run_cause_analysis(
             themes = {"status": "failed"}
     status = "ready"
     if failed_ids or auxiliary_failed_ids:
-        status = "partial" if saved_ids or not failed_ids else "failed"
+        status = "partial" if saved_ids or partial_local_ids or not failed_ids else "failed"
     return {"session_id": session_id, "kind": "causes", "failed_questions": len(failed_ids),
             "saved_question_ids": sorted(saved_ids),
+            "partial_local_question_ids": sorted(partial_local_ids),
             "failed_question_ids": sorted(failed_ids),
             "auxiliary_failed_question_ids": sorted(auxiliary_failed_ids),
             "bank_patterns_written": written, "name_merges": name_merges,
@@ -1625,7 +1737,7 @@ def _resolve_cause_name_merges(
         target = str(item.get("to") or "").strip()
         if not source_name or not target or source_name == target:
             continue
-        if source_name not in fresh:
+        if source_name not in fresh or generic_cause(source_name) or generic_cause(target):
             continue
         if target in library_names:
             target_category = library_names[target]
@@ -1672,8 +1784,8 @@ def _apply_cause_name_merges(
                 {
                     "kind": group["kind"],
                     "category": group.get("category"),
-                    "reason": rename.get(
-                        str(group.get("reason") or ""), group.get("reason")),
+                    "reason": (group["reason"] if group.get("standard_cause_id")
+                               else rename.get(group["reason"], group["reason"])),
                     "manifestation": str(variant.get("description") or ""),
                     "evidence_ids": list(variant.get("evidence_ids") or []),
                     "source_question_id": variant.get("source_question_id"),
@@ -1692,7 +1804,7 @@ def _apply_cause_name_merges(
                 store, session_id, item["source"], payload,
                 origin=entry.get("origin") or "model", data=data,
             )
-        except OSError:
+        except (OSError, ValueError):
             failed_ids.add(question_id)
             LOGGER.warning("could not save merged cause name for %s", question_id, exc_info=True)
             continue
@@ -1749,12 +1861,15 @@ def _saved_evidence_members(
         structured = any(key in saved for key in ("student_answer", "evidence_steps", "previous_answers"))
         prepared.append((str(item.get("id") or ""), _evidence_key(saved) if structured else None, saved.get("text")))
     uses_structured_evidence = any(key is not None for _, key, _ in prepared)
+    has_answer_state = any("answer_state" in item for item in evidence)
     question_id = str(source.get("question_id") or "")
     for student in data.students:
         for record in student.records:
             if record.question_id != question_id or not record.lost:
                 continue
             current = _cause_evidence(student, record, data, by_step=by_step)
+            if not has_answer_state:
+                current.pop("answer_state", None)
             current_key = _evidence_key(current) if uses_structured_evidence else None
             for evidence_id, saved_key, saved_text in prepared:
                 matches = saved_key == current_key if saved_key is not None else saved_text == current["text"]
@@ -2074,7 +2189,6 @@ def edit_cause_pattern(
     提示核对。未关联时仅改会话状态。会话内同步更新错因分组、物化记录、
     选项诊断与填空候选库中的同名条目，并标记 ``teacher_edited``。
     """
-    from backend.error_causes import CAUSE_KIND_CATEGORIES, normalize_cause_category
     from backend.error_patterns import (
         answer_pattern_map,
         bank_confirmed_triggers,
@@ -2111,6 +2225,9 @@ def edit_cause_pattern(
     if group is None:
         raise CausePatternEditError(
             "cause_pattern_group_missing", "未找到对应的错因分组，请先重新整理错因")
+    if sum(item.get("reason") == reason and item.get("kind") == kind
+           for item in saved["result"]["groups"]) > 1:
+        raise CausePatternEditError("cause_pattern_ambiguous", "同名错法属于不同大类，无法唯一定位")
     if kind not in ("error", "process"):
         raise CausePatternEditError(
             "cause_pattern_category_invalid", "仅错误与过程类分组支持修改", status=422)
@@ -2196,16 +2313,23 @@ def edit_cause_pattern(
                         "题库错法已被调整，无法确定当前对应条目，请在题目详情核对后重试",
                     )
 
+    original_category = group.get("category")
+    for key in ("standard_cause_id", "review_digests", "reserve_cause_id", "reserve_term", "reserve_digests"):
+        group.pop(key, None)
     group["reason"] = new_reason
     group["category"] = category
     group["teacher_edited"] = True
-    store_fields: dict[str, Any] = {"cause_analysis": {"questions": questions}}
+    saved.pop("local_only_partial", None)
+    store_fields: dict[str, Any] = {"cause_analysis": {**state["cause_analysis"], "questions": questions}}
 
     records_state = dict(state.get("error_records") or {})
     envelope = records_state.get(question_id)
     if isinstance(envelope, dict) and isinstance(envelope.get("records"), list):
         for row in envelope["records"]:
-            if str(row.get("pattern") or "").strip() == reason:
+            if (str(row.get("pattern") or "").strip() == reason and row.get("kind") == kind
+                    and row.get("category") == original_category):
+                row.pop("standard_cause_id", None)
+                row.pop("reserve_cause_id", None)
                 row["pattern"] = new_reason
                 row["category"] = category
         store_fields["error_records"] = records_state
@@ -2255,9 +2379,16 @@ def edit_cause_pattern(
 
 def class_question_preview(
     db: GradingRepositoryAccess, session_id: int, question_id: str, *, source_service: Any,
+    current_part_only: bool = False,
 ) -> dict[str, Any]:
     """按需读取考试绑定的原题，复用配置页图文投影及图片读取入口。"""
     from backend.config_workspace.sources import _project_config_rich_blocks
+    from backend.question_id_contract import canonical_part_id, question_id_coordinates
+    from backend.review.question_preview import (
+        printed_part_number,
+        review_display_text,
+        select_review_question_blocks,
+    )
     from backend.session_analysis import (
         infer_data_root,
         load_rubric,
@@ -2268,24 +2399,27 @@ def class_question_preview(
     session = repositories.sessions.get_grading_session(session_id) or {}
     root = infer_data_root(repositories.db_path)
     parent = parent_question_id(question_id)
+    coordinates = question_id_coordinates(question_id) if current_part_only else None
+    part_index = coordinates[1] if coordinates else None
     bound_source = str(session.get("source_paper_sha256") or "").strip()
+    original = None
     if bound_source:
         try:
             original = source_service.load_active_question_public(
                 session_id=session_id, question_id=parent, expected_sha256=bound_source,
             )
-            if original is not None:
-                content = original["rich_content"]
-                return {
-                    "question_id": question_id,
-                    "parent_question_id": parent,
-                    "text": original["question_preview"],
-                    "rich_content": {**content, "answer_blocks": [], "answer_block_count": 0,
-                                     "available": bool(content["question_blocks"])},
-                    "notice": "",
-                }
         except (OSError, ValueError, RuntimeError):
             pass
+    if original is not None and part_index is None:
+        content = original["rich_content"]
+        return {
+            "question_id": question_id,
+            "parent_question_id": parent,
+            "text": original["question_preview"],
+            "rich_content": {**content, "answer_blocks": [], "answer_block_count": 0,
+                             "available": bool(content["question_blocks"])},
+            "notice": "",
+        }
 
     rubric = load_rubric(session, root)
     question = next((item for item in rubric.get("questions", []) if isinstance(item, dict)
@@ -2299,21 +2433,44 @@ def class_question_preview(
         text += "\n" + "\n".join(f"{label}. {value}" for label, value in options.items())
     elif isinstance(options, list):
         text += "\n" + "\n".join(str(value) for value in options)
+    text = review_display_text(text)
     blocks = _project_config_rich_blocks(text, calculation_stem=True)
+    notice = ("原文件预览不可用，显示考试配置中的题目文字。" if full_text else
+              "未找到可预览的完整原题，以下仅为已保存的题干摘要。")
+    if part_index is not None:
+        part_id = canonical_part_id(parent, part_index)
+        parts = [item for item in question.get("parts", []) if isinstance(item, dict)]
+        part = next((item for item in parts if item.get("part_id") == part_id), {})
+        part_number = printed_part_number(str(part.get("part_label") or part.get("label") or ""), part_index)
+        source_blocks = original["rich_content"]["question_blocks"] if original else []
+        selected = select_review_question_blocks(source_blocks, part_number, part_count=len(parts)) if part_number else []
+        if selected:
+            notice = ""
+        elif part_number:
+            selected = select_review_question_blocks(blocks, part_number, part_count=len(parts))
+        if selected:
+            text = "\n".join(block["text"] for block in selected)
+            blocks = selected
+        else:
+            fields = ("question_html", "question_text", "text", "stem", "stem_summary")
+            part_text = next((review_display_text(str(part[field])) for field in fields if part.get(field)), "")
+            text = part_text if part_text != text else ""
+            blocks = _project_config_rich_blocks(text)
+            notice = ("显示考试配置中保存的小问内容。" if blocks else
+                      "现有资料无法单独显示这小问的原题。")
     return {
         "question_id": question_id,
         "parent_question_id": parent,
         "text": text,
         "rich_content": {"available": bool(blocks), "question_block_count": len(blocks),
                          "answer_block_count": 0, "question_blocks": blocks, "answer_blocks": []},
-        "notice": "原文件预览不可用，显示考试配置中的题目文字。" if full_text else
-                  "未找到可预览的完整原题，以下仅为已保存的题干摘要。",
+        "notice": notice,
     }
 
 # 状态文件 status 取值：ready / failed / not_configured；None 表示从未生成。
 _STATE_STATUSES = frozenset({"ready", "failed", "not_configured"})
 
-_save_lock = threading.Lock()
+_save_lock = threading.RLock()  # 审核一批历史分组时，持锁核对后仍通过 store.save 原子替换。
 
 
 def _now_iso() -> str:

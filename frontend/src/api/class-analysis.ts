@@ -634,10 +634,15 @@ export const classAnalysisApi = {
     })
   },
 
-  async getQuestionPreview(sessionId: number, questionId: string, signal?: AbortSignal): Promise<ClassQuestionPreview> {
+  async getQuestionPreview(
+    sessionId: number,
+    questionId: string,
+    options: { signal?: AbortSignal; currentPartOnly?: boolean } = {},
+  ): Promise<ClassQuestionPreview> {
     const id = requireSessionId(sessionId)
-    return apiClient.request(`/api/sessions/${id}/class-analysis/questions/${encodeURIComponent(questionId)}/preview`, {
-      signal,
+    const query = options.currentPartOnly ? '?current_part_only=true' : ''
+    return apiClient.request(`/api/sessions/${id}/class-analysis/questions/${encodeURIComponent(questionId)}/preview${query}`, {
+      signal: options.signal,
       decode(value) {
         if (!isRecord(value) || typeof value.question_id !== 'string'
           || typeof value.parent_question_id !== 'string' || typeof value.text !== 'string'

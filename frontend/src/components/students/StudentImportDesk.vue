@@ -109,7 +109,7 @@ async function commit(): Promise<void> {
             <StatusBadge v-for="operation in (['insert', 'update', 'unchanged', 'invalid', 'duplicate'] as const)" :key="operation" :tone="operationTones[operation]" :label="`${operationLabels[operation]} ${roster.preview.counts[operation]}`" />
           </div>
           <TCheckbox class="settings-check" v-model="onlyChanges">只看有变化的行</TCheckbox>
-          <div class="student-import__preview"><table class="app-table app-table--sticky">
+          <div class="student-import__preview"><table class="app-table app-table--sticky app-table--preview">
             <thead><tr><th><span class="sr-only">选择写入行</span></th><th class="is-num">行号</th><th>学号</th><th>姓名</th><th>班级</th><th>变化</th><th>说明</th></tr></thead>
             <tbody><tr v-for="row in visibleRows" :key="row.source_row" data-testid="import-preview-row">
               <td><TCheckbox :aria-label="`选择源文件第 ${row.source_row} 行`" :checked="roster.selectedSourceRows.includes(row.source_row)" :disabled="!row.selectable || roster.importState === 'committing'" @change="checked => roster.toggleImportRow(row.source_row, checked)" /></td>

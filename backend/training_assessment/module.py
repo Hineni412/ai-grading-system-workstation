@@ -104,6 +104,7 @@ class TrainingAssessmentModule:
         clock: Any | None = None,
         semester_mastery: Any | None = None,
         next_round_profile=None,
+        handout_export_db_path: Path | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.data_root = Path(data_root)
@@ -111,6 +112,7 @@ class TrainingAssessmentModule:
         self.evidence_sink = evidence_sink
         self.semester_mastery = semester_mastery
         self.next_round_profile = next_round_profile
+        self.handout_export_db_path = handout_export_db_path
         self.clock = clock or (lambda: datetime.now().isoformat(timespec="seconds"))
         self.artifact_root = (
             self.data_root / "question_bank" / "training_submissions"
@@ -605,6 +607,17 @@ class TrainingAssessmentModule:
                 (clean_id,),
             ).fetchall()
             inst_by_student = self._latest_instances(instances)
+            frozen_ids = [str(inst["paper_instance_id"]) for inst in inst_by_student.values()
+                          if inst["status"] == "frozen"]
+            frozen_times: dict[str, list[int | None]] = {}
+            if frozen_ids:
+                for inst, raw in connection.execute("""
+                    SELECT paper_instance_id, recommendation_snapshot_json
+                    FROM personalized_paper_items
+                    WHERE paper_instance_id IN (SELECT value FROM json_each(?))
+                    """, (json.dumps(frozen_ids),)):
+                    minutes = load_stored_json(raw).get("estimated_minutes")
+                    frozen_times.setdefault(str(inst), []).append(minutes if type(minutes) is int and minutes >= 0 else None)
             subs = connection.execute(
                 """
                 SELECT s.submission_id, s.paper_instance_id, s.status, s.revision
@@ -700,10 +713,15 @@ class TrainingAssessmentModule:
                                 mastery = "published"
                             else:
                                 mastery = "to_publish"
+                estimates = frozen_times.get(str(inst["paper_instance_id"])) if print_state == "printed" else None
+                minutes = s.get("estimated_minutes")
+                if print_state == "printed":
+                    minutes = sum(m for m in estimates if m is not None) if estimates and None not in estimates else None
                 students.append({
                     "student_id": sid, "student_name": str(s.get("student_name") or ""),
                     "class_label": self._class_label(s.get("class_id")),
                     "item_count": int(s.get("item_count") or 0),
+                    "estimated_minutes": minutes,
                     "paper_instance_id": str(inst["paper_instance_id"]) if inst is not None else None,
                     "submission_id": str(sub["submission_id"]) if sub is not None else None,
                     "print": print_state, "returned": returned, "judged": judged,
@@ -754,6 +772,7 @@ class TrainingAssessmentModule:
             sink=self.evidence_sink,
             clock=lambda: _aware_clock(self.clock()),
             next_round_profile=self.next_round_profile,
+            handout_export_db_path=self.handout_export_db_path,
         ).sync(clean_id, clean_revision, command)
 
     def replay_evidence_outbox(
@@ -773,6 +792,7 @@ class TrainingAssessmentModule:
             sink=self.evidence_sink,
             clock=lambda: _aware_clock(self.clock()),
             next_round_profile=self.next_round_profile,
+            handout_export_db_path=self.handout_export_db_path,
         ).replay(max_items)
 
     def get_feedback(

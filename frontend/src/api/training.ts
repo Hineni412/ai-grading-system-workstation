@@ -53,6 +53,7 @@ export interface TrainingGroupingRequest extends Partial<TrainingQuestionSourceF
   max_questions_per_skill?: number
   max_written_questions?: number
   recent_activity_count?: number
+  recent_handout_days?: number
   question_count: number
   expected_minutes?: number
   difficulty_min?: number
@@ -112,6 +113,7 @@ export interface PersonalizedRecommendationCreateRequest
   max_questions_per_skill?: number
   max_written_questions?: number
   recent_activity_count?: number
+  recent_handout_days?: number
   question_count: number
   expected_minutes?: number
   difficulty_min?: number
@@ -146,6 +148,22 @@ export interface PersonalizedRecommendationRelation {
   revision: number
 }
 
+export interface PersonalizedRecommendationTarget extends Record<string, unknown> {
+  stable_key?: string
+  display_name?: string
+  mastery_level_label?: string | null
+  repeated_stall?: boolean
+}
+
+export interface PersonalizedRecommendationGapBreakdown {
+  missing_criteria: number
+  beyond_progress: number
+  difficulty: number
+  recent: number
+  recent_handout: number
+  quota: number
+}
+
 export interface PersonalizedRecommendationItem {
   exam_reference?: ExamAssessment | null
   knowledge_section?: { id: string | null; title: string }
@@ -167,7 +185,7 @@ export interface PersonalizedRecommendationItem {
   match_label?: string
   matched_topic_keys?: string[]
   matched_skill_keys?: string[]
-  target: Record<string, unknown>
+  target: PersonalizedRecommendationTarget
   matched_key: string
   matched_name: string
   relation?: PersonalizedRecommendationRelation | null
@@ -183,6 +201,11 @@ export interface PersonalizedRecommendationItem {
     parts: Array<{ part_id: string; label?: string; difficulty: number | null; source: string; rationale: string; direct_keys: string[] }>
   } | null
   estimated_minutes?: number
+  mastery_level_label?: string | null
+  repeated_stall?: boolean
+  step_match_keys?: string[]
+  step_match_names?: string[]
+  step_tag_names?: string[]
   source_paper: string
   practice_tasks?: Array<{ code: string; label: string; source_refs: Array<Record<string, unknown>> }>
   beneficiary_student_ids?: string[]
@@ -198,11 +221,12 @@ export interface PersonalizedRecommendationStudent {
   student_name: string
   class_id: string
   selection_mode: 'mastery_targeted' | 'maintenance_fallback' | 'teacher_fixed_class'
-  targets: Array<Record<string, unknown>>
+  targets: PersonalizedRecommendationTarget[]
   items: PersonalizedRecommendationItem[]
   shortages: Array<Record<string, unknown>>
   warnings: string[]
   estimated_minutes?: number
+  gap_breakdown?: Partial<PersonalizedRecommendationGapBreakdown>
   coverage?: {
     loss_target_count: number
     covered_count: number
@@ -473,11 +497,20 @@ export interface TrainingEvidenceReference {
   full_score: number
   question_score_awarded?: number | null
   question_full_score?: number | null
+  combined_group_id?: string
   score_rate?: number | null
   source_kind?: 'current_exam' | 'historical_exam'
 }
 
-export interface TrainingWeakPoint {
+export type MasteryFocusPriority = 'priority' | 'stretch'
+
+interface MasteryFocusDetails {
+  reference_difficulty?: number | null
+  focus_priority?: MasteryFocusPriority | null
+  reason?: string | null
+}
+
+export interface TrainingWeakPoint extends MasteryFocusDetails {
   target_kind?: OverviewTargetKind
   interval_low?: number | null
   interval_high?: number | null
@@ -517,6 +550,7 @@ export type TrainingWeakPointSummary = Pick<TrainingWeakPoint,
   | 'deduction_count' | 'evidence_count' | 'effective_weight' | 'exam_count'
   | 'source_question_refs' | 'parent_knowledge_key' | 'direct_evidence_count'
   | 'child_evidence_count' | 'precise_training_evidence_count'
+  | 'reference_difficulty' | 'focus_priority' | 'reason'
 >
 
 export interface TrainingStudentProfile {
@@ -700,6 +734,17 @@ export interface TrainingOverviewTypicalQuestion extends TrainingOverviewExamQue
   bank_question_id: number
 }
 
+interface TrainingOverviewNodeStudent extends MasteryFocusDetails {
+  student_id: string
+  mastery: number
+  tier?: string
+  interval_low?: number | null
+  interval_high?: number | null
+  observation_count?: number
+  full_correct_count?: number
+  recent_trend?: string | null
+}
+
 export interface TrainingOverviewNode {
   target_kind?: OverviewTargetKind
   definition?: string
@@ -712,10 +757,12 @@ export interface TrainingOverviewNode {
   chapter_key: string
   section_key: string
   group_mastery: number | null
+  reference_difficulty?: number | null
+  exam_session_count?: number | null
   tier?: string
   evidence_student_count: number
   distribution: TrainingOverviewDistribution
-  students: Array<{ student_id: string; mastery: number; tier?: string; interval_low?: number | null; interval_high?: number | null; observation_count?: number; full_correct_count?: number; recent_trend?: string | null }>
+  students: TrainingOverviewNodeStudent[]
   typical_question?: TrainingOverviewTypicalQuestion | null
   other_questions?: TrainingOverviewExamQuestion[]
 }
@@ -769,6 +816,8 @@ export interface TrainingOverviewStudent {
   standing: TrainingOverviewStandings
 }
 
+export type TrainingOverviewPriorityCounts = Pick<TrainingOverviewDistribution, 'weak' | 'unsteady'>
+
 export interface TrainingOverviewSummary {
   student_count: number
   evidence_student_count: number
@@ -782,6 +831,7 @@ export interface TrainingOverviewSummary {
   weak_type_count?: number
   target_count?: number
   weak_target_count?: number
+  priority_counts_by_target?: Record<string, TrainingOverviewPriorityCounts>
 }
 
 export interface TrainingOverviewAssociation {
@@ -858,6 +908,7 @@ function isEvidenceReference(value: unknown): value is TrainingEvidenceReference
     && isFiniteNumber(value.score_awarded)
     && isFiniteNumber(value.full_score)
     && value.full_score >= 0
+    && (value.combined_group_id === undefined || typeof value.combined_group_id === 'string')
     && (
       value.score_rate === undefined
       || value.score_rate === null
@@ -1265,6 +1316,8 @@ function isOverviewNode(value: unknown): value is TrainingOverviewNode {
     && typeof value.chapter_key === 'string'
     && typeof value.section_key === 'string'
     && (value.group_mastery === null || isFiniteNumber(value.group_mastery))
+    && (value.reference_difficulty == null || isFiniteNumber(value.reference_difficulty))
+    && (value.exam_session_count == null || (isInteger(value.exam_session_count) && value.exam_session_count >= 0))
     && isInteger(value.evidence_student_count)
     && isOverviewDistribution(value.distribution)
     && Array.isArray(value.students)
@@ -1357,6 +1410,9 @@ function isOverviewSummary(value: unknown): value is TrainingOverviewSummary {
     && isInteger(value.weak_skill_count)
     && (value.type_count === undefined || isInteger(value.type_count))
     && (value.weak_type_count === undefined || isInteger(value.weak_type_count))
+    && (value.priority_counts_by_target === undefined || (isRecord(value.priority_counts_by_target)
+      && Object.values(value.priority_counts_by_target).every(counts => isRecord(counts)
+        && isInteger(counts.weak) && counts.weak >= 0 && isInteger(counts.unsteady) && counts.unsteady >= 0)))
   )
 }
 
@@ -1904,6 +1960,7 @@ export interface TrainingPaperListResponse {
 }
 export interface TrainingPaperStudentRow {
   student_id: string; student_name: string; class_label: string; item_count: number
+  estimated_minutes?: number | null
   paper_instance_id: string | null; submission_id: string | null
   print: 'printed' | 'failed' | 'not_printed' | null
   returned: 'returned' | 'missing_pages' | 'not_returned' | null

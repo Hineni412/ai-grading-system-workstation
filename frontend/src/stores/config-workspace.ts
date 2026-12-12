@@ -710,6 +710,21 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     void loadSourceDuplicates()
   }
 
+  function acceptScanRevision(value: ConfigSource, questionId: string): void {
+    if (sessionId.value !== value.session_id || sourceId.value !== value.source_id || hasPendingEditorSave.value) return
+    const count = expectedQuestionCount.value
+    const decision = decisions.value.find(item => item.question_id === questionId)
+    if (decision) {
+      const { question_type, excluded } = decision
+      decisions.value = decisions.value.filter(item => item.question_id !== questionId)
+      if (question_type || excluded) {
+        decisions.value.push({ question_id: questionId, excluded, question_type })
+      }
+    }
+    setSource(value)
+    if (count !== undefined) setExpectedQuestionCount(count)
+  }
+
   // 查重只是提示信息：失败时记为暂不可用，不阻断页面任何操作。
   async function loadSourceDuplicates(
     loader: typeof fetchActiveSourceDuplicates = fetchActiveSourceDuplicates,
@@ -1540,7 +1555,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     hasDirtyEditor, hasPendingSubmission, hasPendingEditorSave,
     effectiveEditorRows, effectiveTotalScore,
     canGenerate, canGenerateQuestions, hydrateSafeIndex, persistSafeIndex, clearWorkspace,
-    selectSession, selectSource, discardEditorDraft, setSource, acceptUploadedSource,
+    selectSession, selectSource, discardEditorDraft, setSource, acceptUploadedSource, acceptScanRevision,
     updateDecisions, updateAssetDecisions, loadSource,
     setEditor, captureGenerationContext, attachJob, detachJob, sourceRequest,
     setQuestionStates,

@@ -7,7 +7,14 @@ import re
 from typing import Any
 
 from backend.scan_grading.answer_normalizer import complete_answer_set_values
-from backend.scan_grading.equivalence_engine import filter_fixed_answer_steps, merge_equivalent_forms
+from backend.scan_grading.equivalence_engine import (
+    SYSTEM_SOLUTION_FORMAT_RULE,
+    accepted_equivalent_forms,
+    equivalent_form_key,
+    filter_fixed_answer_steps,
+    merge_equivalent_forms,
+    read_system_solution,
+)
 from backend.question_id_contract import (
     canonical_parent_id,
     canonicalize_grading_config_payload,
@@ -200,12 +207,13 @@ def normalize_generated_config_schema(payload: dict[str, Any]) -> None:
             qtype = "fill_blank"
             question["question_type"] = qtype
             question["grading_mode"] = "direct_answer"
-        _augment_answer_equivalences(answer_item, qtype)
+        _augment_answer_equivalences(answer_item, question)
         _normalize_rubric_question(question, answer_item)
         _align_answer_parts_to_rubric_parts(question, answer_item)
         _align_step_required_elements_with_answer_values(question, answer_item)
         _enforce_objective_question_rules(question, answer_item)
         _ensure_solution_hard_rules(question)
+        _enforce_system_solution_format(question, answer_item)
 
     rubric["total_score"] = _safe_float(
         rubric.get("total_score"),
@@ -820,13 +828,21 @@ def _normalize_answer_item(answer_item: dict[str, Any], rubric_question: dict[st
                 or canonical
             )
             part["answer"] = str(part_answer)
-            if len(part["answer_values"]) == 1 and not part.get("accepted_forms"):
+            if (
+                qtype not in {"proof", "calculation", "comprehensive"}
+                and len(part["answer_values"]) == 1
+                and not part.get("accepted_forms")
+            ):
                 part["accepted_forms"] = _string_list(part_direct_answers)
             part.setdefault("analysis", "")
-            existing_milestones = _string_list(part.get("step_milestones"))
-            part["step_milestones"] = list(
-                dict.fromkeys([*existing_milestones, *step_solution_texts])
-            )
+            milestones = part.get("step_milestones")
+            system_result = read_system_solution(part.get("canonical_answer"), allow_unbraced=True)
+            if not (system_result is not None and isinstance(milestones, list) and any(
+                isinstance(point, dict) for point in milestones
+            )):
+                part["step_milestones"] = list(
+                    dict.fromkeys([*_string_list(milestones), *step_solution_texts])
+                )
 
     if not str(answer_item.get("canonical_answer") or "").strip():
         if qtype in {"choice", "fill_blank", "judgement", "true_false", "direct_answer"}:
@@ -1002,23 +1018,20 @@ def _should_treat_as_direct_answer_question(
     )
     return has_direct_answer and has_direct_mode and not has_solution_structure
 
-def _augment_answer_equivalences(answer_item: dict[str, Any], qtype: str) -> None:
-    """Add deterministic local equivalents for objective/short-answer items."""
+def _augment_answer_equivalences(answer_item: dict[str, Any], question: dict[str, Any]) -> None:
+    """Expand final results independently of reference solutions."""
+    qtype = question["question_type"]
     if qtype == "choice":
         return
 
-    top_level_manually_edited = bool(answer_item.get("_manual_accepted_forms"))
     parts = answer_item.get("parts")
-    subjective_multi_part = (
-        qtype in {"proof", "calculation", "comprehensive"}
-        and isinstance(parts, list)
-        and len([part for part in parts if isinstance(part, dict)]) > 1
-    )
     answer_parts = (
         [part for part in parts if isinstance(part, dict)]
         if isinstance(parts, list)
         else []
     )
+    subjective = qtype in {"proof", "calculation", "comprehensive"}
+    subjective_multi_part = subjective and len(answer_parts) > 1
     serialized_canonical = _serialized_answer_values(
         answer_item.get("canonical_answer")
     )
@@ -1041,32 +1054,63 @@ def _augment_answer_equivalences(answer_item: dict[str, Any], qtype: str) -> Non
             for index, answer in enumerate(part_answers, start=1)
         )
     canonical = str(answer_item.get("canonical_answer") or "").strip()
-    if isinstance(parts, list):
-        for part in parts:
-            if not isinstance(part, dict):
-                continue
-            part_answer = str(part.get("answer") or "").strip()
-            if part_answer:
-                normalized_part_answer = _normalize_serialized_answer_list(part_answer)
-                serialized_part_answer = normalized_part_answer != part_answer
-                if serialized_part_answer:
-                    part["answer"] = normalized_part_answer
-                    part_answer = normalized_part_answer
-                if not bool(part.get("_manual_accepted_forms")):
-                    existing_part_forms = [] if serialized_part_answer else [
-                        value
-                        for value in _string_list(part.get("accepted_forms"))
-                        if not _looks_like_serialized_answer_list(value)
-                    ]
-                    part["accepted_forms"] = merge_equivalent_forms(existing_part_forms, part_answer, max_forms=16)
+    rubric_parts = question.get("parts")
+    for index, part in enumerate(answer_parts):
+        part_answer = str(part.get("answer") or "").strip()
+        normalized_answer = _normalize_serialized_answer_list(part_answer)
+        if normalized_answer != part_answer:
+            part["answer"] = normalized_answer
+        short_answer = str(part.get("canonical_answer") or "").strip()
+        if not short_answer:
+            short_answer = (canonical if len(answer_parts) == 1 else "") if subjective else normalized_answer
+        if subjective:
+            rubric_part = (
+                rubric_parts[index] if isinstance(rubric_parts, list) and index < len(rubric_parts) else {}
+            )
+            goals = (
+                [step.get("core_goal") for step in rubric_part.get("steps") or [] if isinstance(step, dict)]
+                if isinstance(rubric_part, dict) else []
+            )
+            solves_system = any(
+                re.search(r"解(?:下列|下面|这个|该|二元一次|线性)*方程组|方程组的解", str(goal or ""))
+                for goal in [question.get("stem_summary"), *goals]
+            )
+            system = read_system_solution(short_answer, allow_unbraced=solves_system)
+            if system is not None:
+                standard = system.as_latex()
+                part["canonical_answer"] = standard
+                if equivalent_form_key(normalized_answer) == equivalent_form_key(short_answer):
+                    part["answer"] = standard
+                if len(answer_parts) == 1:
+                    answer_item["canonical_answer"] = canonical = standard
+                short_answer = standard
+        elif short_answer:
+            part["canonical_answer"] = short_answer
+        _set_accepted_forms(part, short_answer, reference_solution=part_answer if subjective else "")
 
-    if not top_level_manually_edited:
-        existing_top_forms = [] if subjective_multi_part else [
-            value
-            for value in _string_list(answer_item.get("accepted_forms"))
-            if not _looks_like_serialized_answer_list(value)
-        ]
-        answer_item["accepted_forms"] = merge_equivalent_forms(existing_top_forms, canonical, max_forms=32)
+    if subjective_multi_part:
+        answer_item["accepted_forms"] = []
+    else:
+        _set_accepted_forms(
+            answer_item, canonical,
+            reference_solution=part_answers[0] if subjective and part_answers else "",
+        )
+
+
+def _set_accepted_forms(node: dict[str, Any], canonical: str, *, reference_solution: str) -> None:
+    def is_result(text: str) -> bool:
+        return not _looks_like_serialized_answer_list(text) and (
+            read_system_solution(text) is not None or not re.search(r"[\r\n∵∴]|^(?:解|证明)\s*[:：]", text)
+        )
+
+    reference_key = equivalent_form_key(reference_solution)
+    proposed = [
+        value for value in _string_list(node.get("accepted_forms"))
+        if is_result(value) and (not reference_key or equivalent_form_key(value) != reference_key)
+    ]
+    node["accepted_forms"] = accepted_equivalent_forms(
+        canonical if is_result(canonical) else "", proposed, expand=not node.get("_manual_accepted_forms"),
+    )
 
 def _record_complete_answer_set_rule(answer_item: dict[str, Any], qtype: str) -> None:
     if qtype != "fill_blank":
@@ -1092,7 +1136,7 @@ def _sanitize_choice_answer_forms(answer_item: dict[str, Any]) -> None:
     if not re.fullmatch(r"[A-D]", canonical):
         return
     answer_item["canonical_answer"] = canonical
-    answer_item["accepted_forms"] = [canonical]
+    answer_item["accepted_forms"] = []
     parts = answer_item.get("parts")
     if not isinstance(parts, list):
         return
@@ -1103,7 +1147,8 @@ def _sanitize_choice_answer_forms(answer_item: dict[str, Any]) -> None:
         if not re.fullmatch(r"[A-D]", part_answer):
             part_answer = canonical
         part["answer"] = part_answer
-        part["accepted_forms"] = [part_answer]
+        part["canonical_answer"] = part_answer
+        part["accepted_forms"] = []
 
 def _normalize_rubric_question(question: dict[str, Any], answer_item: dict[str, Any]) -> None:
     qid = str(question.get("question_id") or "")
@@ -1209,6 +1254,9 @@ def _normalize_rubric_question(question: dict[str, Any], answer_item: dict[str, 
                         )
                     else:
                         step["required_elements"] = required_elements
+                    step["deduction_rules"] = _string_list(
+                        step.get("deduction_rules", step.get("counterexamples"))
+                    )
                     step["allow_alternative_methods"] = bool(step.get("allow_alternative_methods", qtype not in {"choice"}))
             if not isinstance(part.get("presentation_rules"), list):
                 part["presentation_rules"] = []
@@ -1782,6 +1830,45 @@ def _ensure_solution_hard_rules(question: dict[str, Any]) -> None:
         "answer_only_max_score": answer_only_max,
         "note": "仅 response_mode=process_required 的小问需要过程证据；其他小问按正确答案项或图形要求给分。",
     }
+
+def _enforce_system_solution_format(question: dict[str, Any], answer_item: dict[str, Any]) -> None:
+    if question["question_type"] not in {"proof", "calculation", "comprehensive"}:
+        return
+    for index, part in enumerate(question.get("parts") or []):
+        answer_part = _answer_part_for_rubric(answer_item, part, index) or {}
+        canonical = answer_part.get("canonical_answer")
+        system = read_system_solution(canonical)
+        if system is None:
+            continue
+        policy = part.get("deduction_policy")
+        rules = policy if isinstance(policy, list) else _string_list(policy)
+        if SYSTEM_SOLUTION_FORMAT_RULE not in rules:
+            rules.append(SYSTEM_SOLUTION_FORMAT_RULE)
+        part["deduction_policy"] = rules
+        milestones = {
+            str(point.get("step_id")): point
+            for point in answer_part.get("step_milestones") or []
+            if isinstance(point, dict) and point.get("step_id")
+        }
+        for step in part.get("steps") or []:
+            point_ids = _string_list(step.get("evidence_point_ids")) or [step["step_id"]]
+            if len(point_ids) != 1:
+                continue
+            point = milestones.get(point_ids[0], {})
+            anchor = read_system_solution(
+                step.get("answer_anchor") or point.get("answer_anchor"), allow_unbraced=True,
+            )
+            if anchor is not None and system.matches(anchor):
+                step["answer_anchor"] = canonical
+                step["equivalent_rules"] = accepted_equivalent_forms(
+                    canonical, step.get("equivalent_rules"), expand=False,
+                )
+                if point:
+                    point["answer_anchor"] = canonical
+                    point["equivalent_rules"] = accepted_equivalent_forms(
+                        canonical, point.get("equivalent_rules"), expand=False,
+                    )
+
 
 def _upsert_policy(policies: list[Any], new_policy: dict[str, Any]) -> None:
     policy_id = str(new_policy.get("policy_id") or "")

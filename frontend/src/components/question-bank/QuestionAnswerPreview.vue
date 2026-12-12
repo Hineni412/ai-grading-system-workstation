@@ -21,11 +21,12 @@ interface PreviewContent {
 const props = withDefaults(defineProps<{
   title: string
   label?: string
+  stemLabel?: string
   size?: 'default' | 'small' | 'compact'
   question?: PreviewQuestion | null
   evidence?: QuestionSolutionEvidenceResponse | null
   loadQuestion?: (signal: AbortSignal) => Promise<PreviewContent>
-}>(), { label: '答案与解析', size: 'small' })
+}>(), { label: '答案与解析', size: 'small', stemLabel: '完整题面' })
 
 const slots = useSlots()
 const open = ref(false)
@@ -106,10 +107,10 @@ defineExpose({ show })
     <template v-if="hasStem" #header-extra>
       <div class="app-segmented" role="group" aria-label="预览内容">
         <button type="button" :aria-pressed="part === 'answer'" @click="part = 'answer'">答案与解析</button>
-        <button type="button" :aria-pressed="part === 'stem'" @click="part = 'stem'">完整题面</button>
+        <button type="button" :aria-pressed="part === 'stem'" @click="part = 'stem'">{{ stemLabel }}</button>
       </div>
     </template>
-    <div :key="part" class="question-answer-page fx-enter" role="region" :aria-label="part === 'answer' ? label : '完整题面'" tabindex="0">
+    <div :key="part" class="question-answer-page fx-enter" role="region" :aria-label="part === 'answer' ? label : stemLabel" tabindex="0">
       <StatePanel v-if="loadState === 'loading'" kind="loading" title="正在读取答案与解析…" />
       <StatePanel v-else-if="loadState === 'error'" kind="error" title="答案与解析暂时无法读取。" retry-label="重试" @retry="load" />
       <template v-else-if="part === 'answer'">

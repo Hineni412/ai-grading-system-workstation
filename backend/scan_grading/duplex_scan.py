@@ -19,6 +19,8 @@ _MAX_ASPECT_DIFFERENCE = 0.10
 _MIN_LAYOUT_SCORE = 0.62
 _MIN_LAYOUT_LEAD = 0.09
 _INK_TOLERANCE = np.ones((3, 3), dtype=np.uint8)
+_HEADER_END = _LAYOUT_SIZE // 5
+_HEADER_WEIGHT = 0.6
 
 
 @dataclass(frozen=True)
@@ -32,8 +34,6 @@ class _Reference:
     layout: PageLayout
     aspect: float
     ink: np.ndarray
-    nearby_ink: np.ndarray
-    ink_count: int
 
 
 class DuplexTemplate:
@@ -42,26 +42,63 @@ class DuplexTemplate:
 
     def identify(self, path: Path) -> PageLayout | None:
         ink, aspect = _read_ink(path)
-        ink_count = int(ink.sum())
-        if ink_count < _MIN_INK_PIXELS:
+        references = [
+            reference for reference in self._references
+            if abs(aspect - reference.aspect) <= _MAX_ASPECT_DIFFERENCE * max(aspect, reference.aspect)
+        ]
+        whole = _layout_scores(ink, references)
+        if not whole:
             return None
-        padded = _pad(ink)
-        padded_nearby = _pad(cv2.dilate(ink, _INK_TOLERANCE))
-        candidates = []
-        for reference in self._references:
-            if abs(aspect - reference.aspect) / max(aspect, reference.aspect) > _MAX_ASPECT_DIFFERENCE:
-                continue
-            # Prefer coverage of the sample's print while tolerating added handwriting.
-            printed = cv2.matchTemplate(padded_nearby, reference.ink, cv2.TM_CCORR) / reference.ink_count
-            observed = cv2.matchTemplate(padded, reference.nearby_ink, cv2.TM_CCORR) / ink_count
-            score = float((0.7 * printed + 0.3 * observed).max())
-            candidates.append((score, reference.layout))
-        candidates.sort(key=lambda candidate: candidate[0], reverse=True)
-        if not candidates:
+        if layout := _confident_layout(whole):
+            return layout
+
+        # A filled-in sample contains its own handwriting. Give the printed
+        # header more weight, while requiring agreement from the page body.
+        header = _layout_scores(ink, references, _MAX_SHIFT, _HEADER_END)
+        layout = _confident_layout(header)
+        if layout is None or layout != whole[0][1]:
             return None
-        score, layout = candidates[0]
-        runner_up = candidates[1][0] if len(candidates) > 1 else 0.0
-        return layout if score >= _MIN_LAYOUT_SCORE and score - runner_up >= _MIN_LAYOUT_LEAD else None
+        body = _layout_scores(ink, references, _HEADER_END)
+        if len(body) < 2 or body[0][1] != layout or body[0][0] <= body[1][0]:
+            return None
+        score = _HEADER_WEIGHT * header[0][0] + (1 - _HEADER_WEIGHT) * body[0][0]
+        return layout if score >= _MIN_LAYOUT_SCORE else None
+
+
+def _layout_scores(
+    ink: np.ndarray,
+    references: Sequence[_Reference],
+    start: int = 0,
+    end: int = _LAYOUT_SIZE,
+) -> list[tuple[float, PageLayout]]:
+    candidates = []
+    for reference in references:
+        if reference.layout.upside_down:
+            rows = slice(_LAYOUT_SIZE - end, _LAYOUT_SIZE - start)
+        else:
+            rows = slice(start, end)
+        sample = reference.ink[rows]
+        observed = ink[rows]
+        sample_count = int(sample.sum())
+        observed_count = int(observed.sum())
+        if min(sample_count, observed_count) < _MIN_INK_PIXELS:
+            continue
+        # Prefer coverage of the sample's ink while allowing additional strokes.
+        sample_nearby = cv2.dilate(sample, _INK_TOLERANCE)
+        observed_nearby = cv2.dilate(observed, _INK_TOLERANCE)
+        sample_coverage = cv2.matchTemplate(_pad(observed_nearby), sample, cv2.TM_CCORR) / sample_count
+        observed_coverage = cv2.matchTemplate(_pad(observed), sample_nearby, cv2.TM_CCORR) / observed_count
+        score = float((0.7 * sample_coverage + 0.3 * observed_coverage).max())
+        candidates.append((score, reference.layout))
+    return sorted(candidates, key=lambda candidate: candidate[0], reverse=True)
+
+
+def _confident_layout(scores: Sequence[tuple[float, PageLayout]]) -> PageLayout | None:
+    if not scores:
+        return None
+    score, layout = scores[0]
+    runner_up = scores[1][0] if len(scores) > 1 else 0.0
+    return layout if score >= _MIN_LAYOUT_SCORE and score - runner_up >= _MIN_LAYOUT_LEAD else None
 
 
 def _read_ink(path: Path) -> tuple[np.ndarray, float]:
@@ -83,13 +120,11 @@ def _pad(ink: np.ndarray) -> np.ndarray:
 
 def _references(path: Path, side: PageSide) -> list[_Reference]:
     ink, aspect = _read_ink(path)
-    count = int(ink.sum())
-    if count < _MIN_INK_PIXELS:
+    if int(ink.sum()) < _MIN_INK_PIXELS:
         return []
-    near = cv2.dilate(ink, _INK_TOLERANCE)
     return [
-        _Reference(PageLayout(side, False), aspect, ink, near, count),
-        _Reference(PageLayout(side, True), aspect, ink[::-1, ::-1].copy(), near[::-1, ::-1].copy(), count),
+        _Reference(PageLayout(side, False), aspect, ink),
+        _Reference(PageLayout(side, True), aspect, ink[::-1, ::-1].copy()),
     ]
 
 

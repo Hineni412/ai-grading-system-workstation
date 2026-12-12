@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Download, Eye } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -19,6 +19,8 @@ const vm = useReviewLesson(props)
 const assembly = useAssemblyStore()
 const viewLabels = { chapter: '按章', paper: '卷面顺序', themes: '按通病串讲' }
 const downloading = ref(false)
+const exportCurrent = computed(() => vm.exportState?.status === 'succeeded' && !vm.dirty &&
+  vm.exportState.result.revision === vm.draft?.revision)
 const classroom = shallowRef<ClassroomDeck | null>(null)
 const cardPreview = shallowRef<ClassroomDeck | null>(null)
 const cardLoading = ref(false)
@@ -118,10 +120,13 @@ async function addToBasket() {
   basketSent.value = true
 }
 async function download() {
-  if (!vm.exportJob) return
+  const jobId = vm.exportJob
+  if (!jobId || !exportCurrent.value) return
   downloading.value = true; vm.error = ''
   try {
-    const result = await exportsApi.downloadJobFile(vm.exportJob), url = URL.createObjectURL(result.blob)
+    const result = await exportsApi.downloadJobFile(jobId)
+    if (vm.exportJob !== jobId || !exportCurrent.value) return
+    const url = URL.createObjectURL(result.blob)
     const link = document.createElement('a'); link.href = url; link.download = result.filename; link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     vm.notice = 'HTML 已下载。可关闭阅卷系统后独立打开；本机下载副本按现有规则回收。'
@@ -167,9 +172,12 @@ async function download() {
       </div>
       <div class="review-lesson__settings" aria-label="课堂设置">
         <label><input v-model="vm.deck.settings.opening" type="checkbox" :disabled="vm.actionBusy" /> 开场考情</label>
+        <label title="关闭后，本机投屏和导出课件只显示人数。">
+          <input v-model="vm.deck.settings.theme_names" type="checkbox" :disabled="vm.actionBusy" /> 通病页显示人名
+        </label>
         <label><input v-model="vm.deck.settings.recap" type="checkbox" :disabled="vm.actionBusy" /> 收尾复盘</label>
         <label><input v-model="vm.deck.settings.praise_names" type="checkbox"
-          :disabled="vm.actionBusy || !vm.deck.settings.opening" /> 开场表扬亮名</label>
+          :disabled="vm.actionBusy || !vm.deck.settings.opening || !vm.deck.settings.theme_names" /> 开场表扬亮名</label>
         <span class="review-lesson__spacer" />
         <span v-if="vm.preparing" role="status">正在准备课堂资料…</span>
         <AppButton size="small" :disabled="!vm.hasVariants || vm.actionBusy" @click="addToBasket">将已选变式送入试卷篮</AppButton>
@@ -188,7 +196,7 @@ async function download() {
             <summary>样本与变式</summary>
             <div class="review-lesson__pickers">
               <template v-for="item in vm.selectedCard.items" :key="item.id">
-                <fieldset v-if="item.parts.some(part => part.included) &&
+                <fieldset v-if="vm.selectedCard.kind !== 'choice' && item.parts.some(part => part.included) &&
                   (item.lesson_samples?.wrong.length || item.lesson_samples?.comparison.length)">
                   <legend>第 {{ item.label }} 题答卷</legend>
                   <details v-if="item.lesson_samples?.wrong.length">
@@ -219,7 +227,8 @@ async function download() {
                 </label>
               </fieldset>
               <p v-if="!vm.selectedCard.variant_candidates?.length &&
-                !vm.selectedCard.items.some(item => item.lesson_samples?.wrong.length || item.lesson_samples?.comparison.length)"
+                (vm.selectedCard.kind === 'choice' ||
+                  !vm.selectedCard.items.some(item => item.lesson_samples?.wrong.length || item.lesson_samples?.comparison.length))"
                 class="review-lesson__muted">暂无可选答卷样本或匹配的变式题。</p>
             </div>
           </details>
@@ -238,10 +247,12 @@ async function download() {
       </div>
       <div v-if="vm.exportState" class="review-lesson__export-status" role="status">
         <span v-if="!vm.terminal(vm.exportState.status)">{{ vm.exportState.detail || '课件正在等待或装配' }} · {{ Math.round(vm.exportState.progress * 100) }}%</span>
-        <span v-else-if="vm.exportState.status === 'succeeded'">第 {{ vm.exportState.result.revision }} 版 HTML 已生成，可独立使用。</span>
+        <span v-else-if="vm.exportState.status === 'succeeded'">
+          {{ exportCurrent ? '当前版 HTML 已生成，可独立使用。' : '讲评稿已更新，重新导出即可下载当前课件。' }}
+        </span>
         <span v-else>{{ vm.exportState.error || '本次导出已取消。讲评稿仍保留。' }}</span>
         <AppButton v-if="!vm.terminal(vm.exportState.status)" size="small" @click="vm.cancelExport">取消导出</AppButton>
-        <template v-if="vm.exportState.status === 'succeeded'">
+        <template v-if="exportCurrent">
           <AppButton size="small" :loading="downloading" data-testid="lesson-download" @click="download">下载 HTML</AppButton>
           <a class="app-text-action" :href="vm.htmlUrl(vm.exportJob!)" target="_blank" rel="noopener">打开课件</a>
         </template>

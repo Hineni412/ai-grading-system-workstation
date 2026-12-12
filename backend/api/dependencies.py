@@ -384,6 +384,7 @@ def get_training_assessment_module() -> TrainingAssessmentModule:
         data_root=paths.data_root,
         semester_mastery=diagnosis.semester_mastery,
         next_round_profile=diagnosis.next_round_profile,
+        handout_export_db_path=paths.db_path,
         gateway=_LazyTrainingAssessmentGateway(),
     )
 

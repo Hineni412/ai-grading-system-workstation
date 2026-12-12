@@ -143,6 +143,9 @@ export function configQuestionFlags(
   generation?: ConfigQuestionGenerationState,
 ): ConfigQuestionFlag[] {
   const flags: ConfigQuestionFlag[] = []
+  if (question.scan_review?.issues.length) {
+    flags.push({ label: '扫描题面待核对', title: question.scan_review.issues.join(' ') })
+  }
   for (const warning of question.parse_warnings ?? []) {
     flags.push({ label: warningLabel(warning), title: warning })
   }

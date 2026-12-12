@@ -538,7 +538,8 @@ class TrainingCriterionModule:
         ).get("version_id")
         criteria_hash = _sha256(criteria_json)
         owns_connection = external_connection is None
-        with connect(self.db_path, data_root=self.data_root, external_connection=external_connection) as connection:
+        with connect(self.db_path, data_root=self.data_root, external_connection=external_connection,
+                     projection_write_kind="materials") as connection:
             if owns_connection:
                 connection.execute("BEGIN IMMEDIATE")
             head = _head(connection, question.question_id)
@@ -827,7 +828,7 @@ class TrainingCriterionModule:
             raise ValueError("criterion review belongs to another question")
         from question_bank.solution_evidence.repository import SolutionEvidenceRepository
 
-        with connect(self.db_path, data_root=self.data_root) as connection:
+        with connect(self.db_path, data_root=self.data_root, projection_write_kind="materials") as connection:
             connection.execute("BEGIN IMMEDIATE")
             self.sync_source(question.question_id, question, connection=connection)
             head = _head(connection, command.question_id)

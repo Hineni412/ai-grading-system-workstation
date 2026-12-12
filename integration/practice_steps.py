@@ -120,6 +120,7 @@ def personal_exam_steps(student, evidence, metadata, forms):
             if not failed or part.get("loss_scope") != "local_only":
                 events[typ].append((at, failed))
     latest = defaultdict(dict)
+    step_attempts = defaultdict(lambda: defaultdict(dict))
     for _, session, qid, step, state in evidence.get("rows", {}).get(str(student["student_id"]), ()):
         at = times.get(session)
         part = parts.get((session, qid), {})
@@ -130,7 +131,13 @@ def personal_exam_steps(student, evidence, metadata, forms):
         if failed and part.get("difficulty_source") == "formula" and part.get("part_difficulty"):
             events[typ].append((at, True))
         for key, _ in skills:
+            if not key.startswith("sk_"):
+                continue
             latest[typ][key] = max(latest[typ].get(key, ("", False)), (at, failed))
+            attempts = step_attempts[typ][key]
+            attempts[session] = max(attempts.get(session, ("", False)), (at, failed))
     losses = {typ for typ, refs in events.items() if any(f for _, f in refs)
               and (tiers.get(typ) in {"weak", "unsteady"} or max(refs)[1])}
-    return {"loss_types": sorted(losses), "step_results": dict(latest)}
+    return {"loss_types": sorted(losses), "step_results": dict(latest),
+            "step_attempts": {typ: {key: sorted(attempts.values()) for key, attempts in skills.items()}
+                              for typ, skills in step_attempts.items()}}

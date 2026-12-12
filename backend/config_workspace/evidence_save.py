@@ -5,17 +5,21 @@ import json
 import sqlite3
 import uuid
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from backend.file_access import ControlledFileForbidden, resolve_controlled_path
+from backend.config_workspace.atomic import evidence_database_transaction, remove_exact_files
 from backend.config_workspace.editor import (
-    ReplaceQuestionStructureCommand, apply_config_editor_changes, validate_config_editor_candidate,
+    ReplaceQuestionStructureCommand, apply_config_editor_changes, editor_part_ids, validate_config_editor_candidate,
 )
 from backend.config_workspace.evidence_edits import (
     decode_evidence, invalid_evidence, prepare_evidence_edit,
 )
+from backend.config_workspace.secure_fs import SecureRootFilesystem
+from backend.jobs.store import JobStore
 from question_bank.atomic_files import write_json_atomic
 from question_bank.database.schema import connect
 from question_bank.solution_evidence.evidence_snapshot import (
@@ -44,13 +48,16 @@ def _assert_ungraded(db: Any, session_id: int, question_ids: set[str]) -> None:
                 raise invalid_evidence("本题已经有批改结果，不能再改写题库判定点；原成绩和教师最终分保持不变。")
 
 
-def _save_bank_plans(bank_db_path: Path, plans: list[dict[str, Any]]) -> None:
+def _save_bank_plans(
+    bank_db_path: Path, plans: list[dict[str, Any]], *, connection: sqlite3.Connection | None = None,
+) -> None:
     from backend.config_workspace.publish import ConfigRevisionConflict
     from question_bank.services.question_write_service import refresh_derived_ownership_tags
 
     repository = SolutionEvidenceRepository(bank_db_path)
-    with connect(bank_db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with (connect(bank_db_path, projection_write_kind="materials") if connection is None else nullcontext(connection)) as conn:
+        if connection is None:
+            conn.execute("BEGIN IMMEDIATE")
         for plan in plans:
             if plan["version_id"] != plan["expected_version"] and _bank_plan_committed(conn, plan):
                 continue
@@ -206,6 +213,77 @@ def _prepare_publication(upload_config_dir: Path, receipt: dict[str, Any]) -> di
     return {key: str(path) for key, path in paths.items()}
 
 
+def _publish_synced_answers(
+    db: Any, upload_dir: Path, bank_path: Path, session_id: int, current: Any,
+    receipt_path: Path, receipt: dict[str, Any], job_store: JobStore | None,
+) -> tuple[Any, bool, bool]:
+    from backend.config_workspace.publish import ConfigRevisionConflict, load_editor_config
+    from backend.question_id_contract import canonical_parent_id
+    from question_bank.services.question_projection import read_model_write_batch
+
+    plans = receipt["plans"]
+    question_ids = {plan["question_ref"] for plan in plans}
+    store = job_store if job_store is not None else JobStore(db.db_path)
+    needs_refresh = editor_part_ids(current.payload) != editor_part_ids(receipt["candidate"])
+    publication: dict[str, str] = {}
+    staged = False
+    committed = False
+    path = snapshot_path(upload_dir, session_id)
+    previous_bytes = b""
+    try:
+        publication = _prepare_publication(upload_dir, receipt)
+        receipt["publication"] = {key: Path(value).name for key, value in publication.items()}
+        write_json_atomic(receipt_path, receipt)
+        # The joint transaction bypasses the usual bank writer. Refresh the
+        # processing list only after both databases have released their locks.
+        with (read_model_write_batch(bank_path, bank_path.parent.parent),
+              evidence_database_transaction(bank_path, Path(db.db_path)) as connection):
+            locked_ids = connection.execute(
+                "SELECT question_id FROM grading.teacher_score_locks WHERE session_id = ?", (session_id,),
+            )
+            if any(canonical_parent_id(row[0]) in question_ids for row in locked_ids):
+                raise invalid_evidence("本题已有教师最终分，不能再同步题库答案。")
+            graded_ids = connection.execute(
+                "SELECT d.question_id FROM grading.session_details d "
+                "JOIN grading.session_results r ON d.result_id = r.id WHERE r.session_id = ?", (session_id,),
+            )
+            if any(canonical_parent_id(row[0]) in question_ids for row in graded_ids):
+                raise invalid_evidence("本题已经有批改结果，不能再同步题库答案。")
+            _save_bank_plans(bank_path, plans, connection=connection)
+            bound = store.update_session_config_if_idle(
+                session_id, **publication,
+                expected_rubric_path=str(current.session.get("rubric_path") or ""),
+                expected_answer_key_path=str(current.session.get("answer_key_path") or ""),
+                preserve_question_bank_sync=True, invalidate_template=needs_refresh, connection=connection,
+            )
+            if not bound:
+                raise ConfigRevisionConflict("config binding changed")
+            previous_bytes = path.read_bytes()
+            staged = True
+            stage_snapshot_publication(
+                upload_dir, session_id, Path(db.db_path),
+                previous=receipt["old_snapshot"], candidate=receipt["snapshot"],
+                versions={plan["question_ref"]: plan["version_id"] for plan in plans},
+                operations={plan["question_ref"]: plan["operation_id"] for plan in plans},
+            )
+            connection.commit()
+            committed = True
+    except BaseException:
+        if not committed:
+            if staged and path.read_bytes() != previous_bytes:
+                SecureRootFilesystem(upload_dir).atomic_write_bytes(path, previous_bytes)
+            remove_exact_files((receipt_path, *(Path(value) for value in publication.values())))
+        raise
+
+    receipt["completed"] = True
+    try:
+        write_json_atomic(receipt_path, receipt)
+    except OSError:
+        # The committed binding is the recovery record if the response receipt cannot be updated.
+        pass
+    return load_editor_config(db, session_id), True, needs_refresh
+
+
 def save_evidence_editor_config(
     db: Any, upload_config_dir: Path, *, session_id: int, expected_revision: str,
     edits: tuple[Any, ...], commands: tuple[Any, ...], job_store: Any, bank_db_path: Path | None,
@@ -222,8 +300,13 @@ def save_evidence_editor_config(
         raise invalid_evidence("题库暂不可用，本次没有修改考试评分依据。")
     bank_db_path = Path(bank_db_path).resolve()
     receipt_path = upload_config_dir / f"evidence-edit-{session_id}-{operations[0]}.json"
+    command_payload = [asdict(command) for command in commands]
+    for command in command_payload:
+        for part in command.get("parts", ()):
+            if part.get("answer_update") is None:
+                part.pop("answer_update", None)
     request = json.loads(json.dumps({"revision": expected_revision,
-        "edits": [asdict(edit) for edit in edits], "commands": [asdict(command) for command in commands]}))
+        "edits": [asdict(edit) for edit in edits], "commands": command_payload}))
     current = load_editor_config(db, session_id)
     receipt = _read_receipt(receipt_path)
     if receipt is not None:
@@ -260,7 +343,13 @@ def save_evidence_editor_config(
         receipt = {"request": request, "bank_db_path": bank_reference, "token": uuid.uuid4().hex,
                    "plans": plans, "candidate": candidate, "old_snapshot": snapshot,
                    "snapshot": next_snapshot, "completed": False}
+        if any(part.answer_update is not None for command in synced for part in command.parts):
+            receipt["atomic_answers"] = True
         write_json_atomic(receipt_path, receipt)
+    if receipt.get("atomic_answers"):
+        return _publish_synced_answers(
+            db, upload_config_dir, bank_db_path, session_id, current, receipt_path, receipt, job_store,
+        )
     _assert_ungraded(db, session_id, {command.question_id for command in synced})
     if job_store is not None:
         job_store.assert_config_session_idle(session_id)

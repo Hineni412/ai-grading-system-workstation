@@ -27,7 +27,6 @@ from question_bank.mastery.current import (
     observations_through,
     refresh_mastery_values,
 )
-from question_bank.mastery.model import classify
 
 _LOG = logging.getLogger(__name__)
 JOB_TYPE = "semester_mastery_update"
@@ -44,18 +43,6 @@ def _portrait_scope(inputs, cutoff):
     return {key: targets.get(key) for key in keys - parents}
 
 
-def _retier_portrait(portrait, parameters):
-    if portrait is None:
-        return None
-    for entries in portrait.values():
-        for entry in entries.values():
-            mean, sd = entry.get("logit_mean"), entry.get("logit_sd")
-            if mean is None or sd is None:
-                return None
-            entry["tier"] = classify(mean, sd, parameters)
-    return portrait
-
-
 def _portrait_updates(context, store, volume, session_times, calculator, profile, inputs, previous, values, *, same_fit):
     from backend.session_analysis import personal_portrait_items
 
@@ -69,7 +56,8 @@ def _portrait_updates(context, store, volume, session_times, calculator, profile
     active = {str(sid): cutoff for sid, cutoff in session_times.items() if cutoff is not None}
     rows, retained = [], []
     previous_calculation = None
-    same_population = same_fit and _portrait_scope(inputs, None) == _portrait_scope(previous, None)
+    same_population = (same_fit and len(previous) > 8 and inputs[8] == previous[8]
+                       and _portrait_scope(inputs, None) == _portrait_scope(previous, None))
     for sid, cutoff in sorted(active.items(), key=lambda entry: entry[1]):
         context.raise_if_cancelled()
         key = _PORTRAIT_PREFIX + sid
@@ -82,15 +70,8 @@ def _portrait_updates(context, store, volume, session_times, calculator, profile
             and _portrait_scope(inputs, cutoff) == _portrait_scope(previous, old_cutoff)
         )
         if reusable:
-            if inputs[1].version == previous[1].version:
-                retained.append(key)
-                continue
-            portrait = _retier_portrait(store.read_personal_portrait(volume, sid), inputs[1])
-            if portrait is not None:
-                rows.append((key, "", pickle.dumps(portrait, pickle.HIGHEST_PROTOCOL)))
-                continue
-            if same_cutoff:
-                basis = mastery_fit_basis(inputs, cutoff=cutoff, observed_only=True)
+            retained.append(key)
+            continue
         if len(observations_through(inputs[4], cutoff)) == len(inputs[4]) and (
                 inputs[1].prediction_week(cutoff) == inputs[0]):
             mastery = values
@@ -98,7 +79,8 @@ def _portrait_updates(context, store, volume, session_times, calculator, profile
             mastery = previous_calculation[1]
         else:
             mastery = calculator.calculate(profile, as_of=cutoff, evidence_until=cutoff,
-                                           include_unobserved=False, prepared_observations=inputs[4])
+                                           include_unobserved=False, prepared_observations=inputs[4],
+                                           bank_difficulties=inputs[8])
             previous_calculation = basis, mastery
         students = defaultdict(dict)
         for (student, target), item in mastery.items():
@@ -305,13 +287,14 @@ class SemesterMasteryUpdates:
                     {"exam_scope": exam_scope, "_mastery_population": True,
                      "_mastery_observations": exam_observations}, now, CURRENT_MASTERY_PARAMETERS)
                 observations = calculator.model_observations(fit_profile)
+                bank_difficulties = calculator.bank_difficulty_medians()
                 from question_bank.recommendation.target_matching import target_index
                 inputs = (CURRENT_MASTERY_PARAMETERS.prediction_week(now), CURRENT_MASTERY_PARAMETERS,
                           CURRENT_MASTERY_PARAMETERS.formula_version,
                           volume, observations,
                           [(node.stable_key, node.display_name) for node in calculator.resolver.nodes],
                           [(r.source_key, r.target_key, r.relation_type) for r in calculator.resolver.relations],
-                          target_index(calculator.resolver))
+                          target_index(calculator.resolver), bank_difficulties)
                 previous, reusable = self.store.previous_fit(volume, inputs)
                 reused_from = None
                 values = None
@@ -324,7 +307,8 @@ class SemesterMasteryUpdates:
                         if values is saved_values:
                             reused_from = saved_from
                 if values is None:
-                    values = calculator.calculate(fit_profile, prepared_observations=observations)
+                    values = calculator.calculate(fit_profile, prepared_observations=observations,
+                                                  bank_difficulties=bank_difficulties)
                 student_source, changes = self.store.student_changes(volume, revision, resolved, reused_from)
                 assessment_rows = service.db.results.get_active_assessment_evidence(
                     student_ids=student_ids, session_ids=session_ids, usable_imports_only=True) if session_ids else []

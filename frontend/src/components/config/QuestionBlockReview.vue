@@ -24,6 +24,7 @@ import {
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import DuplicateCompareDialog from './DuplicateCompareDialog.vue'
+import ScanQuestionReviewDialog from './ScanQuestionReviewDialog.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import type { ConfigQuestionGenerationState } from '../../api/config-workspace'
@@ -63,7 +64,9 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:decisions': [decisions: QuestionDecision[]]
   'update:asset-decisions': [decisions: ConfigAmbiguousAssetDecision[]]
+  'scan-saved': [source: ConfigSource, questionId: string]
 }>()
+const scanQuestion = ref<ConfigQuestionPreview | null>(null)
 const sourceAssets = computed(() => configSourceAssets(props.source))
 
 const uncertainAssets = computed(() => sourceAssets.value
@@ -184,7 +187,7 @@ function stateOf(questionId: string): 'pending' | 'running' | 'passed' | 'blocke
 function answerStatus(question: ConfigQuestionPreview): string {
   if (question.local_answer_trusted) return '已找到本题答案'
   if (question.answer_present) return '识别到答案，完整预览'
-  return '未识别到答案'
+  return '未识别到答案，分析时由 AI 生成'
 }
 
 const questionTypeLabels: Record<QuestionType, string> = {
@@ -943,6 +946,12 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
               >
                 <header>
                   <strong>题目</strong>
+                  <AppButton
+                    v-if="question.scan_review"
+                    variant="secondary"
+                    size="small"
+                    @click="scanQuestion = question"
+                  >{{ question.scan_review.issues.length ? '核对并修改题面' : '对照原图并编辑' }}</AppButton>
                   <span v-if="question.question_id === selectedQuestionId && source.suffix === '.docx' && placedAssets(question.question_id, 'question').length">
                     拖到对应题目可改配图归属
                   </span>
@@ -999,7 +1008,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                   <QuestionContentRenderer
                     :blocks="textBlocks(question, 'answer')"
                     :fallback="question.answer_preview"
-                    empty-label="答案内容暂未识别。"
+                    :empty-label="question.answer_present ? '请查看原答案图。' : '生成的参考答案可在评分标准编辑中查看。'"
                     typeset-text
                   />
                 </div>
@@ -1042,6 +1051,13 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
     </div>
 
 
+    <ScanQuestionReviewDialog
+      v-if="scanQuestion"
+      :source="source"
+      :question="scanQuestion"
+      @close="scanQuestion = null"
+      @saved="(updated, id) => { scanQuestion = null; emit('scan-saved', updated, id) }"
+    />
     <DuplicateCompareDialog
       :item="compareItem"
       :question="compareQuestion"

@@ -14,6 +14,7 @@ from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.contracts import requires_key_step
 from question_bank.solution_evidence.link_storage import delete_own_links
+from question_bank.solution_evidence.point_continuity import decision_rows
 from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node, load_curriculum_catalog
 
 ATTRIBUTES = ('ability', 'method', 'thought', 'model', 'special_type')
@@ -95,6 +96,15 @@ def markers(connection, question_ids):
             continue
         if isinstance(record, dict) and record.get('status') == MARKER:
             result.setdefault(int(qid), {})[(record.get('field'), record.get('point_id', ''))] = record
+    return result
+
+
+def current_markers(connection, question_ids):
+    """Reuse only proven full-catalog conclusions. Job recovery reads the original markers."""
+    result = {}
+    for qid, record in decision_rows(connection, question_ids, MARKER):
+        key = record.get('field'), record.get('point_id', '')
+        result.setdefault(int(qid), {})[key] = record
     return result
 
 
@@ -188,7 +198,7 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
     with connect(db_path, data_root=data_root) as conn:
         profiles = load_profiles(db_path, list(inputs), connection=conn, data_root=data_root,
             question_inputs=inputs, verify_source=True)
-        saved = reconcile_marker_sends(markers(conn, inputs), data_root)
+        saved = reconcile_marker_sends(current_markers(conn, inputs), data_root)
         reviews = reviewed_skill_points(conn, inputs)
         links = load_point_links(db_path, [p['evidence_version_id'] for p in profiles.values()
             if p.get('available')], release.release_id, connection=conn)

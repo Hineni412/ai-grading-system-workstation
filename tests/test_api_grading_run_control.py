@@ -1239,8 +1239,64 @@ def _check_model_alternatives_against_canonical_answer():
             assert grade["score_awarded"] == expected_score, (qid, recognized, by_id[qid].standard_answer)
 
 
+def _check_system_solution_grading():
+    from backend.scan_grading.ai_batch_grading_service import MajorQuestionSpec, validate_ai_major_response
+
+    canonical = r"$\begin{cases} x=0.5 \\ y=2 \end{cases}$"
+    rubric = {"questions": [{"question_id": "Q38", "question_type": "calculation",
+        "max_score": 5, "parts": [{"part_id": "Q38", "part_score": 5,
+        "response_mode": "process_required", "steps": [
+            {"step_id": "S1", "core_goal": "消元", "step_score": 2},
+            {"step_id": "S2", "core_goal": "写出方程组的解", "answer_anchor": canonical, "step_score": 3},
+        ]}]}]}
+    spec = MajorQuestionSpec(
+        question_id="Q38", detail_question_ids=["Q38"], rubric=rubric, max_score=5,
+        answer_key={"questions": [{"question_id": "Q38", "canonical_answer": canonical}]},
+    )
+    cases = [
+        (r"$\begin{cases} y=2 \\ x=\frac{1}{2} \end{cases}$", "", False, 5, 3, 0),
+        ("x＝1/2，y＝2", "", True, 4, 3, 1),
+        ("x=0.5, y=2", "未写大括号", False, 4, 3, 1),
+        ("(x,y)=(0.5,2)", "", False, 2, 0, 0),
+        ("(0.5,2)", "", False, 2, 0, 0),
+    ]
+    manifest = {"items": []}
+    replies = {"question_id": "Q38", "items": []}
+    for index, (written, missing, simplified_flag, _, _, _) in enumerate(cases, start=1):
+        paper_key = f"TEST-system-{index}"
+        manifest["items"].append({"paper_key": paper_key, "student_id": index,
+                                  "target_detail_question_ids": ["Q38"]})
+        result_step = {"step_id": "S2", "achievement": "none" if missing else "full",
+                       "score_awarded": 0 if missing else 3, "student_evidence": written,
+                       "missing_or_error": missing, "reason": missing or "给出各变量的值"}
+        detail = {
+            "question_id": "Q38", "confidence_score": 100, "score_awarded": 2 + result_step["score_awarded"],
+            "observed_answer": "2x=1\n" + written, "step_assessments": [
+                {"step_id": "S1", "achievement": "full", "score_awarded": 2,
+                 "student_evidence": "2x=1", "reason": "消元正确"},
+                result_step,
+            ],
+        }
+        if simplified_flag:
+            detail["final_answer_simplification"] = {
+                "required": True, "equivalent": True, "simplified": False,
+                "student_evidence": written, "requirement_evidence": "按规范写出结果",
+            }
+        replies["items"].append({"paper_key": paper_key, "student_id": index, "grading_details": [detail]})
+    accepted, failed = validate_ai_major_response(replies, manifest, spec)
+    assert failed == []
+    assert [
+        (item["details"][0].score_awarded, item["metadata"][0]["step_assessments"][1]["score_awarded"],
+         item["metadata"][0]["presentation_deduction"])
+        for item in accepted
+    ] == [(score, final_step, deduction) for _, _, _, score, final_step, deduction in cases]
+    assert all(item["metadata"][0]["step_assessments"][0]["score_awarded"] == 2 for item in accepted)
+    assert accepted[1]["details"][0].error_category == "表达不规范"
+
+
 def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
     _check_model_alternatives_against_canonical_answer()
+    _check_system_solution_grading()
     db, session_id = grading_pause_resume__seed(tmp_path, [(1, "TEST-student")])
     # A fresh paper uses the production grading path with synthetic model
     # replies. Review disagreements stay candidates without extra requests.
@@ -1370,6 +1426,12 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
                          {"step_id": "S2", "achievement": "full", "score_awarded": 2, "student_evidence": "5²+12²=169，边长13", "reason": "列式与计算正确", "learning_impact": "local"}]}
         grades = [grade]
         if qid == "Q33":
+            assert payload["question_tags"]["Q33(P1)"]["standard_causes"][0]["id"] == "SC_TEST"
+            from backend.llm.structured_output import response_validator
+            response_validator({"text": {"format": kwargs["response_format"]}})
+            assert "standard_cause_id" in str(kwargs["response_format"])
+            grade["step_assessments"][0]["standard_cause_id"] = "SC_TEST"
+            grade["step_assessments"][1]["standard_cause_id"] = "SC_UNKNOWN"
             grades.append({
                 "question_id": "Q33(P2)", "score_awarded": 3, "confidence_score": 98,
                 "observed_answer": "5²+12²=169，边长13", "alternative_solution_detected": True,
@@ -1392,13 +1454,19 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     package = create_template_mapping_package(image_path, image_path, rubric=grading_rubric,
         answer_key=grading_answers, output_dir=paths.templates_dir / f"session_{session_id}")
     model = SimpleNamespace(json_from_images_once=model_once)
+    from backend.scan_grading.ai_grader import _normalize_question_tag_context
     batch_args = dict(session_id=session_id, paper_groups=[group], answer_regions=regions,
         rubric=grading_rubric, answer_key=grading_answers, llm_client=model,
+        question_tag_context=_normalize_question_tag_context({"Q33(P1)": {"standard_causes": [
+            {"id": "SC_TEST", "category": "过程与依据", "name": "未交代前提", "step_ids": ["S1"]}]}}),
         grading_model="TEST-no-network", batch_workers=1)
     graded = run_ai_batch_grading(**batch_args)
     result = next(iter(graded.results_by_paper_key.values()))
     metadata = result.raw_json["detail_metadata"]
     assert all("从候选读法和给分证据中排除" in prompt for prompt in sent_prompts)
+    assert any("移项未变号" in prompt and "过程原因未明" in prompt and "沿用前错不重复诊断" in prompt
+               for prompt in sent_prompts)
+    assert any("客观题错因只说可核实的差异" in prompt for prompt in sent_prompts)
     assert [(d.question_id, d.score_awarded) for d in result.grading_details] == [
         ("Q31(P1)", 1), ("Q32", 3), ("Q33(P1)", 2), ("Q33(P2)", 3), ("Q34", 0), ("Q35", 3), ("Q36(P1)", 2), ("Q37", 3)]
     assert result.student_score == 17 and result.needs_human_review is True
@@ -1412,6 +1480,8 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     assert metadata["Q33(P1)"]["needs_human_review"] is False
     assert metadata["Q33(P1)"]["step_assessments"][0]["achievement"] == "none"
     assert metadata["Q33(P1)"]["step_assessments"][0]["learning_impact"] == "local"
+    assert metadata["Q33(P1)"]["step_assessments"][0]["standard_cause_id"] == "SC_TEST"
+    assert "standard_cause_id" not in metadata["Q33(P1)"]["step_assessments"][1]
     assert "learning_impact" not in metadata["Q33(P1)"]["step_assessments"][1]
     assert metadata["Q34"]["need_review"] is False and metadata["Q35"]["need_review"] is True
     assert metadata["Q34"]["recognized_answer"] == "" and metadata["Q34"]["raw_answer"] == "H"

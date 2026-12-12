@@ -105,7 +105,7 @@ class WorkbenchService:
         summary = _session_summary(session, data_root, grading_state)
         exam = read_exam_progress(
             self.db, session, summary["grading_state"],
-            review_service=self.review_service, workspace=workspace,
+            review_service=self.review_service, workspace=workspace if summary["kind"] == "scan" else None,
         )
         summary["grading_state"] = exam.grading_state
         return {

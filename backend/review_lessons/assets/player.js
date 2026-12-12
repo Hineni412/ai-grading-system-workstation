@@ -151,14 +151,26 @@
     return { clear: clear, destroy: function () { observer.disconnect(); } };
   }
 
+  function itemScreenId(cardId, itemIndex) {
+    return "c:" + cardId + (itemIndex ? ":part:" + itemIndex : "");
+  }
+
   function screensFor(deck, embedded) {
     var screens = [];
-    if (!embedded && deck.opening) screens.push({ id: "opening", title: "考情与议程", opening: deck.opening });
+    if (!embedded && deck.opening) screens.push({ id: "opening", title: "考情与亮点表扬", opening: deck.opening });
+    if (!embedded && deck.theme_diagnosis) {
+      screens.push({ id: "theme-diagnosis", title: "本场通病诊断", theme: deck.theme_diagnosis });
+    }
     deck.blocks.forEach(function (block) {
       if (!embedded && block.kind !== "supplement") screens.push({ id: "b:" + block.id, title: block.title, block: block });
       block.cards.forEach(function (cid) {
         var card = deck.cards[cid];
-        screens.push({ id: "c:" + cid, title: "第 " + card.label + " 题", topic: block.title, card: card });
+        card.items.forEach(function (item, itemIndex) {
+          var title = "第 " + card.label + " 题";
+          if (card.items.length > 1) title += " · " + DOM.shortPartLabel(item.label) + "问";
+          screens.push({ id: itemScreenId(cid, itemIndex), title: title, topic: block.title,
+            card: card, itemIndex: itemIndex, beats: DOM.beats(card, item) });
+        });
       });
     });
     if (!embedded && deck.recap) screens.push({ id: "recap", title: "收尾复盘", recap: deck.recap });
@@ -192,6 +204,7 @@
     var ink = embedded ? null : drawing(frame, dock);
     if (!embedded) dock.append(DOM.button("全屏", fullscreen));
     root.classList.add("lp-root");
+    root.classList.toggle("lp-embedded", embedded);
     root.tabIndex = -1;
     root.replaceChildren(frame, foot);
 
@@ -205,13 +218,18 @@
       dismissVariant();
       var screen = screens[index];
       var card = screen && screen.card;
-      var beats = card ? DOM.beats(card) : [];
+      var beats = screen && screen.beats || [];
       if (!screen) stage.replaceChildren(DOM.el("p", "lp-empty", "暂无安排的讲评题目"));
       else if (card) {
-        stage.replaceChildren(DOM.cardScreen(card, screen.topic, beat, enhanceStage));
+        stage.replaceChildren(DOM.cardScreen(card, screen.topic, screen.itemIndex, beats[beat], enhanceStage, function (itemIndex) {
+          show(itemScreenId(card.id, itemIndex));
+          root.focus({ preventScroll: true });
+        }));
         enhanceStage(stage);
       } else if (screen.block) stage.replaceChildren(DOM.blockScreen(screen.block, deck.cards, show));
-      else stage.replaceChildren(DOM.overview(deck, screen.opening || screen.recap, !!screen.opening));
+      else if (screen.opening) stage.replaceChildren(DOM.openingScreen(deck, screen.opening));
+      else if (screen.theme) stage.replaceChildren(DOM.themeScreen(deck, screen.theme));
+      else stage.replaceChildren(DOM.recapScreen(deck, screen.recap));
       progress.textContent = screen ? [screen.title, beats.length ? (beat + 1) + "/" + beats.length + " 拍" : "",
         embedded ? "" : (index + 1) + "/" + screens.length + " 屏"].filter(Boolean).join(" · ") : "";
       backward.disabled = index === 0 && beat === 0;
@@ -224,8 +242,8 @@
       if (position < 0 || position >= screens.length) return;
       if (position !== index && ink) ink.clear();
       index = position;
-      var card = screens[index].card;
-      beat = lastBeat && card ? DOM.beats(card).length - 1 : 0;
+      var beats = screens[index].beats;
+      beat = lastBeat && beats ? beats.length - 1 : 0;
       render();
     }
 
@@ -236,7 +254,7 @@
 
     function move(direction) {
       var screen = screens[index];
-      var beats = screen && screen.card ? DOM.beats(screen.card).length : 0;
+      var beats = screen && screen.beats ? screen.beats.length : 0;
       if (beat + direction >= 0 && beat + direction < beats) {
         beat += direction;
         render();

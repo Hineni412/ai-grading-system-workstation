@@ -563,6 +563,15 @@ class QuestionTypeWriteRequest(_QuestionBankModel):
     secondary_type_keys: list[str] = Field(default_factory=list, max_length=2)
 
 
+class QuestionSkillLinkRequest(_QuestionBankModel):
+    expected_revision: str = Field(min_length=1, max_length=256)
+    evidence_version_id: str = Field(min_length=1, max_length=256)
+    graph_release_id: str = Field(min_length=1, max_length=256)
+    part_id: str = Field(min_length=1, max_length=256)
+    point_id: str = Field(min_length=1, max_length=256)
+    skill_key: str = Field(pattern=r"^sk_.+", max_length=160)
+
+
 class QuestionStateChangeRequest(_QuestionBankModel):
     expected_revision: str = Field(min_length=1, max_length=256)
 

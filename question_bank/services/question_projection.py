@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from question_bank.services.similarity_service import QuestionTextProfile
 
 # Bump when the published calculations change. The SQLite layout has its own version.
-PROJECTION_RULES = 18
+PROJECTION_RULES = 19
 _CONTENTLESS_KEYWORDS = sqlite3.sqlite_version_info >= (3, 43, 0)
 _PROJECTION_LAYOUT = 19 if _CONTENTLESS_KEYWORDS else PROJECTION_RULES
 _KEYWORD_TOKENIZER = "tokenize='trigram'"
@@ -1364,6 +1364,51 @@ def load_progress_floors(bank: sqlite3.Connection, db_path: Path, data_root: Pat
     )}
 
 
+def _candidate_source_filters(config) -> tuple[list[str], list[str]]:
+    if config is None:
+        return [], []
+    filters = [(column, values) for column, values in (
+        ("TRIM(p.year)", config.source_years),
+        ("TRIM(p.exam_type)", config.source_exam_types),
+        ("p.id", config.source_paper_ids),
+    ) if values]
+    return ([f"{column} IN (SELECT value FROM json_each(?))" for column, _ in filters],
+            [json.dumps(values) for _, values in filters])
+
+
+def training_gap_candidates(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
+                            type_keys: set[str], config) -> list[dict[str, Any]]:
+    """Read scoped same-type identities, including questions without criteria."""
+    if not type_keys:
+        return []
+    attach_projection(bank, db_path, data_root)
+    filters, parameters = _candidate_source_filters(config)
+    sources = ""
+    if filters:
+        sources = """ AND EXISTS (
+            SELECT 1 FROM papers p WHERE p.deleted_at IS NULL
+            AND COALESCE(p.import_status, '') <> 'deleted'
+            AND (p.id = q.paper_id OR EXISTS (
+                SELECT 1 FROM paper_question_occurrences o WHERE o.paper_id = p.id AND o.question_id = q.id
+            )) AND """ + " AND ".join(filters) + ")"
+    rows = bank.execute("""
+        SELECT q.id AS question_id, t.type_key, m.criteria_ready, m.effective_min_volume_order,
+               COALESCE(c.required_keys, json_extract(m.payload, '$.knowledge'), '[]') AS required_keys,
+               COALESCE(c.difficulty, q.difficulty) AS difficulty,
+               NULLIF(i.original_key, '') AS original_key
+        FROM proj.question_projection_type t
+        JOIN questions q ON q.id = t.question_id
+        JOIN papers home ON home.id = q.paper_id
+        JOIN proj.question_projection m ON m.question_id = q.id
+        LEFT JOIN proj.question_candidate_filter c ON c.question_id = q.id
+        LEFT JOIN proj.question_original_identity i ON i.question_id = q.id
+        WHERE t.type_key IN (SELECT value FROM json_each(?))
+          AND COALESCE(q.is_deleted, 0) = 0
+          AND home.deleted_at IS NULL AND COALESCE(home.import_status, '') <> 'deleted'
+        """ + sources + " ORDER BY q.id, t.type_key", [json.dumps(sorted(type_keys)), *parameters])
+    return [{**dict(row), "required_keys": json.loads(row["required_keys"])} for row in rows]
+
+
 def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: Path | None, *,
                            knowledge_keys, config, resolver, question_ids=(), excluded=(), deferred=(),
                            matching_keys=None, secondary_targets=(), core_scope_keys=None
@@ -1373,16 +1418,8 @@ def candidate_question_ids(bank: sqlite3.Connection, db_path: Path, data_root: P
         _allowed_keys_for_config, _progress_chapter, _progress_volume_order, _scope_descendants, _single_chapter)
     attach_projection(bank, db_path, data_root)
     conditions, parameters = [], []
-    source_conditions = []
-    if config is not None:
-        for column, values in (
-            ("TRIM(p.year)", config.source_years),
-            ("TRIM(p.exam_type)", config.source_exam_types),
-            ("p.id", config.source_paper_ids),
-        ):
-            if values:
-                source_conditions.append(f"{column} IN (SELECT value FROM json_each(?))")
-                parameters.append(json.dumps(values))
+    source_conditions, source_parameters = _candidate_source_filters(config)
+    parameters.extend(source_parameters)
     source_ctes, source_join = "", ""
     source_columns = "NULL AS source_title, NULL AS source_number"
     core_column, core_keys = "NULL", set()

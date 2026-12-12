@@ -131,6 +131,7 @@ const rubricState = ref<'loading' | 'ready' | 'error'>('loading')
 let rubricGeneration = 0
 
 const subIndex = computed(() => subQuestionOf(props.questionId)?.index ?? null)
+const currentPartOnly = computed(() => !props.embedded && subIndex.value !== null)
 const stepCountStates = ['independent', 'carried', 'blank', 'uncertain'] as const
 
 interface AnswerStep {
@@ -178,7 +179,7 @@ function finalAnswerText(point: ReviewRubricPoint): string {
 
 async function loadPreview(): Promise<void> {
   const generation = ++previewGeneration
-  const cacheKey = `${props.sessionId}::${props.questionId}`
+  const cacheKey = `${props.sessionId}::${props.questionId}::${currentPartOnly.value}`
   const cached = previewCache.get(cacheKey)
   preview.value = cached ?? null
   previewState.value = cached ? 'ready' : 'loading'
@@ -187,6 +188,7 @@ async function loadPreview(): Promise<void> {
     const loaded = await classAnalysisApi.getQuestionPreview(
       props.sessionId,
       props.questionId,
+      { currentPartOnly: currentPartOnly.value },
     )
     if (generation !== previewGeneration) return
     previewCache.set(cacheKey, loaded)
@@ -214,7 +216,7 @@ async function loadRubric(): Promise<void> {
 }
 
 watch(
-  () => [props.sessionId, props.questionId],
+  () => [props.sessionId, props.questionId, currentPartOnly.value],
   () => {
     void loadPreview()
     void loadRubric()
@@ -246,13 +248,10 @@ watch(
       <AppIconButton label="关闭题目与答案面板" icon="close" @click="emit('close')" />
     </header>
 
-    <div class="review-answer-panel__scroll">
+    <div :key="`${sessionId}:${questionId}`" class="review-answer-panel__scroll">
       <section class="review-answer-panel__section review-answer-panel__stem"
         :aria-labelledby="diagnosis ? undefined : 'review-answer-question-title'" :aria-label="diagnosis ? '原题' : undefined">
-        <h4 v-if="!diagnosis" id="review-answer-question-title">原题</h4>
-        <p v-if="!diagnosis && subIndex !== null" class="review-answer-panel__muted">
-          本题为第 {{ subIndex }} 小问
-        </p>
+        <h4 v-if="!diagnosis" id="review-answer-question-title">{{ currentPartOnly ? `第 ${subIndex} 小问题干` : '原题' }}</h4>
         <div
           v-if="previewState === 'loading'"
           class="review-answer-panel__skeleton"
@@ -267,6 +266,7 @@ watch(
         <template v-else-if="preview">
           <p v-if="preview.notice" class="review-answer-panel__muted">{{ preview.notice }}</p>
           <QuestionContentRenderer
+            v-if="preview.rich_content.question_blocks.length || preview.text || !preview.notice"
             :blocks="preview.rich_content.question_blocks"
             :fallback="preview.text"
             empty-label="此题尚无可预览的原题内容"
@@ -298,6 +298,7 @@ watch(
           <h5 v-if="!diagnosis && rubricParts.length > 1">{{ group.parts[0]?.label || group.id }}</h5>
           <Teleport :to="referenceTarget ?? 'body'" :disabled="!referenceTarget">
             <QuestionAnswerPreview label="参考解答与小问规则" :title="group.title"
+              :stem-label="currentPartOnly ? '本小问题干' : undefined"
               :question="preview ? { question_text: preview.text, rich_content: preview.rich_content } : null">
               <template v-for="part in group.parts" :key="part.partId">
                 <h3 v-if="group.parts.length > 1" class="review-answer-panel__reference-title">{{ part.label || part.partId }}</h3>

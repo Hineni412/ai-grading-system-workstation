@@ -65,6 +65,7 @@ export interface ConfigQuestionPreview {
   answer_present: boolean
   needs_review: boolean
   parse_warnings?: string[]
+  scan_review?: { draft: string; issues: string[] } | null
   word_material_refs?: ('figure' | 'table')[]
   placement_notes?: string[]
   local_answer_trusted: boolean
@@ -350,7 +351,7 @@ function isQuestionPreview(value: unknown): value is ConfigQuestionPreview {
   const allowedKeys = new Set([
     ...baseKeys,
     'rich_content',
-    'parse_warnings', 'word_material_refs', 'placement_notes',
+    'parse_warnings', 'word_material_refs', 'placement_notes', 'scan_review',
   ])
   if (baseKeys.some((key) => !(key in value))
     || Object.keys(value).some((key) => !allowedKeys.has(key))) return false
@@ -361,6 +362,9 @@ function isQuestionPreview(value: unknown): value is ConfigQuestionPreview {
     && (value.word_material_refs === undefined || (Array.isArray(value.word_material_refs)
       && value.word_material_refs.every(kind => kind === 'figure' || kind === 'table')))
     && (value.placement_notes === undefined || isStringArray(value.placement_notes))
+    && (value.scan_review == null || (isRecord(value.scan_review)
+      && hasExactKeys(value.scan_review, ['draft', 'issues'])
+      && typeof value.scan_review.draft === 'string' && isStringArray(value.scan_review.issues)))
     && (value.parse_warnings === undefined
       || (Array.isArray(value.parse_warnings) && value.parse_warnings.every((warning) => typeof warning === 'string')))
     && typeof value.has_question_asset === 'boolean' && typeof value.has_answer_asset === 'boolean'
@@ -501,8 +505,12 @@ export function createClientRequestToken(): string {
   return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('')
 }
 
+type ConfigSourceRead =
+  | { action: 'start'; token: string }
+  | { action: 'receive'; token: string; expectedCount?: number }
+
 export async function uploadConfigSource(
-  sessionId: number, file: File, answerFile?: File, sourceReadToken?: string,
+  sessionId: number, file: File, answerFile?: File, read?: ConfigSourceRead,
 ): Promise<ConfigSource> {
   const id = requireSessionId(sessionId)
   if (!(file instanceof File) || !file.name.trim()) throw new Error('Invalid source file')
@@ -520,7 +528,13 @@ export async function uploadConfigSource(
     headers['x-answer-filename'] = encodeURIComponent(answerFile.name)
     headers['x-answer-size'] = String(answerFile.size)
   }
-  if (sourceReadToken !== undefined) headers['x-source-read-token'] = sourceReadToken
+  if (read) {
+    headers['x-source-read-token'] = read.token
+    if (read.action === 'receive') {
+      headers['x-source-read-receive-only'] = '1'
+      if (read.expectedCount !== undefined) headers['x-source-read-question-count'] = String(read.expectedCount)
+    }
+  }
   return apiClient.request(`/api/sessions/${id}/config/sources`, {
     method: 'POST', rawBody,
     headers,
@@ -535,6 +549,15 @@ export async function fetchConfigSource(
   const id = requireSessionId(sessionId)
   return apiClient.request(`/api/sessions/${id}/config/sources/${requireSourceId(sourceId)}`, {
     decode: decodeConfigSource, signal,
+  })
+}
+
+export function saveConfigScanReview(source: ConfigSource, questionId: string, draft: string): Promise<ConfigSource> {
+  const base = `/api/sessions/${requireSessionId(source.session_id)}/config/sources/${requireSourceId(source.source_id)}`
+  return apiClient.request(`${base}/questions/${encodeURIComponent(questionId)}/scan-review`, {
+    method: 'PUT',
+    body: { source_revision: source.source_revision, draft },
+    decode: decodeConfigSource,
   })
 }
 

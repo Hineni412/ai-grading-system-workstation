@@ -1303,6 +1303,25 @@ class ResultRepositoryGateway:
         with self._sessions.session(read_only=True) as session:
             return ResultRepository(session).get_session_results(session_id, include_raw_json=include_raw_json)
 
+    def get_scan_result_assignments(self, session_id: int) -> list[dict[str, Any]]:
+        with self._sessions.session(read_only=True) as session:
+            rows = session.connection.execute(
+                """
+                SELECT r.id AS result_id, r.student_id, p.front_image, p.back_image,
+                       CASE WHEN json_valid(r.raw_json) THEN
+                           json_extract(r.raw_json, '$.assistant_task_id') END AS assistant_task_id,
+                       CASE WHEN json_valid(r.raw_json) THEN
+                           json_extract(r.raw_json, '$.assistant_scan_batch_id') END AS assistant_scan_batch_id,
+                       EXISTS (SELECT 1 FROM session_details d WHERE d.result_id = r.id) AS has_scores
+                FROM session_results r
+                LEFT JOIN exam_papers p ON p.id = r.paper_id AND p.session_id = r.session_id
+                    AND p.student_id = r.student_id AND p.match_status = 'matched' AND p.processing_status = 'graded'
+                WHERE r.session_id = ?
+                """,
+                (session_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_result_details(self, result_id: int) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
             return ResultRepository(session).get_result_details(result_id)

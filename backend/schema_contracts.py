@@ -7,6 +7,20 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+_LEGACY_EXAM_SCORE_REPORTS_SQL = """
+CREATE TABLE exam_score_reports (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES grading_sessions(id) ON DELETE CASCADE,
+    title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+    author_model TEXT NOT NULL CHECK(length(trim(author_model)) > 0),
+    source_fingerprint TEXT NOT NULL CHECK(length(source_fingerprint) = 64),
+    body_markdown TEXT NOT NULL CHECK(length(trim(body_markdown)) > 0),
+    metrics_json TEXT NOT NULL CHECK(json_valid(metrics_json) AND json_type(metrics_json) = 'object'),
+    content_sha256 TEXT NOT NULL UNIQUE CHECK(length(content_sha256) = 64),
+    created_at TEXT NOT NULL
+)
+"""
+
 
 def _normalized_sql(sql: object) -> str:
     return (
@@ -227,10 +241,38 @@ def load_current_schema_contract(target: str) -> CurrentSchemaContract | None:
     return CurrentSchemaContract(migrations, contract["schema"], tuple(statements))
 
 
+def matches_current_schema_contract(
+    target: str,
+    db_path: Path,
+    contract: CurrentSchemaContract,
+    *,
+    connection: sqlite3.Connection,
+) -> bool:
+    actual = schema_signature_document(db_path, connection=connection)
+    if actual == contract.signature:
+        return True
+    if target != "grading":
+        return False
+
+    # Older whole-exam reports can be stored outside the migration chain.
+    # Preserve the table if its definition matches.
+    definition = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exam_score_reports'"
+    ).fetchone()
+    tables = actual["tables"]
+    if not definition or not isinstance(tables, dict):
+        return False
+    if " ".join(str(definition[0]).split()) != " ".join(_LEGACY_EXAM_SCORE_REPORTS_SQL.split()):
+        return False
+    tables.pop("exam_score_reports", None)
+    return actual == contract.signature
+
+
 __all__ = [
-    "current_schema_contract_path",
     "CurrentSchemaContract",
+    "current_schema_contract_path",
     "load_current_schema_contract",
+    "matches_current_schema_contract",
     "schema_signature",
     "schema_signature_document",
     "schemas_equivalent",

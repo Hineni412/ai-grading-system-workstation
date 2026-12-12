@@ -1503,22 +1503,55 @@ class ScanGradingWorkspace:
 
     def get_preflight(self, session_id: int, *, read_only: bool = False) -> dict[str, Any]:
         with self._lock(session_id):
-            if self._replacement_commit_path(session_id).exists():
-                raise ScanPreflightUnavailableError("答卷替换待收尾或核对。")
-            if read_only:
-                try:
-                    manifest = json.loads(self._manifest_path(session_id).read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
-                    raise ScanGradingWorkspaceError("scan upload batch is unavailable") from exc
-                if not isinstance(manifest, dict):
-                    raise ScanGradingWorkspaceError("scan upload batch is invalid")
-            else:
-                manifest = self._load_or_create_manifest(session_id)
-            if manifest.get("state") != "frozen":
-                raise ScanGradingWorkspaceError("scan upload batch is not frozen")
-            snapshot = self._read_analysis(session_id, manifest=manifest)
+            manifest, snapshot = self._preflight_snapshot(session_id, read_only=read_only)
             payload, _status = self._preflight_payload(session_id, manifest, snapshot, read_only=read_only)
             return payload
+
+    def _preflight_snapshot(
+        self, session_id: int, *, read_only: bool,
+    ) -> tuple[dict[str, Any], tuple[dict[str, Any], str]]:
+        if self._replacement_commit_path(session_id).exists():
+            raise ScanPreflightUnavailableError("答卷替换待收尾或核对。")
+        if read_only:
+            try:
+                manifest = json.loads(self._manifest_path(session_id).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ScanGradingWorkspaceError("scan upload batch is unavailable") from exc
+            if not isinstance(manifest, dict):
+                raise ScanGradingWorkspaceError("scan upload batch is invalid")
+        else:
+            manifest = self._load_or_create_manifest(session_id)
+        if manifest.get("state") != "frozen":
+            raise ScanGradingWorkspaceError("scan upload batch is not frozen")
+        return manifest, self._read_analysis(session_id, manifest=manifest)
+
+    @contextmanager
+    def grading_progress_inputs(self, session_id: int):
+        """Keep the frozen batch and its matched original pages stable during a status read."""
+        with self._lock(session_id):
+            self._require_no_replacement(session_id)
+            if self._transition_path(session_id).exists():
+                raise ScanPreflightUnavailableError("答卷批次正在切换。")
+            try:
+                manifest, snapshot = self._preflight_snapshot(session_id, read_only=True)
+                preflight, status = self._preflight_payload(session_id, manifest, snapshot, read_only=True)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise ScanPreflightUnavailableError("无法读取当前批次的预检。") from exc
+            analysis, _identity = snapshot
+            originals = {
+                ("group", self._group_id(group)): group
+                for group in analysis.get("groups", []) if isinstance(group, dict)
+            }
+            originals.update({
+                ("issue", str(issue.get("issue_id") or "")): issue
+                for issue in analysis.get("issues", []) if isinstance(issue, dict)
+            })
+            papers = []
+            for paper in status["papers"]:
+                original = originals[(paper["target_type"], paper["target_id"])]
+                papers.append({**paper, "front_image": original.get("front_image"),
+                               "back_image": original.get("back_image")})
+            yield preflight, papers
 
     def _preflight_payload(
         self, session_id: int, manifest: dict[str, Any], snapshot: tuple[dict[str, Any], str], *, read_only: bool,

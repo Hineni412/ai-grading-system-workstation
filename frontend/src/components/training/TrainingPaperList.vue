@@ -5,6 +5,7 @@ import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref, watch } from 'vue'
 import type { TrainingPaperGroup, TrainingPaperSummary } from '../../api/training'
 import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
+import { formatTime } from '../../lib/format'
 
 const props = defineProps<{ items: TrainingPaperSummary[]; selectedId: string; olderTotal?: number }>()
 const emit = defineEmits<{ select: [id: string, button?: HTMLButtonElement]; loadMoreOlder: [] }>()
@@ -60,7 +61,26 @@ const dotStates = (p: TrainingPaperSummary) => {
   return Array.from({ length: total }, (_, i) =>
     i < idx ? 'done' : i === idx ? (p.stage === 'done' || p.stage === 'exported' ? 'done' : 'in_progress') : 'todo')
 }
-const dateOf = (p: TrainingPaperSummary) => (p.last_activity_at || p.created_at).slice(5, 10).replace('-', '月') + '日'
+const isDraft = (p: TrainingPaperSummary) => p.stage === 'draft' || p.stage === 'to_export'
+const draftMinute = (p: TrainingPaperSummary) => formatTime(p.created_at).slice(0, 16)
+const draftTimeKey = (p: TrainingPaperSummary) => `${draftMinute(p)} ${p.title}`
+const draftTimeCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const p of props.items.filter(isDraft)) {
+    const key = draftTimeKey(p)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return counts
+})
+function dateOf(p: TrainingPaperSummary) {
+  const draft = isDraft(p)
+  const stamp = draft ? draftMinute(p) : p.last_activity_at || p.created_at
+  const date = stamp.slice(5, 10).replace('-', '月') + '日'
+  if (!draft) return date
+  const time = stamp.slice(11)
+  const suffix = (draftTimeCounts.value.get(draftTimeKey(p)) ?? 0) > 1 ? ` · ${p.draft_id.slice(-6)}` : ''
+  return `${date} ${time}${suffix}`.trim()
+}
 </script>
 
 <template>

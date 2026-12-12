@@ -22,6 +22,7 @@ interface EditorPoint extends TrainingCriterionPoint {
 const props = defineProps<{ questionId: number; skillLabels?: string[];
   loader?: (questionId: number, signal?: AbortSignal) => Promise<TrainingCriterionWorkspace>
   evidenceLoader?: (questionId: number, signal?: AbortSignal) => Promise<QuestionSolutionEvidenceResponse>
+  saveTogether?: (questionId: number, persist: () => Promise<boolean>) => Promise<boolean>
 }>()
 
 const workspace = ref<TrainingCriterionWorkspace | null>(null)
@@ -220,7 +221,11 @@ function validDraft(): boolean {
   ))
 }
 
-async function saveDraft(): Promise<boolean> {
+function saveDraft(): Promise<boolean> {
+  return props.saveTogether ? props.saveTogether(props.questionId, persistDraft) : persistDraft()
+}
+
+async function persistDraft(): Promise<boolean> {
   if (writeState.value !== 'idle') return false
   if (!workspace.value || !validDraft()) {
     message.value = '每个判定点都需要编号、目标和可观察依据。'
@@ -228,9 +233,10 @@ async function saveDraft(): Promise<boolean> {
   }
   writeState.value = 'saving'
   message.value = ''
+  const id = props.questionId
   let saved: TrainingCriterionWorkspace
   try {
-    saved = await questionBankCriteriaApi.saveDraft(props.questionId, {
+    saved = await questionBankCriteriaApi.saveDraft(id, {
       expected_revision: workspace.value.revision,
       parent_version_id: current.value?.version_id ?? null,
       reason: '教师核对与调整',
@@ -260,7 +266,7 @@ async function saveDraft(): Promise<boolean> {
     return true
   }
   try {
-    const confirmed = await questionBankCriteriaApi.review(props.questionId, {
+    const confirmed = await questionBankCriteriaApi.review(id, {
       version_id: savedVersion.version_id,
       expected_revision: saved.revision,
       action: 'approve',

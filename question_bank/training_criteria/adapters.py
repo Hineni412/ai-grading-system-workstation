@@ -46,7 +46,7 @@ from question_bank.solution_evidence.repository import (
     load_evidence_parts_for_tagging,
 )
 from question_bank.services.question_progress import BEYOND_VOLUME_FIELD, save_progress_floor_tag
-from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+from question_bank.taxonomy.curriculum_catalog import curriculum_volume, load_curriculum_catalog
 from question_bank.training_criteria.analysis import (
     AnalysisProjection,
     AnalysisRecoveryError,
@@ -1502,6 +1502,26 @@ def _combined_prompt(
         for fields in variants if "dependencies" in fields for qid in fields["question_id"]["enum"]
     }
     include_evidence = "solution_evidence" in output_fields
+    solution_volume_by_question = {
+        item.question_id: item.tagging_context.curriculum_volume_id
+        for item in batch.questions
+        if include_evidence and item.exam_source_type is not None
+        and item.question_id not in compact_ids and item.question_id not in dependency_choices
+        and item.tagging_context.curriculum_volume_id
+        and item.reference_solution.get("trust_level", "absent") == "absent"
+        and not item.tagging_context.answer_text and not item.rich_answer_blocks
+        and not any(image.role == "answer" for image in item.images)
+    }
+    solution_chapters = {}
+    if solution_volume_by_question:
+        chapters = []
+        for volume in load_curriculum_catalog()["volumes"]:
+            chapters.append({
+                "册别": volume["label"],
+                "章节": [chapter["label"] for chapter in volume["chapters"]],
+            })
+            if volume["id"] in solution_volume_by_question.values():
+                solution_chapters[volume["id"]] = list(chapters)
     part_schema = (
         output_fields["solution_evidence"]["properties"]["parts"]["items"]
         if include_evidence else None
@@ -1531,6 +1551,17 @@ def _combined_prompt(
             "或参考答案实际用了后续知识，在 beyond_volume_solution 填最早适用册别、超册概念和简短原因。"
             "只判断实际使用的知识。未超册、只有设想中的超册另解或无法确认时填 null。"
         )
+    if solution_chapters:
+        instructions += (
+            "带 solution_scope 的考试题没有原答案，请独立求解。solution_scope 指向顶层"
+            " solution_chapters 中对应册别的章节清单。新写的参考解答、解题步骤和评分判定"
+            "必须只使用清单中的章节知识和基础运算。能用已学方法解出时，不能改用后续章节的捷径。"
+            "逐小问检查范围，无法写出可靠的范围内解法时须说明原因，不得捏造推导。"
+        )
+        if report_beyond_volume:
+            instructions += (
+                "若确实必须使用后续知识，在 beyond_volume_solution 标明首次需要的册别、知识及原因。"
+            )
     if dependency_choices:
         instructions += (
             "带 dependency_choices 的题只返回 question_id 和 dependencies。逐个检查列出的步骤在原解答中实际用到"
@@ -1542,7 +1573,8 @@ def _combined_prompt(
             "带 source_result 的题按精简格式：先独立核对唯一的选项或这一空的完整答案。"
             "一致时 result_answer 原样填写 source_result，reference_assessment 填 consistent；"
             "有冲突或无法判断时分别填 conflict 或 insufficient，并说明原因。"
-            "填空的 accepted_forms 只写可以替代该完整结果的等价写法，没有则留空。"
+            "填空的 accepted_forms 最多 3 条，只写符合初中数学规范且数学形式不同的等价完整结果。"
+            "标准答案本身、全角/半角、空格等排版差异不列入，无则留空。"
             "part_features 用一个对象给出本题难度特征，省去 part_id。"
             "选择、填空都要根据题意判断特殊考法，将符合的已发布词条 id 写入 special_type_tags。没有合适词条时返回空数组。"
             "只按该题格式返回，不输出解答过程、扣分规则、判定点、解答任务或题型建议。"
@@ -1638,7 +1670,10 @@ def _combined_prompt(
 - solution_evidence 不含分值或内部编号，程序生成小问和判定点编号。exact_objective、short_answer_points 只为独立答案项设点，proof_obligations、visual_requirements、depends_on 为空。独立填空同一空的整组答案缺项即未达成。解答题内仅填结果且各项可独立给分时，允许每个独立完整解、分支或空各一点。canonical_answer 按顺序以分号列各项，answer_anchor 对应抄该项。等价写法、坐标分量、区间端点和任选其一的示例均不拆。过程放 full_answer/justification，结果点无需学生写过程。
 - process_required 每问至少两个不同的数学判定点，按推导顺序。每点写一个数学目标及可核对的式子、结论或论证。若学生可能完成前一目标、在后一目标出错，且作答中能分别认定，就拆开。列出模型、求出所求量、论证成立条件等依此判断；即使用上一步结果，求出另一个独立待求量也可以单列。只为同一目标展开、代换或等价改写时合并，按数学成果而非书写行数设点。定理前提须由学生以等价形式表达，印刷图记单独出现不够。范围、分支及可行性只设必要核验，先分类或求后检验均可。给定材料、示范和题面明确不需证明的内容不设点。visual_construction 按题面要求的图形、工具和可核对痕迹设点。
 - target 和 observable_evidence 写完整且可核对的数学义务。在 justification 说明实际条件、定理或运算。每点独立使用同一结果的等价形式，不在一个点中用任一即可混入不同运算。equivalent_rules 说明合法符号、变形或合并书写，同法等价不受 allow_alternative_methods 限制。扣分规则针对真正缺漏，不从解析详略推定书写限制。answer_anchor 原样抄 full_answer 中对应的最短结果或运算。结果型锚点只取答案，过程各锚点按顺序。depends_on 只引用同问更早判定点，用到别问结论写 justification 或 auxiliary_rules。对照随请求给出的正反例及 pre_output_checklist。
-- 每 part 保留 response_mode、canonical_answer、full_answer、accepted_forms、证明与作图义务、非空 deduction_policy、是否允许其他解法。accepted_forms 只列数学等价值。exact_objective 必须有 canonical_answer，其余必须有 full_answer。每点 answer_kind 通常 fixed。明确开放的结果点可用 conditions，target/evidence 写全数学条件，例值和锚点只作为合格示例。选择题、证明点和作图点固定。各空各自判断，不能自行增减题意。保留模板中的类型专用空数组。"""
+- 每 part 保留 response_mode、canonical_answer、full_answer、accepted_forms、证明与作图义务、非空 deduction_policy、是否允许其他解法。canonical_answer 只放简短最终结果，exact_objective 必填，其余必须有 full_answer。每小问 accepted_forms 最多 3 条，只列符合初中数学规范且数学形式不同的等价最终结果。标准答案本身、全角/半角、空格等排版差异和整段参考解答均不列入，无则留空。
+- 每点 counterexamples（投影为 deduction_rules、不算达成）默认留空。只列容易误判给分的边界，例如开放条件的临界值、漏写必需前提或验根、明确不得分的违规格式。普通算错的数字或方程（包括常数算错）不列入。
+- 方程组的解用 LaTeX cases 大括号联立写出，参考解答的最终结果及对应 answer_anchor 同样采用联立形式。accepted_forms 只允许在大括号内交换变量顺序或等值分数、小数互换。有序数对如 (1,2)、(x,y)=(1,2) 不列入 accepted_forms 或 equivalent_rules，该结果点不得分。只漏写联立大括号且各变量和值正确，保留该步骤的数学达成，在小问 deduction_policy 另说明表达不规范扣 1 分，勿将其列为等价答案或 counterexamples。题面要求的坐标仍按坐标判分。
+- 每点 answer_kind 通常 fixed。明确开放的结果点可用 conditions，target/evidence 写全数学条件，例值和锚点只作为合格示例。选择题、证明点和作图点固定。各空各自判断，不能自行增减题意。保留模板中的类型专用空数组。"""
     include_links = part_schema is not None and (
         "fine_term_links" in part_schema["properties"]["evidence_points"]["items"]["properties"]
     )
@@ -1738,6 +1773,9 @@ def _combined_prompt(
             "expected_projection": projection,
         }
         if item.exam_source_type is not None:
+            solution_volume = solution_volume_by_question.get(item.question_id)
+            if solution_volume in solution_chapters:
+                question_payload["solution_scope"] = solution_volume
             question_payload["exam_source"] = True
         else:
             labels = list(item.explicit_part_labels)
@@ -1827,7 +1865,7 @@ def _combined_prompt(
         "task": "初中数学题联合分析（标签、解题证据与训练判定点）" if output_fields else "修复解题步骤的前置引用",
     }
     if include_evidence:
-        task_payload["prompt_version"] = "combined-v15"
+        task_payload["prompt_version"] = "combined-v16" if solution_chapters else "combined-v15"
     elif compact_ids:
         task_payload["prompt_version"] = "exam-result-v1"
     elif any(item.taxonomy_contract.get("question_type_mode") is True for item in batch.questions):
@@ -1836,6 +1874,8 @@ def _combined_prompt(
         task_payload["candidate_contract"] = questions[0].pop("candidate_contract")
     elif contracts:
         task_payload["candidate_contracts"] = contracts
+    if solution_chapters:
+        task_payload["solution_chapters"] = solution_chapters
     task_payload["rules"] = instructions
     if part_schema is not None:
         task_payload["evidence_examples"] = _combined_evidence_examples(

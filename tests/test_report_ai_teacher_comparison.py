@@ -562,12 +562,35 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         assert estimate[f"cause_{field}"] == standalone[field]
         assert scoped_estimate[f"cause_{field}"] == standalone[field]
     previous_reason, new_reason = "TEST-原有错法", "TEST-新错法"
-    def payload(reason):
+    def payload(reason, category="计算与化简"):
         return {"groups": [{
-            "kind": "error", "category": "计算与化简", "reason": reason,
+            "kind": "error", "category": category, "reason": reason,
             "manifestation": reason, "evidence_ids": [q1["evidence"][0]["id"]],
         }]}
-    save_cause_result(causes, sid, q1, payload(previous_reason), data=data)
+    overview_url = f"/api/sessions/{sid}/class-analysis/cause-overview"
+    if failure == "replace_failed":
+        from backend.cause_quality import generic_cause
+        from backend.class_analysis import _resolve_cause_name_merges, _merge_known_patterns
+
+        assert generic_cause(" 计算 错误。") and generic_cause("步骤不完整")
+        assert not generic_cause("去括号时符号错误")
+        names = {"计算错误": {"category": "计算与化简"}, "移项未变号": {"category": "计算与化简"}}
+        assert _resolve_cause_name_merges({"merges": [{"from": a, "to": b} for a, b in
+            (("计算错误", "移项未变号"), ("移项未变号", "计算错误"))]}, names, {}) == {}
+        assert [p["reason"] for p in _merge_known_patterns(
+            [{"reason": r, **v} for r, v in names.items()])] == ["移项未变号"]
+        # 粗粒度仍能原样保存、只读提示，不增加重试和模型调用。两个问题同组只计一次。
+        save_cause_result(causes, sid, q1, payload("计算错误"), data=data)
+        snapshot = causes._path(sid).read_bytes()
+        quality = client.get(overview_url).json()["quality"]
+        assert quality["groups"] == quality["flagged_groups"] == 1
+        assert quality["questions"] == [{"question_id": "Q1", "generic_groups": 1,
+                                         "weak_detail_groups": 1, "possible_reserve_groups": 0}]
+        assert client.get(overview_url, params={"class_name": "TEST-不存在"}).json()["quality"]["groups"] == 0
+        assert "student" not in json.dumps(quality) and "计算错误" not in json.dumps(quality, ensure_ascii=False)
+        assert plan_cause_calls(db, sid, reports_dir=reports, retry_failed=True)["pending_question_ids"] == ["Q2"]
+        assert causes._path(sid).read_bytes() == snapshot
+    previous_body = save_cause_result(causes, sid, q1, payload(previous_reason), data=data)
     state_path = causes._path(sid)
     observed_new_body = []
     replace_file = results.os.replace
@@ -586,8 +609,10 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             if prompt.startswith(CAUSE_THEME_PROMPT):
                 return {"assignments": []}
             request = json.loads(prompt.rsplit("\n", 1)[-1])
-            if request["question_id"] == "Q1" and failure == "replace_failed":
-                return payload(new_reason)
+            if request["question_id"] == "Q1":
+                if failure == "replace_failed":
+                    return payload(new_reason)
+                return payload(new_reason, category="TEST-无法确定大类")
             raise TimeoutError("TEST-model-unavailable")
 
     context = SimpleNamespace(payload={"session_id": sid}, report=lambda *_args: None,
@@ -599,6 +624,8 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
     q1_entry = saved["cause_analysis"]["questions"]["Q1"]
     expected_reason = new_reason if failure == "replace_failed" else previous_reason
     assert q1_entry["result"]["groups"][0]["reason"] == expected_reason
+    if failure == "no_result":
+        assert q1_entry["result"] == previous_body
     assert [row["pattern"] for row in saved["error_records"]["Q1"]["records"]] == [expected_reason]
     assert not saved["answer_patterns"]
     assert regenerate_plan["pending_question_ids"] == ["Q1", "Q2"]
@@ -615,17 +642,21 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
 
     if failure == "replace_failed":
         from backend.class_analysis import CAUSE_NAME_MERGE_PROMPT
+        from backend.llm.structured_output import LLMResponseFormatError, parse_strict_json, response_validator
 
         sources = {source["question_id"]: source for source in build_cause_inputs(data)}
         reasons = {"Q1": "TEST-名称归并甲", "Q2": "TEST-名称归并乙"}
         target_name = "TEST-统一名称"
 
-        def body(question_id, reason):
-            return {"groups": [{"kind": "error", "category": "计算与化简", "reason": reason,
-                                "manifestation": reason, "evidence_ids": [sources[question_id]["evidence"][0]["id"]]}]}
+        def body(question_id, reason, *, kind="process"):
+            return {"groups": [{"kind": kind, "category": "书写与规范", "reason": reason,
+                                "manifestation": reason, "source_question_id": None,
+                                "evidence_ids": [sources[question_id]["evidence"][0]["id"]]}],
+                    "positive_ids": [], "uncertain_ids": []}
 
         # Keep both name sources fresh and use the earlier body only as a library target.
         save_cause_result(causes, sid, q1, body("Q1", target_name), data=data)
+        legacy_receipt = body("Q2", reasons["Q2"], kind="error")
         failed_renames = []
 
         def fail_second_name_merge(temp, target):
@@ -638,33 +669,328 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             return replace_file(temp, target)
 
         real_theme_payloads = []
+        retry_formats = []
 
         class MergeModel:
-            def json_from_text(self, prompt, **_options):
+            def json_from_text(self, prompt, **options):
                 request = json.loads(prompt.rsplit("\n", 1)[-1])
                 if prompt.startswith(CAUSE_NAME_MERGE_PROMPT):
+                    assert "去括号漏变号" in prompt
                     return {"merges": [{"from": reason, "to": target_name} for reason in reasons.values()]}
                 if prompt.startswith(CAUSE_THEME_PROMPT):
                     real_theme_payloads.append({item["reason"] for item in request["patterns"]})
                     return {"assignments": []}
+                if request["question_id"] == "Q2":
+                    assert "换掉题号" in prompt and "移项未变号" in prompt
+                    retry_formats.append(options["response_format"])
+                    return legacy_receipt
                 return body(request["question_id"], reasons[request["question_id"]])
 
         with monkeypatch.context() as unavailable:
             unavailable.setattr(results.os, "replace", fail_second_name_merge)
             merge_result = run_cause_analysis(context, db=db, data_root=tmp_path, store=causes,
                                               llm_client_factory=MergeModel, regenerate_existing=True)
-        assert failed_renames == ["Q2"]
-        assert merge_result["status"] == "partial" and merge_result["name_merges"] == 1
-        assert merge_result["saved_question_ids"] == ["Q1", "Q2"]
         assert merge_result["failed_question_ids"] == []
+        assert merge_result["saved_question_ids"] == ["Q1", "Q2"]
+        assert merge_result["status"] == "partial" and merge_result["name_merges"] == 1
+        assert failed_renames == ["Q2"]
         assert merge_result["auxiliary_failed_question_ids"] == ["Q2"]
         assert real_theme_payloads == [{target_name, reasons["Q2"]}]
         saved = causes.load(sid)
         for qid, reason in [("Q1", target_name), ("Q2", reasons["Q2"])]:
-            assert saved["cause_analysis"]["questions"][qid]["result"]["groups"][0]["reason"] == reason
-            assert {row["pattern"] for row in saved["error_records"][qid]["records"]} == {reason}
+            entry = saved["cause_analysis"]["questions"][qid]
+            group = entry["result"]["groups"][0]
+            evidence_id = sources[qid]["evidence"][0]["id"]
+            assert entry["failed"] is False and not entry.get("last_generation_failed")
+            assert (group["kind"], group["category"], group["reason"], group["evidence_ids"]) == (
+                "process", "书写与规范", reason, [evidence_id])
+            assert group["manifestations"] == [
+                {"description": reasons[qid], "source_question_id": None, "evidence_ids": [evidence_id]}]
+            expected_students = {papers[1]["student_id"]} if qid == "Q1" else {paper["student_id"] for paper in papers}
+            assert entry["input"]["evidence_students"][evidence_id] == sorted(expected_students)
+            assert {(row["student_id"], row["evidence_id"], row["pattern"])
+                    for row in saved["error_records"][qid]["records"]} == {
+                (student_id, evidence_id, reason) for student_id in expected_students}
+        validator = response_validator({"text": {"format": retry_formats[0]}})
+        compliant_receipt = body("Q2", reasons["Q2"])
+        assert parse_strict_json(json.dumps(compliant_receipt), validator) == compliant_receipt
+        with pytest.raises(LLMResponseFormatError):
+            parse_strict_json(json.dumps(legacy_receipt), validator)
         assert saved["cause_analysis"]["name_merges"]["cause_name_merges"] == [
             {"from": reasons["Q1"], "to": target_name, "question_ids": ["Q1"]}]
+
+        from backend.cause_catalog import combine_classifications, load_catalog, match_predictions
+        from backend.cause_curation import curate, reserve_inventory, review_inventory
+        from backend.class_analysis import normalize_cause_result, plan_cause_question
+        from backend.error_patterns import additions_from_v3_result, find_answer_patterns, synthesize_answer_result
+        from integration.question_tag_projection_service import ProjectedQuestionTags, QuestionTagProjection
+
+        monkeypatch.setattr(results.os, "replace", replace_file)
+        bank = tmp_path / "catalog-test.db"
+        question_bank_database(bank)
+        standard = {"id": "SC_TEST", "category": "书写与规范", "name": "TEST-漏标单位",
+                    "definition": "TEST-结果未标单位", "aliases": [target_name, reasons["Q2"]],
+                    "targets": ["TEST-skill"], "exclusions": "TEST-单位换算有误"}
+        refs = review_inventory(causes, [sid], bank)
+        assert len(refs) == 2
+        quality = client.get(overview_url).json()["quality"]
+        assert quality["groups"] == 2 and quality["generic_groups"] == 0
+        assert quality["weak_detail_groups"] == 1 and quality["questions"][0]["question_id"] == "Q2"
+        decisions = {ref: standard["id"] for ref in refs}
+        # 备选可以先收录单场的同义错因。两场复用原题不能达标，新增不同题后按原编号转正。
+        reserve_store = ClassAnalysisStateStore(tmp_path / "TEST-reserve")
+        reserve_db = tmp_path / "reserve-test.db"
+        question_bank_database(reserve_db)
+        reserve_store.save(sid, cause_analysis=saved["cause_analysis"], error_records=saved["error_records"])
+        provisional = {**standard, "targets": []}
+        draft = dict(standards=[], reserves=[provisional], decisions=decisions)
+        assert curate(reserve_store, reserve_db, **draft)["new_reserves"] == 1
+        assert not reserve_inventory(reserve_store, [sid], reserve_db)
+        reserve_run = curate(reserve_store, reserve_db, apply=True, **draft)
+        assert (reserve_run["links"], reserve_run["reserve_links"]) == (0, 2)
+        assert curate(reserve_store, reserve_db, apply=True, **draft)["changed_questions"] == 0
+        assert not review_inventory(reserve_store, [sid], reserve_db) and not load_catalog(reserve_db)
+        with closing(sqlite3.connect(reserve_db)) as conn:
+            assert not conn.execute("SELECT 1 FROM cause_group_reviews").fetchone()
+        reserve_rows = reserve_store.load(sid)["error_records"]["Q1"]["records"]
+        assert reserve_rows == [{**row, "pattern": standard["name"], "pattern_status": "candidate",
+                                 "reserve_cause_id": "SC_TEST"} for row in saved["error_records"]["Q1"]["records"]]
+        with monkeypatch.context() as scoped:
+            families = {sid: 1, sid + 1: 1}
+            scoped.setattr("backend.cause_curation.session_bank_context",
+                           lambda _path, s: {q: {"bank_ids": {families[s]}} for q in ("Q1", "Q2")})
+            pool = reserve_inventory(reserve_store, [sid], reserve_db)["SC_TEST"]
+            assert pool["source_groups"] == 2 and pool["session_count"] == 1 and not pool["ready_for_review"]
+            reserve_store.save(sid + 1,
+                cause_analysis={"questions": {"Q1": saved["cause_analysis"]["questions"]["Q1"]}},
+                error_records={"Q1": saved["error_records"]["Q1"]})
+            # 只写最终答案，不能因恰好同名就收集为备选证据。
+            def refreshed():
+                return reserve_inventory(reserve_store, [sid + 1, sid, sid + 1], reserve_db)["SC_TEST"]
+
+            assert not refreshed()["pending_refs"]
+            # 在另一场保留独立步骤证据。不同大类、未确认步骤和教师改名均不参与。
+            test_data = replace(data, students=[replace(s, records=[
+                replace(r, teacher_confirmed=False, error_summary="书写不规范", failed_steps=[{
+                    "step_id": "S1", "achievement": "none", "student_evidence": "TEST-5",
+                    "missing_or_error": "TEST-结果5后没有单位"}])
+                for r in s.records if r.question_id == "Q1"]) for s in data.students],
+                rubric={"questions": [{"question_id": "Q1", "parts": [{"part_id": "Q1", "steps": [
+                    {"step_id": "S1", "step_score": 1}]}]}]})
+            fresh_source = build_cause_inputs(test_data)[0]
+            step_id = fresh_source["evidence"][0]["failed_steps"][0]["id"]
+            receipt = body("Q1", target_name)
+            receipt["groups"][0].update(evidence_ids=[step_id], manifestation="TEST-没在5后标米")
+
+            def save_observation():
+                save_cause_result(reserve_store, sid + 1, fresh_source, receipt, data=test_data)
+
+            receipt["groups"][0]["category"] = "过程与依据"
+            save_observation()
+            assert not refreshed()["pending_refs"]
+            receipt["groups"][0]["category"] = "书写与规范"
+            save_observation()
+            observed = reserve_store.load(sid + 1)
+            entry = observed["cause_analysis"]["questions"]["Q1"]
+            step = entry["input"]["evidence"][0]["failed_steps"][0]
+            original_step = dict(step)
+            for changes in ({"achievement": "uncertain"}, {"missing_or_error": "过程原因未明"},
+                            {"student_evidence": ""}, {"carried_error_from": "S0"}):
+                step.update(changes)
+                reserve_store.save(sid + 1, cause_analysis=observed["cause_analysis"])
+                assert not refreshed()["pending_refs"]
+                step.clear()
+                step.update(original_step)
+            for flag in ("failed", "needs_update", "last_generation_failed"):
+                entry[flag] = True
+                reserve_store.save(sid + 1, cause_analysis=observed["cause_analysis"])
+                assert not refreshed()["pending_refs"]
+                entry.pop(flag)
+            entry["result"]["groups"][0]["teacher_edited"] = True
+            reserve_store.save(sid + 1, cause_analysis=observed["cause_analysis"])
+            assert not refreshed()["pending_refs"]
+            save_observation()
+            extra = review_inventory(reserve_store, [sid + 1], reserve_db)
+            suggestion = refreshed()
+            assert suggestion["pending_refs"] == list(extra) and suggestion["pending_session_count"] == 1
+            assert not suggestion["would_qualify_if_confirmed"] and suggestion["source_groups"] == 2
+            from backend.cause_themes import build_cause_overview
+
+            with monkeypatch.context() as view:
+                view.setattr("backend.session_analysis.assemble_session_analysis", lambda *_a, **_kw: test_data)
+                view.setattr("backend.cause_themes.earlier_sessions",
+                             lambda *_: [{"id": sid, "session_name": "TEST-早场"}])
+                view.setattr("backend.class_analysis.session_error_records", lambda *_a, **_kw: {
+                    reserve_rows[0]["student_id"]: {"Q1": reserve_rows}})
+                before_read = reserve_store._path(sid + 1).read_bytes()
+                quality = build_cause_overview(db, sid + 1, tmp_path / "TEST-reserve", None)["quality"]
+                assert quality["generic_summaries"] == quality["graded_summaries"] == 1
+                assert quality["groups"] == quality["previous"]["groups"] == 1
+                assert quality["previous"]["session_id"] == sid and not quality["flagged_groups"]
+                assert quality["questions"][0]["possible_reserve_groups"] == 1
+                assert not quality["reserve_groups"] and not quality["standard_groups"]
+                assert reserve_store._path(sid + 1).read_bytes() == before_read
+                # 旧场次备选资料残缺时只隐藏线索，不丢当前场次或历史对照。
+                legacy = reserve_store.load(sid)
+                for question in legacy["cause_analysis"]["questions"].values():
+                    question["result"]["groups"][0]["reserve_term"] = None
+                original_load = ClassAnalysisStateStore.load
+                view.setattr(ClassAnalysisStateStore, "load", lambda store, key:
+                             legacy if key == sid else original_load(store, key))
+                fallback = build_cause_overview(db, sid + 1, tmp_path / "TEST-reserve", None)
+                assert fallback["categories"] and fallback["quality"]["questions"] == []
+                assert fallback["quality"]["previous"] == quality["previous"]
+            families[sid + 1] = 2
+            assert refreshed()["would_qualify_if_confirmed"] and not refreshed()["ready_for_review"]
+            assert not load_catalog(reserve_db)
+            families[sid + 1] = 1
+            curate(reserve_store, reserve_db, standards=[],
+                   decisions=dict.fromkeys(suggestion["pending_refs"], "SC_TEST"), apply=True)
+            both = reserve_inventory(reserve_store, [sid, sid + 1], reserve_db)["SC_TEST"]
+            assert not both["pending_refs"]
+            assert both["source_groups"] == 3 and both["question_count"] == 1 and not both["ready_for_review"]
+            promotion = dict(standards=[standard], decisions=dict.fromkeys(both["refs"], "SC_TEST"))
+            with pytest.raises(ValueError, match="两场"):
+                curate(reserve_store, reserve_db, **promotion)
+            families[sid + 1] = 2
+            assert reserve_inventory(reserve_store, [sid, sid + 1], reserve_db)["SC_TEST"]["ready_for_review"]
+            with pytest.raises(ValueError, match="所有有效证据"):
+                curate(reserve_store, reserve_db, standards=[standard], decisions={both["refs"][0]: "SC_TEST"})
+            assert curate(reserve_store, reserve_db, apply=True, **promotion)["saved_sessions"] == [sid, sid + 1]
+            assert not reserve_inventory(reserve_store, [sid, sid + 1], reserve_db)
+            assert set(load_catalog(reserve_db)) == {"SC_TEST"}
+            assert curate(reserve_store, reserve_db, apply=True, **promotion)["changed_questions"] == 0
+            published = reserve_store.load(sid)["error_records"]["Q1"]["records"]
+            assert all(r["standard_cause_id"] == "SC_TEST" and "reserve_cause_id" not in r for r in published)
+        with pytest.raises(ValueError, match="两场"):
+            curate(causes, bank, standards=[standard], decisions=decisions)
+        arguments = dict(standards=[standard], decisions=decisions, teacher_confirmed_ids=["SC_TEST"])
+        preview = curate(causes, bank, **arguments)
+        assert preview["changed_questions"] == 2 and not load_catalog(bank)
+        assert causes.load(sid) == saved
+        with monkeypatch.context() as scoped:
+            def offline(*_args, **_kwargs):
+                raise OSError("TEST-session-unavailable")
+            scoped.setattr(causes, "save", offline)
+            assert curate(causes, bank, apply=True, **arguments)["pending_sessions"] == [sid]
+        assert causes.load(sid) == saved
+        assert curate(causes, bank, apply=True, **arguments)["saved_sessions"] == [sid]
+        assert curate(causes, bank, apply=True, **arguments)["changed_questions"] == 0
+        linked = causes.load(sid)
+        assert client.get(overview_url).json()["quality"]["standard_groups"] == 2
+        for qid in sources:
+            assert linked["cause_analysis"]["questions"][qid]["input"] == saved["cause_analysis"]["questions"][qid]["input"]
+            rows = linked["error_records"][qid]["records"]
+            old_rows = saved["error_records"][qid]["records"]
+            assert rows == [{**row, "pattern": standard["name"], "standard_cause_id": "SC_TEST",
+                             "pattern_status": "existing"} for row in old_rows]
+        with pytest.raises(ValueError, match="歧义"):
+            curate(causes, bank, standards=[{**standard, "id": "SC_OTHER", "name": "TEST-另一条"}],
+                   decisions={}, teacher_confirmed_ids=["SC_OTHER"], apply=True)
+        assert len(load_catalog(bank)) == 1
+        renamed = {**standard, "name": "TEST-缺少结果单位"}
+        assert curate(causes, bank, standards=[renamed], decisions={}, apply=True)["updated_standards"] == 1
+        assert curate(causes, bank, standards=[renamed], decisions={})["updated_standards"] == 0
+        assert standard["name"] in load_catalog(bank)["SC_TEST"]["aliases"]
+        assert match_predictions([{"category": standard["category"], "pattern": target_name}],
+                                 load_catalog(bank), ["TEST-skill"])[0]["standard_cause_id"] == "SC_TEST"
+
+        # 新题号、同判定点。部分命中仅将剩下的步骤交给模型，模型越界引用不能覆盖已选项。
+        projection = QuestionTagProjection((
+            ProjectedQuestionTags("Q9", "Q9", 99, {}, step_targets={"S1": ("TEST-type",)},
+                                  cause_step_targets={"S1": ("TEST-skill",)}),
+            ProjectedQuestionTags("Q10", "Q10", 100, {}, step_targets={"S1": ("TEST-other",)}),
+        ), bank)
+        choices = projection.context_by_item()
+        assert set(choices) == {"Q9"}
+        unit = {"id": "E1.S1", "step_id": "S1", "achievement": "none", "student_evidence": "TEST-10",
+                "missing_or_error": "TEST-漏写米", "standard_cause_id": "SC_TEST"}
+        source = {"question_id": "Q9", **choices["Q9"], "evidence": [{"id": "E1", "failed_steps": [unit]}]}
+        inputs = dict(qtype="solution", ctx={}, confirmed_by_bank={}, question_bank_path=bank, retry_failed=False)
+        local = plan_cause_question(causes, sid, source, **inputs)
+        assert not local["needs_call"]
+        parsed = normalize_cause_result(local["payload"], source)
+        assert parsed["groups"][0]["standard_cause_id"] == "SC_TEST" and not parsed["uncertain_ids"]
+        source["evidence"][0]["failed_steps"].append({
+            **unit, "id": "E1.S2", "step_id": "S2", "standard_cause_id": "SC_WRONG"})
+        partial = plan_cause_question(causes, sid, source, **inputs)
+        assert partial["needs_call"]
+        assert [u["id"] for u in partial["pending_source"]["evidence"][0]["failed_steps"]] == ["E1.S2"]
+        combined = combine_classifications(partial, {"groups": [], "uncertain_ids": ["E1", "E1.S1"]})
+        parsed = normalize_cause_result(combined, source)
+        assert parsed["uncertain_ids"] == ["E1.S2"] and parsed["groups"][0]["step_ids"] == ["S1"]
+        group = local["payload"]["groups"][0]
+        split = normalize_cause_result({"groups": [group, {**group, "category": "过程与依据",
+            "evidence_ids": ["E1.S2"]}]}, source)
+        assert len(split["groups"]) == 2 and "standard_cause_id" not in split["groups"][1]
+        from backend.cause_themes import _theme_for
+        assert _theme_for({group["reason"]: {"category": "书写与规范", "theme": "TEST-书写"}},
+                          group["reason"], "过程与依据")[1:] == ("过程与依据", "unmapped")
+        conflict = normalize_cause_result({"groups": [group, {**group, "reason": "TEST-另一个错法",
+            "evidence_ids": ["E1.S2"]}], "positive_ids": ["E1.S2"]}, source)
+        assert len(conflict["groups"]) == 1 and conflict["uncertain_ids"] == ["E1.S2"]
+        mixed = normalize_cause_result({"groups": [group, {**group, "category": "TEST-未知",
+            "evidence_ids": ["E1.S2"]}]}, source)
+        assert mixed["uncertain_ids"] == ["E1.S2"] and mixed["review_issues"][0]["type"] == "invalid_category"
+        with pytest.raises(ValueError, match="no usable"):
+            normalize_cause_result({"groups": [{**group, "evidence_ids": ["E99"]}]}, source)
+        whole = normalize_cause_result({"groups": [{**group, "category": None, "reason": "待核对",
+                                                   "kind": "review", "evidence_ids": ["E1"]}]}, source)
+        assert not whole["uncertain_ids"]
+
+        # 同一份作答两步失分。模型超时仍能看到已识别的步骤，手动重试只提交另一处。
+        partial_store = ClassAnalysisStateStore(tmp_path / "TEST-partial")
+        student = data.students[0]
+        lost = replace(student.records[0], question_id="Q9", score=0, max_score=2,
+                       teacher_confirmed=False, failed_steps=source["evidence"][0]["failed_steps"])
+        two_steps = replace(data, questions=[replace(data.questions[0], question_id="Q9", question_type="solution")],
+            students=[replace(student, records=[lost])],
+            rubric={"questions": [{"question_id": "Q9", "parts": [{"part_id": "Q9", "steps": [
+                {"step_id": "S1", "step_score": 1}, {"step_id": "S2", "step_score": 1}]}]}]})
+        pending_requests = []
+
+        def partial_model(prompt, **_kwargs):
+            if prompt.startswith(CAUSE_THEME_PROMPT):
+                return {"assignments": []}
+            request = json.loads(prompt.rsplit("\n", 1)[-1])
+            pending_requests.append([s["id"] for s in request["evidence"][0]["failed_steps"]])
+            if len(pending_requests) == 1:
+                raise TimeoutError("TEST-remaining")
+            return {"groups": [{**group, "reason": "TEST-未写答句", "manifestation": "TEST-缺结论",
+                                "evidence_ids": ["E1.S2"]}]}
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr("backend.class_analysis.assemble_cause_data", lambda *_a, **_k: two_steps)
+            scoped.setattr("backend.cause_catalog.session_candidates", lambda *_: {"Q9": choices["Q9"]["standard_causes"]})
+            params = dict(db=db, store=partial_store, data_root=tmp_path,
+                          llm_client_factory=lambda: SimpleNamespace(json_from_text=partial_model))
+            first = run_cause_analysis(context, **params)
+            assert first["partial_local_question_ids"] == ["Q9"] and first["status"] == "partial"
+            partial_state = partial_store.load(sid)
+            assert partial_state["error_records"]["Q9"]["records"][0]["standard_cause_id"] == "SC_TEST"
+            assert partial_state["cause_analysis"]["questions"]["Q9"]["result"]["uncertain_ids"] == ["E1.S2"]
+            run_cause_analysis(context, retry_failed=False, **params)
+            assert len(pending_requests) == 1
+            assert run_cause_analysis(context, retry_failed=True, **params)["saved_question_ids"] == ["Q9"]
+            assert pending_requests == [["E1.S2"], ["E1.S2"]]
+            finished = partial_store.load(sid)
+            assert [(row["step_id"], row["manifestation"]) for row in finished["error_records"]["Q9"]["records"]] == [
+                ("S1", "TEST-漏写米"), ("S2", "TEST-缺结论")]
+            assert not finished["cause_analysis"]["questions"]["Q9"].get("local_only_partial")
+
+        # 同题跨场换号、同名错法下的不同表现和等价正确答案。
+        answer_map = {answer: {"category": "计算与化简", "pattern": "TEST-计算", "explanation": "TEST-" + answer}
+                      for answer in ("2", "3", "0.5")}
+        history = {sid + 1: {"answer_patterns": {"Q7": answer_map, "Q1": {"999": {}}}}}
+        assert find_answer_patterns(SimpleNamespace(load=history.get), sid, "Q1", [(sid + 1, "Q7")]) == answer_map
+        answers = {"evidence": [{"student_answer": n, "id": "E" + n} for n in ("2", "3")]}
+        mapped = normalize_cause_result(synthesize_answer_result(answers, answer_map, "1/2"), answers)
+        assert len(mapped["groups"][0]["manifestations"]) == 2
+        restored = additions_from_v3_result(answers, mapped, "1/2")
+        assert all(item["explanation"] == "TEST-" + item["answer"] for item in restored)
+        answers["evidence"][0]["student_answer"] = "0.5"
+        assert synthesize_answer_result(answers, answer_map, "1/2") is None
+        assert [item["answer"] for item in additions_from_v3_result(answers, mapped, "1/2")] == ["3"]
 
     else:
         from backend.report_pipeline import run_report_pipeline
@@ -742,6 +1068,9 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
 
     from backend.api.dependencies import get_data_root, get_question_bank_db_path
     from backend.media.service import ReviewMediaService
+    from backend.review_lessons.content import _reference_for_part
+    from backend.review_lessons.deck import _objective_distribution
+    from backend.review_lessons.errors import _card
     from backend.review_lessons.jobs import run_export
     from backend.review_lessons.plan import default_plan
     from backend.review_lessons.source import source_version
@@ -751,11 +1080,44 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
     client, db, sid, _, reports, manager = api
     bank_path = root / "databases" / "lesson-bank.db"
     route = f"/api/sessions/{sid}/review-lesson"
+    objective = {"answer_html": "C", "distribution": None}
+    option_records = {1: {"lost": True}, 2: {"lost": False}, 3: {"lost": False}}
+    option_page = {
+        "answer_distribution": {"correct": 2, "total": 3, "groups": [
+            {"answer": "A", "student_ids": [1], "blank": False, "matches_answer": False}
+        ]},
+        "causes": [{"kind": "error", "reason": "未校验定义域", "category": "审题",
+                    "evidence": [{"student_ids": [1]}],
+                    "manifestations": [{"description": "直接代入使分母为零", "student_ids": [1]}]}],
+    }
+    option_bank = [{"trigger_kind": "option", "trigger_value": "A",
+                    "pattern": "题库候选错法", "explanation": "题库候选表现"}]
+    dist = _objective_distribution(objective, option_page, option_records, {}, option_bank, "C", choice=True)
+    assert dist["correct"] == 2 and dist["answer_html"] == "C" and dist["groups"][0]["count"] == 1
+    assert dist["groups"][0]["note"] == {
+        "category": "审题", "pattern": "未校验定义域", "explanation": "直接代入使分母为零",
+    }
+    assert _objective_distribution(objective, {}, {2: {"lost": False}}, {}, [], "C", choice=True)["correct"] == 1
+    fill_page = {"answer_distribution": {"total": 2, "correct": 1, "groups": [
+        {"answer": "-2", "student_ids": [1], "blank": False, "matches_answer": False}
+    ]}}
+    fill_bank = [{"trigger_kind": "wrong_answer", "trigger_value": "－2", "pattern": "漏写绝对值"}]
+    fill = _objective_distribution(objective, fill_page, option_records, {}, fill_bank, "2", choice=False)
+    assert fill["groups"][0]["note"]["pattern"] == "漏写绝对值"
+    parts = [{"label": "（1）"}, {"label": "（2）"}]
+    combined = {"parts": parts, "answer_html": "（1）<b>甲</b><br>（2）乙"}
+    assert _reference_for_part(combined, parts[0]) == ("<b>甲</b>", "")
+    assert _reference_for_part(combined, parts[1]) == ("乙", "")
+    combined["answer_html"] = "整问参考"
+    assert _reference_for_part(combined, parts[0]) == ("", "整问参考")
     with monkeypatch.context() as scoped:
         scoped.setitem(client.app.dependency_overrides, get_data_root, lambda: root)
         scoped.setitem(client.app.dependency_overrides, get_question_bank_db_path, lambda: bank_path)
         created = client.post(route)
         assert created.status_code == 200, created.text
+        assert created.json()["deck"]["settings"] == {
+            "opening": True, "theme_names": True, "recap": False, "praise_names": False,
+        }
         store = LessonStore(reports, sid)
         draft = store.load()
         deck = store.source_deck(draft["source_id"])
@@ -783,10 +1145,12 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         part = item["parts"][0]
         part["steps"] = [dict(id="S1", prompt_html="", hint_html="", task_html="", results_html=["规范步骤甲"],
                               errors=[], keys=[], counts={"met": 1, "independent": 1}, first_loss_students=[student_id])]
-        item["distribution"] = {"total": 2, "groups": [
-            dict(answer="B", answer_html="B", blank=False, count=1, matches_answer=True, note=None),
+        item["distribution"] = {"total": 2, "correct": 1, "answer_html": "标准填空答案", "groups": [
             dict(answer="C", answer_html="C", blank=False, count=1, matches_answer=False,
-                 note={"category": "审题错误"})]}
+                 note={"category": "审题错误", "pattern": "忽略符号条件", "explanation": "将负数直接开方"})]}
+        proof = deck["cards"][second]["items"][0]
+        proof["errors_unplaced"] = [_card("SYN-cause", source="整理错因", predicted=False,
+                                          title=f"{name} 漏写边长依据", count=1, details=[f"{code} 直接列式"])]
 
         question_bank_database(bank_path)
         with closing(sqlite3.connect(bank_path)) as conn, conn:
@@ -801,7 +1165,7 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         assert [v["id"] for v in deck["cards"][first]["variant_candidates"]] == [102]
         legacy = default_plan(deck)
         legacy["orders"].pop("themes")
-        legacy.pop("settings")
+        legacy["settings"] = {"opening": True, "recap": True, "praise_names": False}
         for card in legacy["cards"].values():
             card.pop("variants")
             for ip in card["items"].values():
@@ -811,7 +1175,7 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         write_json_atomic(store.path, draft)
 
         working = client.get(route).json()["deck"]
-        assert working["settings"] == {"opening": True, "recap": True, "praise_names": False}
+        assert working["settings"] == {"opening": True, "theme_names": True, "recap": True, "praise_names": False}
         assert working["cards"][second]["tier"] == "略讲"
         assert working["views"]["chapter"] and working["views"]["paper"]
         assert working["views"]["themes"][0]["cards"] == [first, second]
@@ -843,17 +1207,27 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         assert projected.status_code == 200, projected.text
         public = projected.json()
         assert public["blocks"][0]["cards"] == [second, first]
-        assert public["opening"]["themes"] == public["recap"]["themes"]
-        assert name not in projected.text and "503:907" not in projected.text and answer not in projected.text
+        topic = public["theme_diagnosis"]["themes"][0]
+        assert topic == dict(title="忽略条件", questions=["1", "2"], count=1,
+                             names=[f"{name}（{student['class_name']}）" if student["class_name"] else name])
+        assert "themes" not in public["opening"] and "themes" not in public["recap"]
+        assert [row["question"] for row in public["recap"]["corrections"]] == ["2", "1"]
+        assert name not in json.dumps(public["cards"], ensure_ascii=False)
+        assert "503:907" not in projected.text and f"学号：{code}" not in projected.text and answer not in projected.text
         assert crops == [(503, 907), (504, 907)]
         assert len(public["assets"]) == 1
         image = next(iter(public["assets"].values())).split(",", 1)[1]
         with Image.open(BytesIO(b64decode(image))) as masked:
             assert masked.getpixel((20, 4)) == (255, 255, 255)
             assert masked.getpixel((20, 50)) == (0, 0, 0)
-        assert public["cards"][first]["items"][0]["solution"][0]["html"] == ["规范步骤甲"]
+        taught = public["cards"][first]["items"][0]
+        assert taught["solution"][0]["html"] == ["规范步骤甲"]
+        assert taught["distribution"][0] == dict(answer_html="答对", count=1, correct=True, blank=False)
+        assert taught["distribution"][1]["tag"] == "忽略符号条件"
         assert public["cards"][first]["variants"][0]["answer_html"] == "<div class=\"pb\">变式答案</div>"
-        assert "samples" not in public["cards"][second]["items"][0]
+        short = public["cards"][second]["items"][0]
+        assert "samples" not in short and short["causes"][0]["count"] == 1
+        assert "漏写边长依据" in short["causes"][0]["title"] and "直接列式" in short["causes"][0]["example"]
         handout = client.get(route + "/handout" + query + "&download=true")
         assert handout.status_code == 200 and name in handout.text
         assert handout.text.index("第 2 题 ·") < handout.text.index("第 1 题 · 精讲")
@@ -864,20 +1238,28 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         job_id = client.post(route + "/exports", json={"revision": revision}).json()["id"]
         manager.wait(job_id, timeout=20)
         job = manager.get(job_id)
-        assert job.status == "succeeded" and job.result["model_calls"] == 0
+        assert job.status == "succeeded" and job.result["model_calls"] == 0 and job.payload["layout_version"] == 5
         document = client.get(f"{route}/exports/{job_id}/html").text
         payload = document.split('id="lesson-data">', 1)[1].split("</script>", 1)[0]
         assert json.loads(payload) == public
         assert "font/woff2;base64" in document and "https://cdn" not in document
-        assert name not in document
+        assert name in document and f"学号：{code}" not in document
 
         scoped.setattr(ReviewMediaService, "detail_crop_layout", lambda *_args, **_kwargs: None)
-        plan["settings"] = {"opening": True, "recap": False, "praise_names": True}
+        plan["settings"] = {"opening": True, "theme_names": False, "recap": False, "praise_names": True}
         saved = client.put(route, json={"revision": revision, "plan": plan}).json()["draft"]
-        degraded = client.get(route + "/classroom", params={"revision": saved["revision"]}).json()
-        assert degraded["opening"]["praise"][0]["names"] == [name] and degraded["recap"] is None
+        preview_without_names = client.get(route + "/classroom", params={"revision": saved["revision"]})
+        degraded = preview_without_names.json()
+        assert degraded["opening"]["praise"][0]["names"] == [] and degraded["recap"] is None
+        assert degraded["theme_diagnosis"]["themes"][0]["names"] == []
+        assert name not in preview_without_names.text and f"学号：{code}" not in preview_without_names.text
         example = degraded["cards"][first]["items"][0]["samples"]["wrong"][0]
         assert not example["image"] and "合成错答" in example["answer_html"] and name not in example["answer_html"]
+        masked_job = client.post(route + "/exports", json={"revision": saved["revision"]}).json()["id"]
+        manager.wait(masked_job, timeout=20)
+        masked_html = client.get(f"{route}/exports/{masked_job}/html").text
+        assert masked_job != job_id and name not in masked_html and f"学号：{code}" not in masked_html
+        assert json.loads(masked_html.split('id="lesson-data">', 1)[1].split("</script>", 1)[0]) == degraded
 
 
 def report_results__write_legacy_results(root: Path, style: str, session_id: int = 7) -> dict[int, dict]:

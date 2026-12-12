@@ -221,7 +221,10 @@ def build_mastery_overview(
     if volume is None:
         raise ValueError("unknown curriculum volume")
 
-    stored_volume = str((diagnosis.get("exam_scope") or {}).get("curriculum_volume_id") or "").strip()
+    exam_scope = diagnosis.get("exam_scope") or {}
+    stored_volume = str(exam_scope.get("curriculum_volume_id") or "").strip()
+    exam_sessions = {int(sid) for sid in (exam_scope.get("session_ids") or ())}
+    exam_sessions.update(int(session["session_id"]) for session in exam_scope.get("sessions") or ())
     target_kind = (chapter_target_kind(resolver, clean_id) if resolver is not None
                    else str(diagnosis.get("target_kind") or "skill")
                    if not stored_volume or stored_volume == clean_id else "skill")
@@ -317,11 +320,17 @@ def build_mastery_overview(
 
     question_totals = _exam_question_totals(students, weak_points_by_student) if has_types else {}
     evidence_by_key = defaultdict(list)
+    exam_sessions_by_key = defaultdict(set)
     for student in students:
         student_id = str(student.get("student_id") or "")
         for key, point in weak_points_by_student[student_id].items():
             if _has_evidence(point):
                 evidence_by_key[key].append((student_id, point))
+            for ref in _exam_refs(point):
+                session_id = int(ref.get("session_id") or 0)
+                if session_id > 0 and (session_id in exam_sessions if exam_sessions
+                                       else ref.get("source_kind") != "historical_exam"):
+                    exam_sessions_by_key[key].add(session_id)
     node_keys = [spec[0] for spec in node_specs]
     topic_keys = [key for key, kind, _c, _s in node_specs if kind == "topic"]
     skill_keys = [key for key, kind, _c, _s in node_specs if kind == "skill"]
@@ -348,20 +357,31 @@ def build_mastery_overview(
 
     nodes: list[dict[str, Any]] = []
     evidenced_student_ids: set[str] = set()
+    priority_counts_by_target: dict[str, dict[str, int]] = {}
     for key, kind, chapter_key, section_key in node_specs:
         distribution = {name: 0 for name in _TIER_FIELDS}
         evidenced: list[dict[str, Any]] = []
+        reference_difficulty = None
         in_volume = key in in_volume_keys
         for student_id, entry in evidence_by_key.get(key, ()):
             tier = _tier(entry)
             distribution[tier] += 1
+            level = entry.get("reference_difficulty")
+            if reference_difficulty is None and isinstance(level, (int, float)) and 3.0 <= level <= 6.0:
+                reference_difficulty = level
+            focus = entry.get("focus_priority")
+            if tier in ("weak", "unsteady") and focus in ("priority", "stretch"):
+                counts = priority_counts_by_target.setdefault(key, {"weak": 0, "unsteady": 0})
+                counts[tier] += int(focus == "priority")
             if in_volume:
                 evidenced_student_ids.add(student_id)
             if include_student_detail:
                 evidenced.append({"student_id": student_id, "mastery": float(entry["mastery"]), "tier": tier,
                     "observation_count": int(entry.get("observation_count") or entry.get("evidence_count") or 0),
                     "full_correct_count": int(entry.get("full_correct_count") or 0),
-                    **{field: entry.get(field) for field in ("interval_low", "interval_high", "recent_trend")}})
+                    **{field: entry.get(field) for field in (
+                        "interval_low", "interval_high", "recent_trend", "reference_difficulty", "focus_priority", "reason",
+                    )}})
         evidenced.sort(key=lambda item: (item["mastery"], item["student_id"]))
         node = {
             "knowledge_key": key,
@@ -373,6 +393,8 @@ def build_mastery_overview(
                             else target_kind_for_key(key, resolver, clean_id)),
             "definition": str(catalog[key].get("definition") or ""),
             "in_volume": in_volume,
+            "reference_difficulty": reference_difficulty,
+            "exam_session_count": len(exam_sessions_by_key.get(key, ())),
             "group_mastery": (group_mastery_by_key.get(key) or {}).get("mastery"),
             "group_interval_low": (group_mastery_by_key.get(key) or {}).get("interval_low"),
             "group_interval_high": (group_mastery_by_key.get(key) or {}).get("interval_high"),
@@ -430,6 +452,7 @@ def build_mastery_overview(
     ]
     summary = {
         "student_count": len(students),
+        "priority_counts_by_target": priority_counts_by_target,
         "evidence_student_count": len(evidenced_student_ids),
         "exam_student_count": len(score_rates),
         "exam_score_rate": (
@@ -560,7 +583,9 @@ def _semester_overview_population(service, exam_scope, resolver, *, prepared=Non
         item.update(mastery=current.value, evidence_count=current.evidence_count,
                     observation_count=current.observation_count, tier=current.tier,
                     full_correct_count=current.full_correct_count, recent_trend=current.recent_trend,
-                    interval_low=current.interval_low, interval_high=current.interval_high)
+                    interval_low=current.interval_low, interval_high=current.interval_high,
+                    reference_difficulty=current.reference_difficulty,
+                    focus_priority=current.focus_priority, reason=current.reason)
     parent_keys = set(parents.values())
     def point_order(item):
         key = item['knowledge_key']
