@@ -2,10 +2,11 @@
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ListboxContent,
+  ListboxFilter,
   ListboxItem,
   ListboxItemIndicator,
   ListboxRoot,
@@ -20,11 +21,9 @@ import { sessionRouteDefinition } from '../../navigation'
 import { curriculumVolumeAbbrev } from '../../lib/curriculum-label'
 import { formatSessionDate } from '../../lib/session-date'
 import { examStatusLabel, examStatusTone } from '../../lib/session-status'
-import { useConfigWorkspaceStore } from '../../stores/config-workspace'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useSessionStore } from '../../stores/session'
-import { useConfirm } from '../../composables/useConfirm'
-import { examPickerKey, saveReviewLessonBeforeSwitch, useSessionSwitch } from '../../composables/useSessionSwitch'
+import { examPickerKey, useSessionSwitch } from '../../composables/useSessionSwitch'
 import SessionManagementDrawer from '../sessions/SessionManagementDrawer.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 
@@ -36,9 +35,7 @@ const emit = defineEmits<{ navigate: []; openChange: [open: boolean] }>()
 const route = useRoute()
 const sessionStore = useSessionStore()
 const curriculumScope = useCurriculumScopeStore()
-const configStore = useConfigWorkspaceStore()
 const { switchSession, startNewSession } = useSessionSwitch()
-const { confirm, alert } = useConfirm()
 
 const isRail = computed(() => props.mode === 'rail')
 /* 桌面（展开/图标轨）从侧栏右侧弹出，不遮挡触发卡；≤900px 抽屉内向下展开 */
@@ -50,11 +47,11 @@ const managementOpen = ref(false)
 watch([open, managementOpen], ([popover, management]) => emit('openChange', popover || management))
 const searchQuery = ref('')
 const showOtherSessions = ref(false)
-const searchInputRef = ref<HTMLInputElement | null>(null)
+const listRoot = ref<HTMLElement | null>(null)
 const rootRef = ref<HTMLElement | null>(null)
 const interactedOutside = ref(false)
 
-const knowledgeTraining = computed(() => ['knowledge-graph', 'training', 'student-evidence'].includes(String(route.name)))
+const knowledgeTraining = computed(() => ['knowledge-overview', 'knowledge-graph', 'training', 'training-papers', 'student-evidence'].includes(String(route.name)))
 const showCurriculumScope = computed(() => route.meta.curriculumScope !== false)
 
 const scopedSessions = computed(() => {
@@ -69,9 +66,9 @@ const scopedSessions = computed(() => {
 })
 const otherSessionCount = computed(() => {
   const selectedVolumeId = curriculumScope.selectedVolumeId
-  if (!selectedVolumeId) return 0
+  if (!showCurriculumScope.value || !selectedVolumeId) return 0
   return sessionStore.sessions.filter(
-    session => session.curriculum_volume_id !== selectedVolumeId,
+    session => session.curriculum_volume_id !== selectedVolumeId && session.id !== sessionStore.selectedSessionId,
   ).length
 })
 const currentSessionOutsideScope = computed(() => Boolean(
@@ -129,7 +126,7 @@ const filteredSessions = computed(() => {
 
 /* Listbox 受控选中；「不选择考试」行用字符串哨兵值 */
 const NONE_VALUE = '__none__'
-const listSelection = ref<number | string>(sessionStore.selectedSessionId ?? NONE_VALUE)
+const listSelection = computed(() => sessionStore.selectedSessionId ?? NONE_VALUE)
 
 watch(() => curriculumScope.selectedVolumeId, () => {
   showOtherSessions.value = false
@@ -147,59 +144,20 @@ watch(open, (value) => {
   searchQuery.value = ''
   const active = document.activeElement
   externalOpener = active instanceof HTMLElement && active !== document.body && !rootRef.value?.contains(active) ? active : null
-  listSelection.value = sessionStore.selectedSessionId ?? NONE_VALUE
   if (sessionStore.loadState === 'idle') void sessionStore.initialize()
 }, { flush: 'sync' })
 
-watch(() => sessionStore.selectedSessionId, (value) => {
-  listSelection.value = value ?? NONE_VALUE
-})
-
-/* 与原顶栏 selectCurriculumVolume 一致：待核对提交阻止、脏编辑确认丢弃、跨学期收起考试 */
 async function selectCurriculumVolume(value: unknown): Promise<void> {
   const nextVolumeId = typeof value === 'string' && value ? value : null
   const selectedSession = sessionStore.currentSession
-  const configSessionId = configStore.sessionId
-  const currentVolumeId = curriculumScope.selectedVolumeId
-  const changesCurrentExam = Boolean(
-    nextVolumeId
-    && selectedSession
-    && selectedSession.curriculum_volume_id !== nextVolumeId,
-  )
-  if (changesCurrentExam && configStore.hasPendingSubmission) {
-    const message = configStore.hasPendingEditorSave
-      ? '请先回到考试配置，处理本次评分依据保存，再切换教学学期。'
-      : '当前考试仍有上传或生成结果等待核对。请先完成核对，再切换教学学期。'
-    await alert({ title: '请先完成核对', message })
-    return
-  }
-  let discardEditor = false
-  if (changesCurrentExam && configStore.hasDirtyEditor) {
-    discardEditor = await confirm({
-      title: '切换教学学期？',
-      message: '当前评分依据有未保存修改，切换教学学期会收起当前考试并丢弃这些修改。',
-      confirmLabel: '切换',
-      danger: true,
-    })
-    if (!discardEditor) return
-  }
-  if (changesCurrentExam) {
-    const saveLesson = saveReviewLessonBeforeSwitch()
-    if (saveLesson && !await saveLesson) return
-    if (sessionStore.selectedSessionId !== selectedSession?.id || configStore.sessionId !== configSessionId
-      || curriculumScope.selectedVolumeId !== currentVolumeId) return
-    if (!configStore.selectSession(null, discardEditor)) return
-    sessionStore.clearSelection()
+  if (nextVolumeId && selectedSession && selectedSession.curriculum_volume_id !== nextVolumeId) {
+    if (!await switchSession(null, { changingVolume: true })) return
   }
   curriculumScope.selectVolume(nextVolumeId)
 }
 
 async function pickSession(id: number | null): Promise<void> {
-  if (!await switchSession(id)) {
-    // 守卫拒绝：保持浮层打开、勾选回退到当前考试
-    listSelection.value = sessionStore.selectedSessionId ?? NONE_VALUE
-    return
-  }
+  if (!await switchSession(id)) return
   open.value = false
   emit('navigate')
 }
@@ -210,6 +168,8 @@ function retrySessions(): void {
 
 function openManagement(): void {
   open.value = false
+  // 浮层内的按钮随即卸载。将抽屉的返回位置留在常驻入口。
+  rootRef.value?.querySelector<HTMLElement>('.exam-switcher__card')?.focus({ preventScroll: true })
   managementOpen.value = true
   emit('navigate')
 }
@@ -222,7 +182,7 @@ async function goNewSession(): Promise<void> {
 
 function onOpenAutoFocus(event: Event): void {
   event.preventDefault()
-  searchInputRef.value?.focus()
+  listRoot.value?.querySelector('input')?.focus()
 }
 
 function onInteractOutside(): void {
@@ -235,22 +195,12 @@ function onCloseAutoFocus(event: Event): void {
   if (!interactedOutside.value) {
     event.preventDefault()
     const target = externalOpener?.isConnected ? externalOpener : rootRef.value?.querySelector<HTMLElement>('.exam-switcher__card')
-    target?.focus({ preventScroll: true })
+    if (!managementOpen.value) target?.focus({ preventScroll: true })
   }
   externalOpener = null
   interactedOutside.value = false
 }
 
-function onDocumentKeydown(event: KeyboardEvent): void {
-  if (!managementOpen.value || event.key !== 'Escape') return
-  event.preventDefault()
-  event.stopPropagation()
-  managementOpen.value = false
-}
-
-/* 冒泡阶段即可：抽屉内控件（如行内重命名输入框）的 Esc 能先 stopPropagation 自己消化 */
-onMounted(() => document.addEventListener('keydown', onDocumentKeydown))
-onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown))
 </script>
 
 <template>
@@ -262,7 +212,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
           class="exam-switcher__card"
           type="button"
           :aria-label="isRail ? iconAriaLabel : undefined"
-          :title="isRail ? iconAriaLabel : undefined"
+          :title="currentSession ? iconAriaLabel : '选择考试和教学学期'"
         >
           <span class="exam-switcher__rail" aria-hidden="true">
             <span class="exam-switcher__icon-box">
@@ -300,6 +250,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
       <PopoverPortal>
         <PopoverContent
           class="exam-switcher-popover fx-popover"
+          aria-label="切换考试"
           :side="popoverSide"
           align="start"
           :side-offset="8"
@@ -329,18 +280,6 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
             />
           </div>
 
-          <div class="exam-switcher-popover__search">
-            <Search :size="14" :stroke-width="1.8" aria-hidden="true" />
-            <input
-              ref="searchInputRef"
-              v-model="searchQuery"
-              class="exam-switcher-popover__search-input app-input"
-              type="search"
-              placeholder="搜索考试"
-              aria-label="搜索考试"
-            />
-          </div>
-
           <p
             v-if="sessionStore.loadState === 'loading'"
             class="exam-switcher-popover__status"
@@ -361,45 +300,58 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocumentKeydown)
               role="status"
             >当前考试不属于所选教学学期，已保留当前选择。</p>
             <ListboxRoot
-              v-model="listSelection"
+              :model-value="listSelection"
               class="exam-switcher-popover__list"
               highlight-on-hover
               selection-behavior="replace"
             >
-              <ListboxContent class="exam-switcher-popover__list-content">
+              <div ref="listRoot" class="exam-switcher-popover__search">
+                <Search :size="15" :stroke-width="1.8" aria-hidden="true" />
+                <ListboxFilter
+                  v-model="searchQuery"
+                  auto-focus
+                  class="exam-switcher-popover__search-input"
+                  type="search"
+                  placeholder="搜索考试"
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-autocomplete="list"
+                  aria-controls="exam-switcher-matches"
+                  aria-label="搜索考试"
+                />
+              </div>
+              <ListboxContent id="exam-switcher-matches" aria-label="考试列表" class="exam-switcher-popover__list-content">
                 <ListboxItem
+                  v-if="!searchQuery.trim() && currentSession"
                   class="exam-switcher-popover__row"
                   :value="NONE_VALUE"
-                  @select="pickSession(null)"
+                  @select.prevent="pickSession(null)"
                 >
                   <span class="exam-switcher-popover__row-main">
                     <span class="exam-switcher-popover__row-name is-empty">不选择考试</span>
                   </span>
-                  <span v-if="sessionStore.selectedSessionId === null" class="exam-switcher-popover__check">
-                    <Check :size="14" :stroke-width="2.2" aria-hidden="true" />
-                  </span>
                 </ListboxItem>
-                <TransitionGroup name="fx-disclosure">
-                  <ListboxItem
-                    v-for="item in filteredSessions"
-                    :key="item.id"
-                    class="exam-switcher-popover__row"
-                    :value="item.id"
-                    @select="pickSession(item.id)"
-                  >
-                    <span class="exam-switcher-popover__row-main">
-                      <span class="exam-switcher-popover__row-name">{{ item.name }}</span>
-                      <span class="exam-switcher-popover__row-meta">
-                        {{ formatSessionDate(item.created_at) || '日期未知' }}<template v-if="item.curriculum_volume_id && volumeLabelById.get(item.curriculum_volume_id)"> · {{ volumeLabelById.get(item.curriculum_volume_id) }}</template>
-                      </span>
+                <ListboxItem
+                  v-for="item in filteredSessions"
+                  :key="item.id"
+                  class="exam-switcher-popover__row"
+                  :value="item.id"
+                  @select.prevent="pickSession(item.id)"
+                >
+                  <span class="exam-switcher-popover__row-main">
+                    <span class="exam-switcher-popover__row-name">{{ item.name }}</span>
+                    <span class="exam-switcher-popover__row-meta">
+                      {{ formatSessionDate(item.created_at) || '日期未知' }}<template v-if="item.curriculum_volume_id && volumeLabelById.get(item.curriculum_volume_id)"> · {{ volumeLabelById.get(item.curriculum_volume_id) }}</template>
                     </span>
-                    <ListboxItemIndicator class="exam-switcher-popover__check">
-                      <Check :size="14" :stroke-width="2.2" aria-hidden="true" />
-                    </ListboxItemIndicator>
-                  </ListboxItem>
-                </TransitionGroup>
-                <p v-if="filteredSessions.length === 0" class="exam-switcher-popover__empty">没有匹配的考试</p>
+                  </span>
+                  <ListboxItemIndicator class="exam-switcher-popover__check">
+                    <Check :size="14" :stroke-width="2.2" aria-hidden="true" />
+                  </ListboxItemIndicator>
+                </ListboxItem>
               </ListboxContent>
+              <p v-if="!filteredSessions.length" class="exam-switcher-popover__empty" role="status">
+                {{ searchQuery.trim() ? '没有匹配的考试，试试更短的关键词' : otherSessionCount && !showOtherSessions ? '本学期还没有考试' : '还没有考试，可在下方新建' }}
+              </p>
             </ListboxRoot>
             <button
               v-if="curriculumScope.selectedVolumeId && otherSessionCount > 0"

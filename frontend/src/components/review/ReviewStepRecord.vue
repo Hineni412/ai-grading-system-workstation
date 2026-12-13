@@ -46,10 +46,10 @@ function toggleCarry(checked: boolean): void {
       <QuestionHtmlBlock :text="step.recheck" inline wrap />
     </p>
     <p v-if="record" :title="record" class="review-step-record__text">
-      保存后记录：<QuestionHtmlBlock :text="record" inline wrap />
+      {{ disabled && saved ? '已记录' : '保存后记录' }} · <QuestionHtmlBlock :text="record" inline wrap />
     </p>
     <label v-else-if="!aiFailed" class="review-step-record__note">
-      <span>保存后记录：</span>
+      <span>扣分原因</span>
       <input :value="step.note" tabindex="-1" placeholder="人工复核扣分" aria-label="本步扣分原因"
         :disabled="disabled" @input="store.updateStep(draft.key, index, { note: ($event.target as HTMLInputElement).value })">
     </label>

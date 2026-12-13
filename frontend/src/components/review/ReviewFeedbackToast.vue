@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
+import AppButton from '../design-system/AppButton.vue'
 import { onBeforeUnmount, watch } from 'vue'
 
 const props = defineProps<{
   message: string
   tone: 'success' | 'warning' | 'error'
+  reload?: boolean
 }>()
-const emit = defineEmits<{ dismiss: [] }>()
+const emit = defineEmits<{ dismiss: []; reload: [] }>()
 
 let dismissTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -45,7 +47,10 @@ onBeforeUnmount(clearDismissTimer)
       :aria-live="tone === 'success' ? 'polite' : 'assertive'"
       aria-atomic="true"
     >
-      <p>{{ message }}</p>
+      <div>
+        <p>{{ message }}</p>
+        <AppButton v-if="reload" size="small" variant="ghost" @click="emit('reload')">重新加载</AppButton>
+      </div>
       <AppIconButton size="small" type="button" label="关闭通知" @click="dismiss"><X :size="16" aria-hidden="true" /></AppIconButton>
     </div>
   </Teleport>

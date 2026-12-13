@@ -12,6 +12,7 @@ import { classAnalysisApi } from '../../api/class-analysis'
 import { jobApi, TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import type { ReportPipelineStatus } from '../../api/report-pipeline'
 import AppButton from '../design-system/AppButton.vue'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge, { type StatusTone } from '../design-system/StatusBadge.vue'
 import { useJobStore } from '../../stores/jobs'
@@ -46,6 +47,7 @@ const pipelineStatus = ref<ReportPipelineStatus | null>(null)
 const pipelineStatusLoading = ref(false)
 const pipelineSaving = ref(false)
 const pipelineError = ref('')
+const pipelineLoadFailed = ref(false)
 let pipelineRequestId = 0
 
 const pipelineJob = computed(() => (
@@ -61,15 +63,21 @@ const pipelineActive = computed(() => (
   || pipelineStatus.value?.active_job_id != null
 ))
 const pipelineToggleDisabled = computed(() => (
-  pipelineStatus.value === null || pipelineSaving.value
+  pipelineStatus.value === null || pipelineSaving.value || pipelineStatusLoading.value || Boolean(pipelineWarning.value)
 ))
+const pipelineWarning = computed(() => pipelineError.value ||
+  (pipelineLoadFailed.value ? '自动整理设置读取失败，请重新读取后核对开关状态。' : ''))
+function retryPipeline() {
+  pipelineError.value = ''
+  void loadPipelineStatus(props.sessionId, true)
+}
 const pipelineEligibleCount = computed(() => planNumber(
   store.gradingPlan?.counts,
   ['eligible_papers', 'ready_to_grade', 'matched_papers'],
 ))
 const pipelineFollowupLine = computed(() => {
   const status = pipelineStatus.value
-  if (status === null) return '正在读取整理状态…'
+  if (status === null || pipelineWarning.value || !status.configured) return ''
   if (status.auto_generate) {
     return status.review_pending > 0
       ? `还有 ${status.review_pending} 项待复核，全部复核完成后自动整理。`
@@ -80,6 +88,7 @@ const pipelineFollowupLine = computed(() => {
 
 async function loadPipelineStatus(sessionId: number, fresh = false): Promise<void> {
   const requestId = ++pipelineRequestId
+  pipelineLoadFailed.value = false
   if (fresh) invalidatePipelineStatus(sessionId)
   else pipelineStatus.value = cachedPipelineStatus(sessionId)
   pipelineStatusLoading.value = true
@@ -89,7 +98,7 @@ async function loadPipelineStatus(sessionId: number, fresh = false): Promise<voi
     pipelineStatus.value = value
     void ensurePipelineJobTracked(value.active_job_id)
   } catch {
-    // 状态读不到时开关保持禁用，不打扰批改流程。
+    if (requestId === pipelineRequestId && props.sessionId === sessionId) pipelineLoadFailed.value = true
   } finally {
     if (requestId === pipelineRequestId) pipelineStatusLoading.value = false
   }
@@ -109,17 +118,19 @@ async function ensurePipelineJobTracked(id: number | null): Promise<void> {
 }
 
 async function onAutoGenerateChange(enabled: boolean): Promise<void> {
+  if (pipelineToggleDisabled.value) return
   const sessionId = props.sessionId
   pipelineSaving.value = true
   pipelineError.value = ''
   try {
     await classAnalysisApi.updateSettings(sessionId, enabled)
+    invalidatePipelineStatus(sessionId)
+    if (props.sessionId !== sessionId) return
     if (pipelineStatus.value) {
       pipelineStatus.value = { ...pipelineStatus.value, auto_generate: enabled }
     }
-    invalidatePipelineStatus(sessionId)
   } catch {
-    pipelineError.value = '自动整理开关未能保存，请重试。'
+    if (props.sessionId === sessionId) pipelineError.value = '自动整理设置未确认保存，请重新读取后核对。'
   } finally {
     pipelineSaving.value = false
   }
@@ -164,6 +175,7 @@ const canConfirmPlan = computed(() => Boolean(
   && store.matchReady
   && (pendingCount.value === 0 || confirmPending.value)
   && !store.busyAction
+  && !pipelineSaving.value
   && !props.gradingStarting,
 ))
 const runProcessed = computed(() => {
@@ -276,11 +288,13 @@ function retryPlan(): void {
   if (store.selectedMode && canPreviewPlan.value) void store.previewPlan(store.selectedMode)
 }
 async function startAutomated(): Promise<void> {
+  const session = props.sessionId
   emit('submission-pending')
   const submission = store.begin(confirmPending.value)
   await nextTick()
-  emit('select-stage', 'grade')
+  if (store.sessionId === session && props.sessionId === session) emit('select-stage', 'grade')
   await submission
+  if (store.sessionId !== session || props.sessionId !== session) return
   if (store.errorMessage && !store.gradingRun && store.activeJobId === null) {
     emit('submission-failed')
   }
@@ -322,13 +336,16 @@ function issueText(message: string, count?: number): string {
   return count === undefined ? message : `${message}（${count} 项）`
 }
 async function cancelRun(): Promise<void> {
+  const runId = store.gradingRun?.run_id
+  const session = props.sessionId
   if (await confirm({
     title: '取消本次运行？',
     message: '取消后，本次运行会结束；已经完成的成绩会保留，未完成部分以后可重新发起。',
     confirmLabel: '取消运行',
     danger: true,
   })) {
-    void store.cancel()
+    if (session === store.sessionId && runId === store.gradingRun?.run_id
+      && store.gradingRun?.allowed_actions.includes('cancel')) void store.cancel()
   }
 }
 function openResults(): void {
@@ -349,6 +366,7 @@ watch(
 watch(
   () => props.sessionId,
   (sessionId) => {
+    confirmPending.value = false
     pipelineStatus.value = null
     pipelineError.value = ''
     void loadPipelineStatus(sessionId)
@@ -444,16 +462,21 @@ watch(
         data-incomplete-warning
       >
         <strong>有 {{ store.gradingRun.incomplete_item_count }} 个小题没有 AI 评分结果。</strong>
-        这些题保留为未评分，不会自动给分；可「仅重试失败项」或在下方复核中评分。
+        这些题会保留为未评分。<template v-if="store.gradingRun.allowed_actions.includes('retry_failed')">可仅重试失败项，或到复核页评分。</template>
+        <template v-else>可到复核页查看并评分。</template>
       </div>
       <div class="scan-stage__actions">
         <AppButton v-if="runTerminal" variant="primary" data-action="go-review" @click="selectStage('review')">去复核</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('pause')" data-action="pause" variant="secondary" @click="store.control('pause')">安全暂停（可继续）</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('resume')" data-action="resume" variant="secondary" @click="store.control('resume')">继续本次运行</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('retry_failed')" data-action="retry-failed" variant="secondary" @click="store.control('retry-failed')">仅重试失败项</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('pause')" data-action="pause" :disabled="!!store.busyAction"
+          :loading="store.busyAction === 'pause'" loading-label="正在请求暂停" @click="store.control('pause')">安全暂停（可继续）</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('resume')" data-action="resume" :disabled="!!store.busyAction"
+          :loading="store.busyAction === 'resume'" loading-label="正在请求继续" @click="store.control('resume')">继续本次运行</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('retry_failed')" data-action="retry-failed" :disabled="!!store.busyAction"
+          :loading="store.busyAction === 'retry-failed'" loading-label="正在提交重试" @click="store.control('retry-failed')">仅重试失败项</AppButton>
         <AppButton v-if="store.gradingRun.allowed_actions.includes('supplement_new_matches')" data-action="supplement" variant="secondary"
-          :disabled="!store.canSupplement" @click="store.supplement">补批后来匹配的答卷</AppButton>
-        <AppButton v-if="store.gradingRun.allowed_actions.includes('cancel')" data-action="cancel" variant="danger" @click="cancelRun">取消本次运行（不可继续）</AppButton>
+          :disabled="!store.canSupplement" :loading="store.busyAction === 'supplement'" loading-label="正在提交补批" @click="store.supplement">补批后来匹配的答卷</AppButton>
+        <AppButton v-if="store.gradingRun.allowed_actions.includes('cancel')" data-action="cancel" variant="danger"
+          :disabled="!!store.busyAction" :loading="store.busyAction === 'cancel'" loading-label="正在请求取消" @click="cancelRun">取消本次运行（不可继续）</AppButton>
       </div>
       <p
         v-if="store.gradingRun.allowed_actions.includes('pause') || store.gradingRun.allowed_actions.includes('cancel')"
@@ -466,29 +489,37 @@ watch(
         </div>
         <template v-else>
           <TCheckbox class="pipeline-auto__toggle" data-pipeline-auto-toggle :checked="pipelineStatus?.auto_generate ?? false" :disabled="pipelineToggleDisabled" @change="checked => onAutoGenerateChange(checked)">
-
             复核完成后自动整理错因和个人报告
           </TCheckbox>
-          <p>{{ pipelineFollowupLine }}</p>
+          <p v-if="pipelineFollowupLine">{{ pipelineFollowupLine }}</p>
           <p v-if="pipelineStatus && !pipelineStatus.configured">未配置内容生成模型，自动整理不会发起。</p>
-          <p v-if="pipelineError" class="pipeline-auto__error" role="alert">{{ pipelineError }}</p>
         </template>
+        <FeedbackBanner v-if="pipelineWarning" tone="warning" :description="pipelineWarning"
+          action-label="重新读取" @action="retryPipeline" />
+        <p v-else-if="pipelineStatusLoading || pipelineSaving" role="status" class="pipeline-auto__note">
+          {{ pipelineSaving ? '正在保存自动整理设置…' : '正在读取自动整理设置…' }}
+        </p>
       </section>
     </div>
-    <StatePanel v-else-if="gradingStarting" data-grading-starting kind="loading" title="启动请求已接收" description="正在建立本次批改进度。可以留在本页等待，刷新后也会自动恢复。" />
+    <StatePanel v-else-if="gradingStarting" data-grading-starting kind="loading"
+      :title="store.activeJobId !== null ? '启动请求已接收' : '正在启动批改'"
+      description="正在建立本次批改进度，请勿重复提交。" />
     <StatePanel v-else-if="store.gradingState && !gradingCanRestart" data-grading-completed-without-run kind="empty" :title="store.gradingPresentation.label" description="本次未生成完整的运行记录，请查看已保存的成绩。">
       <template #actions><AppButton variant="primary" data-open-grading-results @click="openResults">查看成绩</AppButton></template>
     </StatePanel>
     <div v-else class="scan-grade-start">
     <div class="scan-grade-start__intro">
     <TCheckbox v-if="pendingCount && store.matchReady" class="scan-confirm" v-model="confirmPending" data-confirm-pending>
-
       我已知晓：{{ pendingCount }} 份异常答卷本轮会跳过，之后可继续匹配和补批。
     </TCheckbox>
-    <p v-if="store.preflight" class="scan-start-summary">
-      本轮可批改 {{ store.preflight.summary.ready_to_grade ?? 0 }} 份；待处理异常 {{ pendingCount }} 份；
-      已标无效 {{ invalidCount }} 份；缺反面/孤页 {{ missingBackCount }} 份；缺考候选 {{ store.preflight.summary.absent_candidates ?? 0 }} 人。
-    </p>
+    <div v-if="store.preflight" class="scan-start-summary">
+      <strong>本轮可批改 {{ store.preflight.summary.ready_to_grade ?? 0 }} 份</strong>
+      <span v-if="pendingCount">待处理异常 {{ pendingCount }} 份</span>
+      <span v-if="invalidCount">已标无效 {{ invalidCount }} 份</span>
+      <span v-if="missingBackCount">缺反面或孤页 {{ missingBackCount }} 份</span>
+      <span v-if="store.preflight.summary.absent_candidates">缺考候选 {{ store.preflight.summary.absent_candidates }} 人</span>
+      <AppButton v-if="pendingCount || !store.matchReady" variant="ghost" size="small" @click="selectStage('prepare')">返回预检核对</AppButton>
+    </div>
     <div class="grading-modes" role="group" aria-label="选择批改方式">
       <button v-for="option in gradingModes" :key="option.mode" type="button"
         :data-grading-mode="option.mode" :data-selected="store.selectedMode === option.mode"
@@ -565,13 +596,14 @@ watch(
 
         <div class="grading-plan__batching pipeline-auto" data-pipeline-auto-plan>
           <TCheckbox class="pipeline-auto__toggle" data-pipeline-auto-toggle :checked="pipelineStatus?.auto_generate ?? false" :disabled="pipelineToggleDisabled" @change="checked => onAutoGenerateChange(checked)">
-
             复核完成后自动整理错因和个人报告
           </TCheckbox>
           <p class="pipeline-auto__note">
             全部复核完成后，用内容生成模型整理错因、生成个人报告：约每名学生 1 次请求<template v-if="pipelineEligibleCount !== null">（本场约 {{ pipelineEligibleCount }} 次）</template>，另加需整理的失分题每题约 1 次；不计入上方批改请求。未配置内容生成模型时不会发起。
           </p>
-          <p v-if="pipelineError" class="pipeline-auto__error" role="alert">{{ pipelineError }}</p>
+          <FeedbackBanner v-if="pipelineWarning" tone="warning" :description="pipelineWarning"
+            action-label="重新读取" @action="retryPipeline" />
+          <p v-else-if="pipelineStatusLoading" role="status" class="pipeline-auto__note">正在读取自动整理设置…</p>
         </div>
 
         <ul v-if="store.gradingPlan.warnings.length" class="grading-plan__issues grading-plan__issues--warning app-notice">
@@ -587,17 +619,20 @@ watch(
 
         <div class="grading-plan__confirm">
           <p v-if="store.gradingPlan.status === 'blocked'">请先处理上方问题，再重新预览计划。</p>
+          <p v-else-if="pipelineSaving">正在保存自动整理设置…</p>
           <p v-else-if="pendingCount && !confirmPending">请先勾选上方确认，未匹配的异常答卷才会在本轮安全跳过。</p>
           <p v-else-if="store.selectedMode === 'manual'">确认后只会打开人工评分工作台，不会产生 AI 请求。</p>
           <p v-else>确认后才会正式创建批改任务，并按上方估算调用 AI。</p>
+          <AppButton v-if="store.gradingPlan.status === 'blocked'" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
           <AppButton
+            v-else
             variant="primary"
             data-confirm-grading-plan
             :disabled="!canConfirmPlan"
             ripple
             @click="confirmPlan"
           >
-            {{ store.gradingPlan.status === 'blocked' ? '当前计划不可执行' : confirmPlanLabel }}
+            {{ confirmPlanLabel }}
           </AppButton>
         </div>
       </template>

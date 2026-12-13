@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
+import { moveNavigationFocus } from '../../lib/navigation-focus'
 
 export interface StuckChainGraphNode {
   id: number
@@ -58,7 +59,7 @@ const edges = computed(() => {
 </script>
 
 <template>
-  <div class="stuck-chain" data-testid="stuck-chain">
+  <div class="stuck-chain" data-testid="stuck-chain" @keydown="moveNavigationFocus($event, '.stuck-chain__node')">
     <div class="stuck-chain__direction" :style="{ width: `${Math.max(canvasSize.width, 360)}px` }" aria-hidden="true">
       <span>先学的内容</span><i class="stuck-chain__direction-line" /><i class="stuck-chain__direction-arrow" /><span>后学的内容</span>
     </div>
@@ -97,6 +98,7 @@ const edges = computed(() => {
         :class="[`is-${node.tone}`, { 'is-selected': selectedId === node.id }]"
         :style="{ left: `${nodeLeft(node)}px`, top: `${nodeTop(node)}px` }"
         :title="node.title"
+        :aria-label="node.title"
         :aria-pressed="selectedId === node.id"
         :data-chain-key="node.key"
         @click="emit('select', selectedId === node.id ? null : node.id)"

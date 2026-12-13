@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import dataclass, field
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, fields, replace
+from operator import attrgetter
 from typing import Any
 
 from backend.error_causes import display_error_category
 from backend.name_pinyin import student_name_initials, student_name_pinyin
-from backend.review.service import ReviewApplicationService, ReviewItem
+from backend.review.service import ManualReadContext, ReviewApplicationService, ReviewItem
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +27,12 @@ class ResultsCenterItem:
     combined_group: bool = False
     combined_group_members: list[str] = field(default_factory=list)
     ai_score_awarded: float | None = None
+
+    def __reduce__(self):
+        return type(self), _item_values(self)
+
+
+_item_values = attrgetter(*(column.name for column in fields(ResultsCenterItem)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,8 +102,43 @@ class ResultsCenterService:
         session_id: int,
         session: dict[str, Any],
         *,
-        manual_context: dict[str, Any] | None = None,
+        manual_context: ManualReadContext = None,
         include_items: bool = True,
+        cache_full: bool = True,
+    ) -> ResultsCenterSnapshot:
+        def build() -> ResultsCenterSnapshot:
+            full: ResultsCenterSnapshot | None = None
+
+            def build_summary() -> ResultsCenterSnapshot:
+                nonlocal full
+                snapshot = self._build_snapshot(session_id, session, manual_context, include_items)
+                if not include_items:
+                    return snapshot
+                # Keep only the overview on this key. The next overview request
+                # need not deserialize every detail just to discard it.
+                full = snapshot
+                return replace(snapshot, students=[replace(student, items=[]) for student in snapshot.students])
+
+            summary = self.review_service.cached_view(
+                session_id, session, manual_context=manual_context,
+                view=("results-snapshot", False), compute=build_summary,
+            )
+            if not include_items:
+                return summary
+            # An overview hit contains no details. A full response still needs them.
+            return full if full is not None else self._build_snapshot(session_id, session, manual_context, True)
+
+        # The HTTP route already retains the validated response bytes.
+        if not include_items or not cache_full:
+            return build()
+        return self.review_service.cached_view(
+            session_id, session, manual_context=manual_context,
+            view=("results-snapshot", True), compute=build,
+        )
+
+    def _build_snapshot(
+        self, session_id: int, session: dict[str, Any],
+        manual_context: ManualReadContext, include_items: bool,
     ) -> ResultsCenterSnapshot:
         items = self.review_service.list_items(
             int(session_id),
@@ -104,6 +146,7 @@ class ResultsCenterService:
             scope="all",
             manual_context=manual_context,
             include_evidence=False,
+            cache_items=False,
         )
         items_by_question: dict[str, list[ReviewItem]] = defaultdict(list)
         items_by_student: dict[int, list[ReviewItem]] = defaultdict(list)
@@ -115,11 +158,13 @@ class ResultsCenterService:
             _question_summary(question_id, question_items)
             for question_id, question_items in items_by_question.items()
         ]
+        category_labels: dict[str | None, str] = {}
         students = [
             _student_summary(
                 student_id,
                 student_items,
                 include_items=include_items,
+                category_labels=category_labels,
             )
             for student_id, student_items in items_by_student.items()
         ]
@@ -150,14 +195,11 @@ class ResultsCenterService:
             lowest_score=min(complete_scores) if complete_scores else None,
             # 合并给分组满分已包含在成员评分项内，不再重复计入卷面总分。
             max_score=sum(question.max_score for question in questions if not question.combined_group),
-            ungraded_item_count=_count_status(items, "ungraded"),
-            failed_item_count=_count_status(items, "failed"),
-            needs_review_item_count=_count_status(items, "ai_review"),
-            ai_ready_item_count=_count_status(items, "ai_ready"),
-            teacher_final_item_count=_count_status(
-                items,
-                "teacher_final",
-            ),
+            ungraded_item_count=sum(q.ungraded_count for q in questions),
+            failed_item_count=sum(q.failed_count for q in questions),
+            needs_review_item_count=sum(q.needs_review_count for q in questions),
+            ai_ready_item_count=sum(q.ai_ready_count for q in questions),
+            teacher_final_item_count=sum(q.teacher_final_count for q in questions),
         )
         return ResultsCenterSnapshot(
             session_id=int(session_id),
@@ -172,7 +214,7 @@ class ResultsCenterService:
         )
 
 
-def _public_item(item: ReviewItem) -> ResultsCenterItem:
+def _public_item(item: ReviewItem, category_labels: dict[str | None, str]) -> ResultsCenterItem:
     # The overview needs the saved original only where it differs from the effective score.
     ai_score = item.metadata.get("ai_score_awarded")
     return ResultsCenterItem(
@@ -192,7 +234,7 @@ def _public_item(item: ReviewItem) -> ResultsCenterItem:
             else None
         ),
         needs_review=bool(item.needs_review),
-        review_reason=_review_reason(item),
+        review_reason=_review_reason(item, category_labels),
         result_id=item.result_id,
         detail_id=item.detail_id,
         ai_score_awarded=ai_score if ai_score != item.score_awarded else None,
@@ -205,11 +247,14 @@ def _public_item(item: ReviewItem) -> ResultsCenterItem:
     )
 
 
-def _review_reason(item: ReviewItem) -> str | None:
+def _review_reason(item: ReviewItem, category_labels: dict[str | None, str]) -> str | None:
     if not item.needs_review:
         return None
+    category = item.error_category
+    if category not in category_labels:
+        category_labels[category] = display_error_category(category)
     for value in (
-        display_error_category(item.error_category),
+        category_labels[category],
         item.error_summary,
         item.deduction_reason,
     ):
@@ -229,6 +274,7 @@ def _question_summary(
     question_id: str,
     items: list[ReviewItem],
 ) -> ResultsCenterQuestion:
+    statuses = Counter(item.score_status for item in items)
     scored = [
         float(item.score_awarded)
         for item in items
@@ -241,11 +287,11 @@ def _question_summary(
             default=0.0,
         ),
         total_count=len(items),
-        ungraded_count=_count_status(items, "ungraded"),
-        failed_count=_count_status(items, "failed"),
-        needs_review_count=_count_status(items, "ai_review"),
-        ai_ready_count=_count_status(items, "ai_ready"),
-        teacher_final_count=_count_status(items, "teacher_final"),
+        ungraded_count=statuses["ungraded"],
+        failed_count=statuses["failed"],
+        needs_review_count=statuses["ai_review"],
+        ai_ready_count=statuses["ai_ready"],
+        teacher_final_count=statuses["teacher_final"],
         average_score=_average(scored),
         combined_group=any(item.metadata.get("combined_group_id") is not None for item in items),
     )
@@ -254,12 +300,13 @@ def _question_summary(
 def _student_summary(
     student_id: int,
     items: list[ReviewItem],
-    *, include_items: bool,
+    *, include_items: bool, category_labels: dict[str | None, str],
 ) -> ResultsCenterStudent:
     identity = items[0]
-    ungraded_count = _count_status(items, "ungraded")
-    failed_count = _count_status(items, "failed")
-    needs_review_count = _count_status(items, "ai_review")
+    statuses = Counter(item.score_status for item in items)
+    ungraded_count = statuses["ungraded"]
+    failed_count = statuses["failed"]
+    needs_review_count = statuses["ai_review"]
     if failed_count:
         status = "failed"
     elif ungraded_count:
@@ -285,7 +332,7 @@ def _student_summary(
         failed_count=failed_count,
         needs_review_count=needs_review_count,
         status=status,
-        items=[_public_item(item) for item in items] if include_items else [],
+        items=[_public_item(item, category_labels) for item in items] if include_items else [],
     )
 
 
@@ -294,13 +341,6 @@ def _is_scored(item: ReviewItem) -> bool:
         item.score_awarded is not None
         and item.score_status not in {"ungraded", "failed"}
     )
-
-
-def _count_status(
-    items: list[ReviewItem],
-    score_status: str,
-) -> int:
-    return sum(item.score_status == score_status for item in items)
 
 
 def _average(values: list[float]) -> float | None:

@@ -53,15 +53,24 @@ def _eligible(state, *, only_reserves=False):
 
 def review_inventory(store, session_ids, bank_path: Path, *, include_reserves=False) -> dict:
     """按原处的已保存分组列出候选。只有题库已确认且判重后不同的题才累计跨题支持。"""
+    from backend.cause_themes import teaching_mapping
+
     inventory = {}
     for sid in sorted(set(session_ids)):
         context = session_bank_context(bank_path, sid)
-        for qid, digest, group, rows in _eligible(store.load(sid)):
+        state = store.load(sid)
+        teaching = teaching_mapping(state or {})
+        for qid, digest, group, rows in _eligible(state):
             if group.get("reserve_cause_id") and not include_reserves:
                 continue
             ids = context.get(parent_question_id(qid), {}).get("bank_ids", ())
+            proposal = teaching.get((qid, group["category"], group["reason"])) or {}
             inventory[sid, qid, digest] = {
                 "category": group["category"], "reason": group["reason"],
+                "teaching_theme": proposal.get("theme"),
+                "detail_candidate": proposal.get("detail") or group["reason"],
+                "suggested_term_id": proposal.get("suggested_term_id"),
+                "variant_candidates": proposal.get("variants") or {},
                 "student_count": len({row["student_id"] for row in rows}),
                 "bank_family": min(ids) if ids else None,
                 **({"reserve_cause_id": group["reserve_cause_id"]} if group.get("reserve_cause_id") else {}),
@@ -71,6 +80,69 @@ def review_inventory(store, session_ids, bank_path: Path, *, include_reserves=Fa
 
 def _enough_support(evidence):
     return len({sid for sid, _ in evidence}) >= 2 and len({family for _, family in evidence}) >= 2
+
+
+def reserve_candidates(store, session_id: int, rubric: dict) -> dict[str, list[dict]]:
+    """考后按其他场次已审分组的冻结判定点召回。推断的范围只用于建议。"""
+    from types import SimpleNamespace
+
+    from backend.cause_catalog import candidates_for_item
+    from backend.config_generation.contract import iter_effective_rubric_item_refs
+    from backend.scan_grading.solution_answer_guard import rubric_scoring_unit_steps
+    from question_bank.solution_evidence.evidence_snapshot import load_snapshot, resolved_direct_keys
+
+    folder = getattr(store, "state_dir", None)
+    if not folder or not rubric:
+        return {}
+    uploads = folder.parent.parent / "config" / "uploaded"
+    current = (load_snapshot(uploads, session_id) or {}).get("questions") or {}
+    if not current:
+        return {}
+    terms, targets, ambiguous = {}, defaultdict(set), set()
+    for path in sorted(folder.glob("*.json")):
+        if not path.stem.isdigit() or int(path.stem) == session_id:
+            continue
+        sid = int(path.stem)
+        state = store.load(sid) or {}
+        prior = None
+        for qid, _, group, rows in ReserveMatches._overview_groups(state, only_reserves=True):
+            term = group.get("reserve_term")
+            code = group["reserve_cause_id"]
+            if (not isinstance(term, dict) or term.get("id") != code or term.get("name") != group["reason"]
+                    or term.get("category") != group["category"] or not _specific(group["reason"])
+                    or terms.setdefault(code, term) != term):
+                ambiguous.add(code)
+                continue
+            if term.get("targets"):
+                targets[code].update(term["targets"])
+                continue
+            if prior is None:
+                prior = (load_snapshot(uploads, sid) or {}).get("questions") or {}
+            question = prior.get(parent_question_id(qid)) or {}
+            version = question.get("source_evidence_version_id")
+            if not version or not question.get("usable"):
+                continue
+            points = [pid for row in rows if str(row.get("evidence_version_id")) == str(version)
+                      for pid in row.get("evidence_point_ids") or []]
+            targets[code].update(resolved_direct_keys(question, points))
+    catalog = validate_catalog([{**term, "targets": sorted(targets[code])} for code, term in terms.items()
+                                if targets[code] and code not in ambiguous])
+    if not catalog:
+        return {}
+    choices = {}
+    for qid, parent, question, _ in iter_effective_rubric_item_refs(rubric):
+        frozen = current.get(parent) or {}
+        if (not frozen.get("usable") or not question.get("source_evidence_version_id")
+                or str(question["source_evidence_version_id"]) != str(frozen.get("source_evidence_version_id"))):
+            continue
+        steps = rubric_scoring_unit_steps(rubric, qid)
+        keys = {str(step["step_id"]): resolved_direct_keys(frozen, step.get("evidence_point_ids") or [])
+                for step in steps if step.get("step_id")}
+        item = SimpleNamespace(cause_step_targets=keys, step_targets=keys, tags={})
+        matches = candidates_for_item(item, catalog)
+        if matches:
+            choices[qid] = matches
+    return choices
 
 
 def _specific(text):
@@ -102,6 +174,13 @@ def _supported_observation(entry, group):
     source = entry.get("input") or {}
     if covered != members or not isinstance(source.get("evidence_students"), dict):
         return False
+    for term in source.get("reserve_causes") or []:
+        if (term.get("category") == group["category"] and term.get("step_ids")
+                and group["reason"] in (term["name"], *term.get("aliases", []))):
+            allowed = {step.get("id") for item in source.get("evidence") or []
+                       for step in item.get("failed_steps") or [] if step.get("step_id") in term["step_ids"]}
+            if not members <= allowed:
+                return False
     supported = set()
     for item in source.get("evidence") or []:
         if item.get("teacher_confirmed") or item.get("answer_state") in {
@@ -137,14 +216,23 @@ class ReserveMatches:
             if isinstance(name, str):
                 self.labels[group["category"], name].add(term["id"])
 
-    def consider(self, ref, entry, group):
-        if not group.get("reserve_cause_id") and _supported_observation(entry, group):
-            self.observations.append((ref, (ref[1], group["kind"], group["category"], group["reason"])))
+    def consider(self, ref, entry, group, proposal):
+        if (group.get("reserve_cause_id") or proposal.get("variants")
+                or not _supported_observation(entry, group)):
+            return
+        key = (ref[1], group["kind"], group["category"], group["reason"])
+        self.observations.append((ref, key, proposal))
 
     def matches(self):
-        for ref, key in self.observations:
-            codes = self.labels.get(key[2:])
-            if codes and len(codes) == 1:
+        for ref, key, proposal in self.observations:
+            codes = set(self.labels.get(key[2:], ()))
+            if proposal.get("detail_kind") == "reserve":
+                suggested = proposal.get("suggested_term_id")
+                active = self.labels.get((key[2], proposal.get("detail")), ())
+                if suggested not in active:
+                    continue
+                codes.update(active)
+            if len(codes) == 1:
                 yield ref, key, next(iter(codes))
 
     @staticmethod
@@ -160,14 +248,19 @@ class ReserveMatches:
             self.register(group)
 
     def current_keys(self, sid, state):
+        from backend.cause_themes import teaching_mapping
+
         if not self.labels:
             return set()
         self.observations.clear()
+        mapping = teaching_mapping(state)
         for qid, digest, group, _ in self._overview_groups(state, only_reserves=False):
-            if (group["category"], group["reason"]) not in self.labels:
+            proposal = mapping.get((qid, group["category"], group["reason"])) or {}
+            if ((group["category"], group["reason"]) not in self.labels
+                    and proposal.get("detail_kind") != "reserve"):
                 continue
             try:
-                self.consider((sid, qid, digest), state["cause_analysis"]["questions"][qid], group)
+                self.consider((sid, qid, digest), state["cause_analysis"]["questions"][qid], group, proposal)
             except (KeyError, AttributeError, TypeError, ValueError):
                 continue
         return {key for _, key, _ in self.matches()}
@@ -179,6 +272,8 @@ def reserve_inventory(store, session_ids, bank_path: Path, *, include_pending=Tr
     refs 已确认归入备选。pending_refs 只供逐组复核，可单独传给 curate。
     待审线索不计入已确认场次、题数或转正门槛，不自动发布。
     """
+    from backend.cause_themes import teaching_mapping
+
     inventory = {}
     support = defaultdict(set)
     possible = defaultdict(set)
@@ -195,9 +290,11 @@ def reserve_inventory(store, session_ids, bank_path: Path, *, include_pending=Tr
 
     for sid in sorted(set(session_ids)):
         state = store.load(sid) or {}
+        teaching = teaching_mapping(state) if include_pending else {}
         for qid, digest, group, _rows in _eligible(state, only_reserves=not include_pending):
             if not group.get("reserve_cause_id"):
-                matcher.consider((sid, qid, digest), state["cause_analysis"]["questions"][qid], group)
+                proposal = teaching.get((qid, group["category"], group["reason"])) or {}
+                matcher.consider((sid, qid, digest), state["cause_analysis"]["questions"][qid], group, proposal)
                 continue
             code = group["reserve_cause_id"]
             term = group["reserve_term"]

@@ -753,6 +753,27 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         with closing(sqlite3.connect(reserve_db)) as conn:
             assert not conn.execute("SELECT 1 FROM cause_group_reviews").fetchone()
         reserve_rows = reserve_store.load(sid)["error_records"]["Q1"]["records"]
+        # 无范围备选按原场冻结的判定点召回。不能把本题待测分组作为自己的参考答案。
+        from backend.cause_curation import reserve_candidates
+
+        with monkeypatch.context() as scope:
+            snapshots = {"questions": {"Q1": {"usable": True, "source_evidence_version_id": "TEST-v1",
+                "links": {"TEST-p": [{"role": "direct", "resolution_status": "resolved",
+                                      "stable_key": "TEST-skill"}]}}}}
+            scope.setattr("question_bank.solution_evidence.evidence_snapshot.load_snapshot", lambda *_: snapshots)
+            historical = reserve_store.load(sid)
+            for row in historical["error_records"]["Q1"]["records"]:
+                row.update(evidence_point_ids=["TEST-p"], evidence_version_id="TEST-v1")
+            scope.setattr(reserve_store, "load", lambda _: historical)
+            test_rubric = {"questions": [{"question_id": "Q1", "source_evidence_version_id": "TEST-v1",
+                "parts": [{"part_id": "Q1", "steps": [
+                    {"step_id": "S1", "step_score": 1, "evidence_point_ids": ["TEST-p"]}]}]}]}
+            assert not reserve_candidates(reserve_store, sid, test_rubric)
+            recalled = reserve_candidates(reserve_store, sid + 1, test_rubric)["Q1"]
+            assert [term["id"] for term in recalled] == ["SC_TEST"] and recalled[0]["step_ids"] == ["S1"]
+            assert "student_id" not in json.dumps(recalled) and "evidence_ids" not in json.dumps(recalled)
+            test_rubric["questions"][0]["source_evidence_version_id"] = "TEST-v2"
+            assert not reserve_candidates(reserve_store, sid + 1, test_rubric)
         assert reserve_rows == [{**row, "pattern": standard["name"], "pattern_status": "candidate",
                                  "reserve_cause_id": "SC_TEST"} for row in saved["error_records"]["Q1"]["records"]]
         with monkeypatch.context() as scoped:
@@ -794,6 +815,10 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             entry = observed["cause_analysis"]["questions"]["Q1"]
             step = entry["input"]["evidence"][0]["failed_steps"][0]
             original_step = dict(step)
+            entry["input"]["reserve_causes"] = [{**recalled[0], "step_ids": ["S2"]}]
+            reserve_store.save(sid + 1, cause_analysis=observed["cause_analysis"])
+            assert not refreshed()["pending_refs"]
+            entry["input"].pop("reserve_causes")
             for changes in ({"achievement": "uncertain"}, {"missing_or_error": "过程原因未明"},
                             {"student_evidence": ""}, {"carried_error_from": "S0"}):
                 step.update(changes)
@@ -814,6 +839,16 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             suggestion = refreshed()
             assert suggestion["pending_refs"] == list(extra) and suggestion["pending_session_count"] == 1
             assert not suggestion["would_qualify_if_confirmed"] and suggestion["source_groups"] == 2
+            # 异名建议只形成待核对线索。部分命中不得用整组计数，失效编号也不得复用。
+            from backend.cause_curation import ReserveMatches
+            fresh = reserve_store.load(sid + 1)["cause_analysis"]["questions"]["Q1"]
+            alternative = {**fresh["result"]["groups"][0], "reason": "长度结果未标明单位"}
+            match = ReserveMatches()
+            match.register(reserve_store.load(sid)["cause_analysis"]["questions"]["Q1"]["result"]["groups"][0])
+            proposed = dict(detail_kind="reserve", detail=standard["name"], suggested_term_id="SC_TEST")
+            for i, change in enumerate([{}, {"variants": {"test": {}}}, {"suggested_term_id": "SC_OTHER"}]):
+                match.consider((sid + 1, "Q1", i), fresh, alternative, {**proposed, **change})
+            assert [(ref[2], code) for ref, _, code in match.matches()] == [(0, "SC_TEST")]
             from backend.cause_themes import build_cause_overview
 
             with monkeypatch.context() as view:
@@ -920,6 +955,45 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         parsed = normalize_cause_result(combined, source)
         assert parsed["uncertain_ids"] == ["E1.S2"] and parsed["groups"][0]["step_ids"] == ["S1"]
         group = local["payload"]["groups"][0]
+        mismatched = normalize_cause_result({"groups": [{**group, "evidence_ids": ["E1.S1", "E1.S2"]}]}, source)
+        assert mismatched["review_issues"] == [{"type": "wrong_standard_step", "evidence_ids": ["E1.S2"]}]
+        assert not mismatched["uncertain_ids"]
+        by_kind = {g["kind"]: g for g in mismatched["groups"]}
+        assert by_kind["process"]["evidence_ids"] == ["E1.S1"] and by_kind["process"]["standard_cause_id"] == "SC_TEST"
+        assert by_kind["review"]["evidence_ids"] == ["E1.S2"] and "standard_cause_id" not in by_kind["review"]
+        assert group["manifestation"] in by_kind["review"]["manifestations"][0]["description"]
+        from backend.class_analysis import cause_merge_request, merged_cause_payload, resolve_merge_request
+        suggestion_source = {"question_id": "Q9", "reserve_causes": recalled, "evidence": source["evidence"]}
+        candidate = normalize_cause_result({"groups": [{**group, "reason": target_name}]}, suggestion_source)
+        assert candidate["groups"][0]["reason"] == standard["name"]
+        assert not {"standard_cause_id", "reserve_cause_id"} & candidate["groups"][0].keys()
+        first, second = "TEST-答案缺单位", "TEST-未标结果单位"
+        before = normalize_cause_result({"groups": [
+            {**group, "reason": first}, {**group, "reason": second, "evidence_ids": ["E1.S2"]},
+        ]}, suggestion_source)
+        request = cause_merge_request({"Q9": {"source": suggestion_source, "result": before}})
+        assert "备选" in request["prompt"] and standard["exclusions"] in request["prompt"]
+        assert "student_evidence" not in request["prompt"] and "evidence_ids" not in request["prompt"]
+        proposed = {"merges": [{"from": name, "to": standard["name"]} for name in (first, second)]}
+        accepted = resolve_merge_request(proposed, request)
+        assert accepted == {first: standard["name"]}
+        broad, formula = "完全平方展开漏掉交叉项", "完全平方展开(a-b)²漏掉-2ab项"
+        formula_request = {**request, "fresh": {broad: {"category": "计算与化简"}},
+                           "library": {formula: "计算与化简"}}
+        assert resolve_merge_request({"merges": [{"from": broad, "to": formula}]}, formula_request) == {}
+        merged = normalize_cause_result(merged_cause_payload(before, accepted), suggestion_source)
+        assert [g["evidence_ids"] for g in merged["groups"]] == [["E1.S1"], ["E1.S2"]]
+        assert all("reserve_cause_id" not in g for g in merged["groups"])
+        # 一条作废与独立扣分冲突，只将重叠部分转待核对，保留另一份作答。
+        confusing = {"evidence": [*source["evidence"], {"id": "E2"}]}
+        bad = {"kind": "response_state", "category": "未作答", "reason": "原作答全部作废",
+               "manifestation": "TEST-已作废", "evidence_ids": ["E1"]}
+        result = normalize_cause_result({"groups": [bad, {**group, "evidence_ids": ["E1.S1", "E2"]}]}, confusing)
+        assert result["review_issues"] == [{"type": "response_state_conflict", "evidence_ids": ["E1.S1"]}]
+        assert {g["kind"]: g["evidence_ids"] for g in result["groups"]} == {
+            "response_state": ["E1.S2"], "process": ["E2"], "review": ["E1.S1"]}
+        discarded = normalize_cause_result({"groups": [bad, {**group, "evidence_ids": ["E1"]}]}, confusing)
+        assert [(g["kind"], g["evidence_ids"]) for g in discarded["groups"]] == [("review", ["E1.S1", "E1.S2"])]
         split = normalize_cause_result({"groups": [group, {**group, "category": "过程与依据",
             "evidence_ids": ["E1.S2"]}]}, source)
         assert len(split["groups"]) == 2 and "standard_cause_id" not in split["groups"][1]
@@ -1053,11 +1127,343 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         assert job.status == "succeeded"
         assert job.result["causes"]["saved_question_ids"] == []
         assert job.result["personal_reports"]["generated"] == 2
-        assert calls == ["theme", "personal", "personal"]
+        assert calls == ["personal", "personal", "theme"]
+        assert job.result["causes"]["themes"]["pending"] == 2
         saved = causes.load(sid)
         assert {qid: entry["result"] for qid, entry in saved["cause_analysis"]["questions"].items()} == saved_bodies
         assert sorted(qid for qid, entry in saved["error_records"].items() if entry["records"]) == ["Q1", "Q2"]
+        report_results__check_teaching_vocabulary()
+        report_results__check_teaching_recovery(tmp_path, monkeypatch)
         report_results__check_classroom(api_report_jobs_personal_api, tmp_path, monkeypatch, question_bank_database)
+
+
+def report_results__check_teaching_vocabulary():
+    from dataclasses import replace
+    from backend.teaching_causes import BATCH_SIZE, MAX_PROMPT, Observation, request, resolve
+
+    calc, process, method = "计算与化简", "过程与依据", "方法与思路"
+    roots = [
+        (calc, "根式乘法把被开方数相加", "把两个根式相乘时将根号里的数相加。",
+         "root_product", "根式乘法错误", "根式除法错误"),
+        (calc, "根式除法把相除写成相乘", "把两个根式的商处理成了积。",
+         "root_quotient", "根式除法错误", "分母有理化错误"),
+        (calc, "异类根式直接相加", "化简后根号下仍不同，却把系数相加。",
+         "unlike_roots", "异类根式误合并", "同类根式合并错误"),
+        (calc, "完全平方交叉项符号处理错误", "含根式的完全平方展开时把交叉项变号。",
+         "square", "完全平方展开错误", "回代求值错误"),
+        (process, "分母有理化做到一半未完成", "已开始同乘，分母仍有根号。",
+         "finish_rationalize", "分母有理化未完成", "分母有理化过程缺失"),
+        (process, "省略了分母有理化过程", "已写出正确结果，未给同乘因子。",
+         "show_rationalize", "分母有理化过程缺失", "分母有理化未完成"),
+        (process, "根式化简停在中间式", "已提取因子但没有继续合并同类根式。",
+         "finish_roots", "根式化简未完成", "根式化简过程缺失"),
+    ]
+    proof = [
+        (process, "用勾股定理前未证明垂直", "先写了勾股关系，未交代为何是直角。",
+         "right_angle", "直角条件缺少依据", "几何证明过程缺失"),
+        (process, "几何证明中断，未推出结论", "已经推到一组角相等，卷面未再推进。",
+         "finish_proof", "几何证明未完成", "几何证明过程缺失"),
+        (process, "只写结论，几何证明过程缺失", "结论已给出，证明显著跳步。",
+         "show_proof", "几何证明过程缺失", "几何证明未完成"),
+    ]
+    application = [
+        (method, "数量约束把至多写成至少", "限制条件本应给出上界，列式方向写反。",
+         "model_limit", "数量约束列式错误", "数量关系列式错误"),
+        (process, "数量关系列式未完成", "只定义未知量，尚未得到所需的等量关系。",
+         "finish_model", "数量关系列式未完成", "数量模型求解未完成"),
+        (process, "列方程后求解中断", "已得到可解的费用等式，尚未算出所求数量。",
+         "finish_model_solution", "数量模型求解未完成", "数量关系列式未完成"),
+        (process, "方案选择缺少比较依据", "已经选定其中一种方案，未说明比较的量和条件。",
+         "compare_basis", "方案选择缺少比较依据", "方案比较未完成"),
+    ]
+    mixed = []
+    for qtype, cases, unrelated in [
+        ("二次根式混合运算", roots, "数量约束列式错误"),
+        ("直角三角形证明", proof, "分母有理化未完成"),
+        ("应用题方案比较", application, "消元操作错误"),
+    ]:
+        items = [Observation(f"Q{i}", category, reason, "calculation", {}, primary_type=qtype,
+                             examples=[example])
+                 for i, (category, reason, example, *_) in enumerate(cases)]
+        prompt, _, inputs, refs = request(items, [])
+        included = {title for _, title, _ in json.loads(prompt.splitlines()[-1])["teaching"]}
+        assert unrelated not in included
+        assert {case[4] for case in cases} <= included
+
+        def reply(titles):
+            return {"assignments": [dict(id=code, theme=title, relation="theme_only", links=[])
+                                    for code, title in zip(inputs, titles)]}
+
+        resolved = resolve(reply(case[4] for case in cases), inputs, refs)
+        assert {key: row["teaching_id"] for key, row in resolved.items()} == {
+            item.key: case[3] for item, case in zip(items, cases)}
+        assert not resolve(reply(case[5] for case in cases), inputs, refs)
+        mixed.extend(items)
+
+    # 长表现和历史参照仍有空间，混合题型的词表也受请求字数上限约束。
+    batch = [replace(mixed[i % len(mixed)], qid=f"QB{i}", examples=["合成表现" * 30])
+             for i in range(BATCH_SIZE)]
+    library = [(replace(row, qid=f"QH{i}", reason=f"相近{row.reason}示例{i}"), {})
+               for i, row in enumerate(batch)]
+    prompt, _, _, refs = request(batch, library)
+    payload = json.loads(prompt.splitlines()[-1])
+    assert len(payload["patterns"]) == BATCH_SIZE and refs
+    assert 2 < len(json.dumps(payload["teaching"], ensure_ascii=False, separators=(",", ":"))) <= 700
+    assert 0 < len(payload["teaching"]) <= 12 and len(prompt) <= MAX_PROMPT
+
+
+def report_results__check_teaching_recovery(root, monkeypatch):
+    from types import SimpleNamespace
+    from backend.cause_themes import (
+        build_cause_overview, classify_cause_themes, set_cause_theme, teaching_mapping, theme_plan,
+    )
+    from backend.class_analysis import ClassAnalysisStateStore
+    from backend.teaching_causes import (
+        BATCH_SIZE, MAX_PROMPT, batches, observations, pending, request, resolve,
+    )
+
+    reports = root / "TEST-teaching"
+    store = ClassAnalysisStateStore(reports)
+    sessions = [{"id": sid, "curriculum_volume_id": "TEST", "created_at": str(sid)} for sid in (1, 2)]
+    db = SimpleNamespace(sessions=SimpleNamespace(list_grading_sessions=lambda: sessions))
+    cat = "计算与化简"
+    names = ["消元前配系数选错倍数", "消元前方程倍乘漏项", "两式相减时符号处理错误"]
+
+    def make(qids):
+        records, questions = {}, {}
+        for i in qids:
+            name = names[i % len(names)]
+            qid = f"Q{i}"
+            group = dict(category=cat, kind="error", reason=name)
+            questions[qid] = {"result": {"groups": [group]}, "input": {
+                "evidence": [{"student_answer": "TEST-private"}], "rubric": {"question_type": "calculation"}}}
+            records[qid] = {"records": [
+                dict(student_id=sid, student_name="TEST-private", step_id="S1", pattern=name,
+                     category=cat, kind="error", manifestation=f"TEST-表现{i}", score=0)
+                for sid in ([11, 12] if i == 0 else [11])]}
+        return {"cause_analysis": {"questions": questions}, "error_records": records}
+
+    store.save(1, **make([0]), cause_themes={"patterns": {
+        names[0]: {"category": cat, "source": "teacher", "theme": "消元操作错误"}}})
+    original = make(range(BATCH_SIZE + 2))
+    store.save(2, **original)
+    before = store._path(1).read_bytes()
+    sent = []
+
+    class TeachingModel:
+        def json_from_text(self, prompt, **opts):
+            assert "TEST-private" not in prompt and "student_id" not in prompt and "score" not in prompt
+            assert len(prompt) <= MAX_PROMPT and opts["response_format"]["strict"]
+            data = json.loads(prompt.splitlines()[-1])
+            assert any(ref["theme"] == "消元操作错误" for ref in data["references"])
+            sent.append(len(data["patterns"]))
+            if len(sent) == 2:
+                raise TimeoutError("TEST-temporary")
+            return {"assignments": [dict(id=r["id"], theme="消元操作错误", relation="distinct", links=[])
+                                    for r in data["patterns"]]}
+
+    def classify():
+        return classify_cause_themes(store=store, repositories=db, session_id=2, client=TeachingModel())
+
+    assert classify()["status"] == "partial"
+    assert len(store.load(2)["cause_themes"]["groups"]) == BATCH_SIZE
+    assert classify()["classified"] == 2 and classify()["status"] == "skipped"
+    assert sent == [BATCH_SIZE, 2, 2] and store._path(1).read_bytes() == before
+    state = store.load(2)
+    assert state["cause_analysis"] == original["cause_analysis"] and state["error_records"] == original["error_records"]
+    assert {row["teaching_id"] for row in state["cause_themes"]["groups"].values()} == {"eliminate"}
+    assert not pending(state, observations(state))
+    assert not theme_plan(state, pending_question_ids=[], manual=False, configured=True, data=None,
+                          repositories=db, session_id=2, regenerate_existing=False)["call_count"]
+    with monkeypatch.context() as view:
+        pupils = [SimpleNamespace(student_id=i, class_name="TEST", student_name=f"TEST-{i}", records=[])
+                  for i in (11, 12)]
+        view.setattr("backend.session_analysis.assemble_session_analysis",
+                     lambda *_a, **_k: SimpleNamespace(students=pupils))
+        view.setattr("backend.session_analysis.split_session_analysis_by_class", lambda *_: {})
+        view.setattr("backend.class_analysis._index_saved_error_records", lambda *_: {})
+        view.setattr("backend.class_analysis.student_error_map", lambda _state, student, *_a, **_k: {
+            q: [r for r in rows["records"] if r["student_id"] == student.student_id]
+            for q, rows in original["error_records"].items()})
+        view.setattr("backend.class_analysis.session_error_records",
+                     lambda *_a, **_k: {11: {"Q0": original["error_records"]["Q0"]["records"][:1]}})
+        topic, = build_cause_overview(db, 2, reports, None)["categories"][0]["themes"]
+        assert (topic["student_count"], topic["within_count"], topic["earlier_count"]) == (2, 1, 1)
+        assert len(topic["manifestations"]) == 3
+        first = next(m for m in topic["manifestations"] if m["reason"] == names[0])
+        assert first["questions"][0]["examples"] == [{"description": "TEST-表现0", "student_ids": [11, 12]}]
+    state["error_records"]["Q0"]["records"][0]["manifestation"] = "TEST-更正"
+    store.save(2, error_records=state["error_records"])
+    todo = pending(state, observations(state))
+    assert len(todo) == 1
+    _, _, inputs, refs = request(todo, [])
+    row = {"id": "P0", "theme": "消元操作错误", "relation": "distinct", "links": []}
+    assert not resolve({"assignments": [row, row]}, inputs, refs)
+    for title in ("", "计算错误", "回代求值错误", "消元过程书写不完整"):
+        assert not resolve({"assignments": [{**row, "theme": title}]}, inputs, refs)
+    # 题型分批，数学操作只用作检索提示。混合根式的乘法公式仍归入展开错误。
+    sample = make([0, 1, 2])
+    matched = list(observations(sample, primary_types={"Q0": "甲", "Q1": "乙", "Q2": "甲"}).values())
+    assert sorted(sorted(v.qid for v in group) for group in batches(matched)) == [["Q0", "Q2"], ["Q1"]]
+    for reason, title in [("有理化变形后两式不再等价", "分母有理化错误"),
+                          ("完全平方交叉项误写成根式之和", "完全平方展开错误")]:
+        case = make([0])
+        case["cause_analysis"]["questions"]["Q0"]["result"]["groups"][0]["reason"] = reason
+        case["error_records"]["Q0"]["records"][0]["pattern"] = reason
+        item, = observations(case).values()
+        assert resolve({"assignments": [{**row, "theme": title}]}, {"P0": item}, {})[item.key]["teaching_id"]
+    item, ref = matched[:2]
+    select = {"H0": (ref, {"theme": row["theme"]})}
+    def suggest(target="H0"):
+        link = {"target": target, "positions": ["1"], "new_detail": ""}
+        suggestion = {**row, "relation": "equivalent", "links": [link]}
+        return resolve({"assignments": [suggestion]}, {"P0": item}, select)[item.key]
+    assert "detail" not in suggest()  # 配错倍数与倍乘漏项可以一起讲，不可互换。
+    ref.reason = "消元前配系数的倍数选择错误"
+    assert suggest()["detail"] == ref.reason
+    item.reason = "消元求解结果错误"
+    assert "detail" not in suggest()
+    assert "detail" not in suggest("H9")
+    item.reason, ref.reason = "抄写题设数值时出错", "将本问用量抄成前问用量"
+    assert "detail" not in suggest()
+    item.reason, ref.reason = "最终结果无法从算式推出", "合并同类项出错"
+    assert "detail" not in suggest()
+    item.reason = "第一式乘倍数后右端仍为原常数"
+    item.primary_type = "解二元一次方程组"
+    item.operation = "方程组"
+    item.examples = ["方程左边乘倍数，右边未同时乘"]
+    item.example_scopes = {item.examples[0]: {("S1", ())}}
+    item.allowed_steps = {"SC_MULTIPLY": {"S1"}}
+    ref.reason, ref.operation = "消元前方程倍乘漏项", "方程组"
+    ref.group = {"standard_cause_id": "SC_MULTIPLY"}
+    ref.term = {"id": "SC_MULTIPLY", "name": ref.reason}
+    assert suggest()["suggested_term_id"] == "SC_MULTIPLY"
+    item.examples = ["去分母时右边未同时乘"]
+    item.example_scopes = {item.examples[0]: {("S1", ())}}
+    assert "detail" not in suggest()
+    report_results__check_detail_links(store, db, make, monkeypatch, reports)
+    from backend.cause_themes import _commit_batch
+    late = resolve({"assignments": [row]}, inputs, refs)
+    set_cause_theme(store, 2, names[0], "教师指定教学主题")
+    assert not _commit_batch(store, 2, todo, late)
+    assert classify()["status"] == "skipped"
+    assert teaching_mapping(store.load(2))[("Q0", cat, names[0])]["theme"] == "教师指定教学主题"
+
+
+def report_results__check_detail_links(store, db, make, monkeypatch, reports):
+    from backend.cause_equivalence import attach_terms, detail_for
+    from backend.cause_themes import _commit_batch, build_cause_overview, teaching_mapping
+    from backend.teaching_causes import observations, request, resolve
+    from backend.llm.structured_output import parse_strict_json, response_validator
+    from types import SimpleNamespace
+
+    cat, title = "计算与化简", "完全平方展开错误"
+    source = make([0])
+    original = "完全平方展开漏交叉项或符号错"
+    group = source["cause_analysis"]["questions"]["Q0"]["result"]["groups"][0]
+    group["reason"] = original
+    records = source["error_records"]["Q0"]["records"]
+    examples = ["完全平方漏交叉项", "完全平方展开交叉项符号错误", "漏写交叉项",
+                "完全平方展开中间项漏项", "完全平方展开系数写错"]
+    records[:] = [{**records[0], "pattern": original, "student_id": sid, "manifestation": text,
+                   "step_id": "S1" if i != 2 else "S2"}
+                  for i, (sid, text) in enumerate(zip((11, 12, 13, 11, 14), examples))]
+    entry = source["cause_analysis"]["questions"]["Q0"]
+    entry["input"]["standard_causes"] = [{"id": "SC_MISS", "step_ids": ["S1"]}]
+    entry["input"]["reserve_causes"] = [{"id": "SC_SIGN", "step_ids": ["S1"]}]
+    current, = observations(source).values()
+    terms, library = {}, []
+    for i, (code, reason) in enumerate([("SC_MISS", "完全平方漏交叉项"), ("SC_SIGN", "完全平方交叉项符号错")]):
+        saved = make([i])
+        old = saved["cause_analysis"]["questions"][f"Q{i}"]["result"]["groups"][0]
+        term = dict(id=code, name=reason, category=cat, definition="TEST-适用条件", exclusions="TEST-排除")
+        old["reason"] = reason
+        if not i:
+            terms[code] = term
+            old["standard_cause_id"] = code
+        else:
+            old.update(reserve_cause_id=code, reserve_term=term)
+        for r in saved["error_records"][f"Q{i}"]["records"]:
+            r.update(pattern=reason, manifestation=reason + "的具体表现")
+        ref, = observations(saved).values()
+        attach_terms([ref], terms)
+        library.append((ref, {"theme": title}))
+    prompt, fmt, inputs, selected = request([current], library)
+    assert all(x in prompt for x in examples) and "TEST-适用条件" in prompt
+    targets = {v.group.get("standard_cause_id") or v.group.get("reserve_cause_id"): k
+               for k, (v, _) in selected.items()}
+    def link(code, *ids, new=""):
+        return {"target": targets.get(code, code), "positions": list(ids), "new_detail": new}
+    def apply(links, relation="partial"):
+        payload = {"assignments": [{"id": "P0", "theme": title, "relation": relation, "links": links}]}
+        validator = response_validator({"text": {"format": fmt}})
+        receipt = parse_strict_json(json.dumps(payload), validator)
+        return resolve(receipt, inputs, selected)[current.key]
+    miss = link("SC_MISS", "1", "4")
+    sign = link("SC_SIGN", "2")
+    result = apply([miss, sign, link("", "5", new="完全平方交叉项系数错误")])
+    assert result["relation"] == "partial" and "detail" not in result
+    assert [detail_for(result, x) for x in examples] == [
+        "完全平方漏交叉项", "完全平方交叉项符号错", None, "完全平方漏交叉项", "完全平方交叉项系数错误"]
+    assert {v["kind"] for v in result["variants"].values()} == {"standard", "reserve", "candidate"}
+    for malformed in ([miss, link("SC_SIGN", "1")], [link("SC_MISS", "3")], [link("H99", "2")],
+                      [link("SC_MISS", "2")], [link("SC_MISS", "99")]):
+        assert "variants" not in apply(malformed)
+    assert "detail" not in apply([miss], "equivalent")
+    for flag in ("teacher_edited", "catalog_rejected", "standard_cause_id", "reserve_cause_id"):
+        group[flag] = True
+        assert "variants" not in apply([miss])
+        group.pop(flag)
+    current.disputed.add(examples[0])
+    safe = apply([miss])
+    assert not detail_for(safe, examples[0]) and detail_for(safe, examples[3]) == "完全平方漏交叉项"
+    current.disputed.clear()
+    assert "variants" not in apply([link("", "2", new="消元步骤未完成")])
+    assert "variants" not in apply([link("", "3", new="完全平方漏交叉项")])
+    assert "variants" not in apply([link("", "1", new="完全平方展开漏写交叉项")])
+    # 已有五种不同表述也可整组复用，前提是每条都符合该词的适用步骤。
+    from dataclasses import replace
+    many = [f"完全平方漏交叉项的合成表现{i}" for i in range(5)]
+    old = current
+    current = inputs["P0"] = replace(old, examples=many, reason="完全平方展开遗漏交叉项",
+        example_scopes={x: {("S1", ())} for x in many})
+    full = link("SC_MISS", "1", "2", "3", "4", "5")
+    assert apply([full], "equivalent")["suggested_term_id"] == "SC_MISS"
+    assert "variants" not in apply([full])
+    current.example_scopes[many[4]] = {("S2", ())}
+    assert "detail" not in apply([full], "equivalent")
+    # 已绑定组即便收到错误改名建议，仍可作同批目标。其余互指不落地。
+    current.example_scopes[many[4]] = {("S1", ())}
+    peer = selected[targets["SC_MISS"]][0]
+    both = {"assignments": [
+        dict(id="P0", theme=title, relation="equivalent", links=[{**full, "target": "P1"}]),
+        dict(id="P1", theme=title, relation="equivalent", links=[link("P0", "1")])]}
+    pair = {"P0": current, "P1": peer}
+    merged = resolve(both, pair, {})
+    assert merged[current.key]["suggested_term_id"] == "SC_MISS" and "detail" not in merged[peer.key]
+    pair["P1"] = replace(peer, group={})
+    assert all("detail" not in v for v in resolve(both, pair, {}).values())
+    current = inputs["P0"] = old
+    store.save(3, **source)
+    _commit_batch(store, 3, [current], {current.key: result})
+    after = store.load(3)
+    assert after["error_records"] == source["error_records"] and after["cause_analysis"] == source["cause_analysis"]
+    assert teaching_mapping(after)["Q0", cat, original]["variants"] == result["variants"]
+    with monkeypatch.context() as view:
+        pupils = [SimpleNamespace(student_id=i, class_name="TEST", student_name=f"TEST-{i}", records=[])
+                  for i in (11, 12, 13, 14)]
+        view.setattr("backend.session_analysis.assemble_session_analysis",
+                     lambda *_a, **_k: SimpleNamespace(students=pupils))
+        view.setattr("backend.session_analysis.split_session_analysis_by_class", lambda *_: {})
+        view.setattr("backend.class_analysis._index_saved_error_records", lambda *_: {})
+        view.setattr("backend.class_analysis.student_error_map", lambda _state, student, *_a, **_k: {
+            "Q0": [r for r in records if r["student_id"] == student.student_id]})
+        topic, = build_cause_overview(db, 3, reports, None)["categories"][0]["themes"]
+        assert topic["student_count"] == 4
+        details = {d["reason"]: d["questions"][0] for d in topic["manifestations"]}
+        assert len(details) == 4 and details[original]["student_ids"] == [13]
+        assert details["完全平方漏交叉项"]["student_ids"] == [11]
+        assert len(details["完全平方漏交叉项"]["examples"]) == 2
 
 
 def report_results__check_classroom(api, root, monkeypatch, question_bank_database):

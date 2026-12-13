@@ -42,15 +42,14 @@ def _default_tool_checker(key: str) -> bool:
         bundled = Path(__file__).resolve().parents[2] / "runtime" / "tectonic" / "tectonic.exe"
         return bundled.is_file() or shutil.which("tectonic") is not None
     if key == "libreoffice":
+        commands = ("soffice", "libreoffice")
         candidates = (
-            shutil.which("soffice"),
-            shutil.which("libreoffice"),
             r"C:\Program Files\LibreOffice\program\soffice.exe",
             r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
         )
     elif key == "microsoft_word":
+        commands = ("WINWORD.EXE",)
         candidates = (
-            shutil.which("WINWORD.EXE"),
             Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
             / "Microsoft Office"
             / "root"
@@ -64,7 +63,9 @@ def _default_tool_checker(key: str) -> bool:
         )
     else:
         return False
-    return any(candidate and Path(candidate).is_file() for candidate in candidates)
+    if any(Path(candidate).is_file() for candidate in candidates):
+        return True
+    return any((found := shutil.which(command)) and Path(found).is_file() for command in commands)
 
 
 class OpsSelfCheckService:
@@ -162,28 +163,23 @@ class OpsSelfCheckService:
                 )
             )
         try:
-            database_backups = list(self.paths.backups_dir.glob("*.db"))
-        except OSError:
-            database_backups = []
-        for backup in database_backups:
-            try:
-                stat = backup.stat()
-            except OSError:
-                continue
-            candidates.append(
-                (
-                    stat.st_mtime,
-                    {
+            with os.scandir(self.paths.backups_dir) as entries:
+                for backup in entries:
+                    if not os.path.normcase(backup.name).endswith(".db"):
+                        continue
+                    try:
+                        stat = backup.stat()
+                    except OSError:
+                        continue
+                    candidates.append((stat.st_mtime, {
                         "kind": "database",
                         "filename": backup.name,
-                        "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(
-                            timespec="seconds"
-                        ),
+                        "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
                         "reason": "database_automatic",
                         "size_bytes": max(0, int(stat.st_size)),
-                    },
-                )
-            )
+                    }))
+        except OSError:
+            pass
         candidates.sort(key=lambda entry: (-entry[0], entry[1]["filename"]))
         items = [item for _mtime, item in candidates[:bounded_limit]]
         return {"items": items, "returned": len(items), "limit": bounded_limit}

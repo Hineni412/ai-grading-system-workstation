@@ -7,6 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from backend.document_parsing.calculation_section import (
+    calculation_decimals, calculation_lines, calculation_sections, calculation_total, word_question_order,
+)
 from backend.document_parsing.question_blocks import (
     _question_type_hints_from_section_headings,
     apply_printed_section_score,
@@ -17,7 +20,9 @@ from backend.document_parsing.question_blocks import (
     parse_rich_question_blocks,
 )
 from question_bank.parsers.paper_markup import rich_blocks_plain_text
-from question_bank.parsers.paper_numbering import IMAGE_MARKER, question_number_key, split_answer_text
+from question_bank.parsers.paper_numbering import (
+    IMAGE_MARKER, MAIN_QUESTION_MARKER, PAREN_QUESTION_MARKER, boundary_text, question_number_key, split_answer_text,
+)
 from question_bank.parsers.word_rich_content import split_word_question_paragraphs
 from question_bank.parsers.type_detector import (
     RepeatedQuestionNumberError,
@@ -114,6 +119,41 @@ def separate_docx_answer_blocks(file_bytes, paper_blocks, *, asset_root, write_c
     return result
 
 
+def _number_calculations(paragraphs):
+    lines = [boundary_text(str(p.get("text") or "")) for p in paragraphs]
+    groups = calculation_sections(lines)
+    if not groups:
+        return paragraphs, {}, {}
+    order = word_question_order(lines, groups)
+    scores, shifted = {}, {}
+    result = list(paragraphs)
+    for i in calculation_decimals(lines):
+        # The rich Word reader already treats nested list levels as part of a stem.
+        result[i] = {**paragraphs[i], "numbering_level": 1}
+    for i, (number, printed) in order.items():
+        text = paragraphs[i]["text"]
+        if printed is None:
+            labels = []
+            for part in groups[i]:
+                for line in calculation_lines(lines[part]):
+                    if label := PAREN_QUESTION_MARKER.match(line):
+                        labels.append(int(label["number"]))
+                result[part] = {**paragraphs[part], "text": "\n".join(calculation_lines(paragraphs[part]["text"]))}
+            scores[str(number)] = (calculation_total(lines[i], len(labels))
+                                   if labels == list(range(1, len(labels)+1)) else None)
+            text = f"{number}. {text}"
+        elif printed != number:
+            shifted[str(number)] = printed
+            marker = MAIN_QUESTION_MARKER.match(text)
+            if not marker:
+                raise RepeatedQuestionNumberError("请核对计算题后的 Word 题号。")
+            text = text[:marker.start("number")] + str(number) + text[marker.end("number"):]
+        else:
+            continue
+        result[i] = {**paragraphs[i], "text": text}
+    return result, scores, shifted
+
+
 def parse_docx_question_blocks(
     file_bytes: bytes,
     *,
@@ -154,11 +194,18 @@ def parse_docx_question_blocks(
         text = extract_docx_text(file_bytes)
         if document_text_out is not None:
             document_text_out.append(text)
+    paragraphs, totals, shifted = _number_calculations([{"text": line} for line in text.splitlines()])
+    text = "\n".join(p["text"] for p in paragraphs)
     blocks = parse_plain_question_blocks(text, source_only=True)
     section_scores: dict[str, str] = {}
     _question_type_hints_from_section_headings(text, section_scores=section_scores)
     for block in blocks:
-        apply_printed_section_score(block, section_scores.get(block["question_id"][1:], ""))
+        number = block["question_id"][1:]
+        if number in shifted:
+            block["renumbered_from"] = shifted[number]
+        if totals.get(number, "") is None:
+            block.setdefault("material_issues", []).append(f"第 {number} 题计算题的小问编号不连续，请核对原卷。")
+        apply_printed_section_score(block, totals.get(number, section_scores.get(number, "")))
     if blocks and file_bytes.startswith(b"PK\x03\x04"):
         # A plain paragraph reader cannot prove that Word's equations and pictures survived.
         import zipfile
@@ -220,9 +267,8 @@ def _extract_rich_question_blocks(
         document_text_out.append(rich_blocks_plain_text(extracted.rich_paragraphs))
     question_text, _ = split_answer_text(extracted.text)
     validate_section_numbering(question_text)
-    normalized_paragraphs, ambiguous_assets = partition_ambiguous_floating_images(
-        split_word_question_paragraphs(extracted.rich_paragraphs)
-    )
+    paragraphs, totals, shifted = _number_calculations(split_word_question_paragraphs(extracted.rich_paragraphs))
+    normalized_paragraphs, ambiguous_assets = partition_ambiguous_floating_images(paragraphs)
     content = map_rich_content_by_number(
         normalized_paragraphs,
         source_file=str(source_path),
@@ -231,6 +277,8 @@ def _extract_rich_question_blocks(
     answer_map = content.get("answer") if isinstance(content, dict) else {}
     if not isinstance(question_map, dict) or not question_map:
         return None
+    if shifted and answer_map and set(answer_map) != set(question_map):
+        raise RepeatedQuestionNumberError("计算题后重新编号，答案与大题未能逐题对应。")
 
     def numeric_key(value: str) -> int:
         try:
@@ -240,8 +288,10 @@ def _extract_rich_question_blocks(
 
     section_scores: dict[str, str] = {}
     section_hints = _question_type_hints_from_section_headings(
-        rich_blocks_plain_text(extracted.rich_paragraphs), section_scores=section_scores,
+        rich_blocks_plain_text(paragraphs), section_scores=section_scores,
     )
+    section_hints.update({n: "calculation" for n in totals})
+    section_scores.update(totals)
     blocks: list[dict[str, Any]] = []
     for number_key in sorted(question_map, key=numeric_key):
         number = numeric_key(number_key)
@@ -257,6 +307,8 @@ def _extract_rich_question_blocks(
         )
         if block:
             block["printed_question_number"] = number_key
+            if number_key in shifted:
+                block["renumbered_from"] = shifted[number_key]
             notes = [p["placement_note"] for p in question_map[number_key] if p.get("placement_note")]
             if notes:
                 block["placement_notes"] = notes
@@ -267,6 +319,8 @@ def _extract_rich_question_blocks(
                 from question_bank.services.rich_content_service import strip_leading_question_number
                 block["question_blocks"] = strip_leading_question_number(question_map[number_key], number_key)
                 block["answer_blocks"] = strip_leading_question_number(source_answers, str(number))
+            if totals.get(number_key, "") is None:
+                block.setdefault("material_issues", []).append(f"第 {number} 题计算题的小问编号不连续，请核对原卷。")
             apply_printed_section_score(block, section_scores.get(str(number), ""))
             warnings: list[str] = [str(warning) for p in [*(question_map.get(number_key) or []), *source_answers] for warning in p.get("parse_warnings", [])]
             question_parts = subq_mark_labels(block.get("question_text", ""))

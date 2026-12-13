@@ -12,6 +12,7 @@ export function useQuestionCardActions() {
 
   async function toggleBasket(questionId: number): Promise<void> {
     if (assembly.loadState === 'idle') await assembly.load()
+    if (assembly.loadState === 'loading' || assembly.loadState === 'error') return
     if (isInBasket(questionId)) await assembly.removeQuestion(questionId)
     else await assembly.addQuestions([questionId])
   }

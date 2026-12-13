@@ -809,22 +809,62 @@ def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(
             "UPDATE session_results SET raw_json=?",
             (json.dumps({"grading_completeness": {"status": "complete"}}),),
         )
+    # Warm the public reads before confirmation. No view may retain the old
+    # effective score or remove the other student's pending item afterwards.
+    base = f"/api/sessions/{session_id}"
+    queue = client.get(f"{base}/review/questions/Q1/items").json()
+    assert queue["total"] == 2
+    assert client.get(f"{base}/results-center").json()["summary"]["needs_review_item_count"] == 2
+    overview = client.get(f"{base}/results-center?include_items=false").json()
+    assert overview["summary"]["needs_review_item_count"] == 2
+    assert all(not student["items"] for student in overview["students"])
+    analysis = client.get(f"{base}/analysis/questions/Q1/students").json()["items"]
+    assert next(row for row in analysis if row["detail_id"] == detail_id)["score_awarded"] == 8
+    # Reject the entire batch if a later detail belongs to another result,
+    # is outside SQLite's integer range, or occurs twice.
+    first = {"result_id": result_id, "detail_id": detail_id, "score_awarded": 3}
+    other_id = next(item["detail_id"] for item in queue["items"] if item["result_id"] != result_id)
+    for invalid_id, expected in ((other_id, 404), (2**64, 404), (detail_id, 422)):
+        rejected = client.post(
+            f"{base}/review/questions/Q1/confirm",
+            json={"items": [first, {**first, "detail_id": invalid_id}]},
+        )
+        assert rejected.status_code == expected
+        assert dual_track_ai_scores__detail_by_question(db, result_id)["Q1"]["score_awarded"] == 8
     response = client.post(
         f"/api/sessions/{session_id}/review/questions/Q1/confirm",
-        json={
-            "items": [
-                {
-                    "result_id": result_id,
-                    "detail_id": detail_id,
-                    "score_awarded": 3,
-                }
-            ]
-        },
+        json={"items": [first]},
     )
     assert response.status_code == 200
     assert dual_track_ai_scores__detail_by_question(db, result_id)["Q1"]["score_awarded"] == 3
+    pending = client.get(f"{base}/review/questions/Q1/items").json()["items"]
+    assert len(pending) == 1 and pending[0]["detail_id"] != detail_id
+    snapshot = client.get(f"{base}/results-center").json()
+    assert snapshot["summary"]["needs_review_item_count"] == 1
+    overview = client.get(f"{base}/results-center?include_items=false").json()
+    assert overview == {**snapshot, "students": [{**student, "items": []} for student in snapshot["students"]]}
+    assert next(item for student in snapshot["students"] for item in student["items"]
+                if item["detail_id"] == detail_id)["score_awarded"] == 3
+    analysis = client.get(f"{base}/analysis/questions/Q1/students").json()["items"]
+    updated = next(row for row in analysis if row["detail_id"] == detail_id)
+    assert updated["score_awarded"] == 3 and updated["needs_review"] is False
     assert launched == []
     assert submitted == []
+
+    # A legacy file without complete version triggers uses commit monitoring.
+    # Reopening its monitor must never make the old public final score current.
+    from integration import data_generation
+    monkeypatch.setattr(data_generation, "live_results_token", lambda _path: None)
+    monkeypatch.setattr(data_generation, "_MONITOR_LIMIT", 1)
+    other = tmp_path / "unopened.db"
+    data_generation.commit_generation(other)
+    assert client.get(f"{base}/results-center").json() == snapshot
+    data_generation.commit_generation(other)
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE session_details SET score_awarded=2 WHERE id=?", (detail_id,))
+    refreshed = client.get(f"{base}/results-center").json()
+    assert next(item for student in refreshed["students"] for item in student["items"]
+                if item["detail_id"] == detail_id)["score_awarded"] == 2
 
 
 def test_confirm_already_final_item_does_not_trigger_pipeline(
@@ -1376,6 +1416,31 @@ def test_second_result_detail_failure_rolls_back_entire_review_batch(
 
     assert manual_review_atomic__review_state(db, ids) == before
 
+    # A skipped total (no SQLite error) must also roll back both detail edits.
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("DROP TRIGGER fail_second_review_update")
+        conn.execute(
+            f"""CREATE TRIGGER skip_second_total BEFORE UPDATE OF student_score ON session_results
+                WHEN OLD.id = {ids["second_result_id"]} BEGIN SELECT RAISE(IGNORE); END"""
+        )
+    adjustments = manual_review_atomic__adjustments(session_id, ids)
+    with pytest.raises(RuntimeError, match="Review result update affected"):
+        db.reviews.apply_session_review_adjustments(session_id, adjustments)
+    assert manual_review_atomic__review_state(db, ids) == before
+
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("DROP TRIGGER skip_second_total")
+        conn.execute(
+            "UPDATE session_results SET raw_json=? WHERE id=?",
+            (json.dumps({"combined_scores": {"group": {"score": 2.5}}}), ids["first_result_id"]),
+        )
+    assert db.reviews.apply_session_review_adjustments(session_id, adjustments) == {
+        "updated_details": 2, "updated_results": 2,
+    }
+    assert manual_review_atomic__review_state(db, ids)[1] == [
+        (ids["first_result_id"], 12.5), (ids["second_result_id"], 8.0),
+    ]
+
 
 @dataclass(frozen=True)
 class review_media_service_SeededMedia:
@@ -1642,6 +1707,9 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
         exams_root=seed.exams_dir, templates_root=seed.templates_dir,
         grading_db_path=seed.db.db_path))
     student_id = rows[0]["student_id"]
+    link_scope = dict(student_ids=[int(student_id)], session_ids=[seed.session_id], question_ids=("Q1",))
+    (link,) = seed.db.results.get_active_assessment_links(**link_scope)
+    assert (link["result_id"], link["detail_id"]) == (seed.result_id, seed.detail_id)
     with seed.db._connect() as conn:
         paper_id = conn.execute("SELECT paper_id FROM session_results WHERE id=?", (seed.result_id,)).fetchone()[0]
     locks = seed.db.reviews.list_teacher_score_locks(seed.session_id)
@@ -1649,12 +1717,14 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     assignment.unlink(seed.session_id, paper_id, int(student_id), revision)
     assert seed.db.reviews.list_teacher_score_locks(seed.session_id) == []
     assert seed.db.results.get_active_assessment_evidence(student_ids=[str(student_id)], session_ids=[seed.session_id]) == []
+    assert seed.db.results.get_active_assessment_links(**link_scope) == []
     retained = assignment.detail(seed.session_id, paper_id)
     assert retained["score"] == 6 and retained["items"][0]["teacher_final"] is True
     assignment.claim(seed.session_id, paper_id, int(student_id), retained["revision"])
     assert seed.db.reviews.list_teacher_score_locks(seed.session_id) == locks
     restored = seed.db.results.get_active_assessment_evidence(student_ids=[str(student_id)], session_ids=[seed.session_id])
     assert restored[0]["assessment_state"]["teacher_review"] == review
+    assert seed.db.results.get_active_assessment_links(**link_scope) == [link]
     with pytest.raises(ReviewRevisionConflictError):
         service.confirm(
             seed.session_id,

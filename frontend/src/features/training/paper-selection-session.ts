@@ -2,6 +2,7 @@ import { normalizeGraphQuery, type GraphQueryInput } from '../../api/graph-query
 import type { CurriculumVolume } from '../../api/question-bank'
 import { trainingSourceReferenceCount, type LossStepMatching, type TrainingQuestionSourceFilters, type TrainingReadDiagnosis } from '../../api/training'
 import { loadEvidenceScope, saveEvidenceScope } from '../evidence-scope/session'
+export { TRAINING_QUESTION_COUNT_MIN, TRAINING_QUESTION_COUNT_MAX, validPaperQuestionCount } from '../../api/paper-rules'
 
 const STORAGE_KEY = 'ai-grading:personalized-paper-selection:v1'
 const RULES_VERSION = 10
@@ -12,14 +13,6 @@ export interface PracticeRules {
   maxConsolidationQuestions: number | null; maxUnmeasuredQuestions: number | null
   lossStepMatching: LossStepMatching
   sourceFilters?: TrainingQuestionSourceFilters
-}
-export const TRAINING_QUESTION_COUNT_MIN = 4
-export const TRAINING_QUESTION_COUNT_MAX = 12
-
-export function validPaperQuestionCount(purpose: string, count: number): boolean {
-  return Number.isInteger(count) && (purpose === 'training'
-    ? count >= TRAINING_QUESTION_COUNT_MIN && count <= TRAINING_QUESTION_COUNT_MAX
-    : count >= 1)
 }
 
 type TrainingPreset = Pick<PracticeRules, 'questionCount' | 'difficultyMax' | 'maxWrittenQuestions' | 'maxUnmeasuredQuestions' | 'maxConsolidationQuestions'> & { label: string }

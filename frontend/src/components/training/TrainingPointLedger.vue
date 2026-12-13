@@ -6,9 +6,10 @@ import { Checkbox as TCheckbox, Option as TOption } from 'tdesign-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { PersonalizedPaperInstance, TrainingAssessmentPoint, TrainingAssessmentQuestion, TrainingPaperItemBlocks, TrainingPointState, TrainingScanBatch } from '../../api/training'
 import { trainingApi } from '../../api/training'
-import { vContentChange } from '../../lib/utils'
+import { vContentChange, vSelectInput } from '../../lib/utils'
 import { issueLabel, needsReview, pointKey, resultTotals, stateLabel, type ReturnRow } from '../../features/training/training-return'
 import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
@@ -27,15 +28,23 @@ const body = ref<HTMLElement | null>(null)
 const publishButton = ref<InstanceType<typeof AppButton> | null>(null)
 const feedbackTab = ref<HTMLButtonElement | null>(null)
 const frozenItems = ref<TrainingPaperItemBlocks[]>([])
-watch(() => props.paper?.paper_instance_id, async (id, _, onCleanup) => {
-  let current = true
-  onCleanup(() => { current = false })
+const frozenLoad = ref<'loading' | 'error' | 'idle'>('idle')
+const reloadItems = ref(0)
+watch([() => props.paper?.paper_instance_id, reloadItems], async ([id], _, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
   frozenItems.value = []
+  frozenLoad.value = 'idle'
   if (!id) return
+  frozenLoad.value = 'loading'
   try {
-    const { items } = await trainingApi.paperInstanceItems(id)
-    if (current) frozenItems.value = items
-  } catch { /* frozen stem unavailable; points still work */ }
+    const { items } = await trainingApi.paperInstanceItems(id, controller.signal)
+    if (controller.signal.aborted) return
+    frozenItems.value = items
+    frozenLoad.value = 'idle'
+  } catch {
+    if (!controller.signal.aborted) frozenLoad.value = 'error'
+  }
 }, { immediate: true })
 const itemBlocks = (q: TrainingAssessmentQuestion) =>
   frozenItems.value.find(item => item.task_item_code === q.task_item_code || item.item_order === q.item_order)
@@ -74,6 +83,11 @@ const recoverLabel = computed(() => assessment.value?.error_code === 'response_s
 const canRetry = computed(() => !recoverable.value && assessment.value?.questions.every(q => !q.review_points.some(p => p.candidate_state)))
 function key(q: TrainingAssessmentQuestion, p: TrainingAssessmentPoint) { return props.row.submission ? pointKey(props.row.submission, q, p) : '' }
 function pendingLabel(p: TrainingAssessmentPoint) { return manualRun.value ? '待判定' : p.candidate_state === 'unreadable' ? 'AI 无法辨认' : !p.candidate_state ? 'AI 未判定' : 'AI 拿不准' }
+function closeMenu(event: KeyboardEvent) {
+  const menu = event.currentTarget as HTMLDetailsElement
+  menu.open = false
+  menu.querySelector('summary')?.focus()
+}
 function focusPending() {
   const point = body.value?.querySelector<HTMLElement>('[data-pending="true"]')
   if (!point || !body.value) return
@@ -85,7 +99,7 @@ watch([() => props.row.id, showFeedback], async ([id, visible], previous) => {
   await nextTick()
   if (body.value) body.value.scrollTop = 0
   if (visible && id === previous?.[0]) feedbackTab.value?.focus({ preventScroll: true })
-  if (!visible) focusPending()
+  if (!visible && !document.activeElement?.closest('.return-queue,[role="dialog"]')) focusPending()
 }, { immediate: true })
 watch([() => props.row.id, () => assessment.value?.review_revision], async ([id, revision], [previousId, previousRevision]) => {
   if (id !== previousId || revision === previousRevision) return
@@ -170,7 +184,9 @@ defineExpose({ focusPending })
         <p v-if="assessment.action_message && assessment.status !== 'succeeded' && !showRequestActions" class="ledger-action">{{ assessment.action_message }}</p>
         <AppButton v-if="recoverable && row.stage !== 'failed'" variant="secondary" :disabled="editingDisabled" @click="emit('recover')">{{ recoverLabel }}</AppButton>
         <AppButton v-else-if="canRetry && ['failed', 'cancelled'].includes(assessment.status) && row.stage === 'review'" variant="secondary" :disabled="editingDisabled" @click="emit('assess', 'retry')">教师确认后重试一次（1 次请求）</AppButton>
-        <TrainingFeedbackSheet v-if="feedback && showFeedback" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
+        <StatePanel v-if="showReview && !showFeedback && frozenLoad === 'loading'" compact kind="loading" title="正在读取试卷题目" />
+        <StatePanel v-if="showReview && !showFeedback && frozenLoad === 'error'" compact kind="error" title="试卷题目暂时无法显示" retry-label="重新读取题目" @retry="reloadItems++" />
+        <TrainingFeedbackSheet v-if="feedback && showFeedback" :key="row.id" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
         <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span><AppButton variant="ghost" class="ledger-sheet-link" @click="emit('viewInSheet', q.item_order)">在答卷中查看</AppButton></header>
           <QuestionContentRenderer v-if="itemBlocks(q)?.question_blocks?.length" :blocks="itemBlocks(q)!.question_blocks" class="ledger-stem" />
           <QuestionAnswerPreview v-if="itemBlocks(q)?.answer_blocks?.length" :title="`第 ${q.item_order} 题 · 参考答案`"
@@ -190,9 +206,30 @@ defineExpose({ focusPending })
               </small>
               <span v-if="needsReview(p)" class="point-warning">{{ pendingLabel(p) }}</span>
             </div>
-            <div class="point-controls"><div class="app-segmented point-segments"><button v-for="state in states" :key="state" type="button" :data-final-state="state" :aria-label="`${p.content}：${stateLabel(state)}`" :aria-pressed="!needsReview(p) && p.state === state" :disabled="editingDisabled" @click="emit('lock', q, p, state)">{{ stateLabel(state) }}</button></div><small>{{ p.teacher_locked ? '教师已锁定' : 'AI' }}</small><details class="point-menu"><summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="判定点更多操作"><Ellipsis :size="16" aria-hidden="true" /></summary><div><AppButton variant="ghost" :disabled="editingDisabled" @click="emit('lock', q, p, 'uncertain')">标为不确定</AppButton><label>加备注<input class="app-input" :value="notes[key(q, p)] || ''" maxlength="500" :disabled="editingDisabled" @input="emit('note', key(q, p), ($event.target as HTMLInputElement).value)"></label></div></details></div>
+            <div class="point-controls">
+              <div class="app-segmented point-segments">
+                <button v-for="state in states" :key="state" type="button" :data-final-state="state"
+                  :aria-label="`${p.content}：${stateLabel(state)}`" :aria-pressed="!needsReview(p) && p.state === state"
+                  :disabled="editingDisabled" @click="emit('lock', q, p, state)">{{ stateLabel(state) }}</button>
+              </div>
+              <small>{{ p.teacher_locked ? '教师已锁定' : manualRun ? '人工判定' : 'AI' }}</small>
+              <small v-if="notes[key(q, p)]" role="status">备注未保存</small>
+              <details class="point-menu" @keydown.esc.stop.prevent="closeMenu">
+                <summary class="app-icon-button" data-variant="ghost" data-size="small" aria-label="判定点更多操作">
+                  <Ellipsis :size="16" aria-hidden="true" />
+                </summary>
+                <div>
+                  <AppButton variant="ghost" :disabled="editingDisabled" @click="emit('lock', q, p, 'uncertain')">标为不确定</AppButton>
+                  <label>加备注
+                    <input class="app-input" :value="notes[key(q, p)] || ''" maxlength="500" :disabled="editingDisabled"
+                      @input="emit('note', key(q, p), ($event.target as HTMLInputElement).value)">
+                    随本点下次判定修改保存
+                  </label>
+                </div>
+              </details>
+            </div>
             <label v-if="p.state === 'not_met'" class="point-impact">失分影响
-              <AppSelect :value="p.learning_impact || 'unknown'" :disabled="editingDisabled" aria-label="本点失分影响"
+              <AppSelect v-select-input :value="p.learning_impact || 'unknown'" :disabled="editingDisabled" aria-label="本点失分影响"
                 @change="emit('lock', q, { ...p, learning_impact: $event as 'local' | 'method' | 'unknown' }, 'not_met')">
                 <TOption value="local" label="局部失误" /><TOption value="method" label="方法问题" /><TOption value="unknown" label="暂不能确定" />
               </AppSelect>

@@ -5,6 +5,7 @@ import { knowledgeLeafLabel } from '../../api/question-bank'
 import { formatPercent } from '../../lib/format'
 import { masteryDetail, tierOf, TIER_LABELS } from '../knowledge-overview/model'
 import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 const props = defineProps<{ feedback: TrainingFeedback; busy: boolean }>()
 const emit = defineEmits<{ replay: []; withdraw: []; openDraft: [id: string] }>()
 const questionKeys = computed(() => {
@@ -53,7 +54,8 @@ const relatedRows = computed(() => changeRows(otherChanges.value.items))
 </script>
 <template>
   <section class="return-feedback" aria-label="学生训练反馈">
-    <p class="feedback-evidence">已保存 {{ feedback.summary.published_question_count }}/{{ feedback.summary.total_question_count }} 题证据</p>
+    <p v-if="feedback.status === 'withdrawn'" class="feedback-evidence">本次训练证据已撤回</p>
+    <p v-else class="feedback-evidence">已保存 {{ feedback.summary.published_question_count }}/{{ feedback.summary.total_question_count }} 题证据</p>
     <p v-if="feedback.status !== 'complete'" role="status">{{ feedback.summary.message }}</p>
     <AppButton v-if="feedback.status === 'publication_pending'" variant="secondary" :disabled="busy" @click="emit('replay')">安全补发未完成证据</AppButton>
     <table v-if="primaryRows.length" class="app-table feedback-comparison">
@@ -74,6 +76,7 @@ const relatedRows = computed(() => changeRows(otherChanges.value.items))
         </tr>
       </tbody>
     </table>
+    <StatePanel v-if="!primaryRows.length && !relatedRows.length" compact kind="empty" title="暂无本册掌握度变化" />
     <details v-if="relatedRows.length" class="aggregate-feedback">
       <summary>其他相关变化（{{ relatedRows.length }} 项）</summary>
       <table class="app-table"><tbody>
@@ -89,7 +92,7 @@ const relatedRows = computed(() => changeRows(otherChanges.value.items))
   </section>
 </template>
 <style scoped>
-.return-feedback{min-width:0;font-size:var(--font-size-dense);line-height:var(--line-height-body)}
+.return-feedback{min-width:0;font-size:var(--font-size-dense);line-height:var(--line-height-body);overflow-wrap:anywhere}
 p{margin:var(--space-2) 0;color:var(--color-text-secondary)}
 .feedback-evidence{margin-top:0;color:var(--color-text-primary);font-weight:var(--font-weight-semibold)}
 table{table-layout:fixed;margin-block:var(--space-3)}th,td{vertical-align:top;overflow-wrap:anywhere}

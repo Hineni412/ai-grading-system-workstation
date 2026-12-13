@@ -346,8 +346,24 @@ export const useJobStore = defineStore('jobs', () => {
     if (changed) persistReferences()
   }
 
-  function clearCompleted(): void {
-    dismiss([...references.values()].filter(ref => ref.terminal).map(ref => ref.id))
+  function clearCompleted() {
+    const ids = [...references.values()].filter(ref => ref.terminal && !ref.dismissedAt && jobs.value[ref.id])
+      .map(ref => ref.id)
+    dismiss(ids)
+    // 仅恢复本次隐藏的条目。已经移除、替换或再次隐藏的记录保持后来状态。
+    const hidden = ids.map(id => references.get(id)!)
+    return {
+      count: hidden.length,
+      undo() {
+        let changed = false
+        for (const entry of hidden) {
+          if (references.get(entry.id) !== entry) continue
+          references.set(entry.id, { ...entry, dismissedAt: undefined })
+          changed = true
+        }
+        if (changed) persistReferences()
+      },
+    }
   }
 
   onScopeDispose(() => {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { moveChoice } from './question-navigation'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, ref, watch } from 'vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -275,12 +276,12 @@ watch(() => publishJob.value?.status, status => {
     <template v-else-if="state === 'review'">
       <p class="qb-repair-sub">AI 提出 {{ proposalTypes.length }} 个新题型；勾选要发布的，其余留在储备。{{ unassignedCount ? `${unassignedCount} 题 AI 未归入，留在储备。` : '' }}</p>
       <div class="qb-focus-layout">
-        <nav class="qb-focus-nav" aria-label="本批题型建议">
-          <button v-for="entry in proposalTypes" :key="entry.type_id" :class="{ 'is-active': activeType?.type_id === entry.type_id }" @click="activeTypeId = entry.type_id">
+        <nav class="qb-focus-nav" aria-label="本批题型建议" @keydown="moveChoice">
+          <button v-for="entry in proposalTypes" :key="entry.type_id" :class="{ 'is-active': activeType?.type_id === entry.type_id }" :aria-pressed="activeType?.type_id === entry.type_id" @click="activeTypeId = entry.type_id">
             <span>{{ entry.name }}</span><small>{{ entry.question_count }} 题{{ checked.has(entry.type_id) ? ' · 已勾选' : '' }}</small>
           </button>
         </nav>
-        <section v-if="activeType" class="qb-focus-detail">
+        <section v-if="activeType" :key="activeType.type_id" class="qb-focus-detail">
           <h3>{{ activeType.name }}</h3>
           <p class="qb-focus-muted">{{ activeType.section_label }}</p>
           <dl class="qb-classification-definition"><dt>定义</dt><dd>{{ activeType.definition }}</dd><dt>纳入</dt><dd>{{ activeType.include_scope }}</dd><dt>排除</dt><dd>{{ activeType.exclude_scope }}</dd></dl>

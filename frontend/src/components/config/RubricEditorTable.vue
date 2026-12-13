@@ -11,6 +11,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 
 const props = withDefaults(defineProps<{
   rows: ConfigEditorRow[]
+  revision?: string
   totalScore: number | null
   originalScores?: boolean
   issues?: ConfigEditorIssue[]
@@ -79,6 +80,14 @@ watch(() => props.rows, () => {
 }, { deep: true })
 const choiceScore = ref<number | null>(null)
 const fillQuestionScore = ref<number | null>(null)
+const lastBulkEdit = ref<{ label: string; before: ConfigEditorEdit[] } | null>(null)
+watch(() => props.revision, () => {
+  lastBulkEdit.value = null
+  scoreErrors.value = {}
+  scoreDrafts.value = {}
+  goalDrafts.value = {}
+  emit('validity', true)
+})
 const blockingIssues = computed(() => props.issues.filter((issue) => issue.severity === 'error'))
 const warningIssues = computed(() => [
   ...props.issues.filter((issue) => issue.severity !== 'error' && !issue.code.startsWith('manual_')),
@@ -97,12 +106,18 @@ const scoreWarnings = computed<ConfigEditorIssue[]>(() => {
   const objectiveScores = new Map<string, Set<number>>()
   for (const [id, rows] of questions) {
     const score = rows.reduce((sum, row) => sum + (row.score ?? 0), 0)
-    if (score > 18) warn(`manual_question_score:${id}`, `${id} 共 ${score} 分，超过自动配分的单题 18 分上限`, rows[0]!.row_id)
+    const parts = new Map<string, number>()
+    for (const row of rows) parts.set(row.part_id, (parts.get(row.part_id) ?? 0) + (row.score ?? 0))
+    const large = rows.find(row => (parts.get(row.part_id) ?? 0) > 18)
+    if (large) warn(`manual_question_score:${id}`, `${id} 有单个作答任务超过 18 分，请核对`, large.row_id)
+    if (rows.length >= 10 && rows.every(row => row.score === 1)) {
+      warn(`manual_step_floor:${id}`, `${id} 的 ${rows.length} 个评分点各占 1 分，请核对是否拆得过细`, rows[0]!.row_id)
+    }
     if (rows.some(row => row.score !== null && (row.score < 0 || !Number.isInteger(row.score)))) {
       warn(`manual_step_score:${id}`, `${id} 含小数或负数分值，超出自动配分的非负整数规则`, rows[0]!.row_id)
     }
-    if (objectiveQuestionTypes.has(rows[0]!.question_type)) {
-      const type = rows[0]!.question_type
+    if (objectiveQuestionTypes.has(rows[0]!.question_type) || rows[0]!.question_type === 'multi_choice') {
+      const type = rows[0]!.question_type === 'fill_blank' ? `fill_blank/${parts.size}` : rows[0]!.question_type
       const scores = objectiveScores.get(type) ?? new Set<number>()
       scores.add(score)
       objectiveScores.set(type, scores)
@@ -179,7 +194,7 @@ function requiresProcess(row: ConfigEditorRow): boolean {
 }
 
 function identity(row: ConfigEditorRow): string {
-  return `${row.question_id} ${row.part_id} ${row.step_id}`
+  return [...new Set([row.question_id, row.part_id, row.step_id])].join(' ')
 }
 
 function distributedScores(total: number, count: number): number[] {
@@ -192,16 +207,31 @@ function distributedScores(total: number, count: number): number[] {
 }
 
 function applyBulkScore(questionType: 'choice' | 'fill_blank', rawScore: number | null): void {
-  const score = Number(rawScore)
-  if (rawScore === null || !Number.isFinite(score) || props.disabled) return
+  if (rawScore === null || !Number.isFinite(rawScore) || props.disabled) return
   const ids = questionType === 'choice' ? choiceQuestionIds.value : fillQuestionIds.value
+  const before: ConfigEditorEdit[] = []
   for (const questionId of ids) {
     const rows = props.rows.filter((row) => (
       row.question_id === questionId && row.question_type === questionType
     ))
-    const scores = distributedScores(score, rows.length)
-    rows.forEach((row, index) => emit('edit', { row_id: row.row_id, score: scores[index] }))
+    const scores = distributedScores(rawScore, rows.length)
+    rows.forEach((row, index) => {
+      delete scoreErrors.value[row.row_id]
+      delete scoreDrafts.value[row.row_id]
+      if (row.score === scores[index]) return
+      before.push({ row_id: row.row_id, score: row.score })
+      emit('edit', { row_id: row.row_id, score: scores[index] })
+    })
   }
+  emit('validity', Object.keys(scoreErrors.value).length === 0)
+  const label = `${ids.length} 道${questionType === 'choice' ? '选择题' : '填空题'}每题 ${rawScore} 分`
+  lastBulkEdit.value = { label: before.length ? `已调整为${label}` : `${label}，无需调整`, before }
+}
+
+function undoBulkScore(): void {
+  if (props.disabled || !lastBulkEdit.value) return
+  for (const edit of lastBulkEdit.value.before) emit('edit', edit)
+  lastBulkEdit.value = null
 }
 
 function isObjective(row: ConfigEditorRow): boolean {
@@ -381,8 +411,15 @@ watch(detail, (selected) => {
   detailEditing.value = false
 })
 
-function blurQuickScore(event: Event): void {
-  (event.currentTarget as HTMLInputElement).blur()
+function advanceScore(event: KeyboardEvent): void {
+  const current = event.currentTarget as HTMLInputElement
+  if (current.getAttribute('aria-invalid') === 'true') return
+  const controls = Array.from(root.value?.querySelectorAll<HTMLInputElement>('input.rubric-unit-card__score') ?? [])
+  const next = controls[controls.indexOf(current) + (event.shiftKey ? -1 : 1)]
+  if (!next) return current.blur()
+  next.focus({ preventScroll: true })
+  next.select()
+  next.scrollIntoView({ block: 'nearest' })
 }
 
 const unknownQuestionNumbers = computed(() => {
@@ -479,6 +516,7 @@ function validateScore(row: ConfigEditorRow, event: Event): number | null {
 }
 
 function numberEdit(row: ConfigEditorRow, event: Event): void {
+  if (lastBulkEdit.value?.before.some(edit => edit.row_id === row.row_id)) lastBulkEdit.value = null
   scoreDrafts.value[row.row_id] = (event.currentTarget as HTMLInputElement).value
   const value = validateScore(row, event)
   if (value === null || value === row.score) return
@@ -611,7 +649,32 @@ const issueRowIds = computed(() => new Set(
   props.issues.map((issue) => issue.row_id).filter((id): id is string => id !== null),
 ))
 const activePartKey = ref('')
+const outline = ref<HTMLElement | null>(null)
 let outlineTargetKey: string | null = null
+
+watch(activePartKey, () => {
+  const pane = outline.value
+  const active = pane?.querySelector<HTMLElement>('.is-active')
+  if (!pane || !active) return
+  const bounds = pane.getBoundingClientRect()
+  const row = active.getBoundingClientRect()
+  if (row.top < bounds.top) pane.scrollTop -= bounds.top - row.top
+  else if (row.bottom > bounds.bottom) pane.scrollTop += row.bottom - bounds.bottom
+}, { flush: 'post' })
+
+function navigateOutline(event: KeyboardEvent): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
+  const buttons = Array.from(outline.value?.querySelectorAll('button') ?? [])
+  const index = buttons.indexOf(event.target as HTMLButtonElement)
+  if (index < 0) return
+  const destination = { Home: 0, End: buttons.length - 1, ArrowDown: index + 1, ArrowUp: index - 1 }
+  if (!Object.prototype.hasOwnProperty.call(destination, event.key)) return
+  event.preventDefault()
+  event.stopPropagation()
+  const button = buttons[destination[event.key as keyof typeof destination]]
+  button?.focus({ preventScroll: true })
+  button?.click()
+}
 
 function partElements(): HTMLElement[] {
   return [...(root.value?.querySelectorAll<HTMLElement>('[data-part-key]') ?? [])]
@@ -631,12 +694,13 @@ function scrollToGroup(key: string): void {
 
 async function openQuestionStructure(questionId: string): Promise<void> {
   finishDetailField()
+  if (detail.value?.group.reference.question_id !== questionId) closeDetail()
   emit('update:structureQuestion', questionId)
   await nextTick()
   const key = structureModeKey.value
   if (key === null) return
   scrollToGroup(key)
-  partElement(key)?.querySelector<HTMLElement>('.rubric-part__heading h3')?.focus({ preventScroll: true })
+  partElement(key)?.querySelector<HTMLElement>('.scoring-unit-editor__header h3')?.focus({ preventScroll: true })
 }
 
 function groupHasIssue(group: { rows: ConfigEditorRow[] }): boolean {
@@ -664,7 +728,8 @@ function releaseOutlineTarget(): void {
 }
 
 useResizeObserver(toolbar, () => {
-  toolbarHeight.value = toolbar.value?.getBoundingClientRect().height ?? 0
+  if (!toolbar.value?.offsetHeight) return
+  toolbarHeight.value = toolbar.value.offsetHeight
   updateActivePart()
 })
 useEventListener(scrollParent, 'scroll', updateActivePart, { passive: true })
@@ -686,8 +751,8 @@ onMounted(async () => {
   updateActivePart()
 })
 watch(scoringGroups, async () => {
-  releaseOutlineTarget()
   await nextTick()
+  if (outlineTargetKey !== null && !partElement(outlineTargetKey)) releaseOutlineTarget()
   updateActivePart()
 })
 
@@ -695,7 +760,21 @@ async function focusIssue(issue: ConfigEditorIssue): Promise<void> {
   if (issue.row_id === null) return
   const field = fieldForIssue(issue)
   if (field === null) return
-  const issueRow = props.rows.find((candidate) => candidate.row_id === issue.row_id)
+  await focusField(issue.row_id, field)
+}
+
+function focusInvalidField(): void {
+  for (const { row_id: id } of props.rows) {
+    if (scoreErrors.value[id]) return void focusField(id, 'score')
+    if (scoreErrors.value[`${id}:goal`]) return void focusField(id, 'core_goal')
+    if (scoreErrors.value[`${id}:policy`]) return void focusField(id, 'answer_only_max_score')
+  }
+}
+
+defineExpose({ focusInvalidField })
+
+async function focusField(rowId: string, field: RenderedEditField): Promise<void> {
+  const issueRow = props.rows.find((candidate) => candidate.row_id === rowId)
   if (!issueRow) return
   const partField = firstRowFields.has(field)
   const targetRow = partField && !firstRowIds.value.has(issueRow.row_id)
@@ -738,12 +817,14 @@ function focusSelectedWarning(): void {
     aria-labelledby="rubric-ledger-title"
   >
     <div class="rubric-ledger__layout">
-      <nav class="rubric-ledger__outline" aria-label="评分结构大纲">
+      <nav ref="outline" class="rubric-ledger__outline" aria-label="评分结构大纲" @keydown="navigateOutline">
         <button
           v-for="group in scoringGroups"
           :key="group.key"
           type="button"
           :class="{ 'is-active': activePartKey === group.key }"
+          :aria-current="activePartKey === group.key ? 'location' : undefined"
+          :title="group.title"
           @click="scrollToGroup(outlineScrollKey(group))"
         >
           <span class="rubric-ledger__outline-title">{{ group.title }}</span>
@@ -792,21 +873,26 @@ function focusSelectedWarning(): void {
       <p v-if="originalScores && unknownQuestionNumbers.length" class="rubric-ledger__import-note">
         第 {{ unknownQuestionNumbers.join('、') }} 题原卷未标注分值，导入成绩时按成绩表均分与得分率推算，并与原卷大题合计核对；推算不出的题由你填写。
       </p>
-      <div class="rubric-ledger__bulk-scores" aria-label="统一修改客观题分值">
-        <label>
+      <div v-if="choiceQuestionIds.length || fillQuestionIds.length" class="rubric-ledger__bulk-scores" aria-label="统一修改客观题分值">
+        <label v-if="choiceQuestionIds.length">
           <span>选择题每题</span>
           <input class="app-input" v-model.number="choiceScore" aria-label="选择题每题分值" type="number" step="any" :disabled="disabled || choiceQuestionIds.length === 0">
           <AppButton type="button" :disabled="disabled || choiceQuestionIds.length === 0 || !Number.isFinite(choiceScore)" variant="secondary" size="small" @click="applyBulkScore('choice', choiceScore)">
             应用到 {{ choiceQuestionIds.length }} 题
           </AppButton>
         </label>
-        <label>
+        <label v-if="fillQuestionIds.length">
           <span>填空题每题总分</span>
           <input class="app-input" v-model.number="fillQuestionScore" aria-label="填空题每题总分" type="number" step="any" :disabled="disabled || fillQuestionIds.length === 0">
           <AppButton type="button" :disabled="disabled || fillQuestionIds.length === 0 || !Number.isFinite(fillQuestionScore)" variant="secondary" size="small" @click="applyBulkScore('fill_blank', fillQuestionScore)">
             应用到 {{ fillQuestionIds.length }} 题
           </AppButton>
         </label>
+      </div>
+      <div v-if="lastBulkEdit" class="rubric-ledger__bulk-result" role="status">
+        {{ lastBulkEdit.label }}
+        <AppButton v-if="lastBulkEdit.before.length" variant="ghost" size="small"
+          :disabled="disabled" @click="undoBulkScore">撤销统一赋分</AppButton>
       </div>
     </header>
 
@@ -854,9 +940,8 @@ function focusSelectedWarning(): void {
     <div class="rubric-ledger__cards" aria-label="评分依据评分点卡片">
       <section v-for="group in scoringGroups" :key="group.key" class="rubric-part" :class="{ 'rubric-part--objective': group.objective, 'rubric-part--structure': structureModeKey === group.key || Boolean(previewCommandForGroup(group)) }" :aria-label="`${group.title}评分标准`" :data-part-key="group.key" v-show="!groupSuppressedByStructure(group)">
         <template v-if="structureModeKey === group.key">
-          <header class="rubric-part__heading">
-            <h3 tabindex="-1">{{ structureQuestion }}</h3>
-            <span v-if="reviewStructureQuestionIds.has(structureQuestion)" class="rubric-part__review-tag">需重新确认结构</span>
+          <header v-if="reviewStructureQuestionIds.has(structureQuestion)" class="rubric-part__heading">
+            <span class="rubric-part__review-tag">需重新确认结构</span>
           </header>
           <slot name="structure" :question-id="structureQuestion" />
         </template>
@@ -999,7 +1084,8 @@ function focusSelectedWarning(): void {
           :aria-describedby="scoreErrors[row.row_id] ? `rubric-score-error-${row.row_id}` : undefined"
           @input="numberEdit(row, $event)"
           @change="numberEdit(row, $event)"
-          @keydown.enter.prevent="blurQuickScore"
+          title="回车到下一项，Shift + 回车到上一项"
+          @keydown.enter.prevent="advanceScore"
         >
         <strong v-else-if="!scoreLocked(row) || group.objective" class="rubric-unit-card__score-badge">{{ row.score === null ? '待确定' : `${row.score} 分` }}</strong>
         <small v-if="quickScoreEditable(row) && scoreErrors[row.row_id]" class="rubric-ledger__field-error rubric-unit-card__error"
@@ -1023,7 +1109,9 @@ function focusSelectedWarning(): void {
         <AppButton :aria-expanded="true" v-if="detail" type="button" size="small" variant="disclosure" @click="closeDetail(true)">收起</AppButton>
       </header>
       <Transition name="fx-disclosure">
-        <p v-if="!detail" class="rubric-detail__empty">选择参考解答或评分点查看。</p>
+        <p v-if="!detail" class="rubric-detail__empty">
+          {{ structureQuestion ? '调整好步骤和分值后，先应用本题修改，再保存评分依据。' : '选择参考解答或评分点查看。分值框按回车跳到下一项，Shift + 回车返回上一项。' }}
+        </p>
         <div v-else :key="detail.row?.row_id ?? detail.group.key" ref="detailBody" class="rubric-detail__body">
           <QuestionHtmlBlock
             v-if="detail.row && (!detailEditing || !goalEditable(detail.row))"

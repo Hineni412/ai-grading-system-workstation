@@ -388,6 +388,11 @@ class SkillCandidateService:
     def summary(self, curriculum_volume_id: str) -> dict[str, Any]:
         volume = self._volume(curriculum_volume_id)
         snapshot = self._snapshot(curriculum_volume_id)
+        return self._summary(curriculum_volume_id, volume, snapshot)
+
+    def _summary(
+        self, curriculum_volume_id: str, volume: Mapping[str, Any], snapshot: Mapping[str, Any],
+    ) -> dict[str, Any]:
         items = self._gap_items(curriculum_volume_id, snapshot, volume)
         with _STATE_LOCK:
             state = self._read_state_unlocked()
@@ -1138,9 +1143,9 @@ class SkillCandidateService:
     # ---------- listing + review ----------
 
     def list_candidates(self, curriculum_volume_id: str) -> dict[str, Any]:
-        self._volume(curriculum_volume_id)
+        volume = self._volume(curriculum_volume_id)
         snapshot = self._snapshot(curriculum_volume_id)
-        summary = self.summary(curriculum_volume_id)
+        summary = self._summary(curriculum_volume_id, volume, snapshot)
         with _STATE_LOCK:
             state = self._read_state_unlocked()
             published = set(snapshot["nodes"])

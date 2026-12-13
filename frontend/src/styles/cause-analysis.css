@@ -259,7 +259,20 @@
   padding: var(--space-1) 0;
 }
 
-.cause-mani__reason { flex: 1 1 12rem; min-width: 0; }
+.cause-mani__reason {
+  display: flex;
+  align-items: center;
+  flex: 1 1 12rem;
+  min-width: 0;
+  gap: var(--space-2);
+  text-align: start;
+  color: var(--color-accent-active);
+  cursor: pointer;
+}
+.cause-mani__reason > span:last-of-type { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cause-mani__reason > svg { flex: none; }
+.cause-mani__reason:hover { text-decoration: underline; }
+.cause-drawer__example { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .cause-mani small,
 .cause-theme__all-questions > span { color: var(--color-text-muted); font-size: var(--font-size-caption); }
 

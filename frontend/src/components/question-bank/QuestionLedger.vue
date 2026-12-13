@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vContentChange } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { QuestionBankListItem } from '../../api/question-bank'
 import { useAssemblyStore } from '../../stores/assembly'
@@ -9,13 +9,14 @@ import { useQuestionBankStore } from '../../stores/question-bank'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
-import QuestionBasketButton from './QuestionBasketButton.vue'
 import QuestionCard from './QuestionCard.vue'
 import QuestionRestoreNotice from './QuestionRestoreNotice.vue'
 import QuestionSimilarSheet from './QuestionSimilarSheet.vue'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   paperMode?: boolean
+  selectionInTray?: boolean
+  retryList?: () => void
   showRestore?: boolean
   questionLabels?: Record<number, string>
 }>(), {
@@ -24,12 +25,35 @@ withDefaults(defineProps<{
 })
 
 const store = useQuestionBankStore()
+const ledger = ref<HTMLElement | null>(null)
+const cleared = ref<number[]>([])
+const selectionToggle = ref<InstanceType<typeof AppButton> | null>(null)
+let clearedFor = store.appliedFilters
+watch([() => store.appliedFilters, () => store.selectedCount], () => {
+  if (store.selectedCount || store.appliedFilters !== clearedFor) cleared.value = []
+})
+function clearChecked() {
+  clearedFor = store.appliedFilters
+  cleared.value = [...store.selectedQuestionIds]
+  store.clearSelection()
+  void nextTick(() => selectionToggle.value?.focus())
+}
+function restoreChecked() {
+  for (const id of cleared.value) store.toggleQuestionSelection(id, true)
+  cleared.value = []
+  void nextTick(() => selectionToggle.value?.focus())
+}
+function retry() {
+  if (props.retryList) props.retryList()
+  else void store.loadQuestions(store.appliedFilters)
+}
 function onEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable=true], [role=dialog]')) return
   const popover = document.querySelector<HTMLDetailsElement>('.qb-label-popover[open], .qb-card-menu[open], .qb-paper-more[open], .paper-library__maintenance[open]')
   if (popover) { popover.open = false; popover.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); return }
   if (similarSource.value) closeSimilar()
-  else if (!document.querySelector('[role="dialog"][aria-modal="true"]')) void store.selectQuestion(null)
+  else if (!document.querySelector('[role="dialog"]') && !ledger.value?.querySelector('.qb-annotation.is-editing')) void store.selectQuestion(null)
 }
 onMounted(() => document.addEventListener('keydown', onEscape))
 onBeforeUnmount(() => document.removeEventListener('keydown', onEscape))
@@ -41,9 +65,15 @@ const allOnPage = computed(() => (
   store.selectedOnPageCount === store.questions.length
 ))
 
-function changePage(next: number): void {
+async function changePage(next: number) {
   if (next < 1 || next > store.totalPages || next === store.page) return
-  void store.loadQuestions({ ...store.appliedFilters, page: next })
+  void store.selectQuestion(null)
+  await store.loadQuestions({ ...store.appliedFilters, page: next })
+  await nextTick()
+  if (store.page !== next || store.listState !== 'ready') return
+  const first = ledger.value?.querySelector<HTMLElement>('.qb-inline-card__title')
+  first?.closest('.qb-question-card')?.scrollIntoView({ block: 'start' })
+  first?.focus({ preventScroll: true })
 }
 
 async function ensureAssembly(): Promise<void> {
@@ -53,6 +83,7 @@ async function ensureAssembly(): Promise<void> {
 async function addSelectionToAssembly(): Promise<void> {
   if (store.selectedCount === 0) return
   await ensureAssembly()
+  if (assembly.loadState !== 'ready' && assembly.loadState !== 'empty') return
   await assembly.addQuestions(store.selectedQuestionIds)
 }
 
@@ -77,7 +108,7 @@ function collapseOnBlank(event: MouseEvent) {
 </script>
 
 <template>
-  <section class="qb-ledger" aria-labelledby="qb-ledger-title" @click="collapseOnBlank">
+  <section ref="ledger" class="qb-ledger" aria-labelledby="qb-ledger-title" @click="collapseOnBlank">
     <header class="qb-section-heading">
       <div class="flex flex-wrap items-baseline gap-x-3">
         <h2 id="qb-ledger-title">试题内容</h2>
@@ -92,26 +123,26 @@ function collapseOnBlank(event: MouseEvent) {
       </div>
     </header>
 
-    <div class="qb-selection-bar" :class="{ 'is-empty': !store.selectedCount }">
-      <span role="status">
+    <Teleport defer to="#qb-batch-actions" :disabled="!selectionInTray">
+    <div class="qb-selection-bar" :class="{ 'is-empty': !store.selectedCount && !cleared.length }">
+      <span v-if="cleared.length" role="status">已取消选择 {{ cleared.length }} 题</span>
+      <AppButton v-if="cleared.length" ref="selectionToggle" variant="ghost" size="small" @click="restoreChecked">撤销清空</AppButton>
+      <span v-if="!cleared.length" role="status">
         已选 <strong>{{ store.selectedCount }}</strong> 题
         <template v-if="store.hiddenSelectionCount">，其中 {{ store.hiddenSelectionCount }} 题在其他页</template>
+        <template v-if="store.selectionIsFull">，已达批量上限</template>
       </span>
-      <span class="qb-selection-bar__actions">
-        <QuestionBasketButton
-          variant="primary"
-          size="small"
-          :disabled="!store.selectedCount"
-          @click="addSelectionToAssembly"
-        />
-        <AppButton type="button" variant="ghost" size="small" :disabled="!store.selectedCount" @click="store.clearSelection">清空选择</AppButton>
+      <span v-if="!cleared.length" class="qb-selection-bar__actions">
+        <AppButton variant="primary" size="small" :disabled="!store.selectedCount || assembly.loadState === 'loading' || assembly.loadState === 'error'" @click="addSelectionToAssembly">加入试卷篮</AppButton>
+        <AppButton ref="selectionToggle" type="button" variant="ghost" size="small" :disabled="!store.selectedCount" @click="clearChecked">清空选择</AppButton>
       </span>
     </div>
+    </Teleport>
 
-    <FeedbackBanner v-if="store.listState === 'stale-error'" role="alert" tone="warning" description="新数据暂时无法读取，当前仍显示上一次成功结果。" />
+    <FeedbackBanner v-if="store.listState === 'stale-error'" role="alert" tone="warning" description="题目更新失败，仍显示上次的结果。" action-label="重试" @action="retry" />
     <StatePanel v-if="store.listState === 'loading' && store.questions.length === 0" kind="loading" title="正在读取试题…" />
-    <StatePanel v-else-if="store.listState === 'error'" kind="error" :title="store.listError" retry-label="重新加载" @retry="store.loadQuestions(store.appliedFilters)" />
-    <StatePanel v-else-if="store.listState === 'empty'" kind="empty" title="当前条件下没有试题，可以清除筛选后再查看。" />
+    <StatePanel v-else-if="store.listState === 'error'" kind="error" :title="store.listError" retry-label="重新加载" @retry="retry" />
+    <StatePanel v-else-if="store.listState === 'empty'" kind="empty" :title="paperMode ? '这份试卷还没有入库题目' : '当前范围没有试题'" />
     <div v-else v-content-change="store.page" class="qb-question-list">
       <QuestionCard v-for="question in store.questions" :key="question.id" :question="question" :paper-mode="paperMode" :badge-label="questionLabels?.[question.id]" @similar="openSimilar" />
     </div>
@@ -120,7 +151,7 @@ function collapseOnBlank(event: MouseEvent) {
       <AppButton variant="secondary" :disabled="store.page <= 1" @click="changePage(store.page - 1)">
         上一页
       </AppButton>
-      <span>第 {{ store.page }} / {{ store.totalPages }} 页</span>
+      <span role="status">第 {{ store.page }} / {{ store.totalPages }} 页</span>
       <AppButton variant="secondary" :disabled="store.page >= store.totalPages" @click="changePage(store.page + 1)">
         下一页
       </AppButton>

@@ -164,6 +164,7 @@ onBeforeUnmount(() => {
     :class="[`app-shell--${sidebarMode}`, { 'app-shell--peek': !narrowNavigation && !sidebarPinned && sidebarPreview, 'is-navigation-open': navigationOpen, 'app-shell--question-workspace': questionWorkspace }]"
     data-testid="app-shell"
   >
+    <a class="app-topbar__skip-link" href="#main-workspace">跳到主要工作区</a>
     <AppSidebar
       :open="sidebarOpen"
       :mode="sidebarMode"

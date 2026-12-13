@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import { TERMINAL_JOB_STATUSES } from '../api/jobs'
 import { fetchReviewQuestions, type ReviewQuestionSummary } from '../api/review'
 import { fetchScoreImportState } from '../api/score-import'
+import AppButton from '../components/design-system/AppButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
@@ -21,6 +22,7 @@ import {
   type ScanStageId,
 } from '../components/scan-grading/scan-stage'
 import { useScanPreflight } from '../components/scan-grading/useScanPreflight'
+import { useConfirm } from '../composables/useConfirm'
 import { useResultsCenterStore } from '../stores/results-center'
 import { useScanGradingStore } from '../stores/scan-grading'
 import { useSessionStore } from '../stores/session'
@@ -37,38 +39,62 @@ const gradingSubmissionPending = ref(false)
 const isImportSession = ref(false)
 const interventionQuestions = ref<ReviewQuestionSummary[]>([])
 const interventionState = ref<InterventionState>('idle')
+const summaryStale = ref(false)
+const main = ref<HTMLElement>()
+const stageScroll = new Map<ScanStageId, number>()
 const reviewReturnPosition = ref<ReviewOverviewPosition | null>(null)
 let routeRequest = 0
 let summaryRequest = 0
 let restoringSession: number | null = null
-// 工作区恢复超过 400ms 才显示横幅，常规重进不再闪提示。
-const showRestoreBanner = ref(false)
-let restoreBannerTimer: ReturnType<typeof setTimeout> | undefined
-watch(() => store.loadState, (state) => {
-  if (restoreBannerTimer !== undefined) {
-    clearTimeout(restoreBannerTimer)
-    restoreBannerTimer = undefined
-  }
-  showRestoreBanner.value = false
-  if (state === 'loading') {
-    restoreBannerTimer = setTimeout(() => {
-      showRestoreBanner.value = true
-    }, 400)
-  }
-})
 onBeforeUnmount(() => {
-  if (restoreBannerTimer !== undefined) clearTimeout(restoreBannerTimer)
   routeRequest += 1
   summaryRequest += 1
 })
 // 答卷核对与原卷查看器的状态；组件卸载（切换阶段）时保留，换场次时由它自己重置。
 const preflight = useScanPreflight(sessionId)
+const { confirm } = useConfirm()
+const localMatches = computed(() => store.sessionId === sessionId.value ? preflight.selectedMatches.value.length : 0)
+const uploading = computed(() => store.sessionId === sessionId.value && store.busyAction === 'upload')
+function leaveWithPicks(): boolean | Promise<boolean> {
+  const messages = []
+  if (uploading.value) messages.push('答卷正在上传。离开后可能有文件未加入，请返回核对文件列表。')
+  if (preflight.savingDecisionCount.value) messages.push('归属正在保存，结果尚未确认。请返回核对后再决定是否重试。')
+  else if (localMatches.value) messages.push(`还有 ${localMatches.value} 份答卷的学生选择未保存。离开后会丢失这些选择。`)
+  if (!messages.length) return true
+  return confirm({
+    title: '离开答卷核对？',
+    message: messages.join(''),
+    confirmLabel: '离开',
+    cancelLabel: '留在本页',
+    danger: true,
+  })
+}
+onBeforeRouteLeave(leaveWithPicks)
+onBeforeRouteUpdate((to) => Number(to.params.sessionId) === sessionId.value || leaveWithPicks())
+function warnBeforeClose(event: BeforeUnloadEvent): void {
+  if (!uploading.value && !localMatches.value && !preflight.savingDecisionCount.value) return
+  event.preventDefault()
+  event.returnValue = true
+}
+onBeforeUnmount(() => window.removeEventListener('beforeunload', warnBeforeClose))
 const gradingStarting = computed(() => !store.gradingRun && (
   gradingSubmissionPending.value
   || store.busyAction === 'grading'
   || store.activeJobId !== null
 ))
 const activeStage = ref<ScanStageId>('prepare')
+watch(activeStage, async (stage, previous) => {
+  const workspace = main.value?.closest<HTMLElement>('.main-workspace')
+  if (!workspace || restoringSession !== null) return
+  stageScroll.set(previous, workspace.scrollTop)
+  const moveFocus = main.value?.contains(document.activeElement)
+  await nextTick()
+  if (stage !== activeStage.value || !workspace.isConnected) return
+  workspace.scrollTop = stageScroll.get(stage) ?? 0
+  if (moveFocus && document.activeElement === document.body) {
+    workspace.querySelector<HTMLElement>('.scan-stage-rail [aria-current="step"]')?.focus({ preventScroll: true })
+  }
+})
 const stageTransition = ref<'fx-stage-forward' | 'fx-stage-back'>('fx-stage-forward')
 const interventionSummary = computed(() => summarizeIntervention(interventionQuestions.value))
 // defaultStage 只按真实进度计算；activeStage 跟随它，也允许用户手动切换面板。
@@ -123,7 +149,8 @@ const stageSteps = computed<StepProgressStep[]>(() => {
       status: reviewStatus,
       available: !store.replacementBatch && !store.replacementRecovery
         && Boolean(store.matchReady || (store.preflight && store.gradingPresentation.finished)),
-      hint: reviewStatus === 'in_progress' ? `待处理 ${interventionPending.value} 项`
+      hint: interventionState.value === 'error' ? '复核摘要读取失败，可重试'
+        : reviewStatus === 'in_progress' ? `待处理 ${interventionPending.value} 项`
         : reviewStatus === 'done' ? '已处理完' : '待建立',
     },
   ]
@@ -140,6 +167,7 @@ function selectStage(id: string): void {
 async function loadInterventionSummary(id: number): Promise<void> {
   if (restoringSession === id || isImportSession.value) return
   const request = ++summaryRequest
+  summaryStale.value = false
   if (interventionState.value !== 'ready') interventionState.value = 'loading'
   try {
     const questions = await fetchReviewQuestions(id, { scope: 'all' })
@@ -149,7 +177,8 @@ async function loadInterventionSummary(id: number): Promise<void> {
     store.rememberInterventionSummary(id, questions)
   } catch {
     if (request !== summaryRequest || sessionId.value !== id) return
-    if (interventionState.value !== 'ready') interventionState.value = 'error'
+    if (interventionState.value === 'ready') summaryStale.value = true
+    else interventionState.value = 'error'
   }
 }
 
@@ -159,6 +188,10 @@ async function loadRoute(): Promise<void> {
   summaryRequest += 1
   restoringSession = null
   reviewReturnPosition.value = null
+  summaryStale.value = false
+  stageScroll.clear()
+  interventionQuestions.value = []
+  interventionState.value = 'idle'
   if (!Number.isSafeInteger(id) || id <= 0) return
   restoringSession = id
   isImportSession.value = false
@@ -178,7 +211,10 @@ async function loadRoute(): Promise<void> {
   await store.load(id)
   if (request !== routeRequest) return
   restoringSession = null
-  const { scanReviewScrollTop, scanReviewQuestion, scanReviewSpotCheck } = router.options.history.state
+  if (store.sessionId !== id || !store.workspace) return
+  activeStage.value = defaultStage.value
+  const { scanReviewSession, scanReviewScrollTop: savedTop, scanReviewQuestion, scanReviewSpotCheck } = router.options.history.state
+  const scanReviewScrollTop = scanReviewSession === id ? savedTop : null
   // 仅在进入时定位工作台点选的步骤，后续仍按教师切换和批改进度显示。
   if (typeof route.query.stage === 'string') {
     selectStage(route.query.stage)
@@ -199,6 +235,7 @@ async function loadRoute(): Promise<void> {
 }
 
 onMounted(() => {
+  window.addEventListener('beforeunload', warnBeforeClose)
   void loadRoute()
 })
 watch(sessionId, () => {
@@ -233,11 +270,11 @@ watch(
 )
 // 复核面板显示且摘要就绪时读取成绩；摘要重载（批改完成等）会再次触发。
 watch(
-  () => activeStage.value === 'review'
+  () => activeStage.value === 'review' && store.sessionId === sessionId.value
     && interventionState.value === 'ready'
-    && interventionSummary.value.total > 0,
-  (showReview) => {
-    if (showReview && sessionId.value > 0) void resultsStore.load(sessionId.value)
+    && interventionSummary.value.total > 0 ? sessionId.value : null,
+  (id) => {
+    if (id && id > 0) void resultsStore.load(id)
   },
 )
 </script>
@@ -245,12 +282,13 @@ watch(
 <template>
   <article class="scan-grading">
     <PageHeader title="考试批改">
-      <template v-if="!isImportSession && store.workspace" #meta>
-        {{ activeStage === 'prepare' ? examName : `答卷图像：${store.imageSourceLabel}` }}
+      <template v-if="!isImportSession && store.sessionId === sessionId && store.workspace" #meta>
+        <span v-if="examName" class="page-header__text" :title="examName">{{ examName }}</span>
+        <span v-if="activeStage !== 'prepare'">答卷图像：{{ store.imageSourceLabel }}</span>
       </template>
       <template #actions>
         <StepProgress
-          v-if="!isImportSession"
+          v-if="!isImportSession && store.sessionId === sessionId"
           class="scan-stage-rail"
           aria-label="考试批改阶段"
           :steps="stageSteps"
@@ -261,7 +299,7 @@ watch(
     </PageHeader>
 
     <div class="scan-grading__body">
-      <main class="scan-grading__main">
+      <main ref="main" class="scan-grading__main">
     <StatePanel
       v-if="isImportSession"
       kind="empty"
@@ -269,17 +307,22 @@ watch(
       description="这场考试通过上传智学网成绩表录入成绩，没有答卷扫描和批改步骤。"
     >
       <template #actions>
-        <a class="import-link" :href="`/sessions/${sessionId}/import`">去导入成绩 →</a>
+        <AppButton as-child><RouterLink :to="`/sessions/${sessionId}/import`">去导入成绩</RouterLink></AppButton>
       </template>
     </StatePanel>
+    <StatePanel v-else-if="store.sessionId === sessionId && store.loadState === 'error' && !store.workspace"
+      kind="error" title="批改工作区读取失败" :description="store.errorMessage" retry-label="重新加载" @retry="loadRoute" />
+    <StatePanel v-else-if="store.sessionId !== sessionId || !store.workspace" kind="loading" title="正在读取批改工作区" />
     <template v-else>
-    <FeedbackBanner v-if="store.errorMessage || store.preflightRefreshFailed" role="alert" tone="info"
+    <FeedbackBanner v-if="store.errorMessage || store.preflightRefreshFailed" role="alert" tone="error"
       :description="store.errorMessage || '预检结果读取失败，请刷新预检结果。'"
-      :action-label="store.preflightRefreshFailed && !store.busyAction ? '刷新预检结果' : undefined"
+      :action-label="!store.busyAction && !store.replacementBatch && !store.replacementRecovery ? '刷新工作区' : undefined"
       @action="store.refreshPreflight" />
-    <FeedbackBanner v-if="showRestoreBanner" role="status" tone="info" description="正在恢复本次批改工作区…" />
-
-    <Transition v-if="store.workspace" :name="stageTransition">
+    <FeedbackBanner v-if="activeStage !== 'prepare' && localMatches" tone="warning"
+      :description="`还有 ${localMatches} 份答卷的学生选择未保存，批改只使用已保存的归属。`" action-label="返回核对" @action="selectStage('prepare')" />
+    <FeedbackBanner v-if="summaryStale && activeStage === 'review'" tone="warning" description="复核摘要更新失败，仍显示上一次的结果。"
+      action-label="重新读取" @action="loadInterventionSummary(sessionId)" />
+    <Transition :name="stageTransition">
       <ScanPreflightStage
         v-if="activeStage === 'prepare'" key="prepare"
         :recon="preflight"
@@ -300,6 +343,7 @@ watch(
         :state="interventionState"
         :summary="interventionSummary"
         :return-position="reviewReturnPosition"
+        @retry="loadInterventionSummary(sessionId)"
         @position-restored="reviewReturnPosition = null"
         @select-stage="selectStage"
       />
@@ -311,7 +355,3 @@ watch(
     <ScanViewerDialog :recon="preflight" />
   </article>
 </template>
-
-<style scoped>
-.import-link { font-weight: var(--font-weight-semibold); }
-</style>

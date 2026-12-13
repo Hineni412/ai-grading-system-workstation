@@ -235,19 +235,24 @@ def _identity_field_boxes(
     name = min(names, key=lambda label: label[2])
     line_height = max(8, int(round(name[4] - name[2])))
     classes = [label for label in labels if label[0].startswith(("班级", "班别"))
-               and label[1] >= name[3] and abs(label[2] - name[2]) <= line_height * 2]
-    class_label = min(classes, key=lambda label: label[1]) if classes else None
+               and (label[3] <= name[1] or label[1] >= name[3])
+               and abs(label[2] - name[2]) <= line_height * 2]
+    class_label = min(classes, key=lambda label: abs(label[1] - name[1]), default=None)
+    class_first = class_label is not None and class_label[3] <= name[1]
     top = max(name_box[1], int(name[2] - line_height * 2))
     bottom = min(name_box[3], int(name[4] + line_height * 1.5))
     left = max(name_box[0], int(name[1] - line_height * 0.5))
-    right = min(name_box[2], int(class_label[3] + line_height * 0.5)) if class_label else name_box[2]
+    right = name_box[2]
+    if class_label and not class_first:
+        right = min(right, int(class_label[1]))
     focused_name = (left, top, max(left + 1, right), max(top + 1, bottom))
     if class_label:
         class_height = max(8, int(round(class_label[4] - class_label[2])))
         focused_class = (
             max(0, int(class_label[1] - class_height * 0.5)),
             max(name_box[1], int(class_label[2] - class_height)),
-            min(image_width, max(name_box[2], int(class_label[3] + class_height * 10))),
+            int(name[1]) if class_first else min(image_width, max(
+                name_box[2], int(class_label[3] + class_height * 10))),
             min(name_box[3], int(class_label[4] + class_height)),
         )
     elif "班级" in name[0] or "班别" in name[0]:
@@ -334,7 +339,11 @@ def extract_paper_evidence(
         class_lines[-1][0] if class_lines else "",
         class_names,
     )
-    if class_name is None and class_box != original_class_box and original_class_box[2] > original_class_box[0]:
+    # Once a class field is located to the left, unrelated digits on the
+    # right (e.g. a seat number) cannot be used to disambiguate names.
+    class_on_left = class_box[0] < name_box[0]
+    if (class_name is None and not class_on_left and class_box != original_class_box
+            and original_class_box[2] > original_class_box[0]):
         original_band = np.asarray(rgb.crop(original_class_box))[:, :, ::-1].copy()
         fallback_lines = ocr.line_probabilities(original_band, [0], detect=True)
         class_name = read_class_name(

@@ -851,11 +851,15 @@ class GradingService:
                     question_tag_context=grader.question_tag_context,
                     should_pause=lambda: _pause_requested() or _cancel_requested(),
                 )
-                while not future.done() or not event_queue.empty():
-                    try:
-                        event = event_queue.get(timeout=0.1)
-                    except queue.Empty:
-                        continue
+                # The batch joins its workers before returning. Queue a final
+                # marker after their progress, including on failure, so a quiet
+                # batch wakes the consumer as soon as the result is available.
+                progress_done = object()
+                future.add_done_callback(lambda _: event_queue.put(progress_done))
+                while True:
+                    event = event_queue.get()
+                    if event is progress_done:
+                        break
                     # Worker callbacks enqueue events. Count them here in one thread.
                     stage = event["stage"]
                     if stage == "objective_paper_summary":
@@ -1034,12 +1038,6 @@ class GradingService:
                 if deferred:
                     result.raw_json = dict(result.raw_json or {}, deferred_question_ids=deferred)
                     result.needs_human_review = True
-
-                try:
-                    while True:
-                        yield event_queue.get_nowait()
-                except queue.Empty:
-                    pass
 
                 if _cancel_requested():
                     yield _cancel_batch(matched_records[result_index:])

@@ -2375,6 +2375,7 @@ def _require_unambiguous_grid_answer_numbers(blocks, answer_ids):
     paper_ids = {block["question_id"] for block in blocks}
     original_ids = {f"Q{block['pdf_printed_question_number']}" for block in blocks
                     if "pdf_printed_question_number" in block}
+    original_ids.update(f"Q{block['renumbered_from']}" for block in blocks if "renumbered_from" in block)
     if answer_ids != paper_ids and answer_ids & original_ids:
         raise ConfigSourceParseError(
             "answer_numbering_mismatch",

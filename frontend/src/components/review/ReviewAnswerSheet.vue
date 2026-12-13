@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useIntersectionObserver } from '@vueuse/core'
+import { ChevronRight, Undo2 } from '@lucide/vue'
+import { formatClassName } from '../../utils/class-label'
+import { useReviewEditUndo } from './useReviewEditUndo'
 
 import {
   cropUrlWithoutOutline,
@@ -14,6 +17,7 @@ import { reviewDraftKey, reviewDraftIssue, scoreIssue, stepNumber, stepNeedsRevi
 import { displayErrorCategory, displayStepEvidence, isRubricOnlyDeduction, translateGradingReason } from '../../utils/grading-reasons'
 import { formatPercent, formatScore } from '../../lib/format'
 import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
@@ -26,6 +30,7 @@ const props = defineProps<{
   item: ReviewItemLike
   position: number
   submitting: boolean
+  knownAspect?: number
   rubric?: ReviewRubricSection | null
 }>()
 
@@ -52,6 +57,7 @@ if (!cropRequested.value) {
 }
 const reviewItem = computed(() => resolveReviewItem(props.item))
 const draft = computed(() => draftStore.drafts[reviewDraftKey(props.item)]!)
+const { previous, undo } = useReviewEditUndo(draft)
 const cropUrl = computed(() => cropRequested.value || props.position === 0
   ? cropUrlWithoutOutline(reviewItem.value.media.crop_url)
   : null)
@@ -149,6 +155,11 @@ function selectScore(event: FocusEvent): void {
 }
 
 function onScoreKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault()
+    ;(event.currentTarget as HTMLInputElement).blur()
+    return
+  }
   const isForwardEnter =
     event.key === 'Enter'
     && !event.shiftKey
@@ -206,22 +217,28 @@ watch(
     <header class="review-answer-sheet__identity">
       <div>
         <h2 :id="`review-answer-name-${position}`">{{ reviewItem.student_name }}</h2>
-        <p>{{ reviewItem.student_code || '学号未提供' }} · {{ reviewItem.class_name || '班级未提供' }}</p>
+        <p>{{ [reviewItem.student_code, formatClassName(reviewItem.class_name)].filter(Boolean).join(' · ') }}</p>
       </div>
+      <AppIconButton v-if="previous && !reviewItem.teacher_locked" class="review-answer-sheet__undo"
+        :icon="Undo2" label="撤销上次修改" size="small" :disabled="submitting" @click="undo" />
       <StatusBadge
-        v-if="reviewItem.score_status !== 'ai_ready'"
+        v-if="draft.dirty || reviewItem.score_status !== 'ai_ready'"
         class="review-answer-sheet__status"
-        :tone="statusTone"
-        :label="statusLabel"
+        :tone="draft.dirty && !reviewItem.teacher_locked ? 'warning' : statusTone"
+        :label="draft.dirty && !reviewItem.teacher_locked ? '草稿未确认' : statusLabel"
       />
     </header>
 
     <div ref="imageFrame" class="review-answer-sheet__image-frame">
       <p v-if="reviewItem.media.originals_available === false" class="review-answer-sheet__image-error">原卷已清理，分数和作答记录仍保留。</p>
+      <p v-else-if="!reviewItem.media.crop_url" class="review-answer-sheet__image-error">
+        {{ reviewItem.media.original_front_url || reviewItem.media.original_back_url ? '没有裁剪图，可深查原卷。' : '这份答卷未提供图片。' }}
+      </p>
       <template v-else-if="!imageFailed">
         <img
           :key="`${reviewItem.review_item_id}:${imageKey}`"
-          :class="{ 'review-answer-sheet__crop--pending': position > 0 && imageAspect === 0 }"
+          :class="{ 'review-answer-sheet__crop--pending': !knownAspect && position > 0 && imageAspect === 0 }"
+          :style="knownAspect ? { aspectRatio: String(knownAspect) } : undefined"
           :src="cropUrl ?? undefined"
           :alt="`${reviewItem.student_name} 的 ${reviewItem.question_id} 答卷裁剪`"
           :data-testid="`answer-crop-${position}`"
@@ -252,7 +269,7 @@ watch(
     <ReviewImageDialog v-if="imageExpanded" :item="item" hide-crop-outline @close="imageExpanded = false" />
 
     <div class="review-answer-sheet__ai">
-      <span>AI <b>{{ formatScore(aiScore) }}/{{ formatScore(reviewItem.max_score) }}</b> · {{ formatConfidence(reviewItem.confidence_score) }}</span>
+      <span v-if="aiScore !== null">AI <b>{{ formatScore(aiScore) }}/{{ formatScore(reviewItem.max_score) }}</b> · {{ formatConfidence(reviewItem.confidence_score) }}</span>
       <p v-if="aiReason" :title="aiReason"><QuestionHtmlBlock :text="aiReason" inline wrap /></p>
       <span v-if="reviewItem.metadata.answer_location_pending === true">作答位置待核对</span>
       <span v-if="unlocatedCount">{{ unlocatedCount }} 个失分或待核步骤未定位笔迹</span>
@@ -267,11 +284,12 @@ watch(
           </label>
           <span class="review-step-cell__ai" :title="displayStepEvidence(aiStepFor(item, step)?.reason)">
             <template v-if="typeof aiStepFor(item, step)?.score_awarded === 'number'">AI {{ aiStepFor(item, step)?.score_awarded }}/{{ step.maxScore }} {{ aiStepFor(item, step)?.score_awarded === step.maxScore ? '✓' : '✗' }}</template>
-            <template v-else>AI 未评</template>
+            <template v-else>{{ aiScore === null ? 'AI 未评' : '无 AI 步骤分' }}</template>
           </span>
           <input :id="`batch-score-${position}-${index}`" :value="step.scoreText" inputmode="numeric"
             :disabled="reviewItem.teacher_locked || submitting" :aria-label="`第${stepNumber(index)}步给分，满分${step.maxScore}`"
             :aria-invalid="scoreIssue(step.scoreText, step.maxScore) !== null" :data-score-position="position"
+            :aria-describedby="issue && !reviewItem.teacher_locked ? `batch-score-error-${position}` : undefined"
             :data-review-red="stepNeedsReview(item, step).red" :class="{ 'review-score-red': stepNeedsReview(item, step).red }"
             @input="draftStore.updateStep(draft.key, index, { scoreText: ($event.target as HTMLInputElement).value })" @focus="selectScore" @keydown="onScoreKeydown">
           <ReviewStepRecord :item="item" :draft="draft" :index="index" :disabled="reviewItem.teacher_locked || submitting" :process-required="rubric?.points[index]?.process_required === true" />
@@ -282,6 +300,7 @@ watch(
         <div class="review-answer-sheet__score">
           <input :id="`batch-score-${position}`" :value="draft.scoreText" inputmode="decimal"
             :disabled="reviewItem.teacher_locked || submitting" :aria-invalid="issue !== null"
+            :aria-describedby="issue && !reviewItem.teacher_locked ? `batch-score-error-${position}` : undefined"
             :data-testid="`teacher-score-${position}`" :data-score-position="position" :data-review-red="stepNeedsReview(item).red"
             :class="{ 'review-score-red': stepNeedsReview(item).red }"
             @input="updateScore" @focus="selectScore" @keydown="onScoreKeydown">
@@ -290,7 +309,8 @@ watch(
       </div>
       <div class="review-answer-sheet__decision-side">
         <strong v-if="draft.stepScores">合计 {{ draft.scoreText || '—' }} / {{ reviewItem.max_score }}</strong>
-        <button type="button" class="review-answer-sheet__deep app-text-action" aria-label="深查答卷" @click="emit('openItem', reviewItem.review_item_id)">深查 ›</button>
+        <AppButton variant="ghost" size="small" class="review-answer-sheet__deep" aria-label="深查答卷"
+          :disabled="submitting" @click="emit('openItem', reviewItem.review_item_id)">深查<ChevronRight :size="14" aria-hidden="true" /></AppButton>
       </div>
     </div>
     <p v-if="issue && !reviewItem.teacher_locked" :id="`batch-score-error-${position}`" class="review-field-error">{{ issue }}</p>

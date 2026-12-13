@@ -35,7 +35,6 @@ import { fetchScoreImportState } from '../api/score-import'
 import { fetchRegionReadiness, type RegionReadiness } from '../api/template-regions'
 import { useConfirm } from '../composables/useConfirm'
 import { useConfigQuestionFocus } from '../composables/useConfigQuestionFocus'
-import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import {
   confirmExamAnalysis, configMappingStatus, generationConfigSaved, editableGenerationId, useConfigWorkspaceStore,
 } from '../stores/config-workspace'
@@ -64,13 +63,17 @@ const props = withDefaults(defineProps<{
 
 const sessionStore = useSessionStore()
 const route = useRoute()
-const curriculumScope = useCurriculumScopeStore()
 const { requestQuestionFocus } = useConfigQuestionFocus()
 const configStore = useConfigWorkspaceStore()
 const jobStore = useJobStore()
 const workspace = ref<HTMLElement | null>(null)
 const pageHeader = computed(() => workspace.value?.querySelector<HTMLElement>('.page-header') ?? null)
 const pageHeaderHeight = ref(0)
+const saveBar = ref<HTMLElement | null>(null)
+const saveBarHeight = ref(60)
+useResizeObserver(saveBar, () => {
+  if (saveBar.value?.offsetHeight) saveBarHeight.value = saveBar.value.offsetHeight
+})
 const pageLoading = computed(() => sessionStore.loadState === 'loading' || props.workspaceHydrating)
 useResizeObserver(pageHeader, () => {
   pageHeaderHeight.value = pageHeader.value?.getBoundingClientRect().height ?? 0
@@ -80,15 +83,43 @@ const requestedStage = ref(new URLSearchParams(window.location.search).get('stag
 type StageId = 'draft' | 'source' | 'generation' | 'editor' | 'template' | 'import'
 const activePanel = ref<'source' | 'editor'>('source')
 const sourceStage = ref<'draft' | 'source' | 'generation'>('draft')
+// 同场考试来回核对时保留两栏的滚动、文件选择和未应用的表单，不提前加载未访问的步骤。
+const rubricInputValid = ref(true)
+const rubricTable = ref<InstanceType<typeof RubricEditorTable> | null>(null)
+const questionReview = ref<InstanceType<typeof QuestionBlockReview> | null>(null)
+const sourceVisited = ref(false)
+const editorVisited = ref(false)
+let editorScroll = 0
+watch([() => sessionStore.currentSession?.id, activePanel, pageLoading], ([id, panel, loading], previous) => {
+  if (loading || id !== previous?.[0]) {
+    sourceVisited.value = false
+    editorVisited.value = false
+    editorScroll = 0
+    rubricInputValid.value = true
+  }
+  if (loading) return
+  if (panel === 'source') sourceVisited.value = true
+  else editorVisited.value = true
+}, { immediate: true })
 const transitionName = ref<'fx-stage-forward' | 'fx-stage-back'>('fx-stage-forward')
 const pendingStageFocus = ref<'draft' | 'source' | 'generation' | 'editor' | null>(null)
 const structureQuestion = ref('')
+const structureChanged = ref(false)
+watch(structureQuestion, () => { structureChanged.value = false })
+const localEditPending = computed(() => !rubricInputValid.value || structureChanged.value)
+
+function locateLocalEdit(): void {
+  if (structureChanged.value) {
+    workspace.value?.querySelector<HTMLElement>('.scoring-unit-editor__header h3')?.focus()
+  } else {
+    rubricTable.value?.focusInvalidField()
+  }
+}
 const regenerationSubmitting = ref(false)
 const activeRegenerationMode = ref<'batched' | null>(null)
 const regenerationMessage = ref('')
 const regenerationError = ref('')
 const inlineRegenerationJobId = ref<number | null>(null)
-const rubricInputValid = ref(true)
 const scoreReviewRequiredQuestions = ref(new Set<string>())
 const scoreReviewSatisfiedQuestions = ref(new Set<string>())
 const templateReadiness = ref<RegionReadiness | null>(null)
@@ -102,9 +133,6 @@ watch([() => route.query.kind, () => sessionStore.selectedSessionId], ([kind, se
 const isImportSession = computed(
   () => (sessionStore.currentSession?.kind ?? draftKind.value) === 'zhixue_import',
 )
-const examVolumeLabel = computed(() => curriculumScope.volumes.find(
-  volume => volume.id === sessionStore.currentSession?.curriculum_volume_id,
-)?.label ?? '暂不归类')
 async function reviewImportQuestion(questionId: string): Promise<void> {
   await selectStage('source')
   await nextTick()
@@ -139,7 +167,7 @@ const editorLoadError = ref(false)
 const reloadingLatestEditor = ref(false)
 const latestEditorLoadError = ref(false)
 const editorReloadPending = computed(() => editorRefreshing.value || editorLoadError.value || reloadingLatestEditor.value)
-const editorNextLinksDisabled = computed(() => configStore.hasPendingEditorSave || editorReloadPending.value)
+const editorNextLinksDisabled = computed(() => configStore.hasPendingEditorSave || editorReloadPending.value || localEditPending.value)
 const editorLocked = computed(() => scoringJobActive.value || submissionPending.value || editorRefreshing.value || editorLoadError.value)
 const inlineRegenerationJob = computed(() => inlineRegenerationJobId.value === null
   ? null
@@ -276,6 +304,8 @@ const templateNotice = computed(() => {
 const activeStage = computed<StageId>(() => activePanel.value === 'editor'
   ? 'editor'
   : sourceStage.value)
+const hasGeneration = computed(() => Boolean(configStore.source || configStore.jobId !== null
+  || configStore.pendingJobRequestToken !== null))
 
 watch([() => configStore.phase, pageLoading], ([phase, loading]) => {
   if (loading || requestedStage.value !== null) return
@@ -310,9 +340,8 @@ watch(
 
 async function selectStage(stage: StageId): Promise<void> {
   if (!sessionStore.currentSession) stage = 'draft'
-  if ((configStore.hasPendingEditorSave || scoringDraft.value) && (stage === 'template' || stage === 'import')) return
-  if (stage === 'generation' && !configStore.source && configStore.jobId === null
-    && configStore.pendingJobRequestToken === null) stage = 'source'
+  if ((editorNextLinksDisabled.value || scoringDraft.value) && (stage === 'template' || stage === 'import')) return
+  if (stage === 'generation' && !hasGeneration.value && !configStore.editor?.configured) stage = 'source'
   if (stage === 'import') {
     const sessionId = sessionStore.currentSession?.id
     if (sessionId !== undefined && configStore.editor?.configured && !editorReloadPending.value) {
@@ -329,12 +358,16 @@ async function selectStage(stage: StageId): Promise<void> {
   }
   if (stage === 'editor') {
     if (!configStore.editor?.configured && !configStore.hasPendingEditorSave) return
+    if (activePanel.value === 'editor') editorScroll = 0
     transitionName.value = 'fx-stage-forward'
     pendingStageFocus.value = 'editor'
     activePanel.value = 'editor'
     await nextTick()
     focusPendingStage()
     return
+  }
+  if (activePanel.value === 'editor') {
+    editorScroll = workspace.value?.closest('.main-workspace')?.scrollTop ?? 0
   }
   if (configStore.source) void configStore.loadSourceDuplicates()
   transitionName.value = 'fx-stage-back'
@@ -349,18 +382,29 @@ function focusPendingStage(): void {
   const stage = pendingStageFocus.value
   if (stage === null) return
   const target = workspace.value?.querySelector<HTMLElement>(
-    stage === 'draft' ? '#session-draft-title'
-      : stage === 'source' ? '#config-source-stage'
+    stage === 'draft' ? '#session-draft-name'
+      : stage === 'source' ? '.config-source'
         : stage === 'generation' ? '#config-generation-stage' : '#rubric-ledger-title',
   )
   if (!target) return
   pendingStageFocus.value = null
   target.focus({ preventScroll: true })
   if (stage === 'editor') {
-    workspace.value?.closest('.main-workspace')?.scrollTo({ top: 0, behavior: 'instant' })
+    workspace.value?.closest('.main-workspace')?.scrollTo({ top: editorScroll, behavior: 'instant' })
   } else {
-    target.scrollIntoView({ behavior: 'instant', block: 'start' })
+    const section = stage === 'generation' ? target : workspace.value?.querySelector('#config-source-stage')
+    section?.scrollIntoView({ behavior: 'instant', block: 'start' })
   }
+}
+
+async function chooseVolume(): Promise<void> {
+  await selectStage('draft')
+  workspace.value?.querySelector<HTMLElement>('#session-draft-curriculum')?.focus()
+}
+
+async function reviewAsset(): Promise<void> {
+  await selectStage('source')
+  await questionReview.value?.focusUnassignedAsset()
 }
 
 const currentSessionId = computed(() => sessionStore.currentSession?.id ?? null)
@@ -398,7 +442,7 @@ watch([currentSessionId, () => configStore.editor?.revision ?? '', templateReadi
 
 async function confirmSourceUpload(): Promise<boolean> {
   if (configStore.hasPendingEditorSave) return false
-  if (!configStore.hasDirtyEditor) return true
+  if (!configStore.hasDirtyEditor && !localEditPending.value) return true
   return confirm({
     title: '替换试卷？',
     message: '替换试卷会在新文件接收成功后清除尚未保存的评分依据修改。',
@@ -409,7 +453,7 @@ async function confirmSourceUpload(): Promise<boolean> {
 
 async function saveEditor(): Promise<void> {
   if (scoringJobActive.value || editorReloadPending.value
-    || (!configStore.hasPendingEditorSave && (!saveNeeded.value || saveBlocked.value))) return
+    || (!configStore.hasPendingEditorSave && (!saveNeeded.value || saveBlocked.value || structureChanged.value))) return
   await configStore.saveEditorChanges(props.editorSaver, props.editorLoader)
 }
 
@@ -434,6 +478,9 @@ async function reloadLatestEditor(): Promise<void> {
 }
 
 watch(() => configStore.saveStatus, () => { latestEditorLoadError.value = false })
+watch(() => configStore.editor?.revision, () => {
+  if (activePanel.value !== 'editor') editorScroll = 0
+})
 
 function queueCommand(command: ConfigEditorCommand): void {
   configStore.addEditorCommand(command)
@@ -768,22 +815,16 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
     ref="workspace"
     class="session-config-view config-workspace"
     :class="{ 'import-workspace': isImportSession }"
-    :style="{ '--config-page-header-height': `${pageHeaderHeight}px` }"
+    :style="{ '--config-page-header-height': `${pageHeaderHeight}px`, '--config-save-height': `${saveBarHeight}px` }"
   >
     <PageHeader title="考试配置">
       <template
         v-if="sessionStore.currentSession && !pageLoading && sessionStore.loadState !== 'error'"
         #meta
       >
-        <div class="import-exam-chip">
-          <div class="import-exam-chip__line">
-            <span class="import-exam-chip__name" :title="sessionStore.currentSession.name">{{ sessionStore.currentSession.name }}</span>
-            <StatusBadge v-if="isImportSession" tone="neutral" label="已有成绩导入" />
-          </div>
-          <span class="import-exam-chip__meta">
-            {{ examVolumeLabel }}<template v-if="sessionStore.currentSession.exam_date"> · {{ sessionStore.currentSession.exam_date }}</template>
-          </span>
-        </div>
+        <span class="page-header__text import-exam-name" :title="sessionStore.currentSession.name">{{ sessionStore.currentSession.name }}</span>
+        <span v-if="sessionStore.currentSession.exam_date" class="import-exam-date">{{ sessionStore.currentSession.exam_date }}</span>
+        <StatusBadge v-if="isImportSession" tone="neutral" label="已有成绩导入" />
       </template>
       <template
         v-if="!pageLoading && sessionStore.loadState !== 'error'"
@@ -801,7 +842,8 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
           :import-session="isImportSession"
           :import-done="importDone"
           :scoring-draft="scoringDraft"
-          :editor-next-blocked="scoringDraft || configStore.hasPendingEditorSave || editorReloadPending"
+          :editor-dirty="configStore.hasDirtyEditor || localEditPending"
+          :editor-next-blocked="scoringDraft || editorNextLinksDisabled"
           :pending-editor-save="configStore.hasPendingEditorSave"
           @select="selectStage"
         />
@@ -825,9 +867,9 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
       @retry="sessionStore.initialize()"
     />
     <template v-else>
-      <div id="config-intake-status-slot" class="config-notice-row" />
       <Transition :name="transitionName" @after-enter="focusPendingStage">
-        <section v-if="activePanel === 'source'" key="source" class="config-workspace__panel" aria-label="试卷准备">
+        <section v-if="sourceVisited" v-show="activePanel === 'source'" :key="currentSessionId ?? 'draft'" class="config-workspace__panel" aria-label="试卷准备">
+          <div id="config-intake-status-slot" class="config-notice-row" />
           <div id="config-source-stage" tabindex="-1">
             <div class="config-intake-bar" :class="{ 'config-intake-bar--import': isImportSession }">
               <SessionDraftPanel v-model:kind="draftKind" :import-layout="isImportSession" @continue="selectStage('source')" />
@@ -844,6 +886,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             <template v-if="sessionStore.currentSession">
               <QuestionBlockReview
                 v-if="configStore.source"
+                ref="questionReview"
                 :source="configStore.source"
                 :decisions="configStore.decisions"
                 :expected-question-count="configStore.expectedQuestionCount"
@@ -859,11 +902,20 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             </template>
           </div>
           <div
-            v-if="sessionStore.currentSession && (configStore.source || configStore.pendingJobRequestToken !== null || configStore.jobId !== null)"
+            v-if="sessionStore.currentSession && activePanel === 'source' && (hasGeneration || sourceStage === 'generation')"
             id="config-generation-stage"
             tabindex="-1"
           >
-            <ConfigGenerationPanel
+            <StatePanel v-if="!hasGeneration" kind="empty" compact
+              title="当前没有可供分析的试卷来源"
+              description="可以继续使用已有评分依据。要重新分析，请先上传试卷和参考答案。">
+              <template #actions>
+                <AppButton size="small" @click="selectStage('source')">上传与拆题</AppButton>
+                <AppButton size="small" @click="selectStage(isImportSession ? 'import' : 'editor')"
+                  :disabled="isImportSession && editorNextLinksDisabled">{{ isImportSession ? '导入成绩' : '查看本场赋分' }}</AppButton>
+              </template>
+            </StatePanel>
+            <ConfigGenerationPanel v-else
               :curriculum-volume-id="sessionStore.currentSession.curriculum_volume_id"
               :import-layout="isImportSession"
               :template-notice="templateNotice"
@@ -871,14 +923,19 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
               :editor-load-error="editorLoadError"
               @continue="selectStage(isImportSession ? 'import' : 'editor')"
               @review="reviewImportQuestion"
+              @choose-volume="chooseVolume"
+              @review-asset="reviewAsset"
               @reload-editor="loadPublishedEditor"
             />
           </div>
           <div v-if="isImportSession" id="import-action-slot" class="import-action-slot" />
         </section>
+      </Transition>
+      <Transition :name="transitionName" @after-enter="focusPendingStage">
         <section
-          v-else-if="sessionStore.currentSession && (configStore.editor?.configured || configStore.hasPendingEditorSave)"
-          key="editor"
+          v-if="editorVisited && sessionStore.currentSession && (configStore.editor?.configured || configStore.hasPendingEditorSave)"
+          v-show="activePanel === 'editor'"
+          :key="sessionStore.currentSession.id"
           class="config-editor config-workspace__panel"
           aria-label="评分依据工作区"
         >
@@ -897,6 +954,8 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
           <p v-if="scoringDraft" class="app-notice" role="status">评分草稿。核对各题和步骤的分值后，点击「保存评分依据」用于本场批改。</p>
           <RubricEditorTable
             v-if="configStore.editor?.configured"
+            ref="rubricTable"
+            :revision="configStore.editor.revision"
             :rows="configStore.effectiveEditorRows"
             :total-score="configStore.effectiveTotalScore"
             :original-scores="isImportSession"
@@ -928,6 +987,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 :score-review-required="pendingScoreReviewQuestions.has(questionId)"
                 :disabled="editorLocked"
                 @command="queueCommand"
+                @dirty="structureChanged = $event"
                 @retry="regenerateSelectedScoringQuestion"
                 @close="structureQuestion = ''"
               />
@@ -938,9 +998,9 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             </template>
           </RubricEditorTable>
 
-          <div class="config-editor__save-bar">
+          <div ref="saveBar" class="config-editor__save-bar">
             <ConfigSaveResult
-              :status="configStore.saveStatus"
+              :status="(saveNeeded || localEditPending) && ['success', 'unchanged'].includes(configStore.saveStatus) ? 'idle' : configStore.saveStatus"
               :template-notice="templateNotice"
               :bank-saved="configStore.bankSaved"
               :receipt-missing="configStore.evidenceReceiptMissing"
@@ -982,16 +1042,19 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 variant="primary"
                 name="保存评分依据"
                 class="config-editor__save-primary"
-                :disabled="!saveNeeded || saveBlocked || editorLocked || reloadingLatestEditor"
+                :disabled="!saveNeeded || saveBlocked || structureChanged || editorLocked || reloadingLatestEditor"
                 :loading="saving"
                 loading-label="正在保存评分依据"
                 @click="saveEditor"
               >保存评分依据</AppButton>
               <span v-if="saving" class="sr-only" role="status">正在保存评分依据。</span>
-              <span v-else-if="!configStore.hasPendingEditorSave && saveBlocked" class="config-editor__save-state is-blocked">
-                需先处理阻断问题
+              <AppButton v-else-if="!configStore.hasPendingEditorSave && localEditPending" size="small" @click="locateLocalEdit">
+                {{ structureChanged ? `返回 ${structureQuestion} 应用修改` : '定位待修正的评分项' }}
+              </AppButton>
+              <span v-else-if="!configStore.hasPendingEditorSave && saveBlocked" class="config-editor__save-state is-blocked" role="status">
+                {{ pendingScoreReviewQuestions.size ? `还有 ${pendingScoreReviewQuestions.size} 题需确认赋分` : '请先处理保存检查提示' }}
               </span>
-              <span v-else-if="!configStore.hasPendingEditorSave && saveNeeded" class="config-editor__save-state">
+              <span v-else-if="!configStore.hasPendingEditorSave && saveNeeded" class="config-editor__save-state" role="status">
                 有未保存修改
               </span>
             </div>

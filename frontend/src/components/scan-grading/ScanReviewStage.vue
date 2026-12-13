@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
+import { ChevronRight } from '@lucide/vue'
 
 import type { ResultsCenterQuestion } from '../../api/results-center'
 import type { ReviewQuestionSummary } from '../../api/review'
 import AppButton from '../design-system/AppButton.vue'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { useResultsCenterStore } from '../../stores/results-center'
 import { isSpotCheckScope, reviewSpotChecks, type SpotCheckScope } from '../review/spot-check'
@@ -20,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'select-stage': [id: ScanStageId]
   'position-restored': []
+  retry: []
 }>()
 
 const router = useRouter()
@@ -38,17 +41,18 @@ const firstPendingQuestionId = computed(() => (
 ))
 
 const OBJECTIVE_QUESTION_TYPES = new Set(['choice', 'single_choice', 'multi_choice', 'fill_blank'])
+const examResults = computed(() => resultsStore.results?.session_id === props.sessionId ? resultsStore.results : null)
 const resultsQuestions = computed(() => new Map<string, ResultsCenterQuestion>(
-  (resultsStore.results?.questions ?? []).map((question) => [question.question_id, question]),
+  (examResults.value?.questions ?? []).map((question) => [question.question_id, question]),
 ))
-const resultsSummary = computed(() => resultsStore.results?.summary ?? null)
+const resultsSummary = computed(() => examResults.value?.summary ?? null)
 const spotChecks = computed(() => {
   const results = resultsStore.results
   return results?.session_id === props.sessionId ? reviewSpotChecks(props.questions, results.students) : []
 })
-const resultsLoading = computed(() => !resultsStore.results
+const resultsLoading = computed(() => !examResults.value
   && (resultsStore.state === 'idle' || resultsStore.state === 'loading'))
-const resultsFailed = computed(() => !resultsStore.results
+const resultsFailed = computed(() => !examResults.value
   && (resultsStore.state === 'error' || resultsStore.state === 'stale-error'))
 
 watchEffect(() => {
@@ -130,7 +134,7 @@ const reviewStatusSegments = computed(() => [
 const scoreDistribution = computed(() => {
   const bins = Array.from({ length: 10 }, () => 0)
   let complete = 0
-  for (const student of resultsStore.results?.students ?? []) {
+  for (const student of examResults.value?.students ?? []) {
     if (student.status !== 'complete') continue
     complete += 1
     const ratio = student.max_score > 0 ? student.current_score / student.max_score : 0
@@ -140,7 +144,7 @@ const scoreDistribution = computed(() => {
   return {
     bins,
     complete,
-    incomplete: (resultsStore.results?.students.length ?? 0) - complete,
+    incomplete: (examResults.value?.students.length ?? 0) - complete,
     max: Math.max(0, ...bins),
   }
 })
@@ -160,6 +164,7 @@ function openReview(scope: 'all' | 'teacher_pending' | SpotCheckScope, questionI
   const history = router.options.history
   // 位置存在总览的历史条目上，浏览器后退也能恢复。
   history.replace(history.location, {
+    scanReviewSession: props.sessionId,
     scanReviewScrollTop: overview.value?.closest('.main-workspace')?.scrollTop ?? 0,
     scanReviewQuestion: scope === 'teacher_pending' ? null : questionId,
     scanReviewSpotCheck: isSpotCheckScope(scope),
@@ -178,7 +183,7 @@ function openReview(scope: 'all' | 'teacher_pending' | SpotCheckScope, questionI
 function openResults(): void {
   void router.push({
     path: '/results',
-    query: { session: String(props.sessionId) },
+    query: { session: String(props.sessionId), tab: 'details' },
   })
 }
 function selectStage(id: ScanStageId): void {
@@ -189,7 +194,12 @@ function selectStage(id: ScanStageId): void {
 <template>
   <section ref="overview" class="scan-stage" aria-label="复核总览">
     <StatePanel v-if="state === 'loading'" kind="loading" title="正在读取复核摘要…" />
-    <StatePanel v-else-if="state === 'error'" kind="error" title="摘要暂时无法读取" description="仍可进入复核页查看完整队列。" />
+    <StatePanel v-else-if="state === 'error'" kind="error" title="复核摘要暂时无法读取">
+      <template #actions>
+        <AppButton @click="emit('retry')">重新读取</AppButton>
+        <AppButton @click="openReview('all', null)">打开复核队列</AppButton>
+      </template>
+    </StatePanel>
     <template v-else-if="state === 'ready' && summary.total > 0">
       <div class="review-status" data-review-status>
         <div class="review-status__main">
@@ -197,18 +207,18 @@ function selectStage(id: ScanStageId): void {
             class="review-status__headline"
             :class="{ 'is-pending': interventionPending > 0 }"
             tabindex="-1"
-          >{{ interventionPending > 0 ? `还有 ${interventionPending} 项需要老师处理` : 'AI 批改结果已全部就绪' }}</h2>
+          >{{ interventionPending > 0 ? `还有 ${interventionPending} 项需要老师处理` : '本场评分已全部就绪' }}</h2>
           <p class="review-status__sub">
             <template v-if="interventionPending > 0">
-              <span><i class="review-dot is-ungraded" aria-hidden="true" />未评分 {{ summary.ungraded }}</span>
-              <span><i class="review-dot is-failed" aria-hidden="true" />处理失败 {{ summary.failed }}</span>
-              <span><i class="review-dot is-review" aria-hidden="true" />AI 待复核 {{ summary.review }}</span>
+              <span v-if="summary.ungraded"><i class="review-dot is-ungraded" aria-hidden="true" />未评分 {{ summary.ungraded }}</span>
+              <span v-if="summary.failed"><i class="review-dot is-failed" aria-hidden="true" />处理失败 {{ summary.failed }}</span>
+              <span v-if="summary.review"><i class="review-dot is-review" aria-hidden="true" />AI 待复核 {{ summary.review }}</span>
             </template>
             <template v-else>
-              <span><i class="review-dot is-teacher" aria-hidden="true" />教师已确认 {{ summary.teacher }} 项</span>
-              <span><i class="review-dot is-ai" aria-hidden="true" />AI 已完成 {{ summary.aiReady }} 项</span>
-              <span>共 {{ summary.total }} 项评分</span>
+              <span v-if="summary.teacher"><i class="review-dot is-teacher" aria-hidden="true" />教师已确认 {{ summary.teacher }} 项</span>
+              <span v-if="summary.aiReady"><i class="review-dot is-ai" aria-hidden="true" />AI 已完成 {{ summary.aiReady }} 项</span>
             </template>
+            <span>共 {{ summary.total }} 项评分</span>
           </p>
           <div class="review-status__bar" role="img" :aria-label="reviewStatusSegments.map((segment) => `${segment.label} ${segment.count} 项`).join('，')">
             <i
@@ -222,11 +232,15 @@ function selectStage(id: ScanStageId): void {
           v-if="interventionPending > 0" variant="primary" data-pending-review
           @click="openReview('teacher_pending', firstPendingQuestionId)"
         >处理待复核 {{ interventionPending }} 项</AppButton>
+        <AppButton v-else variant="primary" @click="openResults">查看成绩明细</AppButton>
       </div>
+      <FeedbackBanner v-if="examResults && resultsStore.state === 'stale-error'" tone="warning"
+        description="成绩刷新失败，得分率和分布仍为上一次的结果。" action-label="重试" @action="retryResults" />
       <div class="review-main">
         <section class="review-rates" aria-label="各题得分率">
           <div class="review-rates__head">
             <h2>各题得分率</h2>
+            <span class="review-rates__hint">均分 / 满分 · 选题查看答卷</span>
             <div class="review-rate-legend" role="img" aria-label="得分率颜色从 0% 的红色，经 50% 的黄色，到 100% 的绿色">
               <span>0%</span><span class="review-rate-legend__scale" /><span>100%</span>
             </div>
@@ -263,7 +277,7 @@ function selectStage(id: ScanStageId): void {
         <div class="review-sidebar">
           <aside class="review-distribution" aria-label="成绩分布">
             <div class="review-rates__head">
-              <h2>成绩分布</h2>
+              <h2>成绩分布</h2><span class="review-rates__hint">按总分得分率统计人数</span>
             </div>
             <template v-if="resultsLoading">
               <i class="review-skeleton review-skeleton--line" aria-hidden="true" />
@@ -272,28 +286,30 @@ function selectStage(id: ScanStageId): void {
               </div>
             </template>
             <template v-else-if="resultsFailed">
-              <p class="review-distribution__note">成绩暂时无法读取</p>
-              <AppButton variant="secondary" @click="retryResults">重试</AppButton>
+              <StatePanel compact kind="error" title="成绩暂时无法读取" retry-label="重试" @retry="retryResults" />
             </template>
             <template v-else-if="resultsSummary">
-              <p class="review-distribution__summary">
+              <p v-if="resultsSummary.average_sample_count" class="review-distribution__summary">
                 各题都有分数 {{ resultsSummary.average_sample_count }} 人 · 均分 {{ formatScore(resultsSummary.average_score) }} · 最高 {{ formatScore(resultsSummary.highest_score) }} · 最低 {{ formatScore(resultsSummary.lowest_score) }}
               </p>
+              <template v-if="scoreDistribution.complete">
               <div class="review-distribution__chart" role="img" :aria-label="scoreDistributionLabel">
                 <i
                   v-for="(count, index) in scoreDistribution.bins" :key="index"
                   :data-score-bin="index"
                   :style="{ height: scoreDistribution.max > 0 ? `${(count / scoreDistribution.max) * 100}%` : '0%' }"
                   :title="`${index * 10}–${index * 10 + 10}%：${count} 人`"
-                ><b>{{ count }}</b></i>
+                ><b v-if="count">{{ count }}</b></i>
               </div>
               <ol class="review-distribution__scale" aria-hidden="true">
-                <li v-for="index in 10" :key="index">{{ (index - 1) * 10 }}</li>
+                <li v-for="index in 11" :key="index">{{ (index - 1) * 10 }}%</li>
               </ol>
-              <p v-if="scoreDistribution.incomplete > 0" class="review-distribution__note">
-                柱图计入 {{ scoreDistribution.complete }} 人，另有 {{ scoreDistribution.incomplete }} 人有待处理评分项。
+              </template>
+              <p v-else class="review-distribution__note">还没有完成全部评分的学生。</p>
+              <p v-if="scoreDistribution.incomplete" class="review-distribution__note">
+                {{ scoreDistribution.incomplete }} 人仍有待处理评分项，未计入柱图。
               </p>
-              <AppButton variant="ghost" @click="openResults">在成绩中心查看明细</AppButton>
+              <AppButton v-if="interventionPending" variant="ghost" @click="openResults">在成绩中心查看明细</AppButton>
             </template>
           </aside>
           <section v-if="spotChecks.length" class="review-spot-checks" aria-label="建议抽查">
@@ -301,7 +317,7 @@ function selectStage(id: ScanStageId): void {
             <button v-for="row in spotChecks" :key="row.questionId" type="button"
               class="review-spot-check" :data-spot-check="row.questionId" @click="openReview(row.scope, row.questionId)">
               <strong>{{ row.questionId }}</strong>
-              <span class="review-spot-check__action">看答卷<span aria-hidden="true"> ›</span></span>
+              <span class="review-spot-check__action">看答卷<ChevronRight aria-hidden="true" :size="14" /></span>
               <span class="review-spot-check__reason">{{ row.reason }}</span>
             </button>
           </section>

@@ -39,6 +39,7 @@ from integration.data_generation import (
     file_state,
     grading_read_token,
     question_bank_read_token,
+    resolved_file_state,
 )
 from integration.result_cache import ResultCache, get_or_compute_versioned
 from backend.question_id_contract import (
@@ -266,7 +267,7 @@ def assemble_session_analysis(
     return get_or_compute_versioned(
         _SESSION_ANALYSIS_CACHE,
         key,
-        lambda: _session_analysis_token(
+        lambda: session_analysis_token(
             repositories, int(session_id), resolved_data_root, qb_path,
             include_question_details=include_question_details,
         ),
@@ -289,12 +290,12 @@ def _stored_file_state(path_value: object, data_root: Path | None) -> tuple:
     """file_state for a stored path; an unset value is a fixed marker."""
     if not str(path_value or "").strip():
         return ("stored-path", "unset")
-    return file_state(
+    return resolved_file_state(
         resolve_stored_file_path(path_value, data_root=data_root)
     )
 
 
-def _session_analysis_token(
+def session_analysis_token(
     repositories: GradingRepositoryAccess,
     session_id: int,
     data_root: Path | None,
@@ -307,9 +308,10 @@ def _session_analysis_token(
     if grading is None:
         return None
     session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
+    rubric_state = _stored_file_state(session_row.get("rubric_path"), data_root)
     parts: list[Any] = [
         grading,
-        _stored_file_state(session_row.get("rubric_path"), data_root),
+        rubric_state,
         file_state(
             Path(data_root)
             / "templates"
@@ -338,7 +340,7 @@ def _session_analysis_token(
                 ),
                 # get_session_report_snapshot resolves the rubric again under
                 # the question-bank root when loading part context.
-                _stored_file_state(session_row.get("rubric_path"), qb_root),
+                rubric_state if qb_root == data_root else _stored_file_state(session_row.get("rubric_path"), qb_root),
             )
         )
     return tuple(parts)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   AlertDialogContent,
   AlertDialogDescription,
@@ -10,11 +10,19 @@ import {
 } from 'reka-ui'
 import AppButton from './AppButton.vue'
 import { confirmRequest, settleConfirm } from '../../composables/useConfirm'
+import { restoreOverlayFocus } from '../../lib/utils'
 
 const cancelButton = ref<{ focus?: () => void } | null>(null)
 const confirmButton = ref<{ focus?: () => void } | null>(null)
 
 const isAlert = computed(() => confirmRequest.value?.kind === 'alert')
+let opener: HTMLElement | null = null
+watch(confirmRequest, request => {
+  const active = document.activeElement
+  if (request && active instanceof HTMLElement && !active.closest('.app-confirm')) {
+    opener = active === document.body ? null : active
+  }
+}, { flush: 'sync' })
 
 function onOpenChange(open: boolean) {
   if (!open && confirmRequest.value) settleConfirm(false)
@@ -46,6 +54,7 @@ function onCancel() {
         v-bind="confirmRequest.message ? {} : { 'aria-describedby': undefined }"
         data-testid="app-confirm-dialog"
         @open-auto-focus="onOpenAutoFocus"
+        @close-auto-focus="restoreOverlayFocus($event, opener)"
       >
         <AlertDialogTitle class="app-confirm__title">{{ confirmRequest.title }}</AlertDialogTitle>
         <AlertDialogDescription v-if="confirmRequest.message" class="app-confirm__message">
@@ -69,7 +78,7 @@ function onCancel() {
 .app-confirm-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: 1500;
   background: var(--color-overlay-mask);
 }
 
@@ -78,7 +87,7 @@ function onCancel() {
   top: 50%;
   left: 50%;
   translate: -50% -50%;
-  z-index: 1201;
+  z-index: 1501;
   width: min(440px, calc(100vw - 2 * var(--space-5)));
   max-height: calc(100dvh - 2 * var(--space-7));
   display: flex;
@@ -101,6 +110,8 @@ function onCancel() {
   margin: 0;
   padding: var(--space-2) var(--space-6) 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-line;
   color: var(--color-text-secondary);
   font-size: var(--font-size-body);
   line-height: var(--line-height-relaxed);
@@ -117,6 +128,8 @@ function onCancel() {
 
 .app-confirm__footer {
   display: flex;
+  flex-wrap: wrap;
+  flex: none;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-5);

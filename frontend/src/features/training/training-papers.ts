@@ -38,7 +38,8 @@ export function paperStepIndex(stage: TrainingPaperStage, kind: string): number 
 
 export function paperOpenPath(paper: TrainingPaperSummary, withFocus = true): string {
   const info = PAPER_STAGES[paper.stage]
-  const focus = withFocus && info.focus ? `&focus=${info.focus}` : ''
+  const focus = !withFocus ? '&step=review' : info.focus ? `&focus=${info.focus}`
+    : paper.stage === 'draft' ? '' : '&step=print'
   return `/training?mode=paper&draft=${paper.draft_id}&from=papers${focus}`
 }
 

@@ -3,6 +3,7 @@ import { attachControlPopup, controlPopupProps, vSelectInput } from '../lib/util
 import { AutoComplete as TAutoComplete, Option as TOption, Radio as TRadio } from 'tdesign-vue-next'
 import TSelect from '../components/design-system/AppSelect.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../components/ui/sheet'
+import { ChevronDown, Plus } from '@lucide/vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import AppButton from '@/components/design-system/AppButton.vue'
@@ -17,6 +18,7 @@ import {
   onMounted,
   reactive,
   ref,
+  watch,
 } from 'vue'
 
 import {
@@ -74,6 +76,14 @@ const formElement = ref<HTMLFormElement | null>(null)
 const nameInput = ref<HTMLInputElement | null>(null)
 const localError = ref('')
 const baseline = ref('')
+const taskError = ref('')
+const taskSaved = ref(false)
+const undoBindings = ref<ModelTaskBindings>()
+const taskSavePending = ref(false)
+const initialized = ref(false)
+const drawerNotice = ref('')
+const accountNotice = ref('')
+const drawerFeedback = ref<HTMLElement>()
 const executionStatus = ref<ModelExecutionStatus | null>(null)
 const executionStatusState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const executionStatusError = ref('')
@@ -142,7 +152,6 @@ function chooseTaskModel(task: ModelTaskKey, value: string) {
   if (taskAccount(task)?.provider_id !== 'custom' && !reasoningOptions(task).some(level => level === binding.reasoning_effort)) {
     binding.reasoning_effort = null
   }
-  localError.value = ''
 }
 
 function chooseTaskAccount(task: ModelTaskKey, value: unknown) {
@@ -163,9 +172,7 @@ function chooseTaskAccount(task: ModelTaskKey, value: unknown) {
 
 function setReasoningEffort(task: ModelTaskKey, value: unknown): void {
   taskBindingsDraft.value[task].reasoning_effort = reasoningOptions(task).find(level => level === value) ?? null
-  localError.value = ''
 }
-
 function tasksUsingProfile(name: string): string {
   const used = taskRows.filter(row => {
     const bound = profilesStore.taskBindings[row.key].profile_name
@@ -239,7 +246,36 @@ baseline.value = draftSnapshot()
 
 const isNew = computed(() => draft.sourceName === null)
 const isDirty = computed(() => draftSnapshot() !== baseline.value)
-const bindingsDirty = computed(() => JSON.stringify(taskBindingsDraft.value) !== JSON.stringify(profilesStore.taskBindings))
+const bindingsDirty = computed(() => initialized.value && JSON.stringify(taskBindingsDraft.value) !== JSON.stringify(profilesStore.taskBindings))
+watch(taskBindingsDraft, () => {
+  taskError.value = ''
+  taskSaved.value = false
+  undoBindings.value = undefined
+}, { deep: true, flush: 'sync' })
+function revertBindings() {
+  if (isBusy.value) return
+  if (undoBindings.value) {
+    taskBindingsDraft.value = undoBindings.value
+    return
+  }
+  const edits = taskBindingsDraft.value
+  taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
+  undoBindings.value = edits
+}
+
+// 账号操作会返回整份配置。仅合并未编辑的任务，避免丢掉另一栏尚未保存的选择。
+function retainTaskEdits() {
+  const edited = taskRows.filter(({ key }) => initialized.value &&
+    JSON.stringify(taskBindingsDraft.value[key]) !== JSON.stringify(profilesStore.taskBindings[key]))
+  return () => {
+    const next = copyModelTaskBindings(profilesStore.taskBindings)
+    for (const { key } of edited) {
+      const binding = taskBindingsDraft.value[key]
+      if (!binding.profile_name || taskAccount(key)) next[key] = binding
+    }
+    taskBindingsDraft.value = next
+  }
+}
 const hasUnsavedChanges = computed(() => isDirty.value || bindingsDirty.value)
 defineExpose({ hasUnsavedChanges })
 onBeforeRouteLeave(async () => !hasUnsavedChanges.value || await confirm({
@@ -265,10 +301,17 @@ async function closeDrawer(value = false) {
     confirmLabel: '关闭',
   })) return
   drawerOpen.value = false
+  resetExecutionStatus()
+  profilesStore.clearMessages()
   if (profilesStore.selectedProfile) applyProfile(profilesStore.selectedProfile)
   else applyBlankProfile()
 }
 const isBusy = computed(() => profilesStore.operationState !== 'idle')
+watch([localError, () => profilesStore.errorMessage, drawerNotice], async () => {
+  if (!drawerOpen.value) return
+  await nextTick()
+  drawerFeedback.value?.scrollIntoView({ block: 'nearest' })
+})
 const isCurrent = computed(() => (
   draft.sourceName !== null
   && draft.sourceName === profilesStore.activeProfileName
@@ -324,6 +367,7 @@ async function loadExecutionStatus(
       controller.signal,
     )
     if (controller.signal.aborted || draft.sourceName !== profileName) return
+    accountStatuses.value[profileName] = status
     executionStatus.value = status
     executionStatusState.value = 'ready'
   } catch (error) {
@@ -394,6 +438,7 @@ function applyBlankProfile(): void {
 }
 
 function syncFromSelection(): void {
+  initialized.value = true
   taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
   if (profilesStore.selectedProfile) {
     applyProfile(profilesStore.selectedProfile)
@@ -403,17 +448,25 @@ function syncFromSelection(): void {
 }
 
 async function saveTaskBindings(): Promise<void> {
-  localError.value = ''
+  if (isBusy.value || !bindingsDirty.value || !profilesStore.profiles.length) return
+  taskError.value = ''
   for (const row of taskRows) {
     const effort = taskBindingsDraft.value[row.key].reasoning_effort
     if (effort && taskAccount(row.key)?.provider_id !== 'custom' && !reasoningOptions(row.key).some(level => level === effort)) {
-      localError.value = `${row.title}所选服务或模型不支持 ${effort}。请选择可用档位或服务默认。`
+      taskError.value = `${row.title}所选服务或模型不支持 ${effort}。请选择可用档位或服务默认。`
       return
     }
   }
-  if (await profilesStore.saveTaskBindings(taskBindingsDraft.value)) {
-    taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
-  }
+  taskSavePending.value = true
+  try {
+    if (await profilesStore.saveTaskBindings(taskBindingsDraft.value)) {
+      taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
+      taskSaved.value = true
+    } else {
+      taskError.value = profilesStore.errorMessage
+      profilesStore.clearMessages()
+    }
+  } finally { taskSavePending.value = false }
 }
 
 async function confirmDiscard(options: { title: string; message: string; confirmLabel: string }): Promise<boolean> {
@@ -428,9 +481,12 @@ async function chooseProfile(profile: ModelProfile): Promise<void> {
       confirmLabel: '切换',
     })
   ) return
+  accountNotice.value = ''
+  drawerNotice.value = ''
   drawerOpen.value = true
   profilesStore.selectProfile(profile.name)
   applyProfile(profile)
+  resetExecutionStatus()
   void loadExecutionStatus(profile.name)
 }
 
@@ -442,6 +498,8 @@ async function beginNewProfile(): Promise<void> {
   })) {
     return
   }
+  accountNotice.value = ''
+  drawerNotice.value = ''
   drawerOpen.value = true
   profilesStore.selectProfile(null)
   applyBlankProfile()
@@ -488,7 +546,9 @@ function toUpsertInput(): ModelProfileUpsertInput {
 }
 
 async function saveProfile(): Promise<void> {
+  if (isBusy.value || !isDirty.value) return
   localError.value = ''
+  drawerNotice.value = ''
   profilesStore.clearMessages()
   if (!formElement.value?.reportValidity()) return
   if (isNew.value && draft.apiKey.trim() === '') {
@@ -499,14 +559,16 @@ async function saveProfile(): Promise<void> {
     localError.value = '请选择或输入默认模型名。'
     return
   }
-  const keepTaskEdits = bindingsDirty.value
+  const mergeTasks = retainTaskEdits()
   const saved = await profilesStore.saveProfile(
     draft.sourceName,
     toUpsertInput(),
   )
   if (saved) {
     applyProfile(saved)
-    if (!keepTaskEdits) taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
+    mergeTasks()
+    accountNotice.value = profilesStore.noticeMessage
+    resetExecutionStatus()
     drawerOpen.value = false
     void loadAccountStatuses()
   }
@@ -529,35 +591,48 @@ async function activateProfile(): Promise<void> {
     )
     if (saved) applyProfile(saved)
   }
-  await profilesStore.activateProfile(draft.sourceName)
-  void loadExecutionStatus(draft.sourceName)
-  void loadAccountStatuses()
+  const mergeTasks = retainTaskEdits()
+  drawerNotice.value = ''
+  if (await profilesStore.activateProfile(draft.sourceName)) {
+    mergeTasks()
+    drawerNotice.value = profilesStore.noticeMessage
+    accountNotice.value = drawerNotice.value
+    void loadExecutionStatus(draft.sourceName)
+    void loadAccountStatuses()
+  }
 }
 
 async function deleteProfile(profile?: ModelProfile): Promise<void> {
   const name = profile?.name ?? draft.sourceName
   if (name === null || isBusy.value) return
+  const losesDraft = taskRows.some(({ key }) => taskBindingsDraft.value[key].profile_name === name &&
+    JSON.stringify(taskBindingsDraft.value[key]) !== JSON.stringify(profilesStore.taskBindings[key]))
   if (!await confirm({
     title: `永久删除模型配置“${name}”？`,
-    message: '使用它的工作模型安排会自动改用剩余的当前配置；如果没有其他配置，对应 AI 功能会暂时不可用。',
+    message: '使用它的工作模型安排会自动改用剩余的当前配置；如果没有其他配置，对应 AI 功能会暂时不可用。'
+      + (losesDraft ? '使用这个账号的未保存任务设置也会丢失。' : ''),
     confirmLabel: '彻底删除',
     danger: true,
   })) return
-  const deleted = await profilesStore.deleteProfile(name)
-  if (!deleted) return
-  syncFromSelection()
+  const mergeTasks = retainTaskEdits()
+  accountNotice.value = ''
+  if (!await profilesStore.deleteProfile(name)) return
+  mergeTasks()
+  if (profilesStore.selectedProfile) applyProfile(profilesStore.selectedProfile)
+  else applyBlankProfile()
+  accountNotice.value = profilesStore.noticeMessage
   drawerOpen.value = false
   void loadAccountStatuses()
 }
 
 async function reloadProfiles(): Promise<void> {
-  if (
-    !await confirmDiscard({
-      title: '重新加载？',
-      message: '重新加载会丢弃当前未保存修改。',
-      confirmLabel: '重新加载',
-    })
-  ) return
+  if (isBusy.value || (hasUnsavedChanges.value && !await confirm({
+    title: '重新加载？',
+    message: '重新加载会丢弃未保存的任务模型和账号修改。',
+    confirmLabel: '重新加载',
+    danger: true,
+  }))) return
+  accountNotice.value = ''
   const loaded = await profilesStore.load()
   if (loaded) {
     syncFromSelection()
@@ -589,26 +664,30 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <article class="settings-panel model-profiles-view" aria-label="AI 服务">
-    <div v-if="profilesStore.errorMessage || localError || profilesStore.loadState === 'loading' || profilesStore.loadState === 'error'" class="settings-model-feedback">
-      <FeedbackBanner v-if="profilesStore.errorMessage || localError" role="alert" tone="error" :description="localError || profilesStore.errorMessage" />
-      <StatePanel v-if="profilesStore.loadState === 'loading'" kind="loading" title="正在读取本机 AI 服务…" />
-      <StatePanel v-else-if="profilesStore.loadState === 'error'" kind="error" title="服务列表暂时无法读取" retry-label="重新加载" @retry="reloadProfiles" />
+    <div v-if="profilesStore.loadState === 'error' || profilesStore.loadState === 'loading' || !initialized" class="settings-model-feedback">
+      <StatePanel v-if="profilesStore.loadState === 'error'" kind="error" compact title="服务列表暂时无法读取"
+        :description="profilesStore.errorMessage" retry-label="重新加载" @retry="reloadProfiles" />
+      <StatePanel v-else kind="loading" compact title="正在读取本机 AI 服务…" />
     </div>
-    <div v-if="profilesStore.loadState !== 'loading' && profilesStore.loadState !== 'error'" class="model-profiles-layout">
-      <section class="model-task-routing" aria-labelledby="model-task-routing-title">
+    <div v-else class="model-profiles-layout">
+      <section class="model-task-routing" aria-labelledby="model-task-routing-title" @keydown.ctrl.s.exact.prevent="saveTaskBindings">
         <header class="model-section-heading">
           <h2 id="model-task-routing-title">任务模型</h2>
-          <div class="settings-inline model-task-actions">
-            <span class="settings-note settings-saved" :style="{ visibility: profilesStore.noticeMessage ? 'visible' : 'hidden' }" :aria-label="profilesStore.noticeMessage" role="status">已保存</span>
-            <AppButton variant="primary" size="small" :disabled="isBusy || !bindingsDirty || !profilesStore.profiles.length" @click="saveTaskBindings">保存</AppButton>
+          <div v-if="profilesStore.profiles.length" class="settings-inline model-task-actions">
+            <span role="status" class="settings-note" :class="{ 'settings-saved': taskSaved }">{{ taskSavePending ? '正在保存…' : bindingsDirty ? '未保存' : taskSaved ? '已保存' : '' }}</span>
+            <AppButton v-if="bindingsDirty || undoBindings" variant="ghost" size="small" :disabled="isBusy" @click="revertBindings">{{ undoBindings ? '恢复修改' : '撤销修改' }}</AppButton>
+            <AppButton variant="primary" size="small" title="保存任务模型（Ctrl+S）" :loading="taskSavePending" loading-label="正在保存任务模型"
+              :disabled="isBusy || !bindingsDirty" @click="saveTaskBindings">保存</AppButton>
           </div>
         </header>
+        <FeedbackBanner v-if="taskError" tone="error" :description="taskError" action-label="重新加载" @action="reloadProfiles" />
+        <p class="settings-note model-task-note">保存设置不会调用 AI，也不会产生费用。实际执行任务时，服务商可能收费。</p>
         <div v-for="row in taskRows" :key="row.key" class="model-task-group" role="group" :aria-labelledby="`model-task-${row.key}-title`">
           <div class="model-task-label">
             <h3 :id="`model-task-${row.key}-title`">{{ row.title }}</h3>
             <AppHelpTooltip :label="`${row.title}包含的任务`"><ul class="model-task-features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul></AppHelpTooltip>
           </div>
-          <div class="model-task-fields">
+          <div v-if="profilesStore.profiles.length" class="model-task-fields">
             <div class="model-task-field">
               <label :for="`model-task-${row.key}-account`">服务账号</label>
               <TSelect v-select-input :id="`model-task-${row.key}-account`" :value="taskBindingsDraft[row.key].profile_name ?? undefined"
@@ -646,11 +725,13 @@ onBeforeUnmount(() => {
       </section>
       <section class="model-service-accounts" aria-labelledby="model-accounts-title">
         <header class="model-section-heading">
-          <h2 id="model-accounts-title">服务账号</h2>
+          <h2 id="model-accounts-title" tabindex="-1">服务账号</h2>
           <AppButton variant="secondary" size="small" :disabled="isBusy" @click="beginNewProfile">添加服务</AppButton>
         </header>
+        <FeedbackBanner v-if="profilesStore.errorMessage && !drawerOpen" tone="error" :description="profilesStore.errorMessage" action-label="重新加载" @action="reloadProfiles" />
+        <FeedbackBanner v-if="accountNotice && !drawerOpen" tone="success" :description="accountNotice" dismissible @dismiss="accountNotice = ''" />
         <div class="model-accounts">
-          <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号" />
+          <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号" description="添加第一个服务后，它会成为默认服务。之后可为两组任务分别选择模型。" />
           <div v-for="profile in profilesStore.profiles" :key="profile.name" class="model-account-row">
             <div class="model-account-details">
               <div class="model-account-identity">
@@ -662,12 +743,12 @@ onBeforeUnmount(() => {
               </div>
               <div class="model-account-meta">
                 <span v-if="tasksUsingProfile(profile.name)">{{ tasksUsingProfile(profile.name) }}</span>
-                <span v-if="accountStatuses[profile.name] && (accountStatuses[profile.name]!.active + accountStatuses[profile.name]!.queued > 0)" class="model-account-runtime">运行中 {{ accountStatuses[profile.name]!.active }} 个请求，排队 {{ accountStatuses[profile.name]!.queued }} 个</span>
+                <span v-if="accountStatuses[profile.name] && (accountStatuses[profile.name]!.active + accountStatuses[profile.name]!.queued > 0)" class="model-account-runtime"><template v-if="accountStatuses[profile.name]!.active">运行中 {{ accountStatuses[profile.name]!.active }} 个请求</template><template v-if="accountStatuses[profile.name]!.queued"> 排队 {{ accountStatuses[profile.name]!.queued }} 个</template></span>
               </div>
             </div>
             <div class="model-account-actions">
-              <AppButton variant="ghost" size="small" :disabled="isBusy" @click="chooseProfile(profile)">编辑</AppButton>
-              <AppButton variant="ghost" size="small" class="settings-danger-ghost is-danger" :disabled="isBusy" @click="deleteProfile(profile)">删除</AppButton>
+              <AppButton variant="ghost" size="small" :aria-label="`编辑 ${profile.name}`" :disabled="isBusy" @click="chooseProfile(profile)">编辑</AppButton>
+              <AppButton variant="ghost" size="small" class="is-danger" :aria-label="`删除 ${profile.name}`" :disabled="isBusy" @click="deleteProfile(profile)">删除</AppButton>
             </div>
           </div>
         </div>
@@ -676,7 +757,7 @@ onBeforeUnmount(() => {
     <Sheet :open="drawerOpen" @update:open="closeDrawer">
       <SheetContent class="settings-drawer model-provider-drawer" :aria-describedby="undefined" @interact-outside="event => { if (isBusy) event.preventDefault() }" @escape-key-down="event => { if (isBusy) event.preventDefault() }">
         <SheetHeader class="settings-drawer__header"><SheetTitle>{{ isNew ? '添加服务' : '编辑服务' }}</SheetTitle></SheetHeader>
-        <form ref="formElement" class="settings-drawer__form" @submit.prevent="saveProfile">
+        <form ref="formElement" class="settings-drawer__form" @submit.prevent="saveProfile" @keydown.ctrl.s.exact.prevent="saveProfile">
           <div class="settings-drawer__body">
             <fieldset v-if="isNew" class="provider-picker">
               <legend>服务商</legend>
@@ -684,7 +765,7 @@ onBeforeUnmount(() => {
                 <button v-for="(preset, id) in profilesStore.providerPresets" :key="id" type="button"
                   class="provider-option" :aria-pressed="draft.providerId === id" :disabled="isBusy" @click="id !== draft.providerId && chooseProvider(id)">
                   <img v-if="id !== 'custom'" :src="providerLogo(id)" alt="" class="provider-logo">
-                  <span v-else class="provider-custom-mark" aria-hidden="true">＋</span>
+                  <span v-else class="provider-custom-mark" aria-hidden="true"><Plus :size="16" /></span>
                   <span>{{ preset.name }}</span>
                 </button>
               </div>
@@ -693,26 +774,30 @@ onBeforeUnmount(() => {
               <img v-if="draft.providerId !== 'custom'" :src="providerLogo(draft.providerId)" class="provider-logo" alt="">
               <strong>{{ draftPreset?.name }}</strong>
             </div>
+            <div class="settings-field-pair model-account-connection">
             <label class="settings-field"><span>账号名称</span><input ref="nameInput" v-model="draft.name" class="app-input" name="profile-name" :maxlength="MODEL_PROFILE_LIMITS.name" :readonly="!isNew" :disabled="isBusy" required></label>
             <div v-if="draft.providerId !== 'custom'" class="settings-field">
               <span>连接渠道</span>
-              <div class="provider-channels">
+              <div class="app-segmented provider-channels" role="group" aria-label="连接渠道">
                 <button type="button" :aria-pressed="!draft.relay" :disabled="isBusy" @click="chooseChannel(false)">官方直连</button>
                 <button type="button" :aria-pressed="draft.relay" :disabled="isBusy" @click="chooseChannel(true)">{{ draft.providerId === 'qwen' ? '专属或中转地址' : '中转地址' }}</button>
               </div>
             </div>
             <label v-else class="settings-field"><span>接口格式</span>
-              <select v-model="draft.protocol" class="app-input" name="api-protocol" :disabled="isBusy">
-                <option v-for="(label, value) in PROTOCOL_LABELS" :key="value" :value="value">{{ label }}</option>
-              </select>
+              <TSelect v-select-input v-model="draft.protocol" aria-label="接口格式" name="api-protocol" :disabled="isBusy">
+                <TOption v-for="(label, value) in PROTOCOL_LABELS" :key="value" :value="value" :label="label" />
+              </TSelect>
             </label>
+            </div>
             <label class="settings-field">
               <span>{{ draft.providerId === 'custom' || draft.relay ? '基础地址（Base URL）' : '官方地址' }}</span>
               <input v-model.trim="draft.baseUrl" class="app-input provider-url" name="base-url" type="url" placeholder="填写服务商提供的完整基础地址" :maxlength="MODEL_PROFILE_LIMITS.url" :disabled="isBusy" :readonly="draft.providerId !== 'custom' && !draft.relay" required>
               <small v-if="draft.relay && draft.providerId === 'qwen'">可填写百炼业务空间的专属基础地址（含 /compatible-mode/v1），或支持相同接口的中转地址。</small>
               <small v-else-if="draft.relay">请填支持 {{ PROTOCOL_LABELS[draft.protocol] }} 的中转地址，含版本前缀。若中转只提供其他格式，请选「自定义」。</small>
             </label>
-            <label class="settings-field"><span>密钥</span><input v-model="draft.apiKey" class="app-input" name="api-key" type="password" autocomplete="new-password" :placeholder="draft.hasApiKey ? '已保存，留空不改' : '粘贴 API 密钥'" :maxlength="MODEL_PROFILE_LIMITS.apiKey" :disabled="isBusy" :required="isNew"></label>
+            <label class="settings-field"><span>密钥</span><input v-model="draft.apiKey" class="app-input" name="api-key" type="password" autocomplete="new-password" :placeholder="draft.hasApiKey ? '已保存，留空不改' : '粘贴 API 密钥'" :maxlength="MODEL_PROFILE_LIMITS.apiKey" :disabled="isBusy" :required="isNew">
+              <small v-if="draft.relay || draft.providerId === 'custom'" class="model-limit-note">调用时会把密钥和任务内容发送到填写的地址，请先核对地址。</small>
+            </label>
             <label class="settings-field"><span>默认模型（可手填）</span>
               <TAutoComplete v-if="draft.providerId !== 'custom'" v-select-input v-model="draft.defaultModel"
                 class="app-autocomplete" aria-label="默认模型" placeholder="选择或输入服务商提供的模型名"
@@ -723,7 +808,7 @@ onBeforeUnmount(() => {
                 placeholder="填写服务商提供的模型 ID" :maxlength="MODEL_PROFILE_LIMITS.model" :disabled="isBusy">
             </label>
             <small v-if="modelUsageNote(draftPreset, draft.defaultModel)" class="model-limit-note">{{ modelUsageNote(draftPreset, draft.defaultModel) }}</small>
-            <details class="settings-disclosure"><summary>高级</summary><div class="model-advanced">
+            <details class="settings-disclosure"><summary>高级<span>请求速度、重试与超时{{ isNew ? '' : '、运行状态' }}</span><ChevronDown :size="15" aria-hidden="true" /></summary><div class="model-advanced">
               <span class="settings-note">请求速度</span>
               <TRadio v-for="mode in (['automatic', 'conservative', 'custom'] as const)" :key="mode" class="settings-check" :checked="draft.requestSpeedMode === mode" @change="draft.requestSpeedMode = mode" name="request-speed-mode" :value="mode" :disabled="isBusy">{{ { automatic: '自动（推荐）', conservative: '保守', custom: '自定义' }[mode] }}</TRadio>
               <div v-if="draft.requestSpeedMode === 'custom'" class="settings-field-pair">
@@ -732,20 +817,25 @@ onBeforeUnmount(() => {
               </div>
               <p class="settings-note">{{ requestSpeedSummary }}</p>
               <label class="settings-field"><span>失败自动重试次数</span><input v-model.number="draft.maxAutoRetries" class="app-input" name="max-auto-retries" type="number" min="0" :max="MODEL_PROFILE_LIMITS.maxAutoRetries" step="1" placeholder="默认" :disabled="isBusy"></label>
-              <label class="settings-field"><span>等待超时（秒）</span><input v-model.number="draft.requestTimeoutSeconds" class="app-input" name="request-timeout-seconds" type="number" min="30" :max="MODEL_PROFILE_LIMITS.requestTimeoutSeconds" step="1" placeholder="默认" :disabled="isBusy"><small>30–1200</small></label>
+              <label class="settings-field"><span>等待超时（秒）</span><input v-model.number="draft.requestTimeoutSeconds" class="app-input" name="request-timeout-seconds" type="number" min="30" :max="MODEL_PROFILE_LIMITS.requestTimeoutSeconds" step="1" placeholder="默认" :disabled="isBusy"><small>30–{{ MODEL_PROFILE_LIMITS.requestTimeoutSeconds }} 秒</small></label>
 
               <section v-if="!isNew" aria-label="当前运行状态">
                 <div class="settings-inline"><strong>当前运行状态</strong><AppButton variant="secondary" :disabled="executionStatusState === 'loading'" @click="loadExecutionStatus()">刷新</AppButton></div>
+                <p v-if="executionStatusState === 'loading'" class="settings-note" role="status">正在读取运行状态…</p>
                 <p v-if="executionStatus" class="settings-note">正在请求 {{ executionStatus.active }} · 排队 {{ executionStatus.queued }} · 当前同时上限 {{ executionStatus.effective_max_in_flight }} / {{ executionStatus.configured_max_in_flight }} · 峰值 {{ executionStatus.peak_active }} · 已发送 {{ executionStatus.physical_request_count }} 次</p>
-                <p v-if="executionStatus" class="settings-note">{{ executionLimitingMessage }}</p><p v-else-if="executionStatusError" class="settings-note">{{ executionStatusError }}</p>
+                <p v-if="executionStatus" class="settings-note">{{ executionLimitingMessage }}</p><FeedbackBanner v-else-if="executionStatusError" tone="error" :description="executionStatusError" />
               </section>
-              <AppButton variant="secondary" :disabled="!canActivate" @click="activateProfile">{{ isCurrent ? '已是默认服务' : '设为默认服务（旧任务使用）' }}</AppButton>
+              <AppButton v-if="!isNew" variant="secondary" :disabled="!canActivate" :loading="profilesStore.operationState === 'activating'" loading-label="正在切换默认服务" @click="activateProfile">{{ isCurrent ? '已是默认服务' : '设为默认服务（旧任务使用）' }}</AppButton>
             </div></details>
-            <FeedbackBanner v-if="localError || profilesStore.errorMessage" role="alert" tone="error" :description="localError || profilesStore.errorMessage" />
+            <div v-if="localError || profilesStore.errorMessage || drawerNotice" ref="drawerFeedback">
+              <FeedbackBanner v-if="localError || profilesStore.errorMessage" tone="error" :description="localError || profilesStore.errorMessage" />
+              <FeedbackBanner v-else tone="success" :description="drawerNotice" />
+            </div>
           </div>
           <footer class="settings-drawer__footer">
+            <span class="settings-note" role="status">{{ isDirty ? '未保存 · ' : '' }}保存账号免费，不调用 AI。</span>
             <AppButton variant="secondary" :disabled="isBusy" @click="closeDrawer()">取消</AppButton>
-            <AppButton variant="primary" type="submit" :disabled="!isDirty" :loading="isBusy" loading-label="正在保存 AI 服务">保存</AppButton>
+            <AppButton variant="primary" type="submit" title="保存账号（Ctrl+S）" :disabled="!isDirty || isBusy" :loading="profilesStore.operationState === 'saving'" loading-label="正在保存 AI 服务">保存</AppButton>
           </footer>
         </form>
       </SheetContent>

@@ -4,14 +4,14 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, suppress
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from backend.api.app import ApiError
-from backend.api.dependencies import get_job_file_service, get_job_manager
+from backend.api.dependencies import get_job_file_service, get_job_manager, get_question_bank_db_path
 from backend.api.schemas.jobs import (
     JobResponse,
     JobStatusBatchItem,
@@ -291,10 +291,10 @@ def cancel_job(
     job_id: int,
     manager: JobManager = Depends(get_job_manager),
     file_service: JobFileService = Depends(get_job_file_service),
+    question_bank_db_path: Path = Depends(get_question_bank_db_path),
 ) -> JobResponse:
     job = _require_job(manager, job_id)
     if job.job_type == "criterion_backfill" and job.status == "queued":
-        from backend.api.dependencies import get_question_bank_db_path
         from backend.jobs.criterion_backfill import settle_interrupted_criterion_backfill
 
         # A queued backfill's terminal receipt includes the settled question-bank result.
@@ -302,7 +302,7 @@ def cancel_job(
         try:
             current = _require_job(manager, job_id)
             if current.status == "cancelled" and not current.result:
-                settle_interrupted_criterion_backfill(manager.store, get_question_bank_db_path(), current)
+                settle_interrupted_criterion_backfill(manager.store, question_bank_db_path, current)
         finally:
             manager.store.updates.publish(("job", job_id))
     else:

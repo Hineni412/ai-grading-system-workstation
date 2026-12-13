@@ -1,32 +1,19 @@
-"""错法主题：把一场考试整理出的错法归成少量主题，供错因分析页分层展示与反复统计。
-
-存储复用 ClassAnalysisStateStore 的场次状态文件字段 cause_themes：
-{"patterns": {<reason>: {"theme", "category", "source", "updated_at"}}, "classified_at"}。
-主题键为 (category, theme)；错法改名时主题映射随行迁移；分类失败不留半份结果。
-"""
+"""教学错因、具体错因与真实表现。按小问保留归类，按班级和同册考试统计。"""
 from __future__ import annotations
 
-from backend.llm.structured_output import STRING, array_of, object_schema, strict_format
-
-import json
 import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-LOGGER = logging.getLogger(__name__)
+from backend.teaching_causes import (
+    CAUSE_THEME_PROMPT as CAUSE_THEME_PROMPT,
+    MAX_PROMPT, assignment, batches, observations, pending, request, resolve,
+)
+from backend.cause_equivalence import attach_terms, detail_for
 
-CAUSE_THEME_PROMPT = """你是数学教师，负责把一场考试里整理出的错法归成少量“错法主题”，供老师按主题讲评，并找出反复犯同类错误的学生。
-patterns 是本场尚未归类的错法，每条有 reason（错法名称）、category（错误大类）、students（涉及学生数）、questions（涉及题数）和 example（一处本题表现）。known_themes 是本学期已经用过的主题，每条附几个已归入的错法作例子。
-规则：
-1. 只把同一 category 的错法归进同一主题，主题不跨大类。
-2. 意思相同、只是说法不同的错法必须归进同一主题，例如“两层开方只做一次”与“两次开方只求了一次”；同一种错误在不同题里的不同表现也归进同一主题，例如“根式化简方法错误”“未化为最简二次根式”“有理化后未约分到最简”都归入“根式化简不到位”。
-3. 错误本身不同的不要合并，例如“去括号漏变号”和“完全平方展开漏交叉项”是两个主题；拿不准就分开。
-4. 与 known_themes 里某个主题同义时，必须原样使用该主题名称；确实没有合适的才新起主题名。
-5. 新主题名用 4 到 12 个字描述错误本身（如“同类根式合并出错”“只写结果缺过程”），不写题号、数字、具体算式或学生情况；只有一条错法且无可合并时，可用简洁的错法名作主题名。
-6. 每条 reason 必须且只能出现一次，原样抄写 reason。
-仅返回 JSON：{"assignments":[{"reason":"原错法名称","theme":"主题名称"}]}。"""
+LOGGER = logging.getLogger(__name__)
 
 _THEME_KINDS = frozenset({"error", "process"})
 _CATEGORY_ORDER = [
@@ -49,6 +36,7 @@ def _themes_state(state: dict[str, Any] | None) -> dict[str, Any]:
     patterns = payload.get("patterns")
     return {
         "patterns": dict(patterns) if isinstance(patterns, dict) else {},
+        "groups": dict(payload.get("groups") or {}),
         "classified_at": payload.get("classified_at"),
     }
 
@@ -159,103 +147,137 @@ def earlier_sessions(repositories: Any, session_id: int) -> list[dict[str, Any]]
         key=lambda r: (str(r.get("created_at") or ""), int(r["id"])))
 
 
-def known_themes(store: Any, repositories: Any, session_id: int,
-                 *, limit: int = 60) -> list[dict[str, Any]]:
-    """本场与同册各场已归类的主题，每条附至多 3 个已归入错法例。"""
-    session_ids = [int(session_id)] + [
-        int(r["id"]) for r in semester_sessions(repositories, session_id)]
-    by_key: dict[tuple[str, str], set[str]] = {}
-    for sid in session_ids:
+def _snapshot(store, sid):
+    from question_bank.solution_evidence.evidence_snapshot import load_snapshot
+
+    folder = getattr(store, "state_dir", None)
+    if folder:
+        try:
+            return (load_snapshot(folder.parent.parent / "config" / "uploaded", sid) or {}).get("questions")
+        except (ValueError, OSError, TypeError):
+            LOGGER.warning("teaching skill snapshot unavailable for session %s", sid)
+    return {}
+
+
+def _types(repositories, sid):
+    from backend.error_patterns import session_primary_types
+    from backend.session_analysis import question_bank_db_path
+
+    path = getattr(repositories, "db_path", None)
+    return session_primary_types(question_bank_db_path(path), sid) if path else {}
+
+
+def _standard_terms(repositories):
+    from backend.cause_catalog import load_catalog
+    from backend.session_analysis import question_bank_db_path
+
+    path = getattr(repositories, "db_path", None)
+    return load_catalog(question_bank_db_path(path)) if path else {}
+
+
+def _reference_library(store, repositories, session_id, current=()):
+    standards = _standard_terms(repositories)
+    attach_terms(current, standards)
+    # 只读取已有分组，不改历史场次。跨册复用数学操作；学生历史统计仍限定同册。
+    library = []
+    for row in reversed(sorted(_sessions_table(repositories), key=lambda x: x["created_at"])):
+        sid = row["id"]
+        if sid == session_id or row["is_deleted"]:
+            continue
         state = store.load(sid) or {}
-        for reason, entry in _themes_state(state)["patterns"].items():
-            theme = str(entry.get("theme") or "").strip()
-            category = str(entry.get("category") or "").strip()
-            if not theme:
+        if not state.get("error_records") or state.get("read_error"):
+            continue
+        try:
+            items = observations(state, _snapshot(store, sid), _types(repositories, sid))
+            attach_terms(items.values(), standards)
+            library.extend((item, assignment(state, item)) for item in items.values())
+        except (TypeError, ValueError, AttributeError):
+            LOGGER.warning("teaching references unavailable for session %s", sid)
+    return library
+
+
+def teaching_mapping(state):
+    """新映射按小问、大类和原错因取值。旧场次与教师修改仍按原接口读取。"""
+    mapping = _themes_state(state)["patterns"]
+    if (state.get("cause_themes") or {}).get("groups"):
+        for item in observations(state).values():
+            mapping[(item.qid, item.category, item.reason)] = assignment(state, item)
+    return mapping
+
+
+def _commit_batch(store, session_id, batch, updates):
+    from backend.class_analysis import _save_lock
+
+    with _save_lock:
+        current = store.load(session_id) or {}
+        live = observations(current)
+        saved = _themes_state(current)
+        accepted = {}
+        for original in batch:
+            key = original.key
+            item = live.get(key)
+            if (key not in updates or not item or item.digest != original.digest
+                    or not pending(current, {key: item})):
                 continue
-            bucket = by_key.setdefault((category, theme), set())
-            if len(bucket) < 3 and reason != theme:
-                bucket.add(reason)
-    rows = [{"theme": theme, "category": category, "examples": sorted(examples)}
-            for (category, theme), examples in by_key.items()]
-    rows.sort(key=lambda row: (_CATEGORY_ORDER.index(row["category"])
-                               if row["category"] in _CATEGORY_ORDER else 99,
-                               row["theme"]))
-    return rows[:limit]
-
-
-def _classify_input(store: Any, repositories: Any, session_id: int,
-                    state: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    saved = _themes_state(state)["patterns"]
-    patterns = session_patterns(state)
-    unmapped = [reason for reason in patterns if reason not in saved]
-    payload = {
-        "known_themes": known_themes(store, repositories, session_id),
-        "patterns": [
-            {
-                "reason": reason,
-                "category": patterns[reason]["category"],
-                "students": len(patterns[reason]["students"]),
-                "questions": len(patterns[reason]["questions"]),
-                "example": patterns[reason]["example"],
-            }
-            for reason in unmapped
-        ],
-    }
-    return payload, unmapped
+            accepted[key] = updates[key]
+        if accepted:
+            groups = {key: row for key, row in saved["groups"].items() if key in live}
+            saved.update(groups={**groups, **accepted}, classified_at=_now_iso())
+            store.save(session_id, cause_themes=saved)
+        return accepted
 
 
 def classify_cause_themes(*, store: Any, repositories: Any, session_id: int,
-                          client: Any) -> dict[str, Any]:
-    """把尚未归类的错法发给模型归成主题；失败不留半份结果。"""
+                          client: Any, check_cancelled=None, manual=True) -> dict[str, Any]:
+    """分批增量整理。缺项、冲突、失败保留原错因，下一次只补待整理分组。"""
     state = store.load(session_id) or {}
-    saved = _themes_state(state)
-    payload, unmapped = _classify_input(
-        store, repositories, session_id, state)
-    if not unmapped:
+    items = observations(state, _snapshot(store, session_id), _types(repositories, session_id))
+    todo = pending(state, items, upgrade=manual)
+    if not todo:
         return {"status": "skipped"}
+    excluded = {v.key for v in todo}
+    library = [(item, assignment(state, item)) for item in items.values() if item.key not in excluded]
+    library.extend(_reference_library(store, repositories, session_id, items.values()))
+    completed = calls = failures = 0
+    for batch in batches(todo):
+        if check_cancelled:
+            check_cancelled()
+        try:
+            prompt, fmt, inputs, selected = request(batch, library)
+            calls += 1
+            raw = client.json_from_text(prompt, response_format=fmt)
+            updates = resolve(raw, inputs, selected)
+        except Exception:
+            failures += 1
+            LOGGER.warning("teaching classification failed for session %s batch %s", session_id, calls)
+            continue
+        if check_cancelled:
+            check_cancelled()
+        try:
+            accepted = _commit_batch(store, session_id, batch, updates)
+        except Exception:
+            failures += 1
+            LOGGER.warning("teaching result save failed for session %s batch %s", session_id, calls)
+            continue
+        completed += len(accepted)
+        library[0:0] = [(v, accepted[v.key]) for v in batch if v.key in accepted]
+    left = len(todo) - completed
+    return {"status": "ready" if not left else "partial" if completed else "failed",
+            "classified": completed, "pending": left, "call_count": calls, "failed_batches": failures}
+
+
+def run_teaching_stage(context, store, db, session_id, get_client):
     try:
-        raw = client.json_from_text(
-            CAUSE_THEME_PROMPT + "\n" + json.dumps(payload, ensure_ascii=False),
-            response_format=strict_format("cause_themes", assignments=array_of(object_schema(reason=STRING, theme=STRING))))
-        assignments = raw.get("assignments") if isinstance(raw, dict) else None
-        if not isinstance(assignments, list):
-            raise ValueError("cause theme response has no assignments list")
-        wanted = set(unmapped)
-        patterns_map = session_patterns(state)
-        seen: set[str] = set()
-        new_entries: dict[str, dict[str, Any]] = {}
-        for item in assignments:
-            if not isinstance(item, dict):
-                continue
-            reason = str(item.get("reason") or "").strip()
-            theme = str(item.get("theme") or "").strip()
-            if (reason in wanted and reason not in seen
-                    and theme and len(theme) <= _MAX_THEME_LEN):
-                seen.add(reason)
-                new_entries[reason] = {
-                    "theme": theme,
-                    "category": patterns_map[reason]["category"],
-                    "source": "ai",
-                    "updated_at": _now_iso(),
-                }
-        fallback = 0
-        for reason in unmapped:
-            if reason not in new_entries:
-                fallback += 1
-                new_entries[reason] = {
-                    "theme": reason[:_MAX_THEME_LEN],
-                    "category": patterns_map[reason]["category"],
-                    "source": "fallback",
-                    "updated_at": _now_iso(),
-                }
-        merged = {**saved["patterns"], **new_entries}
-        store.save(session_id, cause_themes={
-            "patterns": merged, "classified_at": _now_iso()})
-        return {"status": "ready", "classified": len(unmapped),
-                "fallback": fallback}
+        context.raise_if_cancelled()
+        client = get_client()
+        if client is None:
+            return {"status": "not_configured"}
+        return classify_cause_themes(
+            store=store, repositories=db, session_id=session_id, client=client,
+            check_cancelled=context.raise_if_cancelled, manual=context.payload.get("mode") != "auto")
     except Exception:
-        LOGGER.warning("classify cause themes failed for session %s",
-                       session_id, exc_info=True)
+        context.raise_if_cancelled()
+        LOGGER.warning("teaching classification unavailable for session %s", session_id)
         return {"status": "failed"}
 
 
@@ -301,28 +323,34 @@ def _with_missing_cause_members(
     return {**state, "error_records": records}
 
 
-def theme_plan(state: dict[str, Any], *, cause_work_planned: bool,
+def theme_plan(state: dict[str, Any], *, pending_question_ids,
                manual: bool, configured: bool, data: Any, repositories: Any,
                session_id: int, regenerate_existing: bool) -> dict[str, Any]:
     """本次可能保存新错因时预留主题归类，含本地选项或答案匹配。"""
     if configured and manual and not state.get("read_error"):
         state = _with_missing_cause_members(state, data=data, repositories=repositories,
                                             session_id=session_id, regenerate_existing=regenerate_existing)
-    saved = _themes_state(state)["patterns"]
-    patterns = session_patterns(state)
-    unmapped = [reason for reason in patterns if reason not in saved]
-    call_count = int(configured and (cause_work_planned or (manual and bool(unmapped))))
+    types = _types(repositories, session_id)
+    unmapped = pending(state, observations(state, primary_types=types), upgrade=manual)
+    call_count = 0
     estimated = 0
-    if call_count:
-        payload = {"patterns": [{"reason": r, **patterns[r]} for r in unmapped]}
-        for item in payload["patterns"]:
-            item["students"] = len(item["students"])
-            item["questions"] = len(item["questions"])
-            item.pop("_cat_votes", None)
-        from backend.reporting.analysis_report_exporter import estimate_prompt_tokens
-        estimated = estimate_prompt_tokens(
-            CAUSE_THEME_PROMPT + "\n" + json.dumps(payload, ensure_ascii=False)
-        ) + 6000
+    if configured and (pending_question_ids or manual):
+        if unmapped:
+            attach_terms(unmapped, _standard_terms(repositories))
+        call_count = sum(1 for _ in batches(v for v in unmapped if v.qid not in pending_question_ids))
+        if pending_question_ids:
+            # 新分组还没有名称，按已知题型各预留一批，再按题量和旧分组数修正。
+            from collections import Counter
+            from backend.session_analysis import parent_question_id
+            from backend.teaching_causes import BATCH_SIZE
+
+            expected = Counter()
+            for qid in pending_question_ids:
+                size = len((((state.get("cause_analysis") or {}).get("questions") or {}).get(qid, {})
+                            .get("result") or {}).get("groups") or [])
+                expected[types.get(parent_question_id(qid), qid)] += size or 8
+            call_count += sum((size + BATCH_SIZE - 1) // BATCH_SIZE for size in expected.values())
+        estimated = call_count * (MAX_PROMPT + 2000)
     return {
         "pending_patterns": len(unmapped),
         "call_count": call_count,
@@ -333,6 +361,13 @@ def theme_plan(state: dict[str, Any], *, cause_work_planned: bool,
 def set_cause_theme(store: Any, session_id: int, reason: str,
                     theme: str) -> dict[str, Any]:
     """教师把一条错法改到指定主题；reason 必须是本场已整理错法。"""
+    from backend.class_analysis import _save_lock
+
+    with _save_lock:
+        return _set_teacher_theme(store, session_id, reason, theme)
+
+
+def _set_teacher_theme(store, session_id, reason, theme):
     from backend.class_analysis import CausePatternEditError
 
     reason = str(reason or "").strip()
@@ -358,11 +393,21 @@ def set_cause_theme(store: Any, session_id: int, reason: str,
 
 
 def carry_theme_on_rename(store: Any, session_id: int, *, old_reason: str,
-                          new_reason: str, category: str | None = None) -> None:
+                          new_reason: str, category: str | None = None, qid=None,
+                          prior=None) -> None:
     """错法改名时主题映射随行：新名无映射而旧名有时复制，旧条目保留。"""
     state = store.load(session_id) or {}
     saved = _themes_state(state)
     old = saved["patterns"].get(old_reason)
+    if (prior and prior.get("digest") and prior.get("category") == category
+            and (old or {}).get("source") != "teacher"):
+        for item in observations(state).values():
+            if (item.qid, item.category, item.reason) == (qid, category, new_reason):
+                saved["groups"][item.key] = {**prior, "digest": item.digest}
+                for field in ("detail", "detail_kind", "suggested_term_id", "relation", "variants"):
+                    saved["groups"][item.key].pop(field, None)
+                store.save(session_id, cause_themes=saved)
+                return
     if old is None or new_reason in saved["patterns"]:
         return
     saved["patterns"][new_reason] = {
@@ -375,15 +420,15 @@ def carry_theme_on_rename(store: Any, session_id: int, *, old_reason: str,
 
 
 def _theme_for(saved_patterns: dict[str, Any], reason: str,
-               category: str) -> tuple[str, str, str]:
+               category: str, qid: str | None = None) -> tuple[str, str, str]:
     """同名错法可能来自不同大类，只沿用与本条大类一致的主题。"""
-    entry = saved_patterns.get(reason)
+    entry = saved_patterns.get((qid, category, reason), saved_patterns.get(reason))
     if (isinstance(entry, dict) and str(entry.get("theme") or "").strip()
             and (not category or not entry.get("category") or entry["category"] == category)):
         return (str(entry["theme"]).strip(),
                 str(entry.get("category") or category or "").strip() or category,
                 str(entry.get("source") or "ai"))
-    return reason[:_MAX_THEME_LEN], category, "unmapped"
+    return reason, category, "unmapped"
 
 
 def build_cause_overview(repositories: Any, session_id: int,
@@ -399,7 +444,8 @@ def build_cause_overview(repositories: Any, session_id: int,
 
     store = ClassAnalysisStateStore(Path(reports_dir))
     state = store.load(session_id) or {}
-    mapping = _themes_state(state)["patterns"]
+    mapping = teaching_mapping(state)
+    current = observations(state)
     allowed = _allowed_reasons(state)
 
     data = assemble_session_analysis(repositories, int(session_id), data_root=data_root, page_only=True,
@@ -441,7 +487,9 @@ def build_cause_overview(repositories: Any, session_id: int,
                 if kind in _THEME_KINDS:
                     assessed.add(qid)
                 category = str(row.get("category") or "").strip()
-                theme, tcat, source = _theme_for(mapping, reason, category)
+                theme, tcat, source = _theme_for(mapping, reason, category, qid)
+                example = row.get("manifestation") or row.get("description")
+                detail = detail_for(mapping.get((qid, category, reason)) or {}, example) or reason
                 key = (tcat, theme)
                 bucket = acc.setdefault(key, {
                     "students": set(), "questions": {},
@@ -449,9 +497,13 @@ def build_cause_overview(repositories: Any, session_id: int,
                 })
                 bucket["students"].add(sid)
                 bucket["questions"].setdefault(qid, set()).add(sid)
-                man = bucket["manifestations"].setdefault(reason, {
+                man = bucket["manifestations"].setdefault(detail, {
                     "students": set(), "questions": {},
+                    "originals": set(), "examples": {},
                     "source": source, "category": category})
+                man["originals"].add(reason)
+                if example:
+                    man["examples"].setdefault(qid, {}).setdefault(str(example), set()).add(sid)
                 man["students"].add(sid)
                 man["questions"].setdefault(qid, set()).add(sid)
                 per_student.setdefault((sid, key), set()).add(qid)
@@ -466,7 +518,7 @@ def build_cause_overview(repositories: Any, session_id: int,
         estate = store.load(int(es["id"])) or {}
         reserves.add_prior(estate)
         earlier_quality = CauseQuality()
-        emap = _themes_state(estate)["patterns"]
+        emap = teaching_mapping(estate)
         eallowed = _allowed_reasons(estate)
         try:
             records = session_error_records(
@@ -489,7 +541,7 @@ def build_cause_overview(repositories: Any, session_id: int,
                         continue
                     earlier_quality.add(qid, row)
                     category = str(row.get("category") or "").strip()
-                    theme, tcat, _ = _theme_for(emap, reason, category)
+                    theme, tcat, _ = _theme_for(emap, reason, category, qid)
                     hits = earlier_hits.setdefault((sid, (tcat, theme)), {})
                     hits.setdefault(index, set()).add(qid)
         # 旧场按时间升序，取本次所选学生有可比错因的最近一场。
@@ -548,9 +600,12 @@ def build_cause_overview(repositories: Any, session_id: int,
                                             key=lambda kv: _natural_key(kv[0]))],
                 "manifestations": [
                     {"reason": reason,
+                     "original_reasons": sorted(man["originals"]),
                      "student_count": len(man["students"]),
                      "questions": [
-                         {"question_id": qid, "count": len(sids), "student_ids": sorted(sids)}
+                         {"question_id": qid, "count": len(sids), "student_ids": sorted(sids),
+                          "examples": [{"description": text, "student_ids": sorted(ids)}
+                                       for text, ids in man["examples"].get(qid, {}).items()]}
                          for qid, sids in sorted(
                              man["questions"].items(),
                              key=lambda kv: _natural_key(kv[0]))],
@@ -638,9 +693,8 @@ def build_cause_overview(repositories: Any, session_id: int,
             "name": str(r.get("session_name") or ""),
         } for r in earlier_rows],
         "themes_state": {
-            "unmapped_patterns": sum(
-                1 for r in session_patterns(state) if r not in mapping),
-            "total_patterns": len(session_patterns(state)),
+            "unmapped_patterns": len(pending(state, current)),
+            "total_patterns": len(current),
         },
         "students_with_errors": len({
             sid for bucket in acc.values() for sid in bucket["students"]}),

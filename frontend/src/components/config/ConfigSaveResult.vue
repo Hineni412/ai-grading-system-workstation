@@ -55,7 +55,10 @@ watch(() => props.status, () => { confirmingReload.value = false })
     <span v-if="reloadError">最新版本暂时无法读取。草稿已保留。</span>
     <AppButton v-if="status === 'newer_revision' && !confirmingReload" name="核对本次保存" variant="secondary" @click="emit('check')">核对本次保存</AppButton>
     <AppButton v-if="!confirmingReload" type="button" name="重新加载最新版本" variant="secondary" @click="confirmingReload = true">重新加载最新版本</AppButton>
-    <AppButton v-else type="button" name="确认丢弃并重新加载" variant="danger" :loading="reloading" @click="emit('reload')">确认丢弃并重新加载</AppButton>
+    <template v-else>
+      <AppButton type="button" :disabled="reloading" @click="confirmingReload = false">保留本地修改</AppButton>
+      <AppButton type="button" name="确认丢弃并重新加载" variant="danger" :loading="reloading" loading-label="正在读取最新版本" @click="emit('reload')">确认丢弃并重新加载</AppButton>
+    </template>
   </div>
   <div v-else-if="status === 'unknown' || status === 'same_revision' || status === 'checking'" class="config-save-result config-save-result--conflict app-notice" role="status">
     <strong>{{ status === 'checking' ? '正在核对本次保存…' : '尚未核对到本次保存结果。' }}</strong>

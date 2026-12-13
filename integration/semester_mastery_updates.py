@@ -260,12 +260,23 @@ class SemesterMasteryUpdates:
             if self._stop.is_set():
                 return {"published_semesters": completed, "interrupted": True}
             context.report(index / max(len(volumes), 1), "calculating", "正在更新学期掌握度")
-            now = datetime.now(UTC)
-            self._refresh_targets(now)
-            with request_read_context(self.paths, materialized_mastery=False) as read:
-                service = read.diagnosis_service
-                revision = source_revision(service, volume)
-                if json.loads(revision)[0] == "unclassified":
+            with ExitStack() as snapshots:
+                # A report can finish between classification and the pinned
+                # read. Reopen once before fitting instead of queuing another
+                # job for the same score. Further writes defer to the scheduler.
+                for _attempt in range(2):
+                    now = datetime.now(UTC)
+                    self._refresh_targets(now)
+                    read = snapshots.enter_context(request_read_context(self.paths, materialized_mastery=False))
+                    service = read.diagnosis_service
+                    revision = source_revision(service, volume)
+                    if json.loads(revision)[0] != "unclassified":
+                        break
+                    snapshots.close()
+                    context.raise_if_cancelled()
+                    if self._stop.is_set():
+                        return {"published_semesters": completed, "interrupted": True}
+                else:
                     return {"published_semesters": completed, "superseded": True}
                 exam_scope = {"mode": "semester", "curriculum_volume_id": volume}
                 scope = {"mode": "all", "use_historical_fallback": False}

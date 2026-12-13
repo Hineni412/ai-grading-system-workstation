@@ -360,6 +360,10 @@ def archived_page_path(data_root: Path, path_value: object) -> Path | None:
 
 def _archive_source_revision(db: Any, session_id: int, *,
                              data_root: Path) -> str:
+    return page_archive_inventory(db, session_id, data_root=data_root)[0]
+
+
+def page_archive_inventory(db: Any, session_id: int, *, data_root: Path) -> tuple[str, int]:
     """Deterministic version over the page-image inputs only.
 
     Score edits do not alter page files, so they never stale a prepared or
@@ -376,10 +380,12 @@ def _archive_source_revision(db: Any, session_id: int, *,
         if receipt and receipt.get("version") == 2 and item.get("applied")
     }
     rows = []
+    png_bytes = 0
     for ref in refs:
         path = ref["path"]
         if path.is_file() and path.suffix.lower() == ".png":
             info = path.stat()
+            png_bytes += info.st_size
             meta = (info.st_size, info.st_mtime_ns)
         elif ref["rel"] in applied:
             saved = applied[ref["rel"]]
@@ -390,8 +396,9 @@ def _archive_source_revision(db: Any, session_id: int, *,
             ref["page_source"], ref["page_id"], ref["student_id"], ref["side"],
             ref["rel"], ref.get("import_revision", 0), *meta,
         ))
-    return hashlib.sha256(json.dumps(
+    revision = hashlib.sha256(json.dumps(
         rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return revision, png_bytes
 
 
 def _authoritative_pages(db: Any, resolved_root: Path, session_id: int) -> list[dict]:

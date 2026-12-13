@@ -144,6 +144,8 @@ button.qb-todo-lane__row.is-active { border-color: var(--color-warning); backgro
 .qb-todo-pane .qb-task-bar { position: sticky; top: 0; z-index: 2; }
 .qb-todo-pane .qb-expanded-body { padding: 0; }
 .qb-todo-pane__tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.qb-todo-pane__tools > button { flex: none; }
+.qb-todo-row__problem, .qb-focus-detail, .qb-question-chips > span { overflow-wrap: anywhere; }
 .qb-todo-pane__paper { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
 .qb-todo-row:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 @media (max-width: 900px) {
@@ -219,10 +221,15 @@ button.qb-todo-lane__row.is-active { border-color: var(--color-warning); backgro
 .qb-classification-dialog .qb-focus-layout { min-height: 250px; }
 .qb-classification-dialog .qb-focus-nav { max-height: 420px; overflow: auto; }
 .qb-classification-dialog .qb-focus-nav button { flex-direction: column; align-items: flex-start; }
-.qb-repair-dialog-v3 .qb-repair-lead { margin: 0 0 22px; }
-.qb-repair-dialog-v3 .qb-focus-layout { margin-bottom: 18px; }
-.qb-repair-dialog-v3 .qb-repair-cost { margin: 16px 0 0; padding: 12px 0 0; border-top: 1px solid var(--color-border-default); background: transparent; }
-.qb-repair-dialog-v3 .qb-repair-cost p { margin: 0 0 6px; }
-.qb-focus-nav button:focus-visible, .qb-workflow-modes button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+:is(.qb-repair-dialog-v3, .qb-classification-dialog) .app-dialog__description { flex: none; }
+.qb-repair-dialog-v3 .app-dialog__body { gap: var(--space-2); overflow-wrap: anywhere; }
+.qb-repair-dialog-v3 .qb-focus-layout { gap: var(--space-5); }
+.qb-repair-dialog-v3 .qb-focus-nav { position: sticky; top: 0; max-height: 38dvh; overflow: auto; }
+.qb-repair-dialog-v3 .qb-focus-detail { padding-block: var(--space-2); }
+.qb-repair-dialog-v3 .qb-focus-detail :is(h3, p) { margin: 0 0 var(--space-1); }
+.qb-repair-dialog-v3 .qb-evidence-list { max-height: 30dvh; overflow: auto; scrollbar-gutter: stable; }
+.qb-repair-dialog-v3 .qb-repair-cost { padding: var(--space-2) var(--space-3); background: var(--color-bg-subtle); border-radius: var(--radius-control); }
+.qb-repair-dialog-v3 .qb-repair-cost p { margin: 0; color: var(--color-text-primary); line-height: var(--line-height-body); }
+.qb-focus-nav button:focus-visible, .qb-workflow-modes button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 
 .qb-todo-tab-count.has-review { inline-size: auto; min-inline-size: 2em; padding-inline: 6px; white-space: nowrap; }

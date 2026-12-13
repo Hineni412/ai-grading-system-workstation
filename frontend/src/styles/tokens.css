@@ -105,6 +105,7 @@
   --control-height-default: 36px;
   --control-height-large: 40px;
   --content-max-width: 1180px;
+  --page-header-height: 56px;
   --page-inset-x: var(--space-4);
   --page-inset-top: var(--space-3);
   --page-inset-bottom: var(--space-8);

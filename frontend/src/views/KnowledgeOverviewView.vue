@@ -13,6 +13,7 @@ import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import StatusBadge from '../components/design-system/StatusBadge.vue'
 import KnowledgeTrainingTabs from '../components/knowledge-training/KnowledgeTrainingTabs.vue'
+import SemesterPrompt from '../components/knowledge-training/SemesterPrompt.vue'
 import OverviewItemCards from '../components/knowledge-overview/OverviewItemCards.vue'
 import OverviewScopeBar from '../components/knowledge-overview/OverviewScopeBar.vue'
 import OverviewTierBar from '../components/knowledge-overview/OverviewTierBar.vue'
@@ -212,7 +213,8 @@ async function close() {
   if (!selectedKey.value) return
   await router.replace({ name: 'knowledge-overview', query: queryFor('') })
   await nextTick()
-  if (originalCell?.isConnected) originalCell.focus()
+  if (originalCell?.isConnected) originalCell.focus({ preventScroll: true })
+  originalCell = null
 }
 function onBlank(event: MouseEvent) {
   const target = event.target as HTMLElement
@@ -238,21 +240,36 @@ function questions(node: TrainingOverviewNode) {
   void router.push({ name: 'student-evidence', params: { studentId: 'group' }, query: { mode: 'questions', knowledge: node.knowledge_key, klabel: node.display_name, from: 'overview' } })
 }
 const typicalQuestion = ref<AssemblyQuestion | null>(null)
+const typicalState = ref<'loading' | 'ready' | 'error'>('loading')
+const typicalRetry = ref(0)
 let typicalRequest = 0
-watch(() => selected.value?.typical_question?.bank_question_id, async (id) => {
+watch([() => selected.value?.typical_question?.bank_question_id, typicalRetry], async ([id]) => {
   const ticket = ++typicalRequest
   typicalQuestion.value = null
   if (!id) return
+  typicalState.value = 'loading'
   try {
     const result = await assemblyApi.resolveQuestions([id])
-    if (ticket === typicalRequest) typicalQuestion.value = result.items.find(q => q.id === id) ?? null
-  } catch { /* The detail panel still works when the preview cannot load. */ }
+    if (ticket !== typicalRequest) return
+    typicalQuestion.value = result.items.find(q => q.id === id) ?? null
+    typicalState.value = 'ready'
+  } catch {
+    if (ticket === typicalRequest) typicalState.value = 'error'
+  }
 }, { immediate: true })
-watch(selected, async (node, previous) => {
+watch(() => selected.value?.knowledge_key, async key => {
   await nextTick()
-  if (node && node !== previous) drawer.value?.focus()
+  if (!key || selected.value?.knowledge_key !== key) return
+  if (!originalCell?.isConnected) {
+    originalCell = findCell(key)
+    const fold = originalCell?.closest('details')
+    if (fold) fold.open = true
+    originalCell?.scrollIntoView({ block: 'nearest' })
+  }
+  if (drawer.value) drawer.value.scrollTop = 0
+  drawer.value?.focus({ preventScroll: true })
   void nextTick(measureDefinitionClamp)
-})
+}, { immediate: true })
 onMounted(() => {
   void router.replace({
     name: 'knowledge-overview',
@@ -273,7 +290,8 @@ onBeforeUnmount(() => {
     <PageHeader title="知识与训练" title-id="knowledge-graph-title" class="knowledge-training-header">
       <template #navigation><KnowledgeTrainingTabs /></template>
     </PageHeader>
-    <OverviewScopeBar :weak-share-note="overviewMetricNote">
+    <OverviewScopeBar v-if="curriculum.selectedVolumeId" :weak-share-note="overviewMetricNote">
+      <AppHelpTooltip v-if="overview?.warnings.length" class="overview-data-notes" :label="`数据说明（${overview.warnings.length}）`"><ul><li v-for="warning in overview.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
       <template #scope-status>
         <div v-if="overview && showRefreshStatus && store.loadState !== 'stale-error'" class="overview-refresh-status">
           <PopoverRoot>
@@ -300,7 +318,7 @@ onBeforeUnmount(() => {
       </div>
     </OverviewScopeBar>
 
-    <StatePanel v-if="!curriculum.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
+    <SemesterPrompt v-if="!curriculum.selectedVolumeId" />
     <StatePanel v-else-if="store.loadState === 'loading' && !overview" kind="loading" title="正在汇总本学期掌握度…" />
     <StatePanel
       v-else-if="store.loadState === 'error'"
@@ -309,7 +327,7 @@ onBeforeUnmount(() => {
       retry-label="重新加载"
       @retry="refreshOverview"
     />
-    <template v-if="overview">
+    <template v-if="overview && curriculum.selectedVolumeId">
       <FeedbackBanner
         v-if="store.loadState === 'stale-error'"
         tone="warning"
@@ -322,15 +340,14 @@ onBeforeUnmount(() => {
       </KeepAlive>
 
       <template v-if="view === 'types'">
-        <p class="overview-types-legend">
+        <p v-if="examined.length || priorities.length" class="overview-types-legend">
           <span class="mastery-tier-legend overview-distribution-key"><span class="is-weak">明显薄弱</span><span class="is-unsteady">还不稳</span><span class="is-stable">较稳定</span><span class="is-insufficient">证据不足</span></span>
           <span>数字是明显薄弱人数</span>
           <span>优先讲评指数 <i v-for="i in 5" :key="i" class="heat-swatch" :class="`heat-${i - 1}`" aria-hidden="true" /> 底色越深，越优先讲评</span>
           <span v-if="typeMode && hiddenTypeCount">尚未考查的 {{ hiddenTypeCount }} 个题型已隐藏</span>
         </p>
-        <section class="overview-card overview-top5" aria-label="先讲这几个">
+        <section v-if="priorities.length" class="overview-card overview-top5" aria-label="先讲这几个">
           <header class="overview-card__header"><h2>先讲这几个</h2><span>当前范围优先讲评指数前 5 项</span></header>
-          <StatePanel v-if="!priorities.length" kind="empty" compact title="当前范围暂无明显薄弱或优先补弱的目标。" />
           <div class="top5-grid">
             <article v-for="({ node, priorityCount, chips }, index) in priorities" :key="node.knowledge_key" class="overview-top-card"
               :class="{ 'is-selected': selectedKey === node.knowledge_key }" :data-knowledge="node.knowledge_key"
@@ -356,7 +373,10 @@ onBeforeUnmount(() => {
             </article>
           </div>
         </section>
-        <h2 class="overview-sec-title">按章节看全部<span>点击卡片查看详情</span></h2>
+        <StatePanel v-else compact kind="empty"
+          :title="examined.length ? '当前范围暂无明显薄弱或优先补弱的目标' : '本册还没有可用于讲评的作答记录'"
+          :description="!examined.length && typeMode && hiddenTypeCount ? `尚未考查的 ${hiddenTypeCount} 个题型已隐藏。` : undefined" />
+        <h2 v-if="examined.length" class="overview-sec-title">按章节看全部<span>点击卡片查看详情</span></h2>
         <section v-for="row in examined" :key="row.chapter.knowledge_key" class="overview-card overview-chapter-block">
           <header class="chapter-head"><strong>{{ shortNodeName(row.chapter) }}</strong><span class="csub">已考 {{ row.evidence }} 项</span></header>
           <OverviewItemCards :nodes="chapterItems(row.items)" :catalog="overview.nodes" :heat="heatSteps"
@@ -421,13 +441,20 @@ onBeforeUnmount(() => {
           </TransitionGroup>
           <button :aria-expanded="keyStepsAll" v-if="typeKeySteps.length > 5" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" @click="keyStepsAll = !keyStepsAll">{{ keyStepsAll ? '收起' : `展开全部（${typeKeySteps.length}）` }}</button>
         </section>
-        <p v-else-if="selected.kind === 'type' && keyStepStatsLoading" class="overview-location">正在汇总关键步骤…</p>
+        <StatePanel v-else-if="selected.kind === 'type' && keyStepStatsLoading" kind="loading" compact title="正在汇总关键步骤…" />
+        <StatePanel v-else-if="selected.kind === 'type' && store.keyStepState === 'error'" kind="error" compact title="关键步骤暂时无法读取" retry-label="重新读取" @retry="refreshOverview" />
         <p v-if="selected.kind === 'type'" class="drawer-section-label">优先补弱和明显薄弱学生（姓名旁为考试得分率）</p>
         <StudentTierChips :node="selected" :students="overview.students" :weak-shares="weakShares" :focus-only="selected.kind === 'type'" />
         <section v-if="selected.kind === 'type' && selected.typical_question" class="mastery-map-typical">
           <p class="mastery-map-typical-lead">典型题：本班考过的这类题中得分率最低的一道 · {{ sessionShortName(selected.typical_question.session_name) }} 第{{ questionParent(selected.typical_question.question_label) }}题 · 本班得分率 {{ formatPercent(selected.typical_question.class_rate) }}</p>
-          <div class="mastery-map-typical-stem fx-disclosure-clamp" :class="{ 'is-clamped': !typicalOpen }"><QuestionContentRenderer v-if="typicalQuestion" :blocks="typicalQuestion.rich_content?.question_blocks" :fallback="typicalQuestion.question_text" typeset-text /></div>
-          <button :aria-expanded="typicalOpen" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" data-testid="typical-toggle" @click="typicalOpen = !typicalOpen">{{ typicalOpen ? '收起' : '展开全文' }}</button>
+          <StatePanel v-if="!selected.typical_question.bank_question_id" kind="empty" compact title="典型题未关联题库原题" />
+          <StatePanel v-else-if="typicalState === 'loading'" kind="loading" compact title="正在读取典型题…" />
+          <StatePanel v-else-if="typicalState === 'error'" kind="error" compact title="典型题读取失败" retry-label="重新读取" @retry="typicalRetry++" />
+          <StatePanel v-else-if="!typicalQuestion" kind="empty" compact title="没有找到关联题面" />
+          <template v-else>
+            <div class="mastery-map-typical-stem fx-disclosure-clamp" :class="{ 'is-clamped': !typicalOpen }"><QuestionContentRenderer :blocks="typicalQuestion.rich_content?.question_blocks" :fallback="typicalQuestion.question_text" typeset-text /></div>
+            <button :aria-expanded="typicalOpen" type="button" class="drawer-inline-toggle app-disclosure app-disclosure--caret" data-testid="typical-toggle" @click="typicalOpen = !typicalOpen">{{ typicalOpen ? '收起' : '展开全文' }}</button>
+          </template>
           <template v-if="otherQuestionGroups.length"><p class="mastery-map-typical-lead">本班还考过这类题：</p>
             <div v-for="group in otherQuestionGroups" :key="group.key" class="drawer-other-group">
               <button type="button" class="drawer-other-group__head" :aria-expanded="openOtherGroups.has(group.key)" @click="toggleOtherGroup(group.key)">
@@ -449,7 +476,6 @@ onBeforeUnmount(() => {
       </Transition>
       <TypeStuckChainDialog v-if="selected && typeChains" v-model:open="chainOpen" :type-name="shortNodeName(selected)"
         :chains="typeChains" :student-names="studentNames" @student="openKeyStepStudent" />
-      <AppHelpTooltip v-if="overview.warnings.length" class="overview-data-notes" :label="`数据说明（${overview.warnings.length}）`"><ul><li v-for="warning in overview.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
     </template>
   </section>
 </template>

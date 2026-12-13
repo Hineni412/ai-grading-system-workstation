@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 
 import { useSessionStore } from '../../stores/session'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
@@ -8,14 +8,15 @@ import SessionManager from './SessionManager.vue'
 const open = defineModel<boolean>('open', { default: false })
 const sessionStore = useSessionStore()
 const sessionCount = computed(() => sessionStore.sessions.length)
+const manager = ref<InstanceType<typeof SessionManager> | null>(null)
 
 function close(): void {
   open.value = false
 }
 
-function focusClose(event: Event): void {
+function focusSearch(event: Event): void {
   event.preventDefault()
-  void nextTick(() => document.querySelector<HTMLElement>('.session-management-drawer .app-icon-button[aria-label="关闭"]')?.focus())
+  void nextTick(() => manager.value?.focusSearch())
 }
 </script>
 
@@ -24,16 +25,17 @@ function focusClose(event: Event): void {
     <SheetContent
       class="session-management-drawer sm:max-w-140"
       :aria-describedby="undefined"
-      @open-auto-focus="focusClose"
+      @open-auto-focus="focusSearch"
+      @escape-key-down="manager?.handleEscape($event)"
     >
       <SheetHeader class="session-management-drawer__header">
         <SheetTitle as="h2">
           考试管理
-          <span class="session-management-drawer__count">共 {{ sessionCount }} 场</span>
+          <span v-if="sessionStore.loadState === 'ready' && sessionCount" class="session-management-drawer__count">共 {{ sessionCount }} 场</span>
         </SheetTitle>
       </SheetHeader>
       <div class="session-management-drawer__body">
-        <SessionManager @navigate="close" />
+        <SessionManager ref="manager" @navigate="close" />
       </div>
     </SheetContent>
   </Sheet>
@@ -48,7 +50,7 @@ function focusClose(event: Event): void {
 }
 
 .session-management-drawer__header {
-  align-items: center;
+  align-items: flex-start;
   border-block-end: var(--border-width) solid var(--color-border-default);
   display: flex;
   gap: var(--space-4);
@@ -74,7 +76,8 @@ function focusClose(event: Event): void {
 .session-management-drawer__body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4) var(--space-5);
 }
 </style>

@@ -2,11 +2,12 @@
 import { computed, ref } from 'vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import StepProgress from '../design-system/StepProgress.vue'
 import type { TrainingPaperDetail, TrainingPaperStudentRow } from '../../api/training'
 import { estimatedTimeLabel, PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
 
-const props = defineProps<{ detail: TrainingPaperDetail; busy?: boolean }>()
+const props = defineProps<{ detail: TrainingPaperDetail; busy?: boolean; disableDismiss?: boolean }>()
 const emit = defineEmits<{ action: []; viewQuestions: []; dismiss: [] }>()
 const pendingOnly = ref(false)
 
@@ -19,8 +20,8 @@ const steps = computed(() => {
   const index = paperStepIndex(summary.value.stage, summary.value.kind)
   return {
     steps: labels.map((label, i) => ({
-      id: `step-${i}`, label, available: true,
-      status: (i < index ? 'done' : i === index ? 'in_progress' : 'todo') as 'done' | 'in_progress' | 'todo',
+      id: `step-${i}`, label, available: i === index && !props.busy,
+      status: (i < index || summary.value.stage === 'done' || summary.value.stage === 'exported' ? 'done' : i === index ? 'in_progress' : 'todo') as 'done' | 'in_progress' | 'todo',
     })),
     current: `step-${index}`,
   }
@@ -50,7 +51,7 @@ const stats = computed(() => {
   if (summary.value.stage === 'draft') {
     return [`${summary.value.student_count} 名学生的草稿`, '等待审核']
   }
-  if (summary.value.stage === 'to_print') {
+  if (summary.value.stage === 'to_print' || summary.value.stage === 'print_failed') {
     return [`${summary.value.student_count} 名学生的草稿`,
       c.failed_print ? `${c.failed_print} 人打印失败` : '等待打印']
   }
@@ -88,19 +89,24 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
         <p class="tpd__meta">{{ meta }}</p>
       </div>
       <div class="tpd__actions">
-        <AppButton v-if="info.action" :loading="busy" @click="emit('action')">{{ info.action }}</AppButton>
-        <AppButton variant="ghost" @click="emit('viewQuestions')">查看题目</AppButton>
+        <AppButton v-if="info.action" variant="primary" :disabled="busy" @click="emit('action')">{{ info.action }}</AppButton>
+        <AppButton variant="ghost" :disabled="busy" @click="emit('viewQuestions')">查看题目</AppButton>
       </div>
     </header>
 
-    <StepProgress :steps="steps.steps" :current="steps.current" aria-label="训练卷步骤" />
+    <StepProgress :steps="steps.steps" :current="steps.current" aria-label="训练卷步骤" @select="emit('action')" />
 
     <div class="tpd__stats"><span v-for="s in stats" :key="s" class="tpd__stat">{{ s }}</span></div>
 
     <TCheckbox v-if="!isHandout && !isDraftLike" class="tpd__filter" :checked="pendingOnly"
       @change="checked => pendingOnly = checked === true">只看待处理</TCheckbox>
 
-    <div class="tpd__tablewrap">
+    <StatePanel v-if="!shownRows.length" kind="empty" compact :title="pendingOnly ? '没有待处理的学生' : '这份记录没有学生明细'">
+      <template v-if="pendingOnly" #actions>
+        <AppButton variant="secondary" size="small" @click="pendingOnly = false">查看全部学生</AppButton>
+      </template>
+    </StatePanel>
+    <div v-else class="tpd__tablewrap">
       <table class="app-table tpd__table">
         <thead>
           <tr v-if="isHandout || isDraftLike"><th>学生</th><th>班级</th><th>题数</th></tr>
@@ -124,18 +130,17 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
       </table>
     </div>
 
-    <p v-if="isHandout && detail.handout" class="tpd__history">
-      导出记录：{{ detail.handout.exported_at.slice(0, 16).replace('T', ' ') }} · {{ detail.handout.format.toUpperCase() }}
-    </p>
-
     <footer v-if="canDismiss" class="tpd__foot">
-      <AppButton class="is-danger" variant="ghost" :loading="busy" @click="emit('dismiss')">{{ summary.stage === 'exported' ? '从列表移除' : '放弃草稿' }}</AppButton>
+      <AppButton class="is-danger" variant="ghost" :disabled="disableDismiss" :loading="busy" loading-label="正在移除…" @click="emit('dismiss')">{{ summary.stage === 'exported' ? '从列表移除' : '放弃草稿' }}</AppButton>
     </footer>
   </article>
 </template>
 
 <style scoped>
-.tpd { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; overflow: auto; min-width: 0; height: 100%; }
+.tpd { display: flex; flex: 1; flex-direction: column; gap: var(--space-3); padding: var(--space-4); overflow: auto; min-width: 0; height: 100%; overflow-wrap: anywhere; }
+.tpd__titlebox { min-width: 0; }
+.tpd .step-progress { overflow-x: auto; flex: none; }
+.tpd__table thead { position:sticky;top:0;z-index:1;background:var(--color-bg-subtle) }
 .tpd__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .tpd__title { font-size: 17px; font-weight: 600; margin: 0; color: var(--color-text-primary); }
 .tpd__minutes { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
@@ -147,6 +152,5 @@ const canDismiss = computed(() => (summary.value.counts.printed ?? 0) === 0)
 .tpd__tablewrap { overflow: auto; border: 1px solid var(--color-border-subtle); border-radius: 8px; }
 .tpd__table :is(th, td) { font-size: 13px; }
 .is-attn { color: var(--color-warning); }
-.tpd__history { margin: 0; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .tpd__foot { margin-top: auto; }
 </style>

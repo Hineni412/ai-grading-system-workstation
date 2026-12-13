@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.repositories.base import RepositorySession, RepositorySessionProvider
+from backend.repositories.providers import cached_grading_read
 
 
 @dataclass
@@ -96,16 +97,21 @@ class StudentRepository:
                 to_update.append(
                     (student.name, student.class_name, int(existing["id"]))
                 )
-        if to_insert:
-            self.session.connection.executemany(
-                """
-                INSERT INTO students (student_code, name, class_name)
-                VALUES (?, ?, ?)
-                """,
-                to_insert,
+        # Each student fires the roster and mastery revision triggers. Small
+        # groups reduce SQLite statement overhead and keep traced SQL short.
+        # Preserve input order and let the caller roll back the full import.
+        batch_size = 8
+        for start in range(0, len(to_insert), batch_size):
+            batch = to_insert[start:start + batch_size]
+            values = ",".join(["(?,?,?)"] * len(batch))
+            inserted = self.session.connection.execute(
+                f"INSERT INTO students (student_code, name, class_name) VALUES {values}",
+                tuple(value for row in batch for value in row),
             )
+            if inserted.rowcount != len(batch):
+                raise sqlite3.IntegrityError("Student import did not insert every requested row")
         if to_update:
-            self.session.connection.executemany(
+            updated = self.session.connection.executemany(
                 """
                 UPDATE students
                 SET name = ?, class_name = ?
@@ -113,6 +119,8 @@ class StudentRepository:
                 """,
                 to_update,
             )
+            if updated.rowcount != len(to_update):
+                raise sqlite3.IntegrityError("Student import did not update every requested row")
         return {
             "inserted": len(to_insert),
             "updated": len(to_update),
@@ -385,9 +393,12 @@ class StudentRepositoryGateway:
         self._invalidate_name_cache()
         return result
 
-    def list_students(self) -> list[dict[str, Any]]:
-        with self._sessions.session(read_only=True) as session:
-            return StudentRepository(session).list_students()
+    def list_students(self, *, cache_result: bool = True) -> list[dict[str, Any]]:
+        def read() -> list[dict[str, Any]]:
+            with self._sessions.session(read_only=True) as session:
+                return StudentRepository(session).list_students()
+
+        return cached_grading_read(self._sessions, ("students",), read) if cache_result else read()
 
     def student_roster_snapshot(self) -> tuple[list[dict[str, Any]], str]:
         with self._sessions.session(read_only=True) as session:
@@ -404,21 +415,21 @@ class StudentRepositoryGateway:
         page_size: int,
         student_id: int | None = None,
     ) -> dict[str, Any]:
-        with self._sessions.session(read_only=True) as session:
-            with session.transaction():
-                repository = StudentRepository(session)
+        def read() -> dict[str, Any]:
+            with self._sessions.session(read_only=True) as session, session.transaction():
                 revision = student_roster_revision(session.connection)
-                snapshot = repository.student_workspace_snapshot(
+                snapshot = StudentRepository(session).student_workspace_snapshot(
                     search=search,
                     student_id=student_id,
                     class_name=class_name,
                     page=page,
                     page_size=page_size,
                 )
-        return {
-            **snapshot,
-            "roster_revision": revision,
-        }
+            return {**snapshot, "roster_revision": revision}
+
+        if search or student_id is not None:
+            return read()
+        return cached_grading_read(self._sessions, ("student-workspace", class_name, page, page_size), read)
 
     def update_student(
         self,

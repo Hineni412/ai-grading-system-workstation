@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
+from backend.cause_themes import teaching_mapping
 from backend.class_analysis import (
     ClassAnalysisStateStore, apply_answer_distribution, apply_cause_results,
     build_cause_inputs, known_cause_patterns,
@@ -227,7 +228,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
     records_by_question = _records_by_question(db, session_id, data.students)
     results = dict(pages=pages, records_by_question=records_by_question, labels=labels,
                    diagnosis=diagnosis, option_state=state.get("option_analysis") or {},
-                   themes=(state.get("cause_themes") or {}).get("patterns") or {},
+                   themes=teaching_mapping(state),
                    answers={q.question_id: q.canonical_answer for q in data.questions})
     opening = opening_results(db, data, full, data_root, records_by_question)
     meta = {"session_id": session_id, "class_name": class_name, "class_names": class_names,

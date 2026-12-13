@@ -240,7 +240,7 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
     if (!r?.assessment || r.busy || r.waiting || r.loading || r.assessment.status === 'running' || (p.state === final && saved?.learning_impact === p.learning_impact && !(!p.teacher_locked && ['uncertain', 'unreadable'].includes(final)))) return
     const v = version, key = pointKey(s, q, p)
     const body = reviewBody(q, p, final, notes.value[key] ?? '')
-    r.busy = key; r.error = ''
+    r.busy = key; r.error = ''; r.message = ''
     try {
       const a = await trainingApi.reviewTrainingPoint(r.assessment, body)
       if (!valid(v)) return
@@ -286,7 +286,7 @@ export function useTrainingReturn(instances: Ref<PersonalizedPaperInstance[]>, f
     const r = records.value[submissionKey(s)]
     if (!r?.assessment || r.busy || r.waiting || r.assessment.status === 'running') return false
     const v = version, token = requestToken(), assessment = r.assessment
-    r.busy = action; r.error = ''
+    r.busy = action; r.error = ''; r.message = ''
     try {
       const f = await trainingApi.syncTrainingEvidence(assessment, action, token)
       if (!valid(v)) return false

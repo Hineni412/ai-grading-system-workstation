@@ -19,6 +19,8 @@ import { presetWrongQuestionBook } from '../../features/training/paper-selection
 import { studentStuckChainTarget } from '../../features/student-stuck-chain/dialog'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { formatClassName } from '../../utils/class-label'
+import { vContentChange } from '../../lib/utils'
+import { moveInList } from '../../features/training/list-navigation'
 
 const route = useRoute()
 const router = useRouter()
@@ -98,8 +100,12 @@ function selectSingle(key: string): void {
 
 async function load(): Promise<void> {
   controller?.abort()
+  data.value = null
+  selection.value = null
+  singlesOpen.value = false
+  preview.value = null
+  questionId.value = null
   if (!studentId.value || !curriculumScope.selectedVolumeId) {
-    data.value = null
     loadState.value = 'idle'
     return
   }
@@ -114,8 +120,6 @@ async function load(): Promise<void> {
     )
     if (active.signal.aborted) return
     data.value = response
-    selection.value = null
-    singlesOpen.value = false
     loadState.value = 'ready'
     applyTargetKey()
   } catch {
@@ -202,7 +206,7 @@ onBeforeUnmount(() => controller?.abort())
               :aria-expanded="singlesOpen" :aria-controls="singlesId" @click="singlesOpen = !singlesOpen">
               只失分 1 次的关键步骤 <span>{{ singleRows.length }} 项</span>
             </button>
-            <ul v-show="singlesOpen" :id="singlesId">
+            <ul v-show="singlesOpen" :id="singlesId" @keydown="moveInList($event, '.student-stuck-chain__single')">
               <li v-for="entry in singleRows" :key="entry.key">
                 <button type="button" class="student-stuck-chain__single" :aria-pressed="selectedSingleKey === entry.key"
                   @click="selectSingle(entry.key)">{{ entry.name }}</button>
@@ -217,7 +221,8 @@ onBeforeUnmount(() => controller?.abort())
           <h3>{{ selected.name }}</h3>
           <p class="student-stuck-chain__counts">独立失分 <b>{{ selected.fails }}</b> 次 <span>做到 <b>{{ selected.mets }}</b> 次</span></p>
         </header>
-        <div ref="evidenceList" class="student-stuck-chain__scroll">
+        <div ref="evidenceList" v-content-change="selected.key" class="student-stuck-chain__scroll">
+          <StatePanel v-if="!selected.items.length" compact kind="empty" title="这一项暂无可查看的作答" />
           <div class="student-stuck-chain__evidence">
             <StuckChainEvidenceBlock
               v-for="item in selected.items"
@@ -232,7 +237,7 @@ onBeforeUnmount(() => controller?.abort())
       </section>
     </section>
     <template v-if="route.name !== 'training'" #footer>
-      <AppButton :disabled="!student || !curriculumScope.selectedVolumeId" @click="openWrongBook">导出错题本</AppButton>
+      <AppButton :disabled="!student || !curriculumScope.selectedVolumeId" @click="openWrongBook">去出错题本</AppButton>
     </template>
   </AppDialog>
   <EvidencePreviewDialog :preview="preview" @close="preview = null" />

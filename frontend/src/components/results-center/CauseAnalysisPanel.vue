@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Sparkles } from '@lucide/vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { formatClassName as classLabel } from '../../utils/class-label'
@@ -10,6 +10,7 @@ import {
   setCauseTheme,
   type CauseOverview,
   type CauseTheme,
+  type CauseThemeManifestation,
   type CauseThemeStudent,
 } from '../../api/cause-overview'
 import AppButton from '../design-system/AppButton.vue'
@@ -20,6 +21,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.vue'
 
 const props = defineProps<{ sessionId: number | null; revision?: number }>()
+const emit = defineEmits<{ previewPipeline: [] }>()
 
 const overview = ref<CauseOverview | null>(null)
 const quality = computed(() => overview.value?.quality)
@@ -40,13 +42,14 @@ function issueText(item: { generic_groups: number; weak_detail_groups: number; p
 const loading = ref(false)
 const errorText = ref('')
 const scope = ref('')
+const classNames = ref<string[]>([])
 const openTheme = ref<string | null>(null)
 const detailTarget = ref<CauseDetailTarget | null>(null)
 const expandedCategories = ref(new Set<string>())
 const expandedStudents = ref(new Set<string>())
 const showAllRepeatStudents = ref(false)
 let detailOrigin: HTMLElement | null = null
-const themeEdit = ref<{ reason: string; category: string; theme: string } | null>(null)
+const themeEdit = ref<{ reason: string; category: string; original: string; theme: string } | null>(null)
 const themeEditError = ref('')
 const themeEditLoading = ref(false)
 let controller: AbortController | null = null
@@ -115,7 +118,10 @@ async function load(): Promise<void> {
   errorText.value = ''
   try {
     const loaded = await getCauseOverview(props.sessionId, scope.value || null, current.signal)
-    if (!current.signal.aborted) overview.value = loaded
+    if (!current.signal.aborted) {
+      overview.value = loaded
+      classNames.value = loaded.class_names
+    }
   } catch (err) {
     if (!current.signal.aborted) errorText.value = err instanceof Error ? err.message : '读取错因分析失败'
   } finally {
@@ -124,6 +130,10 @@ async function load(): Promise<void> {
 }
 watch([() => props.sessionId, scope, () => props.revision], ([sessionId, className], [previousSession, previousClass]) => {
   const newScope = sessionId !== previousSession || className !== previousClass
+  if (sessionId !== previousSession) {
+    classNames.value = []
+    scope.value = ''
+  }
   if (newScope) {
     overview.value = null
     openTheme.value = null
@@ -133,7 +143,7 @@ watch([() => props.sessionId, scope, () => props.revision], ([sessionId, classNa
     expandedStudents.value.clear()
     showAllRepeatStudents.value = false
   }
-  void load()
+  if (className === scope.value) void load()
 }, { immediate: true })
 onBeforeUnmount(() => controller?.abort())
 
@@ -141,26 +151,48 @@ function showDetail(target: CauseDetailTarget, event: Event): void {
   detailOrigin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
   detailTarget.value = target
 }
+function showReason(theme: CauseTheme, cause: CauseThemeManifestation, event: Event): void {
+  const students = theme.students.flatMap(s => {
+    const questions = cause.questions.filter(q => q.student_ids?.includes(s.student_id))
+    if (!questions.length) return []
+    return [{
+      student_id: s.student_id, student_name: s.student_name, class_name: s.class_name,
+      papers: [{ sessionId: props.sessionId!, sessionName: overview.value!.session.name,
+        questionIds: questions.map(q => q.question_id) }],
+      examples: Object.fromEntries(questions.map(q => [q.question_id,
+        q.examples?.filter(e => e.student_ids.includes(s.student_id)).map(e => e.description) ?? []])),
+    }]
+  })
+  const first = students[0]
+  if (first) {
+    showDetail({ kind: 'roster', title: theme.theme, reason: cause.reason, students, initialId: first.student_id }, event)
+  } else if (cause.questions[0]) {
+    showDetail({ kind: 'question', questionId: cause.questions[0].question_id }, event)
+  }
+}
 function restoreDetailFocus(): void {
   detailOrigin?.focus({ preventScroll: true })
 }
-function openThemeEdit(reason: string, category: string): void {
-  themeEdit.value = { reason, category, theme: '' }
+function openThemeEdit(reason: string, current: CauseTheme): void {
+  themeEdit.value = { reason, category: current.category, original: current.theme, theme: '' }
   themeEditError.value = ''
 }
 async function saveThemeEdit(): Promise<void> {
   const edit = themeEdit.value
-  if (!edit || props.sessionId === null) return
+  if (!edit || props.sessionId === null || themeEditLoading.value) return
   const theme = edit.theme.trim()
   if (!theme || theme.length > 20) { themeEditError.value = '主题名需为 1–20 个字'; return }
   themeEditLoading.value = true
   themeEditError.value = ''
   try {
     await setCauseTheme(props.sessionId, edit.reason, theme)
+    if (themeEdit.value !== edit) return
     themeEdit.value = null
     await load()
+    const updated = themes.value.find(t => t.theme === theme && t.category === edit.category)
+    if (updated) await openSummaryTheme(updated)
   } catch (err) {
-    themeEditError.value = err instanceof Error ? err.message : '保存失败'
+    if (themeEdit.value === edit) themeEditError.value = err instanceof Error ? err.message : '保存失败'
   } finally {
     themeEditLoading.value = false
   }
@@ -171,12 +203,12 @@ async function saveThemeEdit(): Promise<void> {
   <div class="cause-overview">
     <div class="cause-overview__toolbar">
       <div class="cause-overview__scope">
-        <AppClassFilter :model-value="scope" :classes="overview?.class_names ?? []" all-value=""
+        <AppClassFilter :model-value="scope" :classes="classNames" all-value=""
           aria-label="错因分析班级" @update:model-value="scope = $event ?? ''" />
         <AppHelpTooltip label="错因人数与反复统计口径">
           <p>人数为去重学生数。同一学生同一主题在本场至少 2 题出现，或本学期以前考试也错过，计为反复。两项可重叠。</p>
           <p>只含数学与单位错误、过程与表达缺项；不把失分归给错法。</p>
-          <p>点主题展开具体表现，点题号查看单题错因，点学生直接查看作答。</p>
+          <p>展开教学错因，点具体错因查看对应学生的错误表现和实际作答。</p>
         </AppHelpTooltip>
         <span v-if="overview?.categories.length" class="cause-overview__scope-count">
           有错因 {{ overview.students_with_errors }} 人
@@ -195,8 +227,15 @@ async function saveThemeEdit(): Promise<void> {
     />
     <StatePanel v-if="loading && !overview" kind="loading" title="正在读取错因分析" />
     <StatePanel v-else-if="overview && !overview.categories.length" kind="empty"
-      :title="errorText || loading ? '上次读取的内容没有错因' : '本场还没有整理错因'"
-      :description="errorText || loading ? undefined : '点页面顶部「AI 整理」。'" />
+      :title="errorText || loading ? '上次读取的内容没有错因' : scope ? '本班没有已整理的错因' : '本场还没有整理错因'"
+      :description="errorText || loading ? undefined : '先核对本场整理范围和预计用量，确认后才会开始整理。'">
+      <template v-if="!errorText && !loading" #actions>
+        <AppButton v-if="scope" size="small" @click="scope = ''">查看全部班级</AppButton>
+        <AppButton size="small" @click="emit('previewPipeline')">
+          <template #leading><Sparkles :size="15" aria-hidden="true" /></template>AI 整理
+        </AppButton>
+      </template>
+    </StatePanel>
     <template v-else-if="overview">
       <details v-if="quality?.groups" class="cause-quality panel">
         <summary>
@@ -227,7 +266,7 @@ async function saveThemeEdit(): Promise<void> {
         </div>
       </details>
       <p v-if="!errorText && !loading && overview.themes_state.unmapped_patterns > 0" class="cause-overview__banner app-notice" data-testid="cause-unmapped">
-        本场有 {{ overview.themes_state.unmapped_patterns }} 条错法尚未归成主题，暂按原名称显示；点页面顶部「AI 整理」可归类（约 1 次小请求）。
+        本场有 {{ overview.themes_state.unmapped_patterns }} 组错因待归类或更新，暂时保留原来的显示。点「AI 整理」可查看分批调用预估。
       </p>
       <div class="cause-overview__layout">
         <section class="panel cause-overview__main" aria-labelledby="cause-themes-title">
@@ -259,7 +298,7 @@ async function saveThemeEdit(): Promise<void> {
             </div>
             <div class="cause-theme__row cause-theme__columns" aria-hidden="true">
               <div class="cause-theme__fields">
-                <span class="cause-theme__column-name">错法主题</span>
+                <span class="cause-theme__column-name">教学错因</span>
                 <span class="cause-theme__number">涉及</span>
                 <span class="cause-theme__number">反复</span>
               </div>
@@ -299,11 +338,15 @@ async function saveThemeEdit(): Promise<void> {
                     <p class="cause-overview__note">
                       反复 {{ t.repeat_count }} 人（本场多题 {{ t.within_count }} · 以前也错 {{ t.earlier_count }}，可重叠）<template v-if="t.earlier_only_count">；另有 {{ t.earlier_only_count }} 人以前错过、本场未再错</template>
                     </p>
-                    <h4 v-if="t.manifestations.length" class="cause-theme__detail-title">具体表现</h4>
+                    <h4 v-if="t.manifestations.length" class="cause-theme__detail-title">具体错因 · 选择后查看学生和作答</h4>
                     <div v-for="m in t.manifestations" :key="m.reason" class="cause-mani">
-                      <QuestionHtmlBlock class="cause-mani__reason" :text="m.reason" inline wrap />
-                      <small>{{ m.questions.map(q => `${q.question_id} · ${q.count} 人`).join('，') }}</small>
-                      <AppButton type="button" variant="ghost" size="small" @click="openThemeEdit(m.reason, t.category)">改主题</AppButton>
+                      <button type="button" class="cause-mani__reason" @click="showReason(t, m, $event)">
+                        <QuestionHtmlBlock :text="m.reason" inline wrap />
+                        <span>{{ m.student_count }} 人</span><ChevronRight :size="14" aria-hidden="true" />
+                      </button>
+                      <small>{{ m.questions.map(q => q.question_id).join('、') }}</small>
+                      <AppButton v-for="name in m.original_reasons ?? [m.reason]" :key="name" type="button" variant="ghost"
+                        size="small" @click="openThemeEdit(name, t)">{{ (m.original_reasons?.length ?? 0) > 1 ? '调整「' + name + '」' : '改主题' }}</AppButton>
                     </div>
                     <div v-if="t.questions.length > 3" class="cause-theme__all-questions"><span>其余题目</span><button v-for="q in t.questions.slice(3)" :key="q.question_id" type="button" class="qchip" @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button></div>
                     <div class="cause-overview__note">涉及学生 · {{ t.students.length }} 人（反复的在前）</div>
@@ -359,12 +402,19 @@ async function saveThemeEdit(): Promise<void> {
 
     <AppDialog :open="themeEdit !== null" title="调整错因主题" :dismissible="!themeEditLoading" @update:open="value => { if (!value) themeEdit = null }">
       <template v-if="themeEdit">
-      <p class="cause-overview__note">具体表现：<QuestionHtmlBlock :text="themeEdit.reason" inline wrap /></p>
-      <label class="cause-edit-field"><span>已有主题</span><TSelect v-select-input class="app-select" v-model="themeEdit.theme" :disabled="themeEditLoading" :options="[{ value: '', label: '同类已有主题', title: '选择同一大类的已有主题' }, ...themeOptions.map(t => ({ value: t, label: t }))]" /></label>
+      <p class="cause-overview__note">当前主题为「{{ themeEdit.original }}」，所属大类为「{{ themeEdit.category }}」。</p>
+      <p class="cause-overview__note">本场原错因「<QuestionHtmlBlock :text="themeEdit.reason" inline wrap />」下的所有表现都会随之调整。</p>
+      <label class="cause-edit-field"><span>已有主题</span><TSelect v-select-input class="app-select"
+        :value="themeOptions.includes(themeEdit.theme) ? themeEdit.theme : ''" :disabled="themeEditLoading"
+        :options="[{ value: '', label: '同类已有主题', title: '选择同一大类的已有主题' }, ...themeOptions.map(t => ({ value: t, label: t }))]"
+        @change="value => { if (themeEdit && typeof value === 'string') themeEdit.theme = value }" /></label>
       <label class="cause-edit-field"><span>主题名称</span><input v-model="themeEdit.theme" class="app-input" maxlength="20" :disabled="themeEditLoading" placeholder="选择已有主题，或输入新名称（1–20 字）"></label>
       <p v-if="themeEditError" class="cause-overview__error" role="alert">{{ themeEditError }}</p>
       </template>
-      <template #footer><AppButton variant="ghost" :disabled="themeEditLoading" @click="themeEdit = null">取消</AppButton><AppButton variant="primary" :loading="themeEditLoading" @click="saveThemeEdit">保存</AppButton></template>
+      <template #footer>
+        <AppButton :disabled="themeEditLoading" @click="themeEdit = null">取消</AppButton>
+        <AppButton variant="primary" :disabled="!themeEdit?.theme.trim()" :loading="themeEditLoading" loading-label="正在保存" @click="saveThemeEdit">保存</AppButton>
+      </template>
     </AppDialog>
   </div>
 </template>

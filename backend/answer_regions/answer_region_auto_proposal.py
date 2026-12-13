@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 from backend.answer_regions.answer_region_models import MIN_REGION_SIZE, QuestionBindingCatalog, normalize_regions
+from backend.document_parsing.calculation_section import calculation_sections, main_numbers
 from backend.reporting.original_paper_exporter import printed_question_candidates, read_ocr_lines
 from backend.question_id_contract import question_id_coordinates
 
@@ -58,6 +59,10 @@ def propose_answer_regions(
                     and not _PAGE_HEADING.search(re.sub(r"\s+", "", line["text"]))
                     and not _PAGE_TITLE.search(re.sub(r"\s+", "", line["text"]))
                     and not any(value in line["text"] for value in ("姓名", *_NAME_FOLLOWING_LABELS))]
+            # A row of parenthesized expressions can span a single wide question.
+            # Their left edges are not evidence of separate reading columns.
+            if calculation_sections([line["text"] for line in sorted(lines, key=lambda item: item["y"])]):
+                body = [line for line in body if not re.match(r"^\s*[（(]\s*\d+\s*[)）]", line["text"])]
             inferred = _columns(body, width)
             if len(inferred) > len(columns) and all(
                 sum(left <= line["x"] <= left + (right - left) * 0.25 for line in body) >= 2
@@ -91,6 +96,7 @@ def propose_answer_regions(
             del image
         anchors = _increasing_anchors(_ordered_candidates(pages))
     anchors = _recover_circled_anchors(anchors, pages, parents)
+    anchors = _include_calculation_sections(anchors, pages, parents, catalog.parent_question_ids)
     regions = []
     for page, data in pages.items():
         _, height = data["size"]
@@ -116,6 +122,40 @@ def propose_answer_regions(
         "regions": normalize_regions(regions),
         "missing_question_ids": [value for value in [*expected, NAME_ID] if value not in found],
     }
+
+
+def _include_calculation_sections(anchors, pages, parents, multipart):
+    """Bind unnumbered parents in reading order, before translating printed numbers."""
+    def position(item):
+        return item["page"] == "back", item["column"], item["y"], item["x"]
+
+    lines = []
+    for data in pages.values():
+        for column, (left, right) in enumerate(data["columns"]):
+            lines.extend(dict(line, column=column) for line in data["lines"]
+                         if left <= line["x"] < right and line["confidence"] >= .55)
+    lines.sort(key=position)
+    sections = calculation_sections([item["text"] for item in lines])
+    if not sections:
+        return anchors
+
+    combined = list(anchors)
+    for index, parts in sections.items():
+        heading = lines[index]
+        labels = {int(n) for i in parts for n in re.findall(r"[（(]\s*(\d+)\s*[)）]", lines[i]["text"])}
+        combined.append(dict(heading, question_id=None, labels=labels))
+    combined.sort(key=position)
+    printed = [int(a["question_id"][1:]) if a["question_id"] else None for a in combined]
+    mapped = [f"Q{n}" for n in main_numbers(printed)]
+    result = []
+    for item, qid in zip(combined, mapped):
+        if item["question_id"] is None:
+            # A weak heading or incompatible rubric must not shift later answers.
+            if (not {1, 2} <= item["labels"] or not set(mapped) <= parents
+                    or (qid not in multipart and set(mapped) != parents)):
+                break
+        result.append(dict(item, question_id=qid))
+    return result
 
 
 def _columns(candidates: list[dict[str, Any]], width: int) -> list[tuple[int, int]]:

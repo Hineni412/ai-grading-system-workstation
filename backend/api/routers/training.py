@@ -159,7 +159,7 @@ TRAINING_DATABASE_RESPONSES = {
 PERSONALIZED_PAPER_UPLOAD_LIMIT = 50 * 1024 * 1024
 NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 _GROUPING_RESULT_CACHE = ResultCache(limit=8)
-_DIAGNOSIS_RESPONSE_CACHE = ResultCache(limit=8)
+_DIAGNOSIS_RESPONSE_CACHE = ResultCache(limit=8, max_bytes=64 * 1024 * 1024)
 _GROUPING_RESPONSE_ADAPTER = TypeAdapter(TrainingDiagnosisResponse.model_fields['grouping'].annotation)
 
 
@@ -321,7 +321,8 @@ def _diagnosis_response_bytes(service: DiagnosisProfileService, *, scope, exam_s
            response_mode,
            publication_identity(
                _service_paths(service).qb_db_path,
-               exam_scope.get('curriculum_volume_id')))
+               exam_scope.get('curriculum_volume_id'),
+               read_connection=getattr(service, "question_bank_connection", None)))
     value = _DIAGNOSIS_RESPONSE_CACHE.get_or_compute(
         key,
         lambda: (_diagnosis_response_bytes_inner(
@@ -425,7 +426,8 @@ def _build_grouped_diagnosis(service, grouping_module, *, scope_dump, exam_scope
                 # A result computed from a stale publication is replaced once
                 # the new publication lands.
                 publication_identity(
-                    _service_paths(service).qb_db_path, grouping.curriculum_volume_id),
+                    _service_paths(service).qb_db_path, grouping.curriculum_volume_id,
+                    read_connection=getattr(service, "question_bank_connection", None)),
                 asset_state,
             )
             diagnosis["grouping"] = _GROUPING_RESULT_CACHE.get_or_compute(

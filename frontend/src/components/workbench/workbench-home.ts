@@ -1,4 +1,5 @@
 import type { RecentSessionSummary, WorkbenchOverview, WorkbenchProgress } from '../../api/workbench'
+import type { SessionSummary } from '../../api/sessions'
 import type { RegionReadiness } from '../../api/template-regions'
 import type { SessionQuestionBankAnalysisStatus } from '../../api/session-question-bank-sync'
 import type { TrainingPaperListResponse } from '../../api/training'
@@ -36,6 +37,11 @@ export function gradingAllowsCompletion(state: string | null | undefined): boole
   return !state || ['completed', 'finished', 'review_required'].includes(state)
 }
 
+export function examHasResults(exam: SessionSummary | null | undefined, progress: WorkbenchProgress | null | undefined) {
+  return exam?.has_results ?? (exam?.kind === 'zhixue_import'
+    ? (progress?.matched_papers ?? 0) > 0 : (progress?.graded_papers ?? 0) > 0)
+}
+
 function incompleteScoringFact(progress: WorkbenchProgress, state: string | null | undefined): string {
   if (progress.incomplete_papers) return `${progress.incomplete_papers} 份答卷待补评分`
   if (state === 'partial' && !progress.failed_papers) return '上次批改有评分未完成'
@@ -70,7 +76,7 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   const need: TodoRow[] = [], suggestions: TodoRow[] = []
   let reports: TodoRow | null = null
   const row = (id: string, title: string, fact: string, action: string, path: string,
-    module = '考试', tone: StatusTone = 'info'): TodoRow => ({ id, title, fact, action, path, module, tone })
+    module: string, tone: StatusTone = 'info'): TodoRow => ({ id, title, fact, action, path, module, tone })
   const trainingRows: TodoRow[] = []
   const waitingRows: TodoRow[] = []
   for (const paper of training?.items ?? []) {
@@ -99,38 +105,38 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
     ? readiness.scoring_configured
     : readiness.scoring_configured && readiness.template_ready)
   if (readiness && !setupComplete) {
-    need.push(row('setup', '完成考试配置',
-      isImport ? (readiness.scoring_configured ? '已完成' : '评分依据未完成') : setupHint(readiness),
-      '继续配置', setupPath(sessionId, readiness)))
+    need.push(row('setup', isImport ? '准备试卷与参考答案' : '完成考试配置',
+      isImport ? '试题分析入库后可导入智学网成绩表' : setupHint(readiness),
+      readiness.scoring_configured ? '确认题框' : '继续配置', setupPath(sessionId, readiness), '配置'))
   } else if (isImport && readiness && !(p && p.matched_papers > 0)) {
-    need.push(row('import', '导入成绩', '评分依据已就绪，等待上传智学网成绩表', '去导入', `/sessions/${sessionId}/import`))
+    need.push(row('import', '上传智学网成绩表', '试题已就绪，核对成绩表后确认导入', '去导入', `/sessions/${sessionId}/import`, '导入'))
   } else if (!isImport && readiness && p?.total_papers === 0) {
-    need.push(row('upload', '上传答卷', '评分依据与样卷题框已就绪', '上传答卷', gradingPath))
+    need.push(row('upload', '准备学生答卷', '评分依据与样卷题框已就绪', '上传答卷', `${gradingPath}?stage=prepare`, '预检'))
   }
   if (!isImport && a && (a.unmatched_papers > 0 || a.scan_issue_students > 0 || a.failed_papers > 0)) {
     const preflightIssues = [a.unmatched_papers && `${a.unmatched_papers} 份答卷未匹配学生`,
       a.scan_issue_students && `${a.scan_issue_students} 名学生扫描页有问题`].filter(Boolean).join('，')
-    const fact = [
-      preflightIssues && `${preflightIssues}，请在「答卷与预检」核对`,
-      a.failed_papers && `${a.failed_papers} 份批改失败，请在「批改」查看`,
-    ].filter(Boolean).join('。')
-    need.push(row('anomalies', '处理答卷异常', fact, '去考试批改',
-      `${gradingPath}?stage=${preflightIssues ? 'prepare' : 'grade'}`))
+    const fact = [preflightIssues, a.failed_papers && `${a.failed_papers} 份批改失败${preflightIssues ? '，可在批改步骤查看' : ''}`]
+      .filter(Boolean).join('，')
+    need.push(row('anomalies', '处理答卷异常', fact, preflightIssues ? '核对预检' : '查看失败',
+      `${gradingPath}?stage=${preflightIssues ? 'prepare' : 'grade'}`, preflightIssues ? '预检' : '批改', 'warning'))
   }
-  const gradingActive = activeJobs(jobs).some(job => ['grading_run', 'grading'].includes(job.job_type)
+  const gradingActive = activeJobs(jobs).some(job => job.status !== 'paused' && ['grading_run', 'grading'].includes(job.job_type)
     && Number(job.payload.session_id ?? job.result.session_id) === sessionId)
   const runState = overview.current_session.grading_state
   const incomplete = !isImport && p ? incompleteScoringFact(p, runState) : ''
   if (incomplete) {
-    need.push(row('incomplete', '处理未完成评分', incomplete, '查看待处理评分', `${gradingPath}?stage=review`))
+    need.push(row('incomplete', '处理未完成评分', incomplete, '查看缺项', `${gradingPath}?stage=review`, '评分', 'warning'))
   }
   const resumable = runState === 'paused' || runState === 'interrupted'
   if (!isImport && p && !gradingActive && (resumable
-    || (!runState && p.matched_papers > 0 && p.graded_papers + p.failed_papers < p.matched_papers))) {
-    need.push(row('grade', '继续批改', `已批改 ${p.graded_papers}/${p.matched_papers} 份`, '继续批改', `${gradingPath}?stage=grade`))
+    || ((!runState || runState === 'created') && p.matched_papers > p.graded_papers + p.failed_papers))) {
+    const title = resumable ? gradingRunState(runState).label : '批改已匹配的答卷'
+    need.push(row('grade', title, `已批改 ${p.graded_papers}/${p.matched_papers} 份`,
+      resumable ? '继续批改' : '去批改', `${gradingPath}?stage=grade`, '批改'))
   }
   if (!isImport && r && r.item_count > 0) {
-    need.push(row('review', `复核 ${r.item_count} 项评分`, `涉及 ${r.question_count} 道题`, '开始复核', '/grading'))
+    need.push(row('review', `${r.item_count} 项评分待复核`, `涉及 ${r.question_count} 道题`, '开始复核', '/grading', '复核'))
   }
   if (analysis?.incomplete_question_ids.length) {
     need.push(row('bank', `补齐本场 ${analysis.incomplete_question_ids.length} 道题的题库资料`,
@@ -141,7 +147,7 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   const personalReports = overview.personal_reports
   if (!isImport && personalReports && personalReports.stale > 0) {
     reports = row('reports', `个人报告：${personalReports.stale} 人需重新生成`,
-      `${personalReports.current} 人已是最新`, '去查看', '/results?tab=details')
+      `${personalReports.current} 人已是最新`, '查看成绩明细', '/results?tab=details', '报告')
   }
   if (p && gradingAllowsCompletion(runState) && p.matched_papers > 0
     && p.graded_papers + p.failed_papers === p.matched_papers && r?.item_count === 0) {
@@ -151,7 +157,7 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
   return { need, waiting: waitingRows, overflow, suggestions, reports }
 }
 
-export type TodoReadIssue = { source: 'overview' | 'readiness' | 'analysis' | 'training'; message: string }
+export type TodoReadIssue = { source: 'overview' | 'readiness' | 'analysis' | 'training'; message: string; stale?: boolean }
 
 export function overviewReadIssue(state: ResourceState, label: string): string {
   if (state === 'error') return `${label}暂时无法读取`
@@ -165,14 +171,14 @@ export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): 
   const available = sessionId !== null && exam?.id === sessionId
   const isImport = exam?.kind === 'zhixue_import'
   const hasMatchedPapers = (p?.matched_papers ?? 0) > 0
-  const hasResults = exam?.has_results ?? (isImport ? hasMatchedPapers : (p?.graded_papers ?? 0) > 0)
+  const hasResults = examHasResults(exam, p)
   const setupDone = !!readiness && (isImport
     ? readiness.scoring_configured
     : readiness.scoring_configured && readiness.template_ready)
   if (isImport) {
     return [
       { id: 'setup', label: '考试配置', status: setupDone ? 'done' : readiness ? 'in_progress' : 'todo',
-        hint: readiness ? (setupDone ? '已完成' : '评分依据未完成') : '状态未读取' },
+        hint: readiness ? (setupDone ? '已完成' : '试题尚未入库') : '状态未读取' },
       { id: 'import', label: '导入成绩', status: hasMatchedPapers ? 'done' : 'todo',
         hint: hasMatchedPapers ? `${p!.matched_papers} 名学生已导入` : setupDone ? '待导入' : '完成配置后导入' },
       { id: 'results', label: '成绩与讲评', status: hasResults ? 'done' : 'todo',
@@ -183,11 +189,20 @@ export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): 
   const runState = exam?.grading_state
   const runCanBeComplete = gradingAllowsCompletion(runState)
   const gradeDone = runCanBeComplete && hasMatchedPapers && p?.graded_papers === p?.matched_papers
+    && !p?.incomplete_papers && !p?.failed_papers
   const gradeStarted = Boolean(runState && runState !== 'created')
     || (p !== null && p !== undefined && p.graded_papers + p.failed_papers + p.grading_papers > 0)
   const reviewDone = gradeDone && r?.item_count === 0
+  const scanIssues = [
+    p?.unmatched_papers && `${p.unmatched_papers} 份未匹配`,
+    p?.scan_issue_students && `${p.scan_issue_students} 人扫描异常`,
+  ].filter(Boolean).join(' · ')
+  const prepareHint = !p ? '状态未读取' : !p.total_papers ? '待上传'
+    : p.discarded_papers === p.total_papers ? '答卷均已弃用'
+    : scanIssues || (hasMatchedPapers ? `${p.matched_papers} 份已匹配` : '待匹配')
   let gradeHint = '状态未读取'
-  if (gradeDone) gradeHint = gradingRunState('completed').label
+  if (gradeDone && p) gradeHint = `${p.graded_papers} 份已批改`
+  else if (runState === 'running' && p?.matched_papers) gradeHint = `${p.graded_papers}/${p.matched_papers} 份已批改`
   else if (runState === 'partial' && p) gradeHint = incompleteScoringFact(p, runState) || `${p.failed_papers} 份答卷批改失败`
   else if (runState && !runCanBeComplete) gradeHint = gradingRunState(runState).label
   else if (p) {
@@ -199,10 +214,10 @@ export function buildExamSteps({ sessionId, overview, readiness }: HomeInputs): 
     { id: 'setup', label: '考试配置', status: setupDone ? 'done' : readiness ? 'in_progress' : 'todo',
       hint: readiness ? setupHint(readiness) : '状态未读取' },
     { id: 'prepare', label: '答卷与预检', status: prepareDone ? 'done' : p && p.total_papers > 0 ? 'in_progress' : 'todo',
-      hint: !p ? '状态未读取' : !p.total_papers ? '待上传' : hasMatchedPapers ? `${p.matched_papers} 份已匹配` : '待匹配' },
+      hint: prepareHint },
     { id: 'grade', label: '批改', status: gradeDone ? 'done' : gradeStarted ? 'in_progress' : 'todo', hint: gradeHint },
     { id: 'review', label: '复核', status: reviewDone ? 'done' : r && r.item_count > 0 ? 'in_progress' : 'todo',
-      hint: !r ? '状态未读取' : r.item_count > 0 ? `${r.item_count} 项待复核` : reviewDone || hasResults ? '暂无待复核' : '等待批改' },
+      hint: !r ? '状态未读取' : r.item_count > 0 ? `${r.item_count} 项待复核` : reviewDone ? '已完成' : '等待批改' },
     { id: 'results', label: '成绩与讲评', status: hasResults ? 'done' : 'todo',
       hint: hasResults ? '可查看' : '待出分' },
   ].map(step => ({ ...step, status: step.status as StepProgressStep['status'], available }))

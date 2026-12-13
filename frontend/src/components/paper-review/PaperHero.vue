@@ -8,6 +8,7 @@ import { dimensionRules, dimLine, pct, questionTypeName } from './display'
 const props = defineProps<{ review: PaperReview; cls: string }>()
 defineEmits<{ go: [id: string] }>()
 const openKey = ref<PaperDimension['key'] | null>(null)
+const detail = ref<HTMLElement | null>(null)
 let dimensionTrigger: HTMLElement | SVGElement | null = null
 const open = computed(() => props.review.dimensions.find(d => d.key === openKey.value))
 const issueRows = computed(() => props.review.dimensions.flatMap(d => d.issues.map(issue => ({ key: d.key, name: d.name, issue }))))
@@ -44,6 +45,14 @@ function openDim(key: PaperDimension['key'], event: Event) {
   const trigger = event.currentTarget
   dimensionTrigger = trigger instanceof HTMLElement || trigger instanceof SVGElement ? trigger : null
   openKey.value = key
+  void nextTick(() => {
+    if (openKey.value !== key || !detail.value) return
+    detail.value.focus({ preventScroll: true })
+    if (!detail.value.classList.contains('fx-disclosure-enter-active')) revealDimension()
+  })
+}
+function revealDimension() {
+  if (document.activeElement === detail.value) detail.value?.scrollIntoView({ block: 'nearest' })
 }
 function toggle(key: PaperDimension['key'], event: Event) {
   if (openKey.value === key) openKey.value = null
@@ -76,7 +85,8 @@ async function closeDim() {
         <figcaption class="pr-hint">外圈正常 · 内圈需关注<span v-if="naCount"> · 数据不足留空</span></figcaption>
       </figure>
       <div class="pr-issues">
-        <h2>{{ issueRows.length ? `需关注 ${issueRows.length} 项` : '未发现需关注的问题' }}</h2>
+        <h2>{{ issueRows.length ? `需关注 ${issueRows.length} 项` : naCount === review.dimensions.length
+          ? '数据不足，暂无法判定' : '已检查项目未发现需关注的问题' }}</h2>
         <p class="pr-hero-meta">
           <span class="pr-sample-meta">
             <span class="pr-hint">参考人数 {{ review.students }} 名（完整评分） · {{ review.items.length }} 个评分项</span>
@@ -88,7 +98,7 @@ async function closeDim() {
           <span v-if="cls" class="pr-hint">需关注判定按全场计算</span>
           <span v-if="naCount" class="pr-hint">{{ naCount }} 项数据不足，未判定</span>
         </p>
-        <p v-if="!issueRows.length" class="pr-hint">只表示六项检查都没有触发，不等于试卷没有可改进之处。</p>
+        <p v-if="!issueRows.length" class="pr-hint">选择一项检查，查看判定依据和数据。</p>
         <div class="pr-issue-list">
           <div v-for="(row, i) in issueRows" :key="i" class="pr-issue-row">
             <button class="pr-chip" @click="openDim(row.key, $event)">{{ row.name }}</button>
@@ -104,8 +114,9 @@ async function closeDim() {
       </button>
     </div>
   </section>
-  <Transition name="fx-disclosure">
-    <section v-if="open" class="pr-card pr-dim-panel app-notice-detail"
+  <Transition name="fx-disclosure" @after-enter="revealDimension">
+    <section v-if="open" ref="detail" tabindex="-1" :aria-label="`${open.name}详情`" class="pr-card pr-dim-panel app-notice-detail"
+      @keydown.esc.stop.prevent="closeDim"
       :class="{ 'app-notice': open.status === 'na' }" :data-tone="statusStyles[open.status].tone">
       <AppIconButton size="small" class="pr-close" label="关闭维度详情" @click="closeDim"><X :size="16" aria-hidden="true" /></AppIconButton>
       <h3>{{ open.name }} · {{ statusStyles[open.status].label }}</h3>

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections import Counter, defaultdict
@@ -46,6 +47,7 @@ STEP_SOURCE_LABELS = {
 _SPLIT_CHILD_OF = {
     "sk_bnu24_math_g8_upper_3_3_206": "sk_bnu24_math_g8_upper_3_3_201",
 }
+_RELEASE_RULES = ResultCache(4, max_bytes=2 * 1024 * 1024)
 
 
 def _release_skill_key_rules(bank) -> tuple[set[str], dict[str, str], str]:
@@ -59,7 +61,19 @@ def _release_skill_key_rules(bank) -> tuple[set[str], dict[str, str], str]:
         return set(), {}, ""
     if row is None:
         return set(), {}, ""
-    payload = load_stored_json(row["payload_json"])
+    # A student page can span dozens of exams under one standard. Key the
+    # parsed rules by the actual stored body, even if a release ID was reused.
+    raw = row["payload_json"]
+    text = isinstance(raw, str)
+    fingerprint = hashlib.sha256(raw.encode("utf-8") if text else raw).digest()
+    active, replacements = _RELEASE_RULES.get_or_compute(
+        (text, fingerprint), lambda: _parse_release_rules(raw),
+    )
+    return active, replacements, str(row["release_id"] or "")
+
+
+def _parse_release_rules(raw: str | bytes) -> tuple[set[str], dict[str, str]]:
+    payload = load_stored_json(raw)
     active = {
         str(node["stable_key"])
         for node in payload.get("core_nodes") or ()
@@ -69,7 +83,7 @@ def _release_skill_key_rules(bank) -> tuple[set[str], dict[str, str], str]:
         str(item["retired_key"]): str(item["replacement_key"])
         for item in payload.get("replacements") or ()
     }
-    return active, replacements, str(row["release_id"] or "")
+    return active, replacements
 
 
 def _resolve_snapshot_skill_key(

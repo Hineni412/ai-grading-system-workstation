@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { extraStemImages } from './question-images'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { fetchGraphEvidence, type GraphEvidenceItem } from '../../api/graph'
 import { questionBankApi, type QuestionBankDetail } from '../../api/question-bank'
@@ -64,7 +65,7 @@ const reason = computed(() => record.value?.deduction_reason || props.row.deduct
     <StatePanel v-if="questionState === 'loading'" kind="loading" compact title="正在读取原题…" />
     <StatePanel v-else-if="questionState === 'error'" kind="error" compact title="原题暂时无法读取" retry-label="重试" @retry="retryQuestion++" />
     <template v-else-if="question">
-      <QuestionContentRenderer :blocks="question.rich_content.question_blocks" :fallback="question.question_text" :supplemental-image-urls="question.asset_urls" />
+      <QuestionContentRenderer :blocks="question.rich_content.question_blocks" :fallback="question.question_text" :supplemental-image-urls="extraStemImages(question)" />
       <QuestionAnswerPreview :question="question" :title="`${row.session_name} · ${row.question_id}`"
         :load-question="signal => questionBankApi.getAnswerPreview(row.bank_question_id, signal, question ?? undefined)" />
     </template>
@@ -93,7 +94,8 @@ const reason = computed(() => record.value?.deduction_reason || props.row.deduct
           @click="preview = { url: image, label: `${row.session_name} · ${row.question_id} 作答` }">
           <img :src="image" alt="学生作答，点击放大" loading="lazy" @error="imageFailed = true" />
         </button>
-        <small v-else>{{ imageFailed ? '作答图像无法读取' : '暂无可查看的作答图像' }}</small>
+        <StatePanel v-else-if="imageFailed" compact kind="error" title="作答图像暂时无法显示" retry-label="重试" @retry="imageFailed = false" />
+        <small v-else>暂无可查看的作答图像</small>
       </template>
     </section>
     <EvidencePreviewDialog :preview="preview" @close="preview = null" />

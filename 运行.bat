@@ -27,6 +27,8 @@ echo Data directory: %AI_GRADING_WORKTREE_DATA_DIR%
 echo URL: http://127.0.0.1:%API_PORT%/
 echo Close this window to stop the service.
 
+set "BUILD_RETRIED="
+:launch
 "%PYTHON_EXE%" "%PROJECT_RUNNER%" backend.api.launcher --startup-checks --host 127.0.0.1 --port %API_PORT% %BROWSER_OPTION%
 set "LAUNCH_EXIT=%ERRORLEVEL%"
 if "%LAUNCH_EXIT%"=="11" goto port_in_use
@@ -34,8 +36,19 @@ if "%LAUNCH_EXIT%"=="12" goto taxonomy_storage_error
 if "%LAUNCH_EXIT%"=="13" goto frontend_error
 if "%LAUNCH_EXIT%"=="14" goto offline_error
 if "%LAUNCH_EXIT%"=="15" goto update_pending
+if "%LAUNCH_EXIT%"=="16" goto source_changed
 if not "%LAUNCH_EXIT%"=="0" goto server_error
 goto done
+
+:source_changed
+if defined BUILD_RETRIED goto source_still_changing
+set "BUILD_RETRIED=1"
+echo 正在用最新源码自动重试一次。
+goto launch
+
+:source_still_changing
+echo 源码仍在变化，系统未启动。请等文件修改完成后，再双击 运行.bat。
+goto failed
 
 :missing_runtime
 echo Portable Python runtime was not found.

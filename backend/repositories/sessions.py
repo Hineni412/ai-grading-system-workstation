@@ -11,6 +11,7 @@ from typing import Any
 
 from backend.repositories.base import RepositorySession, RepositorySessionProvider
 from backend.repositories.papers import PaperRepository
+from backend.repositories.providers import cached_grading_read
 from backend.repositories.results import ResultRepository
 from backend.repositories.review import ReviewRepository
 from backend.repositories.templates import RegionRepository, TemplateRepository
@@ -535,12 +536,18 @@ class SessionRepositoryGateway:
         self,
         include_deleted: bool = False,
     ) -> list[dict[str, Any]]:
-        with self._sessions.session(read_only=True) as session:
-            return SessionRepository(session).list_grading_sessions(include_deleted)
+        def read() -> list[dict[str, Any]]:
+            with self._sessions.session(read_only=True) as session:
+                return SessionRepository(session).list_grading_sessions(include_deleted)
+
+        return cached_grading_read(self._sessions, ("sessions", include_deleted), read)
 
     def get_grading_session(self, session_id: int) -> dict[str, Any] | None:
-        with self._sessions.session(read_only=True) as session:
-            return SessionRepository(session).get_grading_session(session_id)
+        def read() -> dict[str, Any] | None:
+            with self._sessions.session(read_only=True) as session:
+                return SessionRepository(session).get_grading_session(session_id)
+
+        return cached_grading_read(self._sessions, ("session", int(session_id)), read)
 
     def paper_review_history(self, volume_id: str) -> tuple[list, frozenset[int]]:
         """Read the grading metadata needed to identify pre-exam evidence."""

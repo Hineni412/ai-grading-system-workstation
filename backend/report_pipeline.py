@@ -92,6 +92,7 @@ def run_report_pipeline(
                 regenerate_existing=regenerate_existing,
                 progress_band=(0.02, 0.45),
                 progress_stage="report_pipeline",
+                defer_themes=True,
             )
         except Exception:
             context.raise_if_cancelled()
@@ -111,15 +112,19 @@ def run_report_pipeline(
                 client=client,
                 exporter_factory=exporter_factory,
                 regenerate_existing=regenerate_existing,
-                progress_band=(0.5, 0.98),
+                progress_band=(0.5, 0.93),
                 progress_stage="report_pipeline",
             )
+        if (causes.get("themes") or {}).get("status") == "deferred":
+            from backend.cause_themes import run_teaching_stage
+            context.report(0.94, "report_pipeline", "正在分批归并教学错因")
+            causes["themes"] = run_teaching_stage(context, store, db, session_id, lambda: client)
     finally:
         db.close()
 
     ready = (
         causes.get("status") == "ready"
-        and (causes.get("themes") or {}).get("status") != "failed"
+        and (causes.get("themes") or {}).get("status") not in {"failed", "partial"}
         and not any(personal_summary[key] for key in ("failed", "render_failed"))
     )
     context.report(0.99, "report_pipeline", "ready" if ready else "partial")
@@ -212,10 +217,11 @@ def pending_review_count(
     manual_context = current_manual_context(
         int(session_id), workspace, read_only=True
     )
-    return len(service.list_items(
+    questions = service.list_questions(
         int(session_id), session,
-        scope="teacher_pending", manual_context=manual_context, include_evidence=False,
-    ))
+        scope="teacher_pending", manual_context=manual_context,
+    )
+    return sum(question.total_count for question in questions)
 
 
 _PIPELINE_STATUS_CACHE = ResultCache(16, max_bytes=8 * 1024 * 1024)
@@ -429,7 +435,7 @@ def _report_pipeline_plan(
 
     themes = theme_plan(
         state,
-        cause_work_planned=bool(cause_plan["pending_question_ids"]),
+        pending_question_ids=cause_plan["pending_question_ids"],
         manual=bool(retry_failed),
         configured=configured,
         data=cause_data,
@@ -481,10 +487,6 @@ def maybe_auto_generate_report_pipeline(
     同样不提交（不冒进产生费用）。全部内容已当前、或已有进行中 job 时
     幂等跳过；未配置模型时记 not_configured 状态供页面降级显示。
     """
-    from backend.model_profiles.content_generation import (
-        resolve_content_generation_settings,
-    )
-
     repositories = as_grading_repositories(db)
     store = ClassAnalysisStateStore(Path(reports_dir))
     existing = store.load(int(session_id))

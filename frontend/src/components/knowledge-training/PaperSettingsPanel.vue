@@ -3,7 +3,10 @@ import { ChevronDown, X } from '@lucide/vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import WrongQuestionBookExport from './WrongQuestionBookExport.vue'
-import { computed, ref, useId } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import StatePanel from '../design-system/StatePanel.vue'
 import { RouterLink } from 'vue-router'
 import type { LossStepMatching, TrainingQuestionSourceFilters } from '../../api/training'
 import { DEFAULT_RECENT_HANDOUT_DAYS, EMPTY_SOURCE_FILTERS, questionSourceSummary, TRAINING_PRESETS, TRAINING_QUESTION_COUNT_MIN, TRAINING_QUESTION_COUNT_MAX } from '../../features/training/paper-selection-session'
@@ -58,7 +61,18 @@ const sourceTypes = computed(() => [...new Set([
   ...sourceFilters.value.source_exam_types, ...bank.papers.map(paper => paper.exam_type?.trim() || '').filter(Boolean),
 ])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const sourceSummary = computed(() => questionSourceSummary(sourceFilters.value))
+const clearedSources = ref<TrainingQuestionSourceFilters | null>(null)
+watch(purpose, () => { clearedSources.value = null })
+function clearSources() {
+  clearedSources.value = sourceFilters.value
+  sourceFilters.value = { ...EMPTY_SOURCE_FILTERS }
+}
+function restoreSources() {
+  if (clearedSources.value) sourceFilters.value = clearedSources.value
+  clearedSources.value = null
+}
 function toggleSource(key: 'source_years' | 'source_exam_types', value: string) {
+  clearedSources.value = null
   const current = sourceFilters.value[key]
   sourceFilters.value = { ...sourceFilters.value, [key]: current.includes(value)
     ? current.filter(item => item !== value)
@@ -66,7 +80,24 @@ function toggleSource(key: 'source_years' | 'source_exam_types', value: string) 
 }
 function onSourceToggle(event: Event) {
   if ((event.currentTarget as HTMLDetailsElement).open) void bank.loadPapers()
+  revealOptions(event)
 }
+const expandedOptions = ref<HTMLDetailsElement | null>(null)
+function revealOptions(event: Event) {
+  const section = event.currentTarget as HTMLDetailsElement
+  expandedOptions.value = section.open ? section : null
+}
+watch(purpose, () => { expandedOptions.value = null })
+useResizeObserver(expandedOptions, () => {
+  const section = expandedOptions.value
+  const pane = section?.closest('.paper-sheet-body')
+  if (!section?.open || !pane) return
+  const rect = section.getBoundingClientRect()
+  const bounds = pane.getBoundingClientRect()
+  // 只跟随当前面板内的展开过程，标题滚出视野后不再移动。
+  if (rect.top < bounds.top || rect.top >= bounds.bottom) return
+  pane.scrollTop += Math.max(0, Math.min(rect.bottom - bounds.bottom, rect.top - bounds.top))
+})
 function optionalQuestionLimit(event: Event): number | null {
   const input = event.currentTarget as HTMLInputElement
   return input.value === '' ? null : input.valueAsNumber
@@ -184,7 +215,7 @@ function optionalQuestionLimit(event: Event): number | null {
           </section>
 
           <div class="paper-disclosures">
-            <details class="paper-disclosure">
+            <details class="paper-disclosure" @toggle="revealOptions">
               <summary>
                 <span>选题细则</span>
                 <span class="paper-disclosure-value">解答题 ≤ {{ maxWrittenQuestions }} 道</span>
@@ -245,21 +276,23 @@ function optionalQuestionLimit(event: Event): number | null {
               <div class="paper-disclosure-content paper-source-fields">
                 <div class="paper-source-tools">
                   <p class="paper-note">年份和试卷类型都可多选，留空为不限。两项都选时，同一份来源卷须同时满足。</p>
-                  <AppButton v-if="sourceSummary" size="small" variant="ghost" @click="sourceFilters = { ...EMPTY_SOURCE_FILTERS }">清除来源筛选</AppButton>
+                  <AppButton v-if="sourceSummary" size="small" variant="ghost" @click="clearSources">清除来源筛选</AppButton>
+                  <AppButton v-else-if="clearedSources" size="small" variant="ghost" @click="restoreSources">撤销清除</AppButton>
                 </div>
-                <p v-if="bank.papersState === 'loading'" class="paper-note" role="status">正在读取题库试卷…</p>
-                <p v-else-if="bank.papersState === 'error'" class="paper-note" role="status">题库试卷暂时无法读取。<AppButton size="small" variant="ghost" @click="bank.loadPapers()">重试</AppButton></p>
+                <StatePanel v-if="bank.papersState === 'loading'" kind="loading" compact title="正在读取题库试卷…" />
+                <StatePanel v-else-if="bank.papersState === 'error'" kind="error" compact title="题库试卷暂时无法读取" retry-label="重试" @retry="bank.loadPapers()" />
                 <template v-else-if="bank.papersState === 'ready'">
+                  <StatePanel v-if="!sourceYears.length && !sourceTypes.length" kind="empty" compact title="题库未登记年份或试卷类型" description="可继续按不限来源选题。" />
                   <fieldset v-if="sourceYears.length">
                     <legend>题库登记年份</legend>
                     <div class="paper-source-options">
-                      <label v-for="year in sourceYears" :key="year"><input type="checkbox" :checked="sourceFilters.source_years.includes(year)" @change="toggleSource('source_years', year)">{{ year }}</label>
+                      <TCheckbox v-for="year in sourceYears" :key="year" :checked="sourceFilters.source_years.includes(year)" @change="toggleSource('source_years', year)">{{ year }}</TCheckbox>
                     </div>
                   </fieldset>
                   <fieldset v-if="sourceTypes.length">
                     <legend>试卷类型</legend>
                     <div class="paper-source-options">
-                      <label v-for="kind in sourceTypes" :key="kind"><input type="checkbox" :checked="sourceFilters.source_exam_types.includes(kind)" @change="toggleSource('source_exam_types', kind)">{{ kind }}</label>
+                      <TCheckbox v-for="kind in sourceTypes" :key="kind" :checked="sourceFilters.source_exam_types.includes(kind)" @change="toggleSource('source_exam_types', kind)">{{ kind }}</TCheckbox>
                     </div>
                   </fieldset>
                 </template>
@@ -316,6 +349,8 @@ function optionalQuestionLimit(event: Event): number | null {
 .paper-selected-students > .app-button { flex: none; }
 
 .paper-name-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -469,7 +504,6 @@ function optionalQuestionLimit(event: Event): number | null {
   padding-block: var(--space-2);
   cursor: pointer;
 }
-.paper-source-fields input[type="checkbox"] { flex: none; accent-color: var(--color-accent); }
 .paper-sheet-foot {
   border-top: 1px solid var(--color-border-default);
   background: var(--color-bg-surface);

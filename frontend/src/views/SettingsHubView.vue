@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, ref, watch, type ComponentPublicInstance } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ScrollText, Settings2, UsersRound } from '@lucide/vue'
+import type { AiDiagnosticOutcome } from '../api/ai-diagnostics'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import { vContentChange, vTabIndicator } from '../lib/utils'
 import { useConfirm } from '../composables/useConfirm'
@@ -20,6 +21,10 @@ const storageKey = 'ai-grading:settings-section:v3'
 const route = useRoute()
 const router = useRouter()
 const modelView = ref<(ComponentPublicInstance & { hasUnsavedChanges: boolean }) | null>(null)
+// 仅在本次设置页内记住筛选和位置，不保留调用正文、表单或操作确认。
+const logPosition = ref<{ kind: string; outcome: '' | AiDiagnosticOutcome; top: number }>()
+const rosterPosition = ref<{ top: number; active?: number }>()
+const dataPosition = ref<{ top: number; table: number; ids: number[] }>()
 function valid(value: unknown): value is Section { return sections.some(s => s.key === value) }
 function stored(): Section {
   try {
@@ -60,20 +65,21 @@ watch(() => [route.query.section, route.hash], ([value]) => {
     <PageHeader title="设置">
       <template #navigation>
         <nav v-tab-indicator="section" role="tablist" class="page-tabs" aria-label="设置分类">
-          <button v-for="tab in sections" :key="tab.key" type="button" role="tab" :class="{ 'is-active': section === tab.key }" :aria-selected="section === tab.key" :aria-current="section === tab.key ? 'page' : undefined" @click="router.replace({ query: { ...route.query, section: tab.key }, hash: '' })">
+          <button v-for="tab in sections" :key="tab.key" :id="`settings-tab-${tab.key}`" type="button" role="tab"
+            aria-controls="settings-panel" :class="{ 'is-active': section === tab.key }" :aria-selected="section === tab.key" :aria-current="section === tab.key ? 'page' : undefined" @click="router.replace({ query: { ...route.query, section: tab.key }, hash: '' })">
             <component :is="tab.icon" :size="15" :stroke-width="2" aria-hidden="true" />
             <span>{{ tab.label }}</span>
           </button>
         </nav>
       </template>
     </PageHeader>
-    <div v-content-change="section" class="settings-content">
-      <AiDiagnosticsPanel v-if="section === 'log'" />
+    <div id="settings-panel" v-content-change="section" class="settings-content" role="tabpanel" :aria-labelledby="`settings-tab-${section}`">
+      <AiDiagnosticsPanel v-if="section === 'log'" v-model:position="logPosition" />
       <div v-else-if="section === 'ai'" class="settings-ai-data">
         <ModelProfilesView ref="modelView" />
-        <SettingsDataPanel />
+        <SettingsDataPanel v-model:position="dataPosition" />
       </div>
-      <SettingsStudentsPanel v-else-if="section === 'students'" />
+      <SettingsStudentsPanel v-else-if="section === 'students'" v-model:position="rosterPosition" />
     </div>
   </section>
 </template>

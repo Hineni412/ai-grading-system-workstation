@@ -127,16 +127,17 @@ def _originals_snapshot(session_id, db, data_root, workspace, review_service, ba
                                          backup_path=backup_path if covered else None)
     covered = covered and measured["backup_covers_originals"]
     from backend.files.page_archive import (
-        archivable_png_bytes, page_archive_revision, page_archive_status,
+        archivable_png_bytes, page_archive_inventory, page_archive_status,
     )
     archive_status = page_archive_status(data_root, session_id)
-    png_bytes = archivable_png_bytes(db, data_root, session_id)
+    if archive_status["state"] == "unreadable":
+        revision, png_bytes = "", archivable_png_bytes(db, data_root, session_id)
+    else:
+        revision, png_bytes = page_archive_inventory(db, session_id, data_root=data_root)
     page_archive = {
         **archive_status,
         "png_bytes": png_bytes,
-        "revision": (
-            "" if archive_status["state"] == "unreadable"
-            else page_archive_revision(db, session_id, data_root=data_root)),
+        "revision": revision,
         "apply_phrase": "确认压缩",
         "restore_phrase": "确认恢复原图",
     }

@@ -399,13 +399,44 @@ def resolve_stored_file_path(
     path = Path(text)
     if not text:
         return path
+    if ".." in path.parts:
+        raise UncontrolledStoredFilePathError(
+            "stored file path cannot traverse outside its controlled root"
+        )
     pm = get_path_manager() if project_root is None or data_root is None else None
-    root = Path(
-        project_root if project_root is not None else pm.project_root
-    ).resolve(strict=False)
     data = Path(
         data_root if data_root is not None else pm.data_root
     ).resolve(strict=False)
+    # A current absolute data file takes precedence over every legacy
+    # location. Check its real target on each read, including junctions.
+    if path.is_absolute() and path.is_relative_to(data) and path.is_file():
+        resolved = path.resolve(strict=True)
+        if resolved.is_relative_to(data) and resolved.is_file():
+            return resolved
+
+    root = Path(
+        project_root if project_root is not None else pm.project_root
+    ).resolve(strict=False)
+    candidates: list[Path] = []
+    windows = PureWindowsPath(text)
+    native = windows if windows.drive or "\\" in text else PurePosixPath(text)
+    absolute = native.is_absolute() or path.is_absolute()
+    if not absolute:
+        candidates.append(root / path)
+    from backend.file_access import ControlledFileForbidden, stored_file_location
+    try:
+        candidates.append(stored_file_location(text, root=data, data_root=data))
+    except ControlledFileForbidden:
+        pass
+    # Most relative references have exactly one existing candidate under
+    # data. Multiple matches or links into other roots need the full checks.
+    if not absolute:
+        exact = _unique_controlled_existing_files(candidates, [data])
+        if len(exact) == 1 and all(
+            candidate == exact[0] or not candidate.is_file() for candidate in candidates
+        ):
+            return exact[0]
+
     explicit_roots = [
         Path(candidate).expanduser().resolve(strict=False)
         for candidate in (search_roots or ())
@@ -419,31 +450,9 @@ def resolve_stored_file_path(
         )
         if resolved == root or resolved.is_relative_to(root)
     ]
-    controlled_roots = _unique_paths(
-        [
-            data,
-            *project_subroots,
-            *explicit_roots,
-        ]
-    )
-
-    if ".." in path.parts:
-        raise UncontrolledStoredFilePathError(
-            "stored file path cannot traverse outside its controlled root"
-        )
-    candidates: list[Path] = []
-    windows = PureWindowsPath(text)
-    native = windows if windows.drive or "\\" in text else PurePosixPath(text)
-    absolute = native.is_absolute() or path.is_absolute()
+    controlled_roots = list(dict.fromkeys([data, *project_subroots, *explicit_roots]))
     if path.is_absolute() and _is_below_any_root(path, controlled_roots) and path.exists():
         return _require_controlled_file(path, controlled_roots)
-    if not absolute:
-        candidates.append(root / path)
-    from backend.file_access import ControlledFileForbidden, stored_file_location
-    try:
-        candidates.append(stored_file_location(text, root=data, data_root=data))
-    except ControlledFileForbidden:
-        pass
 
     exact = _unique_controlled_existing_files(candidates, controlled_roots)
     if len(exact) == 1:

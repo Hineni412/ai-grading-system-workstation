@@ -22,6 +22,8 @@ import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import AppButton from '../design-system/AppButton.vue'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
+import { moveChoice } from './question-navigation'
 import StatePanel from '../design-system/StatePanel.vue'
 import OverviewScopeBar from '../knowledge-overview/OverviewScopeBar.vue'
 import QuestionLedger from './QuestionLedger.vue'
@@ -49,6 +51,7 @@ let controller: AbortController | null = null
 const scrollEl = ref<HTMLElement | null>(null)
 const drawerOpen = ref(false)
 const cellHeading = ref('')
+const cellIds = ref<number[]>([])
 const spySection = ref<string | null>(null)
 const spyVisible = new Set<string>()
 let observer: IntersectionObserver | null = null
@@ -182,6 +185,7 @@ onMounted(() => document.addEventListener('keydown', onEscape))
 
 function onEscape(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (event.target instanceof Element && event.target.closest('[role="dialog"], input, textarea, [contenteditable=true]')) return
   const popover = document.querySelector<HTMLDetailsElement>('.qb-label-popover[open], .qb-card-menu[open], .qb-paper-more[open]')
   if (popover) {
     popover.open = false
@@ -257,16 +261,25 @@ watch([currentChapter, () => bank.readRevision], () => {
 function openCell(title: string, ids: number[]): void {
   const unique = [...new Set(ids)]
   if (!unique.length) return
-  cellHeading.value = `${title} · ${unique.length} 题`
+  cellIds.value = unique.slice(0, 500)
+  cellHeading.value = `${title} · ${unique.length} 题${unique.length > 500 ? '（显示前 500 题）' : ''}`
   drawerOpen.value = true
   void bank.selectQuestion(null)
-  void bank.loadQuestions(baseFilters(unique.slice(0, 500)), fetchAllPages)
+  bank.questions = []
+  bank.total = 0
+  bank.totalPages = 1
+  loadCell()
+}
+
+function loadCell() {
+  void bank.loadQuestions(baseFilters(cellIds.value), fetchAllPages)
   questionReadVersion = bank.questionReadVersion
 }
 
 function onDrawerUpdate(open: boolean): void {
   drawerOpen.value = open
   if (!open) {
+    if (questionReadVersion !== undefined) bank.cancelQuestionRead(questionReadVersion)
     cellHeading.value = ''
     void bank.selectQuestion(null)
   }
@@ -279,6 +292,7 @@ async function ensureAssembly(): Promise<void> {
 async function addSelectionToAssembly(): Promise<void> {
   if (bank.selectedCount === 0) return
   await ensureAssembly()
+  if (assembly.loadState !== 'ready' && assembly.loadState !== 'empty') return
   await assembly.addQuestions(bank.selectedQuestionIds)
 }
 
@@ -482,8 +496,9 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
     <template #actions><AppButton @click="examPicker = true">切换教学学期</AppButton></template>
   </StatePanel>
   <div v-else-if="profile" class="chapter-exam qb-browse-pane">
+    <FeedbackBanner v-if="loadState === 'error'" tone="warning" description="章节考情更新失败，正在显示上次的结果。" action-label="重试" @action="loadProfile" />
     <header class="cep-head">
-      <nav class="cep-chapters" aria-label="教材章节">
+      <nav class="cep-chapters" aria-label="教材章节" @keydown="moveChoice($event, 'horizontal')">
         <AppButton
           v-for="chapter in profile.chapters"
           :key="chapter.id"
@@ -497,7 +512,7 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
         >{{ chapter.label }}<small>{{ chapter.totals.midterm.main + chapter.totals.final.main }}</small></AppButton>
       </nav>
       <div class="cep-context">
-        <nav v-if="currentChapter" class="cep-index" aria-label="小节索引">
+        <nav v-if="currentChapter" class="cep-index" aria-label="小节索引" @keydown="moveChoice($event, 'horizontal')">
           <button
             type="button"
             class="qb-filter-chip cep-index-chip"
@@ -578,7 +593,8 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
       <SheetHeader class="cep-drawer-head">
         <SheetTitle as="h2">{{ cellHeading }}</SheetTitle>
       </SheetHeader>
-      <QuestionLedger show-restore />
+      <FeedbackBanner v-if="assembly.message" tone="warning" :description="assembly.message" />
+      <QuestionLedger show-restore :retry-list="loadCell" />
     </SheetContent>
   </Sheet>
 

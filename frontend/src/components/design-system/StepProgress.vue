@@ -10,6 +10,7 @@ export interface StepProgressStep {
 
 <script setup lang="ts">
 import { Check } from '@lucide/vue'
+import { moveNavigationFocus } from '../../lib/navigation-focus'
 
 withDefaults(defineProps<{
   steps: StepProgressStep[]
@@ -23,7 +24,8 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <ol class="step-progress" :class="{ 'step-progress--vertical': orientation === 'vertical' }">
+  <ol class="step-progress" :class="{ 'step-progress--vertical': orientation === 'vertical' }"
+    @keydown="moveNavigationFocus($event, 'button[data-step-id]', { vertical: orientation === 'vertical' })">
     <template v-for="(step, index) in steps" :key="step.id">
       <li
         v-if="index > 0"

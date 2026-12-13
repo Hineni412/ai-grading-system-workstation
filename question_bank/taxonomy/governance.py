@@ -33,6 +33,7 @@ _PREPARED_TERMS: ContextVar[dict | None] = ContextVar('taxonomy_prepared_write_t
 
 from path_manager import get_path_manager
 from question_bank.database.paths import question_bank_db_path
+from question_bank.knowledge_graph_release.contracts import KnowledgeGraphRelease
 from question_bank.knowledge_graph_release.loader import (
     DEFAULT_TAXONOMY_PATH,
     load_release_for_taxonomy_revision,
@@ -1154,6 +1155,19 @@ def _term_phrase_features(
     )
 
 
+def _catalog_release(
+    db_path: Path, taxonomy_revision: int, *, database_exists: bool,
+) -> tuple[KnowledgeGraphRelease, str]:
+    active = load_active_release(db_path) if database_exists else None
+    if active is not None and active.taxonomy_revision != taxonomy_revision:
+        raise TaxonomyStorageError(
+            "Active knowledge release and taxonomy catalog revisions do not match"
+        )
+    release = active or load_release_for_taxonomy_revision(taxonomy_revision)
+    # An existing bank with no active release uses the fallback terms only.
+    return release, release.release_id if active is not None or not database_exists else ""
+
+
 def _knowledge_release_prompt_contract(
     db_path: Path,
     *,
@@ -1177,15 +1191,7 @@ def _knowledge_release_prompt_contract(
         prepared_key = ('knowledge_release', str(db_path), tuple(identity) if identity else None, taxonomy_revision)
         if prepared_key in prepared:
             return prepared[prepared_key]
-    active_release = load_active_release(db_path) if database_exists else None
-    if (
-        active_release is not None
-        and active_release.taxonomy_revision != taxonomy_revision
-    ):
-        raise TaxonomyStorageError(
-            "Active knowledge release and taxonomy catalog revisions do not match"
-        )
-    release = active_release or load_release_for_taxonomy_revision(taxonomy_revision)
+    release, release_id = _catalog_release(db_path, taxonomy_revision, database_exists=database_exists)
     payload = release.payload
     node_names = {
         str(item["stable_key"]): str(item["display_name"])
@@ -1256,11 +1262,7 @@ def _knowledge_release_prompt_contract(
             row["boundary"] = str(item.get("exclude_scope") or "")[:72]
         terms[fine_term_id] = row
     result = {
-        "release_id": (
-            release.release_id
-            if active_release is not None or not database_exists
-            else ""
-        ),
+        "release_id": release_id,
         "taxonomy_revision": release.taxonomy_revision,
         "terms": terms,
         "skill_terms": skill_terms,
@@ -3218,16 +3220,18 @@ class TaxonomyGovernance:
         catalog = self._prompt_catalog()
         state = self._read_state(catalog=catalog)
         lifecycle = state["observation_lifecycle"]
-        release = _knowledge_release_prompt_contract(
-            self.knowledge_graph_db_path,
-            taxonomy_revision=int(catalog["revision"]),
+        # Counting current references requires the verified release identity,
+        # not the full prompt with every skill, type and mapping.
+        _, release_id = _catalog_release(
+            self.knowledge_graph_db_path, int(catalog["revision"]),
+            database_exists=self.knowledge_graph_db_path.is_file(),
         )
         refs_by_proposal: dict[str, list[int]] = {}
         for observation in lifecycle["observations"]:
             if not observation["is_current"]:
                 continue
-            if (release.get("release_id") and observation.get("graph_release_id")
-                    and observation["graph_release_id"] != release["release_id"]):
+            if (release_id and observation.get("graph_release_id")
+                    and observation["graph_release_id"] != release_id):
                 # 换标准后的旧整题新词仅保留历史，不能当作当前待办。
                 continue
             try:
@@ -3241,7 +3245,7 @@ class TaxonomyGovernance:
         return {
             "evidence_revision": int(lifecycle["evidence_revision"]),
             "taxonomy_revision": int(state["revision"]),
-            "graph_release_id": str(release.get("release_id") or ""),
+            "graph_release_id": str(release_id or ""),
             "current_question_refs": {
                 proposal_id: sorted(set(question_ids))
                 for proposal_id, question_ids in refs_by_proposal.items()

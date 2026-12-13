@@ -14,7 +14,7 @@ from typing import Literal
 from uuid import uuid4
 
 from backend.schema_migrations import ensure_schema_current
-from integration.data_generation import connect_source_writer
+from integration.data_generation import connect_source_writer, read_live_row
 
 ITEM_STATUSES = (
     "pending",
@@ -100,9 +100,12 @@ def exam_grading_states(db_path: Path, session_ids: list[int]) -> dict[int, str]
         return {}
     with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
+        # Materialize the IDs once so SQLite can index the job join instead
+        # of parsing every grading payload once per requested exam. Join the
+        # grouped result back on that same ID to keep both columns compatible.
         rows = conn.execute(
             """
-            WITH requested AS (SELECT value AS id FROM json_each(?)),
+            WITH requested AS MATERIALIZED (SELECT value AS id FROM json_each(?)),
             current_batches AS (
                 SELECT q.id, a.setting_value AS batch
                 FROM requested q JOIN app_settings a ON a.setting_key = 'scan_batch:' || q.id
@@ -136,7 +139,7 @@ def exam_grading_states(db_path: Path, session_ids: list[int]) -> dict[int, str]
                 SELECT MAX(id) FROM grading_runs WHERE session_id = s.id
                     AND id > COALESCE(json_extract(b.batch, '$.run_floor_id'), 0)
             )
-            LEFT JOIN latest_jobs l ON l.session_id = s.id
+            LEFT JOIN latest_jobs l ON l.session_id = q.id
             LEFT JOIN jobs j ON j.id = l.id
             WHERE r.id IS NOT NULL OR j.id IS NOT NULL OR b.batch IS NOT NULL OR s.status = 'running'
             """,
@@ -235,10 +238,7 @@ class GradingRunStore:
         return GradingRun(run_id, run_token, session_id, config_fingerprint, str(grading_mode), "running")
 
     def control_state(self, run_token: str) -> str | None:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT state FROM grading_runs WHERE run_token = ?", (run_token,)
-            ).fetchone()
+        row = read_live_row(self.db_path, "SELECT state FROM grading_runs WHERE run_token = ?", (run_token,))
         return row["state"] if row is not None else None
 
     def request_pause(self, session_id: int, run_id: int | None = None) -> bool:

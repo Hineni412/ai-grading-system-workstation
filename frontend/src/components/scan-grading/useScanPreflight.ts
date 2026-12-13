@@ -8,6 +8,7 @@ import type {
 import { useScanGradingStore } from '../../stores/scan-grading'
 import { useConfirm } from '../../composables/useConfirm'
 import { formatBytes } from '../../lib/format'
+import { formatClassName } from '../../utils/class-label'
 
 export interface AssignedPaper {
   targetType: 'group' | 'issue'
@@ -81,6 +82,23 @@ export function useScanPreflight(sessionId: Ref<number>) {
   const { confirm } = useConfirm()
 
   const selectedStudents = ref<Record<string, number | undefined>>({})
+  const lastPick = ref<{ id: string; previous?: number } | null>(null)
+  function pickStudent(id: string, value: number | undefined): void {
+    const previous = selectedStudents.value[id]
+    if (previous === value || store.busyAction) return
+    lastPick.value = { id, previous }
+    decisionNotice.value = ''
+    decisionFailed.value = false
+    selectedStudents.value[id] = value
+  }
+  function undoPick(): void {
+    if (!lastPick.value || store.busyAction) return
+    const { id, previous } = lastPick.value
+    decisionNotice.value = ''
+    decisionFailed.value = false
+    selectedStudents.value[id] = previous
+    lastPick.value = null
+  }
   const decisionNotice = ref('')
   const decisionFailed = ref(false)
   const savingDecisionCount = ref(0)
@@ -121,6 +139,8 @@ export function useScanPreflight(sessionId: Ref<number>) {
   const reviewFilter = ref<ReviewFilter>('todo')
   const selectedRowKey = ref<string | null>(null)
   const selectedIndex = ref(0)
+  const rememberedRows = new Map<ReviewFilter, string>()
+  const scrollPosition = { list: 0, detail: 0 }
   const detailSide = ref<'front' | 'back'>('front')
   let reviewFilterNeedsDefault = true
 
@@ -226,37 +246,41 @@ export function useScanPreflight(sessionId: Ref<number>) {
       todo: 0, auto: 0, done: 0, all: reviewRows.value.length, discarded: 0,
     }
     for (const row of reviewRows.value) {
-      if (row.item.discarded) counts.discarded += 1
+      if (row.item.discarded) {
+        counts.discarded += 1
+        continue
+      }
       if (row.bucket === 'conflict' || row.bucket === 'unmatched') counts.todo += 1
       else counts[row.bucket] += 1
     }
     return counts
   })
-  const filteredReviewRows = computed<ReviewRow[]>(() => {
+  const matchingRows = computed<ReviewRow[]>(() => {
     if (reviewFilter.value === 'all') return reviewRows.value
     if (reviewFilter.value === 'discarded') return reviewRows.value.filter(row => row.item.discarded)
     if (reviewFilter.value === 'todo') {
       return reviewRows.value.filter(
-        (row) => row.bucket === 'conflict' || row.bucket === 'unmatched',
+        (row) => !row.item.discarded && (row.bucket === 'conflict' || row.bucket === 'unmatched'),
       )
     }
-    return reviewRows.value.filter((row) => row.bucket === reviewFilter.value)
+    return reviewRows.value.filter((row) => !row.item.discarded && row.bucket === reviewFilter.value)
   })
   function defaultReviewFilter(): ReviewFilter {
-    if (reviewCounts.value.todo || reviewCounts.value.discarded) return 'todo'
-    return reviewCounts.value.auto > 0 ? 'auto' : 'done'
+    if (reviewCounts.value.todo) return 'todo'
+    if (reviewCounts.value.auto) return 'auto'
+    return reviewCounts.value.done ? 'done' : 'discarded'
   }
   // 默认筛选只在首次预检载入（或换场次后重新载入）时计算，保存决定不再重置它。
   watch(() => store.preflight, (preflight) => {
-    if (!preflight || !reviewFilterNeedsDefault) return
+    if (!preflight || !reviewFilterNeedsDefault || store.sessionId !== sessionId.value) return
     reviewFilterNeedsDefault = false
     reviewFilter.value = defaultReviewFilter()
     selectedRowKey.value = null
     selectedIndex.value = 0
-  })
+  }, { immediate: true })
 
   const reviewListItems = computed<ReviewListEntry[]>(() => {
-    const rows = filteredReviewRows.value
+    const rows = matchingRows.value
     if (reviewFilter.value !== 'todo') {
       return rows.map((row) => ({ type: 'row' as const, key: row.key, row }))
     }
@@ -265,7 +289,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     for (const card of conflictCards.value) {
       const cardRows = card.targets
         .map((target) => rows.find((row) => row.key === `${target.targetType}:${target.targetId}`))
-        .filter((row): row is ReviewRow => Boolean(row))
+        .filter((row): row is ReviewRow => !!row && !emitted.has(row.key))
       if (!cardRows.length) continue
       items.push({
         type: 'subheader',
@@ -283,6 +307,8 @@ export function useScanPreflight(sessionId: Ref<number>) {
     return items
   })
 
+  // 冲突按学生分组后，键盘、翻页和屏幕上的顺序要一致。
+  const filteredReviewRows = computed(() => reviewListItems.value.flatMap(entry => entry.row ? [entry.row] : []))
   const selectedRowIndex = computed(() => filteredReviewRows.value.findIndex(
     (row) => row.key === selectedRow.value?.key,
   ))
@@ -309,26 +335,33 @@ export function useScanPreflight(sessionId: Ref<number>) {
     selectRowAt(current + offset)
   }
   function jumpToRow(key: string): void {
-    if (!filteredReviewRows.value.some((row) => row.key === key)) reviewFilter.value = 'todo'
+    if (!filteredReviewRows.value.some((row) => row.key === key)) {
+      setReviewFilter(reviewRows.value.find(row => row.key === key)?.item.discarded ? 'discarded' : 'all')
+    }
     const row = filteredReviewRows.value.find((item) => item.key === key)
     if (row) selectRow(row)
   }
   function setReviewFilter(key: ReviewFilter | null): void {
-    if (key) reviewFilter.value = key
+    if (!key || reviewFilter.value === key) return
+    const previous = selectedRow.value?.key
+    if (previous) rememberedRows.set(reviewFilter.value, previous)
+    reviewFilter.value = key
+    selectedRowKey.value = rememberedRows.get(key) ?? previous ?? null
+    selectedIndex.value = 0
   }
   function onReviewListKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented
+      || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
     const rows = filteredReviewRows.value
     if (!rows.length) return
     const current = selectedRowIndex.value
-    selectRowAt((current < 0 ? 0 : current) + (event.key === 'ArrowDown' ? 1 : -1))
+    selectRowAt(event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+      : Math.max(0, current) + (event.key === 'ArrowDown' ? 1 : -1))
     void nextTick(() => {
       const key = selectedRow.value?.key
       if (!key) return
-      const button = [...document.querySelectorAll<HTMLElement>('.scan-review-item')]
-        .find((item) => item.getAttribute('data-row-key') === key)
-      button?.focus()
+      document.querySelector<HTMLElement>('.scan-review-item[aria-current="true"]')?.focus({ preventScroll: true })
     })
   }
   const nextNonEmptyFilter = computed<ReviewFilter | null>(() => {
@@ -390,9 +423,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
       ? String(row.item.back_media_url ?? '')
       : String(row.item.front_media_url ?? '')
   })
-  watch(() => selectedRow.value?.key, () => {
-    detailSide.value = 'front'
-  })
 
   function preflightItem(targetType: 'group' | 'issue', targetId: string): Record<string, unknown> | undefined {
     const items = targetType === 'group' ? store.preflight?.groups : store.preflight?.issues
@@ -421,12 +451,16 @@ export function useScanPreflight(sessionId: Ref<number>) {
     return {
       studentId: conflict.student_id,
       studentLabel: student
-        ? [student.name, student.student_code, student.class_name].filter(Boolean).join(' · ')
+        ? [student.name, student.student_code, formatClassName(student.class_name)].filter(Boolean).join(' · ')
         : `学生 ${conflict.student_id}`,
       message: conflict.message,
       targets,
     }
   }))
+
+  watch(() => selectedRow.value?.key, () => {
+    detailSide.value = 'front'
+  })
 
   function otherAssignedPapers(targetId: string): AssignedPaper[] {
     const studentId = selectedStudents.value[targetId]
@@ -448,13 +482,11 @@ export function useScanPreflight(sessionId: Ref<number>) {
   }
 
   function applySuggestion(row: ReviewRow, suggestion: ScanIssueSuggestion): void {
-    selectedStudents.value[String(row.item.id)] = suggestion.student_id
+    pickStudent(String(row.item.id), suggestion.student_id)
   }
   function suggestionLabel(suggestion: ScanIssueSuggestion): string {
-    const klass = suggestion.class_name
-      ? `${suggestion.class_name}${suggestion.class_name.endsWith('班') ? '' : '班'}`
-      : ''
-    return [suggestion.student_name, klass].filter(Boolean).join(' · ')
+    const student = store.students.find(item => item.id === suggestion.student_id)
+    return [suggestion.student_name, student?.student_code, formatClassName(suggestion.class_name)].filter(Boolean).join(' · ')
   }
 
   const preflightTrackIndex = computed(() => {
@@ -480,7 +512,8 @@ export function useScanPreflight(sessionId: Ref<number>) {
         const targetId = String(item.id)
         const studentId = selectedStudents.value[targetId]
         const saved = decisionFor(targetType, targetId)
-        if (!studentId || !item.back_media_url || (saved?.action === 'match' && saved.student_id === studentId)) continue
+        if (!studentId || item.assignment_locked || item.discarded || item.assignment_paper_id != null
+          || !item.back_media_url || (saved?.action === 'match' && saved.student_id === studentId)) continue
         selected.push({ target_type: targetType, target_id: targetId, action: 'match', student_id: studentId })
       }
     }
@@ -505,7 +538,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
       targetId,
       title: itemSourceLabel(item) || (targetType === 'group' ? '自动匹配答卷' : '异常答卷'),
       detectedName: itemText(item, 'student_name') || itemText(item, 'detected_name') || '未识别姓名',
-      assignmentLocked: Boolean(item.assignment_locked),
+      assignmentLocked: Boolean(item.assignment_locked || item.discarded || item.assignment_paper_id != null),
       frontUrl,
       backUrl: itemText(item, 'back_media_url') || null,
     }
@@ -555,10 +588,12 @@ export function useScanPreflight(sessionId: Ref<number>) {
     if (decision.action === 'invalid') return '已保存：标记无效'
     if (decision.action === 'pending') return '已保存：稍后处理'
     const student = store.students.find((item) => item.id === decision.student_id)
-    return `已保存：匹配至 ${student ? [student.name, student.student_code, student.class_name].filter(Boolean).join(' · ') : '已选学生'}`
+    return `已保存：匹配至 ${student ? [student.name, student.student_code, formatClassName(student.class_name)].filter(Boolean).join(' · ') : '已选学生'}`
   }
   async function submitDecisions(changes: ScanDecision[], allowPartialMatches = false): Promise<void> {
-    if (!changes.length || store.busyAction) return
+    if (!changes.length || store.busyAction || !store.canEditDecisions) return
+    const session = sessionId.value
+    const batchId = store.uploadBatch?.batch_id
     // Freeze this click's selection before the saved state updates computed lists.
     changes = changes.map((change) => ({ ...change }))
     decisionNotice.value = ''
@@ -568,6 +603,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
       (change) => change.target_type === item.target_type && change.target_id === item.target_id,
     ))
     const succeeded = await store.saveDecisions([...decisions, ...changes], allowPartialMatches)
+    if (session !== sessionId.value || batchId !== store.uploadBatch?.batch_id) return
     savingDecisionCount.value = 0
     if (!succeeded) {
       decisionFailed.value = true
@@ -579,13 +615,14 @@ export function useScanPreflight(sessionId: Ref<number>) {
       return saved?.action === change.action && (change.action !== 'match' || saved.student_id === change.student_id)
     })
     for (const change of accepted) {
-      if (selectedStudents.value[change.target_id] === change.student_id) delete selectedStudents.value[change.target_id]
+      if (lastPick.value?.id === change.target_id) lastPick.value = null
+      delete selectedStudents.value[change.target_id]
     }
     const rejected = changes.length - accepted.length
     decisionFailed.value = rejected > 0
     decisionNotice.value = rejected
-      ? `已保存 ${accepted.length} 项；${rejected} 项因重复归属未保存。相关答卷已在下方列出，请核对后更正学生或标记重复卷无效。未保存的选择已保留。`
-      : `已保存 ${accepted.length} 项；仍有 ${pendingCount.value} 份待处理。`
+      ? `已保存 ${accepted.length} 项，${rejected} 项重复归属未保存。选择已保留，请核对冲突答卷。`
+      : `已保存 ${accepted.length} 项。${pendingCount.value ? `仍有 ${pendingCount.value} 份待处理。` : ''}`
   }
   function saveDecision(targetType: 'group' | 'issue', targetId: string, action: 'match' | 'invalid' | 'pending'): void {
     void submitDecisions([{ target_type: targetType, target_id: targetId, action,
@@ -595,7 +632,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     return reviewMatchConflicts.value.filter((c) => c.targets.some((t) => t.target_type === targetType && t.target_id === targetId))
       .map((c) => {
         const student = store.students.find((s) => s.id === c.student_id)
-        return `${student ? [student.name, student.student_code, student.class_name].filter(Boolean).join(' · ') + '：' : ''}${c.message}`
+        return `${student ? [student.name, student.student_code, formatClassName(student.class_name)].filter(Boolean).join(' · ') + '：' : ''}${c.message}`
       }).join(' ')
   }
   function classEvidence(item: Record<string, unknown>, targetType: 'group' | 'issue'): string {
@@ -603,7 +640,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     const saved = decisionFor(targetType, String(item.id))
     const student = store.students.find((s) => s.id === (selectedStudents.value[String(item.id)]
       ?? (saved?.action === 'match' ? saved.student_id : item.student_id)))
-    return `卷面班级：${item.detected_class_name}；所选学生班级：${student?.class_name || '尚未选择'}。请看卷核对。`
+    return `卷面班级 ${formatClassName(String(item.detected_class_name))} · 所选学生 ${student ? formatClassName(student.class_name) : '尚未选择'}`
   }
   function transferMatch(
     targetType: 'group' | 'issue',
@@ -662,7 +699,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
       Math.max(0, activeViewerIndex.value + offset),
     )
     const next = viewerTargets.value[nextIndex]
-    if (!next) return
+    if (!next || next.key === viewerTargetKey.value) return
     viewerTargetKey.value = next.key
     viewerSide.value = 'front'
     viewerZoom.value = 1
@@ -675,8 +712,10 @@ export function useScanPreflight(sessionId: Ref<number>) {
   }
   function setViewerSide(side: 'front' | 'back'): void {
     if (side === 'back' && !activeViewerTarget.value?.backUrl) return
+    if (side === viewerSide.value) return
     viewerSide.value = side
     viewerZoom.value = 1
+    viewerCanvas.value?.scrollTo({ top: 0, left: 0 })
   }
   function changeViewerZoom(delta: number): void {
     viewerZoom.value = Math.min(2.5, Math.max(0.75, Number((viewerZoom.value + delta).toFixed(2))))
@@ -719,16 +758,22 @@ export function useScanPreflight(sessionId: Ref<number>) {
   const inputChanged = computed(() => store.preflight?.input_changed === true)
 
   async function confirmReplacement(): Promise<void> {
+    const replacement = store.replacementBatch
     const confirmed = await confirm({
       title: '改用这批最新答卷？',
       message: '确认后会永久删除旧答卷、预检结果、批改进度、教师最终分、报表和知识图谱贡献，且无法恢复。考试配置、评分规则、模板、题框和学生名单会保留。',
       confirmLabel: '改用',
       danger: true,
     })
-    if (confirmed) void store.commitReplacement()
+    if (confirmed && replacement && store.replacementBatch === replacement) void store.commitReplacement()
   }
 
-  watch(sessionId, () => {
+  watch([sessionId, () => store.uploadBatch?.batch_id], () => {
+    lastPick.value = null
+    savingDecisionCount.value = 0
+    rememberedRows.clear()
+    scrollPosition.list = 0
+    scrollPosition.detail = 0
     selectedStudents.value = {}
     decisionNotice.value = ''
     decisionFailed.value = false
@@ -738,17 +783,15 @@ export function useScanPreflight(sessionId: Ref<number>) {
     selectedIndex.value = 0
     detailSide.value = 'front'
     closeViewer()
-  })
-  watch(() => store.uploadBatch?.batch_id, () => {
-    selectedStudents.value = {}
-    decisionNotice.value = ''
-    decisionFailed.value = false
-    closeViewer()
-  })
+  }, { flush: 'sync' })
 
   return {
     store,
     selectedStudents,
+    lastPick,
+    pickStudent,
+    undoPick,
+    scrollPosition,
     decisionNotice,
     decisionFailed,
     savingDecisionCount,

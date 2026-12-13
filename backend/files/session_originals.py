@@ -51,8 +51,12 @@ class ScanSourcesReleased(RuntimeError):
         super().__init__("这场考试的扫描文件已释放，不能再重新扫描归卷。")
 
 
+def _receipt_location(data_root: Path, session_id: int) -> Path:
+    return Path(data_root) / "exams" / f"session_{int(session_id)}" / "originals_receipt.json"
+
+
 def receipt_path(data_root: Path, session_id: int) -> Path:
-    path = Path(data_root) / "exams" / f"session_{int(session_id)}" / "originals_receipt.json"
+    path = _receipt_location(data_root, session_id)
     if not _is_under(path, Path(data_root)):
         raise ValueError("原卷目录不在本机数据目录内。")
     return path
@@ -90,7 +94,23 @@ def _receipt(data_root: Path, session_id: int) -> dict[str, Any]:
 
 
 def originals_state(data_root: Path | None, session_id: int) -> str:
-    return _receipt(data_root, session_id)["state"] if data_root is not None else "complete"
+    if data_root is None:
+        return "complete"
+    # Most exams have no receipt. Check for absence on each request, without
+    # following a link or junction. Existing files and uncertain paths still
+    # require the full containment and receipt checks before any read.
+    path = _receipt_location(data_root, session_id)
+    for part in (path.parent.parent, path.parent, path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            return "complete"
+        except OSError:
+            break
+        attributes = getattr(info, "st_file_attributes", 0)
+        if not stat.S_ISDIR(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            break
+    return _receipt(data_root, session_id)["state"]
 
 
 def require_original_pages(data_root: Path | None, session_id: int) -> None:
@@ -202,8 +222,14 @@ def _session_original_records(
 
 def _candidates(db: Any, data_root: Path, session_id: int, *, shared_refs: Container[Path] | None = None) -> tuple[dict[Path, str], set[Path], int]:
     db = as_grading_repositories(db)
-    shared = shared_refs if shared_refs is not None else _collect_other_session_references(db, session_id, data_root)
     resolved_root = data_root.resolve()
+
+    class SharedPaths:
+        def __contains__(self, path: object) -> bool:
+            nonlocal shared_refs
+            if shared_refs is None:
+                shared_refs = _collect_other_session_references(db, session_id, data_root)
+            return path in shared_refs
 
     def list_files(directory: Path) -> Iterator[tuple[Path, tuple[str, ...], int]]:
         for path, info, parts in _file_entries(directory, resolved_root):
@@ -212,7 +238,7 @@ def _candidates(db: Any, data_root: Path, session_id: int, *, shared_refs: Conta
     candidates: dict[Path, str] = {}
     release: set[Path] = set()
     kept = 0
-    for path, kind, _size, releasable in _session_original_records(data_root, session_id, shared, list_files):
+    for path, kind, _size, releasable in _session_original_records(data_root, session_id, SharedPaths(), list_files):
         candidates[path] = kind
         if releasable:
             release.add(path)
@@ -235,8 +261,9 @@ def measure_session_originals(db: Any, data_root: Path, session_id: int, *, shar
         try:
             from backend.ops.incremental import backup_member_infos
             members = backup_member_infos(backup_path)
+            resolved_root = data_root.resolve()
             covered = all(
-                (member := members.get("user_data/" + path.relative_to(data_root.resolve()).as_posix())) is not None
+                (member := members.get("user_data/" + path.relative_to(resolved_root).as_posix())) is not None
                 and member.file_size == info.st_size
                 # ZIP timestamps have two-second precision.
                 and member.date_time >= tuple(datetime.fromtimestamp(info.st_mtime).timetuple()[:5]) + (int(info.st_mtime) % 60 // 2 * 2,)
@@ -399,6 +426,14 @@ def release_stale_reviewed_session_scans(
                     if session is None or session.get("is_deleted"):
                         continue
                 if originals_state(data_root, session_id) in {"clearing", "cleared"}:
+                    continue
+                # Only these two trees can contain releasable PDFs (see
+                # _session_original_records). Imported exams often have neither.
+                # Avoid resolving every other exam's references under this
+                # exam's lock when there cannot be anything to release.
+                directory = f"session_{session_id}"
+                if not ((data_root / "exams" / directory / "scan_batches").exists()
+                        or (data_root / "templates" / directory / "template-versions").exists()):
                     continue
                 if measure_session_originals(db, data_root, session_id)["release_bytes"] <= 0:
                     continue

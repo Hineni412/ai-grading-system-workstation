@@ -20,6 +20,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from types import MappingProxyType
 from typing import Union
@@ -403,6 +404,9 @@ _LOCK = threading.Lock()
 _MONITORS: dict[str, _GenerationMonitor] = {}
 _SUSPENDED_MONITORS: dict[Path, int] = {}
 _MONITOR_LIMIT = 64
+# An evicted monitor can be recreated while an older cached score survives.
+# Allocate revisions across monitor lifetimes, under the same lock.
+_GENERATIONS = count(1)
 
 
 def _empty_wal_change_counter(path: Path) -> tuple | None:
@@ -468,12 +472,15 @@ class _GenerationMonitor:
                 pass
 
     def _open(self) -> sqlite3.Connection | None:
+        connection = None
         try:
             uri = self._path.resolve(strict=True).as_uri() + "?mode=ro"
             connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
             connection.execute("PRAGMA query_only = ON")
             connection.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
         except (OSError, sqlite3.Error):
+            if connection is not None:
+                connection.close()
             return None
         return connection
 
@@ -497,7 +504,7 @@ class _GenerationMonitor:
     def generation(self) -> int:
         connection = self.versions_connection()
         if connection is None:
-            self._counter += 1
+            self._counter = next(_GENERATIONS)
             return self._counter
         try:
             row = connection.execute("PRAGMA data_version").fetchone()
@@ -505,14 +512,86 @@ class _GenerationMonitor:
         except sqlite3.Error:
             self._close()
             self._seen_version = None
-            self._counter += 1
+            self._counter = next(_GENERATIONS)
             return self._counter
         main_counter = _empty_wal_change_counter(self._path)
         observed = ("main", main_counter) if main_counter is not None else ("sqlite", version)
         if observed != self._seen_version:
             self._seen_version = observed
-            self._counter += 1
+            self._counter = next(_GENERATIONS)
         return self._counter
+
+
+def _monitor_path(db_path: _PATH_TYPE) -> Path:
+    """Reuse an exact canonical path only while it still identifies the open file."""
+    path = Path(db_path)
+    with _LOCK:
+        monitor = _MONITORS.get(str(path))
+        known = monitor._identity if monitor is not None else None
+    # A relative path, alias, newly opened or replaced database still needs
+    # full resolution. versions_connection rechecks identity under the lock.
+    if known is not None and known[1] and _file_identity(path) == known:
+        return path
+    return path.resolve(strict=False)
+
+
+def _monitor_for(resolved: str) -> _GenerationMonitor:
+    """Require _LOCK. All version readers share the same bounded handles."""
+    monitor = _MONITORS.get(resolved)
+    if monitor is None:
+        if len(_MONITORS) >= _MONITOR_LIMIT:
+            stale = list(_MONITORS.values())
+            _MONITORS.clear()
+            for item in stale:
+                item._close()
+        monitor = _GenerationMonitor(Path(resolved))
+        _MONITORS[resolved] = monitor
+    return monitor
+
+
+@contextmanager
+def _live_cursor(db_path: _PATH_TYPE) -> Iterator[sqlite3.Cursor]:
+    """Run a fresh indexed lookup for job and grading control checks.
+
+    Only the read-only handle is reused. Close the cursor inside the lock so
+    no read transaction survives between polls, including across threads.
+    """
+    path = _monitor_path(db_path)
+
+    with _LOCK:
+        connection = _monitor_for(str(path)).versions_connection()
+        if connection is not None and not connection.in_transaction:
+            with closing(connection.cursor()) as cursor:
+                cursor.row_factory = sqlite3.Row
+                yield cursor
+            return
+
+    # During an exclusive operation no reader may be retained. A failed
+    # check must propagate, never signal that it is safe to keep grading.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
+        with closing(reader.cursor()) as cursor:
+            cursor.row_factory = sqlite3.Row
+            yield cursor
+
+
+def read_live_row(db_path: _PATH_TYPE, sql: str, parameters: tuple) -> sqlite3.Row | None:
+    with _live_cursor(db_path) as cursor:
+        return cursor.execute(sql, parameters).fetchone()
+
+
+def read_live_rows(db_path: _PATH_TYPE, sql: str, parameters: tuple) -> list[sqlite3.Row]:
+    """Only for small batches of indexed lookups. Decode payloads after releasing the lock."""
+    with _live_cursor(db_path) as cursor:
+        return cursor.execute(sql, parameters).fetchall()
+
+
+def database_generation(db_path: _PATH_TYPE) -> tuple[str, tuple[int, int] | None, int]:
+    """Observe a commit counter and its file identity in one monitor access."""
+    resolved = str(_monitor_path(db_path))
+    with _LOCK:
+        monitor = _monitor_for(resolved)
+        commits = monitor.generation()
+        return resolved, monitor._identity, commits
 
 
 def commit_generation(db_path: _PATH_TYPE) -> int:
@@ -524,18 +603,7 @@ def commit_generation(db_path: _PATH_TYPE) -> int:
     transitions may conservatively refresh a cache.
     """
 
-    resolved = str(Path(db_path).resolve(strict=False))
-    with _LOCK:
-        monitor = _MONITORS.get(resolved)
-        if monitor is None:
-            if len(_MONITORS) >= _MONITOR_LIMIT:
-                stale = list(_MONITORS.values())
-                _MONITORS.clear()
-                for item in stale:
-                    item._close()
-            monitor = _GenerationMonitor(Path(resolved))
-            _MONITORS[resolved] = monitor
-        return monitor.generation()
+    return database_generation(db_path)[2]
 
 
 @contextmanager
@@ -559,7 +627,7 @@ def suspend_generation_connections(*db_paths: _PATH_TYPE) -> Iterator[None]:
 
 
 def reset_commit_generations() -> None:
-    """Close all monitor connections and drop counters (test isolation)."""
+    """Close monitor connections and forget observed versions (test isolation)."""
 
     with _LOCK:
         monitors = list(_MONITORS.values())
@@ -635,19 +703,19 @@ def data_versions(db_path: _PATH_TYPE) -> Mapping[str, int] | None:
     identity and ``PRAGMA schema_version``.
     """
 
-    resolved = str(Path(db_path).resolve(strict=False))
+    snapshot = _version_snapshot(db_path)
+    return snapshot[2] if snapshot is not None else None
+
+
+def _version_snapshot(
+    db_path: _PATH_TYPE, domains: tuple[str, ...] = (),
+) -> tuple[str, tuple[int, int], Mapping[str, int]] | None:
+    """Read the versions and the identity of the file the monitor opened together."""
+    resolved = str(_monitor_path(db_path))
     with _LOCK:
-        monitor = _MONITORS.get(resolved)
-        if monitor is None:
-            if len(_MONITORS) >= _MONITOR_LIMIT:
-                stale = list(_MONITORS.values())
-                _MONITORS.clear()
-                for item in stale:
-                    item._close()
-            monitor = _GenerationMonitor(Path(resolved))
-            _MONITORS[resolved] = monitor
+        monitor = _monitor_for(resolved)
         connection = monitor.versions_connection()
-        if connection is None:
+        if connection is None or monitor._identity is None:
             return None
         try:
             schema_version = int(
@@ -665,29 +733,33 @@ def data_versions(db_path: _PATH_TYPE) -> Mapping[str, int] | None:
         if not covered:
             return None
         try:
-            return {
-                str(domain): int(version)
-                for domain, version in connection.execute(
-                    "SELECT domain, version FROM data_versions"
-                )
-            }
+            sql = "SELECT domain, version FROM data_versions"
+            if domains:
+                # A grading database also has per-exam mastery counters.
+                # A result read needs only one indexed domain, regardless of history.
+                sql += " WHERE domain IN (" + ",".join("?" for _ in domains) + ")"
+            versions = {str(domain): int(version) for domain, version in connection.execute(sql, domains)}
+            return resolved, monitor._identity, versions
         except sqlite3.Error:
             return None
 
 
 def data_version_token(
-    db_path: _PATH_TYPE, *domains: str
+    db_path: _PATH_TYPE, *domains: str, include_file_identity: bool = False,
 ) -> tuple[object, ...] | None:
-    """Cache-key token for ``domains``, or None without version coverage."""
+    """Logical versions for public revisions, optionally tied to the open file.
 
-    versions = data_versions(db_path)
-    if versions is None:
+    Process-local caches need the file identity as well. An installed backup
+    can have different contents under the same name and trigger counters.
+    """
+
+    snapshot = _version_snapshot(db_path, domains)
+    if snapshot is None:
         return None
+    resolved, identity, versions = snapshot
     wanted = domains or tuple(versions)
-    return (
-        str(Path(db_path).resolve(strict=False)),
-        *tuple(f"{domain}:{int(versions.get(domain, 0))}" for domain in wanted),
-    )
+    prefix = (resolved, identity) if include_file_identity else (resolved,)
+    return prefix + tuple(f"{domain}:{int(versions.get(domain, 0))}" for domain in wanted)
 
 
 @dataclass(frozen=True)
@@ -787,17 +859,9 @@ def question_version_state(db_path: _PATH_TYPE) -> QuestionVersionState | None:
     文件身份与 ``PRAGMA schema_version`` 缓存。
     """
 
-    resolved = str(Path(db_path).resolve(strict=False))
+    resolved = str(_monitor_path(db_path))
     with _LOCK:
-        monitor = _MONITORS.get(resolved)
-        if monitor is None:
-            if len(_MONITORS) >= _MONITOR_LIMIT:
-                stale = list(_MONITORS.values())
-                _MONITORS.clear()
-                for item in stale:
-                    item._close()
-            monitor = _GenerationMonitor(Path(resolved))
-            _MONITORS[resolved] = monitor
+        monitor = _monitor_for(resolved)
         connection = monitor.versions_connection()
         if connection is None:
             return None
@@ -825,9 +889,17 @@ def file_state(path: object) -> tuple:
     source = Path(path)  # type: ignore[arg-type]
     try:
         resolved = source.resolve(strict=True)
-        info = resolved.stat()
     except OSError:
         return (str(source.resolve(strict=False)), "missing")
+    return resolved_file_state(resolved)
+
+
+def resolved_file_state(resolved: Path) -> tuple:
+    """Stat a path already resolved by a controlled-file lookup in this read."""
+    try:
+        info = resolved.stat()
+    except OSError:
+        return (str(resolved), "missing")
     return (
         str(resolved),
         int(info.st_dev),
@@ -872,6 +944,17 @@ def _path_identity(path: Path) -> tuple:
     return (str(resolved), identity)
 
 
+def live_results_token(db_path: _PATH_TYPE) -> tuple | None:
+    """Identify a live grading file and revision only when triggers cover it."""
+    snapshot = _version_snapshot(db_path, ("results",))
+    if snapshot is None:
+        return None
+    resolved, identity, versions = snapshot
+    if "results" not in versions:
+        return None
+    return ("live", resolved, identity, versions["results"])
+
+
 def grading_read_token(repositories: object) -> tuple | None:
     """Version token for the grading read view behind ``repositories``.
 
@@ -896,7 +979,7 @@ def grading_read_token(repositories: object) -> tuple | None:
             return None
         if not query_only:
             return None
-        if data_versions(db_path) is None:
+        if live_results_token(db_path) is None:
             return None
         try:
             row = external.execute(
@@ -907,7 +990,7 @@ def grading_read_token(repositories: object) -> tuple | None:
         if row is None:
             return None
         return ("pinned", *_path_identity(Path(db_path)), int(row[0]))
-    token = data_version_token(db_path, "results")
+    token = live_results_token(db_path)
     if token is not None:
         return token
     try:
@@ -917,14 +1000,16 @@ def grading_read_token(repositories: object) -> tuple | None:
     return ("commits", *_path_identity(Path(db_path)), commits)
 
 
-def question_bank_read_token(db_path: object, *domains: str) -> tuple | None:
+def question_bank_read_token(
+    db_path: object, *domains: str, include_file_identity: bool = True,
+) -> tuple | None:
     """Selected question-bank domains (all when omitted), else commits."""
     if db_path is None:
         return None
     path = Path(db_path)  # type: ignore[arg-type]
     if not path.is_file():
         return None
-    token = data_version_token(path, *domains)
+    token = data_version_token(path, *domains, include_file_identity=include_file_identity)
     if token is not None:
         return token
     try:

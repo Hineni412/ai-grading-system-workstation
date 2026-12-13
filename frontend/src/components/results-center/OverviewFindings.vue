@@ -28,6 +28,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   locate: [qid: string]
+  diagnose: [qid: string]
 }>()
 const host = ref<HTMLElement>()
 const visible = ref(false)
@@ -242,7 +243,10 @@ function restoreFocus() {
         <article v-for="({ row, entries, choice, uncounted }, index) in incidents" :key="row.questionId" class="findings__question" :inert="index < first || index >= first + 2">
           <header class="findings__line">
             <h4><strong>{{ row.questionId }}</strong><span v-if="row.combinedGroup">合并给分</span><span v-else-if="row.primaryType">{{ row.primaryType }}</span></h4>
-            <AppButton variant="ghost" size="small" :aria-label="`表中看这题 ${row.questionId}`" @click="emit('locate', row.questionId)">表中看这题</AppButton>
+            <div>
+              <AppButton variant="ghost" size="small" :aria-label="`表中看这题 ${row.questionId}`" @click="emit('locate', row.questionId)">表中看这题</AppButton>
+              <AppButton size="small" :aria-label="`查看 ${row.questionId} 试题诊断`" @click="emit('diagnose', row.questionId)">查看诊断</AppButton>
+            </div>
           </header>
           <p class="findings__meta findings__metrics">
             <span class="findings__rate"><strong>{{ formatRate(row.rate) === '60%' ? '低于 60%' : formatRate(row.rate) }}</strong> 得分率</span>

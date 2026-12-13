@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { moveNavigationFocus } from '../../lib/navigation-focus'
 
 import { questionBankApi, type QuestionBankDetail } from '../../api/question-bank'
 import { ApiError } from '../../api/errors'
@@ -19,6 +20,7 @@ const detail = shallowRef<QuestionBankDetail | null>(null)
 const panelState = ref<PanelState>('idle')
 const part = ref<'stem' | 'answer'>('stem')
 const reader = ref<HTMLElement | null>(null)
+const positions = { stem: 0, answer: 0 }
 let controller: AbortController | null = null
 let trigger: HTMLElement | null = null
 
@@ -54,13 +56,17 @@ watch(
       return
     }
     part.value = 'stem'
+    positions.stem = positions.answer = 0
     void load(questionId)
   },
   { immediate: true },
 )
 
 onBeforeUnmount(() => controller?.abort())
-watch(part, () => reader.value?.scrollTo({ top: 0 }))
+watch(part, (part, previous) => {
+  positions[previous] = reader.value?.scrollTop ?? 0
+  void nextTick(() => { if (reader.value) reader.value.scrollTop = positions[part] })
+})
 
 function retry(): void {
   if (props.questionId !== null) void load(props.questionId)
@@ -94,7 +100,7 @@ function restoreFocus(event: Event): void {
     @close-auto-focus="restoreFocus"
   >
     <template v-if="detail" #header-extra>
-      <div class="app-segmented question-preview__tabs" role="group" aria-label="预览内容">
+      <div class="app-segmented question-preview__tabs" role="group" aria-label="预览内容" @keydown="moveNavigationFocus($event, 'button')">
         <button type="button" :aria-pressed="part === 'stem'" @click="part = 'stem'">题目</button>
         <button type="button" :aria-pressed="part === 'answer'" @click="part = 'answer'">答案与解析</button>
       </div>

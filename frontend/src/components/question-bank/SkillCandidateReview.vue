@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle } from 'reka-ui'
+import AppDialog from '../design-system/AppDialog.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import { moveChoice } from './question-navigation'
 import AppButton from '../design-system/AppButton.vue'
 import SkillCandidateCard from './SkillCandidateCard.vue'
 import {
@@ -171,24 +173,19 @@ onBeforeUnmount(() => controller?.abort())
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="!$event && emit('close')"><DialogPortal>
-    <DialogOverlay class="qb-modal-layer fx-overlay" @click.self="emit('close')">
-      <DialogContent class="sc-review qb-import-dialog fx-dialog" :aria-describedby="undefined" @close-auto-focus="restoreFocus">
-        <header class="sc-review__header">
-          <DialogTitle as="h2">审核关键步骤候选</DialogTitle>
-          <button class="qb-link app-text-action" aria-label="关闭审核面板" @click="emit('close')">关闭</button>
-        </header>
-        <nav class="sc-review__tabs" aria-label="候选分组">
-          <button type="button" :class="{ 'is-active': tab === 'pending' }" @click="tab = 'pending'">待审核 ({{ pending.length }})</button>
-          <button type="button" :class="{ 'is-active': tab === 'approved' }" @click="tab = 'approved'">已批准待发布 ({{ unpublished.length }})</button>
-          <button type="button" :class="{ 'is-active': tab === 'handled' }" @click="tab = 'handled'">已处理</button>
+  <AppDialog :open="open" title="审核关键步骤候选" width="wide" class="sc-review"
+    @update:open="!$event && emit('close')" @close-auto-focus="restoreFocus">
+        <nav class="sc-review__tabs" aria-label="候选分组" @keydown="moveChoice($event, 'horizontal')">
+          <button type="button" :class="{ 'is-active': tab === 'pending' }" :aria-pressed="tab === 'pending'" @click="tab = 'pending'">待审核 ({{ pending.length }})</button>
+          <button type="button" :class="{ 'is-active': tab === 'approved' }" :aria-pressed="tab === 'approved'" @click="tab = 'approved'">已批准待发布 ({{ unpublished.length }})</button>
+          <button type="button" :class="{ 'is-active': tab === 'handled' }" :aria-pressed="tab === 'handled'" @click="tab = 'handled'">已处理</button>
         </nav>
-        <p v-if="loading" role="status">正在读取关键步骤候选…</p>
+        <StatePanel v-if="loading" compact kind="loading" title="正在读取关键步骤候选…" />
         <p v-if="globalNotice" role="status" class="sc-review__note app-notice">{{ globalNotice }}</p>
-        <p v-if="error" role="alert" class="qb-feedback is-error app-notice">{{ error }} <AppButton variant="secondary" size="small" class="qb-link" @click="load">重试</AppButton></p>
+        <StatePanel v-if="error" compact kind="error" :title="error" retry-label="重试" @retry="load" />
         <div v-if="data" class="sc-review__body">
           <template v-if="tab === 'pending'">
-            <p v-if="!pending.length" class="sc-review__empty">当前没有待审核的关键步骤候选。</p>
+            <StatePanel v-if="!pending.length" compact kind="empty" title="当前没有待审核的关键步骤候选" />
             <SkillCandidateCard v-for="suggestion in pending" :key="suggestion.suggestion_id"
               :suggestion="suggestion" :chapter="chapterOf(suggestion)" :approved="unpublished"
               :busy="busyIds.has(suggestion.suggestion_id)" :notice="notices[suggestion.suggestion_id] || ''"
@@ -198,7 +195,7 @@ onBeforeUnmount(() => controller?.abort())
           </template>
           <template v-else-if="tab === 'approved'">
             <p v-if="unpublished.length" class="sc-review__note app-notice">这些新关键步骤会在学期标准修订时统一发布。</p>
-            <p v-if="!unpublished.length" class="sc-review__empty">没有等待发布的关键步骤。</p>
+            <StatePanel v-if="!unpublished.length" compact kind="empty" title="没有等待发布的关键步骤" />
             <article v-for="skill in unpublished" :key="skill.skill_id" class="sc-card">
               <header class="sc-card__head"><strong>{{ skill.name }}</strong>
                 <span class="sc-badge">{{ sectionLabel(skill.section_key) }}</span>
@@ -257,7 +254,5 @@ onBeforeUnmount(() => controller?.abort())
             </details>
           </template>
         </div>
-      </DialogContent>
-    </DialogOverlay>
-  </DialogPortal></DialogRoot>
+  </AppDialog>
 </template>

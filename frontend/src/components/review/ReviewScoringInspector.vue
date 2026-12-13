@@ -31,11 +31,13 @@ import {
 } from '../results-center/step-marks'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import AppButton from '../design-system/AppButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import ReviewFeedbackToast from './ReviewFeedbackToast.vue'
 import ReviewShortcutGuide from './ReviewShortcutGuide.vue'
 import ReviewStepRecord from './ReviewStepRecord.vue'
 import { reviewStatus } from './review-status'
+import { useReviewEditUndo } from './useReviewEditUndo'
 
 const reviewStore = useReviewQueueStore()
 const draftStore = useReviewDraftStore()
@@ -59,10 +61,13 @@ const emit = defineEmits<{
 }>()
 
 const item = computed(() => reviewStore.currentItem)
+const sessionDraftCount = computed(() => Object.values(draftStore.drafts)
+  .filter(draft => draft.sessionId === item.value?.session_id && draft.dirty).length)
 const currentDraft = computed(() => {
   const current = item.value
   return current === null ? null : draftStore.drafts[reviewDraftKey(current)] ?? null
 })
+const { previous, undo } = useReviewEditUndo(currentDraft)
 watch([
   () => reviewStore.contextGeneration, () => reviewStore.mode,
   () => item.value?.session_id, () => item.value?.question_id, () => item.value?.student_id,
@@ -70,6 +75,8 @@ watch([
 ], () => {
   selectionVersion += 1
   feedback.value = ''
+  quickInvalid.clear()
+  quickNotice.value = ''
 }, { flush: 'sync' })
 
 const stepMarks = computed<StepMark[]>(() => {
@@ -254,13 +261,13 @@ const riskText = computed(() => {
     if (reason) parts.push(translateGradingReason(reason).trim())
   } else {
     if (current.score_status === 'ungraded') parts.push('当前记录尚未评分')
-    else if (current.score_status === 'ai_review') parts.push('当前 AI 结果需要教师复核')
     else if (current.score_status === 'failed') parts.push('自动处理失败，请教师直接评分')
     for (const value of [current.deduction_reason, displayErrorCategory(current.error_category), current.error_summary]) {
       if (rubric.value?.points.length && isRubricOnlyDeduction(value)) continue
       const text = typeof value === 'string' ? translateGradingReason(value).trim() : ''
-      if (text) parts.push(text)
+      if (text && text !== '需复核') parts.push(text)
     }
+    if (current.score_status === 'ai_review' && !parts.length) parts.push('AI 结果需要教师复核')
   }
   return [...new Set(parts)].join('；')
 })
@@ -275,7 +282,7 @@ const quickNotice = ref('')
 function onQuickStepFocus(step: { partId: string; stepId: string }): void {
   activeStepKey.value = stepKey(step)
   inspectorRoot.value
-    ?.querySelector<HTMLElement>(`[data-step-key="${stepKey(step)}"]`)
+    ?.querySelector<HTMLElement>(`[data-step-key="${CSS.escape(stepKey(step))}"]`)
     ?.scrollIntoView?.({ block: 'nearest' })
 }
 
@@ -327,6 +334,7 @@ function onQuickStep(step: { partId: string; stepId: string; maxScore: number },
   }
   // 非法输入不写草稿，仅标记错误样式；原输入内容保留在框内供教师修改。
   quickInvalid.add(key)
+  quickNotice.value = `第 ${index + 1} 步请填 0–${formatScore(step.maxScore)} 的整数`
 }
 
 function onQuickTotal(event: Event): void {
@@ -334,7 +342,8 @@ function onQuickTotal(event: Event): void {
   setScoreText((event.target as HTMLInputElement).value)
 }
 
-function onQuickEnter(): void {
+function onQuickEnter(event: KeyboardEvent): void {
+  if (event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
   if (submitDisabled.value) {
     quickNotice.value = disabledReason.value || '当前评分暂不能提交'
     return
@@ -354,7 +363,7 @@ watch(
     await nextTick()
     const active = document.activeElement
     if (active instanceof Element
-      && active.closest('.review-deep-workspace__student-search, .review-answer-panel, input, textarea, [contenteditable]')) return
+      && active.closest('.review-student-strip, .review-deep-workspace__header, .review-deep-workspace__divider, .review-answer-panel, [role="dialog"], input, textarea, [contenteditable]')) return
     quickBar.value?.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus()
   },
   { immediate: true },
@@ -500,6 +509,7 @@ onBeforeUnmount(() => {
           <p v-if="rubricState === 'loading'" class="review-scoring-section__muted">正在读取当前题评分标准…</p>
           <p v-else-if="rubricState === 'error'" class="review-scoring-section__warning">
             评分标准暂时无法读取，不影响查看和编辑当前分数。
+            <AppButton size="small" :disabled="submitting" @click="loadRubric(item.session_id, item.question_id)">重试</AppButton>
           </p>
           <p v-else-if="rubricState === 'ready' && !rubric" class="review-scoring-section__warning">
             当前题没有可展示的评分标准，请以原始证据和既有满分为准。
@@ -649,7 +659,7 @@ onBeforeUnmount(() => {
 
       <footer class="review-scoring-inspector__footer" data-testid="scoring-footer">
         <div ref="quickBar" class="review-quick-score" data-testid="quick-score">
-          <div class="review-quick-score__row">
+          <div :key="currentDraft.key" class="review-quick-score__row">
             <template v-if="currentDraft.stepScores">
               <span
                 v-for="(step, index) in currentDraft.stepScores"
@@ -707,23 +717,25 @@ onBeforeUnmount(() => {
           </div>
           <div class="review-quick-score__meta">
             <ReviewShortcutGuide mode="deep" />
+            <AppButton v-if="previous && !quickInvalid.size" size="small" variant="ghost" :disabled="submitting || refreshingSavedScore"
+              @click="undo(); quickNotice = ''">撤销上次修改</AppButton>
             <span v-if="quickNotice" class="review-quick-score__notice" role="status">{{ quickNotice }}</span>
-            <span v-if="draftStore.dirtyCount > 0" class="review-quick-score__drafts">
-              {{ draftStore.dirtyCount }} 条草稿未确认
+            <span v-if="sessionDraftCount > 0" class="review-quick-score__drafts">
+              本场 {{ sessionDraftCount }} 条草稿未确认
             </span>
           </div>
         </div>
         <p v-if="issue" id="teacher-score-error" class="review-field-error">{{ issue }}</p>
-        <button
-          type="button"
+        <AppButton
+          variant="primary" block :loading="submitting" loading-label="正在确认评分"
           class="review-scoring-inspector__confirm"
           data-testid="confirm-single"
           :disabled="submitDisabled"
           :title="disabledReason"
           @click="submitCurrent"
         >
-          {{ submitting ? '正在确认…' : stayAfterConfirm ? '确认此份' : '确认此份并返回' }}
-        </button>
+          {{ stayAfterConfirm ? '确认此份' : '确认此份并返回' }}
+        </AppButton>
       </footer>
     </template>
   </section>

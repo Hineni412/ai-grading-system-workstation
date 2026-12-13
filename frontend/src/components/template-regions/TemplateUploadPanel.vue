@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useObjectUrl } from '@vueuse/core'
-import { ArrowLeftRight, FileUp, Settings2 } from '@lucide/vue'
+import { ArrowLeftRight, FileUp, Settings2, X } from '@lucide/vue'
 import { Radio as TRadio, RadioGroup as TRadioGroup } from 'tdesign-vue-next'
 
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import type { PageRole, TemplateSummary, UploadPageRole } from '../../api/template-regions'
 import type { TemplateUploadState } from '../../stores/template-regions'
@@ -26,8 +27,10 @@ const emit = defineEmits<{
 }>()
 const file = ref<File | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
+const chooseButton = ref<InstanceType<typeof AppButton> | null>(null)
 const settingsTrigger = ref<InstanceType<typeof AppButton> | null>(null)
 const settingsOpen = ref(false)
+const previewFailed = ref<Partial<Record<PageRole, boolean>>>({})
 const fileNameId = useId()
 const pageOrderNoteId = useId()
 const firstPageRole = ref<PageRole>()
@@ -51,6 +54,17 @@ const assignmentLabel = computed(() => {
   if (props.draftSyncPending) return '继续同步草稿'
   return props.assignmentNeedsRetry ? '继续核对页序' : '交换正反面'
 })
+
+watch(settingsOpen, () => { previewFailed.value = {} })
+
+async function clearFile(): Promise<void> {
+  if (!canChangeTemplate.value) return
+  file.value = null
+  firstPageRole.value = undefined
+  emit('choose')
+  await nextTick()
+  chooseButton.value?.$el.focus()
+}
 
 function choose(event: Event): void {
   const input = event.target as HTMLInputElement
@@ -99,8 +113,8 @@ function submit(): void {
       <slot name="actions" />
     </div>
     <div v-if="template" class="template-upload__settings">
-      <span v-if="uploading || status === 'needs-page-role'" role="status" class="template-upload__hint">
-        {{ uploading ? '正在读取新样卷…' : '请核对新样卷的页序' }}
+      <span v-if="uploading || file" role="status" class="template-upload__hint">
+        {{ uploading ? '正在读取新样卷…' : status === 'needs-page-role' ? '请核对新样卷的页序' : '已选新样卷，尚未更换' }}
       </span>
       <AppButton ref="settingsTrigger" type="button" variant="secondary" size="small"
         aria-haspopup="dialog" @click="settingsOpen = true">
@@ -110,7 +124,7 @@ function submit(): void {
     </div>
     <div v-else class="template-upload__intro">
       <h2 id="template-upload-title">上传双页样卷</h2>
-      <p>系统会在本机判断 PDF 前两页的正反面。</p>
+      <p>选择答题卡 PDF，系统会在本机判断前两页的正反面，再打开画框工作区。</p>
     </div>
     <component
       :is="template ? AppDialog : 'div'"
@@ -126,7 +140,13 @@ function submit(): void {
               <strong>{{ page === 'front' ? '正面' : '反面' }}</strong>
               <span>PDF 第 {{ page === template.first_page_role ? 1 : 2 }} 页</span>
             </figcaption>
-            <img :src="template.pages[page].url" :alt="page === 'front' ? '当前样卷正面' : '当前样卷反面'" decoding="async">
+            <div v-if="previewFailed[page]" class="template-upload__preview-error">
+              <span role="status">预览暂时无法读取</span>
+              <AppButton size="small" :name="page === 'front' ? '重试正面预览' : '重试反面预览'"
+                @click="previewFailed[page] = false">重试预览</AppButton>
+            </div>
+            <img v-else :src="template.pages[page].url" :alt="page === 'front' ? '当前样卷正面' : '当前样卷反面'"
+              decoding="async" @error="previewFailed[page] = true">
           </figure>
         </div>
         <div class="template-upload__page-order">
@@ -148,13 +168,18 @@ function submit(): void {
         </template>
         <form class="template-upload__form" @submit.prevent="submit">
           <div class="template-upload__file">
-            <input ref="fileInput" type="file" accept="application/pdf,.pdf" hidden :disabled="uploading" @change="choose">
-            <AppButton type="button" variant="secondary" :disabled="uploading"
+            <input ref="fileInput" type="file" accept="application/pdf,.pdf" hidden :disabled="!canChangeTemplate" @change="choose">
+            <AppButton ref="chooseButton" type="button" variant="secondary" :disabled="!canChangeTemplate"
               :aria-describedby="file ? fileNameId : undefined" @click="fileInput?.click()">
               <template #leading><FileUp :size="15" /></template>
               {{ file ? '重新选择 PDF' : '选择 PDF' }}
             </AppButton>
-            <span v-if="file" :id="fileNameId" class="template-upload__file-name">{{ file.name }}</span>
+            <div v-if="file" class="template-upload__selection">
+              <span :id="fileNameId" role="status" class="template-upload__file-name">{{ file.name }}</span>
+              <AppIconButton type="button" size="small" label="移除所选 PDF" :disabled="!canChangeTemplate" @click="clearFile">
+                <X :size="15" aria-hidden="true" />
+              </AppIconButton>
+            </div>
           </div>
           <FeedbackBanner v-if="manualAssignment && file" tone="warning" class="template-upload__page-role">
             <div class="template-upload__page-role-heading">
@@ -177,7 +202,7 @@ function submit(): void {
         </form>
       </div>
     </component>
-    <FeedbackBanner v-if="template && errorMessage" tone="error"
+    <FeedbackBanner v-if="template && !settingsOpen && errorMessage" tone="error"
       :description="errorMessage" class="template-upload__error" />
   </section>
 </template>

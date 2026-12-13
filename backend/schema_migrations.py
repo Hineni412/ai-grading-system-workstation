@@ -6,14 +6,15 @@ import tempfile
 import threading
 from contextlib import closing
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from backend.schema_contracts import (
     CurrentSchemaContract,
     current_schema_contract_path,
-    load_current_schema_contract,
     matches_current_schema_contract,
+    parse_current_schema_contract,
     schema_signature_document,
 )
 from update_tools.migrate_db import MigrationFile, run_migrations
@@ -149,9 +150,16 @@ def _database_is_blank(database: Path) -> bool:
     return row is None
 
 
+# Only internal comparisons share a parsed signature. Read the entire contract
+# on each check so even a replacement with identical size and mtime is noticed.
+_checked_contract = lru_cache(maxsize=2)(parse_current_schema_contract)
+
+
 def _current_contract(target: str) -> CurrentSchemaContract | None:
+    if target not in {"grading", "question_bank"}:
+        return None
     try:
-        return load_current_schema_contract(target)
+        return _checked_contract(current_schema_contract_path(target).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError) as exc:
         raise SchemaVersionError("current schema contract cannot be read safely") from exc
 
@@ -307,18 +315,12 @@ def _inspect_memo_key(
                 for path in sorted(migration_root.glob("*.sql"))
             ),
         )
-        contract_stamp = None
-        if target in {"grading", "question_bank"}:
-            contract_path = current_schema_contract_path(target)
-            contract_stamp = (
-                contract_path.stat().st_size,
-                contract_path.stat().st_mtime_ns,
-            )
+        contract_stamp = contract.source_digest if contract is not None else None
     except OSError:
         return None
     return (
         target,
-        str(database.resolve()),
+        identity[0],
         manifest_stamp,
         contract_stamp,
         schema_version,

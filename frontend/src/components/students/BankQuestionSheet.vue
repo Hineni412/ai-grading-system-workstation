@@ -111,7 +111,7 @@ watch(() => props.questionId, (id) => {
     return
   }
   void load(id)
-})
+}, { immediate: true })
 
 onBeforeUnmount(() => controller?.abort())
 </script>
@@ -119,7 +119,10 @@ onBeforeUnmount(() => controller?.abort())
 <template>
   <Sheet :open="questionId !== null" @update:open="(value: boolean) => { if (!value) emit('close') }">
     <SheetContent class="question-panel bank-question-sheet" overlay-class="bank-question-sheet-overlay" :aria-describedby="undefined">
-      <SheetTitle v-if="state !== 'ready' || !detail" class="n">题库原题</SheetTitle>
+      <SheetHeader class="question-panel__heading">
+        <SheetTitle as="h2">{{ detail ? `第 ${detail.question_number || detail.id} 题` : '题库原题' }}</SheetTitle>
+        <QuestionAnswerPreview v-if="detail" :question="detail" :title="`第 ${detail.question_number || detail.id} 题`" />
+      </SheetHeader>
       <StatePanel
         v-if="state === 'loading'"
         kind="loading"
@@ -133,16 +136,8 @@ onBeforeUnmount(() => controller?.abort())
         retry-label="重新加载"
         @retry="retryQuestionPanel"
       />
-      <template v-else-if="detail">
-        <SheetHeader class="question-panel__heading">
-          <div>
-            <SheetTitle as="h2" id="question-panel-title" tabindex="-1">
-              第 {{ detail.question_number || detail.id }} 题
-            </SheetTitle>
-            <p>{{ detail.paper_title || '未命名试卷' }}</p>
-          </div>
-        </SheetHeader>
-
+      <div v-else-if="detail" class="question-panel__body" role="region" tabindex="0" aria-label="题库原题详情">
+        <p class="question-panel__source">{{ detail.paper_title || '未命名试卷' }}</p>
         <dl class="question-panel__facts">
           <div><dt>题型</dt><dd>{{ detail.question_type || '未分类' }}</dd></div>
           <div><dt>难度</dt><dd>{{ detail.difficulty || '待定' }}</dd></div>
@@ -158,8 +153,6 @@ onBeforeUnmount(() => controller?.abort())
             image-alt="题目配图"
           />
         </section>
-
-        <QuestionAnswerPreview :question="detail" :title="`第 ${detail.question_number || detail.id} 题`" />
 
         <section v-if="detail.previews.length" class="question-panel__section">
           <h3>原卷预览</h3>
@@ -196,23 +189,22 @@ onBeforeUnmount(() => controller?.abort())
             </section>
           </div>
         </section>
-      </template>
+      </div>
     </SheetContent>
   </Sheet>
 </template>
 
 <style scoped>
 :global([data-slot="sheet-overlay"].bank-question-sheet-overlay) { z-index: 1200; }
-:global([data-slot="sheet-content"].bank-question-sheet) { z-index: 1201; }
-.question-panel { width: min(560px, 92vw); max-width: 100%; overflow-y: auto; padding: var(--space-5); gap: 0; }
-
-.question-panel__heading { display: flex; justify-content: space-between; align-items: start; gap: var(--space-3); }
-.question-panel__heading h2 { margin: 0 0 var(--space-1); font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
-.question-panel__heading p { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
-
+:global([data-slot="sheet-content"].bank-question-sheet) { z-index: 1201; width: min(560px, 92vw); max-width: 100%; overflow: hidden; gap: 0; }
+.question-panel__heading { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); padding: var(--space-2) calc(var(--control-height-large) + var(--space-5)) var(--space-2) var(--space-5); border-bottom: 1px solid var(--color-border-subtle); }
+.question-panel__heading h2 { margin: 0; overflow-wrap: anywhere; font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
+.question-panel__body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-4) var(--space-5); overflow-wrap: anywhere; }
+.question-panel__body:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.question-panel__source { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 .question-panel__facts { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-2) var(--space-4); margin: var(--space-4) 0; padding: var(--space-3); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); background: var(--color-bg-subtle); }
 .question-panel__facts div { display: flex; justify-content: space-between; gap: var(--space-3); }
-.question-panel__facts dt { color: var(--color-text-muted); }
+.question-panel__facts dt { flex: none; color: var(--color-text-muted); }
 .question-panel__facts dd { margin: 0; }
 .question-panel__section { margin-top: var(--space-4); }
 .question-panel__section h3 { margin: 0 0 var(--space-2); }

@@ -20,6 +20,7 @@ import { buildStepMarks, hasStepMarks, teacherStepsFor, type StepMark } from './
 
 export type RosterStudent = Pick<ResultsCenterStudent, 'student_id' | 'student_name' | 'class_name'> & {
   student_code?: string | null
+  examples?: Record<string, string[]>
   papers?: { sessionId: number; sessionName: string; questionIds: string[] }[]
 }
 export type AnswerRoster = {
@@ -142,6 +143,10 @@ const viewingOtherQuestion = computed(() => {
   const finding = manifestation.value
   return Boolean(finding?.reason && finding.questionId && activeQuestion.value?.label !== finding.questionId)
 })
+const currentExamples = computed(() => {
+  const examples = manifestation.value?.students[activeStudentIndex.value]?.examples
+  return [...new Set(activeQuestion.value?.questionIds.flatMap(id => examples?.[id] ?? []))]
+})
 const title = computed(() => {
   if (manifestation.value) return viewingOtherQuestion.value && activeQuestion.value
     ? `${activeQuestion.value.label} · 学生作答` : manifestation.value.title
@@ -250,7 +255,21 @@ function isSelectedStudentEvidence(themeKey: string, question: EvidenceQuestion)
   return active?.themeKey === themeKey && active.question.sessionId === question.sessionId
     && active.question.parentId === question.parentId
 }
+let questionScroll = 0
+async function returnToQuestion() {
+  const studentId = evidence.value?.studentId
+  evidence.value = null
+  await nextTick()
+  if (!body.value) return
+  body.value.scrollTop = questionScroll
+  const origin = body.value.querySelector<HTMLElement>(`[data-roster-id="${studentId}"]`)
+  if (origin) {
+    origin.focus({ preventScroll: true })
+    origin.scrollIntoView({ block: 'nearest' })
+  } else identity.value?.focus({ preventScroll: true })
+}
 function selectSingleQuestion(qid: string, studentId: number, studentName: string): void {
+  questionScroll = body.value?.scrollTop ?? 0
   const question = individualQuestion({ sessionId: props.sessionId, sessionName: props.sessionName, questionIds: [qid] }, qid)
   selectEvidence({ question, choices: [question], studentId, studentName })
 }
@@ -426,6 +445,9 @@ function togglePreview(event: Event): void {
           <div v-if="manifestation?.reason" class="cause-drawer__finding">
             <span v-if="viewingOtherQuestion">名单来自 {{ manifestation.questionId }} · </span>
             <QuestionHtmlBlock :text="manifestation.reason" inline typeset-text />
+            <div v-for="example in currentExamples" :key="example" class="cause-drawer__example">
+              <QuestionHtmlBlock :text="example" inline wrap typeset-text />
+            </div>
           </div>
         </div>
         <div v-if="evidence && activeQuestion" class="cause-drawer__header-evidence">
@@ -542,7 +564,7 @@ function togglePreview(event: Event): void {
       </aside>
       <div ref="body" class="cause-drawer__body">
         <template v-if="evidence && activeQuestion">
-          <AppButton v-if="questionId" class="cause-drawer__back" variant="ghost" size="small" @click="evidence = null; identity?.focus({ preventScroll: true })"><template #leading><ArrowLeft :size="15" aria-hidden="true" /></template>返回本题错因</AppButton>
+          <AppButton v-if="questionId" class="cause-drawer__back" variant="ghost" size="small" @click="returnToQuestion"><template #leading><ArrowLeft :size="15" aria-hidden="true" /></template>返回本题错因</AppButton>
           <section aria-label="学生作答证据">
             <StatePanel v-if="evidenceLoading" compact kind="loading" title="正在读取作答" />
             <StatePanel v-else-if="evidenceError" compact kind="error" title="作答暂时无法读取" :description="evidenceError" retry-label="重新加载" @retry="loadEvidence" />
@@ -594,9 +616,13 @@ function togglePreview(event: Event): void {
           </section>
           <section class="cause-drawer__section">
             <h3>涉及学生 <span>{{ questionStudents.length }} 人</span></h3>
-            <p class="cause-drawer__muted">点学生查看本题作答。</p>
+            <p v-if="!questionStudents.length" class="cause-drawer__muted">本题暂无可查看的学生作答。</p>
             <TransitionGroup name="fx-disclosure">
-              <button v-for="s in showAllStudents ? questionStudents : questionStudents.slice(0, 8)" :key="s.id" type="button" class="cause-drawer__student" @click="selectSingleQuestion(questionId, s.id, s.name)"><span>{{ s.name }}<small>{{ classLabel(s.className) }} · {{ s.themes.join('、') }}</small></span><span class="cause-drawer__action app-action-label">查看作答</span></button>
+              <button v-for="s in showAllStudents ? questionStudents : questionStudents.slice(0, 8)" :key="s.id" :data-roster-id="s.id"
+                type="button" class="cause-drawer__student" @click="selectSingleQuestion(questionId, s.id, s.name)">
+                <span>{{ s.name }}<small>{{ classLabel(s.className) }} · {{ s.themes.join('、') }}</small></span>
+                <span class="cause-drawer__action app-action-label">查看作答</span>
+              </button>
             </TransitionGroup>
             <AppButton v-if="questionStudents.length > 8" variant="disclosure" size="small" :aria-expanded="showAllStudents" @click="showAllStudents = !showAllStudents">{{ showAllStudents ? '收起名单' : `查看其余 ${questionStudents.length - 8} 人` }}</AppButton>
           </section>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RouterLink } from 'vue-router'
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
@@ -95,7 +96,7 @@ watch(() => report.value?.id, closeEvidence)
     <nav class="trend-toolbar" aria-label="报告操作">
       <BackButton label="中考考情" @click="emit('close')" />
       <AppButton v-if="pendingRequest" :loading="submitting" @click="submit(true)">继续原请求</AppButton>
-      <AppButton v-else :variant="report ? 'secondary' : 'primary'" :loading="preparing"
+      <AppButton v-else variant="secondary" :loading="preparing"
         :disabled="loading || running || years.length < 2" @click="prepare">{{ report ? '更新分析' : '生成分析' }}</AppButton>
     </nav>
     <div v-if="error" class="trend-message trend-message--error app-notice" role="alert">{{ error }} <AppButton v-if="!workspace" size="small" @click="load">重新读取</AppButton></div>
@@ -104,10 +105,10 @@ watch(() => report.value?.id, closeEvidence)
     <div v-if="workspace?.stale" class="trend-message trend-message--warning app-notice" role="status">题库资料已更新。下方保留上次报告与统计，点击“更新分析”可重新确认生成范围。</div>
     <header class="trend-intro">
       <h2 id="entrance-trend-report-title" ref="titleElement" tabindex="-1">{{ years.length === 3 ? '三年' : '近年' }}中考变化，如何落到教学</h2>
-      <p class="trend-source-line" :title="createdAt ? `保存于 ${createdAt}` : undefined">{{ years.join('—') }} · 深圳数学 · {{ papers.length }} 套参照卷 · {{ questionCount }} 道题 <span v-if="recallYears" class="trend-recall">{{ recallYears }} 为回忆版</span><span>仅 {{ years.length }} 年样本</span></p>
+      <p v-if="years.length" class="trend-source-line" :title="createdAt ? `保存于 ${createdAt}` : undefined">{{ years.join('—') }} · 深圳数学 · {{ papers.length }} 套参照卷 · {{ questionCount }} 道题 <span v-if="recallYears" class="trend-recall">{{ recallYears }} 为回忆版</span><span>仅 {{ years.length }} 年样本</span></p>
     </header>
     <StatePanel v-if="loading && !workspace" kind="loading" title="正在读取已保存的报告" />
-    <template v-else>
+    <template v-else-if="workspace || !error">
       <p v-if="structureState === 'same' && firstPaper" class="trend-structure-note"><strong>{{ years.length }} 年结构一致：{{ firstPaper.question_count }} 题 · {{ firstPaper.total_points }} 分</strong><span v-for="form in forms" :key="form">{{ form }} {{ statistics.structure[String(firstPaper.id)]?.[form]?.count }} 题 / {{ statistics.structure[String(firstPaper.id)]?.[form]?.points }} 分</span></p>
       <section v-else-if="structureState === 'changed'" class="trend-structure-section" aria-label="题目结构变化">
         <header class="trend-section-heading"><h3>题目结构有变化</h3><p>对照各年的题量与分值</p></header>
@@ -140,7 +141,10 @@ watch(() => report.value?.id, closeEvidence)
           <p v-if="!teaching.length" class="trend-note">本次资料未形成该学期有充分依据的建议，可以切换学期查看。</p>
         </section>
       </template>
-      <div v-else class="trend-empty"><h3>现有数据已就绪，可以生成教学建议。</h3><p>点击“生成分析”确认范围。报告保存后可反复查看各学期建议。</p><p v-if="years.length < 2">目前不足两个年份，请先补充参照卷。</p></div>
+      <StatePanel v-else-if="years.length < 2" kind="empty" title="趋势分析至少需要两个年份" description="请在试卷目录中星标不同年份的深圳中考真题卷，并核对年份。">
+        <template #actions><AppButton variant="secondary" :as="RouterLink" :to="{ query: { tab: 'paper' } }">去试卷目录</AppButton></template>
+      </StatePanel>
+      <div v-else-if="!running && !pendingRequest" class="trend-empty"><h3>可以生成教学建议</h3><p>点击“生成分析”查看范围和费用，确认后才调用模型。已保存的报告可反复查看。</p></div>
       <EntranceTrendDifficulty v-if="papers.length" :statistics="statistics" @evidence="citation = $event" />
       <details v-if="report" class="trend-comparisons"><summary><strong>三年完整对照</strong><span>{{ report.analysis.comparisons.length }} 类考查任务</span><ChevronDown :size="14" aria-hidden="true" /></summary>
         <div class="trend-table-scroll"><table class="trend-comparison"><thead><tr><th scope="col">考查任务</th><th v-for="year in years" :key="year ?? 0" scope="col">{{ year }}</th></tr></thead><tbody><template v-for="(row, index) in report.analysis.comparisons" :key="index">

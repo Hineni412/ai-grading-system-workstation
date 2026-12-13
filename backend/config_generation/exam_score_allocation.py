@@ -11,6 +11,7 @@ from backend.llm.diagnostics import response_text
 from backend.llm.policy import LLMRequestKind
 from backend.llm.structured_output import INTEGER, NUMBER, array_of, object_schema, parse_strict_json, response_validator, strict_format
 
+from .exam_workload import Workload, integer_exam_steps
 from .normalization import _ensure_solution_hard_rules
 from .printed_score_marks import printed_answer_text, read_printed_scores, resolve_printed_steps
 from .score_policy import MAX_QUESTION_SCORE, OBJECTIVE_TYPES, _normalize_type, _respects_paper_score_quality
@@ -85,7 +86,9 @@ def _question_plan(question: dict[str, Any], block: dict[str, Any], use_printed_
     for index, part in enumerate(parts, 1):
         label = str(part.get("label") or part.get("part_label") or "")
         match = _PART_LABEL.match(label.strip())
-        numbers.append(int(match[1]) if match else index)
+        # Nested labels such as (2)① and (2)② can repeat. They need a
+        # unique printed number only when we actually map printed part marks.
+        numbers.append(int(match[1]) if source_parts and match else index)
     if len(set(numbers)) != len(numbers) or set(source_parts) - set(numbers):
         raise ValueError(f"{qid} 的原卷小问标分无法对应当前评分结构。")
 
@@ -129,6 +132,8 @@ def allocate_exam_scores(
     *,
     use_printed_scores: bool = False,
     request_scores: Callable[[dict[str, Any]], Mapping[int, float]] | None = None,
+    profiles: Mapping[str, Workload] | None = None,
+    reuse_receipt: bool = False,
 ) -> bool:
     """Validate the whole allocation before updating any rubric score."""
     rubric = payload["rubric"]
@@ -136,7 +141,20 @@ def allocate_exam_scores(
     by_id = {block["question_id"]: block for block in blocks}
     if len(questions) != len(blocks) or {question["question_id"] for question in questions} != set(by_id):
         raise ValueError("配分的题号与拆题结果不一致。")
-    planned = [_question_plan(question, by_id[question["question_id"]], use_printed_scores) for question in questions]
+    if not questions:
+        raise ValueError("至少需要一道已确认题目。")
+    # Previous jobs must replay the exact plan their receipt was issued for.
+    planned = [_question_plan(question, by_id[question["question_id"]], use_printed_scores or not reuse_receipt)
+               for question in questions]
+    if not reuse_receipt and (not use_printed_scores or not any(
+        q["fixed_score"] is not None or any(p["fixed_score"] is not None for p in q["parts"])
+        for q in planned
+    )):
+        proposed = integer_exam_steps(questions, planned, profiles or {})
+        if sum(sum(map(sum, parts)) for parts in proposed) != 100:
+            raise ValueError("自动配分合计须为 100 分。")
+        _apply_steps(rubric, proposed, 100)
+        return False
     original_totals = _sum_if_known([question["fixed_score"] for question in planned])
     total_score = original_totals if original_totals is not None else 100
     parts = [part for question in planned for part in question["parts"]]
@@ -184,7 +202,7 @@ def allocate_exam_scores(
         part_totals = [score for score, _ in scores_for_parts]
         _complete_budget(part_totals, question["fixed_score"], question["question_id"])
         question_scores.append(round(sum(part_totals), 6))
-        all_step_scores.append(scores_for_parts)
+        all_step_scores.append([steps for _, steps in scores_for_parts])
     _complete_budget(question_scores, total_score, "全卷")
 
     if wholly_automatic:
@@ -200,12 +218,16 @@ def allocate_exam_scores(
         if not _respects_paper_score_quality(questions, question_scores):
             raise ValueError("模型配分未满足选择、填空和解答题的分值顺序。")
 
-    for question, score, parts in zip(questions, question_scores, all_step_scores, strict=True):
-        question["max_score"] = score
-        for part, (part_score, step_scores) in zip(question["parts"], parts, strict=True):
-            part["part_score"] = part_score
+    _apply_steps(rubric, all_step_scores, total_score)
+    return bool(open_points)
+
+
+def _apply_steps(rubric: dict, all_step_scores: list[list[list[float]]], total_score: float) -> None:
+    for question, parts in zip(rubric["questions"], all_step_scores, strict=True):
+        for part, step_scores in zip(question["parts"], parts, strict=True):
+            part["part_score"] = round(sum(step_scores), 6)
             for step, step_score in zip(part["steps"], step_scores, strict=True):
                 step["step_score"] = step_score
+        question["max_score"] = round(sum(part["part_score"] for part in question["parts"]), 6)
         _ensure_solution_hard_rules(question)
     rubric["total_score"] = total_score
-    return bool(open_points)

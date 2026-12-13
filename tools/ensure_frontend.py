@@ -21,6 +21,17 @@ from update_tools.application_build import (
 )
 
 
+class SourceChangedDuringBuild(ApplicationBuildError):
+    def __init__(self, name: str) -> None:
+        super().__init__(f"源码在构建期间发生变化（{name}），本次构建结果已丢弃。")
+
+
+def _require_unchanged(before: dict[str, str], after: dict[str, str]) -> None:
+    if before != after:
+        changed = min(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+        raise SourceChangedDuringBuild(changed)
+
+
 def frontend_inputs(project: Path) -> dict[str, str]:
     frontend = project / "frontend"
     paths = [
@@ -95,9 +106,10 @@ def ensure_frontend(project: Path) -> bool:
         manifest_path = staged / BUILD_MANIFEST
         build_frontend(project, built_dist)
         manifest = write_build_manifest(project, built_dist, manifest_path, frontend_inputs=inputs)
-        if (manifest["program_files"] != program or (project / "VERSION").read_bytes() != version
-                or frontend_inputs(project) != inputs):
-            raise ApplicationBuildError("源码在构建期间发生变化，请重新运行。")
+        _require_unchanged(program, manifest["program_files"])
+        if (project / "VERSION").read_bytes() != version:
+            raise SourceChangedDuringBuild("VERSION")
+        _require_unchanged(inputs, frontend_inputs(project))
         previous = staged / "previous-dist"
         if dist.exists():
             dist.rename(previous)

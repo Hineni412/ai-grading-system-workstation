@@ -3,6 +3,7 @@ import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
+import { isAmbiguousWriteError } from '../../api/errors'
 import AppButton from '@/components/design-system/AppButton.vue'
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -47,18 +48,25 @@ const jobStore = useJobStore()
 const { confirm } = useConfirm()
 const busy = ref(false)
 const feedback = ref('')
-const queuedFiles = ref<Array<{ name: string; state: string }>>([])
+const queueWarning = ref(false)
+const queuedFiles = ref<Array<{ name: string; state: string; failed?: boolean }>>([])
 let announceNewJobs = false
 
 // 导入时可指定教材册别，用来补齐文件名推断不出的年级/学期/教材版本。
 const volumeOptions = ref<CurriculumVolume[]>([])
 const importVolumeId = ref('')
+const volumeState = ref<'loading' | 'ready' | 'error'>('loading')
 
-onMounted(async () => {
+onMounted(() => {
   void jobStore.refreshTracked(reference => ['question_import', 'tagging_sync', 'question_bank_sync', 'chapter_type_organize'].includes(reference.jobType))
+  void loadVolumes()
+})
+async function loadVolumes() {
+  volumeState.value = 'loading'
   try {
     const catalog = await questionBankApi.getCurriculum(undefined, false)
     volumeOptions.value = catalog.volumes
+    volumeState.value = 'ready'
     const remembered = globalThis.localStorage
       ?.getItem(CURRICULUM_SCOPE_STORAGE_KEY)
       ?.trim()
@@ -66,9 +74,9 @@ onMounted(async () => {
       importVolumeId.value = remembered
     }
   } catch {
-    volumeOptions.value = []
+    if (!volumeOptions.value.length) volumeState.value = 'error'
   }
-})
+}
 
 const jobs = computed(() => {
   const all = Object.values(jobStore.jobs)
@@ -222,57 +230,88 @@ async function chooseFiles(event: Event): Promise<void> {
   if (files.length === 0 || busy.value) return
   busy.value = true
   feedback.value = ''
+  queueWarning.value = false
+  const volume = importVolumeId.value || undefined
+  let submitted = 0
+  let unknown = 0
   queuedFiles.value = files.map(({ name }) => ({ name, state: '等待上传' }))
   for (const [index, file] of files.entries()) {
     const row = queuedFiles.value[index]!
+    if (!/\.(docx|pdf)$/i.test(file.name) || !file.size || file.size > 200 * 1024 * 1024) {
+      row.failed = true
+      row.state = !file.size ? '空文件，请重新选择' : file.size > 200 * 1024 * 1024 ? '超过 200 MB' : '仅支持 .docx 和 .pdf'
+      continue
+    }
+    let submitting = false
     try {
       row.state = '正在安全上传'
       const upload = await questionBankApi.stageImport(file)
       row.state = '正在核对导入请求'
       const request = await questionBankApi.createImportRequest(upload.upload_id)
-      row.state = '已提交任务'
-      jobStore.track(await questionBankApi.submitImportJob(
-        request.request_id,
-        importVolumeId.value || undefined,
-      ), { announce: announceNewJobs })
-    } catch {
-      row.state = '提交失败'
+      submitting = true
+      row.state = '正在提交任务'
+      const job = await questionBankApi.submitImportJob(request.request_id, volume)
+      jobStore.track(job, { announce: announceNewJobs })
+      row.state = `已提交任务 #${job.id}`
+      submitted++
+    } catch (error) {
+      row.failed = true
+      if (submitting && isAmbiguousWriteError(error)) {
+        unknown++
+        row.state = '提交结果待核对'
+      } else {
+        row.state = submitting ? '提交失败' : '上传或核对失败'
+      }
     }
   }
   busy.value = false
-  feedback.value = '导入队列已处理。每个文件都有独立任务，可在下方继续跟踪。'
+  queueWarning.value = submitted < files.length
+  const failed = files.length - submitted - unknown
+  feedback.value = [
+    submitted ? `${submitted} 份已提交，可在任务记录查看进度。` : '',
+    failed ? `${failed} 份未提交，请检查后重新选择这些文件。` : '',
+    unknown ? `${unknown} 份提交结果不明，请先查看任务记录，避免重复上传。` : '',
+  ].join('')
 }
 
 async function startTagging(): Promise<void> {
-  const count = bank.selectedQuestionIds.length
+  queueWarning.value = false
+  const ids = [...bank.selectedQuestionIds]
+  const count = ids.length
   if (count === 0 || busy.value) return
   busy.value = true
   feedback.value = ''
+  let submitting = false
   try {
-    const selected = new Set(bank.selectedQuestionIds)
+    const selected = new Set(ids)
     const selectedItems = bank.questions.filter((item) => selected.has(item.id))
     const volumeIds = [...new Set(selectedItems.map((item) => (
       bank.papers.find((paper) => paper.id === item.paper_id)?.curriculum_volume_id ?? ''
     )).filter(Boolean))]
     if (selectedItems.length !== count || volumeIds.length !== 1) {
+      queueWarning.value = true
       feedback.value = '请选择同一份且教材资料完整的试卷题目，或在左侧勾选试卷后，从“批量操作”选择“补齐缺失分析”。'
       return
     }
     const volumeId = volumeIds[0]
     if (!volumeId) return
-    const preview = await questionBankApi.previewTagging(bank.selectedQuestionIds, volumeId)
+    const preview = await questionBankApi.previewTagging(ids, volumeId)
     if (!await confirm({ title: '启动 AI 标注？',
       message: `将对已选 ${count} 道题分析入库。${analysisIntakeCostNote(analysisRequestPlan(count, count, preview.link_plan?.request_limit))}${chapterTypeCostNote(preview)}`, confirmLabel: '启动' })) return
+    submitting = true
     const job = await questionBankApi.submitTagging(
-      bank.selectedQuestionIds, volumeId, undefined, undefined, false, undefined,
+      ids, volumeId, undefined, undefined, false, undefined,
       preview.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined,
       { ...(preview.link_plan ?? { question_count: count, request_limit: 2 * Math.ceil(count / 8) }),
         completion_version: 1, classification_request_limit: count, confirmed: true },
     )
     jobStore.track(job, { announce: announceNewJobs })
     feedback.value = `已提交 ${count} 道题的 AI 标注任务。`
-  } catch {
-    feedback.value = 'AI 标注任务没有提交，当前选择保持不变。'
+  } catch (error) {
+    queueWarning.value = true
+    feedback.value = submitting && isAmbiguousWriteError(error)
+      ? 'AI 标注任务提交结果待核对，请先查看任务记录，避免重复计费。'
+      : 'AI 标注任务没有提交，当前选择保持不变。'
   } finally {
     busy.value = false
   }
@@ -280,6 +319,7 @@ async function startTagging(): Promise<void> {
 
 async function retry(job: JobResponse): Promise<void> {
   if (busy.value) return
+  queueWarning.value = false
   if (job.job_type === 'tagging_sync') {
     const ids = questionJobRetryIds(job)
     if (ids.length === 0) {
@@ -298,8 +338,11 @@ async function retry(job: JobResponse): Promise<void> {
         { question_count: ids.length, request_limit: 2 * Math.ceil(ids.length / 8),
           completion_version: 1, classification_request_limit: ids.length, confirmed: true }), { announce: announceNewJobs })
       feedback.value = '失败题目已提交新的重试任务。'
-    } catch {
-      feedback.value = '重试任务没有提交，原任务记录保持不变。'
+    } catch (error) {
+      queueWarning.value = true
+      feedback.value = isAmbiguousWriteError(error)
+        ? '重试结果待核对，请先查看任务记录，避免重复计费。'
+        : '重试任务没有提交，原任务记录保持不变。'
     } finally {
       busy.value = false
     }
@@ -310,8 +353,11 @@ async function retry(job: JobResponse): Promise<void> {
   try {
     jobStore.track(await questionBankApi.retryImport(job.id), { announce: announceNewJobs })
     feedback.value = '导入重试已经提交。'
-  } catch {
-    feedback.value = '导入重试没有提交，原任务记录保持不变。'
+  } catch (error) {
+    queueWarning.value = true
+    feedback.value = isAmbiguousWriteError(error)
+      ? '导入重试结果待核对，请先查看任务记录。'
+      : '导入重试没有提交，原任务记录保持不变。'
   } finally {
     busy.value = false
   }
@@ -319,13 +365,17 @@ async function retry(job: JobResponse): Promise<void> {
 
 async function recover(job: JobResponse): Promise<void> {
   if (busy.value) return
+  queueWarning.value = false
   busy.value = true
   feedback.value = ''
   try {
     jobStore.track(await questionBankApi.recoverTagging(job.id), { announce: announceNewJobs })
     feedback.value = '本地恢复已提交：只接收原任务已保存的返回并补缺项，模型请求为 0 次。缺少原返回时会停住。'
-  } catch {
-    feedback.value = '本地恢复未能提交，请刷新原任务后查看；没有追加模型请求。'
+  } catch (error) {
+    queueWarning.value = true
+    feedback.value = isAmbiguousWriteError(error)
+      ? '本地恢复结果待核对，请刷新原任务。没有追加模型请求。'
+      : '本地恢复未能提交，请刷新原任务后查看；没有追加模型请求。'
   } finally {
     busy.value = false
   }
@@ -344,7 +394,9 @@ function downloadFailures(job: JobResponse): void {
 
 <template>
   <section class="qb-jobs" aria-label="上传试卷与任务">
-    <label v-if="volumeOptions.length" class="qb-volume-picker">
+    <p v-if="volumeState === 'loading'" role="status">正在读取教材册别…</p>
+    <FeedbackBanner v-else-if="volumeState === 'error'" tone="warning" description="教材册别暂时无法读取。继续上传将按文件名推断册别。" action-label="重试" @action="loadVolumes" />
+    <label v-else-if="volumeOptions.length" class="qb-volume-picker">
       <span>教材册别</span>
       <TSelect v-select-input class="app-select" v-model="importVolumeId" :disabled="busy" aria-label="选择导入试卷的教材册别">
         <TOption value="" label="不指定（仅按文件名推断）" />
@@ -355,31 +407,30 @@ function downloadFailures(job: JobResponse): void {
 
     <div class="qb-jobs__actions">
       <label class="qb-file-picker">
-        <input type="file" accept=".docx,.pdf" multiple :disabled="busy" @change="chooseFiles">
+        <input type="file" accept=".docx,.pdf" multiple :disabled="busy || volumeState === 'loading'" @change="chooseFiles">
         <span>
           <strong>{{ busy ? '正在处理…' : '选择 Word / PDF' }}</strong>
-          <small>单个文件不超过 200 MB</small>
+          <small>可多选 .docx 和 .pdf，每份不超过 200 MB。选好后立即上传。</small>
         </span>
       </label>
-      <AppButton v-if="bank.selectedCount" variant="primary"
+      <AppButton v-if="bank.selectedCount" variant="secondary"
         type="button"
-       
         :disabled="busy"
         @click="startTagging"
       >
         AI 标注已选 {{ bank.selectedCount }} 题
       </AppButton>
     </div>
-    <FeedbackBanner v-if="feedback" role="status" tone="info" :description="feedback" />
+    <FeedbackBanner v-if="feedback" :tone="queueWarning ? 'warning' : 'info'" :description="feedback" />
 
     <ul v-if="queuedFiles.length" class="qb-upload-queue" aria-label="本次文件队列">
-      <li v-for="file in queuedFiles" :key="file.name">
+      <li v-for="(file, index) in queuedFiles" :key="index" :class="{ 'is-error': file.failed }">
         <span>{{ file.name }}</span><strong>{{ file.state }}</strong>
       </li>
     </ul>
 
     <AppButton v-if="pendingTaxonomyCount || !['ready', 'empty'].includes(pendingTaxonomyState)" class="justify-self-start" variant="secondary"
-      @click="emit('reviewTaxonomy')">待审核新词 <span class="app-button__count">{{ pendingTaxonomyLabel }}</span></AppButton>
+      @click="emit('reviewTaxonomy')">查看分类储备 <span class="app-button__count">新词观察 {{ pendingTaxonomyLabel }}</span></AppButton>
     <details v-if="jobs.length" class="qb-job-history">
       <summary>查看任务记录（{{ jobs.length }}）</summary>
       <div class="qb-job-list">

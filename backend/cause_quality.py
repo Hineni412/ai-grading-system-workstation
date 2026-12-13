@@ -29,6 +29,18 @@ def generic_cause(text) -> bool:
     return value in _CATEGORY_LABELS or bool(_GENERIC.fullmatch(value))
 
 
+_LOCAL_NOTATION = re.compile(
+    r"第[一二三四五六七八九十\d]+(?:题|问)|[Qq]\d+|"
+    r"[A-Za-z0-9][\s]*[=+\-−×÷^²³<>≤≥]|[=+\-−×÷^][\s]*[A-Za-z0-9]|"
+    r"[△∠][A-Z]|[A-Z]{2,}|\d+(?:\.\d+)?(?:米|元|件|辆|厘米|千克|小时)"
+)
+
+
+def introduces_notation(source, target) -> bool:
+    """不能用另一道题中的字母算式、具体数值或题号替换通用名称。"""
+    return bool(_LOCAL_NOTATION.search(target) and not _LOCAL_NOTATION.search(source))
+
+
 def weak_detail(name, description) -> bool:
     detail = _compact(description)
     return not detail or detail == _compact(name) or generic_cause(detail)

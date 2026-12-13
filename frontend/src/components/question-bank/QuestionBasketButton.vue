@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { Check, ShoppingBasket } from '@lucide/vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
+import { useAssemblyStore } from '../../stores/assembly'
+
+const assembly = useAssemblyStore()
 
 withDefaults(defineProps<{
   pressed?: boolean | null
+  disabled?: boolean
   label?: string
   title?: string
   size?: 'default' | 'small' | 'compact'
@@ -17,7 +21,8 @@ withDefaults(defineProps<{
 <template>
   <AppIconButton
     class="question-basket-button"
-    :label="label"
+    :disabled="disabled || assembly.loadState === 'loading' || assembly.loadState === 'error'"
+    :label="pressed && label === '加入试卷篮' ? '移出试卷篮' : label"
     :title="title || (pressed && label === '加入试卷篮' ? '移出试卷篮' : label)"
     :aria-pressed="pressed ?? undefined"
     :icon="pressed ? Check : ShoppingBasket"

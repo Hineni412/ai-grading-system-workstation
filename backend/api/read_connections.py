@@ -10,7 +10,7 @@ from typing import Protocol
 from backend.performance.metrics import instrument_sqlite_connection
 from backend.repositories.access import GradingRepositoryAccess
 from backend.repositories.grading_database import open_grading_repositories
-from integration.data_generation import commit_generation
+from integration.data_generation import database_generation
 from integration.diagnosis_profile_service import (
     _GRADING_VERSION_DOMAINS,
     _QB_VERSION_DOMAINS,
@@ -45,6 +45,13 @@ class _ReadPaths(Protocol):
     qb_db_path: Path
 
 
+@dataclass(frozen=True, slots=True)
+class _SourcePaths:
+    db_path: Path
+    qb_db_path: Path
+    materialized_mastery: bool
+
+
 class RequestReadContextCleanupError(RuntimeError):
     """Raised when owned request resources cannot be closed cleanly."""
 
@@ -67,32 +74,28 @@ def request_read_context(paths: _ReadPaths, *, materialized_mastery: bool | None
         stack = ExitStack()
         primary_error: BaseException | None = None
         try:
-            captured_identity = (
-                *_database_generation(Path(paths.db_path)),
-                *_database_generation(Path(paths.qb_db_path)),
-            )
+            grading_source = database_generation(paths.db_path)
+            bank_source = database_generation(paths.qb_db_path)
             cache_identity = (
                 *_path_generation(Path(paths.db_path), _GRADING_VERSION_DOMAINS),
                 *_path_generation(Path(paths.qb_db_path), _QB_VERSION_DOMAINS),
             )
             grading_connection = stack.enter_context(
                 _direct_read_connection(
-                    Path(paths.db_path),
+                    Path(grading_source[0]),
                     required_tables=_GRADING_REQUIRED_TABLES,
                 )
             )
             grading_candidate = _main_candidate_path(grading_connection)
             question_bank_connection = stack.enter_context(
                 _direct_read_connection(
-                    Path(paths.qb_db_path),
+                    Path(bank_source[0]),
                     required_tables=_QUESTION_BANK_REQUIRED_TABLES,
                 )
             )
             question_bank_candidate = _main_candidate_path(question_bank_connection)
-            if captured_identity != (
-                *_database_generation(Path(paths.db_path)),
-                *_database_generation(Path(paths.qb_db_path)),
-            ):
+            if (grading_source != database_generation(paths.db_path)
+                    or bank_source != database_generation(paths.qb_db_path)):
                 continue
             grading_db = open_grading_repositories(
                 Path(paths.db_path), external_connection=grading_connection,
@@ -132,7 +135,7 @@ def request_read_context(paths: _ReadPaths, *, materialized_mastery: bool | None
 
 @contextmanager
 def _direct_read_connection(
-    db_path: Path,
+    source: Path,
     *,
     required_tables: frozenset[str],
 ) -> Iterator[sqlite3.Connection]:
@@ -143,7 +146,7 @@ def _direct_read_connection(
     cross-thread connection, and required-table validation.
     """
 
-    source = Path(db_path).resolve(strict=False)
+    # Use the exact path resolved by the generation monitor above.
     connection: sqlite3.Connection | None = None
     try:
         connection = instrument_sqlite_connection(
@@ -214,32 +217,8 @@ def service_source_paths(service: DiagnosisProfileService) -> _ReadPaths:
         db_path = Path(service.grading_db_path)
         qb_db_path = Path(service.question_bank_db_path)
 
-    @dataclass(frozen=True, slots=True)
-    class _SourcePaths:
-        db_path: Path
-        qb_db_path: Path
-        materialized_mastery: bool
-
     return _SourcePaths(db_path=db_path, qb_db_path=qb_db_path,
                         materialized_mastery=service.materialized_mastery)
-
-
-def _database_generation(path: Path) -> tuple[str, ...]:
-    """Identity token for cache keys: resolved path, file identity, and the
-    commit generation (``PRAGMA data_version`` monitor). Real commits bump
-    it; read-only opens, checkpoints, and -wal mtime flaps do not."""
-
-    source = path.resolve(strict=False)
-    try:
-        stat = source.stat()
-        identity = f"{stat.st_dev}:{stat.st_ino}"
-    except OSError:
-        identity = "missing"
-    return (
-        str(source),
-        f"identity:{identity}",
-        f"commits:{commit_generation(source)}",
-    )
 
 
 __all__ = [

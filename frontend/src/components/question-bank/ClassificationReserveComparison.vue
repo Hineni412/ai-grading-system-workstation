@@ -4,6 +4,7 @@ import { Option as TOption, OptionGroup as TOptionGroup } from 'tdesign-vue-next
 import { questionBankApi, type QuestionBankDetail, type QuestionSolutionEvidenceResponse } from '../../api/question-bank'
 import type { ClassificationField, ClassificationOverview } from '../../api/question-bank-classification'
 import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import { vSelectInput } from '../../lib/utils'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
@@ -117,13 +118,13 @@ const previewImages = computed(() => detail.value?.rich_content.question_blocks.
         <p class="reserve-muted">{{ current.paper }}</p>
         <QuestionContentRenderer v-if="detail" :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text"
           :supplemental-image-urls="previewImages" :image-alt="`第 ${current.number} 题配图`" pair-figure-captions />
-        <p v-else-if="stemFailed" role="alert">原题读取失败。<button class="app-text-action" @click="retry++">重试</button></p>
-        <p v-else role="status">正在读取原题…</p>
+        <StatePanel v-else-if="stemFailed" compact kind="error" title="原题读取失败" retry-label="重试" @retry="retry++" />
+        <StatePanel v-else compact kind="loading" title="正在读取原题…" />
       </section>
       <section class="reserve-gaps" aria-label="待归类项目">
         <h4>待归类项目</h4>
-        <p v-if="evidenceFailed" role="alert">判定点读取失败。<button class="app-text-action" @click="retry++">重试</button></p>
-        <p v-if="!evidence && !evidenceFailed" role="status">正在定位小问…</p>
+        <StatePanel v-if="evidenceFailed" compact kind="error" title="判定点读取失败" retry-label="重试" @retry="retry++" />
+        <StatePanel v-if="!evidence && !evidenceFailed" compact kind="loading" title="正在定位小问…" />
         <ul v-else>
           <li v-for="row in gaps" :key="row.key">
             <strong>{{ row.location }}</strong>

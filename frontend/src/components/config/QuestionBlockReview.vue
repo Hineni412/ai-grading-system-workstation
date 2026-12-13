@@ -27,6 +27,8 @@ import DuplicateCompareDialog from './DuplicateCompareDialog.vue'
 import ScanQuestionReviewDialog from './ScanQuestionReviewDialog.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import type { ConfigQuestionGenerationState } from '../../api/config-workspace'
 import { useConfigQuestionFocus } from '../../composables/useConfigQuestionFocus'
 import {
@@ -83,11 +85,25 @@ function assetDecision(candidateId: string): ConfigAmbiguousAssetDecision | unde
   return props.assetDecisions.find((item) => item.candidate_id === candidateId)
 }
 
+const lastAssetEdit = ref<{ id: string; previous?: ConfigAmbiguousAssetDecision; label: string } | null>(null)
+
+function undoAssetEdit(): void {
+  const change = lastAssetEdit.value
+  if (!change) return
+  const remaining = props.assetDecisions.filter(item => item.candidate_id !== change.id)
+  emit('update:asset-decisions', change.previous ? [...remaining, change.previous] : remaining)
+  lastAssetEdit.value = null
+}
+
 function bindAsset(
   assetId: string,
   questionId: string,
   assetKind: 'question' | 'answer',
 ): void {
+  lastAssetEdit.value = {
+    id: assetId, previous: assetDecision(assetId),
+    label: `已将图片归到 ${questionId} 的${assetKind === 'answer' ? '答案' : '题面'}。`,
+  }
   const retained = props.assetDecisions.filter(
     (item) => item.candidate_id !== assetId,
   )
@@ -104,6 +120,7 @@ function bindAsset(
 
 function ignoreAsset(assetId: string): void {
   const current = assetDecision(assetId)
+  lastAssetEdit.value = { id: assetId, previous: current, label: '已忽略这张图片，不会发送给 AI。' }
   emit('update:asset-decisions', [
     ...props.assetDecisions.filter((item) => item.candidate_id !== assetId),
     ...(current?.action === 'ignore'
@@ -169,6 +186,7 @@ const ignoredAssets = computed(() => uncertainAssets.value
 const ignoredExpanded = ref(false)
 
 function restoreAsset(assetId: string): void {
+  lastAssetEdit.value = { id: assetId, previous: assetDecision(assetId), label: '图片已恢复，请核对归属。' }
   emit('update:asset-decisions', props.assetDecisions.filter(
     (item) => item.candidate_id !== assetId,
   ))
@@ -234,6 +252,9 @@ function confirmQuestionType(questionId: string, value: unknown): void {
 // 来源被替换（revision 变化）时清空题目决定；首次挂载不清空——store 从
 // 持久化索引恢复的决定本就属于当前 revision，挂载时清空会让决定无法跨刷新保留。
 watch(() => props.source.source_revision, (revision, previous) => {
+  lastAssetEdit.value = null
+  activeFilter.value = 'all'
+  compareQuestionId.value = null
   if (previous !== undefined && previous !== revision) emit('update:decisions', [])
 })
 
@@ -384,41 +405,80 @@ const visibleQuestions = computed(() => props.source.questions.filter((question)
   return true
 }))
 
-watch(() => props.source.questions, (questions) => {
-  if (!questions.some((question) => question.question_id === selectedQuestionId.value)) {
-    selectedQuestionId.value = questions[0]?.question_id ?? ''
-  }
+watch(visibleQuestions, (questions) => {
+  if (!questions.length || questions.some(question => question.question_id === selectedQuestionId.value)) return
+  selectedQuestionId.value = questions[0]?.question_id ?? ''
 }, { immediate: true })
 
+function showAllQuestions(): void {
+  activeFilter.value = 'all'
+  void nextTick(() => focusRow(selectedQuestionId.value))
+}
+
+async function focusUnassignedAsset(): Promise<void> {
+  activeFilter.value = 'all'
+  await nextTick()
+  const target = streamRef.value?.querySelector<HTMLButtonElement>('.question-review__asset-between--stream button')
+  if (!target) return
+  trackStream = false
+  target.focus({ preventScroll: true })
+  target.scrollIntoView({ block: 'center', behavior: 'instant' })
+}
+
+defineExpose({ focusUnassignedAsset })
+
+function focusRow(id: string): void {
+  const rows = listRef.value?.querySelectorAll<HTMLElement>('[data-question-row]') ?? []
+  const row = Array.from(rows).find(element => element.dataset.questionRow === id)
+  row?.querySelector('button')?.focus({ preventScroll: true })
+}
 
 function scrollRowIntoView(questionId: string): void {
-  const rows = listRef.value?.querySelectorAll<HTMLElement>('[data-question-row]') ?? []
+  const list = listRef.value
+  if (!list) return
+  const rows = list.querySelectorAll<HTMLElement>('[data-question-row]')
   for (const row of rows) {
     if (row.getAttribute('data-question-row') === questionId) {
-      row.scrollIntoView({ block: 'nearest' })
+      const bounds = list.getBoundingClientRect()
+      const rect = row.getBoundingClientRect()
+      if (rect.top < bounds.top) list.scrollTop += rect.top - bounds.top
+      else if (rect.bottom > bounds.bottom) list.scrollTop += rect.bottom - bounds.bottom
       return
     }
   }
 }
 
-let spyMuteUntil = 0
+// 显式选择优先，直到教师自己滚动右栏。长距离平滑滚动及隐藏后重显都可能跨越多次观察回调。
+let trackStream = false
+function resumeStreamTracking(): void {
+  trackStream = true
+}
 
 function scrollCardIntoView(questionId: string, smooth = true): void {
-  spyMuteUntil = Date.now() + 450
-  const cards = streamRef.value?.querySelectorAll<HTMLElement>('[data-question-card]') ?? []
+  trackStream = false
+  const stream = streamRef.value
+  if (!stream) return
+  const cards = stream.querySelectorAll<HTMLElement>('[data-question-card]')
   for (const card of cards) {
     if (card.getAttribute('data-question-card') === questionId) {
-      card.scrollIntoView({ block: 'start', behavior: smooth ? preferredScrollBehavior() : 'auto' })
+      const top = stream.scrollTop + card.getBoundingClientRect().top - stream.getBoundingClientRect().top
+      stream.scrollTo({ top: top - parseFloat(getComputedStyle(stream).paddingTop), behavior: smooth ? preferredScrollBehavior() : 'instant' })
       return
     }
   }
 }
+
+watch(activeFilter, async () => {
+  await nextTick()
+  scrollRowIntoView(selectedQuestionId.value)
+  scrollCardIntoView(selectedQuestionId.value, false)
+})
 
 function selectQuestion(questionId: string, { scroll = true } = {}): void {
   selectedQuestionId.value = questionId
-  if (!scroll) return
+  trackStream = false
   scrollRowIntoView(questionId)
-  scrollCardIntoView(questionId)
+  if (scroll) scrollCardIntoView(questionId)
 }
 
 watch([focusRequestToken], async () => {
@@ -428,29 +488,35 @@ watch([focusRequestToken], async () => {
   activeFilter.value = 'all'
   selectedQuestionId.value = target
   await nextTick()
+  streamRef.value?.closest('.question-review')?.scrollIntoView({ block: 'start' })
+  focusRow(target)
   scrollRowIntoView(target)
   scrollCardIntoView(target)
 })
 
 function onListKeydown(event: KeyboardEvent): void {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing
+    || !(event.target instanceof HTMLElement) || !event.target.closest('[role="option"]')) return
   const key = event.key
   const forward = key === 'ArrowDown' || key === 'j' || key === 'J'
   const backward = key === 'ArrowUp' || key === 'k' || key === 'K'
-  if (!forward && !backward) return
+  if (!forward && !backward && key !== 'Home' && key !== 'End') return
   const list = visibleQuestions.value
   if (list.length === 0) return
   event.preventDefault()
+  event.stopPropagation()
   const index = list.findIndex(
     (question) => question.question_id === selectedQuestionId.value,
   )
-  const nextIndex = index < 0 ? 0
+  const nextIndex = key === 'Home' ? 0 : key === 'End' ? list.length - 1 : index < 0 ? 0
     : Math.min(list.length - 1, Math.max(0, index + (forward ? 1 : -1)))
   const next = list[nextIndex]
   if (!next) return
   selectedQuestionId.value = next.question_id
   void nextTick(() => {
+    focusRow(next.question_id)
     scrollRowIntoView(next.question_id)
-    scrollCardIntoView(next.question_id)
+    scrollCardIntoView(next.question_id, false)
   })
 }
 
@@ -459,7 +525,7 @@ let scrollspy: IntersectionObserver | null = null
 const streamVisibleIds = new Set<string>()
 
 function syncSelectionFromStream(): void {
-  if (Date.now() < spyMuteUntil) return
+  if (!trackStream) return
   const topmost = visibleQuestions.value.find(
     (question) => streamVisibleIds.has(question.question_id),
   )
@@ -545,6 +611,11 @@ async function toggleComparison() {
   } finally {
     if (!signal.aborted) comparing.value = false
   }
+}
+
+function retryComparison(): void {
+  comparisonOpen.value = false
+  void toggleComparison()
 }
 
 function moveLabel(move: WordMaterialMove) {
@@ -641,11 +712,16 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 <template>
   <section class="question-review" aria-labelledby="question-review-title">
     <header class="question-review__bar">
-      <h2 id="question-review-title">拆题结果</h2>
+      <h2 id="question-review-title" tabindex="-1">拆题结果</h2>
       <span v-if="source.questions.length" class="question-review__count">
         {{ source.questions.length }} 题
       </span>
 
+      <AppButton v-if="source.questions.length && source.suffix === '.docx' && source.read_method !== 'whole_paper'"
+        variant="disclosure" size="small" :loading="comparing" loading-label="正在对照原卷"
+        :aria-expanded="comparisonOpen" @click="toggleComparison">
+        {{ comparisonOpen && !comparing ? '收起归属对照' : '用原卷核对图表归属' }}
+      </AppButton>
       <details v-if="source.questions.length" ref="moreActions" class="question-review__more fx-disclosure-popover"
         @keydown.esc="closeMoreActions(true)">
         <summary>
@@ -653,17 +729,13 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
           <ChevronDown :size="14" aria-hidden="true" />
         </summary>
         <div class="question-review__more-options">
-          <AppButton v-if="source.suffix === '.docx' && source.read_method !== 'whole_paper'"
-            variant="ghost" :loading="comparing" loading-label="正在对照原卷"
-            :aria-expanded="comparisonOpen" @click="toggleComparison">
-            {{ comparisonOpen && !comparing ? '收起归属对照' : '用原卷核对图表归属' }}
-          </AppButton>
           <AppButton variant="ghost" :disabled="materialBusy" :aria-expanded="!!materials" @click="toggleMaterialPreview">
             {{ materials ? '收起待发材料' : '查看待发材料' }}
           </AppButton>
         </div>
       </details>
-      <div class="question-review__filters" role="group" aria-label="按问题筛选">
+      <div v-if="attentionCount || failedCount || bankCount || activeFilter !== 'all'"
+        class="question-review__filters" role="group" aria-label="按问题筛选">
         <button
           type="button"
           :class="{ 'is-active': activeFilter === 'all' }"
@@ -671,24 +743,28 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
           @click="activeFilter = 'all'"
         >全部</button>
         <button
+          v-if="attentionCount || activeFilter === 'attention'"
           type="button"
           :class="{ 'is-active': activeFilter === 'attention' }"
           :aria-pressed="activeFilter === 'attention'"
           @click="activeFilter = 'attention'"
         >需核对 {{ attentionCount }}</button>
         <button
+          v-if="failedCount || activeFilter === 'failed'"
           type="button"
           :class="{ 'is-active': activeFilter === 'failed' }"
           :aria-pressed="activeFilter === 'failed'"
           @click="activeFilter = 'failed'"
         >入库异常 {{ failedCount }}</button>
         <button
+          v-if="bankCount || activeFilter === 'bank'"
           type="button"
           :class="{ 'is-active': activeFilter === 'bank' }"
           :aria-pressed="activeFilter === 'bank'"
           @click="activeFilter = 'bank'"
         >题库已有 {{ bankCount }}</button>
       </div>
+      <span v-if="visibleQuestions.length > 1" class="question-review__key-hint">题目列表可用 ↑ ↓ 切换</span>
       <span
         v-if="duplicatesUnavailable"
         class="question-review__dup-offline"
@@ -725,6 +801,8 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
     </Transition>
 
     <div class="question-review__notices config-notice-row">
+      <FeedbackBanner v-if="lastAssetEdit" tone="info" :description="lastAssetEdit.label" action-label="撤销"
+        dismissible @action="undoAssetEdit" @dismiss="lastAssetEdit = null" />
       <Transition name="fx-disclosure">
         <section
           v-if="comparisonOpen"
@@ -733,7 +811,8 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
           aria-label="原卷归属对照"
           aria-live="polite"
         >
-          <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
+          <StatePanel v-if="comparisonError" kind="error" compact :title="comparisonError"
+            retry-label="重新对照" @retry="retryComparison" />
           <template v-if="comparison">
             <strong>{{ comparison.moves.length ? `题面图表有 ${comparison.moves.length} 处归属差异` : comparison.warnings.length ? '部分材料需要核对' : '已定位的题面图表未发现归属差异' }}</strong>
             <span>只读对照，原考试数据未修改。</span>
@@ -747,14 +826,17 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
             </ul>
             <p v-for="warning in comparison.warnings" :key="warning">{{ warning }}</p>
           </template>
-          <span v-if="comparing">正在本机重新拆题并比较归属…</span>
+          <span v-if="comparing" role="status">正在本机重新拆题并比较归属…</span>
         </section>
       </Transition>
-      <p v-if="materialError" class="question-review__type-check app-notice" role="alert">{{ materialError }}</p>
+      <StatePanel v-if="materialError" compact kind="error" :title="materialError" retry-label="重新读取待发材料" @retry="toggleMaterialPreview" />
+      <AppButton v-if="materials" variant="disclosure" size="small" :aria-expanded="true" @click="toggleMaterialPreview">收起待发材料</AppButton>
     </div>
-    <p v-if="source.questions.length === 0" class="question-review__empty app-notice" role="status">
-      当前来源没有可核对的题目，请更换文件后重试。
-    </p>
+    <StatePanel v-if="!source.questions.length" compact kind="empty" title="没有识别到题目"
+      description="当前文件已接收。请核对试卷和答案后，点击「更换文件」重新拆题。" />
+    <StatePanel v-else-if="!visibleQuestions.length" compact kind="empty" title="当前筛选下没有题目">
+      <template #actions><AppButton size="small" @click="showAllQuestions">查看全部题目</AppButton></template>
+    </StatePanel>
     <div v-else class="question-review__split">
       <ol
         ref="listRef"
@@ -793,6 +875,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
               type="button"
               class="question-review__row-button"
               role="option"
+              :tabindex="question.question_id === selectedQuestionId ? 0 : -1"
               :aria-selected="question.question_id === selectedQuestionId"
               @click="selectQuestion(question.question_id)"
             >
@@ -825,7 +908,9 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
         </template>
       </ol>
 
-      <div ref="streamRef" class="question-review__stream" aria-label="整卷预览">
+      <div ref="streamRef" class="question-review__stream" aria-label="整卷预览"
+        @wheel.passive="resumeStreamTracking" @touchmove.passive="resumeStreamTracking"
+        @pointerdown.self="resumeStreamTracking" @keydown.self="resumeStreamTracking">
         <template v-for="question in visibleQuestions" :key="question.question_id">
           <div
             v-for="candidate in candidatesBefore(question.question_id)"
@@ -851,6 +936,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
             class="question-review__card"
             :class="{ 'is-focused': question.question_id === selectedQuestionId }"
             :data-question-card="question.question_id"
+            @focusin="selectQuestion(question.question_id, { scroll: false })"
           >
             <header class="question-review__detail-head">
               <strong class="question-review__id">{{ question.question_id }}</strong>
@@ -1076,6 +1162,9 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 </template>
 
 <style scoped>
+.question-review { scroll-margin-top: var(--config-page-header-height); }
+.question-review__key-hint { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.question-review__row-button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .question-review__material img { max-width: 100%; height: auto; }
 .question-review__bar {
   display: flex;
@@ -1206,7 +1295,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   display: grid;
   align-content: start;
   gap: 0;
-  max-height: calc(100vh - 120px);
+  max-height: max(300px, calc(100dvh - var(--config-page-header-height) - 185px));
   margin: 0;
   padding: 0;
   overflow: auto;
@@ -1374,7 +1463,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   position: sticky;
   top: 0;
   min-width: 0;
-  max-height: calc(100vh - 120px);
+  max-height: max(300px, calc(100dvh - var(--config-page-header-height) - 185px));
   overflow: auto;
   padding: var(--space-3) var(--space-4);
   scroll-padding-top: var(--space-3);

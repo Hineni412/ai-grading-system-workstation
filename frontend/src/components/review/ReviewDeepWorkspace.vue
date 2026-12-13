@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { formatClassName } from '../../utils/class-label'
 
 import {
   resolveReviewItem,
@@ -14,7 +16,6 @@ import AppIcon from '../shell/AppIcon.vue'
 import AppButton from '../design-system/AppButton.vue'
 import BackButton from '../design-system/BackButton.vue'
 import StudentMatchSelect from '../scan-grading/StudentMatchSelect.vue'
-import ReviewAnswerPanel from './ReviewAnswerPanel.vue'
 import ReviewEvidenceViewer from './ReviewEvidenceViewer.vue'
 import ReviewImageDialog from './ReviewImageDialog.vue'
 import ReviewScoringInspector from './ReviewScoringInspector.vue'
@@ -66,7 +67,7 @@ function selectSource(source: EvidenceSource): void {
 watch(
   () => resolvedItem.value.review_item_id,
   () => {
-    selectedSource.value = 'crop'
+    selectedSource.value = availableSources.value[0]?.value ?? 'crop'
   },
   { immediate: true, flush: 'sync' },
 )
@@ -100,7 +101,7 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
       <BackButton data-testid="back-to-batch" :label="backLabel || `${item.question_id} 批量复核`" @click="emit('back')" />
       <div class="review-deep-workspace__identity">
         <h2 id="review-deep-title">{{ item.student_name }}</h2>
-        <span>{{ item.student_code || '学号未提供' }} · {{ item.class_name || '班级未提供' }}</span>
+        <span>{{ [item.student_code, formatClassName(item.class_name)].filter(Boolean).join(' · ') }}</span>
       </div>
       <div
         v-if="studentNav"
@@ -119,7 +120,7 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
             : '上一名学生（已是第一个）'"
           variant="secondary" size="small" @click="emit('student-nav', -1)"
         >
-          ‹ 上一名 ↑
+          <ChevronLeft :size="15" aria-hidden="true" /> 上一名
         </AppButton>
         <span v-if="studentNav.position" class="review-deep-workspace__position">
           {{ studentNav.position }}
@@ -135,7 +136,7 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
             : '下一名学生（已是最后一个）'"
           variant="secondary" size="small" @click="emit('student-nav', 1)"
         >
-          下一名 ↓ ›
+          下一名 <ChevronRight :size="15" aria-hidden="true" />
         </AppButton>
       </div>
       <div class="review-deep-workspace__tools">
@@ -144,7 +145,7 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
           <StudentMatchSelect
             :model-value="activeStudentId ?? undefined"
             :students="studentOptions"
-            placeholder="搜索姓名/学号/拼音首字母"
+            placeholder="姓名、学号或拼音"
             aria-label="搜索并跳转到学生"
             @update:model-value="emit('student-pick', $event)"
           />
@@ -152,16 +153,17 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
             {{ studentSearchNotice }}
           </span>
         </div>
-        <button
-          type="button"
+        <AppButton
+          size="small"
           class="review-deep-workspace__panel-toggle"
-          :aria-pressed="answerPanelOpen === true"
+          :aria-expanded="answerPanelOpen === true"
+          aria-haspopup="dialog"
           title="显示或隐藏原题与参考答案"
           @click="emit('toggle-answer-panel')"
         >
-          <AppIcon name="book-open" :size="14" />
+          <template #leading><AppIcon name="book-open" :size="15" /></template>
           题目与答案
-        </button>
+        </AppButton>
       </div>
     </header>
 
@@ -215,14 +217,6 @@ function onConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
         />
       </SplitterPanel>
     </SplitterGroup>
-    <Teleport to="body">
-      <Transition name="fx-disclosure-popover">
-        <ReviewAnswerPanel
-          v-if="answerPanelOpen === true && sessionId !== null && questionId !== null"
-          :session-id="sessionId" :question-id="questionId" @close="emit('toggle-answer-panel')"
-        />
-      </Transition>
-    </Teleport>
     <ReviewImageDialog v-if="imageExpanded" :item="item" :source="selectedSource" @close="imageExpanded = false" />
   </section>
 </template>

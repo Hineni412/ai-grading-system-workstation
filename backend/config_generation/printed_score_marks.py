@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from backend.document_parsing.calculation_section import EACH_QUESTION_SCORE
 from backend.document_parsing.question_blocks import printed_question_scores, rich_text_for_model
 
 _POINTS = r"(\d+(?:\.\d+)?)\s*分"
@@ -52,7 +53,11 @@ def read_printed_scores(block: dict[str, Any]) -> tuple[float | None, dict[int, 
     qid = block["question_id"]
     question_total = printed_question_scores([block]).get(qid)
     parts: dict[int, PrintedPart] = {}
-    for index, segment in _numbered_parts(str(block.get("question_text") or "")):
+    stem = str(block.get("question_text") or "")
+    unit = EACH_QUESTION_SCORE.search(_PART_START.split(stem, maxsplit=1)[0])
+    for index, segment in _numbered_parts(stem):
+        if unit:
+            _record_mark(parts, index, PrintedPart(float(unit[1] or unit[2]), ()), qid)
         mark = _BRACKETED_SCORE.match(segment.lstrip()) or _PART_END_SCORE.search(segment)
         if mark:
             _record_mark(parts, index, PrintedPart(float(mark[1]), ()), qid)

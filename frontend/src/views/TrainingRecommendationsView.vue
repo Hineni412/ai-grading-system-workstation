@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import AppHelpTooltip from '../components/design-system/AppHelpTooltip.vue'
+import TSelect from '../components/design-system/AppSelect.vue'
+import { Option as TOption } from 'tdesign-vue-next'
+import { vSelectInput } from '../lib/utils'
+import SemesterPrompt from '../components/knowledge-training/SemesterPrompt.vue'
+import { formatClassName as classLabel } from '../utils/class-label'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
@@ -139,6 +144,7 @@ const draftBack = computed(() => route.query.from === 'workbench'
 let studentsController: AbortController | null = null
 
 const trainingMode = computed<TrainingMode>(() => route.query.mode === 'paper' ? 'paper' : 'setup')
+const openingDraft = computed(() => trainingMode.value === 'paper' && typeof route.query.draft === 'string' && !draftOpen.value)
 const publicationPending = computed(() => training.publicationPending
   || (trainingMode.value === 'paper' && paperSource.value.kind === 'ready'
     && paperSource.value.key === paperSourceKey.value && paperSource.value.basis === training.diagnosis && paperSource.value.pending))
@@ -191,8 +197,17 @@ const selectedStudents = computed(() => {
       || a.student_code.localeCompare(b.student_code, 'zh-CN', { numeric: true }))
     .map(student => ({ id: student.student_id, name: student.student_name }))
 })
-function removeSelectedStudent(id: string) { selectedStudentIds.value = selectedStudentIds.value.filter(item => item !== id) }
-const classLabel = (name: string) => (/^\d+$/.test(name) ? `${name}班` : name)
+const previousStudents = ref<string[] | null>(null)
+function changeStudents(ids: string[]) {
+  previousStudents.value = adoptedGroup.value ? null : selectedStudentIds.value
+  selectedStudentIds.value = ids
+}
+function undoStudents() {
+  if (previousStudents.value) selectedStudentIds.value = previousStudents.value
+  previousStudents.value = null
+}
+watch([() => training.diagnosis, purpose, trainingMode], () => { previousStudents.value = null })
+function removeSelectedStudent(id: string) { changeStudents(selectedStudentIds.value.filter(item => item !== id)) }
 const paperSummary = computed(() => {
   const n = paperStudentCount.value
   const paperLabel = purpose.value === 'handout' ? '讲义' : '训练卷'
@@ -447,6 +462,10 @@ watch([freshDraftRequested, paperDiagnosis, paperSettingsValid, draftRequestStat
 }, { immediate: true, flush: 'post' })
 
 const paperBackTarget = computed(() => ({ name: 'training', query: { mode: 'setup' } }))
+function onDraftDismissed() {
+  groupMessage.value = '已放弃草稿，当前勾选和出卷设置已保留。'
+  void router.replace(paperBackTarget.value)
+}
 
 function onPaperStageChange(stage: 'diagnosis' | 'draft' | 'wps' | 'scan'): void {
   workflowStage.value = stage
@@ -506,7 +525,18 @@ watch(() => training.diagnosis, (diagnosis) => {
   }
 }, { immediate: true })
 
+const previousRange = ref<{ keys: string[]; targets: string[] } | null>(null)
+watch([() => curriculumScope.selectedVolumeId, () => training.diagnosis, trainingMode, purpose, teachingProgressChapterId], () => {
+  previousRange.value = null
+})
+function undoRange() {
+  if (!previousRange.value) return
+  selectedRangeKeys.value = previousRange.value.keys
+  selectedTargetKeys.value = previousRange.value.targets
+  previousRange.value = null
+}
 function setTrainingRanges(keys: string[]) {
+  previousRange.value = adoptedGroup.value ? null : { keys: [...selectedRangeKeys.value], targets: [...selectedTargetKeys.value] }
   selectedTargetKeys.value = []
   selectedRangeKeys.value = [...keys]
   rangeInitialized.value = true
@@ -655,22 +685,26 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 <template>
   <section ref="workspace" class="training-workspace knowledge-training-page" :class="{ 'is-setup': trainingMode !== 'paper' }" :style="{ '--training-page-header-height': `${pageHeaderHeight}px` }" aria-labelledby="training-title">
     <PageHeader :title="trainingPageTitle" title-id="training-title" class="knowledge-training-header" :class="{ 'training-draft-header': draftOpen }">
-      <template v-if="draftOpen" #back><BackButton :label="draftBack.label" :to="draftBack.to" /></template>
+      <template v-if="draftOpen || openingDraft" #back><BackButton :label="draftBack.label" :to="draftBack.to" /></template>
       <template #meta>
-        <span v-if="draftOpen && draftContext"><template v-if="draftWorkspace?.current === 'review'">{{ draftContext.purpose === 'handout' ? '讲义' : '训练卷' }} · </template>{{ draftContext.mode === 'individual' ? '一人一卷' : '多人同卷' }} · {{ draftContext.studentCount }} 名学生 · 每卷 {{ draftContext.questionCount }} 题 · 难度 ≤ {{ draftContext.difficultyMax }} 级 · 自动保存 V{{ draftWorkspace?.revision }}</span>
-        <template v-else><span>{{ curriculumScope.selectedVolume?.label ?? '未选择教学学期' }}</span><template v-if="trainingMode !== 'paper'"><span>本学期 {{ training.diagnosis?.exam_scope.sessions?.length ?? 0 }} 场考试 + 已发布训练</span><span v-if="training.diagnosis">{{ selectedClass ? classLabel(selectedClass) + ' · ' : '' }}{{ selectedStudentCount }} 名学生</span>
-          <AppHelpTooltip v-if="training.diagnosis?.warnings.length" :label="`数据说明（${training.diagnosis.warnings.length}）`"><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip></template>
-          <span v-else-if="training.diagnosis">{{ paperStudentCount }} 名学生</span></template>
+        <span v-if="draftOpen && draftContext" class="page-header__text"><template v-if="draftWorkspace?.current === 'review'">{{ draftContext.purpose === 'handout' ? '讲义' : '训练卷' }} · </template>{{ draftContext.mode === 'individual' ? '一人一卷' : '多人同卷' }} · {{ draftContext.studentCount }} 名学生 · 每卷 {{ draftContext.questionCount }} 题 · 难度 ≤ {{ draftContext.difficultyMax }} 级<template v-if="draftWorkspace"> · 草稿版本 V{{ draftWorkspace.revision }}</template></span>
+        <template v-else-if="curriculumScope.selectedVolume && training.diagnosis">
+          <template v-if="trainingMode !== 'paper'">
+            <span>{{ training.diagnosis.exam_scope.sessions?.length ?? 0 }} 场考试 + 已发布训练</span>
+            <span>{{ selectedClass ? classLabel(selectedClass) + ' · ' : '' }}{{ selectedStudentCount }} 名学生</span>
+            <AppHelpTooltip v-if="training.diagnosis.warnings.length" :label="`数据说明（${training.diagnosis.warnings.length}）`"><ul><li v-for="warning in training.diagnosis.warnings" :key="warning">{{ warning }}</li></ul></AppHelpTooltip>
+          </template>
+          <span v-else>{{ paperStudentCount }} 名学生</span>
+        </template>
       </template>
       <template v-if="!draftOpen" #navigation><KnowledgeTrainingTabs /></template>
       <template v-if="draftOpen && draftWorkspace" #actions><StepProgress :steps="draftWorkspace.steps" :current="draftWorkspace.current" aria-label="草稿步骤" @select="paperDraft?.selectWorkspaceStep($event)" /></template>
     </PageHeader>
 
     <FeedbackBanner
-      v-if="referenceState === 'error'"
+      v-if="referenceState === 'error' && trainingMode === 'paper'"
       tone="error"
-      title="学生名单暂时无法读取。请检查服务后重试；当前筛选没有被清空。"
-
+      title="学生名单读取失败，已保留筛选条件。" action-label="重新读取名单" @action="loadStudents"
     />
     <FeedbackBanner v-if="training.errorMessage" tone="error" :title="training.errorMessage" action-label="重试诊断" @action="analyze" />
     <FeedbackBanner v-if="groupMessage" tone="info" :title="groupMessage" />
@@ -679,10 +713,11 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       :action-label="sourceReading ? undefined : '更新学情'" @action="refreshTrainingData" />
 
     <section v-if="trainingMode !== 'paper'" class="practice-workspace">
-      <StatePanel v-if="!curriculumScope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
+      <SemesterPrompt v-if="!curriculumScope.selectedVolumeId" />
       <StatePanel v-else-if="referenceState === 'loading'" kind="loading" title="正在读取学生名单…" />
       <div v-else-if="referenceState === 'ready'" class="practice-layout">
-        <StudentPicker v-model="selectedStudentIds" :diagnosis="training.diagnosis" :roster="students" :classes="classes" :tiers="studentTiers"
+        <StudentPicker :model-value="selectedStudentIds" :can-undo="!!previousStudents" @update:model-value="changeStudents" @undo="undoStudents"
+          :diagnosis="training.diagnosis" :load-failed="training.analysisState === 'error'" :roster="students" :classes="classes" :tiers="studentTiers"
           :selected-class="selectedClass" :score-min="training.studentScope.scoreRateMin" :score-max="training.studentScope.scoreRateMax"
           @show-student="showStudent" @select-class="setScopeClass" @score-range="setScoreRange" @filtered="visibleStudentIds = $event">
           <template #mode>
@@ -702,38 +737,39 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
           <template #range>
             <label v-if="purpose !== 'wrong_book' && curriculumScope.selectedVolume" class="paper-caption">
               已学到
-              <select v-model="teachingProgressChapterId" class="app-input">
-                <option value="">按考试记录判断</option>
-                <option v-for="chapter in curriculumScope.selectedVolume.chapters" :key="chapter.id" :value="chapter.id">{{ chapter.label }}</option>
-              </select>
+              <TSelect v-select-input v-model="teachingProgressChapterId" class="app-select" aria-label="已学到" placeholder="按考试记录判断">
+                <TOption value="" label="按考试记录判断" />
+                <TOption v-for="chapter in curriculumScope.selectedVolume.chapters" :key="chapter.id" :value="chapter.id" :label="chapter.label" />
+              </TSelect>
             </label>
             <KnowledgeRangeList v-if="training.diagnosis" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"
               :student-ids="rangeBasisIds" :basis-selected="rangeBasisSelected" :purpose="purpose" :progress-id="learnedScope.progressId" :learned-keys="learnedScope.keys"
-              :target-names="targetNames" :target-label="targetLabel" :range-keys="selectedRangeKeys" @update:range-keys="setTrainingRanges" @clear-target="selectedTargetKeys = []" />
-            <StatePanel v-else :kind="training.analysisState === 'error' ? 'error' : 'loading'" title="正在汇总学生与知识点…" retry-label="重新加载" @retry="analyze" />
+              :target-names="targetNames" :target-label="targetLabel" :range-keys="selectedRangeKeys" :can-undo="!!previousRange"
+              @update:range-keys="setTrainingRanges" @clear-target="setTrainingRanges(selectedRangeKeys)" @undo="undoRange" />
+            <StatePanel v-else-if="training.analysisState === 'error'" compact kind="error" title="训练范围暂时无法读取" retry-label="重试诊断" @retry="analyze" />
+            <StatePanel v-else compact kind="loading" title="正在汇总学生与知识点…" />
           </template>
         </PaperSettingsPanel>
       </div>
-      <StatePanel v-else kind="empty" title="当前范围尚未汇总掌握度。">
-        <template #actions><AppButton @click="analyze">重新加载</AppButton></template>
-      </StatePanel>
+      <StatePanel v-else kind="error" title="学生名单读取失败，已保留筛选条件。" retry-label="重新读取名单" @retry="loadStudents" />
       <StudentQuickView v-if="training.diagnosis" v-model:open="quickOpen" :student="quickStudent" :diagnosis="training.diagnosis" @wrong-book="chooseWrongBook" />
     </section>
 
     <section v-else class="paper-workspace">
 
-      <StatePanel
-        v-if="!training.diagnosis && typeof route.query.draft !== 'string'"
-        kind="empty"
-        title="请先回到“出训练”勾选学生和章／节范围。"
-      />
+      <StatePanel v-if="!training.diagnosis && typeof route.query.draft !== 'string' && (referenceState === 'loading' || sourceReading)"
+        kind="loading" title="正在读取出卷依据…" />
+      <StatePanel v-else-if="!training.diagnosis && typeof route.query.draft !== 'string'"
+        kind="empty" title="请先勾选学生和训练范围">
+        <template #actions><AppButton variant="secondary" @click="router.push(paperBackTarget)">返回出训练</AppButton></template>
+      </StatePanel>
       <template v-else>
         <StatePanel v-if="paperSource.kind === 'loading'" kind="loading" compact title="正在读取完整出卷依据…" />
         <FeedbackBanner v-if="paperSourceError" tone="error" title="完整出卷依据暂时无法读取，已保留成员与出卷设置；已有草稿仍可恢复。" />
         <AppButton v-if="paperSource.kind === 'error'" @click="loadPaperDiagnosis()">重新加载出卷依据</AppButton>
         <div class="paper-console is-reviewing">
           <div class="paper-console__main">
-            <div v-if="!draftOpen" class="paper-review-bar">
+            <div v-if="!draftOpen && !openingDraft" class="paper-review-bar">
               <strong>{{ (draftContext?.mode ?? paperMode) === 'individual' ? '一人一卷' : '多人同卷' }}</strong>
               <span v-if="(draftContext?.mode ?? paperMode) === 'shared'">供 <b>{{ draftContext?.studentCount ?? paperStudentCount }}</b> 名学生共同练习</span>
               <span v-else>{{ draftContext?.studentCount ?? paperStudentCount }} 名学生</span>
@@ -747,7 +783,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
                 :loading-label="groupChecking ? '正在核对小组' : '正在生成并核对草稿'"
                 :title="publicationPending ? '请先更新学情' : undefined" @click="generatePaperDraft">生成 {{ expectedPaperCount }} 份草稿</AppButton>
             </div>
-            <p v-if="workflowStage === 'diagnosis' && !paperSettingsValid" class="paper-review-hint">
+            <p v-if="!openingDraft && workflowStage === 'diagnosis' && !paperSettingsValid" class="paper-review-hint">
               {{ paperMode === 'shared'
                 ? '多人同卷：请回到训练页选择学生和章节范围，或采用一个小组。'
                 : '一人一卷：请回到“出训练”勾选学生和章／节范围。' }}
@@ -757,6 +793,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               ref="paperDraft"
               :initial-draft-id="typeof route.query.draft === 'string' ? route.query.draft : undefined"
               :initial-focus="returnFocus"
+              :initial-step="route.query.step === 'review' || route.query.step === 'print' ? route.query.step : undefined"
               :skip-restore="freshDraftRequested"
               external-setup
               :diagnosis="paperDiagnosis"
@@ -785,6 +822,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
               @context-change="draftContext = $event"
               @workspace-change="draftWorkspace = $event"
               @focus-consumed="consumeReturnFocus"
+              @discarded="onDraftDismissed"
               @stage-change="onPaperStageChange"
               @state-change="draftRequestState = $event"
             />
@@ -819,16 +857,19 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
 .training-adopted-group{display:flex;justify-content:space-between;align-items:center;gap:var(--space-3);font-size:var(--font-size-dense);color:var(--color-text-secondary)}
 .training-data-note{font-size:var(--font-size-caption);color:var(--color-text-muted)}
 .training-updating{margin:0;padding:var(--space-2) var(--space-5);color:var(--color-text-muted);font-size:var(--font-size-caption)}
-.paper-console{padding:var(--space-5);min-width:0}
+.paper-console{
+  --draft-panel-height:max(430px, calc(100dvh - var(--training-page-header-height, var(--page-header-height)) - var(--page-inset-top) - var(--page-inset-bottom) - 2 * var(--space-5) - 2px));
+  padding:var(--space-5);
+  min-width:0
+}
 .paper-console__main{min-width:0;display:grid;gap:var(--space-3)}
 .paper-review-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-4);padding-bottom:var(--space-3);font-size:var(--font-size-dense);border-bottom:1px solid var(--color-border-subtle)}
 .paper-review-bar>span{color:var(--color-text-secondary)}
 .paper-review-bar__back{margin-left:auto;color:var(--color-accent);font-size:var(--font-size-dense);text-decoration:none}
 .paper-review-hint{margin:0;font-size:var(--font-size-dense);color:var(--color-warning)}
-.training-workspace :deep(.training-draft-header){gap:var(--space-3);padding-block:var(--space-3)}
-.training-workspace :deep(.training-draft-header .page-header__meta){overflow-wrap:anywhere}
+.training-workspace :deep(.training-draft-header){gap:var(--space-3)}
 .training-workspace :deep(.training-draft-header .page-header__lead){flex:1}
-@media(max-width:1100px){.training-workspace :deep(.training-draft-header .page-header__actions){width:100%;margin-inline-start:0;justify-content:flex-start;padding-block:var(--space-3)}}
+@media(max-width:900px){.training-workspace :deep(.training-draft-header .page-header__actions){width:100%;margin-inline-start:0;justify-content:flex-start}}
 @media(max-width:760px){.training-workspace :deep(.training-draft-header .step-progress__connector){flex-basis:10px;margin-inline:var(--space-1)}}
 
 .training-workspace :deep(.knowledge-training-tabs>span){display:none}

@@ -103,7 +103,7 @@ class DBManager:
         try:
             from path_manager import get_path_manager
             pm = get_path_manager()
-            if self.db_path.resolve() == pm.db_path.resolve():
+            if self.db_path == pm.db_path or self.db_path.resolve() == pm.db_path.resolve():
                 self.backup_dir = pm.backups_dir
             else:
                 self.backup_dir = self.db_path.parent / "backups"

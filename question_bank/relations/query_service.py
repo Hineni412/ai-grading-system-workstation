@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from integration.skill_graph_projection import (
-    build_question_tag_graph_evidence,
+    question_tag_evidence_page,
     build_question_tag_graph_nodes,
     build_question_tag_graph_rows,
 )
@@ -198,39 +198,13 @@ class CurrentKnowledgeGraphQueryService:
         if node is None:
             raise KeyError(key)
 
-        items: list[dict[str, Any]] = []
-        seen: set[tuple[object, ...]] = set()
-        for legacy_key in _profile_keys_for_target(profile, key, self.resolver):
-            for item in build_question_tag_graph_evidence(profile, legacy_key):
-                if exam_record is not None and (item["session_id"], item["question_id"]) != exam_record:
-                    continue
-                identity = (
-                    item.get("student_id"),
-                    item.get("session_id"),
-                    item.get("question_id"),
-                    item.get("bank_question_id"),
-                )
-                if identity in seen:
-                    continue
-                seen.add(identity)
-                items.append(
-                    {
-                        **item,
-                        "stable_key": key,
-                        "knowledge_key": key,
-                        "knowledge_label": node.display_name,
-                    }
-                )
-        items.sort(
-            key=lambda item: (
-                int(item.get("session_id") or 0),
-                int(item.get("student_id") or 0),
-                str(item.get("question_id") or ""),
-                int(item.get("bank_question_id") or 0),
-            )
+        items, total = question_tag_evidence_page(
+            profile, _profile_keys_for_target(profile, key, self.resolver),
+            exam_record=exam_record, offset=(normalized_page - 1) * normalized_page_size,
+            limit=normalized_page_size,
         )
-        total = len(items)
-        start = (normalized_page - 1) * normalized_page_size
+        for item in items:
+            item.update(stable_key=key, knowledge_key=key, knowledge_label=node.display_name)
         payload: dict[str, object] = {
             "response_schema_version": "knowledge-graph-evidence-current",
             "scope": dict(profile.get("scope") or {}),
@@ -243,7 +217,7 @@ class CurrentKnowledgeGraphQueryService:
             },
             "stable_key": key,
             "display_name": node.display_name,
-            "items": items[start : start + normalized_page_size],
+            "items": items,
             "total": total,
             "page": normalized_page,
             "page_size": normalized_page_size,
@@ -302,7 +276,8 @@ def _profile_keys_for_target(
     stable_key: str,
     resolver: CurrentKnowledgeResolver,
 ) -> tuple[str, ...]:
-    keys: list[str] = []
+    keys: dict[str, None] = {}
+    matches: dict[str, bool] = {}
     students = profile.get("students")
     if not isinstance(students, list):
         return ()
@@ -315,18 +290,17 @@ def _profile_keys_for_target(
         for weak_point in weak_points:
             if not isinstance(weak_point, Mapping):
                 continue
-            resolved = resolver.resolve(
-                weak_point.get("knowledge_point")
-                or weak_point.get("knowledge_key")
-            )
-            if stable_key not in {item.stable_key for item in resolved}:
+            label = str(weak_point.get("knowledge_point") or weak_point.get("knowledge_key") or "").strip()
+            if label not in matches:
+                matches[label] = any(item.stable_key == stable_key for item in resolver.resolve(label))
+            if not matches[label]:
                 continue
             legacy_key = str(
                 weak_point.get("knowledge_key")
                 or f"knowledge_point:{weak_point.get('knowledge_point') or ''}"
             ).strip()
-            if legacy_key and legacy_key not in keys:
-                keys.append(legacy_key)
+            if legacy_key:
+                keys[legacy_key] = None
     return tuple(keys)
 
 

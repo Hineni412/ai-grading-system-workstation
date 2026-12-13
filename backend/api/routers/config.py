@@ -883,6 +883,8 @@ def _request_identity(request: Any) -> dict[str, str]:
     payload = request.model_dump(exclude={"client_request_token"})
     if payload.get("reanalyze_duplicate_ids") is None:
         payload.pop("reanalyze_duplicate_ids", None)  # Keep earlier request tokens valid.
+    if payload.get("example_review_request_limit") == 0:
+        payload.pop("example_review_request_limit")
     if payload.get("retry_analysis_timeouts") is False:
         payload.pop("retry_analysis_timeouts")  # Preserve request identities created before timeout retries.
     if payload.get("retry_analysis_transient_errors") is False:
@@ -1232,6 +1234,8 @@ def _prepare_analysis_request(request, record, source_service, *, material_previ
 
 
 def _config_type_plan(*, request, session_id, source_service, db_path, data_root, prepared=None):
+    from backend.config_generation.example_review import review_candidates
+    from backend.score_import.context import is_import_session_data_root
     from backend.jobs.config_generation import preview_config_duplicate_reanalysis
     from question_bank.services.chapter_type_service import preview_chapter_type_plan
     if prepared is None:
@@ -1247,7 +1251,14 @@ def _config_type_plan(*, request, session_id, source_service, db_path, data_root
     plan = preview_chapter_type_plan(db_path=db_path, data_root=data_root,
         volume_id=str(request.curriculum_volume_id or ''), pending_question_count=count)
     from question_bank.services.repair_preview import intake_link_plan
+    review_limit = 0
+    if not is_import_session_data_root(data_root, session_id):
+        eligible = review_candidates(prepared.confirmed_blocks, prepared.question_images)
+        if request.regenerate_question_ids:
+            eligible.intersection_update(request.regenerate_question_ids)
+        review_limit = len(eligible)
     return {**plan, 'link_plan': intake_link_plan(count),
+            'example_review_request_limit': review_limit,
             'duplicate_reanalysis_question_ids': duplicate_ids,
             'analysis_request_estimate': count,
             'source_id': request.source_id, 'source_revision': request.source_revision}
@@ -1330,6 +1341,7 @@ def generate_session_config_from_source(
         except (TypeError, ValueError) as exc:
             raise ApiError(409, "duplicate_preview_changed", str(exc)) from None
         duplicate_ids = plan.pop("duplicate_reanalysis_question_ids")
+        plan.pop("example_review_request_limit")
         if request.reanalyze_duplicate_ids is not None and set(request.reanalyze_duplicate_ids) != set(duplicate_ids):
             raise ApiError(409, "duplicate_preview_changed", "待重新分析的同题范围已变化，请重新确认费用。")
         expected = {**plan, 'confirmed': True, 'request_limit': int(plan['planned_requests'])}
@@ -1392,6 +1404,7 @@ def generate_session_config_from_source(
         expected_question_count=request.expected_question_count,
         use_printed_scores=request.use_printed_scores,
         score_allocation_request_limit=request.score_allocation_request_limit,
+        example_review_request_limit=request.example_review_request_limit,
         decisions=[
             decision.model_dump(exclude_defaults=True)
             for decision in request.decisions

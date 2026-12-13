@@ -3,15 +3,37 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import TypeVar
 
 from backend.performance.metrics import instrument_sqlite_connection
 from backend.repositories.base import (
     ReadOnlyRepositoryError,
     RepositorySession,
+    RepositorySessionProvider,
     SQLiteConnectionFactory,
 )
+from integration.data_generation import live_results_token
+from integration.result_cache import ResultCache, get_or_compute_versioned
+
+_READS = ResultCache(192, max_bytes=8 * 1024 * 1024)
+_Read = TypeVar("_Read")
+
+
+def cached_grading_read(
+    provider: RepositorySessionProvider, key: tuple, compute: Callable[[], _Read],
+) -> _Read:
+    """Only for reads fully covered by the grading results version.
+
+    Borrowed connections may see a different snapshot or uncommitted edits.
+    Never satisfy those reads with a live value, or publish their data here.
+    """
+    if not isinstance(provider, SQLiteConnectionFactory):
+        return compute()
+    return get_or_compute_versioned(
+        _READS, (str(provider.database), *key), lambda: live_results_token(provider.database), compute,
+    )
 
 
 class InstrumentedSQLiteConnectionFactory(SQLiteConnectionFactory):

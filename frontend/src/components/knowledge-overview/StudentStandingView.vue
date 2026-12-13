@@ -26,6 +26,8 @@ import { standingSparkline, type StandingChartPoint } from './standing-chart'
 import { summarizeStandingRoster } from './standing-roster-summary'
 import { saveEvidenceScope, semesterEvidenceQuery } from '../../features/evidence-scope/session'
 import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
+import { moveInList } from '../../features/training/list-navigation'
+import { formatClassName } from '../../utils/class-label'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 import StudentSearchInput from '../students/StudentSearchInput.vue'
@@ -61,6 +63,7 @@ const workspace = useTemplateRef<HTMLDivElement>('standingWorkspace')
 const detailOpen = ref(false)
 const detailStudent = ref<TrainingOverviewStudent | null>(null)
 const detailTarget = ref('')
+const detailTargetLabel = ref('')
 
 const sessions = computed(() => {
   const names = new Map((props.overview.exam_scope.sessions ?? [])
@@ -219,9 +222,27 @@ const rowItems = computed(() => {
   return items
 })
 
-function toggle(set: Set<string>, key: string) {
-  if (set.has(key)) set.delete(key)
-  else set.add(key)
+const hasFilters = computed(() => Boolean(search.value.text || search.value.studentId || tierFilter.value.size || conds.value.size))
+function clearFilters() {
+  search.value = emptyStudentSearch
+  tierFilter.value = new Set()
+  conds.value = new Set()
+}
+const previousSelection = ref<Set<string> | null>(null)
+const checkedInView = computed(() => filtered.value.filter(s => checked.value.has(s.student_id)).length)
+function setChecked(ids: Set<string>) {
+  previousSelection.value = checked.value
+  checked.value = ids
+}
+function toggleStudentCheck(id: string) {
+  const next = new Set(checked.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  setChecked(next)
+}
+function undoSelection() {
+  if (previousSelection.value) checked.value = previousSelection.value
+  previousSelection.value = null
 }
 
 function studentButton(id: string) {
@@ -272,12 +293,17 @@ function openTarget(student: TrainingOverviewStudent, node: TrainingOverviewNode
   }
   detailStudent.value = student
   detailTarget.value = node.knowledge_key
+  detailTargetLabel.value = node.display_name
   detailOpen.value = true
 }
-function selectAllFiltered() {
+function toggleFiltered() {
   const next = new Set(checked.value)
-  for (const s of filtered.value) next.add(s.student_id)
-  checked.value = next
+  const allChecked = checkedInView.value === filtered.value.length
+  for (const { student_id: id } of filtered.value) {
+    if (allChecked) next.delete(id)
+    else next.add(id)
+  }
+  setChecked(next)
 }
 function trainSelected() {
   const ids = [...checked.value]
@@ -287,8 +313,10 @@ function trainSelected() {
   void router.push({ name: 'training', query: { mode: 'setup' } })
 }
 
-watch(() => store.scopeSelection, () => {
+watch([() => store.scopeSelection, () => curriculum.selectedVolumeId], () => {
   checked.value = new Set()
+  previousSelection.value = null
+  selectedId.value = null
 })
 watch(() => route.query.student, (id) => {
   if (typeof id !== 'string' || !id) return
@@ -328,10 +356,13 @@ watch(() => route.query.student, (id) => {
 
     <div ref="standingWorkspace" class="standing-workspace">
       <div class="standing-list">
-        <div ref="standingTableCard" class="card standing-table-card">
+        <div ref="standingTableCard" class="card standing-table-card"
+          @keydown="moveInList($event, '[data-standing-student]')" @keydown.esc="selectedStudent && closeStudent()">
           <table class="standing-table">
             <thead><tr>
-              <th aria-label="选择学生"></th><th>学生</th><th>班</th><th>档次</th>
+              <th aria-label="选择学生"><TCheckbox aria-label="全选当前筛选结果" :disabled="!rows.length"
+                :checked="rows.length > 0 && checkedInView === rows.length" :indeterminate="checkedInView > 0 && checkedInView < rows.length"
+                @change="toggleFiltered" /></th><th>学生</th><th>班级</th><th>档次</th>
               <th class="is-sortable" :aria-sort="sortOrder('avg')">
                 <AppButton variant="ghost" size="small" aria-label="按位置排序" @click="toggleSort('avg')">位置<span v-if="sortKey === 'avg'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
               </th>
@@ -347,15 +378,22 @@ watch(() => route.query.student, (id) => {
               </th>
             </tr></thead>
             <tbody>
-              <tr v-if="!rows.length"><td colspan="9"><StatePanel kind="empty" compact title="当前筛选条件下没有匹配的学生。" /></td></tr>
+              <tr v-if="!rows.length"><td colspan="9">
+                <StatePanel kind="empty" compact :title="hasFilters ? '没有符合筛选条件的学生' : '当前班级范围内没有学生'">
+                  <template v-if="hasFilters" #actions>
+                    <AppButton size="small" variant="secondary" @click="clearFilters">清除档次、条件和搜索</AppButton>
+                  </template>
+                </StatePanel>
+              </td></tr>
               <template v-for="item in rowItems" :key="item.type === 'divider' ? 'd-' + item.label : item.student.student_id">
                 <tr v-if="item.type === 'divider'" class="standing-divider"><td colspan="9">{{ item.label }}</td></tr>
                 <tr v-else class="standing-row" :class="{ 'is-open': selectedId === item.student.student_id, 'is-checked': checked.has(item.student.student_id) }"
                   @click="toggleStudent(item.student.student_id)">
-                  <td @click.stop><TCheckbox :checked="checked.has(item.student.student_id)" :aria-label="`选择 ${item.student.student_name}`" @change="toggle(checked, item.student.student_id)" /></td>
+                  <td @click.stop><TCheckbox :checked="checked.has(item.student.student_id)" :aria-label="`选择 ${item.student.student_name}`" @change="toggleStudentCheck(item.student.student_id)" /></td>
                   <td class="standing-name">
                     <AppButton variant="ghost" size="small" class="standing-student-toggle"
                       :data-standing-student="item.student.student_id"
+                      title="上下键切换学生，Esc 关闭档案"
                       :aria-label="`${selectedId === item.student.student_id ? '关闭' : '查看'}${item.student.student_name}的学情档案`"
                       :aria-expanded="selectedId === item.student.student_id"
                       :aria-controls="selectedId === item.student.student_id ? 'standing-student-inspector' : undefined"
@@ -364,7 +402,7 @@ watch(() => route.query.student, (id) => {
                       <span class="standing-student-identity"><strong>{{ item.student.student_name }}</strong><small>{{ item.student.student_code }}</small></span>
                     </AppButton>
                   </td>
-                  <td>{{ item.student.class_id ? (/^\d+$/.test(item.student.class_id) ? `${item.student.class_id}\u00a0班` : item.student.class_id) : '—' }}</td>
+                  <td>{{ formatClassName(item.student.class_id) }}</td>
                   <td><span v-if="item.standing?.tier" class="standing-tier" :class="`is-${item.standing.tier}`">{{ TIER_META[item.standing.tier].label }}</span>
                     <span v-else class="standing-tier is-none">场次不足</span></td>
                   <td class="standing-pos">
@@ -401,11 +439,12 @@ watch(() => route.query.student, (id) => {
             </tbody>
           </table>
         </div>
-        <div v-if="checked.size" class="standing-select-bar">
-          <span>已选 {{ checked.size }} 人</span>
-          <AppButton variant="ghost" size="small" @click="selectAllFiltered">全选当前筛选结果</AppButton>
-          <AppButton variant="primary" @click="trainSelected">给这些学生出训练</AppButton>
-          <AppButton variant="ghost" size="small" @click="checked = new Set()">清空</AppButton>
+        <div class="standing-select-bar">
+          <span role="status" v-if="checked.size">已选 {{ checked.size }} 人<template v-if="checked.size > checkedInView"> · {{ checked.size - checkedInView }} 人不在筛选结果中</template></span>
+          <span v-else>勾选学生可出训练</span>
+          <AppButton variant="ghost" size="small" :disabled="!checked.size" @click="setChecked(new Set())">清空勾选</AppButton>
+          <AppButton variant="ghost" size="small" :disabled="!previousSelection" @click="undoSelection">撤销</AppButton>
+          <AppButton size="small" variant="primary" :disabled="!checked.size" @click="trainSelected">给这些学生出训练</AppButton>
         </div>
       </div>
       <StudentStandingInspector
@@ -425,7 +464,7 @@ watch(() => route.query.student, (id) => {
       <StudentStandingSummary v-else :summary="rosterSummary" :target-label="targetLabel" :exam-scope="examWindowLabel" />
     </div>
 
-    <StudentQuickView v-model:open="detailOpen" :student="detailStudent" :initial-target="detailTarget" />
+    <StudentQuickView v-model:open="detailOpen" :student="detailStudent" :initial-target="detailTarget" :initial-label="detailTargetLabel" />
   </div>
 </template>
 

@@ -1221,12 +1221,16 @@ def _score_policy_warnings(payload: dict[str, Any]) -> list[ConfigEditorIssue]:
     for question in questions:
         qid = str(question.get("question_id"))
         score = _number(question.get("max_score"), 0.0)
-        if score > MAX_QUESTION_SCORE:
-            warn("manual_question_score", f"{qid} 共 {score:g} 分，超过自动配分的单题 {MAX_QUESTION_SCORE} 分上限")
+        parts = _dict_list(question.get("parts"))
+        if any(_number(p.get("part_score"), 0) > MAX_QUESTION_SCORE for p in parts):
+            warn("manual_question_score", f"{qid} 有单个作答任务超过 {MAX_QUESTION_SCORE} 分，请核对")
         qtype = str(question.get("question_type"))
-        if qtype in _OBJECTIVE_TYPES:
-            objective_scores.setdefault(qtype, set()).add(score)
-        steps = [step for part in _dict_list(question.get("parts")) for step in _dict_list(part.get("steps"))]
+        if qtype in _OBJECTIVE_TYPES or qtype == "multi_choice":
+            group = f"{qtype}/{len(parts)}" if qtype == "fill_blank" else qtype
+            objective_scores.setdefault(group, set()).add(score)
+        steps = [step for part in parts for step in _dict_list(part.get("steps"))]
+        if len(steps) >= 10 and all(step.get("step_score") == 1 for step in steps):
+            warn("manual_step_floor", f"{qid} 的 {len(steps)} 个评分点各占 1 分，请核对是否拆得过细")
         if any((value := _number(step.get("step_score"), 0.0)) < 0 or not value.is_integer() for step in steps):
             warn("manual_step_score", f"{qid} 含小数或负数分值，超出自动配分的非负整数规则")
     if any(len(scores) > 1 for scores in objective_scores.values()):

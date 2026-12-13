@@ -13,6 +13,7 @@ const props = defineProps<{
   sourceReady: boolean
   generationSubmitted: boolean
   editorReady: boolean
+  editorDirty?: boolean
   scoringDraft?: boolean
   templatePresent?: boolean
   templateReady?: boolean
@@ -50,15 +51,16 @@ const steps = computed<StepProgressStep[]>(() => {
     },
     {
       id: 'editor', label: props.importSession ? '核对保存状态' : '本场赋分',
-      status: props.scoringDraft ? 'in_progress' : props.editorReady ? 'done' : 'todo',
+      status: props.scoringDraft || props.editorDirty || props.pendingEditorSave ? 'in_progress' : props.editorReady ? 'done' : 'todo',
       available: props.editorReady || props.pendingEditorSave === true,
-      hint: props.scoringDraft ? '可编辑草稿' : props.importSession ? '保存状态待确认' : props.editorReady ? '可检查分值' : '待入库成功',
+      hint: props.pendingEditorSave ? '保存结果待核对' : props.editorDirty ? '有未保存修改'
+        : props.scoringDraft ? '可编辑草稿' : props.editorReady ? '可检查分值' : '待入库成功',
     },
   ]
   if (props.importSession) {
     shared.push({
       id: 'import', label: '导入成绩',
-      status: props.importDone ? 'done' : props.editorReady ? 'todo' : 'todo',
+      status: props.importDone ? 'done' : 'todo',
       available: props.editorReady && !props.editorNextBlocked,
       hint: props.importDone ? '已导入'
         : props.editorReady ? '可开始' : '待分析入库完成',

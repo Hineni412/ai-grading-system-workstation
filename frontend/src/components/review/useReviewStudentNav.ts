@@ -10,7 +10,6 @@ import { useResultsCenterStore } from '../../stores/results-center'
 import { useReviewQueueStore } from '../../stores/review-queue'
 import { useSessionStore } from '../../stores/session'
 import { entryQuery, positiveIntegerQuery } from './review-route'
-import { isSpotCheckScope } from './spot-check'
 import type { StudentStripEntry } from './ReviewStudentStrip.vue'
 
 export interface StudentNavTarget {
@@ -162,8 +161,9 @@ export function useReviewStudentNav(options: {
 
   const studentSearchOptions = computed<ScanStudentMatchOption[]>(() => {
     const data = resultsStore.results
-    const students = isSpotCheckScope(reviewStore.scope) ? reviewStore.searchStudents
-      : data?.session_id === sessionStore.selectedSessionId ? data.students : []
+    // 批量入口只能跳到当前筛选内的答卷。成绩明细入口沿用原有的学生名单。
+    const students = entryQuery(route.query) === 'results' && data?.session_id === sessionStore.selectedSessionId
+      ? data.students : reviewStore.filteredItems
     return students.map((student) => ({
       id: student.student_id,
       name: student.student_name,
@@ -182,10 +182,7 @@ export function useReviewStudentNav(options: {
     studentSearchNotice.value = ''
     if (studentId === undefined) return
     const questionId = reviewStore.selectedQuestionId
-    const data = resultsStore.results
-    const item = isSpotCheckScope(reviewStore.scope)
-      ? reviewStore.searchStudents.find(entry => entry.student_id === studentId)
-      : data?.students.find(entry => entry.student_id === studentId)?.items.find(entry => entry.question_id === questionId)
+    const item = reviewStore.filteredItems.find(entry => entry.student_id === studentId && entry.question_id === questionId)
     if (!item) {
       studentSearchNotice.value = '该生本题无作答记录'
       return

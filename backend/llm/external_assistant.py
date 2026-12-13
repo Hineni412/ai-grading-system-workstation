@@ -96,11 +96,21 @@ class AssistantTasks:
         write_json_atomic(self._state_path(task_id), {**state, "prompt_file": "prompt.json"})
 
     def read(self, task_id: str) -> dict:
-        path = self._state_path(task_id)
-        try:
-            state = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError as exc:
-            raise AssistantTaskError("任务不存在") from exc
+        # On Windows the CLI can briefly deny opens while replacing state.json.
+        # Retry only this read, never the task or a model request. Recheck the
+        # controlled directory after each delay and close before decoding.
+        for attempt in range(4):
+            try:
+                path = self._state_path(task_id)
+                raw = path.read_bytes()
+                break
+            except FileNotFoundError as exc:
+                raise AssistantTaskError("任务不存在") from exc
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.005 * (2 ** attempt))
+        state = json.loads(raw.decode("utf-8"))
         prompt_path = path.with_name("prompt.json")
         ensure_controlled_path(prompt_path, self.root)
         state["prompt_file"] = str(prompt_path.resolve())

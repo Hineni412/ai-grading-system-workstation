@@ -3,9 +3,11 @@ import { BookOpen } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, shallowRef, useSlots, watch } from 'vue'
 import type { QuestionBankRichBlock, QuestionSolutionEvidenceResponse } from '../../api/question-bank'
 import AppDialog from '../design-system/AppDialog.vue'
+import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
+import { moveChoice } from './question-navigation'
 
 interface PreviewQuestion {
   question_text?: string | null
@@ -105,7 +107,7 @@ defineExpose({ show })
   <AppDialog v-if="present" :open="open" :title="title" width="wide" class="question-answer-dialog"
     @keydown.stop @keydown.esc.prevent="open = false" @update:open="open = $event" @close-auto-focus="restoreFocus">
     <template v-if="hasStem" #header-extra>
-      <div class="app-segmented" role="group" aria-label="预览内容">
+      <div class="app-segmented" role="group" aria-label="预览内容" @keydown="moveChoice($event, 'horizontal')">
         <button type="button" :aria-pressed="part === 'answer'" @click="part = 'answer'">答案与解析</button>
         <button type="button" :aria-pressed="part === 'stem'" @click="part = 'stem'">{{ stemLabel }}</button>
       </div>
@@ -117,7 +119,10 @@ defineExpose({ show })
         <p v-if="referenceAnswer" class="qb-help">原卷未附独立答案，以下显示已保存判定资料中的参考答案。</p>
         <slot name="notice" />
         <slot>
-          <QuestionContentRenderer :blocks="answerBlocks" :fallback="answerText || referenceAnswer"
+          <StatePanel v-if="!answerBlocks?.length && !answerText && !referenceAnswer" compact kind="empty" title="暂未录入答案或解析">
+            <template v-if="hasStem" #actions><AppButton size="small" variant="secondary" @click="part = 'stem'">查看{{ stemLabel }}</AppButton></template>
+          </StatePanel>
+          <QuestionContentRenderer v-else :blocks="answerBlocks" :fallback="answerText || referenceAnswer"
             empty-label="暂未录入答案或解析" image-alt="答案配图" typeset-text />
         </slot>
       </template>

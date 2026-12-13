@@ -6,6 +6,7 @@ import { Pin, PinOff, Search } from '@lucide/vue'
 import brandMarkUrl from '../../assets/brand-mark.svg'
 import { gradingRunRouteDefinition, navigationGroups, scoreImportRouteDefinition, settingsNavigationItems, type WorkspaceRouteDefinition } from '../../navigation'
 import { useSessionStore } from '../../stores/session'
+import { moveNavigationFocus } from '../../lib/navigation-focus'
 import AppIcon from './AppIcon.vue'
 import ExamContextSwitcher from './ExamContextSwitcher.vue'
 import { resolveNavigationTarget } from './navigation-target'
@@ -53,15 +54,17 @@ function completeNavigation(): void {
 <template>
   <aside id="application-sidebar" class="app-sidebar app-sidebar--tdesign" :class="{ 'is-open': open }" :aria-hidden="open ? undefined : 'true'" :inert="open ? undefined : true" aria-label="应用导航"
     @pointerenter="hovered = $event.pointerType !== 'touch'" @pointerleave="hovered = false" @pointerdown="keyboardFocused = false" @focusin="onFocusIn" @focusout="onFocusOut">
-    <RouterLink class="app-sidebar__brand" to="/workbench" aria-label="阅知首页" @click="completeNavigation">
+    <RouterLink class="app-sidebar__brand" to="/workbench" aria-label="阅知首页" title="工作台" @click="completeNavigation">
       <span class="app-sidebar__brand-mark" aria-hidden="true"><img :src="brandMarkUrl" alt="" width="34" height="34" /></span>
       <span class="app-sidebar__brand-copy"><strong>阅知</strong><small>阅卷与教学</small></span>
     </RouterLink>
     <ExamContextSwitcher :mode="mode" @navigate="completeNavigation" @open-change="contextOpen = $event" />
-    <Button type="button" theme="default" variant="text" class="app-sidebar__link app-sidebar__command" aria-label="快速跳转（Ctrl+K）" title="快速跳转（Ctrl+K）" @click="emit('openPalette')">
-      <template #icon><Search :size="18" :stroke-width="1.8" aria-hidden="true" /></template><span>快速跳转</span>
+    <Button type="button" theme="default" variant="text" class="app-sidebar__link app-sidebar__command" aria-label="快速跳转（Ctrl+K）" aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" title="快速跳转（Ctrl+K）" @click="emit('openPalette')">
+      <template #icon><Search :size="18" :stroke-width="1.8" aria-hidden="true" /></template>
+      <span>快速跳转</span><kbd aria-hidden="true">Ctrl K</kbd>
     </Button>
-    <nav class="app-sidebar__navigation" data-testid="app-navigation" aria-label="主要导航">
+    <nav class="app-sidebar__navigation" data-testid="app-navigation" aria-label="主要导航"
+      @keydown="moveNavigationFocus($event, '.app-sidebar__route-link', { vertical: true })">
       <Menu :value="activeKey" :width="['100%', '100%']">
         <MenuGroup v-for="group in visibleGroups" :key="group.id" :title="group.label">
           <MenuItem v-for="item in group.items" :key="item.id" :value="item.id">

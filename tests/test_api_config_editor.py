@@ -405,14 +405,37 @@ def _check_pdf_answer_marker_after_page_break():
         assert any("疑似第 2 题" in issue for issue in layout["issues"]) == competing_marker
 
 
-def _check_pdf_calculation_grid():
-    import fitz
+def _check_pdf_calculation_grid(tmp_path):
+    from io import BytesIO
 
+    import fitz
+    from docx import Document
+
+    from backend.answer_regions.answer_region_auto_proposal import propose_answer_regions
+    from backend.answer_regions.answer_region_models import load_question_binding_catalog
+    from backend.config_generation.printed_score_marks import read_printed_scores
     from backend.config_workspace.sources import _paired_pdf_answers
+    from backend.media.annotation_renderer import _resolve_score_box_anchors
+    from backend.reporting.original_paper_exporter import detect_printed_question_anchors
+    from backend.document_parsing.docx import parse_docx_question_blocks
     from backend.document_parsing.pdf_material import read_pdf_material
+    from backend.document_parsing.question_blocks import printed_paper_question_count, printed_question_scores
     from backend.document_parsing.rubric_auto_cropper import (
         extract_pdf_question_images, locate_pdf_question_regions, parse_pdf_question_blocks,
     )
+
+    word = Document()
+    for line in ("一、算一算（共3小题，每小题3分）", "（1）x+y    （2）x-y", "2.25z", "（3）xy",
+                 "二、解答题（共2题）", "1. Explain", "2. Check"):
+        word.add_paragraph(line)
+    data = BytesIO()
+    word.save(data)
+    parts = parse_docx_question_blocks(data.getvalue(), temporary_root=tmp_path, preserve_preview_xml=True)
+    assert printed_paper_question_count("\n".join(p.text for p in word.paragraphs)) == 3
+    assert [p["question_id"] for p in parts] == ["Q1", "Q2", "Q3"]
+    assert printed_question_scores(parts) == {"Q1": 9}
+    assert "2.25z" in parts[0]["question_text"] and "（3）xy" in parts[0]["question_text"]
+    assert parts[1]["question_text"] == "Explain" and parts[2]["question_text"] == "Check"
 
     with fitz.open() as pdf:
         page = pdf.new_page()
@@ -424,6 +447,7 @@ def _check_pdf_calculation_grid():
             page.insert_text((40, y), row)
             for n in numbers:
                 page.insert_text((62 + (n - first) * 167, y + 20), f"x - y = {40+n}")
+        page.insert_text((40, 317), "1.25z")
         page.insert_text((40, 387), "二、解答题", fontname="china-s")
         page.insert_text((40, 426), "1. Solve these equations.")
         page.insert_text((55, 456), "(1) Find x.")
@@ -433,15 +457,9 @@ def _check_pdf_calculation_grid():
 
         regions = locate_pdf_question_regions(pdf)
         blocks = parse_pdf_question_blocks(regions, source_only=True)
-        assert [block["question_id"] for block in blocks] == [f"Q{n}" for n in range(1, 11)]
+        assert [block["question_id"] for block in blocks] == ["Q1", "Q2", "Q3"]
         assert not regions["issues"]
-        for n, block in enumerate(blocks[:8], 1):
-            assert f"x + y = {20+n}" in block["question_text"]
-            assert f"x - y = {40+n}" in block["question_text"]
-            assert block["question_text"].count("x + y") == 1
-            assert block["question_text"].count("x - y") == 1
-            assert block["section_item_points"] == "4"
-        assert "(1) Find x." in blocks[8]["question_text"]
+        assert "(1) Find x." in blocks[1]["question_text"]
         assert regions["body_bounds"][0][3] < 780
         positions = {}
         assets = extract_pdf_question_images(pdf, blocks, question_regions=regions, crop_positions=positions)
@@ -450,8 +468,62 @@ def _check_pdf_calculation_grid():
         for block in blocks:
             block["pdf_regions"] = positions[block["question_id"]]
         read_pdf_material(pdf, blocks, "question", lambda *_: "test-image")
-        assert blocks[0]["question_text"].startswith("（4分）")
-        assert blocks[8]["question_text"].startswith("Solve these equations.")
+        assert printed_question_scores(blocks) == {"Q1": 32}
+        total, scores = read_printed_scores(blocks[0])
+        assert total == 32 and {n: p.total for n, p in scores.items()} == {n: 4 for n in range(1, 9)}
+        parts = re.split(r"[（(]\s*\d+\s*[）)]", blocks[0]["question_text"])[1:]
+        assert len(parts) == 8
+        assert "1.25z" in parts[6]
+        for n, part in enumerate(parts, 1):
+            assert f"x + y = {20+n}" in part and f"x - y = {40+n}" in part
+            assert part.count("x + y") == part.count("x - y") == 1
+        assert blocks[1]["question_text"].startswith("Solve these equations.")
+        assert blocks[2]["question_text"].startswith("Explain your answer.")
+
+        # A confirmed parent with eight scored parts gets one box. The printed
+        # 1 below it must be bound to the next parent, even across a page break.
+        rubric_path = tmp_path / "grouped-rubric.json"
+        rubric_path.write_text(json.dumps({"questions": [
+            {"question_id": "Q1", "parts": [{"part_id": f"Q1(P{n})"} for n in range(1, 9)]},
+            {"question_id": "Q2"}, {"question_id": "Q3"},
+        ]}), encoding="utf-8")
+        catalog = load_question_binding_catalog(rubric_path)
+        images = {side: tmp_path / f"grouped-{side}.png" for side in ("front", "back")}
+        page.get_pixmap().save(images["front"])
+        pdf.new_page(width=560, height=820).get_pixmap().save(images["back"])
+
+        def line(x, y, text):
+            return ([[x, y], [x+90, y], [x+90, y+14], [x, y+14]], text, .99)
+
+        front = [line(80, 18, "班级"), line(240, 18, "姓名"), line(40, 65, "一．计算题"),
+                 *(line(40+n%3*167, 102+n//3*84, f"（{n+1}）x+y") for n in range(8)),
+                 line(40, 317, "1.25z"), line(40, 387, "二、解答题"), line(40, 426, "1．Solve"),
+                 line(55, 456, "(1) Find x.")]
+        back = [line(40, 54, "2. Explain")]
+
+        def ocr(image):
+            if image.shape[1] < 500:
+                return []
+            return front if image.shape[1] == 595 else back
+
+        proposal = propose_answer_regions(images, catalog, ocr_engine=ocr)
+        assert proposal["missing_question_ids"] == []
+        boxes = {r["mapped_question_id"]: r for r in proposal["regions"]}
+        assert boxes["Q1"]["y"] < 102 < 270 < boxes["Q1"]["y"] + boxes["Q1"]["h"]
+        assert 300 < boxes["Q2"]["y"] < 426 and boxes["Q2"]["page"] == "front"
+        assert boxes["Q3"]["page"] == "back"
+        awarded = {qid: {"score_awarded": 3} for qid in ("Q1", "Q2", "Q3")}
+        anchors = detect_printed_question_anchors(images, list(awarded), ocr_engine=ocr)
+        marks = _resolve_score_box_anchors(proposal["regions"], awarded, anchors)
+        assert marks["Q1"]["y"] < 102 and marks["Q2"]["y"] > 300 and marks["Q3"]["page"] == "back"
+
+        front[2:12] = [line(40, 65, "一、计算题"), line(40, 112, "1. Calculate"),
+                       line(40, 169, "（1）x+y"), line(40, 242, "（2）x-y")]
+        front[-2] = line(40, 426, "2. Solve")
+        back[0] = line(40, 54, "3. Explain")
+        numbered = propose_answer_regions(images, catalog, ocr_engine=ocr)
+        assert not numbered["missing_question_ids"]
+        assert [r["mapped_question_id"] for r in numbered["regions"]] == ["__student_name__", "Q1", "Q2", "Q3"]
 
         with fitz.open() as key:
             key.new_page().insert_text((40, 75), "1. Existing answer")
@@ -571,22 +643,24 @@ def _check_whole_paper_receipt_numbering(client, session_id, monkeypatch):
         pending = client.post(endpoint, content=paper, headers=headers)
         assert pending.status_code == 422
         assert pending.json()["error"]["details"]["reason"] == "whole_paper_question_count"
-        wrong = client.post(endpoint, content=paper, headers={**receive, "x-source-read-question-count": "3"})
+        wrong = client.post(endpoint, content=paper, headers={**receive, "x-source-read-question-count": "4"})
         assert wrong.status_code == 422 and wrong.json()["error"]["details"]["reason"] == "whole_paper_question_count"
         assert client.get(endpoint + "/active").status_code == previous.status_code
         if previous.is_success:
             assert client.get(endpoint + "/active").json() == previous.json()
-        adopted = client.post(endpoint, content=paper, headers={**receive, "x-source-read-question-count": "4"})
+        adopted = client.post(endpoint, content=paper, headers={**receive, "x-source-read-question-count": "3"})
         assert adopted.status_code == 201, adopted.text
         source = adopted.json()
         assert source["read_method"] == "whole_paper"
-        assert [q["question_id"] for q in source["questions"]] == ["Q1", "Q2", "Q3", "Q4"]
+        assert [q["question_id"] for q in source["questions"]] == ["Q1", "Q2", "Q3"]
         material = client.post(base + "/generation-preview?include_material=true", json={
             "source_id": source["source_id"], "source_revision": source["source_revision"],
-            "expected_question_count": 4,
+            "expected_question_count": 3,
         })
         assert material.status_code == 200, material.text
-        question = material.json()["materials"]["Q3"]["question_text"]
+        first = material.json()["materials"]["Q1"]["question_text"]
+        assert "（1）" in first and "（2）" in first and "p+q=8" in first and "p-q=2" in first
+        question = material.json()["materials"]["Q2"]["question_text"]
         assert "求出 p" in question and "$|p|$ | 4" in question
         assert calls == [headers["x-source-read-token"]]
 
@@ -707,7 +781,7 @@ def _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path):
     assert prepared.status_code == 200 and prepared.json()["materials"]["Q1"]["question_assets"] == []
 
 
-def _check_subpart_material(client, session_id, monkeypatch):
+def _check_subpart_material(client, session_id, monkeypatch, tmp_path):
     from io import BytesIO
     import re
     from types import SimpleNamespace
@@ -829,7 +903,7 @@ def _check_subpart_material(client, session_id, monkeypatch):
         assert any(r-b > 80 for r, g, b in pixels) and any(b-r > 80 for r, g, b in pixels)
 
     _check_pdf_answer_marker_after_page_break()
-    _check_pdf_calculation_grid()
+    _check_pdf_calculation_grid(tmp_path)
     _check_pdf_native_equation_system()
     _check_pdf_shared_stem_table()
     _check_scored_formula_order(client, session_id, monkeypatch)
@@ -1554,6 +1628,7 @@ def _write_config(tmp_path: Path, db: DBManager, payload: dict | None = None) ->
 def _check_exam_score_allocation_modes():
     from backend.config_generation.compat import allocate_grading_config_scores
     from backend.config_generation.exam_score_allocation import allocate_exam_scores
+    from backend.config_generation.exam_workload import Workload
     from backend.config_generation.score_policy import apply_integer_question_score
 
     def part(label):
@@ -1607,16 +1682,89 @@ def _check_exam_score_allocation_modes():
         return {n: 6 if n % 2 else 4 for n in range(1, 21)}
 
     allocate_exam_scores(automatic, blocks, request_scores=proposal)
-    assert len(calls) == 1 and automatic["rubric"]["total_score"] == 100
-    assert step_scores(automatic) == [[6, 4]] * 10
+    assert not calls and automatic["rubric"]["total_score"] == 100
+    assert step_scores(automatic) == [[5, 5]] * 10
+    # A section may be read as one parent or as separate exercises.
+    section = {"rubric": {"questions": [question(1, *(part(i) for i in range(1, 7))),
+                                       *(question(i, part(1)) for i in range(2, 6))]}}
+    sources = [{"question_id": "Q1", "question_text": "计算（每小题3分，共18分）\n" +
+                "\n".join(f"（{i}）化简。" for i in range(1, 7))}]
+    sources.extend({"question_id": f"Q{i}", "question_text": f"（{mark}分）求值。"}
+                   for i, mark in enumerate((4, 5, 5, 8), 2))
+    allocate_exam_scores(section, sources, request_scores=proposal)
+    unit_totals = [sum(pair) for pair in step_scores(section)]
+    assert not calls and sum(unit_totals) == 100
+    assert len(set(unit_totals[:6])) == 1
+    assert unit_totals[0] < unit_totals[6] < unit_totals[7] == unit_totals[8] < unit_totals[9]
+    assert all(value > 0 and float(value).is_integer() for pair in step_scores(section) for value in pair)
+    separate = [{"question_id": f"Q{i}", "question_text": f"（{mark}分）化简。"}
+                for i, mark in enumerate([3] * 6 + [4, 5, 5, 8], 1)]
+    allocate_exam_scores(automatic, separate, request_scores=proposal)
+    assert [q["max_score"] for q in questions] == unit_totals
+
+    plain = [{"question_id": f"Q{i}", "question_text": "化简。"} for i in range(1, 11)]
+    questions[0]["parts"][0]["steps"].append({"step_id": "S3", "core_goal": "写出结果", "step_score": 0})
+    allocate_exam_scores(automatic, plain, request_scores=proposal)
+    assert not calls and [q["max_score"] for q in questions] == [10] * 10
+    questions[0]["parts"][0]["steps"].pop()
+    # Unmarked paper: a multi-part question can exceed 18. Subtasks
+    # with the same printed label still have distinct evidence identities.
+    short = {"rubric": {"questions": [question(i, part(1)) for i in range(1, 8)]}}
+    short_q = short["rubric"]["questions"]
+    short_q[-1]["parts"].extend([part(2), part(3)])
+    short_q[-1]["parts"][1]["label"] = "（2）①"
+    short_q[-1]["parts"][2]["label"] = "（2）②"
+    short_q[-1]["parts"][0]["steps"][0]["core_goal"] = "设未知数"
+    short_q[-1]["parts"][0]["steps"][1]["core_goal"] = "列出方程"
+    allocate_exam_scores(short, plain[:7], request_scores=proposal, profiles={
+        "Q7": Workload(features=[
+            {"part_id": f"part-{i}", "solo": 3, "reasoning": 2, "hidden": 2, "cases": 2}
+            for i in range(1, 4)
+        ]),
+    })
+    assert not calls and sum(q["max_score"] for q in short_q) == 100
+    assert short_q[-1]["max_score"] > 18 and len({q["max_score"] for q in short_q[:-1]}) == 1
+    setup, model = step_scores(short)[-3]
+    assert 0 < setup < model
+    assert all(sum(s["step_score"] for s in p["steps"]) == p["part_score"] <= 18
+               for p in short_q[-1]["parts"])
+    # One multi-blank item must not force four points on every single blank.
+    mixed = [question(i, part(1)) for i in range(1, 21)]
+    for i, q in enumerate(mixed, 1):
+        if i <= 15:
+            q["question_type"] = "choice" if i <= 10 else "fill_blank"
+            if i < 15:
+                q["parts"][0]["steps"].pop()
+            else:
+                q["parts"].append(part(2))
+        else:
+            q["parts"][0]["steps"] = [
+                {"step_id": f"S{n}", "core_goal": "推导", "step_score": 0} for n in range(13)]
+    allocate_exam_scores({"rubric": {"questions": mixed}}, [
+        {"question_id": q["question_id"], "question_text": "合成练习"} for q in mixed])
+    assert sum(q["max_score"] for q in mixed) == 100
+    assert len({q["max_score"] for q in mixed[10:14]}) == 1
+    assert mixed[10]["max_score"] < 4 <= mixed[14]["max_score"]
+    unscorable = copy.deepcopy(short)
+    unscorable["rubric"]["questions"][0]["parts"][0]["steps"] *= 51
+    prior = copy.deepcopy(unscorable)
     with pytest.raises(ValueError, match="正分"):
-        allocate_exam_scores(automatic, blocks, request_scores=lambda _: {**proposal(None), 1: 0})
+        allocate_exam_scores(unscorable, plain[:7], request_scores=proposal)
+    assert prior == unscorable and not calls
+    # Older requests with an existing receipt must still validate their original response.
+    allocate_exam_scores(automatic, blocks, request_scores=proposal, reuse_receipt=True)
+    assert len(calls) == 1 and step_scores(automatic) == [[6, 4]] * 10
+    with pytest.raises(ValueError, match="正分"):
+        allocate_exam_scores(automatic, blocks, request_scores=lambda _: {**proposal(None), 1: 0}, reuse_receipt=True)
     assert step_scores(automatic) == [[6, 4]] * 10
 
     partial = {"rubric": {"questions": [question(14, part(1), part(2)), *copy.deepcopy(questions)]}}
     whole_question_only = [{"question_id": "Q14", "question_text": "（6 分）计算。"}, *[
         {"question_id": f"Q{n}", "question_text": "计算。"} for n in range(1, 11)
     ]]
+    allocate_exam_scores(partial, whole_question_only)
+    assert partial["rubric"]["questions"][0]["max_score"] == 6
+    assert sum(q["max_score"] for q in partial["rubric"]["questions"]) == 100
 
     def constrained_proposal(plan):
         q14, *_ = plan["questions"]
@@ -1940,12 +2088,28 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     header_box = [[10, 10], [150, 10], [150, 30], [10, 30]]
     headers = iter([([[header_box, "试卷（反面）", 0.99]], 0),
                     ([[header_box, "试卷（正面）", 0.99]], 0)])
+    # A scanner briefly holds the package before the first version is published.
+    import os
+
+    versions = draft_file.parent / "template-versions"
+    real_replace = os.replace
+    blocked_once = False
+
+    def busy_package(src, dst, *args, **kwargs):
+        nonlocal blocked_once
+        if not blocked_once and isinstance(dst, Path) and dst.parent == versions:
+            blocked_once = True
+            raise PermissionError("TEST busy template package")
+        return real_replace(src, dst, *args, **kwargs)
+
     with monkeypatch.context() as recognition:
+        recognition.setattr(os, "replace", busy_package)
         recognition.setattr("backend.document_parsing.local_ocr.get_local_ocr",
                             lambda: lambda image: next(headers))
         automatic = client.post(f"{session_url}/template", content=two_page_template("TEST-auto"),
                                 headers=upload_headers)
     assert automatic.status_code == 201, automatic.text
+    assert blocked_once and len(list(versions.glob("upload-*"))) == 1
     assert automatic.json()["first_page_role"] == "back"
     assert [(automatic.json()["pages"][side]["width"], automatic.json()["pages"][side]["height"])
             for side in ("front", "back")] == [(820, 615), (615, 820)]
@@ -2481,7 +2645,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
 
     examples = Path(__file__).parent / "fixtures" / "pdf_layout"
     _check_same_word_pdf_material(client, service, session_id, tmp_path)
-    _check_subpart_material(client, session_id, monkeypatch)
+    _check_subpart_material(client, session_id, monkeypatch, tmp_path)
     _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path)
     _check_scanned_material(client, service, session_id, tmp_path, monkeypatch)
     # Reprint at a different scale with physical crop marks; changing only TrimBox
@@ -3651,7 +3815,10 @@ def _exam_intake_flow__env(tmp_path: Path, *, a_reply):
         source = payload.get('input')
         fmt = (payload.get('text') or {}).get('format') or {}
         fmt_name = str(fmt.get('name') or '')
-        if 'combined_analysis' in fmt_name or 'combined' in fmt_name:
+        if fmt_name == 'exam_example_review':
+            kind = '范例'
+            prompt = json.loads(source[-1]['content'][0]['text'])
+        elif 'combined_analysis' in fmt_name or 'combined' in fmt_name:
             kind = 'A'
             text = source if isinstance(source, str) else source[-1]['content'][0]['text']
             prompt = json.loads(text if text.lstrip().startswith('{') else text[text.index('{'):])
@@ -3985,6 +4152,7 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
         tmp_path: Path, monkeypatch):
     """Recover analysis and classification around a published exam and a manual scoring draft."""
     _check_exam_first_pass_format_and_classification()
+    _check_exam_example_review(tmp_path / "TEST-examples")
     from backend.jobs import knowledge_link_job
     from backend.jobs import config_generation as generation
     from backend.llm.errors import LLMRequestDeferred
@@ -4382,6 +4550,12 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     assert loaded.configured
     assert float((loaded.payload.get('rubric') or {}).get('total_score')
                  or 0) == 100.0
+    for question in loaded.payload["rubric"]["questions"]:
+        assert sum(p["part_score"] for p in question["parts"]) == question["max_score"]
+        for part in question["parts"]:
+            scores = [s["step_score"] for s in part["steps"]]
+            assert all(v > 0 and float(v).is_integer() for v in scores)
+            assert sum(scores) == part["part_score"]
 
     from question_bank.solution_evidence.evidence_snapshot import load_snapshot, validate_rubric_evidence_coverage
     from question_bank.solution_evidence.repository import SolutionEvidenceRepository
@@ -4642,6 +4816,130 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
 
     # Leave room for atomic-write file names under Windows pytest paths.
     _check_exam_source_task_conflicts(tmp_path / "TEST-tasks")
+
+
+def _check_exam_example_review(tmp_path):
+    """A second exam can use the first exam's example without an extra user action."""
+    from io import BytesIO
+    from docx import Document
+    from backend.config_generation.example_review import review_candidates
+    from backend.config_workspace.drafts import create_session_draft
+
+    assert review_candidates([
+        {"question_id": "Q1", "printed_question_type": "choice"},
+        {"question_id": "Q2", "answer_text": "仅有答案"},
+        {"question_id": "Q3", "analysis": "仅有解析"},
+        {"question_id": "Q4", "_original_pdf_answer_crop": True},
+        {"question_id": "Q5"}, {"question_id": "Q6"},
+    ], {"Q5": {"answer": ["TEST-image"]}}) == {"Q6"}
+
+    volume = "bnu24-math-g8-upper"
+    def point(text):
+        return dict(target=text, observable_evidence=text, justification="等式性质", answer_anchor=text,
+                    depends_on=[], equivalent_rules=[], counterexamples=[])
+
+    def reply(kind, kwargs, prompt):
+        if kind == "范例":
+            if offset == 20:
+                raise TimeoutError("TEST lost response")
+            cap = next(q["parts"][0]["max_points"] for q in prompt["questions"] if q["question_id"] == "Q4")
+            excessive = [f"展开第{i}步" for i in range(cap)] + ["x=14，y=1"]
+            return json.dumps({"changes": [{
+                "question_id": "Q1", "part_id": "part-1",
+                "full_answer": "相加消元得2x=22，解得x=11，回代得到y=1",
+                "points": [point("2x=22"), dict(point("x=11"), depends_on=[1]), point("回代得到y=1")],
+            }, {
+                "question_id": "Q2", "part_id": "part-1",
+                "full_answer": "相加得2x=24，x=12，回代得到y=1",
+                "points": [dict(point("2x=24"), depends_on=[1]), point("x=12"), point("回代得到y=1")],
+            }, {
+                "question_id": "Q3", "part_id": "part-1",
+                "full_answer": "相加得2x=22，x=11，回代得到y=1",
+                "points": [point("2x=22"), point("x=11"), point("回代得到y=1")],
+            }, {
+                "question_id": "Q4", "part_id": "part-1",
+                "full_answer": "，".join(excessive),
+                "points": [point(text) for text in excessive],
+            }]})
+        if kind != "A":
+            return _exam_flow__b_reply(kind, kwargs, prompt)
+        items = []
+        for question in prompt["questions"]:
+            qid = question["question_id"]
+            item = _exam_flow__a_item(qid)
+            item["question_type_suggestion"]["question_type"] = "解答题"
+            item["question_type_labels"] = dict(primary_type_id="kp_bnu24_math_g8_upper_5_2_t04",
+                                                secondary_type_ids=[], reason="TEST 分类")
+            item["essay_tasks"] = [dict(label="第1问", pending_reason="", tasks=[dict(
+                kind="解方程组", tool="", object="", grid=False, application=False, purpose="", basis="解方程组")])]
+            n = offset + qid
+            item["solution_evidence"]["parts"][0].update(
+                response_mode="process_required", label="第1问", canonical_answer=f"x={n}，y=1",
+                full_answer=f"相加得2x={2*n}，x={n}，回代得到y=1", allow_alternative_methods=True,
+                evidence_points=[dict(point(s), answer_kind="fixed") for s in (f"2x={2*n}，x={n}", "回代得到y=1")])
+            items.append(item)
+        return json.dumps({"results": items})
+
+    client, db, manager, calls = _exam_intake_flow__env(tmp_path, a_reply=reply)
+    try:
+        for offset in (0, 10, 20):
+            session = create_session_draft(db.sessions, tmp_path / "uploaded", name=f"TEST-范例-{offset}",
+                                           curriculum_volume_id=volume)
+            url = f"/api/sessions/{session}/config"
+            paper, key = Document(), Document()
+            paper.add_paragraph("八年级数学试卷（全卷共6题）")
+            paper.add_paragraph("一、解答题")
+            key.add_paragraph("参考答案")
+            for i in range(1, 7):
+                n = offset + i
+                paper.add_paragraph(f"{i}. 解方程组 x+y={n+1}，x-y={n-1}，写出过程。")
+                key.add_paragraph(f"{i}. 【答案】x={n}，y=1 【解析】2x={2*n}，x={n}，回代得到y=1。")
+            body, answers = BytesIO(), BytesIO()
+            paper.save(body)
+            headers = {"x-upload-filename": "TEST-paper.docx"}
+            if not offset:
+                key.save(answers)
+                headers.update({"x-answer-filename": "TEST-key.docx", "x-answer-size": str(answers.tell())})
+            source = client.post(url + "/sources", content=body.getvalue()+answers.getvalue(), headers=headers)
+            assert source.status_code == 201, source.text
+            request = dict(source_id=source.json()["source_id"], source_revision=source.json()["source_revision"],
+                           curriculum_volume_id=volume, sync_to_question_bank=True, decisions=[])
+            preview = client.post(url + "/generation-preview", json=request)
+            assert preview.status_code == 200, preview.text
+            plan = preview.json()
+            assert plan["example_review_request_limit"] == (6 if offset else 0)
+            start = len(calls)
+            submit = {**request, "client_request_token": "a" * 32,
+                "example_review_request_limit": plan["example_review_request_limit"],
+                "link_authorization": {**plan["link_plan"], "confirmed": True}}
+            started = client.post(url + "/generate-from-source", json=submit)
+            assert started.status_code == 202, started.text
+            job_id = started.json()["id"]
+            manager.wait(job_id, timeout=30)
+            job = manager.get(job_id)
+            assert job.result and job.result.get("config_saved"), (job.error, job.result)
+            replay = client.post(url + "/generate-from-source", json=submit)
+            assert replay.json()["id"] == job_id
+            exams = [c["prompt"] for c in calls[start:] if c["kind"] == "范例"]
+            assert len(exams) == int(bool(offset))
+            if exams:
+                assert job.result["example_review"] == {
+                    "requests": 1, "questions": 6, "updated": int(offset == 10),
+                    "fallback": 3 if offset == 10 else 6,
+                }
+                assert len(exams[0]["questions"]) == 6 and 1 <= len(exams[0]["examples"]) <= 2
+                assert sum(q["parts"][0]["max_points"] for q in exams[0]["questions"]) == 100
+                assert exams[0]["examples"][0]["parts"][0]["goals"]
+                if offset == 10:
+                    assert exams[0]["examples"][0]["answer_text"]
+                assert str(tmp_path) not in str(exams)
+            rows = client.get(url + "/editor").json()["rows"]
+            assert len(rows) == (13 if offset == 10 else 12)
+            assert all(row["score"] > 0 and float(row["score"]).is_integer() for row in rows)
+            assert sum(row["score"] for row in rows) == 100
+            assert ("2x=22" in [row["core_goal"] for row in rows]) == (offset == 10)
+    finally:
+        manager.shutdown()
 
 
 def _check_exam_source_task_conflicts(tmp_path):

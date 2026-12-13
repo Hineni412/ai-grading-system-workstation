@@ -4,10 +4,11 @@ import { computed, reactive, ref, useId, watch } from 'vue'
 import { knowledgeLeafLabel, type QuestionBankFacets, type QuestionSkillIndex } from '../../api/question-bank'
 import { TAG_DIMENSIONS, selectedSections, type TagDimensionKey, type TagSelection } from './question-tag-filters'
 import AppButton from '../design-system/AppButton.vue'
+import { moveChoice } from './question-navigation'
 
 const props = defineProps<{ index: QuestionSkillIndex; volumeLabel: string; facets: QuestionBankFacets | null; typeNames: ReadonlyMap<string, string>; selection: TagSelection; error: string }>()
 const emit = defineEmits<{ toggle: [dimension: TagDimensionKey, value: string]; clear: [dimension: TagDimensionKey]; retry: [] }>()
-const active = ref<TagDimensionKey>('typeKeys')
+const active = defineModel<TagDimensionKey>('active', { required: true })
 const expanded = ref(false)
 const tagBar = ref<HTMLElement | null>(null)
 const tagViewport = ref<HTMLElement | null>(null)
@@ -16,6 +17,11 @@ const tagContent = ref<HTMLElement | null>(null)
 const expandButton = ref<InstanceType<typeof AppButton> | null>(null)
 const tagListId = useId()
 const search = reactive({ typeKeys: '', knowledgePoints: '' })
+const searchInput = ref<HTMLInputElement | null>(null)
+function clearSearch() {
+  if (active.value === 'typeKeys' || active.value === 'knowledgePoints') search[active.value] = ''
+  searchInput.value?.focus()
+}
 const groupBySection = computed(() => active.value === 'typeKeys' || active.value === 'knowledgePoints')
 const needle = computed(() => active.value === 'typeKeys' || active.value === 'knowledgePoints' ? search[active.value].trim() : '')
 const current = computed(() => TAG_DIMENSIONS.find(dimension => dimension.key === active.value) ?? TAG_DIMENSIONS[0])
@@ -127,7 +133,7 @@ function closeListOnBlur(event: FocusEvent) {
 
 <template>
   <div ref="tagBar" class="qb-tag-bar" @keydown.esc="closeListOnEscape" @focusout="closeListOnBlur">
-    <nav class="qb-dimension-tabs" aria-label="标签维度">
+    <nav class="qb-dimension-tabs" aria-label="标签维度" @keydown="moveChoice($event, 'horizontal')">
       <button v-for="dimension in TAG_DIMENSIONS" :key="dimension.key" type="button"
         :aria-pressed="active === dimension.key" @click="active = dimension.key">
         <span class="qb-dimension-label">{{ dimension.label }}</span>
@@ -139,7 +145,7 @@ function closeListOnBlur(event: FocusEvent) {
       <small v-if="active === 'errorPatternCategories'">按已确认典型错法的错误大类统计</small>
       <small v-else>{{ selection.sections.length ? '所选章节涉及的标签' : '可在左侧选择章节' }}</small>
       <div v-if="groupBySection || canExpand" class="qb-tag-bar-actions">
-        <input v-if="active === 'typeKeys' || active === 'knowledgePoints'" v-model="search[active]" class="app-input" type="search" :aria-label="`搜${current.label}`" :placeholder="`搜${current.label}`">
+        <input v-if="active === 'typeKeys' || active === 'knowledgePoints'" ref="searchInput" v-model="search[active]" class="app-input" type="search" :aria-label="`搜${current.label}`" :placeholder="`搜${current.label}`">
         <AppButton v-if="canExpand" ref="expandButton" variant="disclosure" size="small" class="qb-tag-expand"
           :aria-controls="tagListId" :aria-expanded="open" @click="expanded = !expanded">{{ open ? '收起' : `展开全部 ${rows.length} 项` }}</AppButton>
       </div>
@@ -159,7 +165,11 @@ function closeListOnBlur(event: FocusEvent) {
               </div>
             </section>
           </TransitionGroup>
-          <p v-if="!rows.length" class="qb-help">{{ facets ? '这个范围暂无可用标签。' : '正在读取题数…' }}</p>
+          <div v-if="!rows.length" class="qb-help" role="status">
+            <template v-if="!facets">正在读取题数…</template>
+            <template v-else-if="needle">没有匹配的{{ current.label }}<AppButton variant="ghost" size="small" @click="clearSearch">清空搜索</AppButton></template>
+            <template v-else>当前范围没有{{ current.label }}标签</template>
+          </div>
         </div>
       </div>
     </div>

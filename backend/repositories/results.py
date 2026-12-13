@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from backend.domain_models import (
 )
 from backend.question_id_contract import QuestionIdCatalog
 from backend.repositories.base import RepositorySession, RepositorySessionProvider
+from backend.repositories.providers import cached_grading_read
 from backend.repositories.papers import (
     PaperRepository,
     sanitize_incomplete_failure_summary,
@@ -30,6 +32,7 @@ from backend.scan_grading.grading_completeness import (
     saved_grading_completeness,
 )
 from path_manager import resolve_stored_file_path
+from integration.result_cache import cache_values
 from backend.scan_grading.solution_answer_guard import integer_business_score
 
 try:
@@ -165,30 +168,7 @@ class ResultRepository:
                 "DELETE FROM session_results WHERE id = ?",
                 (old_id,),
             )
-        for detail, ai_score in zip(details, ai_scores):
-            self.session.connection.execute(
-                """
-                INSERT INTO session_details (
-                    result_id, question_id, score_awarded, deduction_reason,
-                    knowledge_ids, error_category, error_summary,
-                    confidence_score, secondary_errors_json, ai_score_awarded
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    result_id,
-                    detail.question_id,
-                    detail.score_awarded,
-                    detail.deduction_reason,
-                    json.dumps(_detail_knowledge_ids(detail), ensure_ascii=False),
-                    getattr(detail, "error_category", None),
-                    getattr(detail, "error_summary", None),
-                    getattr(detail, "confidence_score", None),
-                    _serialize_secondary_errors(
-                        getattr(detail, "secondary_errors", [])
-                    ),
-                    ai_score,
-                ),
-            )
+        self._insert_details(result_id, zip(details, ai_scores, strict=True))
         return result_id
 
     def _merge_teacher_locks(
@@ -355,7 +335,11 @@ class ResultRepository:
         self,
         session_id: int,
         class_name: str | None = None,
+        *,
+        select_ids: Callable[[Iterable[str]], list[str] | None] | None = None,
+        scores_only: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
+        """Read the effective scores and reasons used by the two analysis views."""
         class_filter = ""
         params: list[Any] = [int(session_id)]
         if class_name is not None:
@@ -381,6 +365,24 @@ class ResultRepository:
         results = [dict(row) for row in result_rows]
         if not results:
             return [], {}
+        detail_source = f"""
+            FROM session_details sd
+            JOIN session_results sr ON sr.id = sd.result_id
+            JOIN students s ON s.id = sr.student_id
+            JOIN exam_papers ep ON ep.id = sr.paper_id
+            WHERE sr.session_id = ?{class_filter}
+        """
+        if select_ids is not None:
+            # Inspect spellings and retrieve rows inside the same snapshot.
+            spellings = self.session.connection.execute(
+                "SELECT DISTINCT sd.question_id " + detail_source, params,
+            )
+            selected = select_ids(row[0] for row in spellings)
+            if selected == []:
+                return results, {}
+            if selected is not None and len(selected) <= 256:
+                detail_source += " AND sd.question_id IN (" + ",".join("?" for _ in selected) + ")"
+                params.extend(selected)
         detail_rows = self.session.connection.execute(
             f"""
             SELECT
@@ -388,29 +390,20 @@ class ResultRepository:
                 sd.id AS detail_id,
                 sd.question_id,
                 sd.score_awarded,
-                sd.deduction_reason,
-                sd.knowledge_ids,
-                sd.error_category,
-                sd.error_summary,
-                sd.confidence_score,
-                sd.secondary_errors_json,
-                sd.ai_score_awarded
-            FROM session_details sd
-            JOIN session_results sr ON sr.id = sd.result_id
-            JOIN students s ON s.id = sr.student_id
-            JOIN exam_papers ep ON ep.id = sr.paper_id
-            WHERE sr.session_id = ?{class_filter}
+                {"NULL" if scores_only else "sd.deduction_reason"} AS deduction_reason
+            {detail_source}
             ORDER BY sd.id ASC
             """,
             params,
-        ).fetchall()
+        )
         details_by_result: dict[int, list[dict[str, Any]]] = {}
         for row in detail_rows:
-            detail = dict(row)
-            result_id = int(detail.pop("result_id"))
-            details_by_result.setdefault(result_id, []).append(
-                _detail_row_with_secondary_errors(detail)
-            )
+            details_by_result.setdefault(row["result_id"], []).append({
+                "detail_id": row["detail_id"],
+                "question_id": row["question_id"],
+                "score_awarded": row["score_awarded"],
+                "deduction_reason": row["deduction_reason"],
+            })
         return results, details_by_result
 
     def get_result_context(
@@ -981,13 +974,14 @@ class ResultRepository:
             metadata = dict(metadata)
             raw_json = {**raw_json, "detail_metadata": metadata}
         locked_replacement_ai_scores: dict[str, float] = {}
+        additions = []
         for detail in replacement_details:
             question_id = str(detail.question_id)
             identity = detail_identity(question_id)
             stored_question_id = locked_storage_ids.get(identity)
             if stored_question_id is None:
                 replaced_question_ids.append(question_id)
-                self._insert_detail(result_id, detail)
+                additions.append((detail, detail_ai_score(detail)))
                 continue
             ai_score = detail_ai_score(detail)
             if ai_score is None:
@@ -1000,6 +994,9 @@ class ResultRepository:
                     evidence = metadata.pop(question_id)
                     if isinstance(evidence, dict):
                         metadata[stored_question_id] = {**evidence, "question_id": stored_question_id}
+
+        if additions:
+            self._insert_details(result_id, additions)
 
         # Preserve existing locked details and materialize missing ones before
         # the completeness audit. Only a new AI score replaces the old one.
@@ -1023,17 +1020,15 @@ class ResultRepository:
             )
             if cursor.rowcount:
                 continue
-            self._insert_detail(
-                result_id,
-                QuestionGradingDetail(
-                    question_id=question_id,
-                    score_awarded=score,
-                    deduction_reason=reason,
-                    error_category="教师已确认",
-                    error_summary="teacher_score_locked",
-                    ai_score_awarded=ai_score,
-                ),
+            locked_detail = QuestionGradingDetail(
+                question_id=question_id,
+                score_awarded=score,
+                deduction_reason=reason,
+                error_category="教师已确认",
+                error_summary="teacher_score_locked",
+                ai_score_awarded=ai_score,
             )
+            self._insert_details(result_id, [(locked_detail, ai_score)])
 
         stored_details = [
             _detail_row_with_knowledge_ids(dict(row))
@@ -1142,12 +1137,13 @@ class ResultRepository:
             (json.dumps(raw_json, ensure_ascii=False), result_id),
         )
 
-    def _insert_detail(
+    def _insert_details(
         self,
         result_id: int,
-        detail: QuestionGradingDetail,
+        rows: Iterable[tuple[QuestionGradingDetail, float | None]],
     ) -> None:
-        self.session.connection.execute(
+        # A single prepared statement per paper, within the caller's transaction.
+        self.session.connection.executemany(
             """
             INSERT INTO session_details (
                 result_id, question_id, score_awarded, deduction_reason,
@@ -1156,18 +1152,19 @@ class ResultRepository:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                result_id,
-                detail.question_id,
-                detail.score_awarded,
-                detail.deduction_reason,
-                json.dumps(_detail_knowledge_ids(detail), ensure_ascii=False),
-                getattr(detail, "error_category", None),
-                getattr(detail, "error_summary", None),
-                getattr(detail, "confidence_score", None),
-                _serialize_secondary_errors(
-                    getattr(detail, "secondary_errors", [])
-                ),
-                detail_ai_score(detail),
+                (
+                    result_id,
+                    detail.question_id,
+                    detail.score_awarded,
+                    detail.deduction_reason,
+                    json.dumps(_detail_knowledge_ids(detail), ensure_ascii=False),
+                    getattr(detail, "error_category", None),
+                    getattr(detail, "error_summary", None),
+                    getattr(detail, "confidence_score", None),
+                    _serialize_secondary_errors(getattr(detail, "secondary_errors", [])),
+                    ai_score,
+                )
+                for detail, ai_score in rows
             ),
         )
 
@@ -1303,7 +1300,33 @@ class ResultRepositoryGateway:
         with self._sessions.session(read_only=True) as session:
             return ResultRepository(session).get_session_results(session_id, include_raw_json=include_raw_json)
 
+    def get_session_classes(self, session_id: int) -> list[str]:
+        return cached_grading_read(
+            self._sessions, ("classes", int(session_id)), lambda: self._read_session_classes(session_id),
+        )
+
+    def _read_session_classes(self, session_id: int) -> list[str]:
+        with self._sessions.session(read_only=True) as session:
+            rows = session.connection.execute(
+                """
+                SELECT DISTINCT COALESCE(NULLIF(s.class_name, ''), '未分班') AS class_name
+                FROM session_results sr
+                JOIN students s ON s.id = sr.student_id
+                JOIN exam_papers ep ON ep.id = sr.paper_id
+                WHERE sr.session_id = ?
+                ORDER BY class_name
+                """,
+                (int(session_id),),
+            )
+            return [row["class_name"] for row in rows]
+
     def get_scan_result_assignments(self, session_id: int) -> list[dict[str, Any]]:
+        return cached_grading_read(
+            self._sessions, ("scan-assignments", int(session_id)),
+            lambda: self._read_scan_result_assignments(session_id),
+        )
+
+    def _read_scan_result_assignments(self, session_id: int) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
             rows = session.connection.execute(
                 """
@@ -1330,12 +1353,17 @@ class ResultRepositoryGateway:
         self,
         session_id: int,
         class_name: str | None = None,
+        *,
+        select_ids: Callable[[Iterable[str]], list[str] | None] | None = None,
+        scores_only: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
                 return ResultRepository(session).get_session_analysis_source(
                     session_id,
                     class_name,
+                    select_ids=select_ids,
+                    scores_only=scores_only,
                 )
 
     def get_result_context(
@@ -1501,8 +1529,17 @@ class ResultRepositoryGateway:
     def list_incomplete_results(
         self, session_id: int, *, rubric: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        if rubric is None:
-            rubric = self._load_session_rubric(session_id)
+        if rubric is not None:
+            return self._incomplete_results(session_id, rubric)
+        current = self._load_session_rubric(session_id)
+        return cached_grading_read(
+            self._sessions, ("incomplete", int(session_id), cache_values(current)),
+            lambda: self._incomplete_results(session_id, current),
+        )
+
+    def _incomplete_results(
+        self, session_id: int, rubric: dict[str, Any],
+    ) -> list[dict[str, Any]]:
         result_rows, details_by_result = self.get_session_completeness_source(
             session_id, candidates_only=True
         )
@@ -1565,6 +1602,47 @@ class ResultRepositoryGateway:
             session_ids,
         )
         return self._build_weak_point_rows(rows)
+
+    def get_active_assessment_links(
+        self, *, student_ids: list[int], session_ids: list[int], question_ids: tuple[str, ...],
+    ) -> list[dict[str, Any]]:
+        """Read the first visible detail per student and question for graph links."""
+        from backend.score_import.evidence import attach_import_diagnoses
+
+        if not student_ids or not session_ids or not question_ids:
+            return []
+        # The graph keeps the first row ordered by detail id. Select that id
+        # before fetching the reason. Teacher locks affect scores only.
+        with self._sessions.session(read_only=True) as session:
+            rows = session.connection.execute(
+                """
+                SELECT hit.session_id, hit.student_id, hit.question_id,
+                       hit.detail_id, d.result_id, d.deduction_reason
+                FROM (
+                    SELECT r.session_id, r.student_id, sd.question_id, MIN(sd.id) AS detail_id
+                    FROM session_results r
+                    JOIN session_details sd ON sd.result_id = r.id
+                    JOIN grading_sessions g ON g.id = r.session_id
+                    JOIN students s ON s.id = r.student_id
+                    JOIN exam_papers p ON p.id = r.paper_id
+                    WHERE COALESCE(g.is_deleted, 0) = 0
+                      AND r.session_id IN (SELECT value FROM json_each(?))
+                      AND r.student_id IN (SELECT value FROM json_each(?))
+                      AND sd.question_id IN (SELECT value FROM json_each(?))
+                    GROUP BY r.session_id, r.student_id, sd.question_id
+                ) AS hit
+                JOIN session_details d ON d.id = hit.detail_id
+                ORDER BY hit.session_id, hit.student_id, hit.detail_id
+                """,
+                (json.dumps(session_ids), json.dumps(student_ids), json.dumps(question_ids)),
+            )
+            details = [dict(row) for row in rows]
+        # Imported cards also supply links for questions with no score row.
+        enriched = attach_import_diagnoses(
+            self._db_path, details, session_ids=session_ids, student_ids=student_ids,
+            session_factory=self._sessions,
+        )
+        return [row for row in enriched if row["question_id"] in question_ids]
 
     def get_active_assessment_evidence(
         self,
@@ -1996,10 +2074,9 @@ class ResultRepositoryGateway:
         return rubric if isinstance(rubric, dict) else {}
 
     def _get_grading_session_row(self, session_id: int) -> dict[str, Any] | None:
-        from backend.repositories.sessions import SessionRepository
+        from backend.repositories.sessions import SessionRepositoryGateway
 
-        with self._sessions.session(read_only=True) as session:
-            return SessionRepository(session).get_grading_session(session_id)
+        return SessionRepositoryGateway(self._sessions).get_grading_session(session_id)
 
     def _resolve_stored_file_path(self, path_value: object) -> Path:
         db_path = self._db_path
@@ -2053,7 +2130,7 @@ def _serialize_secondary_errors(errors: Any) -> str:
         )
         if len(payload) == 2:
             break
-    return json.dumps(payload, ensure_ascii=False)
+    return json.dumps(payload, ensure_ascii=False) if payload else "[]"
 
 
 def _parse_secondary_errors(raw: Any) -> list[dict[str, str]]:

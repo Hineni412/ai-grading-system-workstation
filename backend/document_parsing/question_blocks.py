@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from backend.document_parsing.calculation_section import EACH_QUESTION_SCORE, calculation_sections
 from backend.scan_grading.equivalence_engine import merge_equivalent_forms
 from question_bank.parsers.paper_answers import apply_answer_evidence, choice_answer_from_text, clean_local_answer_text
 from question_bank.parsers.paper_markup import (
@@ -410,10 +411,6 @@ def _parse_inline_segment(
     return block
 
 
-_EACH_QUESTION_SCORE = re.compile(
-    r"每\s*(?:小|道)?\s*题\s*(?:为|计)?\s*(\d+(?:\.\d+)?)\s*分"
-    r"|(?<!\d)(\d+(?:\.\d+)?)\s*分\s*一\s*(?:小|道)?\s*题"
-)
 _ITEM_SCORE = re.compile(
     r"^(?:\d+\s*[.．、]\s*)?(?:(?:计算|化简|证明|作图|解方程|解答)\s*[：:]?\s*)?"
     r"(?:[（(【]\s*|(?=本[小道]?题))"
@@ -427,15 +424,22 @@ def printed_paper_question_count(document_text: str) -> int | None:
     from backend.document_parsing.rubric_auto_cropper import _SECTION_COUNT, _printed_count
     text, _ = split_answer_text(document_text)
     titles = []
+    lines = text.splitlines()
+    grouped = calculation_sections(lines)
+    grouped_titles = set()
     started_questions = False
-    for line in text.splitlines():
+    for index, line in enumerate(lines):
         line = line.strip().strip("#").strip()
         if not started_questions:
             total = re.search(r"(?:全卷|全试卷|本卷|本试卷|本张试卷)\s*(?:一共|共有|共计|共|计)\s*"
                               r"([\d一二两三四五六七八九十百]+)\s*(?:道|个)?\s*(?:小)?题", line)
             if total:
+                if grouped and "小题" in total[0]:
+                    return None  # A printed count of parts does not verify a parent count.
                 return _printed_count(total[1])
         if question_section_type(line) is not None:
+            if index in grouped:
+                grouped_titles.add(len(titles))
             titles.append(line)
             started_questions = False
         elif MAIN_QUESTION_MARKER.match(line):
@@ -445,7 +449,9 @@ def printed_paper_question_count(document_text: str) -> int | None:
         elif titles and not started_questions:
             titles[-1] += " " + line
     counts = [_SECTION_COUNT.search(title) for title in titles]
-    return sum(_printed_count(m[1]) for m in counts) if counts and all(counts) else None
+    if counts and all(counts):
+        return sum(1 if i in grouped_titles else _printed_count(m[1]) for i, m in enumerate(counts))
+    return None
 
 
 def _question_type_hints_from_section_headings(
@@ -465,7 +471,7 @@ def _question_type_hints_from_section_headings(
             in_heading = True
         number = None if heading_type is not None else extract_question_marker_number(value)
         if number is None and in_heading:
-            score = _EACH_QUESTION_SCORE.search(value)
+            score = EACH_QUESTION_SCORE.search(value)
             if score:
                 current_score = score[1] or score[2]
         if heading_type is not None:

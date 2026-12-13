@@ -20,6 +20,7 @@ from backend.repositories.results import RubricUnreadableError
 from integration.data_generation import (
     commit_generation,
     database_change_stamp,
+    data_version_token,
     data_versions,
 )
 from integration.evidence_scope import EvidenceScopeResolver
@@ -1607,6 +1608,34 @@ class DiagnosisProfileService:
         """Read scored exam items through the existing evidence boundary; no persistence."""
         return self.assembly_exam_basis(class_ids=class_ids, volume_id=volume_id).view(class_ids)
 
+    def assembly_file_state(self, volume_id: str) -> tuple:
+        """Files outside the two pinned database snapshots that affect this term."""
+        from path_manager import resolve_stored_file_path
+        from question_bank.solution_evidence.evidence_snapshot import snapshot_path
+
+        def stored(value):
+            if not str(value or "").strip():
+                return ("unset",)
+            return _session_error_file_state(resolve_stored_file_path(value, data_root=self.data_root))
+
+        uploaded = self.data_root / "config" / "uploaded"
+        states = []
+        for session in self.db.sessions.list_grading_sessions():
+            if session.get("is_deleted") or session.get("curriculum_volume_id") != volume_id:
+                continue
+            sid = int(session["id"])
+            analysis = self.data_root / "reports" / ".class_analysis" / f"{sid}.json"
+            cause_state = _session_error_file_state(analysis)
+            # Reading saved causes can also involve the answer key and the
+            # imported score sheet. Neither contributes when no causes exist.
+            details = () if cause_state == (str(analysis), "missing") else (
+                stored(session.get("answer_key_path")),
+                _session_error_file_state(self.data_root / "templates" / f"session_{sid}" / "import_context.json"),
+            )
+            states.append((sid, stored(session.get("rubric_path")),
+                           _session_error_file_state(snapshot_path(uploaded, sid)), cause_state, details))
+        return tuple(states)
+
     def assembly_exam_basis(self, *, class_ids: list[str], volume_id: str,
                             prepared_causes=None, prepared_projections=None) -> AssemblyExamBasis:
         """Read the term once and keep the inputs shared by all class filters."""
@@ -1921,6 +1950,14 @@ class DiagnosisProfileService:
         reports_dir: Path,
     ) -> dict:
         """按场次复用已存归类；相关数据库提交或保存文件修改后刷新。"""
+        # No saved cause analysis means no error records. Check again on every
+        # read so the first save is visible without a database commit.
+        try:
+            (reports_dir / ".class_analysis" / f"{int(session_id)}.json").stat()
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            pass  # Let the normal reader handle inaccessible or damaged files.
         changes = self._session_error_change_stamp(session_id)
         if changes is None:
             from backend.class_analysis import diagnosis_session_error_records
@@ -2230,16 +2267,10 @@ def _path_generation(path: Path, domains: tuple[str, ...] = _GRADING_VERSION_DOM
     commit generation (``PRAGMA data_version`` monitor) so real commits
     invalidate while read-only opens and checkpoints do not."""
 
-    source = Path(path).resolve(strict=False)
-    versions = data_versions(source)
+    versions = data_version_token(path, *domains, include_file_identity=True)
     if versions is not None:
-        return (
-            str(source),
-            "dv",
-            ";".join(
-                f"{domain}:{int(versions.get(domain, 0))}" for domain in domains
-            ),
-        )
+        return str(versions[0]), "dv", ";".join(str(version) for version in versions[1:])
+    source = Path(path).resolve(strict=False)
     try:
         stat = source.stat()
         identity = f"{stat.st_dev}:{stat.st_ino}"

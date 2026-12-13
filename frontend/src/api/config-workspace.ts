@@ -169,6 +169,7 @@ export interface ConfigSourceDuplicates {
 export interface ConfigGenerationRequest {
   use_printed_scores?: boolean
   score_allocation_request_limit?: 0 | 1
+  example_review_request_limit?: number
   reanalyze_duplicate_ids?: string[]
   retry_analysis_timeouts?: boolean
   retry_analysis_transient_errors?: boolean
@@ -783,6 +784,8 @@ export async function fetchConfigGenerationPreview(sessionId: number, request: C
         throw new Error('补关联或查六册词表的费用预估不完整')
       }
       return { ...plan, duplicate_reanalysis_question_ids: duplicateIds,
+        example_review_request_limit: isNonnegativeInteger(value.example_review_request_limit)
+          ? value.example_review_request_limit : 0,
         analysis_request_estimate: value.analysis_request_estimate, source_id: value.source_id,
         source_revision: value.source_revision, link_plan: { question_count: links.question_count,
           request_limit: links.request_limit, classification_request_limit: links.classification_request_limit,

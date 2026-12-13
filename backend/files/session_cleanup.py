@@ -101,6 +101,16 @@ def _resolve_stored_candidate(
     for candidate in candidates:
         if known_regular_file is not None and known_regular_file(candidate):
             return candidate
+        # Many references use a project-relative or old data-root spelling.
+        # Do not walk every parent of a missing file to resolve that spelling.
+        # Keep the original normalization for ".." and ambiguous I/O failures.
+        if candidate.drive == root.drive and ".." not in candidate.parts:
+            try:
+                candidate.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                pass
         try:
             resolved = candidate.resolve()
         except OSError:
@@ -154,12 +164,21 @@ def _collect_other_session_references(
     session_id: int,
     data_root: Path,
 ) -> set[Path]:
+    others = {
+        int(session["id"]) for session in db.sessions.list_grading_sessions(include_deleted=True)
+        if int(session["id"]) != int(session_id)
+    }
+    if not others:
+        return set()
+    # Read each table once. Release the database cursor before touching the
+    # filesystem and resolve duplicates once per check, never across checks.
+    paths = {raw for owner, raw in db.sessions.iter_session_storage_paths() if owner in others}
+    resolved_root = data_root.resolve()
     refs: set[Path] = set()
-    for session in db.sessions.list_grading_sessions(include_deleted=True):
-        other_id = int(session["id"])
-        if other_id == int(session_id):
-            continue
-        refs.update(_collect_session_file_paths(db, other_id, data_root))
+    for raw in paths:
+        resolved = _resolve_stored_candidate(raw, data_root, resolved_root=resolved_root)
+        if resolved is not None and resolved.is_file():
+            refs.add(resolved)
     return refs
 
 
@@ -491,6 +510,8 @@ def preview_session_permanent_deletion(
         _restore_staged_storage(data_root, int(session_id))
     files = _collect_session_file_paths(db, int(session_id), data_root)
     directories = _collect_session_dirs(int(session_id), data_root)
+    if not files and not directories:
+        return {"owned_files": 0, "owned_directories": 0, "protected_shared_paths": 0}
     shared_refs = _collect_other_session_references(db, int(session_id), data_root)
     _standalone_files, _deletable_dirs, counts = _storage_deletion_plan(
         files,

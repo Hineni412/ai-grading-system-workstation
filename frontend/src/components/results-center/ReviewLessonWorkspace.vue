@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Download, Eye } from '@lucide/vue'
+import { Download, Eye, Undo2 } from '@lucide/vue'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { vSelectInput } from '../../lib/utils'
+import AppSelect from '../design-system/AppSelect.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import StatePanel from '../design-system/StatePanel.vue'
@@ -27,8 +30,23 @@ const cardLoading = ref(false)
 const cardError = ref('')
 const previewRetry = ref(0)
 const handout = ref<{ print: string; download: string } | null>(null)
+const handoutState = ref<'loading' | 'ready' | 'error'>('loading')
 const basketSent = ref(false)
 const sectionEl = ref<HTMLElement | null>(null)
+function toggleChoice<T>(values: T[], key: T, checked: boolean) {
+  const index = values.indexOf(key)
+  if (checked && index < 0) values.push(key)
+  if (!checked && index >= 0) values.splice(index, 1)
+}
+function undoShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.isComposing
+    || event.defaultPrevented || event.key.toLowerCase() !== 'z' || !vm.undoLabel || vm.actionBusy) return
+  if (!(event.target instanceof HTMLElement)
+    || !event.target.closest('.review-lesson__modules, .review-lesson__undo')
+    || event.target.closest('input:not([type=checkbox]), textarea, [contenteditable="true"]')) return
+  event.preventDefault()
+  vm.undoOutline()
+}
 function measureHeight() {
   // Fill exactly the room the main scroll area leaves below the workspace,
   // counting every ancestor's bottom padding, so lesson mode never scrolls.
@@ -94,10 +112,26 @@ async function openPreview() {
     reviewLessonsApi.classroom(current.session_id, current.class_name, current.revision))
 }
 async function openHandout() {
+  handoutState.value = 'loading'
   handout.value = await vm.withSavedLesson(current => Promise.resolve({
     print: reviewLessonsApi.handoutUrl(current.session_id, current.class_name, current.revision),
     download: reviewLessonsApi.handoutUrl(current.session_id, current.class_name, current.revision, true),
   }))
+}
+function handoutLoaded(event: Event) {
+  const frame = event.currentTarget
+  if (!(frame instanceof HTMLIFrameElement) || !handout.value) return
+  const doc = frame.contentDocument
+  if (!doc || doc.contentType !== 'text/html' || doc.URL === 'about:blank') {
+    handoutState.value = 'error'
+    return
+  }
+  handoutState.value = 'ready'
+  doc.addEventListener('keydown', key => {
+    if (key.key !== 'Escape' || key.isComposing || key.defaultPrevented) return
+    key.preventDefault()
+    handout.value = null
+  })
 }
 async function addToBasket() {
   const count = await vm.withSavedLesson(async current => {
@@ -129,14 +163,14 @@ async function download() {
     const url = URL.createObjectURL(result.blob)
     const link = document.createElement('a'); link.href = url; link.download = result.filename; link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-    vm.notice = 'HTML 已下载。可关闭阅卷系统后独立打开；本机下载副本按现有规则回收。'
+    vm.notice = 'HTML 已开始下载。课件可独立打开，本机下载副本按现有规则回收。'
   } catch (f) { vm.error = f instanceof Error ? f.message : '下载未完成，可重新导出。' }
   finally { downloading.value = false }
 }
 </script>
 
 <template>
-  <section ref="sectionEl" class="review-lesson" aria-label="考后讲评编排" data-testid="review-lesson-workspace">
+  <section ref="sectionEl" class="review-lesson" aria-label="考后讲评编排" data-testid="review-lesson-workspace" @keydown="undoShortcut">
     <header class="review-lesson__toolbar">
       <AppClassFilter :model-value="vm.cls" :classes="vm.classNames" all-value="" aria-label="讲评班级范围"
         :disabled="vm.loading || vm.creating || vm.actionBusy" @change="changeClass($event ?? '')" />
@@ -145,6 +179,11 @@ async function download() {
           :aria-pressed="vm.deck.view === view" @click="vm.setView(view)">{{ viewLabels[view] }}</button>
       </div>
       <span class="review-lesson__spacer" />
+      <AppButton v-if="vm.draft" class="review-lesson__undo" size="small" :disabled="vm.actionBusy || !vm.undoLabel"
+        :title="vm.undoLabel ? `撤销上次${vm.undoLabel}（大纲内 Ctrl+Z）` : '暂无可撤销的大纲操作'"
+        aria-keyshortcuts="Control+Z" @click="vm.undoOutline">
+        <template #leading><Undo2 :size="15" aria-hidden="true" /></template>撤销
+      </AppButton>
       <span class="review-lesson__save" :class="{ 'has-error': vm.saveError }" role="status">{{ vm.saveStatus }}</span>
       <AppButton v-if="vm.saveError" size="small" :disabled="vm.actionBusy" @click="vm.flush">重试保存</AppButton>
       <AppButton v-else-if="vm.draft" size="small" :disabled="vm.saving || vm.actionBusy || !vm.dirty" @click="vm.flush">保存</AppButton>
@@ -156,28 +195,33 @@ async function download() {
     <p v-if="vm.notice" class="review-lesson__notice app-notice" role="status">{{ vm.notice }}</p>
     <StatePanel v-if="vm.loading" kind="loading" :title="vm.syncingScores ? '正在同步成绩' : '正在读取讲评稿'" />
     <StatePanel v-else-if="!vm.draft && vm.error" kind="error" title="讲评暂时无法读取" :description="vm.error" retry-label="重新读取" @retry="vm.load()" />
-    <div v-else-if="!vm.draft" class="review-lesson__start">
-      <h3>把这次考试组织成一堂讲评课</h3>
-      <p>按章节、卷面顺序或反复通病安排题目，课堂先看失分和答卷，再展开讲解。</p>
-      <p class="review-lesson__muted">起草、保存、课堂预览和 HTML 导出都不调用 AI。</p>
-      <p v-if="vm.legacyDraft" class="review-lesson__muted">本范围有一份旧版讲评稿，已原样保留；新版讲评不读取它。</p>
-      <AppButton variant="primary" :loading="vm.creating" loading-label="正在起草讲评" data-testid="lesson-create" @click="vm.create">起草本范围讲评</AppButton>
-    </div>
+    <StatePanel v-else-if="!vm.draft" kind="empty" title="起草课堂讲评"
+      description="可按章节、卷面顺序或反复通病选题，安排精讲和略讲。起草、保存、预览和导出均不调用 AI。"
+      :detail="vm.legacyDraft ? '本范围有一份旧版讲评稿，已原样保留。新版讲评不读取它。' : undefined">
+      <template #actions>
+        <AppButton variant="primary" :loading="vm.creating" loading-label="正在起草讲评" data-testid="lesson-create" @click="vm.create">起草本范围讲评</AppButton>
+      </template>
+    </StatePanel>
     <template v-else-if="vm.deck">
       <div class="review-lesson__scope-summary">
-        <span>{{ vm.draft.title }} · {{ vm.draft.student_count }} 名学生 · {{ vm.cardCount }} 道题卡 · 已安排 {{ vm.arrangedCount }} 道</span>
+        <span>{{ vm.draft.title }} · {{ vm.draft.student_count }} 名学生</span>
+        <span role="status">已安排 {{ vm.arrangedCount }}/{{ vm.cardCount }} 道题卡</span>
+        <span v-if="!vm.arrangedCount" class="review-lesson__next">勾选题卡并包含至少一问后，可预览和导出。</span>
         <span v-for="(n, i) in vm.deck.data_level.notices" :key="i" class="rl-note">{{ n }}</span>
         <span class="review-lesson__spacer" />
         <span role="status">{{ vm.sourceChanged ? '成绩待同步' : '成绩已同步' }}</span>
       </div>
       <div class="review-lesson__settings" aria-label="课堂设置">
-        <label><input v-model="vm.deck.settings.opening" type="checkbox" :disabled="vm.actionBusy" /> 开场考情</label>
+        <label><input v-model="vm.deck.settings.opening" type="checkbox" :disabled="vm.actionBusy" />开场考情</label>
         <label title="关闭后，本机投屏和导出课件只显示人数。">
-          <input v-model="vm.deck.settings.theme_names" type="checkbox" :disabled="vm.actionBusy" /> 通病页显示人名
+          <input v-model="vm.deck.settings.theme_names" type="checkbox" :disabled="vm.actionBusy" />通病页显示人名
         </label>
-        <label><input v-model="vm.deck.settings.recap" type="checkbox" :disabled="vm.actionBusy" /> 收尾复盘</label>
-        <label><input v-model="vm.deck.settings.praise_names" type="checkbox"
-          :disabled="vm.actionBusy || !vm.deck.settings.opening || !vm.deck.settings.theme_names" /> 开场表扬亮名</label>
+        <label><input v-model="vm.deck.settings.recap" type="checkbox" :disabled="vm.actionBusy" />收尾复盘</label>
+        <label title="需同时开启开场考情和通病页显示人名">
+          <input v-model="vm.deck.settings.praise_names" type="checkbox"
+            :disabled="vm.actionBusy || !vm.deck.settings.opening || !vm.deck.settings.theme_names" />开场表扬亮名
+        </label>
+        <span v-if="vm.deck.settings.theme_names" class="review-lesson__next">投屏和导出课件含学生姓名</span>
         <span class="review-lesson__spacer" />
         <span v-if="vm.preparing" role="status">正在准备课堂资料…</span>
         <AppButton size="small" :disabled="!vm.hasVariants || vm.actionBusy" @click="addToBasket">将已选变式送入试卷篮</AppButton>
@@ -201,30 +245,30 @@ async function download() {
                   <legend>第 {{ item.label }} 题答卷</legend>
                   <details v-if="item.lesson_samples?.wrong.length">
                     <summary>错卷样本 {{ item.sample_selection.wrong.length }}/3</summary>
-                    <label v-for="sample in item.lesson_samples.wrong" :key="sample.key">
-                      <input v-model="item.sample_selection.wrong" type="checkbox" :value="sample.key"
-                        :disabled="item.sample_selection.wrong.length >= 3 && !item.sample_selection.wrong.includes(sample.key)" />
+                    <TCheckbox v-for="sample in item.lesson_samples.wrong" :key="sample.key"
+                        :checked="item.sample_selection.wrong.includes(sample.key)"
+                        :disabled="item.sample_selection.wrong.length >= 3 && !item.sample_selection.wrong.includes(sample.key)"
+                        @change="checked => toggleChoice(item.sample_selection.wrong, sample.key, checked)">
                       {{ sample.label }} · {{ sample.score }}/{{ sample.max }}
-                    </label>
+                    </TCheckbox>
                   </details>
                   <label v-if="item.lesson_samples?.comparison.length" class="review-lesson__comparison">
                     对照卷
-                    <select v-model="item.sample_selection.comparison">
-                      <option :value="null">不选对照卷</option>
-                      <option v-for="sample in item.lesson_samples.comparison" :key="sample.key" :value="sample.key">
-                        {{ sample.alternative ? '另解亮点卷' : '满分卷' }} · {{ sample.label }}
-                      </option>
-                    </select>
+                    <AppSelect v-select-input :value="item.sample_selection.comparison ?? ''" :aria-label="`第 ${item.label} 题对照卷`"
+                      :options="[{ value: '', label: '不选对照卷' }, ...item.lesson_samples.comparison.map(sample => ({
+                        value: sample.key, label: (sample.alternative ? '另解亮点卷' : '满分卷') + ' · ' + sample.label,
+                      }))]" @change="value => { if (typeof value === 'string') item.sample_selection.comparison = value || null }" />
                   </label>
                 </fieldset>
               </template>
               <fieldset v-if="vm.selectedCard.variant_candidates?.length">
                 <legend>当堂变式 {{ vm.selectedCard.variant_ids.length }}/2</legend>
-                <label v-for="variant in vm.selectedCard.variant_candidates" :key="variant.id">
-                  <input v-model="vm.selectedCard.variant_ids" type="checkbox" :value="variant.id"
-                    :disabled="vm.selectedCard.variant_ids.length >= 2 && !vm.selectedCard.variant_ids.includes(variant.id)" />
+                <TCheckbox v-for="variant in vm.selectedCard.variant_candidates" :key="variant.id"
+                    :checked="vm.selectedCard.variant_ids.includes(variant.id)"
+                    :disabled="vm.selectedCard.variant_ids.length >= 2 && !vm.selectedCard.variant_ids.includes(variant.id)"
+                    @change="checked => { if (vm.selectedCard) toggleChoice(vm.selectedCard.variant_ids, variant.id, checked) }">
                   <span>{{ variant.label }} · {{ variant.match }}<small v-if="variant.preview">{{ variant.preview }}</small></span>
-                </label>
+                </TCheckbox>
               </fieldset>
               <p v-if="!vm.selectedCard.variant_candidates?.length &&
                 (vm.selectedCard.kind === 'choice' ||
@@ -241,6 +285,8 @@ async function download() {
               <AppButton v-for="card in vm.selectedBlock.cards.filter(row => row.tier !== '不讲')" :key="card.id"
                 size="small" @click="vm.selectEntry('card', card.id)">第 {{ card.label }} 题</AppButton>
             </div>
+            <StatePanel v-else-if="vm.selectedCard?.tier === '不讲'" compact kind="empty"
+              :title="`第 ${vm.selectedCard.label} 题已设为不讲`" description="在大纲中更改讲法或勾选这道题，可恢复预览。" />
             <StatePanel v-else kind="empty" title="从讲评大纲选择题卡" />
           </div>
         </section>
@@ -264,7 +310,13 @@ async function download() {
         <template #header-extra>
           <a v-if="handout" class="app-text-action" :href="handout.download">下载教师单 HTML</a>
         </template>
-        <iframe v-if="handout" class="review-lesson__handout" :src="handout.print" title="教师手持讲评单打印预览" />
+        <StatePanel v-if="handoutState === 'error'" compact kind="error" title="教师手持讲评单暂时无法读取"
+          retry-label="重新读取" @retry="handoutState = 'loading'" />
+        <template v-else-if="handout">
+          <StatePanel v-if="handoutState === 'loading'" compact kind="loading" title="正在读取教师手持讲评单" />
+          <iframe v-show="handoutState === 'ready'" class="review-lesson__handout"
+            :src="handout.print" title="教师手持讲评单打印预览" @load="handoutLoaded" />
+        </template>
       </AppDialog>
     </template>
   </section>

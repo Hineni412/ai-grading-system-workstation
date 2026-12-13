@@ -30,6 +30,9 @@ const paper = ref<UnclaimedPaper | null>(null)
 const selectedPaperId = ref<number>()
 const claimStudentId = ref<number>()
 const choosingStudent = ref(false)
+const loadingStudents = ref(false)
+const previewFailed = ref(false)
+const unlinkCancel = ref<InstanceType<typeof AppButton> | null>(null)
 const open = ref(false)
 const mode = ref<'unlink' | 'pending'>('pending')
 const queue = ref<'pending' | 'discarded'>('pending')
@@ -54,6 +57,13 @@ const candidates = computed(() => {
 })
 const pageUrl = computed(() => paper.value ? `/api/sessions/${props.sessionId}/papers/${paper.value.paper_id}/unclaimed/pages/${side.value}` : '')
 const hasPage = computed(() => paper.value?.front_available || paper.value?.back_available)
+watch(pageUrl, () => { previewFailed.value = false })
+
+function focusCancel(event: Event) {
+  if (mode.value !== 'unlink') return
+  event.preventDefault()
+  void nextTick(() => unlinkCancel.value?.focus())
+}
 
 function current(sessionId: number): boolean {
   return mounted && sessionId === props.sessionId
@@ -94,7 +104,7 @@ function closeDialog(): void {
   loading.value = false
   selectingInitialPaper.value = false
   error.value = ''
-  if (props.showTrigger) void nextTick(() => trigger.value?.focus())
+  if (mode.value === 'pending' && props.showTrigger) void nextTick(() => trigger.value?.focus())
 }
 
 async function openUnlink(value: ResultsCenterStudent): Promise<void> {
@@ -109,7 +119,7 @@ async function openUnlink(value: ResultsCenterStudent): Promise<void> {
     await reload(sessionId)
     if (current(sessionId) && !source.value?.result_id) error.value = '该学生没有可解除关联的已批改答卷，请刷新成绩。'
   } catch {
-    if (current(sessionId)) error.value = '答卷归属暂时无法读取，请关闭后重试。'
+    if (current(sessionId) && open.value) error.value = '答卷归属暂时无法读取，请重新读取。'
   } finally {
     if (current(sessionId)) loading.value = false
   }
@@ -137,18 +147,20 @@ async function selectPaper(paperId: number | undefined): Promise<void> {
 }
 
 function switchQueue(next: 'pending' | 'discarded'): void {
+  if (queue.value === next) return
   queue.value = next
   notice.value = ''
   void selectPaper(visiblePapers.value[0]?.paper_id)
 }
 
 async function chooseStudent(): Promise<void> {
-  if (busy.value || !paper.value || paper.value.discarded) return
+  if (busy.value || loadingStudents.value || !paper.value || paper.value.discarded) return
   const request = detailRequest
   const sessionId = props.sessionId
   choosingStudent.value = true
   if (students.value.length) return
   error.value = ''
+  loadingStudents.value = true
   try {
     const data = await fetchScanStudentOptions(sessionId)
     if (current(sessionId) && request === detailRequest) students.value = data
@@ -157,6 +169,8 @@ async function chooseStudent(): Promise<void> {
       choosingStudent.value = false
       error.value = '学生名单暂时无法读取，请重新打开认领。'
     }
+  } finally {
+    loadingStudents.value = false
   }
 }
 
@@ -281,6 +295,7 @@ defineExpose({ openUnlink, openPending, setDisposition, busy })
     :title="mode === 'unlink' ? '解除错误的学生关联' : '答卷归属'"
     :width="mode === 'pending' ? 'wide' : 'default'"
     :dismissible="!busy"
+    @open-auto-focus="focusCancel"
     @update:open="value => { if (!value) closeDialog() }"
   >
     <template v-if="mode === 'unlink'">
@@ -335,7 +350,12 @@ defineExpose({ openUnlink, openPending, setDisposition, busy })
             </div>
           </div>
           <div v-if="choosingStudent && !paper.discarded" class="paper-assignment-form">
-            <div class="paper-assignment-claim">
+            <StatePanel v-if="loadingStudents" compact kind="loading" title="正在读取可认领的学生" />
+            <StatePanel v-else-if="!candidates.length" compact kind="empty" title="当前没有可认领的学生"
+              description="已有答卷的学生不能重复认领。">
+              <template #actions><AppButton size="small" @click="choosingStudent = false">返回答卷</AppButton></template>
+            </StatePanel>
+            <div v-else class="paper-assignment-claim">
               <StudentMatchSelect
                 v-model="claimStudentId" :students="candidates" :disabled="busy"
                 aria-label="选择认领学生" placeholder="姓名、学号或拼音"
@@ -356,7 +376,9 @@ defineExpose({ openUnlink, openPending, setDisposition, busy })
                 <AppButton as="a" :href="pageUrl" target="_blank" rel="noopener" variant="preview" size="small">查看完整原卷</AppButton>
               </div>
             </div>
-            <img :src="pageUrl" :alt="`答卷 #${paper.paper_id} ${side === 'front' ? '正面' : '反面'}`" />
+            <StatePanel v-if="previewFailed" compact kind="error" title="原卷预览暂时无法读取"
+              retry-label="重新读取" @retry="previewFailed = false" />
+            <img v-else :key="pageUrl" :src="pageUrl" :alt="`答卷 #${paper.paper_id} ${side === 'front' ? '正面' : '反面'}`" @error="previewFailed = true" />
           </div>
           <details class="paper-assignment-record">
             <summary>原批改结果 · {{ paper.score }} / {{ paper.max_score }} 分</summary>
@@ -379,9 +401,9 @@ defineExpose({ openUnlink, openPending, setDisposition, busy })
       </template>
     </template>
     <FeedbackBanner v-if="error" tone="error" role="alert" :description="error"
-      :action-label="mode === 'pending' && !busy ? '重新读取答卷' : undefined" @action="openPending()" />
+      :action-label="busy ? undefined : '重新读取答卷'" @action="mode === 'unlink' && student ? openUnlink(student) : openPending()" />
     <template v-if="mode === 'unlink'" #footer>
-      <AppButton :disabled="busy" @click="closeDialog">取消</AppButton>
+      <AppButton ref="unlinkCancel" :disabled="busy" @click="closeDialog">取消</AppButton>
       <AppButton variant="danger" :disabled="loading || !source?.result_id || Boolean(error) || busy" :loading="busy" @click="save('unlink')">解除关联并保留答卷</AppButton>
     </template>
   </AppDialog>

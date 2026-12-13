@@ -2226,7 +2226,22 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     data_root = question_import_duplicates_bank["data_root"]
     db_path = question_import_duplicates_bank["db"]
     service = QuestionBankWriteService(db_path, data_root=data_root)
-    upload = service.stage_upload(filename="b.docx", content=b"synthetic-paper-b")
+    # Windows 可能在文件写完后暂时占用上传目录。只重试发布，不重复导入。
+    import os
+    original_replace = os.replace
+    interrupted = False
+
+    def interrupt_first_upload(source, destination, *args, **kwargs):
+        nonlocal interrupted
+        if not interrupted and Path(source).name.startswith(".upload-"):
+            interrupted = True
+            raise PermissionError("synthetic upload directory in use")
+        return original_replace(source, destination, *args, **kwargs)
+
+    with monkeypatch.context() as occupied:
+        occupied.setattr(os, "replace", interrupt_first_upload)
+        upload = service.stage_upload(filename="b.docx", content=b"synthetic-paper-b")
+    assert interrupted
     request = service.create_import_request(upload_id=upload.upload_id)
     staged_source = service.load_import_resource(request.request_id).source_path
     store = JobStore(tmp_path / "jobs.db")

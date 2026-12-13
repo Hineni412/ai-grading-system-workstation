@@ -2,6 +2,9 @@
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { computed, ref, watch } from 'vue'
 import AppDialog from '../design-system/AppDialog.vue'
+import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import { ArrowLeft, ArrowRight } from '@lucide/vue'
 
 import type {
   ConfigQuestionPreview,
@@ -61,7 +64,9 @@ const bankDetail = ref<QuestionBankDetail | null>(null)
 const bankState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 let bankRequest = 0
 
-watch(() => props.item?.matched_question_id, async (questionId) => {
+watch(() => props.item?.matched_question_id, loadBankDetail, { immediate: true })
+
+async function loadBankDetail(questionId = props.item?.matched_question_id): Promise<void> {
   const request = ++bankRequest
   bankDetail.value = null
   if (!questionId) {
@@ -78,11 +83,15 @@ watch(() => props.item?.matched_question_id, async (questionId) => {
     if (request !== bankRequest) return
     bankState.value = 'failed'
   }
-}, { immediate: true })
+}
 
 function onKeydown(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return
   if (event.key === 'ArrowLeft' && props.index > 0) emit('prev')
   else if (event.key === 'ArrowRight' && props.index < props.total - 1) emit('next')
+  else return
+  event.preventDefault()
 }
 
 function decideBankMatch(bankMatch: 'same' | 'different' | 'reanalyze'): void {
@@ -113,7 +122,7 @@ function decideBankAnswer(): void {
 <template>
   <AppDialog
     :open="item !== null"
-    :title="heading || '与题库已有题目对照'"
+    :title="question ? `${question.question_id} · 与题库对照` : '与题库对照'"
     class="dup-compare"
     data-testid="dup-compare-dialog"
     @update:open="!$event && emit('close')"
@@ -125,12 +134,12 @@ function decideBankAnswer(): void {
         class="question-review__flag"
         :class="`question-review__flag--${kindTag.tone ?? 'warning'}`"
       >{{ kindTag.label }}</span>
-      <span v-if="item" class="dup-compare__reason" :title="item.reason">{{ item.reason }}</span>
-      <span v-if="item" class="dup-compare__counter">{{ index + 1 }}/{{ total }}</span>
+      <span v-if="item" class="dup-compare__counter" role="status">{{ index + 1 }} / {{ total }}</span>
     </template>
     <template v-if="item && question">
 
-          <div class="dup-compare__panes">
+          <p v-if="item.reason" class="dup-compare__reason">{{ item.reason }}</p>
+          <div :key="question.question_id" class="dup-compare__panes">
             <section class="dup-compare__pane">
               <header><strong>本卷 · {{ question.question_id }}</strong></header>
               <QuestionContentRenderer
@@ -163,11 +172,10 @@ function decideBankAnswer(): void {
             </section>
 
             <section class="dup-compare__pane">
-              <header><strong>题库 · #{{ item.matched_question_id }}</strong></header>
-              <p v-if="bankState === 'loading'" class="dup-compare__hint">正在读取题库题目…</p>
-              <p v-else-if="bankState === 'failed'" class="dup-compare__hint" role="alert">
-                题库题目暂时读取失败，可稍后重试。
-              </p>
+              <header><strong>题库 · #{{ item.matched_question_id }}</strong> {{ heading }}</header>
+              <StatePanel v-if="bankState === 'loading'" kind="loading" compact title="正在读取题库题目…" />
+              <StatePanel v-else-if="bankState === 'failed'" kind="error" compact title="题库题目暂时无法读取"
+                retry-label="重新读取题库题目" @retry="loadBankDetail()" />
               <template v-else-if="bankDetail">
                 <QuestionContentRenderer
                   :blocks="bankDetail.rich_content.question_blocks"
@@ -196,83 +204,44 @@ function decideBankAnswer(): void {
             </div>
           </QuestionAnswerPreview>
 
-          <footer class="dup-compare__foot">
-            <div class="dup-compare__nav">
-              <button
-                type="button"
-                class="dup-compare__nav-button"
-                :disabled="index <= 0"
-                aria-label="上一题"
-                @click="emit('prev')"
-              >← 上一题</button>
-              <button
-                type="button"
-                class="dup-compare__nav-button"
-                :disabled="index >= total - 1"
-                aria-label="下一题"
-                @click="emit('next')"
-              >下一题 →</button>
+    </template>
+    <template v-if="item && question" #footer>
+          <div class="dup-compare__foot">
+            <div v-if="total > 1" class="dup-compare__nav">
+              <AppButton size="small" :disabled="index <= 0" aria-label="上一题"
+                title="上一题（左方向键）" @click="emit('prev')">
+                <template #leading><ArrowLeft :size="15" /></template>上一题
+              </AppButton>
+              <AppButton size="small" :disabled="index >= total - 1" aria-label="下一题"
+                title="下一题（右方向键）" @click="emit('next')">
+                下一题<ArrowRight :size="15" aria-hidden="true" />
+              </AppButton>
             </div>
-
-            <div class="dup-compare__actions">
+            <div class="dup-compare__actions" aria-live="polite">
               <template v-if="decided">
                 <span class="dup-compare__decided" data-testid="dup-compare-decided">
                   {{ decidedLabel }}
                 </span>
-                <button
-                  type="button"
-                  class="dup-compare__undo app-text-action"
-                  @click="emit('reset')"
-                >撤销</button>
+                <AppButton size="small" @click="emit('reset')">撤销</AppButton>
               </template>
               <template v-else>
                 <template v-if="item.kind === 'exact_needs_analysis'">
                   <span class="dup-compare__action-note">补做评分资料的题号在费用确认处一起核对。</span>
                 </template>
-                <template v-else-if="item.kind === 'image_uncertain'">
-                  <button
-                    type="button"
-                    class="dup-compare__action"
-                    @click="decideBankMatch('same')"
-                  >图片一致，是同一题</button>
-                  <button
-                    type="button"
-                    class="dup-compare__action dup-compare__action--quiet"
-                    @click="decideBankMatch('different')"
-                  >不是同一题</button>
-                </template>
-                <template v-else-if="item.kind === 'suspected'">
-                  <button
-                    type="button"
-                    class="dup-compare__action"
-                    @click="decideBankMatch('same')"
-                  >是同一题</button>
-                  <button
-                    type="button"
-                    class="dup-compare__action dup-compare__action--quiet"
-                    @click="decideBankMatch('different')"
-                  >不是同一题</button>
+                <template v-else-if="item.kind === 'image_uncertain' || item.kind === 'suspected'">
+                  <AppButton @click="decideBankMatch('same')">{{ item.kind === 'image_uncertain' ? '图片一致，是同一题' : '是同一题' }}</AppButton>
+                  <AppButton @click="decideBankMatch('different')">不是同一题</AppButton>
                 </template>
                 <template v-else-if="item.kind === 'answer_conflict'">
-                  <button
-                    type="button"
-                    class="dup-compare__action"
-                    title="保留本卷答案，按新题分析入库"
-                    @click="decideBankMatch('different')"
-                  >不是同一题</button>
+                  <AppButton title="保留本卷答案，按新题分析入库" @click="decideBankMatch('different')">不是同一题</AppButton>
                   <span class="dup-compare__action-note">
-                    <button
-                      type="button"
-                      class="dup-compare__action"
-                      :disabled="!item.suggested_answer_override"
-                      @click="decideBankAnswer"
-                    >题库答案正确</button>
+                    <AppButton :disabled="!item.suggested_answer_override" @click="decideBankAnswer">题库答案正确</AppButton>
                     <small>本卷将改用题库答案</small>
                   </span>
                 </template>
               </template>
             </div>
-          </footer>
+          </div>
     </template>
   </AppDialog>
 </template>
@@ -295,13 +264,12 @@ function decideBankAnswer(): void {
 
 <style scoped>
 .dup-compare__reason {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin: 0;
+  overflow-wrap: anywhere;
+  max-height: 3lh;
+  overflow: auto;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-dense);
 }
 
 .dup-compare__counter {
@@ -332,6 +300,7 @@ function decideBankAnswer(): void {
 
 .dup-compare__pane > header {
   margin-block-end: var(--space-2);
+  overflow-wrap: anywhere;
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }
@@ -350,10 +319,6 @@ function decideBankAnswer(): void {
   border-radius: var(--radius-sm);
 }
 
-.dup-compare__hint {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-}
 
 .dup-compare__answers {
   flex: none;
@@ -378,56 +343,20 @@ function decideBankAnswer(): void {
 }
 
 .dup-compare__foot {
-  flex: none;
+  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-3);
-  padding-block-start: var(--space-2);
-  border-block-start: var(--border-width) solid var(--color-border-subtle);
+  flex-wrap: wrap;
 }
-
-.dup-compare__nav {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.dup-compare__nav-button {
-  padding: var(--space-1) var(--space-3);
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-surface);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-  cursor: pointer;
-}
-
-.dup-compare__nav-button:disabled { opacity: 0.45; cursor: default; }
-
+.dup-compare__nav,
 .dup-compare__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-
-.dup-compare__action {
-  padding: var(--space-1) var(--space-3);
-  border: var(--border-width) solid var(--color-accent);
-  border-radius: var(--radius-sm);
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-  font-size: var(--font-size-caption);
-  cursor: pointer;
-}
-
-.dup-compare__action--quiet {
-  border-color: var(--color-border-default);
-  background: var(--color-bg-surface);
-  color: var(--color-text-secondary);
-}
-
-.dup-compare__action:disabled { opacity: 0.45; cursor: default; }
-
+.dup-compare__actions { margin-inline-start: auto; }
 .dup-compare__action-note {
   display: inline-flex;
   align-items: center;
@@ -448,21 +377,4 @@ function decideBankAnswer(): void {
   font-size: var(--font-size-caption);
 }
 
-.dup-compare__undo {
-  border: none;
-  background: none;
-  color: var(--color-accent);
-  font-size: var(--font-size-caption);
-  cursor: pointer;
-}
-
-.dup-compare__undo:hover { text-decoration: underline; }
-
-.dup-compare__nav-button:focus-visible,
-.dup-compare__action:focus-visible,
-
-.dup-compare__undo:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
 </style>

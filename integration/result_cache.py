@@ -1,7 +1,7 @@
 """Bounded result caches with isolated reads and single-flight computation.
 
-Values are pickled on store and unpickled on every hit, so callers can never
-mutate a shared cached object in either direction.  While one caller computes
+Mutable values are pickled on store and unpickled on every hit, so callers can
+never mutate a shared cached object in either direction. While one caller computes
 a key, concurrent callers wait on the flight and share the result instead of
 duplicating the work (used by the overview/graph/assistant caches and the
 background refresher). Large compressible snapshots use compact pickle bytes.
@@ -31,8 +31,15 @@ class _VersionedKey:
 class _Payload:
     data: bytes
     raw_size: int
+    metadata: bytes | None = None
+
+    @property
+    def stored_size(self) -> int:
+        return len(self.data) if self.metadata is None else self.raw_size
 
     def load(self) -> Any:
+        if self.metadata is not None:
+            return self.data, pickle.loads(self.metadata)
         if len(self.data) < self.raw_size:
             return pickle.loads(zlib.decompress(self.data, bufsize=self.raw_size))
         return pickle.loads(self.data)
@@ -107,6 +114,14 @@ class ResultCache:
             self._store(key, payload)
 
     def _encode(self, value: Any, *, allow_compression: bool = True) -> _Payload:
+        # A validated JSON body is already immutable. In byte-bounded caches
+        # keep it directly when it fits in a quarter of the budget. Its version
+        # or freshness marker is still isolated for each reader.
+        if (self._max_bytes is not None and type(value) is tuple and len(value) == 2
+                and type(value[0]) is bytes and len(value[0]) <= self._max_bytes // 4):
+            body, marker = value
+            metadata = pickle.dumps(marker, pickle.HIGHEST_PROTOCOL)
+            return _Payload(body, len(body) + len(metadata), metadata)
         raw = pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
         size = len(raw)
         if (allow_compression and size >= _COMPRESS_AT_BYTES
@@ -119,7 +134,7 @@ class ResultCache:
     def _drop(self, key: Any) -> None:
         previous = self._entries.pop(key, None)
         if previous is not None:
-            self._bytes -= len(previous.data)
+            self._bytes -= previous.stored_size
             if isinstance(key, _VersionedKey):
                 self._versions.pop(key.scope, None)
 
@@ -139,7 +154,7 @@ class ResultCache:
         self._entries[key] = payload
         if isinstance(key, _VersionedKey):
             self._versions[key.scope] = key, order
-        self._bytes += len(payload.data)
+        self._bytes += payload.stored_size
         while (len(self._entries) > self._limit
                or self._max_bytes is not None and self._bytes > self._max_bytes):
             self._drop(next(iter(self._entries)))

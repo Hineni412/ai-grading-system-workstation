@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import Any
 
-from backend.repositories.base import RepositorySession, RepositorySessionProvider
+from backend.repositories.base import RepositoryCursor, RepositorySession, RepositorySessionProvider
 from backend.repositories.results import safe_json_loads
 from backend.scan_grading.grading_completeness import combined_scores_total
 from backend.question_id_contract import question_id_coordinates
@@ -820,6 +820,21 @@ class ReviewRepository:
         requested_session_id = int(session_id)
         validated: list[tuple[dict[str, Any], int]] = []
         seen_detail_ids: set[int] = set()
+        # Read ownership again under BEGIN IMMEDIATE. Never reuse the preflight
+        # lookup, which may have been taken before another writer committed.
+        connection = self.session.connection
+        owners = {
+            row["detail_id"]: row
+            for row in connection.execute(
+                """
+                SELECT sd.id AS detail_id, sd.result_id, sd.question_id, sr.session_id
+                FROM session_details sd
+                CROSS JOIN session_results sr ON sr.id = sd.result_id
+                WHERE sd.id IN (SELECT value FROM json_each(?) WHERE type = 'integer')
+                """,
+                (json.dumps([int(item["detail_id"]) for item in adjustments]),),
+            )
+        }
         for item in adjustments:
             detail_id = int(item["detail_id"])
             if detail_id in seen_detail_ids:
@@ -829,19 +844,7 @@ class ReviewRepository:
             expected_session_id = int(item["session_id"])
             expected_result_id = int(item["result_id"])
             expected_question_id = str(item["question_id"] or "").strip()
-            row = self.session.connection.execute(
-                """
-                SELECT
-                    sd.id AS detail_id,
-                    sd.result_id,
-                    sd.question_id,
-                    sr.session_id
-                FROM session_details sd
-                JOIN session_results sr ON sr.id = sd.result_id
-                WHERE sd.id = ?
-                """,
-                (detail_id,),
-            ).fetchone()
+            row = owners.get(detail_id)
             if (
                 expected_session_id != requested_session_id
                 or row is None
@@ -857,81 +860,111 @@ class ReviewRepository:
                 )
             validated.append((item, expected_result_id))
 
-        for item, _result_id in validated:
-            cursor = self.session.connection.execute(
-                """
-                UPDATE session_details
-                SET score_awarded = ?, deduction_reason = ?,
-                    error_category = ?, error_summary = ?,
-                    ai_score_awarded = CASE
-                        WHEN ai_score_awarded IS NULL
-                          AND (
-                              confidence_score IS NOT NULL
-                              OR deduction_reason IS NOT NULL
-                          )
-                        THEN score_awarded
-                        ELSE ai_score_awarded
-                    END
-                WHERE id = ?
-                """,
-                (
-                    float(item["score_awarded"]),
-                    item.get("deduction_reason"),
-                    item.get("error_category"),
-                    item.get("error_summary"),
-                    int(item["detail_id"]),
-                ),
-            )
-            if cursor.rowcount != 1:
-                raise RuntimeError(
-                    f"Review detail update affected {cursor.rowcount} rows."
-                )
+        cursor = connection.executemany(
+            """
+            UPDATE session_details
+            SET score_awarded = ?, deduction_reason = ?,
+                error_category = ?, error_summary = ?,
+                ai_score_awarded = CASE
+                    WHEN ai_score_awarded IS NULL
+                      AND (confidence_score IS NOT NULL OR deduction_reason IS NOT NULL)
+                    THEN score_awarded
+                    ELSE ai_score_awarded
+                END
+            WHERE id = ?
+            """,
+            (
+                (float(item["score_awarded"]), item.get("deduction_reason"),
+                 item.get("error_category"), item.get("error_summary"), int(item["detail_id"]))
+                for item, _ in validated
+            ),
+        )
+        # Every submitted ID is unique and updates at most one primary key.
+        if cursor.rowcount != len(validated):
+            raise RuntimeError(f"Review detail update affected {cursor.rowcount} rows.")
 
         result_ids = sorted({result_id for _item, result_id in validated})
-        for result_id in result_ids:
-            total = self.session.connection.execute(
+        # Consume the read cursor before updating the same table. Keep only
+        # totals in memory, including combined scores once per result.
+        totals = [
+            (float(row["total"]) + combined_scores_total(row["raw_json"]), row["id"], requested_session_id)
+            for row in connection.execute(
                 """
-                SELECT COALESCE(SUM(score_awarded), 0) AS total
-                FROM session_details
-                WHERE result_id = ?
+                SELECT sr.id, sr.raw_json,
+                       (SELECT COALESCE(SUM(sd.score_awarded), 0)
+                        FROM session_details sd WHERE sd.result_id = sr.id) AS total
+                FROM session_results sr
+                WHERE sr.id IN (SELECT value FROM json_each(?))
+                ORDER BY sr.id
                 """,
-                (result_id,),
-            ).fetchone()["total"]
-            raw_row = self.session.connection.execute(
-                "SELECT raw_json FROM session_results WHERE id = ?",
-                (result_id,),
-            ).fetchone()
-            total = float(total) + combined_scores_total(
-                raw_row["raw_json"] if raw_row else None
+                (json.dumps(result_ids),),
             )
-            cursor = self.session.connection.execute(
-                """
-                UPDATE session_results
-                SET student_score = ?
-                WHERE id = ? AND session_id = ?
-                """,
-                (float(total), result_id, requested_session_id),
-            )
-            if cursor.rowcount != 1:
-                raise RuntimeError(
-                    f"Review result update affected {cursor.rowcount} rows."
-                )
+        ]
+        cursor = connection.executemany(
+            "UPDATE session_results SET student_score = ? WHERE id = ? AND session_id = ?",
+            totals,
+        )
+        if cursor.rowcount != len(result_ids):
+            raise RuntimeError(f"Review result update affected {cursor.rowcount} rows.")
 
         return {
             "updated_details": len(validated),
             "updated_results": len(result_ids),
         }
 
+    def get_adjustment_details(
+        self, session_id: int, detail_ids: list[int],
+    ) -> dict[int, dict[str, Any]]:
+        """Read the submitted details and the text preserved by a partial score."""
+        # CROSS JOIN keeps the detail lookup first in SQLite. Starting at the
+        # session would probe every submitted ID for each student. The write
+        # transaction separately rechecks each detail's current owner.
+        rows = self.session.connection.execute(
+            """
+            SELECT sd.id AS detail_id, sd.result_id, sd.question_id,
+                   sd.deduction_reason, sd.error_summary
+            FROM session_details sd
+            CROSS JOIN session_results sr ON sr.id = sd.result_id
+            JOIN students s ON s.id = sr.student_id
+            JOIN exam_papers ep ON ep.id = sr.paper_id
+            WHERE sd.id IN (SELECT value FROM json_each(?) WHERE type = 'integer')
+              AND sr.session_id = ?
+            """,
+            (json.dumps(detail_ids), int(session_id)),
+        )
+        return {int(row["detail_id"]): dict(row) for row in rows}
+
     def get_session_review_rows(
         self,
         session_id: int,
         *, include_evidence: bool = True, student_id: int | None = None,
+        question_id: str | None = None,
+        matches_question: Callable[[str], bool] | None = None,
     ) -> list[dict[str, Any]]:
         where = "sr.session_id = ?"
-        parameters = [int(session_id)]
+        parameters: list[Any] = [int(session_id)]
         if student_id is not None:
             where += " AND sr.student_id = ?"
             parameters.append(int(student_id))
+        detail_filter = ""
+        detail_parameters = parameters.copy()
+        if matches_question is not None:
+            # A frozen batch can refer to older spellings of the rubric ID.
+            # Resolve each spelling once within the same read transaction.
+            spellings = self.session.connection.execute(
+                "SELECT DISTINCT sd.question_id FROM session_results sr "
+                f"JOIN session_details sd ON sd.result_id = sr.id WHERE {where}", parameters,
+            )
+            ids = [value for (value,) in spellings if matches_question(value)]
+            if not ids:
+                return []
+            if len(ids) <= 256:
+                detail_filter = " AND sd.question_id IN (" + ",".join("?" for _ in ids) + ")"
+                detail_parameters.extend(ids)
+        elif question_id:
+            # Keep a superset for historical IDs with surrounding whitespace.
+            detail_filter = " AND instr(sd.question_id, ?) > 0"
+            detail_parameters.append(question_id)
         rows = self.session.connection.execute(
             f"""
             SELECT
@@ -953,66 +986,67 @@ class ReviewRepository:
             JOIN students s ON s.id = sr.student_id
             JOIN exam_papers ep ON ep.id = sr.paper_id
             LEFT JOIN session_details sd ON sd.result_id = sr.id
-            WHERE {where}
+            WHERE {where}{detail_filter}
             ORDER BY sr.id, sd.id
             """,
-            parameters,
-        ).fetchall()
-        # Fetch the paper-level payload once per result, not once per question.
+            detail_parameters,
+        )
         payload = "raw_json" if include_evidence else _REVIEW_STATUS_PAYLOAD
-        parsed_raw_json = {
-            int(row["id"]): safe_json_loads(row["raw_json"])
-            for row in self.session.connection.execute(
-                f"SELECT id, {payload} AS raw_json FROM session_results sr WHERE {where}",
-                parameters,
-            ).fetchall()
-        }
-        result: list[dict[str, Any]] = []
-        for row in rows:
-            item = dict(row)
-            result_id = int(item.get("result_id") or 0)
-            item["raw_json"] = parsed_raw_json.get(result_id, {})
-            if item["detail_id"] is None and not (
-                isinstance(item["raw_json"], dict) and item["raw_json"].get("combined_scores")
-            ):
-                continue
-            result.append(item)
-        return result
+        payloads = self.session.connection.execute(
+            f"SELECT id, {payload} AS raw_json FROM session_results sr WHERE {where} ORDER BY sr.id",
+            parameters,
+        )
+        return list(self._rows_with_payloads(rows, payloads, question_id=question_id))
 
-    def iter_ai_review_count_rows(self, session_id: int) -> Iterator[dict[str, Any]]:
+    def iter_ai_review_count_rows(
+        self, session_id: int, *, question_id: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
         """Read the fields used to count scored items, in result order."""
         connection = self.session.connection
         parameters = (int(session_id),)
+        question_filter = "" if question_id is None else " AND instr(sd.question_id, ?) > 0"
         details = connection.execute(
-            """
+            f"""
             SELECT sr.id AS result_id, sr.student_id, sd.id AS detail_id, sd.question_id,
                    sd.deduction_reason, sd.error_category, sd.confidence_score
             FROM session_results sr
             JOIN students s ON s.id = sr.student_id
             JOIN exam_papers ep ON ep.id = sr.paper_id
             JOIN session_details sd ON sd.result_id = sr.id
-            WHERE sr.session_id = ?
+            WHERE sr.session_id = ?{question_filter}
             ORDER BY sr.id, sd.id
             """,
-            parameters,
+            parameters if question_id is None else (*parameters, question_id),
         )
         payloads = connection.execute(
             f"SELECT id, {_REVIEW_STATUS_PAYLOAD} AS raw_json "
             "FROM session_results WHERE session_id = ? ORDER BY id",
             parameters,
         )
-        # Both cursors follow result order, so only the current paper's metadata is needed.
+        yield from self._rows_with_payloads(details, payloads, question_id=question_id)
+
+    @staticmethod
+    def _rows_with_payloads(
+        details: RepositoryCursor, payloads: RepositoryCursor, *, question_id: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        # Both cursors follow result order in one read transaction. Decode the
+        # metadata once per matching paper without a second copy of all rows.
+        columns = tuple(column[0] for column in details.description)
         current_id = None
         raw_json: Any = {}
         payload = next(payloads, None)
         for row in details:
+            if question_id is not None and str(row["question_id"] or "").strip() != question_id:
+                continue
             result_id = row["result_id"]
             if result_id != current_id:
                 while payload is not None and payload["id"] < result_id:
                     payload = next(payloads, None)
                 raw_json = safe_json_loads(payload["raw_json"]) if payload and payload["id"] == result_id else {}
                 current_id = result_id
-            item = dict(row)
+            if row["detail_id"] is None and not (isinstance(raw_json, dict) and raw_json.get("combined_scores")):
+                continue
+            item = dict(zip(columns, row))
             item["raw_json"] = raw_json
             yield item
 
@@ -1391,21 +1425,32 @@ class ReviewRepositoryGateway:
             with session.transaction(immediate=True):
                 return ReviewRepository(session).apply_session_review_adjustments(session_id, adjustments)
 
+    def get_adjustment_details(
+        self, session_id: int, detail_ids: list[int],
+    ) -> dict[int, dict[str, Any]]:
+        with self._sessions.session(read_only=True) as session:
+            return ReviewRepository(session).get_adjustment_details(session_id, detail_ids)
+
     def get_session_review_rows(
         self,
         session_id: int,
         *, include_evidence: bool = True, student_id: int | None = None,
+        question_id: str | None = None,
+        matches_question: Callable[[str], bool] | None = None,
     ) -> list[dict[str, Any]]:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
                 return ReviewRepository(session).get_session_review_rows(
                     session_id, include_evidence=include_evidence, student_id=student_id,
+                    question_id=question_id, matches_question=matches_question,
                 )
 
-    def iter_ai_review_count_rows(self, session_id: int) -> Iterator[dict[str, Any]]:
+    def iter_ai_review_count_rows(
+        self, session_id: int, *, question_id: str | None = None,
+    ) -> Generator[dict[str, Any], None, None]:
         with self._sessions.session(read_only=True) as session:
             with session.transaction():
-                yield from ReviewRepository(session).iter_ai_review_count_rows(session_id)
+                yield from ReviewRepository(session).iter_ai_review_count_rows(session_id, question_id=question_id)
 
     def get_review_media_context(
         self,

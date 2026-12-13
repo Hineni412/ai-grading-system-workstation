@@ -26,6 +26,7 @@ const submitting = ref(false)
 const status = ref<ReportPipelineStatus | null>(null)
 const restoredOutcome = ref<JobResponse | null>(null)
 const error = ref('')
+const estimateFailed = ref(false)
 const regenerateExisting = ref(false)
 const selectedScope = ref<'causes' | 'reports' | 'themes'>('causes')
 let controller: AbortController | null = null
@@ -51,8 +52,8 @@ const themeText = computed(() => {
   const themes = status.value?.themes
   if (!themes || themes.call_count === 0) return ''
   return themes.pending_patterns > 0
-    ? `错法主题归类 ${themes.pending_patterns} 条（约 ${themes.call_count} 次调用）。`
-    : `整理后的错法归成主题（约 ${themes.call_count} 次调用）。`
+    ? `待归并 ${themes.pending_patterns} 组，预计调用约 ${themes.call_count} 次。`
+    : `预计分批调用约 ${themes.call_count} 次，实际次数取决于新增错因数量。`
 })
 // 资料齐全的导入考试可免费匹配选择题错因。
 const noModelNeeded = computed(() => props.importSession && totalCalls.value === 0
@@ -95,7 +96,13 @@ watch([() => props.sessionId, () => props.statusRevision], ([sessionId], [previo
     open.value = false
     regenerateExisting.value = false
     restoredOutcome.value = null
+    selectedScope.value = 'causes'
     status.value = cachedPipelineStatus(sessionId)
+  }
+  if (open.value && !submitting.value) {
+    loading.value = false
+    void updateScope(regenerateExisting.value)
+    return
   }
   if (!cachedPipelineStatus(sessionId)) void prefetchStatus(sessionId)
 }, { immediate: true })
@@ -106,6 +113,7 @@ async function openDialog() {
   open.value = true
   regenerateExisting.value = false
   error.value = ''
+  estimateFailed.value = false
   const cached = cachedPipelineStatus(props.sessionId) ?? status.value
   status.value = cached
   loading.value = !cached
@@ -124,7 +132,10 @@ async function openDialog() {
     if (controller === next && props.sessionId === sessionId && props.statusRevision === revision
       && !next.signal.aborted && !regenerateExisting.value) showStatus(value)
   } catch {
-    if (controller === next && props.sessionId === sessionId && !next.signal.aborted) error.value = 'AI 整理状态暂时无法读取，请重试。'
+    if (controller === next && props.sessionId === sessionId && !next.signal.aborted) {
+      estimateFailed.value = true
+      error.value = '暂时无法核对本次整理范围和用量。'
+    }
   } finally {
     if (controller === next && !next.signal.aborted) {
       loading.value = false
@@ -148,26 +159,32 @@ async function updateScope(checked: boolean) {
   const sessionId = props.sessionId
   regenerateExisting.value = checked
   error.value = ''
+  estimateFailed.value = false
   revalidating.value = true
   controller?.abort()
   const next = new AbortController()
   controller = next
   try {
     const value = await reportPipelineApi.getStatus(sessionId, next.signal, regenerateExisting.value)
-    if (controller === next && props.sessionId === sessionId && !next.signal.aborted) status.value = value
+    if (controller === next && props.sessionId === sessionId && !next.signal.aborted) showStatus(value)
   } catch {
     if (controller === next && props.sessionId === sessionId && !next.signal.aborted) {
       status.value = null
-      error.value = '更新范围的调用预估未能读取，请关闭后重试。'
+      estimateFailed.value = true
+      error.value = '暂时无法核对本次整理范围和用量。'
     }
   } finally {
     if (controller === next) revalidating.value = false
   }
 }
 
+const canConfirm = computed(() => !!status.value && !loading.value && !revalidating.value
+  && !estimateFailed.value && !submitting.value && !pipelineActive.value
+  && (status.value.configured || noModelNeeded.value) && !status.value.complete)
+
 async function confirm() {
-  if (loading.value || revalidating.value || submitting.value || pipelineActive.value
-    || (status.value?.configured !== true && !noModelNeeded.value) || status.value?.complete) return
+  if (!canConfirm.value) return
+  const sessionId = props.sessionId
   submitting.value = true
   error.value = ''
   try {
@@ -175,16 +192,21 @@ async function confirm() {
       ? await reportPipelineApi.start(props.sessionId, undefined, true)
       : await reportPipelineApi.start(props.sessionId)
     jobs.track(job)
+    if (props.sessionId !== sessionId) return
     open.value = false
     status.value = null
   } catch {
-    error.value = 'AI 整理未能提交，请稍后重试。'
+    if (props.sessionId === sessionId) {
+      estimateFailed.value = true
+      error.value = '未能确认提交结果。请先重新核对任务状态，避免重复调用。'
+    }
   } finally {
     submitting.value = false
   }
 }
 
 onBeforeUnmount(() => controller?.abort())
+defineExpose({ openDialog })
 </script>
 
 <template>
@@ -202,15 +224,16 @@ onBeforeUnmount(() => controller?.abort())
   <AppDialog
     v-if="open"
     open
-    title="AI 整理 · 错因与个人报告"
+    :title="importSession ? 'AI 整理 · 导入考试错因' : 'AI 整理 · 错因与个人报告'"
     width="wide"
     :dismissible="!submitting"
     data-testid="report-pipeline-dialog"
     @update:open="close"
   >
-    <form @submit.prevent="confirm">
-      <StatePanel v-if="loading" kind="loading" title="正在读取整理状态…" />
-      <p v-else-if="error && !status" class="file-center__warning app-notice" role="alert">{{ error }}</p>
+    <form id="report-pipeline-form" class="report-ai-form" @submit.prevent="confirm">
+      <StatePanel v-if="estimateFailed" kind="error" compact :title="error"
+        retry-label="重新核对" @retry="updateScope(regenerateExisting)" />
+      <StatePanel v-else-if="loading || (revalidating && !status)" kind="loading" title="正在读取整理状态…" />
 
       <template v-else-if="status">
         <p v-if="revalidating" role="status" data-testid="pipeline-revalidating">正在核对最新状态…</p>
@@ -220,7 +243,7 @@ onBeforeUnmount(() => controller?.abort())
           role="alert"
           data-testid="pipeline-not-configured"
         >
-          未配置内容生成模型，请前往 设置 → AI 与数据 绑定后重试。
+          未配置内容生成模型，请在“设置 → AI 与数据”中绑定。
         </p>
         <p v-if="noModelNeeded" class="excel-settings-dialog__explanation" data-testid="pipeline-no-model-needed">
           本场只按作答选项整理选择题错因，不调用模型；导入的考试不生成个人报告。
@@ -231,15 +254,16 @@ onBeforeUnmount(() => controller?.abort())
           更新本场已保存结果
         </TCheckbox>
         <p class="excel-settings-dialog__explanation">
-          {{ regenerateExisting ? '本次重新整理已保存的错因和当前可生成的个人报告。更新成功后替换原内容。' : '本次补齐尚未保存的内容，并重试此前未保存成功的题目。已有内容继续使用。' }}
+          {{ regenerateExisting ? (importSession ? '重新整理本场错因，更新成功后替换原内容。' : '本次重新整理已保存的错因和当前可生成的个人报告。更新成功后替换原内容。') : '补齐缺失内容，重试此前未保存成功的题目。已有内容继续使用。' }}
         </p>
         <div class="report-ai-focus">
           <nav aria-label="本次整理内容">
+            <span>查看明细</span>
             <button type="button" :class="{ 'is-active': selectedScope === 'causes' }" :aria-pressed="selectedScope === 'causes'" @click="selectedScope = 'causes'"><span>错因整理</span><small>{{ status.causes.pending_questions }} 题</small></button>
             <button v-if="!importSession" type="button" :class="{ 'is-active': selectedScope === 'reports' }" :aria-pressed="selectedScope === 'reports'" @click="selectedScope = 'reports'"><span>个人报告</span><small>{{ status.personal_reports.pending }} 人</small></button>
-            <button type="button" :class="{ 'is-active': selectedScope === 'themes' }" :aria-pressed="selectedScope === 'themes'" @click="selectedScope = 'themes'"><span>错法主题</span><small>{{ status.themes.pending_patterns }} 条</small></button>
+            <button type="button" :class="{ 'is-active': selectedScope === 'themes' }" :aria-pressed="selectedScope === 'themes'" @click="selectedScope = 'themes'"><span>教学错因</span><small>{{ status.themes.pending_patterns }} 组</small></button>
           </nav>
-          <section>
+          <section aria-live="polite">
             <template v-if="selectedScope === 'causes'">
               <h3>整理学生为什么做错</h3>
               <p>{{ importSession ? '按作答选项整理已关联题库的选择题错因。' : '结合本场题目和作答证据整理错因。' }}</p>
@@ -248,12 +272,18 @@ onBeforeUnmount(() => controller?.abort())
               </p>
             </template>
             <template v-else-if="selectedScope === 'reports'"><h3>生成个人报告</h3><p>整理每位学生的本场表现；可复用的报告继续使用。</p></template>
-            <template v-else><h3>把相近错法归为主题</h3><p>将本场错法整理为便于教学查看的主题。{{ themeText }}</p></template>
+            <template v-else><h3>分批归并教学错因</h3><p>个人报告生成后，按题型和数学操作分批比较本场与历史错因。发送题型、操作、错因、去重后的具体表现和相关词条，不发送学生名单、成绩或原卷。{{ themeText }}</p></template>
             <p v-if="importSession" data-testid="pipeline-breakdown">错因整理 {{ status.causes.pending_questions }} 题；导入的考试不生成个人报告。</p>
             <p v-else data-testid="pipeline-breakdown">错因 {{ status.causes.pending_questions }} 题 · 个人报告 {{ status.personal_reports.pending }} 人，其中 {{ status.personal_reports.cache_hits }} 份复用已生成内容。</p>
           </section>
         </div>
-        <p class="report-ai-usage" aria-label="整理内容概览"><span data-testid="pipeline-service">{{ status.service_name ?? '未配置' }}</span> · <span data-testid="pipeline-model">{{ status.model_name ?? '未配置' }}</span> · 预计调用 <strong data-testid="pipeline-call-count">{{ totalCalls }} 次</strong> · 文本 token 约 <span data-testid="pipeline-tokens">{{ formatTokenCount(totalTokens) }}</span></p>
+        <p class="report-ai-usage" aria-label="整理内容概览" aria-live="polite">
+          <template v-if="!noModelNeeded && (status.service_name || status.model_name)">
+            <span data-testid="pipeline-service">{{ status.service_name ?? '未配置' }}</span> ·
+            <span data-testid="pipeline-model">{{ status.model_name ?? '未配置' }}</span> ·
+          </template>
+          预计调用 <strong data-testid="pipeline-call-count">{{ totalCalls }} 次</strong> · 文本 token 约 <span data-testid="pipeline-tokens">{{ formatTokenCount(totalTokens) }}</span>
+        </p>
         <p
           v-if="status.review_pending > 0"
           class="excel-settings-dialog__explanation"
@@ -281,7 +311,6 @@ onBeforeUnmount(() => controller?.abort())
             : '错因整理和主题归类使用文本资料。' }}
           实际费用取决于服务商定价。
         </p>
-        <p v-if="error" class="file-center__warning app-notice" role="alert">{{ error }}</p>
         <p v-if="lastOutcome" class="excel-settings-dialog__explanation" data-testid="pipeline-last-outcome">
           上次任务：{{ lastOutcome }}。
         </p>
@@ -291,38 +320,35 @@ onBeforeUnmount(() => controller?.abort())
         </p>
       </template>
 
-      <div class="excel-settings-dialog__actions">
-        <span>{{ noModelNeeded ? '本次匹配可在本机完成。' : '确认后才会发起模型调用。' }}</span>
-        <div>
-          <AppButton variant="secondary" @click="close">取消</AppButton>
-          <AppButton
-            variant="primary"
-            type="submit"
-            data-testid="pipeline-confirm"
-            :disabled="
-              loading
-              || revalidating
-              || submitting
-              || pipelineActive
-              || (status?.configured !== true && !noModelNeeded)
-              || status?.complete === true
-            "
-          >
-            确认整理
-          </AppButton>
-        </div>
-      </div>
     </form>
+    <template #footer>
+      <span class="report-ai-confirm" role="status">
+        <template v-if="revalidating || loading">正在核对整理范围和用量…</template>
+        <template v-else-if="estimateFailed">核对成功后才能继续</template>
+        <template v-else-if="pipelineActive">正在整理中</template>
+        <template v-else-if="status?.complete">当前无需补做</template>
+        <template v-else-if="noModelNeeded">本次匹配可在本机完成。</template>
+        <template v-else>确认后才会发起模型调用，预计共 {{ totalCalls }} 次。</template>
+      </span>
+      <AppButton variant="secondary" :disabled="submitting" @click="close">取消</AppButton>
+      <AppButton variant="primary" type="submit" form="report-pipeline-form" data-testid="pipeline-confirm"
+        :disabled="!canConfirm" :loading="submitting" loading-label="正在提交">确认整理</AppButton>
+    </template>
   </AppDialog>
 </template>
 
 <style scoped>
-.report-ai-focus { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 28px; margin: 20px 0; }
+.report-ai-form { display: grid; gap: var(--space-2); line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.report-ai-focus { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--space-5); margin-block: var(--space-2); }
+.report-ai-focus nav > span { color: var(--color-text-muted); font-size: var(--font-size-caption); padding-left: var(--space-3); }
+.report-ai-focus button:hover { background: var(--color-bg-subtle); }
+.report-ai-confirm { align-self: center; margin-right: auto; color: var(--color-text-secondary); }
 .report-ai-focus nav { display: flex; flex-direction: column; gap: 4px; border-right: 1px solid var(--color-border-default); padding-right: 16px; }
 .report-ai-focus button { display: flex; justify-content: space-between; gap: 12px; padding: 12px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text-secondary); font: inherit; text-align: left; cursor: pointer; }
 .report-ai-focus button.is-active { color: var(--color-accent); background: var(--color-accent-subtle); }
 .report-ai-focus button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .report-ai-focus h3 { margin: 8px 0 12px; font-size: var(--font-size-h3); }
 .report-ai-focus p { color: var(--color-text-secondary); line-height: 1.8; margin: 0 0 12px; }
-.report-ai-usage { font-size: var(--font-size-caption); color: var(--color-text-secondary); line-height: 1.8; }
+.report-ai-usage { background: var(--color-bg-subtle); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); }
+.report-ai-usage strong { color: var(--color-accent); }
 </style>

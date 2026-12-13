@@ -9,8 +9,12 @@ export interface CauseThemeQuestionCount {
 
 export interface CauseThemeManifestation {
   reason: string
+  original_reasons?: string[]
   student_count: number
-  questions: (CauseThemeQuestionCount & { student_ids?: number[] })[]
+  questions: (CauseThemeQuestionCount & {
+    student_ids?: number[]
+    examples?: { description: string; student_ids: number[] }[]
+  })[]
   /** ai=模型归类 teacher=教师调整 fallback=跳过兜底 unmapped=未归类按原名。 */
   source: string
 }
@@ -122,7 +126,10 @@ function decodeTheme(v: unknown): v is CauseTheme {
     && Array.isArray(v.questions) && v.questions.every(decodeQidCount)
     && Array.isArray(v.manifestations) && v.manifestations.every((m) => (
       isRecord(m) && isString(m.reason) && isNonnegInt(m.student_count)
+      && (m.original_reasons === undefined || (Array.isArray(m.original_reasons) && m.original_reasons.every(isString)))
       && Array.isArray(m.questions) && m.questions.every(q => decodeQidCount(q)
+        && (!('examples' in q) || (Array.isArray(q.examples) && q.examples.every(e =>
+          isRecord(e) && isString(e.description) && Array.isArray(e.student_ids) && e.student_ids.every(isNonnegInt))))
         && (!('student_ids' in q) || (Array.isArray(q.student_ids) && q.student_ids.every(isNonnegInt))))
       && isString(m.source)
     ))

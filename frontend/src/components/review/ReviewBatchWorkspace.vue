@@ -4,6 +4,7 @@ import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
 
 import {
   resolveReviewItem,
@@ -21,22 +22,24 @@ import {
 } from '../../stores/review-drafts'
 import type { ReviewScope, ReviewSort } from '../../stores/review-queue'
 import AppButton from '../design-system/AppButton.vue'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import ReviewAnswerSheet from './ReviewAnswerSheet.vue'
-import ReviewAnswerPanel from './ReviewAnswerPanel.vue'
 import AppIcon from '../shell/AppIcon.vue'
 import StudentSearchInput from '../students/StudentSearchInput.vue'
-import type { StudentSearchFilter, StudentSearchOption } from '../../utils/student-search'
+import { emptyStudentSearch, type StudentSearchFilter, type StudentSearchOption } from '../../utils/student-search'
 import ReviewShortcutGuide from './ReviewShortcutGuide.vue'
 import { loadReviewRubric } from './review-rubric-cache'
 import { pendingCount, questionStatus, reviewStatus } from './review-status'
 import { isSpotCheckScope, spotCheckLabel } from './spot-check'
 
 const props = defineProps<{
+  sessionId: number
   questions: ReviewQuestionSummary[]
   selectedQuestionId: string
   items: ReviewItemLike[]
   queueItems: ReviewItemLike[]
+  imageAspects: Record<string, number>
   search: StudentSearchFilter
   searchStudents: StudentSearchOption[]
   scope: ReviewScope
@@ -46,6 +49,7 @@ const props = defineProps<{
   filteredTotal: number
   loading: boolean
   submitting: boolean
+  refreshRequired?: boolean
   answerPanelOpen?: boolean
 }>()
 
@@ -57,6 +61,7 @@ const emit = defineEmits<{
   updatePage: [value: number]
   openItem: [reviewItemId: string]
   focusScore: [reviewItemId: string]
+  imageAspect: [cropUrl: string, aspect: number]
   confirmBatch: [inputs: ReviewConfirmInput[], draftKeys: string[], items: ReviewItemLike[]]
   toggleAnswerPanel: []
 }>()
@@ -67,15 +72,12 @@ const rubric = ref<ReviewRubricSection | null>(null)
 const rubricState = ref<'loading' | 'ready' | 'error'>('loading')
 let rubricGeneration = 0
 const currentQuestion = computed(() => props.questions.find((entry) => entry.question_id === props.selectedQuestionId))
-const imageAspects = ref<Record<string, number>>({})
 const wideAnswers = computed(() => props.items.some((item) =>
-  (imageAspects.value[item.media.crop_url ?? ''] ?? 0) >= 3,
+  (props.imageAspects[item.media.crop_url ?? ''] ?? 0) >= 3,
 ))
-function recordImageAspect(cropUrl: string, aspect: number): void {
-  imageAspects.value[cropUrl] = aspect
-}
-watch(() => props.selectedQuestionId, () => { imageAspects.value = {} })
-const sessionId = computed(() => props.queueItems[0]?.session_id ?? props.items[0]?.session_id)
+const hasSearch = computed(() => !!props.search.text || props.search.studentId !== null)
+const scroller = ref<HTMLElement>()
+const dirtyCount = computed(() => props.queueItems.filter(item => draftStore.drafts[reviewDraftKey(item)]?.dirty).length)
 const selectedQuestionLayout = computed<'compact' | 'expanded'>(() => {
   const questionType = props.questions
     .find((question) => question.question_id === props.selectedQuestionId)
@@ -88,13 +90,36 @@ const selectedQuestionLayout = computed<'compact' | 'expanded'>(() => {
 })
 const orderedQuestions = computed(() => [...props.questions].sort((left, right) =>
   left.question_id.localeCompare(right.question_id, 'zh-CN', { numeric: true })))
-function nextPendingQuestion(): void {
+const nextPending = computed(() => {
   const entries = orderedQuestions.value
   const start = entries.findIndex((entry) => entry.question_id === props.selectedQuestionId)
-  for (let offset = 1; offset <= entries.length; offset += 1) {
+  for (let offset = 1; offset < entries.length; offset += 1) {
     const entry = entries[(start + offset) % entries.length]!
-    if (pendingCount(entry) > 0) { emit('selectQuestion', entry.question_id); return }
+    if (pendingCount(entry) > 0) return entry.question_id
   }
+  return null
+})
+
+function questionKeys(event: KeyboardEvent): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return
+  const index = orderedQuestions.value.findIndex(q => q.question_id === props.selectedQuestionId)
+  const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: orderedQuestions.value.length - 1 }
+  if (!Object.hasOwn(target, event.key)) return
+  event.preventDefault()
+  const next = orderedQuestions.value[target[event.key as keyof typeof target]]
+  if (!next) return
+  emit('selectQuestion', next.question_id)
+  void nextTick(() => root.value?.querySelector<HTMLElement>('.review-question-chip[aria-current="true"]')?.focus())
+}
+
+function clearSearch(): void {
+  emit('updateSearch', { ...emptyStudentSearch })
+  void nextTick(() => root.value?.querySelector<HTMLInputElement>('#review-search')?.focus())
+}
+
+function firstIssue(): void {
+  const item = invalidItems.value[0]
+  if (item) void focusScore(itemKey(item))
 }
 function questionTitle(question: ReviewQuestionSummary): string {
   return `${question.question_id}，待人工 ${question.ungraded_count ?? 0}，处理失败 ${question.failed_count ?? 0}，待复核 ${question.needs_review_count}，AI 已评 ${question.ai_ready_count ?? 0}，教师已确认 ${question.teacher_confirmed_count ?? 0}，总计 ${question.total_count}，满分 ${question.max_score}`
@@ -114,6 +139,7 @@ const invalidItems = computed(() => actionableItems.value.filter((item) => {
 }))
 const submitDisabled = computed(() =>
   props.loading
+  || props.refreshRequired
   || rubricState.value === 'loading'
   || props.submitting
   || actionableItems.value.length === 0
@@ -151,15 +177,14 @@ async function focusScore(reviewItemId: string): Promise<void> {
 function submitBatch(focusInvalid = false): void {
   if (
     props.loading
+    || props.refreshRequired
     || rubricState.value === 'loading'
     || props.submitting
     || actionableItems.value.length === 0
   ) return
   const firstInvalid = invalidItems.value[0]
   if (firstInvalid) {
-    if (focusInvalid) {
-      void focusScore(resolveReviewItem(firstInvalid).review_item_id)
-    }
+    if (focusInvalid) firstIssue()
     return
   }
   const inputs: ReviewConfirmInput[] = []
@@ -230,7 +255,12 @@ watch([() => props.selectedQuestionId, () => props.questions], async () => {
   await nextTick()
   scrollToSelectedQuestion()
 }, { immediate: true })
-watch([sessionId, () => props.selectedQuestionId], async ([session, question]) => {
+watch([() => props.page, () => props.selectedQuestionId, () => props.sort, () => props.scope, () => props.search], () => {
+  if (scroller.value) scroller.value.scrollTop = 0
+}, { flush: 'post' })
+
+async function readRubric(): Promise<void> {
+  const { sessionId: session, selectedQuestionId: question } = props
   const generation = ++rubricGeneration
   rubric.value = null
   if (!session || !question || selectedQuestionLayout.value === 'compact') { rubricState.value = 'ready'; return }
@@ -241,7 +271,8 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
     rubric.value = loaded
     rubricState.value = 'ready'
   } catch { if (generation === rubricGeneration) rubricState.value = 'error' }
-}, { immediate: true })
+}
+watch([() => props.sessionId, () => props.selectedQuestionId], readRubric, { immediate: true })
 </script>
 
 <template>
@@ -252,22 +283,25 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
     :aria-busy="loading ? 'true' : 'false'"
   >
     <div class="review-question-strip-wrap">
-      <nav class="review-question-strip" data-testid="question-strip" aria-label="按题号选择复核内容">
+      <nav class="review-question-strip" data-testid="question-strip" aria-label="按题号选择复核内容" @keydown="questionKeys">
         <button v-for="question in orderedQuestions" :key="question.question_id" type="button"
           class="review-question-chip" :data-question-id="question.question_id" :data-status="questionStatus(question)"
           :style="{ '--review-status-color': reviewStatus[questionStatus(question)].color }"
           :title="questionTitle(question)" :aria-label="questionTitle(question)"
           :aria-current="question.question_id === selectedQuestionId ? 'true' : undefined"
+          :tabindex="question.question_id === selectedQuestionId ? 0 : -1"
           @click="emit('selectQuestion', question.question_id)">
           <i class="review-question-chip__dot" aria-hidden="true"></i>
           <strong>{{ question.question_id }}</strong><span v-if="pendingCount(question)">剩 {{ pendingCount(question) }}</span>
         </button>
       </nav>
-      <AppButton variant="secondary" size="small" type="button" class="review-question-next" :disabled="!questions.some(q => pendingCount(q) > 0)" @click="nextPendingQuestion">下一道待处理 ›</AppButton>
+      <AppButton v-if="nextPending" size="small" class="review-question-next" :title="`切换到 ${nextPending}`"
+        @click="emit('selectQuestion', nextPending)">下一道待处理 <ChevronRight :size="15" aria-hidden="true" /></AppButton>
     </div>
 
     <div class="review-batch-toolbar" aria-label="批量复核筛选">
       <StudentSearchInput class="review-batch-toolbar__search" label="搜索学生" input-id="review-search" test-id="review-search"
+        :loading="loading" placeholder="姓名、学号、班级或拼音"
         :model-value="search" :students="searchStudents" @update:model-value="emit('updateSearch', $event)">
         <template #prefix>
           <AppIcon name="search" :size="14" class="review-batch-toolbar__search-icon" />
@@ -297,26 +331,33 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
           <span>已确认 {{ currentQuestion.teacher_confirmed_count ?? 0 }}/{{ currentQuestion.total_count }} · 待处理 {{ pendingCount(currentQuestion) }}</span>
           <progress :value="currentQuestion.teacher_confirmed_count ?? 0" :max="currentQuestion.total_count || 1" aria-label="本题确认进度" />
         </div>
-        <button type="button" class="review-deep-workspace__panel-toggle" :aria-pressed="answerPanelOpen === true" @click="emit('toggleAnswerPanel')"><AppIcon name="book-open" :size="14" />题目与答案</button>
+        <AppButton size="small" class="review-deep-workspace__panel-toggle" :aria-expanded="answerPanelOpen === true" aria-haspopup="dialog" @click="emit('toggleAnswerPanel')">
+          <template #leading><AppIcon name="book-open" :size="15" /></template>题目与答案
+        </AppButton>
         <ReviewShortcutGuide mode="batch" />
       </div>
     </div>
 
-    <p v-if="rubricState === 'error'" class="review-field-error review-batch-rubric-notice">评分标准暂时无法读取，不影响查看和编辑当前分数。</p>
-    <div class="review-batch-body">
+    <FeedbackBanner v-if="rubricState === 'error'" tone="warning" class="review-batch-rubric-notice"
+      description="评分标准暂时无法读取，仍可查看和编辑当前分数。" action-label="重试" @action="readRubric" />
+    <div ref="scroller" class="review-batch-body">
     <div v-content-change="page" class="review-batch-grid-wrap">
     <StatePanel
       v-if="items.length === 0 && loading"
       kind="loading"
       title="正在读取本题答卷"
-      description="可以继续切换题号，旧请求会安全取消。"
     />
     <StatePanel
       v-else-if="items.length === 0"
       kind="empty"
-      title="当前范围没有答卷"
-      description="可以更换题号、搜索条件或显示范围。"
-    />
+      :title="hasSearch ? '当前范围没有匹配的学生' : scope === 'teacher_pending' ? '本题没有待处理答卷' : '当前范围没有答卷'"
+    >
+      <template #actions>
+        <AppButton v-if="hasSearch" @click="clearSearch">清空搜索</AppButton>
+        <AppButton v-if="scope !== 'all'" @click="onScope('all')">查看全部答卷</AppButton>
+        <AppButton v-if="!hasSearch && nextPending" @click="emit('selectQuestion', nextPending)">处理 {{ nextPending }}</AppButton>
+      </template>
+    </StatePanel>
     <div
       v-else
       class="review-contact-sheet"
@@ -329,38 +370,39 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
         :key="itemKey(item)"
         :item="item"
         :position="index"
-        :submitting="submitting || rubricState === 'loading'"
+        :submitting="submitting || refreshRequired === true || rubricState === 'loading'"
         :rubric="rubric"
         @open-item="emit('openItem', $event)"
         @score-keydown="onScoreKeydown"
-        @image-aspect="recordImageAspect"
+        :known-aspect="imageAspects[item.media.crop_url ?? '']"
+        @image-aspect="(url, aspect) => emit('imageAspect', url, aspect)"
       />
     </div>
 
     </div>
     </div>
-    <Teleport to="body">
-      <Transition name="fx-disclosure-popover">
-        <ReviewAnswerPanel v-if="answerPanelOpen && sessionId" :session-id="sessionId" :question-id="selectedQuestionId" @close="emit('toggleAnswerPanel')" />
-      </Transition>
-    </Teleport>
 
     <footer class="review-batch-actions">
       <div>
-        <strong>本题需要教师处理 {{ actionableItems.length }} 份</strong>
-        <span v-if="invalidItems.length > 0">其中 {{ invalidItems.length }} 份分数需要修正</span>
-        <span v-else>{{ draftStore.dirtyCount }} 条草稿未确认</span>
+        <strong>{{ loading ? '正在读取答卷…' : `当前范围 ${filteredTotal} 份` }}<template v-if="!loading && dirtyCount"> · {{ dirtyCount }} 份草稿未确认</template></strong>
+        <span v-if="refreshRequired">上次保存已完成，等待重新读取评分</span>
+        <span v-else-if="!loading && actionableItems.length">{{ totalPages > 1 ? '包含全部批次' : '确认范围' }} · {{ actionableItems.length }} 份待处理或已修改的答卷</span>
+        <span v-else-if="!loading && filteredTotal">当前范围没有需要确认的评分</span>
       </div>
-    <nav class="review-batch-pagination" aria-label="答卷批次">
+    <nav v-if="totalPages > 1" class="review-batch-pagination" aria-label="答卷批次">
       <AppButton type="button" :disabled="page <= 1" variant="secondary" size="small" @click="emit('updatePage', page - 1)">
-        ‹ 上一批
+        <ChevronLeft :size="15" aria-hidden="true" /> 上一批
       </AppButton>
       <span>第 {{ page }} / {{ totalPages }} 批</span>
       <AppButton type="button" :disabled="page >= totalPages" variant="secondary" size="small" @click="emit('updatePage', page + 1)">
-        下一批 ›
+        下一批 <ChevronRight :size="15" aria-hidden="true" />
       </AppButton>
     </nav>
 
+      <div class="review-batch-confirm">
+      <AppButton v-if="invalidItems.length && !refreshRequired" size="small" :disabled="loading || submitting" @click="firstIssue">
+        定位待修正分数（{{ invalidItems.length }} 份）
+      </AppButton>
       <AppButton
         type="button"
         data-testid="confirm-batch"
@@ -369,8 +411,9 @@ watch([sessionId, () => props.selectedQuestionId], async ([session, question]) =
         loading-label="正在确认本题"
         variant="primary" @click="submitBatch()"
       >
-        确认本题处理结果（{{ actionableItems.length }}）
+        确认本题处理结果<template v-if="actionableItems.length">（{{ actionableItems.length }}）</template>
       </AppButton>
+      </div>
     </footer>
   </section>
 </template>

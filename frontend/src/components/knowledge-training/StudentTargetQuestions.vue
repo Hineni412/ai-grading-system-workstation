@@ -13,6 +13,7 @@ import StatePanel from '../design-system/StatePanel.vue'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import StudentExamQuestion from './StudentExamQuestion.vue'
+import { extraStemImages } from './question-images'
 
 const props = defineProps<{
   studentId: string; volumeId: string; targetKey: string; label: string
@@ -46,7 +47,16 @@ watch(() => props.targetKey, () => { page.value = 1; showAll.value = false }, { 
 watch([() => props.targetKey, () => records.value[0] ? rowKey(records.value[0]) : ''], ([, first]) => {
   opened.value = first
 }, { immediate: true })
-watch([tab, page, () => props.targetKey], () => { void nextTick(() => body.value?.scrollTo(0, 0)) })
+const readingPosition = { exam: 0, bank: 0 }
+watch(tab, (current, previous) => {
+  readingPosition[previous] = body.value?.scrollTop ?? 0
+  void nextTick(() => { if (body.value) body.value.scrollTop = readingPosition[current] })
+})
+watch([page, () => props.targetKey], ([, key], [, previous]) => {
+  if (key !== previous) readingPosition.exam = 0
+  readingPosition.bank = 0
+  void nextTick(() => { if (body.value) body.value.scrollTop = 0 })
+})
 
 // 卡点链路的同一个失分步骤可能关联多项内容，按原考试、小问、步骤只显示一次。
 const lossSteps = shallowRef(new Map<string, KeyStepRepeatItem[]>())
@@ -82,10 +92,12 @@ watch([() => props.studentId, () => props.volumeId, wantsSteps, retrySteps], asy
     stepState.value = 'ready'
   } catch { if (!request.signal.aborted) stepState.value = 'error' }
 }, { immediate: true })
-watch([tab, page, () => props.targetKey, references, retryBank], async ([view, currentPage, key, refs], _, cleanup) => {
+watch([page, () => props.targetKey, references], () => { bank.value = null })
+watch([tab, page, () => props.targetKey, references, retryBank, () => props.readState], async ([view, currentPage, key, refs], _, cleanup) => {
+  if (view !== 'bank' || bank.value) return
   bank.value = null
   bankState.value = 'loading'
-  if (view !== 'bank' || !props.point) return
+  if (!props.point && props.readState !== 'ready') return
   const request = new AbortController()
   cleanup(() => request.abort())
   try {
@@ -111,15 +123,17 @@ watch([tab, page, () => props.targetKey, references, retryBank], async ([view, c
         <button type="button" :aria-pressed="tab === 'bank'" @click="tab = 'bank'">同题型题目</button>
       </div>
     </header>
-    <div ref="body" v-content-change="tab + ':' + page" class="student-target__body">
+    <div ref="body" v-content-change="targetKey + ':' + tab + ':' + page" class="student-target__body">
       <p v-if="point?.reason || point?.reference_difficulty != null" class="student-target__meta">{{ masteryDetail(point) }}</p>
       <StatePanel v-if="!point && readState === 'error'" kind="error" title="考试作答暂时无法读取" retry-label="重试" @retry="$emit('retry')" />
       <StatePanel v-else-if="!point && readState === 'loading'" kind="loading" title="正在读取本学期作答…" />
-      <StatePanel v-else-if="!point" kind="empty" compact title="本次学情中暂无该题型的作答资料" />
-      <template v-else-if="tab === 'exam'">
+      <StatePanel v-else-if="!point && tab === 'exam'" kind="empty" compact title="本次学情中暂无该题型的作答资料">
+        <template #actions><AppButton variant="secondary" @click="tab = 'bank'">查看同题型题目</AppButton></template>
+      </StatePanel>
+      <template v-else-if="tab === 'exam' && point">
         <div v-if="references.length" class="student-target__record-summary">
           <p class="student-target__meta">本学期 {{ references.length }} 条关联考试作答，{{ losses.length }} 条失分</p>
-          <AppButton v-if="losses.length && losses.length < references.length" size="small" variant="ghost" @click="showAll = !showAll">
+          <AppButton v-if="losses.length && losses.length < references.length" size="small" variant="ghost" :aria-pressed="showAll" @click="showAll = !showAll">
             {{ showAll ? '只看失分' : '查看全部作答' }}
           </AppButton>
         </div>
@@ -139,11 +153,11 @@ watch([tab, page, () => props.targetKey, references, retryBank], async ([view, c
       <StatePanel v-else-if="bankState === 'loading'" kind="loading" title="正在读取同题型题目…" />
       <StatePanel v-else-if="bankState === 'error'" kind="error" title="同题型题目暂时无法读取" retry-label="重试" @retry="retryBank++" />
       <template v-else-if="bank">
-        <p class="student-target__meta">主题型相同的题目 {{ bank.total }} 道，已排除本题型关联的考试原题和中考参照原题。</p>
+        <p class="student-target__meta">主题型相同的题目 {{ bank.total }} 道<span v-if="point">，已排除本题型关联的考试原题和中考参照原题</span>。</p>
         <StatePanel v-if="!bank.items.length" kind="empty" compact title="暂无其他同题型题目" />
         <article v-for="item in bank.items" :key="item.id" class="student-target__item student-target__bank-item">
           <header><strong>{{ item.paper_title || '题库' }} · 第 {{ item.question_number }} 题</strong><span>难度 {{ item.difficulty || '未标定' }}</span></header>
-          <QuestionContentRenderer :blocks="item.rich_content?.question_blocks" :fallback="item.question_text" :supplemental-image-urls="item.asset_urls" />
+          <QuestionContentRenderer :blocks="item.rich_content?.question_blocks" :fallback="item.question_text" :supplemental-image-urls="extraStemImages(item)" />
           <QuestionAnswerPreview :title="`${item.paper_title || '题库'} · 第 ${item.question_number} 题`" :question="item"
             :load-question="signal => questionBankApi.getAnswerPreview(item.id, signal)" />
         </article>

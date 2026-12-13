@@ -132,8 +132,9 @@
 .overview-reading-key[open] { flex-basis:100%; margin-left:0; }
 .overview-reading-key .mastery-map-legend { margin:6px 0; }
 .overview-reading-key p { max-width:40em; line-height:var(--line-height-body); }
-.overview-distribution-key { flex-basis:100%; }
-.overview-distribution-key > span:first-child::before { display:none; }
+.mastery-map-drawer { overscroll-behavior: contain; overflow-wrap: anywhere; }
+.mastery-map-drawer__top > div { min-width: 0; }
+.mastery-map-drawer__top h2 { max-height: 18vh; overflow: auto; }
 .overview-student-details { margin:0 0 0 36px; font-size:var(--font-size-caption); color:var(--color-text-secondary); }
 .overview-student-details > p { margin:4px 0; color:var(--color-text-muted); }
 .overview-student-details .student-tier-groups { margin:6px 0; }

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _LEGACY_EXAM_SCORE_REPORTS_SQL = """
@@ -214,12 +215,17 @@ class CurrentSchemaContract:
     migration_checksums: tuple[tuple[str, str], ...]
     signature: dict[str, object]
     creation_statements: tuple[str, ...]
+    source_digest: bytes = field(default=b"", compare=False, repr=False)
 
 
 def load_current_schema_contract(target: str) -> CurrentSchemaContract | None:
     if target not in {"grading", "question_bank"}:
         return None
-    contract = json.loads(current_schema_contract_path(target).read_text(encoding="utf-8"))
+    return parse_current_schema_contract(current_schema_contract_path(target).read_text(encoding="utf-8"))
+
+
+def parse_current_schema_contract(text: str) -> CurrentSchemaContract:
+    contract = json.loads(text)
     if not isinstance(contract, dict) or not isinstance(contract.get("schema"), dict):
         raise ValueError("current schema contract is invalid")
     recorded = contract.get("migration_checksums")
@@ -238,7 +244,9 @@ def load_current_schema_contract(target: str) -> CurrentSchemaContract | None:
     names = tuple(item[0] for item in migrations)
     if names != tuple(sorted(set(names))):
         raise ValueError("current schema migration metadata has a gap or duplicate")
-    return CurrentSchemaContract(migrations, contract["schema"], tuple(statements))
+    return CurrentSchemaContract(
+        migrations, contract["schema"], tuple(statements), hashlib.sha256(text.encode("utf-8")).digest(),
+    )
 
 
 def matches_current_schema_contract(
@@ -273,6 +281,7 @@ __all__ = [
     "current_schema_contract_path",
     "load_current_schema_contract",
     "matches_current_schema_contract",
+    "parse_current_schema_contract",
     "schema_signature",
     "schema_signature_document",
     "schemas_equivalent",

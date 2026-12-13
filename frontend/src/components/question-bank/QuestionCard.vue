@@ -55,6 +55,7 @@ function typeLabel(label: string): string {
 const previews = computed(() => bank.detail?.id === props.question.id ? bank.detail.previews.filter(item => item.url) : [])
 
 function closeDetails() {
+  detailToggle.value?.focus()
   void bank.selectQuestion(null)
 }
 
@@ -89,9 +90,11 @@ async function remove() {
 }
 watch(expanded, async (value, wasExpanded) => {
   if (value || !wasExpanded) return
+  const trigger: HTMLElement | undefined = detailToggle.value?.$el
+  const active = document.activeElement
+  if (active !== trigger && !trigger?.closest('.qb-question-card')?.contains(active)) return
   await nextTick()
   if (bank.selectedQuestionId !== null) return
-  const trigger: HTMLElement | undefined = detailToggle.value?.$el
   scrollDetailIntoView(trigger)
   trigger?.focus({ preventScroll: true })
 })
@@ -156,7 +159,7 @@ watch(expanded, async (value, wasExpanded) => {
           :title="`第 ${question.question_number || question.id} 题`"
           :load-question="signal => loadAnswer(question.id, signal)"
         />
-        <small>判定点 {{ question.evidence_point_count ?? '待核对' }}<template v-if="question.criteria_needs_review"> · 判定点待审核</template></small>
+        <small v-if="question.evidence_point_count || question.criteria_needs_review">判定点 {{ question.evidence_point_count || '待核对' }}<template v-if="question.criteria_needs_review && question.evidence_point_count"> · 判定点待审核</template></small>
       </div>
       <div v-if="!compact" :id="detailsId" ref="detailArea">
         <Transition name="fx-disclosure">

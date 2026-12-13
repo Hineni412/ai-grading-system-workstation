@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { moveChoice } from './question-navigation'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -264,7 +265,7 @@ onBeforeUnmount(() => {
     </template>
     <p v-else-if="result.outcome === 'no_suggestions'">本次没有可确认的建议，现有资料继续储备。</p>
     <div v-else-if="ready && groups.length" class="qb-focus-layout">
-      <nav class="qb-focus-nav" aria-label="本次分类建议">
+      <nav class="qb-focus-nav" aria-label="本次分类建议" @keydown="moveChoice">
         <p class="qb-focus-nav__caption">{{ publishable.length }} 组可确认 · 请逐组核对</p>
         <button v-for="group in groups" :key="group.id" type="button" :class="{ 'is-active': current?.id === group.id }" :aria-pressed="current?.id === group.id" @click="activeGroup = group.id">
           <span class="qb-classification-group-title">
@@ -274,7 +275,7 @@ onBeforeUnmount(() => {
           <small>{{ group.action === 'new' ? '新增建议' : group.action === 'existing' ? '归入已有' : group.action === 'not_applicable' ? '无需关键步骤' : '等待新证据' }} · {{ group.question_count }} 题</small>
         </button>
       </nav>
-      <section v-if="current" class="qb-focus-detail">
+      <section v-if="current" :key="current.id" class="qb-focus-detail">
         <h3>{{ current.name || '暂不新增分类' }}</h3><p v-if="current.section_label" class="qb-focus-muted">{{ current.section_label }}</p>
         <p>{{ current.reason }}</p>
         <dl v-if="current.definition" class="qb-classification-definition"><dt>定义</dt><dd>{{ current.definition }}</dd><dt>纳入</dt><dd>{{ current.include_scope }}</dd><dt>排除</dt><dd>{{ current.exclude_scope }}</dd></dl>

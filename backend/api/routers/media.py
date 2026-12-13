@@ -169,17 +169,7 @@ def get_preflight_review_crop(
     }
     try:
         require_original_pages(media_service.data_root, session_id)
-        front_source = workspace.resolve_preflight_media(
-            session_id,
-            f"{target_type}:{target_id}:front",
-        )
-        try:
-            back_source = workspace.resolve_preflight_media(
-                session_id,
-                f"{target_type}:{target_id}:back",
-            )
-        except ScanGradingWorkspaceError:
-            back_source = None
+        front_source, back_source = workspace.resolve_preflight_pages(session_id, target_type, target_id)
         payload = media_service.render_preflight_crop(
             session_id,
             question_id,
@@ -228,17 +218,7 @@ def get_preflight_review_crop_layout(
     """步骤框布局；媒体缺失时返回 null，页面退化为不在裁剪图上叠框。"""
     try:
         require_original_pages(media_service.data_root, session_id)
-        front_source = workspace.resolve_preflight_media(
-            session_id,
-            f"{target_type}:{target_id}:front",
-        )
-        try:
-            back_source = workspace.resolve_preflight_media(
-                session_id,
-                f"{target_type}:{target_id}:back",
-            )
-        except ScanGradingWorkspaceError:
-            back_source = None
+        front_source, back_source = workspace.resolve_preflight_pages(session_id, target_type, target_id)
         return media_service.preflight_crop_layout(
             session_id,
             question_id,

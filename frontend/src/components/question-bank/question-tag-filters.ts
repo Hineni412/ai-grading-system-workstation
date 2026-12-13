@@ -1,5 +1,27 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router'
-import type { QuestionBankFacets, QuestionSkillIndex } from '../../api/question-bank'
+import type { ListPosition } from './question-navigation'
+import type { QuestionBankFacets, QuestionBankFilters, QuestionBankSort, QuestionSkillIndex } from '../../api/question-bank'
+
+export const sourceTypes = ['期中', '期末', '阶段练习', '中考'] as const
+export type SourceType = typeof sourceTypes[number]
+type SourceFilter = { kind: 'types'; types: SourceType[] } | { kind: 'paper'; id: number }
+
+export function initialFilters() {
+  return {
+    keyword: '', questionTypes: [] as string[], essayTerms: [] as string[], essayMode: 'any' as 'any' | 'all',
+    difficultyMin: 1, difficultyMax: 10, source: { kind: 'types', types: [] } as SourceFilter,
+    collapse: true, progress: '', tagStatus: 'all' as NonNullable<QuestionBankFilters['tagStatus']>,
+    criteriaReview: false, questionSort: 'newest' as QuestionBankSort, sameType: false,
+  }
+}
+
+export interface TagPosition extends ListPosition {
+  pending: boolean
+  filters: ReturnType<typeof initialFilters>
+  dimension: TagDimensionKey
+  page: number
+  chapterTop: number
+}
 
 export const TAG_DIMENSIONS = [
   { key: 'typeKeys', query: 'type', facet: 'task_types', label: '题型' },

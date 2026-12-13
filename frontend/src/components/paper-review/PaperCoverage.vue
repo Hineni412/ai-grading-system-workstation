@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { CoverageType, PaperReview } from '../../api/paper-review'
 import { assemblyApi, type AssemblyQuestion } from '../../api/assembly'
 import AppDialog from '../design-system/AppDialog.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import { pct } from './display'
@@ -12,6 +13,9 @@ const coverage = computed(() => props.review.dimensions.find(d => d.key === 'cov
 const reference = ref<{ name: string; role: string; stem: string } | null>(null)
 const referenceQuestion = ref<AssemblyQuestion | null>(null)
 const referenceLoading = ref(false)
+const referenceError = ref(false)
+const referenceType = ref<CoverageType | null>(null)
+let request = 0
 const showReference = ref(false)
 function ids(t: CoverageType) { const d = props.review.coverage_types[t.key]; return [...new Set([...(d?.covered_by ?? []),...(d?.secondary_by ?? [])])] }
 function parents(t: CoverageType) { return parentsOf(t.key) }
@@ -29,6 +33,10 @@ function tileClass(t: CoverageType) {
   return t.status === 'swap_in' || t.status === 'tradeoff' ? 'swappable' : 'unfit'
 }
 async function openReference(t: CoverageType) {
+  const current = ++request
+  referenceType.value = t
+  referenceLoading.value = false
+  referenceError.value = false
   const typical = props.review.coverage_types[t.key]?.typical[0]
   reference.value = {name:t.name.replace(/^题型·/,''),role:typical?.role ?? '参考典型题',stem:typical?.stem ?? ''}
   referenceQuestion.value = null
@@ -37,11 +45,13 @@ async function openReference(t: CoverageType) {
   referenceLoading.value = true
   try {
     const list = await assemblyApi.resolveQuestions([typical.question_id])
+    if (current !== request) return
     referenceQuestion.value = list.items.find(q => q.id === typical.question_id) ?? null
+    referenceError.value = !referenceQuestion.value
   } catch {
-    referenceQuestion.value = null
+    if (current === request) referenceError.value = true
   } finally {
-    referenceLoading.value = false
+    if (current === request) referenceLoading.value = false
   }
 }
 </script>
@@ -77,7 +87,14 @@ async function openReference(t: CoverageType) {
     </template>
     <p v-if="review.unlinked_sections" class="pr-hint">另有 {{ review.unlinked_sections }} 个小节未关联章节，未做对照。</p>
     <AppDialog v-model:open="showReference" :title="reference?.name ?? '参考典型题'" description="来自章节考情的参考题，供核对题型。">
-      <template v-if="reference"><p>{{ reference.role }}</p><p v-if="referenceLoading">正在读取参考题…</p><QuestionContentRenderer v-else-if="referenceQuestion || reference.stem" :blocks="referenceQuestion?.rich_content?.question_blocks" :fallback="reference.stem" typeset-text /><p v-else>该题型暂无参考典型题。</p></template>
+      <template v-if="reference">
+        <p>{{ reference.role }}</p>
+        <StatePanel v-if="referenceLoading" compact kind="loading" title="正在读取参考题" />
+        <StatePanel v-if="referenceError && referenceType" compact kind="error" title="完整参考题暂时无法读取"
+          :description="reference.stem ? '下方显示已保存的题干。' : undefined" retry-label="重新读取" @retry="referenceType && openReference(referenceType)" />
+        <QuestionContentRenderer v-if="referenceQuestion || reference.stem" :blocks="referenceQuestion?.rich_content?.question_blocks" :fallback="reference.stem" typeset-text />
+        <StatePanel v-else-if="!referenceLoading && !referenceError" compact kind="empty" title="该题型暂无参考典型题" />
+      </template>
     </AppDialog>
   </section>
 </template>

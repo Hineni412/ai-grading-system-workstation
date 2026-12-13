@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ResultsCenterStudent } from '../../api/results-center'
 import { personalReportsApi, personalReportStatusText, type PersonalReportExam, type PersonalReportState } from '../../api/personal-reports'
 import { useJobStore } from '../../stores/jobs'
+import { formatClassName } from '../../utils/class-label'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -29,6 +30,12 @@ const exams = ref<PersonalReportExam[]>([])
 const loading = ref(false)
 const error = ref('')
 const message = ref('')
+const exportError = ref('')
+const exporting = ref(false)
+const bodyError = ref(false)
+const hasHtml = ref(false)
+const retry = ref(0)
+const examNav = ref<HTMLElement | null>(null)
 const iframe = ref<HTMLIFrameElement | null>(null)
 const back = ref<{ focus?: () => void } | null>(null)
 const ready = ref(false)
@@ -57,11 +64,23 @@ async function load() {
   finally { if (controller === next) loading.value = false }
 }
 watch([currentStudentId, () => props.revision], () => void load(), { immediate: true })
-watch(reportSession, () => { message.value = '' })
-watch(src, () => { ready.value = false })
+watch([currentStudentId, reportSession], () => {
+  message.value = ''
+  exportError.value = ''
+})
+watch([reportSession, exams], () => {
+  examNav.value?.querySelector('.active')?.scrollIntoView({block: 'nearest', inline: 'nearest'})
+}, { flush: 'post' })
+watch([src, retry], () => {
+  ready.value = false
+  bodyError.value = false
+  hasHtml.value = false
+})
 function bodyLoaded() {
-  const document = iframe.value?.contentDocument
-  ready.value = Boolean(document && !document.getElementById('report-details-loading'))
+  const doc = iframe.value?.contentDocument
+  hasHtml.value = doc?.contentType === 'text/html'
+  bodyError.value = !hasHtml.value || !!doc?.getElementById('report-details-loading')
+  ready.value = !bodyError.value
 }
 function move(delta: number) {
   const next = props.students[position.value + delta]
@@ -75,6 +94,7 @@ function handleKey(key: string, editing = false): boolean {
   return false
 }
 function keydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const target = event.target as Element | null
   const editing = typeof target?.closest === 'function' && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
   if (handleKey(event.key, editing)) { event.preventDefault(); event.stopImmediatePropagation() }
@@ -90,11 +110,25 @@ function receive(event: MessageEvent) {
   emit('review', currentStudentId.value, event.data.questionId, reportSession.value)
 }
 async function exportHtml() {
+  if (exporting.value) return
+  const sid = reportSession.value
+  const studentId = currentStudentId.value
+  const current = () => studentId === currentStudentId.value && sid === reportSession.value
+  exporting.value = true
+  message.value = ''
+  exportError.value = ''
   try {
-    const job = await personalReportsApi.bundle([reportSession.value], [currentStudentId.value], '指定1人')
+    const job = await personalReportsApi.bundle([sid], [studentId], '指定1人')
     await jobs.track(job)
-    message.value = '已加入右下角任务中心，完成后在那里下载。'
-  } catch { error.value = '导出请求未能提交，请稍后重试。' }
+    if (!current()) return
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      exportError.value = job.status === 'failed' ? '导出失败，请核对任务中心的失败原因。' : '导出已取消。'
+    } else message.value = '已加入右下角任务中心，完成后在那里下载。'
+  } catch {
+    if (current()) exportError.value = '未能确认导出结果，请先核对任务中心。'
+  } finally {
+    exporting.value = false
+  }
 }
 onMounted(() => {
   previousOverflow = document.body.style.overflow
@@ -116,16 +150,17 @@ onBeforeUnmount(() => {
     <section class="personal-reader" data-testid="personal-report-reader">
       <header class="personal-reader__header">
         <AppButton ref="back" variant="ghost" size="small" @click="emit('close', currentStudentId)">← 返回学生成绩（Esc）</AppButton>
-        <div class="personal-reader__identity"><b>{{ student?.student_name }}</b><span>{{ student?.student_code }} · {{ student?.class_name }}</span></div>
+        <div class="personal-reader__identity"><b>{{ student?.student_name }}</b><span>{{ student?.student_code || '无学号' }} · {{ formatClassName(student?.class_name) }}</span></div>
         <span class="personal-reader__position">第 {{ position + 1 }} / {{ students.length }} 人<span>按当前排序和筛选</span></span>
         <AppButton :disabled="position <= 0" variant="secondary" size="small" @click="move(-1)">← 上一位</AppButton>
         <AppButton :disabled="position >= students.length - 1" variant="secondary" size="small" @click="move(1)">下一位 →</AppButton>
         <div class="personal-reader__actions">
-          <AppButton :disabled="!exam || !['current', 'stale', 'old_prompt'].includes(exam.status)" variant="secondary" size="small" @click="exportHtml">导出本场 HTML</AppButton>
+          <AppButton :disabled="!exam || !['current', 'stale', 'old_prompt'].includes(exam.status)" variant="secondary" size="small"
+            :loading="exporting" loading-label="正在提交" @click="exportHtml">导出本场 HTML</AppButton>
           <AppButton :disabled="!ready || !canRead" variant="secondary" size="small" @click="iframe?.contentWindow?.print()">打印</AppButton>
         </div>
       </header>
-      <nav class="personal-reader__exams" aria-label="切换考试">
+      <nav v-if="exams.length" ref="examNav" class="personal-reader__exams" aria-label="切换考试">
         <button v-for="item in exams" :key="item.session_id" :class="['personal-reader__exam', {active: reportSession === item.session_id}]"
           :aria-pressed="reportSession === item.session_id" @click="reportSession = item.session_id">
           <b>{{ item.session_name }}</b><span>{{ item.score ?? '—' }} / {{ item.max_score }} · {{ personalReportStatusText(item) }}</span>
@@ -133,9 +168,9 @@ onBeforeUnmount(() => {
       </nav>
       <FeedbackBanner v-if="exam?.read_error" tone="info" :description="exam.read_error" />
       <FeedbackBanner v-if="exam?.status === 'stale'" tone="info" description="相关内容已修改，这份报告仍可查看和导出。需要更新时，在成绩中心「AI 整理」中勾选「更新本场已保存结果」。" />
-      <FeedbackBanner v-else-if="exam?.status === 'missing' && !exam.read_error && !importSession" tone="info" description="AI 分析部分尚未整理：可在成绩中心顶部点「AI 整理」。" />
+      <FeedbackBanner v-else-if="exam?.status === 'missing' && !exam.read_error && !importSession" tone="info" description="正在查看数据版。AI 整理生成分析后可导出 HTML。" />
       <FeedbackBanner v-if="message" role="status" tone="success" :description="message" />
-      <FeedbackBanner v-if="error" role="alert" tone="info" :description="error" />
+      <FeedbackBanner v-if="exportError" tone="error" :description="exportError" />
       <StatePanel v-if="loading && !canRead" kind="loading" title="正在读取个人报告…" />
       <StatePanel
         v-else-if="importSession && reportSession === sessionId"
@@ -143,15 +178,22 @@ onBeforeUnmount(() => {
         title="导入的考试不生成个人报告"
         description="智学网导入的成绩已是教师最终分，成绩与排名在成绩明细中查看。"
       />
-      <iframe v-else-if="canRead" ref="iframe" :key="src" :src="src" class="personal-reader__body" title="个人报告正文" @load="bodyLoaded" />
+      <template v-else-if="canRead">
+        <FeedbackBanner v-if="bodyError" tone="warning" title="报告正文未能完整加载" action-label="重新读取" @action="retry++" />
+        <span v-else-if="!ready" class="personal-reader__reading" role="status">正在读取报告正文…</span>
+        <iframe v-show="!bodyError || hasHtml" ref="iframe"
+          :key="src + ':' + retry" :src="src" class="personal-reader__body" title="个人报告正文" @load="bodyLoaded" />
+      </template>
       <StatePanel
         v-else
         :kind="error ? 'error' : 'empty'"
         :title="error ? '报告暂不可用' : exam?.status === 'unavailable' ? (exam.reason ?? '本场报告暂不可用') : '本场报告尚未生成'"
-        :description="exam ? '成绩与教师批语保留在成绩明细中。' : '该生在所选考试没有可查看的报告。'"
+        :description="error || (exam ? '成绩与教师批语保留在成绩明细中。' : '该生在所选考试没有可查看的报告。')"
       >
         <template #actions>
           <AppButton v-if="error" variant="secondary" size="small" @click="load">重新读取</AppButton>
+          <AppButton v-else-if="reportSession !== sessionId && exams.some(item => item.session_id === sessionId)"
+            size="small" @click="reportSession = sessionId">返回本场报告</AppButton>
         </template>
       </StatePanel>
     </section>
@@ -166,4 +208,8 @@ onBeforeUnmount(() => {
 .personal-reader__exams{display:flex;gap:8px;overflow-x:auto;padding:12px 24px;background:#fff}.personal-reader__exam{flex-shrink:0;border:1px solid var(--color-border-default);border-radius:7px;background:white;padding:8px 14px;text-align:left;font-size:var(--font-size-dense);cursor:pointer}.personal-reader__exam span{display:block;font-size:var(--font-size-caption);color:var(--color-text-muted);margin-top:4px}.personal-reader__exam.active{border-color:var(--color-accent);background:var(--color-accent-subtle);color:var(--color-accent)}
 
 .personal-reader__body{flex:1;min-height:0;border:0;width:100%}.personal-reader .state-panel{flex:1;justify-content:center;margin:24px}
+.personal-reader__identity { min-width: 0; overflow-wrap: anywhere; flex-wrap: wrap; }
+.personal-reader__exam { max-width: 32em; white-space: normal; overflow-wrap: anywhere; }
+.personal-reader__exam:hover { border-color: var(--color-accent); }
+.personal-reader__reading { padding: var(--space-2) var(--space-5); color: var(--color-text-secondary); }
 </style>

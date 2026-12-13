@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppIconButton from '../design-system/AppIconButton.vue'
 import { preferredScrollBehavior, vSelectInput } from '../../lib/utils'
-import { Download, History, RotateCw, X } from '@lucide/vue'
+import { ChevronDown, Download, History, RotateCw, X } from '@lucide/vue'
 import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -11,29 +11,63 @@ import {
   createTrainingFromAssembly,
   defaultPaperRules,
   type AssemblyExportSubmitFormat,
+  type AssemblyRecord,
   type AssemblySection,
   type PaperRules,
 } from '../../api/assembly'
 import { TERMINAL_JOB_STATUSES } from '../../api/jobs'
 import { useAssemblyStore } from '../../stores/assembly'
-import { TRAINING_QUESTION_COUNT_MIN, TRAINING_QUESTION_COUNT_MAX, validPaperQuestionCount } from '../../features/training/paper-selection-session'
+import { TRAINING_QUESTION_COUNT_MIN, TRAINING_QUESTION_COUNT_MAX, validPaperQuestionCount } from '../../api/paper-rules'
 import { useConfirm } from '../../composables/useConfirm'
 import { useJobStore } from '../../stores/jobs'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AssemblyPaperSheet from '../question-assembly/AssemblyPaperSheet.vue'
 import { useSheetSections } from '../question-assembly/assembly-sheet'
+import { useAssemblyEdits } from '../question-assembly/assembly-edits'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet'
 
 const route = useRoute()
+const emit = defineEmits<{ pick: [] }>()
 const router = useRouter()
 const assembly = useAssemblyStore()
+const { edit } = useAssemblyEdits()
 const { confirm } = useConfirm()
 const jobs = useJobStore()
 const exportFormat = ref<AssemblyExportSubmitFormat>('docx')
 const recordsOpen = ref(false)
-
-watch(recordsOpen, (open) => { if (open) void assembly.loadRecords() })
+const recordFilter = ref('')
+const recordAction = ref<{ id: string; type: 'delete' | 'restore' } | null>(null)
+const recordNotice = ref('')
+const recordSearch = ref<HTMLInputElement | null>(null)
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', hour12: false })
+function recordDate(value: string) {
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? dateFormat.format(date) : ''
+}
+const filteredRecords = computed(() => {
+  const text = recordFilter.value.trim().toLocaleLowerCase()
+  return text ? assembly.records.filter(record =>
+    [record.title, record.filename].some(value => value.toLocaleLowerCase().includes(text))) : assembly.records
+})
+function resetRecordFilter() {
+  recordFilter.value = ''
+  recordSearch.value?.focus()
+}
+async function refreshRecords() {
+  recordNotice.value = ''
+  const previousError = assembly.recordsState === 'error' ? assembly.message : ''
+  await assembly.loadRecords()
+  if (previousError && assembly.recordsState !== 'error' && assembly.saveState === 'idle'
+    && assembly.message === previousError) assembly.message = ''
+}
+watch(recordsOpen, open => {
+  if (!open) return
+  recordFilter.value = ''
+  void refreshRecords()
+})
 
 const { editableSections, sheetSections } = useSheetSections()
 
@@ -41,6 +75,16 @@ const currentJob = computed(() => assembly.exportJob)
 const currentJobDone = computed(() => (
   currentJob.value !== null && TERMINAL_JOB_STATUSES.has(currentJob.value.status)
 ))
+const cancellingJob = ref<number | null>(null)
+async function cancelExport(id: number) {
+  if (cancellingJob.value !== null || currentJobDone.value) return
+  cancellingJob.value = id
+  try {
+    await jobs.cancel(id)
+  } finally {
+    cancellingJob.value = null
+  }
+}
 const currentJobLabel = computed(() => currentJob.value ? {
   queued: '等待导出',
   running: '正在导出',
@@ -51,7 +95,20 @@ const currentJobLabel = computed(() => currentJob.value ? {
 }[currentJob.value.status] : '')
 
 async function restoreRecord(recordId: string): Promise<void> {
-  if (await assembly.restoreRecord(recordId)) recordsOpen.value = false
+  if (recordAction.value) return
+  recordAction.value = { id: recordId, type: 'restore' }
+  recordNotice.value = ''
+  try {
+    if (await assembly.restoreRecord(recordId)) {
+      recordsOpen.value = false
+      discardSettingsChanges()
+      settingsMessage.value = ''
+      sectionError.value = ''
+      if (paperBody.value) paperBody.value.scrollTop = 0
+    }
+  } finally {
+    recordAction.value = null
+  }
 }
 
 // ---- 出卷设置（原「这张卷」右栏并入此面板） ----
@@ -67,7 +124,7 @@ const targetLabel = computed(() => {
   return kind === 'type' ? '题型' : kind === 'knowledge' ? '知识点' : kind === 'mixed' ? '训练目标' : '关键步骤'
 })
 const settings = ref(defaultPaperRules())
-watch(rules, (value) => { settings.value = { ...value } }, { immediate: true })
+watch(() => JSON.stringify(rules.value), () => { settings.value = { ...rules.value } }, { immediate: true })
 const rulesChanged = computed(() => JSON.stringify(settings.value) !== JSON.stringify(rules.value))
 const violations = computed(() => assembly.draft.rule_violations ?? [])
 const trainingCountOutOfRange = computed(() => isTraining.value
@@ -76,37 +133,61 @@ const countNeedsAdjustment = computed(() => trainingCountOutOfRange.value
   || violations.value.some((violation) => violation.code === 'count'))
 const settingsMessage = ref('')
 const rulesOpen = ref(false)
+const ruleChecks = computed(() => [
+  { label: `目标 ${rules.value.question_count} 题`, warn: countNeedsAdjustment.value },
+  { label: `同${targetLabel.value}最多 ${rules.value.max_questions_per_skill} 道`, warn: violations.value.some(v => v.code === 'skill') },
+  { label: `解答题最多 ${rules.value.max_written_questions} 道`, warn: violations.value.some(v => v.code === 'written') },
+  { label: `难度上限 ${rules.value.difficulty_max} 级`, warn: violations.value.some(v => v.code === 'difficulty') },
+  { label: `排除近期 ${rules.value.recent_activity_count} 次原题`, warn: violations.value.some(v => v.code === 'recent') },
+  { label: '排除相似题', warn: violations.value.some(v => v.code === 'similar') },
+].filter(check => check.warn))
 
-function valid(value: PaperRules): boolean {
-  return validPaperQuestionCount(value.purpose, value.question_count)
-    && [value.max_questions_per_skill, value.max_written_questions, value.recent_activity_count, value.difficulty_max].every(Number.isInteger)
-    && value.max_questions_per_skill >= 1 && value.max_questions_per_skill <= value.question_count
-    && value.max_written_questions >= 0 && value.max_written_questions <= value.question_count
-    && value.recent_activity_count >= 0
-    && value.difficulty_max >= 1 && value.difficulty_max <= 10
+const rangeError = computed(() => {
+  const value = settings.value
+  const integer = (n: number, min: number, max = Infinity) => Number.isInteger(n) && n >= min && n <= max
+  if (!validPaperQuestionCount(value.purpose, value.question_count)) {
+    return value.purpose === 'training'
+      ? `训练卷题数须为 ${TRAINING_QUESTION_COUNT_MIN}–${TRAINING_QUESTION_COUNT_MAX} 的整数。` : '每卷题数须为正整数。'
+  }
+  if (!integer(value.difficulty_max, 1, 10)) return '难度上限须为 1–10 的整数。'
+  if (!integer(value.max_questions_per_skill, 1, value.question_count)) return `同一${targetLabel.value}的题数上限须为 1–${value.question_count} 的整数。`
+  if (!integer(value.max_written_questions, 0, value.question_count)) return `解答题上限须为 0–${value.question_count} 的整数。`
+  if (!integer(value.recent_activity_count, 0)) return '近期原题排除次数须为非负整数。'
+  return ''
+})
+
+function discardSettingsChanges() {
+  settings.value = { ...rules.value }
+  settingsMessage.value = ''
 }
 
-async function saveSettings(): Promise<void> {
-  if (!valid(settings.value)) { settingsMessage.value = '请核对设置范围；训练卷题数为 4–12。'; return }
-  const ok = await assembly.save({
+let settingsRequest = 0
+async function saveSettings(restore = false): Promise<void> {
+  const request = ++settingsRequest
+  settingsMessage.value = ''
+  if (rangeError.value) return
+  const save = () => assembly.save({
     ...assembly.draft,
     practice_rules: { ...settings.value },
     assembly_context: assembly.draft.assembly_context,
     title: assembly.draft.title,
   })
-  settingsMessage.value = ok ? '出卷设置已保存。' : assembly.message
+  const ok = await (restore ? edit('恢复默认', save) : save())
+  if (ok && await assembly.whenSaved() && request === settingsRequest && !rulesChanged.value && !restore) {
+    settingsMessage.value = '出卷设置已保存。'
+  }
 }
 
 async function restoreDefaults(): Promise<void> {
   settings.value = defaultPaperRules()
-  await saveSettings()
+  await saveSettings(true)
 }
 
 async function changePurpose(purpose: PaperRules['purpose']): Promise<void> {
   if (settings.value.purpose === purpose) return
   settings.value = { ...settings.value, purpose }
   await saveSettings()
-  if (!valid(settings.value)) rulesOpen.value = true
+  if (rangeError.value) rulesOpen.value = true
 }
 
 watch(() => route.query.rules, (value) => {
@@ -121,13 +202,13 @@ const generateMessage = ref('')
 const primaryReason = computed(() => (
   assembly.saveState !== 'idle'
     ? assembly.saveState === 'saving' ? '正在保存出卷设置，请稍候。' : assembly.message || '出卷设置尚未保存，请重试。'
-    : !valid(settings.value)
-    ? '请先核对出卷设置。'
+    : rangeError.value
+    ? rangeError.value
     : rulesChanged.value
       ? '出卷设置尚未保存，请重试。'
       : violations.value[0]?.message
         ?? (trainingCountOutOfRange.value
-          ? '训练卷需要 4–12 道题，请继续调整。'
+          ? `训练卷需要 ${TRAINING_QUESTION_COUNT_MIN}–${TRAINING_QUESTION_COUNT_MAX} 道题，请继续调整。`
           : '')
 ))
 
@@ -158,46 +239,80 @@ async function generate(): Promise<void> {
   }
 }
 
-// ---- 分节管理 ----
-function addSection(): void {
+const paperBody = ref<HTMLElement | null>(null)
+const sectionList = ref<HTMLElement | null>(null)
+const sectionError = ref('')
+function commitOnEnter(event: KeyboardEvent) {
+  if (event.isComposing || !(event.target instanceof HTMLInputElement) || !event.target.matches('input.app-input')) return
+  event.target.blur()
+  event.target.focus({ preventScroll: true })
+}
+async function addSection() {
   const section: AssemblySection = {
     id: `section-${Date.now().toString(36)}`,
     title: `分节 ${editableSections.value.length + 1}`,
     question_ids: [],
   }
-  void assembly.replaceSections([...editableSections.value, section])
+  sectionError.value = ''
+  const pending = edit('添加分节', () => assembly.replaceSections([...editableSections.value, section]))
+  await nextTick()
+  const input = sectionList.value?.querySelector<HTMLInputElement>('div:last-child input')
+  input?.focus()
+  input?.select()
+  await pending
 }
 
-function renameSection(sectionId: string, title: string): void {
-  const cleanTitle = title.trim()
-  if (!cleanTitle) return
-  void assembly.replaceSections(editableSections.value.map((section) => (
-    section.id === sectionId ? { ...section, title: cleanTitle } : section
-  )))
+function renameSection(target: AssemblySection, event: Event): void {
+  const input = event.target as HTMLInputElement
+  const cleanTitle = input.value.trim()
+  input.value = cleanTitle || target.title
+  sectionError.value = cleanTitle ? '' : '分节名称不能为空，已保留原名。'
+  if (!cleanTitle || cleanTitle === target.title) return
+  void edit('分节改名', () => assembly.replaceSections(editableSections.value.map(section =>
+    section.id === target.id ? { ...section, title: cleanTitle } : section)))
 }
 
-function removeSection(sectionId: string): void {
-  void assembly.replaceSections(editableSections.value.filter((section) => section.id !== sectionId))
+async function removeSection(sectionId: string, index: number, event: MouseEvent) {
+  const button = (event.currentTarget as HTMLElement).closest('section')?.querySelector('header button')
+  sectionError.value = ''
+  const pending = edit('删除分节', () => assembly.replaceSections(editableSections.value.filter(section => section.id !== sectionId)))
+  await nextTick()
+  const inputs = sectionList.value?.querySelectorAll('input')
+  const next = inputs?.[index] ?? inputs?.[index - 1] ?? button
+  if (next instanceof HTMLElement) next.focus()
+  await pending
 }
 
-async function deleteRecord(recordId: string): Promise<void> {
+async function deleteRecord(record: AssemblyRecord): Promise<void> {
+  if (recordAction.value) return
   const confirmed = await confirm({
     title: '删除这条导出记录？',
-    message: '已下载到其他位置的文件不受影响。',
+    message: `将删除“${record.title || record.filename}”的导出记录。已下载到其他位置的文件不受影响。`,
     confirmLabel: '删除',
     danger: true,
   })
-  if (confirmed) await assembly.deleteRecord(recordId)
+  if (!confirmed) return
+  recordAction.value = { id: record.id, type: 'delete' }
+  recordNotice.value = ''
+  try {
+    if (await assembly.deleteRecord(record.id)) {
+      recordNotice.value = '已删除这条导出记录。'
+      recordSearch.value?.focus({ preventScroll: true })
+    }
+  } finally {
+    recordAction.value = null
+  }
 }
 </script>
 
 <template>
   <Sheet v-model:open="recordsOpen">
   <div class="assembly-editor">
-    <p v-if="assembly.message" class="assembly-feedback is-error app-notice" role="status">{{ assembly.message }}</p>
+    <FeedbackBanner v-if="assembly.message && !recordsOpen && (assembly.saveState !== 'idle' || assembly.recordsState !== 'error')"
+      tone="error" :description="assembly.message" />
 
     <div class="assembly-editor__workspace">
-      <aside class="assembly-editor-panel assembly-editor-panel--settings" aria-labelledby="assembly-settings-title">
+      <aside class="assembly-editor-panel assembly-editor-panel--settings" @keydown.enter="commitOnEnter" aria-labelledby="assembly-settings-title">
         <header class="assembly-panel-heading">
           <div>
             <h2 id="assembly-settings-title">试卷设置</h2>
@@ -233,18 +348,6 @@ async function deleteRecord(recordId: string): Promise<void> {
             >
           </label>
           <label>
-            <span>预览版本</span>
-            <TSelect v-select-input class="app-select"
-              :value="assembly.draft.preview_mode"
-              @change="assembly.updateSettings({
-                preview_mode: $event as string as 'student' | 'teacher',
-              })"
-            >
-              <TOption value="student" label="学生版" />
-              <TOption value="teacher" label="教师版" />
-            </TSelect>
-          </label>
-          <label>
             <span>试题排版</span>
             <TSelect v-select-input class="app-select"
               :value="assembly.draft.layout_mode"
@@ -270,24 +373,30 @@ async function deleteRecord(recordId: string): Promise<void> {
           :open="rulesOpen"
           @toggle="rulesOpen = ($event.target as HTMLDetailsElement).open"
         >
-          <summary>出卷设置 <span v-if="rulesChanged" class="assembly-badge">已改动</span><small>{{ rules.question_count }} 题 · 同{{ targetLabel }} ≤ {{ rules.max_questions_per_skill }} · 解答 ≤ {{ rules.max_written_questions }}</small></summary>
-          <div class="assembly-rules-grid" @change="saveSettings">
+          <summary>
+            <ChevronDown :size="15" aria-hidden="true" />出卷设置
+            <span v-if="rulesChanged" class="assembly-badge">未保存</span>
+            <small>目标 {{ rules.question_count }} 题 · 同{{ targetLabel }} ≤ {{ rules.max_questions_per_skill }} · 解答 ≤ {{ rules.max_written_questions }}</small>
+          </summary>
+          <div class="assembly-rules-grid" @change="saveSettings()" @input="settingsMessage = ''"
+            role="group" aria-label="出卷限制" :aria-describedby="rangeError ? 'assembly-rules-error' : undefined">
             <label>每卷题数<input v-model.number="settings.question_count" class="app-input" aria-label="每卷题数" type="number" :min="settings.purpose === 'training' ? TRAINING_QUESTION_COUNT_MIN : 1" :max="settings.purpose === 'training' ? TRAINING_QUESTION_COUNT_MAX : undefined"></label>
             <label>难度上限<input v-model.number="settings.difficulty_max" class="app-input" aria-label="难度上限" type="number" min="1" max="10"></label>
             <label>同一{{ targetLabel }}最多<input v-model.number="settings.max_questions_per_skill" class="app-input" :aria-label="`同一${targetLabel}最多`" type="number" min="1" :max="settings.question_count"></label>
             <label>解答题最多<input v-model.number="settings.max_written_questions" class="app-input" aria-label="解答题最多" type="number" min="0" :max="settings.question_count"></label>
             <label>近期原题排除次数<input v-model.number="settings.recent_activity_count" class="app-input" aria-label="近期原题排除次数" type="number" min="0"><small>0 = 不排除</small></label>
           </div>
-          <AppButton variant="ghost" size="small" @click="restoreDefaults">恢复默认</AppButton>
-          <p class="assembly-rules-note">改动只对这张卷生效</p>
-          <p v-if="settingsMessage" class="assembly-rules-note" role="status">{{ settingsMessage }}</p>
+          <p v-if="rangeError" id="assembly-rules-error" class="assembly-rules-error" role="alert">{{ rangeError }}</p>
+          <div class="assembly-rule-actions">
+            <AppButton variant="ghost" size="small" @click="restoreDefaults">恢复默认</AppButton>
+            <AppButton v-if="rulesChanged" variant="ghost" size="small" @click="discardSettingsChanges">放弃修改</AppButton>
+            <span v-else-if="settingsMessage && assembly.saveState === 'idle'" role="status">{{ settingsMessage }}</span>
+            <span v-else>仅对这张卷生效</span>
+          </div>
         </details>
-        <div v-if="practiceRules" class="assembly-rules-checks">
-          <p :class="countNeedsAdjustment ? 'is-warn' : 'is-ok'">{{ countNeedsAdjustment ? '!' : '✓' }} 题数 {{ assembly.selectedQuestionCount }} / 目标 {{ rules.question_count }}</p>
-          <p :class="violations.some((v) => v.code === 'skill') ? 'is-warn' : 'is-ok'">{{ violations.some((v) => v.code === 'skill') ? '!' : '✓' }} 同{{ targetLabel }}最多 {{ rules.max_questions_per_skill }} 道</p>
-          <p :class="violations.some((v) => v.code === 'written') ? 'is-warn' : 'is-ok'">{{ violations.some((v) => v.code === 'written') ? '!' : '✓' }} 解答题最多 {{ rules.max_written_questions }} 道</p>
-          <p :class="violations.some((v) => v.code === 'difficulty') ? 'is-warn' : 'is-ok'">{{ violations.some((v) => v.code === 'difficulty') ? '!' : '✓' }} 难度不超过 {{ rules.difficulty_max }} 级</p>
-          <p :class="violations.some((v) => ['recent', 'similar'].includes(v.code)) ? 'is-warn' : 'is-ok'">{{ violations.some((v) => ['recent', 'similar'].includes(v.code)) ? '!' : '✓' }} 近期原题与相似题检查</p>
+        <div v-if="practiceRules && ruleChecks.length" class="assembly-rules-checks" role="status">
+          <strong>需要调整</strong>
+          <p v-for="check in ruleChecks" :key="check.label">{{ check.label }}</p>
         </div>
 
         <section class="assembly-section-editor">
@@ -297,20 +406,25 @@ async function deleteRecord(recordId: string): Promise<void> {
             </div>
             <AppButton type="button" variant="secondary" size="small" @click="addSection">添加分节</AppButton>
           </header>
-          <div v-if="editableSections.length" class="assembly-section-list">
-            <div v-for="section in editableSections" :key="section.id">
-              <input class="app-input"
-                :value="section.title"
-                maxlength="80"
-                aria-label="分节名称"
-                @change="renameSection(section.id, ($event.target as HTMLInputElement).value)"
-              >
+          <div v-if="editableSections.length" ref="sectionList" class="assembly-section-list">
+            <div v-for="(section,index) in editableSections" :key="section.id">
+              <input class="app-input" :value="section.title" :title="section.title" maxlength="80"
+                :aria-label="`第 ${index + 1} 节名称`" @change="renameSection(section, $event)">
               <span>{{ section.question_ids.length }} 题</span>
-              <AppIconButton size="small" type="button" label="删除分节" @click="removeSection(section.id)"><X :size="16" aria-hidden="true" /></AppIconButton>
+              <AppIconButton size="small" type="button" :label="`删除分节「${section.title}」，保留题目`"
+                :icon="X" @click="removeSection(section.id, index, $event)" />
             </div>
           </div>
-          <div v-else class="assembly-default-sections"><div v-for="section in sheetSections" :key="section.id"><span>{{ section.title }}</span><small>{{ section.questions.length }} 题</small></div></div>
-          <p v-if="sheetSections.some((section) => section.questions.length)" class="assembly-paper__hint">拖动卷面题目或题号，调整试题顺序。</p>
+          <p v-if="sectionError" role="alert" class="assembly-rules-error">{{ sectionError }}</p>
+          <p v-if="editableSections.length && assembly.draft.layout_mode !== 'sections'" class="assembly-paper__hint">
+            已保留分节。切换到“按手动分节”即可按节出卷。
+          </p>
+          <p v-else-if="assembly.draft.layout_mode === 'sections'" class="assembly-paper__hint">
+            {{ editableSections.length ? '拖动试题或通过“更多操作”移入分节。删除分节会保留题目。' : '添加分节后，可把题目移入对应分节。' }}
+          </p>
+          <div v-else-if="assembly.draft.layout_mode === 'grouped_by_type'" class="assembly-default-sections">
+            <div v-for="section in sheetSections" :key="section.id"><span>{{ section.title }}</span><small>{{ section.questions.length }} 题</small></div>
+          </div>
         </section>
 
       </aside>
@@ -319,7 +433,9 @@ async function deleteRecord(recordId: string): Promise<void> {
         <header class="assembly-paper__heading">
           <div class="assembly-paper__intro">
             <h2 id="assembly-preview-title">卷面预览</h2>
-            <span class="assembly-paper__count">{{ assembly.selectedQuestionCount }} 题</span>
+            <span v-if="assembly.selectedQuestionCount" class="assembly-paper__count">
+              {{ assembly.selectedQuestionCount }} 题<template v-if="!isTraining"> · {{ assembly.draft.include_answer ? '导出含答案' : '导出不含答案' }}</template>
+            </span>
           </div>
           <div class="assembly-paper__actions">
             <template v-if="isTraining">
@@ -340,6 +456,10 @@ async function deleteRecord(recordId: string): Promise<void> {
               >生成训练卷</AppButton>
             </template>
             <template v-else>
+              <AppHelpTooltip label="导出说明">
+                <p>预览版本只影响屏幕显示。“导出时包含答案”决定文件是否附答案与解析。</p>
+                <p>导出成功后，若草稿未再修改，系统会清空试卷篮。可在导出记录中恢复。</p>
+              </AppHelpTooltip>
               <SheetTrigger as-child>
                 <AppButton variant="secondary" size="small">
                   <template #leading><History :size="15" aria-hidden="true" /></template>
@@ -356,6 +476,7 @@ async function deleteRecord(recordId: string): Promise<void> {
                   size="small"
                   :disabled="!assembly.canExport || assembly.submitting"
                   :loading="assembly.submitting"
+                  loading-label="正在提交导出"
                   @click="assembly.submitExport(exportFormat)"
                 >
                   <template #leading><Download :size="15" aria-hidden="true" /></template>
@@ -368,13 +489,13 @@ async function deleteRecord(recordId: string): Promise<void> {
         <div v-if="isTraining" class="assembly-training-notice">
           <p v-if="primaryReason" class="assembly-rules-note" role="status">{{ primaryReason }}</p>
           <p class="assembly-rules-note">回收批改会调用模型、产生费用，批改前在训练页确认；结果更新这些学生的掌握度，考试分数不受影响。</p>
-          <p v-if="generateMessage" class="assembly-feedback is-error app-notice" role="status">{{ generateMessage }}</p>
+          <FeedbackBanner v-if="generateMessage" tone="error" :description="generateMessage" />
         </div>
         <div v-else-if="currentJob" class="assembly-job" :class="{ 'is-error': currentJob.status === 'failed' }" role="status">
           <div class="assembly-job__summary">
             <strong>{{ currentJobLabel }}</strong>
             <span v-if="!currentJobDone">{{ Math.round(currentJob.progress * 100) }}%</span>
-            <span v-else>任务 #{{ currentJob.id }}</span>
+            <span v-else-if="currentJob.status === 'succeeded' && currentJob.result.draft_cleared === true">可在导出记录中恢复试卷</span>
           </div>
           <progress v-if="!currentJobDone" :value="currentJob.progress" max="1" aria-label="导出进度" />
           <div class="assembly-job__actions">
@@ -382,7 +503,9 @@ async function deleteRecord(recordId: string): Promise<void> {
               v-if="currentJob.status === 'succeeded' && typeof currentJob.result.download_url === 'string'"
               variant="primary" size="small" :as="'a'" :href="currentJob.result.download_url"
             >下载文件</AppButton>
-            <AppButton v-if="!currentJobDone" variant="secondary" size="small" @click="jobs.cancel(currentJob.id)">取消</AppButton>
+            <AppButton v-if="!currentJobDone" variant="secondary" size="small"
+              :loading="cancellingJob === currentJob.id || currentJob.cancel_requested" loading-label="正在取消"
+              @click="cancelExport(currentJob.id)">取消</AppButton>
             <AppButton
               v-if="currentJob.status === 'failed' || currentJob.status === 'cancelled'"
               variant="secondary" size="small" :disabled="assembly.submitting"
@@ -390,9 +513,13 @@ async function deleteRecord(recordId: string): Promise<void> {
             >重试</AppButton>
           </div>
           <p v-if="currentJob.error" class="assembly-job__error">{{ currentJob.error }}</p>
+          <FeedbackBanner v-else-if="!currentJobDone && jobs.syncErrors[currentJob.id]" tone="error"
+            :description="jobs.syncErrors[currentJob.id]?.message" action-label="刷新状态" @action="jobs.refresh(currentJob.id)" />
         </div>
-        <div class="assembly-paper__body">
-          <AssemblyPaperSheet variant="page" />
+        <div ref="paperBody" class="assembly-paper__body">
+          <FeedbackBanner v-if="!isTraining && rulesChanged" tone="warning"
+            description="出卷设置尚未保存，导出使用上次保存的设置。" />
+          <AssemblyPaperSheet variant="page" @pick="emit('pick')" />
         </div>
       </main>
     </div>
@@ -400,34 +527,52 @@ async function deleteRecord(recordId: string): Promise<void> {
   <SheetContent class="assembly-history" :aria-describedby="'assembly-history-description'">
     <SheetHeader class="assembly-history__heading">
       <SheetTitle as="h2">导出记录</SheetTitle>
-      <SheetDescription id="assembly-history-description">重新下载文件，或恢复当时的试卷设置与题目。</SheetDescription>
+      <SheetDescription id="assembly-history-description">恢复会用当时的试题和设置替换当前草稿。</SheetDescription>
     </SheetHeader>
     <section class="assembly-record-section">
       <header>
-        <span>共 {{ assembly.records.length }} 条记录</span>
-        <AppButton variant="secondary" size="small" :loading="assembly.recordsState === 'loading'" @click="assembly.loadRecords">
+        <label v-if="assembly.records.length || recordFilter" class="assembly-history__search">
+          <input ref="recordSearch" v-model="recordFilter" type="search" class="app-input"
+            placeholder="搜索试卷标题或文件名" aria-label="搜索试卷标题或文件名"
+            @keydown.esc="event => { if (recordFilter) { event.preventDefault(); event.stopPropagation(); resetRecordFilter() } }">
+        </label>
+        <span v-if="assembly.recordsState === 'ready'" role="status">{{ filteredRecords.length }} 条</span>
+        <AppButton variant="secondary" size="small" :loading="assembly.recordsState === 'loading'"
+          :disabled="Boolean(recordAction)" loading-label="正在刷新" @click="refreshRecords">
           <template #leading><RotateCw :size="15" aria-hidden="true" /></template>刷新
         </AppButton>
       </header>
-      <p v-if="assembly.message && assembly.recordsState !== 'error'" class="assembly-feedback is-error app-notice" role="status">{{ assembly.message }}</p>
+      <FeedbackBanner v-if="assembly.message && assembly.recordsState !== 'error'" tone="error" :description="assembly.message" />
+      <FeedbackBanner v-else-if="recordNotice" tone="success" :description="recordNotice" />
       <StatePanel v-if="assembly.recordsState === 'loading'" kind="loading" title="正在读取导出记录…" compact />
-      <StatePanel v-else-if="assembly.recordsState === 'error'" kind="error" title="导出记录暂时无法读取。" compact retry-label="重新读取" @retry="assembly.loadRecords" />
-      <ul v-else-if="assembly.records.length" class="assembly-records">
-        <li v-for="record in assembly.records" :key="record.id">
+      <StatePanel v-else-if="assembly.recordsState === 'error'" kind="error" title="导出记录暂时无法读取。" compact retry-label="重新读取" @retry="refreshRecords" />
+      <ul v-else-if="filteredRecords.length" class="assembly-records">
+        <li v-for="record in filteredRecords" :key="record.id">
           <div>
-            <strong>{{ record.title }}</strong>
+            <strong>{{ record.title || '未命名试卷' }}</strong>
             <span v-if="record.source === 'ai'" class="assembly-record-source">AI 组卷</span>
-            <span>{{ record.question_count }} 题 · {{ record.export_format === 'docx' ? 'Word' : record.export_format.toUpperCase() }}</span>
+            <span>
+              <template v-if="recordDate(record.created_at)">{{ recordDate(record.created_at) }} · </template>{{ record.question_count }} 题 ·
+              {{ record.export_format === 'docx' ? 'Word' : record.export_format.toUpperCase() }} ·
+              {{ record.include_answer ? '含答案' : '不含答案' }}
+            </span>
             <small>{{ record.filename }}</small>
           </div>
           <div>
             <AppButton :as="'a'" variant="secondary" size="small" :href="record.download_url">下载</AppButton>
-            <AppButton variant="ghost" size="small" @click="restoreRecord(record.id)">恢复</AppButton>
-            <AppButton class="is-danger" variant="ghost" size="small" @click="deleteRecord(record.id)">删除</AppButton>
+            <AppButton variant="secondary" size="small" :disabled="Boolean(recordAction) || assembly.saveState === 'saving'"
+              :loading="recordAction?.id === record.id && recordAction.type === 'restore'" loading-label="正在恢复"
+              @click="restoreRecord(record.id)">恢复</AppButton>
+            <AppButton class="is-danger" variant="ghost" size="small" :disabled="Boolean(recordAction)"
+              :loading="recordAction?.id === record.id && recordAction.type === 'delete'" loading-label="正在删除"
+              @click="deleteRecord(record)">删除</AppButton>
           </div>
         </li>
       </ul>
-      <StatePanel v-else kind="empty" title="暂无导出记录" compact />
+      <StatePanel v-else-if="assembly.records.length" kind="empty" title="没有匹配的导出记录" compact>
+        <template #actions><AppButton size="small" @click="resetRecordFilter">清空搜索</AppButton></template>
+      </StatePanel>
+      <StatePanel v-else kind="empty" title="还没有导出记录" description="导出 Word 或 PDF 后，可在这里下载文件或恢复试卷。" compact />
     </section>
   </SheetContent>
   </Sheet>
@@ -435,9 +580,8 @@ async function deleteRecord(recordId: string): Promise<void> {
 
 <style scoped>
 .assembly-rules {
-  margin-top: 10px;
   border-top: 1px solid var(--color-border-subtle);
-  padding: 8px 14px 0;
+  padding: var(--space-2) var(--space-4);
 }
 
 .assembly-rules > summary {
@@ -447,10 +591,13 @@ async function deleteRecord(recordId: string): Promise<void> {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 8px;
-  align-items: baseline;
+  align-items: center;
 }
 
+.assembly-rules:not([open]) > summary svg { transform: rotate(-90deg); }
+
 .assembly-rules > summary small {
+  flex-basis: 100%;
   color: var(--color-text-muted);
   font-weight: var(--font-weight-normal);
   font-size: var(--font-size-caption);
@@ -470,7 +617,8 @@ async function deleteRecord(recordId: string): Promise<void> {
 .assembly-purpose__segmented { display: flex; width: 100%; }
 .assembly-purpose__segmented > * { flex: 1; }
 
-.assembly-rules-grid label { display: grid; gap: 3px; min-width: 0; }
+.assembly-rules-grid label { display: grid; align-content: start; gap: 3px; min-width: 0; }
+.assembly-rules-grid input { width: 100%; min-width: 0; }
 
 .assembly-rules-grid small { color: var(--color-text-muted); }
 
@@ -480,22 +628,24 @@ async function deleteRecord(recordId: string): Promise<void> {
   margin: 6px 0 0;
 }
 
-.assembly-rules-checks {
-  border-top: 1px solid var(--color-border-subtle);
-  margin-top: 8px;
-  padding: 6px 14px 0;
+.assembly-rule-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  color: var(--color-text-secondary); font-size: var(--font-size-caption);
 }
 
-.assembly-rules-checks p { margin: 3px 0; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
-
-.assembly-rules-checks p.is-ok { color: var(--color-success); }
-
-.assembly-rules-checks p.is-warn { color: var(--color-warning); }
+.assembly-rules-checks {
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  font-size: var(--font-size-caption);
+}
+.assembly-rules-checks p { margin: 0; }
+.assembly-rules-error { margin-block: var(--space-1); color: var(--color-danger); font-size: var(--font-size-caption); }
 
 .assembly-badge {
   background: var(--color-warning-subtle);
   color: var(--color-warning);
-  border-radius: 5px;
+  border-radius: var(--radius-tag);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-normal);
   padding: 1px 6px;

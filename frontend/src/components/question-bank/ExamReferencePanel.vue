@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Star, TrendingUp } from '@lucide/vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { examPickerKey } from '../../composables/useSessionSwitch'
 import { RouterLink } from 'vue-router'
 import { vContentChange } from '../../lib/utils'
 import { type EntranceCell, type EntranceProfileReport, type EntranceTypeOccurrence, type EntranceTypeRow, type EntranceLearnedState } from '../../api/question-bank'
@@ -11,9 +12,11 @@ import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import EntranceQuestionDetail from './EntranceQuestionDetail.vue'
+import { moveChoice } from './question-navigation'
 
 const EntranceTrendReport = defineAsyncComponent(() => import('./EntranceTrendReport.vue'))
 const trendsOpen = ref(false)
+const examPicker = inject(examPickerKey, ref(false))
 let returnFocus: HTMLElement | null = null
 let returnScroll: { element: HTMLElement; top: number }[] = []
 function openTrends(event: MouseEvent) {
@@ -104,6 +107,12 @@ const selectedOrder = computed(() => scope.selectedVolume?.order ?? null)
 const filteredTypes = computed(() => filter.value === 'all' ? types.value : types.value.filter(t => t.learned === filter.value))
 const shownTypes = computed(() => showAll.value ? filteredTypes.value : filteredTypes.value.slice(0, 10))
 const selectedRow = computed(() => selected.value.key ? typeByKey.value.get(selected.value.key) ?? null : null)
+watch(filter, () => {
+  showAll.value = false
+  const rows = shownTypes.value
+  if (!rows.length) selected.value = { key: null, occ: null }
+  else if (!rows.some(row => row.key === selected.value.key)) selectType(rows[0]!)
+})
 
 const strip = computed(() => {
   const d = data.value
@@ -179,7 +188,7 @@ function onSelectOccurrence(occ: EntranceTypeOccurrence) {
   if (selectedRow.value) selectType(selectedRow.value, occ)
 }
 function ensureSelection() {
-  const rows = types.value
+  const rows = filteredTypes.value
   if (!rows.length) { selected.value = { key: null, occ: null }; return }
   const row = selected.value.key ? typeByKey.value.get(selected.value.key) : null
   if (!row) { selectType(rows[0]!); return }
@@ -267,7 +276,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
       <div class="entrance-profile__header">
         <div class="entrance-profile__controls">
           <p v-if="scopeText" class="entrance-profile__scope">学期范围 <strong>{{ scopeText }}</strong></p>
-          <div v-if="strip && !error" class="entrance-filters qb-filter-line" role="group" aria-label="按当前学期筛选">
+          <div v-if="strip && !error" class="entrance-filters qb-filter-line" role="group" aria-label="按当前学期筛选" @keydown="moveChoice($event, 'horizontal')">
             <button v-for="item in ([['all','全部'],['learned','已学'],['partial','含后续内容'],['unlearned','未学']] as const)" :key="item[0]"
               type="button" class="qb-filter-chip" :class="{ 'is-active': filter === item[0] }" :aria-pressed="filter === item[0]"
               @click="filter = item[0]">{{ item[1] }}</button>
@@ -327,10 +336,14 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
         </template>
       </div>
     </header>
-    <StatePanel v-if="!scope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧「当前考试」中选择学期。" />
+    <StatePanel v-if="!scope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="选择学期后，可对照教学进度查看中考题型。">
+      <template #actions><AppButton @click="examPicker = true">选择教学学期</AppButton></template>
+    </StatePanel>
     <StatePanel v-else-if="loading && !data" kind="loading" title="正在读取中考考情" />
     <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="load" />
-    <StatePanel v-else-if="!usedPapers.length" kind="empty" title="先星标深圳中考真题卷" description="有一套年份已知的星标卷即可开始分析。" />
+    <StatePanel v-else-if="!usedPapers.length" kind="empty" title="先星标深圳中考真题卷" description="在试卷目录中点亮卷名前的星标。考情统计需要一套年份已知的参照卷，趋势分析至少需要两个年份。">
+      <template #actions><AppButton variant="secondary" :as="RouterLink" :to="{ query: { tab: 'paper' } }">去试卷目录</AppButton></template>
+    </StatePanel>
     <template v-else-if="data && strip">
       <div class="entrance-profile__layout">
         <div>
@@ -345,7 +358,10 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
                 <p v-else>一套卷按题型总分排序。</p>
               </AppHelpTooltip>
             </header>
-            <div class="entrance-table-wrap">
+            <StatePanel v-if="!shownTypes.length" compact kind="empty" :title="filter === 'all' ? '当前没有可统计的题型' : '没有符合当前学期筛选的题型'">
+              <template v-if="filter !== 'all'" #actions><AppButton size="small" variant="secondary" @click="filter = 'all'">查看全部题型</AppButton></template>
+            </StatePanel>
+            <div v-else class="entrance-table-wrap">
               <table class="entrance-table">
                 <thead><tr><th scope="col">题型</th><th scope="col">出现</th><th scope="col">题位</th><th scope="col">分值</th><th scope="col">难度</th><th scope="col">{{ volumeLabel }}</th><th scope="col" aria-label="同型题，普通试卷和其他中考卷">同型题<small>普通 / 其他中考</small></th></tr></thead>
                 <TransitionGroup name="fx-disclosure" tag="tbody" id="entrance-type-rows">

@@ -37,8 +37,12 @@ def _anchor_key(value: str, volume: dict[str, Any], names=None) -> str:
         return value
     names = names if names is not None else _anchor_names(volume)
     path = value.replace('/', '｜').replace('|', '｜')
-    matches = [name for name in names if path == name or path.startswith(name + '｜')]
-    return names[max(matches, key=len)] if matches else ''
+    # Match the longest whole path prefix without scanning every anchor.
+    while path not in names:
+        path, separator, _ = path.rpartition('｜')
+        if not separator:
+            return ''
+    return names[path]
 
 
 def skill_anchor_ids(node_row, volume: dict[str, Any], *, names=None) -> list[str]:

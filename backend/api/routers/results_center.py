@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
+from pydantic import TypeAdapter
 
 from backend.api.dependencies import (
     get_grading_db,
@@ -11,10 +12,11 @@ from backend.api.routers.sessions import _require_session
 from backend.api.schemas.results_center import ResultsCenterResponse
 from backend.repositories.access import GradingRepositoryAccess
 from backend.results_center.service import ResultsCenterService
-from backend.review.manual_context import current_manual_context
+from backend.review.manual_context import current_manual_snapshot
 from backend.scan_grading.workspace import ScanGradingWorkspace
 
 router = APIRouter(prefix="/api", tags=["results-center"])
+_RESULTS_JSON = TypeAdapter(ResultsCenterResponse)
 
 
 @router.get(
@@ -29,12 +31,19 @@ def get_results_center(
         get_results_center_service
     ),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
-) -> ResultsCenterResponse:
+) -> Response:
     session = _require_session(db.sessions, session_id)
-    snapshot = results_service.get_snapshot(
-        session_id,
-        session,
-        manual_context=current_manual_context(session_id, workspace),
-        include_items=include_items,
+    manual_context = current_manual_snapshot(session_id, workspace)
+
+    def render() -> bytes:
+        snapshot = results_service.get_snapshot(
+            session_id, session, manual_context=manual_context, include_items=include_items, cache_full=False,
+        )
+        validated = ResultsCenterResponse.model_validate(snapshot, from_attributes=True)
+        return _RESULTS_JSON.dump_json(validated)
+
+    content = results_service.review_service.cached_view(
+        session_id, session, manual_context=manual_context,
+        view=("results-center", include_items), compute=render,
     )
-    return ResultsCenterResponse.model_validate(snapshot, from_attributes=True)
+    return Response(content, media_type="application/json")

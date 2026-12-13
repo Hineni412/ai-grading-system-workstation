@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { vContentChange } from '../lib/utils'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/design-system/AppButton.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
+import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { clearPaperDraftSession, loadPaperDraftSession } from '../features/training/paper-draft-session'
 import KnowledgeTrainingTabs from '../components/knowledge-training/KnowledgeTrainingTabs.vue'
 import TrainingPaperDetail from '../components/training/TrainingPaperDetail.vue'
 import TrainingPaperList from '../components/training/TrainingPaperList.vue'
@@ -13,32 +16,39 @@ import { paperOpenPath } from '../features/training/training-papers'
 
 const route = useRoute()
 const router = useRouter()
+const { confirm } = useConfirm()
+const list = ref<InstanceType<typeof TrainingPaperList> | null>(null)
 const items = ref<TrainingPaperSummary[]>([])
 const olderTotal = ref(0)
 const detail = ref<PaperDetail | null>(null)
 const loading = ref(true)
 const detailLoading = ref(false)
 const detailError = ref(false)
-const busy = ref(false)
+const dismissingId = ref('')
+const dismissError = ref('')
+const loadingMore = ref(false)
+const moreError = ref(false)
+let detailRequest: AbortController | undefined
+const listRequest = new AbortController()
 const error = ref('')
 const selectedId = ref(typeof route.query.item === 'string' ? route.query.item : '')
 
 const counts = computed(() => ({
   active: items.value.filter(p => p.group === 'needs_you' || p.group === 'waiting').length,
-  done: items.value.filter(p => p.group === 'done' || p.group === 'older').length,
+  done: items.value.filter(p => p.group === 'done').length,
 }))
 const selected = computed(() => items.value.find(p => p.draft_id === selectedId.value) ?? null)
 const emptyList = computed(() => !loading.value && !error.value && !items.value.length && !olderTotal.value)
 function newPaper() { void router.push({ name: 'training', query: { mode: 'setup' } }) }
 
-async function loadList(keepSelection = false) {
+async function loadList() {
   loading.value = true
   error.value = ''
   try {
-    const result = await trainingApi.listTrainingPapers()
+    const result = await trainingApi.listTrainingPapers(0, listRequest.signal)
     items.value = result.items
     olderTotal.value = result.older_total
-    if (!keepSelection || !selected.value) {
+    if (!selected.value && !selectedId.value) {
       const first = items.value.find(p => p.group === 'needs_you')
         ?? items.value.find(p => p.group === 'waiting')
         ?? items.value[0]
@@ -51,17 +61,20 @@ async function loadList(keepSelection = false) {
   }
 }
 async function fetchDetail(id: string) {
+  detailRequest?.abort()
   detail.value = null
   detailError.value = false
   detailLoading.value = Boolean(id)
   if (!id) return
+  const request = new AbortController()
+  detailRequest = request
   try {
-    const result = await trainingApi.getTrainingPaper(id)
-    if (selectedId.value === id) detail.value = result
+    const result = await trainingApi.getTrainingPaper(id, request.signal)
+    if (!request.signal.aborted && selectedId.value === id) detail.value = result
   } catch {
-    if (selectedId.value === id) detailError.value = true
+    if (!request.signal.aborted && selectedId.value === id) detailError.value = true
   } finally {
-    if (selectedId.value === id) detailLoading.value = false
+    if (!request.signal.aborted && selectedId.value === id) detailLoading.value = false
   }
 }
 watch(selectedId, id => { void fetchDetail(id) }, { immediate: true })
@@ -79,64 +92,95 @@ async function select(id: string, button?: HTMLButtonElement) {
   }
 }
 function openSelected() {
-  if (selected.value) router.push(paperOpenPath(selected.value))
+  if (detail.value) router.push(paperOpenPath(detail.value.summary))
 }
 function viewQuestions() {
-  if (selected.value) router.push(paperOpenPath(selected.value, false))
+  if (detail.value) router.push(paperOpenPath(detail.value.summary, false))
 }
 async function loadMoreOlder() {
+  if (loadingMore.value || loading.value || dismissingId.value) return
+  moreError.value = false
+  loadingMore.value = true
   const loaded = items.value.filter(p => p.group === 'older').length
-  const result = await trainingApi.listTrainingPapers(loaded)
-  olderTotal.value = result.older_total
-  const known = new Set(items.value.map(p => p.draft_id))
-  items.value = [...items.value, ...result.items.filter(p => !known.has(p.draft_id))]
-}
-async function dismissSelected() {
-  if (!selected.value || busy.value) return
-  busy.value = true
   try {
-    await trainingApi.dismissPersonalizedDraft(selected.value.draft_id)
-    await loadList()
+    const result = await trainingApi.listTrainingPapers(loaded, listRequest.signal)
+    olderTotal.value = result.older_total
+    const known = new Set(items.value.map(p => p.draft_id))
+    items.value = [...items.value, ...result.items.filter(p => !known.has(p.draft_id))]
   } catch {
-    error.value = '移除草稿失败，请重试。'
+    moreError.value = true
   } finally {
-    busy.value = false
+    loadingMore.value = false
   }
 }
-onMounted(() => { void loadList(true) })
+async function dismissSelected() {
+  const paper = detail.value?.summary
+  if (!paper || dismissingId.value || loadingMore.value || paper.counts.printed) return
+  const label = paper.stage === 'exported' ? '从列表移除' : '放弃草稿'
+  const confirmed = await confirm({
+    title: label, message: `《${paper.title}》将从训练卷列表隐藏，且不再自动恢复。出卷设置保留。`,
+    confirmLabel: label, danger: true,
+  })
+  const id = paper.draft_id
+  if (!confirmed || selectedId.value !== id || listRequest.signal.aborted || dismissingId.value) return
+  dismissError.value = ''
+  dismissingId.value = id
+  try {
+    await trainingApi.dismissPersonalizedDraft(id)
+    if (loadPaperDraftSession()?.draftId === id) clearPaperDraftSession()
+    if (listRequest.signal.aborted) return
+    const next = list.value?.neighbor(id)
+    items.value = items.value.filter(item => item.draft_id !== id)
+    if (paper.group === 'older') olderTotal.value = Math.max(0, olderTotal.value - 1)
+    if (selectedId.value === id) void select(next ?? '')
+  } catch {
+    dismissError.value = `暂未确认《${paper.title}》已移除。草稿和恢复入口仍保留，请核对后重试。`
+  } finally {
+    dismissingId.value = ''
+  }
+}
+onMounted(() => { void loadList() })
+onBeforeUnmount(() => { listRequest.abort(); detailRequest?.abort() })
 </script>
 
 <template>
   <section class="training-workspace knowledge-training-page tps" aria-labelledby="tps-title">
     <PageHeader title="知识与训练" title-id="tps-title" class="knowledge-training-header">
-      <template v-if="items.length" #meta><span>进行中 {{ counts.active }} 份 · 已完成 {{ counts.done }} 份</span></template>
+      <template v-if="items.length" #meta>
+        <span v-if="counts.active">进行中 {{ counts.active }} 份</span>
+        <span v-if="counts.done">已完成 {{ counts.done }} 份</span>
+        <span v-if="olderTotal">更早 {{ olderTotal }} 份</span>
+      </template>
       <template #navigation><KnowledgeTrainingTabs /></template>
       <template v-if="!emptyList" #actions>
         <AppButton @click="newPaper">新建训练卷</AppButton>
       </template>
     </PageHeader>
 
-    <StatePanel v-if="emptyList" kind="empty" title="还没有训练卷" description="选好学生和训练范围后，可以在这里查看出卷和回收进度。">
+    <FeedbackBanner v-if="dismissError" tone="error" :description="dismissError" />
+    <StatePanel v-if="loading" kind="loading" title="正在读取训练卷列表…" />
+    <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="loadList" />
+    <StatePanel v-else-if="emptyList" kind="empty" title="还没有训练卷" description="选好学生和训练范围后，可以在这里查看出卷和回收进度。">
       <template #actions><AppButton variant="primary" @click="newPaper">新建训练卷</AppButton></template>
     </StatePanel>
     <div v-else class="tps__layout">
-      <TrainingPaperList :items="items" :selected-id="selectedId" :older-total="olderTotal" @select="select" @load-more-older="loadMoreOlder" />
+      <TrainingPaperList ref="list" :items="items" :selected-id="selectedId" :older-total="olderTotal"
+        :loading-more="loadingMore" :more-error="moreError" :dismissing="!!dismissingId" @select="select" @load-more-older="loadMoreOlder" />
       <section v-content-change="selectedId" class="tps__detail" aria-label="训练卷详情">
-        <StatePanel v-if="error" kind="error" :title="error" retry-label="重试" @retry="loadList(true)" />
-        <TrainingPaperDetail v-else-if="detail" :detail="detail" :busy="busy"
+        <TrainingPaperDetail v-if="detail" :detail="detail" :busy="dismissingId === selectedId" :disable-dismiss="!!dismissingId || loadingMore"
           @action="openSelected" @view-questions="viewQuestions" @dismiss="dismissSelected" />
-        <p v-else-if="detailLoading" class="tps__hint">正在读取…</p>
-        <div v-else-if="detailError" class="tps__hint"><p>这份训练卷暂时读不出来</p><AppButton variant="secondary" @click="fetchDetail(selectedId)">重试</AppButton></div>
-        <p v-else-if="loading" class="tps__hint">正在加载训练卷…</p>
-        <p v-else class="tps__hint">调整左侧筛选后，可在这里查看训练卷详情。</p>
+        <StatePanel v-else-if="detailLoading" compact kind="loading" title="正在读取训练卷详情…" />
+        <StatePanel v-else-if="detailError" compact kind="error" title="训练卷详情读取失败" retry-label="重试" @retry="fetchDetail(selectedId)" />
+        <StatePanel v-else compact kind="empty" title="选择训练卷或讲义查看详情" />
       </section>
     </div>
   </section>
 </template>
 
 <style scoped>
-.tps__layout { display: flex; gap: 16px; flex: 1; min-height: 0; padding: 16px var(--knowledge-training-inset, 24px) 20px; }
-.tps__detail { flex: 1; min-width: 0; border: 1px solid var(--color-border-subtle); border-radius: 12px; background: var(--color-bg-surface); display: flex; }
-.tps__hint { margin: auto; font-size: 13px; color: var(--color-text-muted); }
+.training-workspace.tps { display: flex; flex-direction: column; height: 100%; min-height: 480px; gap: var(--page-inset-top); padding-bottom: var(--page-inset-bottom); }
+.tps > :not(.page-header, .page-header__sentinel) { margin-inline: var(--page-inset-x); }
+.tps__layout { display: flex; gap: var(--space-3); flex: 1; min-height: 0; }
+.tps__detail { flex: 1; min-width: 0; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); display: flex; }
 .tps__detail > .state-panel { margin: auto; }
 </style>

@@ -17,6 +17,7 @@ import BackButton from '../components/design-system/BackButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
+import ReviewAnswerPanel from '../components/review/ReviewAnswerPanel.vue'
 import ReviewBatchWorkspace from '../components/review/ReviewBatchWorkspace.vue'
 import ImportDiagnosisWorkspace from '../components/review/ImportDiagnosisWorkspace.vue'
 import ReviewDeepWorkspace from '../components/review/ReviewDeepWorkspace.vue'
@@ -44,13 +45,24 @@ const draftStore = useReviewDraftStore()
 const resultsStore = useResultsCenterStore()
 const reviewPage = ref<HTMLElement | null>(null)
 const batchSubmitting = ref(false)
+const batchRefreshRequired = ref(false)
+const batchConflict = ref(false)
 const feedback = ref('')
 const feedbackTone = ref<'success' | 'warning' | 'error'>('success')
 const deepSaveRefresh = ref<{ target: ReviewTarget; state: 'loading' | 'failed' } | null>(null)
 let deepSelectionVersion = 0
 const { mode, deepSwitching } = storeToRefs(reviewStore)
 const { selectQuestionFromRoute: selectQuestion, updateScope, refreshServerState, openStudentQuestion, syncValidatedQuery } = reviewStore
-const batchScrollTop = ref(0)
+let batchPosition: { scrollTop: number; stripLeft: number; question: string | null; item: string } | null = null
+// 深查返回时先用已知比例占位，避免图片加载前滚动位置被截断。
+const batchImageAspects = ref<Record<string, number>>({})
+watch([() => sessionStore.selectedSessionId, () => reviewStore.selectedQuestionId], () => {
+  batchImageAspects.value = {}
+  batchPosition = null
+  batchRefreshRequired.value = false
+  batchConflict.value = false
+  feedback.value = ''
+})
 const ANSWER_PANEL_STORAGE_KEY = 'ai-grading:review-answer-panel:v1'
 const answerPanelOpen = ref(false)
 
@@ -189,7 +201,12 @@ async function retry(): Promise<void> {
   }
   const sessionId = sessionStore.selectedSessionId
   if (sessionId === null) return
-  await refreshServerState(sessionId, reviewStore.selectedQuestionId ?? '', reviewStore.selectedReviewItemId)
+  const questionId = reviewStore.selectedQuestionId
+  batchConflict.value = false
+  feedback.value = ''
+  await refreshServerState(sessionId, questionId ?? '', mode.value === 'deep' ? reviewStore.selectedReviewItemId : null)
+  if (sessionId === sessionStore.selectedSessionId && questionId === reviewStore.selectedQuestionId
+    && reviewStore.itemLoadState === 'ready') batchRefreshRequired.value = false
 }
 
 async function confirmBatch(
@@ -199,6 +216,7 @@ async function confirmBatch(
 ): Promise<void> {
   if (
     batchSubmitting.value
+    || batchRefreshRequired.value
     || inputs.length === 0
     || submittedItems.length !== inputs.length
   ) return
@@ -206,35 +224,31 @@ async function confirmBatch(
   const questionId = submittedItems[0]?.question_id
   if (!sessionId || !questionId) return
   const submittedContextGeneration = reviewStore.contextGeneration
+  const stillCurrent = () => !unmounting && mode.value === 'batch'
+    && reviewStore.contextGeneration === submittedContextGeneration
+    && sessionStore.selectedSessionId === sessionId && reviewStore.selectedQuestionId === questionId
 
   batchSubmitting.value = true
+  batchConflict.value = false
   feedback.value = ''
   try {
     await confirmReviewItems(sessionId, questionId, inputs)
     invalidateSessionResults(sessionId)
     draftStore.markConfirmedMany(draftKeys)
 
-    const stillOnSubmittedContext =
-      !unmounting
-      && reviewStore.contextGeneration === submittedContextGeneration
-      && sessionStore.selectedSessionId === sessionId
-      && reviewStore.selectedQuestionId === questionId
-    if (stillOnSubmittedContext) {
-      await refreshServerState(sessionId, questionId, null)
+    if (!stillCurrent()) return
+    await refreshServerState(sessionId, questionId, null)
+    if (!stillCurrent()) return
+    batchRefreshRequired.value = reviewStore.itemLoadState === 'error'
+    if (!batchRefreshRequired.value) {
+      feedbackTone.value = 'success'
+      feedback.value = `${questionId} 的 ${inputs.length} 份评分已确认。`
     }
-
-    const refreshFailed = stillOnSubmittedContext
-      && (
-        reviewStore.questionLoadState === 'error'
-        || reviewStore.itemLoadState === 'error'
-      )
-    feedbackTone.value = refreshFailed ? 'warning' : 'success'
-    feedback.value = refreshFailed
-      ? `本批 ${inputs.length} 份评分已保存，但页面刷新失败；可安全重新加载。`
-      : `本批 ${inputs.length} 份评分已确认。`
   } catch (error) {
+    if (!stillCurrent()) return
     feedbackTone.value = 'error'
-    feedback.value = error instanceof ApiError && error.kind === 'conflict'
+    batchConflict.value = error instanceof ApiError && error.kind === 'conflict'
+    feedback.value = batchConflict.value
       ? '本批中有答卷已被更新，整批草稿仍保留。请重新加载后核对再确认。'
       : '确认失败，整批草稿已保留。请检查网络后重试。'
   } finally {
@@ -243,8 +257,12 @@ async function confirmBatch(
 }
 
 async function openItem(reviewItemId: string): Promise<void> {
-  const scrollingElement = reviewPage.value?.parentElement
-  batchScrollTop.value = scrollingElement?.scrollTop ?? 0
+  batchPosition = {
+    scrollTop: reviewPage.value?.querySelector('.review-batch-body')?.scrollTop ?? 0,
+    stripLeft: reviewPage.value?.querySelector('.review-question-strip')?.scrollLeft ?? 0,
+    question: reviewStore.selectedQuestionId,
+    item: reviewItemId,
+  }
   reviewStore.selectItem(reviewItemId)
   mode.value = 'deep'
   syncValidatedQuery()
@@ -260,8 +278,25 @@ async function closeDeepReview(): Promise<void> {
   syncValidatedQuery()
   await reviewStore.waitForRouteSync()
   await nextTick()
-  const scrollingElement = reviewPage.value?.parentElement
-  if (scrollingElement) scrollingElement.scrollTop = batchScrollTop.value
+  const batch = reviewPage.value?.querySelector<HTMLElement>('.review-batch-workspace')
+  if (!batch) return
+  const position = batchPosition
+  batchPosition = null
+  const sameQuestion = position?.question === reviewStore.selectedQuestionId
+  const strip = batch.querySelector('.review-question-strip')
+  const body = batch.querySelector('.review-batch-body')
+  if (position && sameQuestion) {
+    if (strip) strip.scrollLeft = position.stripLeft
+    if (body) body.scrollTop = position.scrollTop
+  }
+  const targetId = reviewStore.selectedReviewItemId ?? position?.item
+  const entry = targetId && batch.querySelector<HTMLElement>(`[data-review-item-id="${CSS.escape(targetId)}"] .review-answer-sheet__deep`)
+  if (entry) {
+    entry.focus({ preventScroll: true })
+    if (!sameQuestion || targetId !== position?.item) entry.scrollIntoView({ block: 'nearest' })
+  } else {
+    strip?.querySelector<HTMLElement>('[aria-current="true"]')?.focus({ preventScroll: true })
+  }
 }
 
 function handleDeepConfirmed(target: ReviewTarget, isCurrent: () => boolean): void {
@@ -328,7 +363,9 @@ const stopAnswerPanelWatch = watch(
 )
 
 onMounted(() => {
-  answerPanelOpen.value = localStorage.getItem(ANSWER_PANEL_STORAGE_KEY) === '1'
+  try {
+    answerPanelOpen.value = localStorage.getItem(ANSWER_PANEL_STORAGE_KEY) === '1'
+  } catch { /* 本机偏好不可用时保持默认收起。 */ }
   window.addEventListener('keydown', onKeydown)
 })
 
@@ -381,11 +418,12 @@ const examPicker = inject(examPickerKey, ref(false))
 
 
     <FeedbackBanner
-      v-if="deepSaveRefresh?.state === 'failed' || hasRetainedContentError"
+      v-if="deepSaveRefresh?.state === 'failed' || hasRetainedContentError || batchRefreshRequired"
       tone="warning"
-      :title="deepSaveRefresh?.state === 'failed' ? '此份评分已保存。页面暂时无法刷新。' : '评分内容刷新失败'"
+      :title="deepSaveRefresh?.state === 'failed' ? '此份评分已保存。页面暂时无法刷新。'
+        : batchRefreshRequired ? '本题评分已保存，重新加载后可继续编辑。' : '评分内容刷新失败'"
       :description="reviewStore.errorMessage"
-      action-label="重新加载"
+      :action-label="reviewStore.itemLoadState === 'loading' ? undefined : '重新加载'"
       @action="retry"
     />
 
@@ -416,8 +454,9 @@ const examPicker = inject(examPickerKey, ref(false))
     <StatePanel
       v-else-if="noQuestions"
       kind="empty"
-      title="当前考试还没有可干预的评分题目"
-    />
+      title="本场还没有可复核的题目"
+      description="可到考试批改查看答卷和预检进度。"
+    ><template #actions><AppButton @click="openGradingRun">查看批改进度</AppButton></template></StatePanel>
 
     <ReviewDeepWorkspace
       v-else-if="hasValidatedQuestion && deepItem"
@@ -458,10 +497,13 @@ const examPicker = inject(examPickerKey, ref(false))
 
     <ReviewBatchWorkspace
       v-else-if="hasValidatedQuestion"
+      :session-id="sessionStore.selectedSessionId"
       :questions="reviewStore.questions"
       :selected-question-id="selectedQuestionIdForView"
       :items="reviewStore.pageItems"
       :queue-items="reviewStore.filteredItems"
+      :image-aspects="batchImageAspects"
+      @image-aspect="(url, aspect) => batchImageAspects[url] = aspect"
       :search="reviewStore.search"
       :search-students="reviewStore.searchStudents"
       :scope="reviewStore.scope"
@@ -471,6 +513,7 @@ const examPicker = inject(examPickerKey, ref(false))
       :filtered-total="reviewStore.filteredItems.length"
       :loading="reviewStore.itemLoadState === 'loading'"
       :submitting="batchSubmitting"
+      :refresh-required="batchRefreshRequired"
       :answer-panel-open="answerPanelOpen"
       @toggle-answer-panel="answerPanelOpen = !answerPanelOpen"
       @select-question="selectQuestion"
@@ -483,14 +526,18 @@ const examPicker = inject(examPickerKey, ref(false))
       @confirm-batch="confirmBatch"
     />
 
+    <Teleport to="body">
+      <Transition name="fx-disclosure-popover">
+        <ReviewAnswerPanel v-if="answerPanelOpen && sessionStore.selectedSessionId && hasValidatedQuestion && !isImportSession"
+          :session-id="sessionStore.selectedSessionId" :question-id="selectedQuestionIdForView" @close="answerPanelOpen = false" />
+      </Transition>
+    </Teleport>
     <ReviewFeedbackToast
       :message="feedback"
       :tone="feedbackTone"
+      :reload="batchConflict"
+      @reload="retry"
       @dismiss="feedback = ''"
     />
   </section>
 </template>
-
-<style scoped>
-.import-link { font-weight: var(--font-weight-semibold); }
-</style>

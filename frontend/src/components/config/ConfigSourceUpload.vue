@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { FileText, Upload } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 
 import {
@@ -27,7 +28,6 @@ const props = withDefaults(defineProps<{
   activeSourceLoader?: (sessionId: number) => Promise<ConfigSource>
 }>(), {
   source: null,
-  uploader: uploadConfigSource,
   beforeUpload: () => true,
   activeSourceLoader: fetchActiveConfigSource,
 })
@@ -37,6 +37,8 @@ const emit = defineEmits<{
 }>()
 
 const replacing = ref(false)
+const chooseButton = ref<InstanceType<typeof AppButton> | null>(null)
+const replaceButton = ref<InstanceType<typeof AppButton> | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const selectedFiles = ref<File[]>([])
 const uploadMethod = ref<'local' | 'whole_paper' | null>(null)
@@ -102,7 +104,12 @@ const submitDisabled = computed(() => fileControlsLocked.value
 function acceptSource(source: ConfigSource, expectedCount?: number): void {
   emit('uploaded', source)
   if (expectedCount !== undefined) configStore.setExpectedQuestionCount(expectedCount)
-  cancelSelection()
+  cancelSelection(false)
+  void nextTick(() => {
+    if (!document.getElementById('config-source-stage')?.getClientRects().length) return
+    const target = document.getElementById('config-expected-question-count') ?? document.getElementById('question-review-title')
+    target?.focus({ preventScroll: true })
+  })
 }
 
 function looksLikeAnswerFile(file: File): boolean {
@@ -152,7 +159,21 @@ function swapFiles(): void {
   errorMessage.value = ''
 }
 
-function cancelSelection(): void {
+function removeFile(index: number): void {
+  if (fileControlsLocked.value || selectedFiles.value.length !== 2) return
+  selectedFiles.value.splice(index, 1)
+  restoreReadToken()
+  errorMessage.value = ''
+  void nextTick(() => chooseButton.value?.focus())
+}
+
+async function replaceFiles(): Promise<void> {
+  replacing.value = true
+  await nextTick()
+  chooseButton.value?.focus()
+}
+
+function cancelSelection(restoreFocus = true): void {
   if (readToken.value) {
     try {
       sessionStorage.removeItem(readStorageKey)
@@ -166,9 +187,11 @@ function cancelSelection(): void {
   readCount.value = undefined
   errorMessage.value = ''
   replacing.value = false
+  if (restoreFocus) void nextTick(() => (replaceButton.value ?? chooseButton.value)?.focus())
 }
 
 async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> {
+  const upload = props.uploader ?? uploadConfigSource
   const [file, answerFile] = selectedFiles.value
   if (!file || submitDisabled.value) return
   const receiving = Boolean(readToken.value)
@@ -195,9 +218,9 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
       const read = receiving
         ? { action: 'receive', token: readToken.value, expectedCount } satisfies Parameters<typeof uploadConfigSource>[3]
         : { action: 'start', token: readToken.value } satisfies Parameters<typeof uploadConfigSource>[3]
-      acceptSource(await props.uploader(props.sessionId, file, answerFile, read), expectedCount)
+      acceptSource(await upload(props.sessionId, file, answerFile, read), expectedCount)
     } else {
-      acceptSource(await props.uploader(props.sessionId, file, answerFile))
+      acceptSource(await upload(props.sessionId, file, answerFile))
     }
   } catch (error) {
     if (method === 'whole_paper' && isAmbiguousWriteError(error)) {
@@ -244,7 +267,7 @@ function updateReadCount(event: Event): void {
 </script>
 
 <template>
-  <section class="config-source" :class="{ 'import-source': importLayout }" aria-label="上传与拆题">
+  <section class="config-source" tabindex="-1" :class="{ 'import-source': importLayout }" aria-label="上传与拆题">
     <div v-if="source && !replacing" class="config-source__compact" :class="{ 'import-file-summary': importLayout }">
       <FileText v-if="importLayout" aria-hidden="true" />
       <div :class="importLayout ? 'import-file-summary__names' : 'config-source__summary'">
@@ -255,7 +278,7 @@ function updateReadCount(event: Event): void {
           <template v-if="!importLayout && !source.answer_filename"> · {{ formatBytes(source.size_bytes) }}</template>
         </p>
       </div>
-      <AppButton :variant="importLayout ? 'ghost' : 'secondary'" :disabled="fileControlsLocked" @click="replacing = true">
+      <AppButton ref="replaceButton" :variant="importLayout ? 'ghost' : 'secondary'" :disabled="fileControlsLocked" @click="replaceFiles">
         更换文件
       </AppButton>
       <div v-if="source.printed_question_count == null && (source.suffix === '.pdf' || source.read_method === 'whole_paper')"
@@ -267,9 +290,6 @@ function updateReadCount(event: Event): void {
           @input="configStore.setExpectedQuestionCount(($event.target as HTMLInputElement).valueAsNumber)" />
         <span id="config-expected-question-count-help">按原卷或答题卡填写</span>
       </div>
-      <p v-if="source.questions.length === 0" class="config-source__empty app-notice" role="status">
-        未识别到题目。当前来源已接收，可以选择更换文件。
-      </p>
     </div>
 
     <form v-else @submit.prevent="submit('local')">
@@ -278,11 +298,11 @@ function updateReadCount(event: Event): void {
       <div class="config-source__compact">
         <div
           class="config-source__picker config-source__compact"
-          :class="{ 'config-source__picker--drop': importLayout && selectedFiles.length === 0 }"
+          :class="{ 'config-source__picker--drop': selectedFiles.length === 0 }"
           @dragover.prevent
           @drop.prevent="selectFiles($event.dataTransfer?.files)"
         >
-          <component v-if="importLayout" :is="selectedFiles.length ? FileText : Upload" aria-hidden="true" />
+          <component :is="selectedFiles.length ? FileText : Upload" aria-hidden="true" />
           <div class="config-source__selection">
             <div aria-live="polite">
               <p v-if="selectedFiles.length === 0">
@@ -291,19 +311,24 @@ function updateReadCount(event: Event): void {
               <p v-else-if="selectedFiles.length > 2">已选择 {{ selectedFiles.length }} 个文件</p>
               <template v-else>
                 <p v-for="(file, index) in selectedFiles" :key="index" class="config-source__file">
-                  <span>{{ selectedFiles.length === 1 ? '试卷与答案' : index === 0 ? '试卷' : '答案' }}</span>
+                  <span>{{ selectedFiles.length === 1 ? '已选文件' : index === 0 ? '试卷' : '答案' }}</span>
                   <strong>{{ file.name }}</strong>
+                  <AppIconButton v-if="selectedFiles.length === 2" size="compact" icon="close"
+                    :label="index === 0 ? '移除所选试卷' : '移除所选答案'" :disabled="fileControlsLocked"
+                    @click="removeFile(index)" />
                 </p>
+                <p v-if="addingFile">答案单独存放时，请再添加另一个文件。</p>
               </template>
             </div>
             <p v-if="selectionError" class="config-source__selection-error" role="alert">{{ selectionError }}</p>
           </div>
           <AppButton v-if="selectedFiles.length === 2" variant="ghost" size="small" aria-label="互换试卷与答案"
             :disabled="fileControlsLocked" @click="swapFiles">互换</AppButton>
-          <AppButton :disabled="fileControlsLocked" @click="fileInput?.click()">{{ chooseLabel }}</AppButton>
+          <AppButton ref="chooseButton" :variant="selectedFiles.length ? 'secondary' : 'primary'"
+            :disabled="fileControlsLocked" @click="fileInput?.click()">{{ chooseLabel }}</AppButton>
         </div>
         <div v-if="selectedFiles.length || replacing" class="config-source__compact">
-          <AppButton variant="ghost" :disabled="uploading" @click="cancelSelection">{{ replacing ? '取消' : '清除选择' }}</AppButton>
+          <AppButton variant="ghost" :disabled="uploading" @click="cancelSelection()">{{ replacing ? '取消' : '清除选择' }}</AppButton>
           <AppButton v-if="selectedFiles.length" variant="secondary" :loading="uploadMethod === 'whole_paper'"
             :disabled="submitDisabled || (readCountRequired && readCount === undefined)" @click="submit('whole_paper')">
             {{ readToken ? '接收本次识读' : 'AI 整卷识读' }}

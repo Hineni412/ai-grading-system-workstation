@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import pickle
 from itertools import chain
 from math import ceil
 from pathlib import Path
@@ -60,11 +62,13 @@ from backend.report_exports import (
 from backend.repositories.access import GradingRepositoryAccess
 from backend.review.service import ReviewApplicationService
 from backend.scan_grading.workspace import ScanGradingWorkspace
+from integration.result_cache import ResultCache, get_or_compute_versioned
 
 router = APIRouter(prefix="/api", tags=["reports"])
 from backend.api.routers.review_lessons import router as review_lessons_router
 
 router.include_router(review_lessons_router)
+_CLASS_PAGES = ResultCache(8, max_bytes=24 * 1024 * 1024)
 
 
 def _parse_student_ids(value: str | None):
@@ -272,19 +276,10 @@ def get_session_report_context(
     from backend.files.session_originals import originals_state
 
     _require_session(db.sessions, session_id)
-    # 生成叙述的任务没有文件。先筛选，再分页，保证数量与历史列表一致。
-    jobs = []
-    offset = 0
-    while True:
-        batch, total = manager.list(
-            session_id=int(session_id), job_types=("report_export", "review_lesson_export"), limit=100, offset=offset,
-        )
-        jobs.extend(job for job in batch if job.payload.get("publish", True))
-        offset += len(batch)
-        if not batch or offset >= total:
-            break
-    total = len(jobs)
-    jobs = jobs[(page - 1) * page_size:page * page_size]
+    jobs, total = manager.store.list_jobs(
+        session_id=int(session_id), job_types=("report_export", "review_lesson_export"),
+        published_only=True, limit=page_size, offset=(page - 1) * page_size,
+    )
     return ReportExportContextResponse(
         has_results=db.results.has_exportable_results(session_id),
         originals_available=originals_state(data_root, session_id) not in {"clearing", "cleared"},
@@ -352,7 +347,7 @@ def get_class_analysis(
     )
     from backend.session_analysis import (
         assemble_session_analysis, infer_data_root, load_rubric, question_bank_db_path,
-        session_analysis_class_names, split_session_analysis_by_class,
+        session_analysis_class_names, session_analysis_token, split_session_analysis_by_class,
     )
 
     session = _require_session(db.sessions, session_id)
@@ -384,22 +379,45 @@ def get_class_analysis(
                 or not isinstance(source.get("evidence_students"), dict)
             )
         )) or None
-    # 页面数据按当前成绩实时装配；无成绩数据时整体降级为 no_data。
-    data = assemble_session_analysis(
-        db, int(session_id), page_only=True,
-        include_answer_evidence=not overview or bool(evidence_question_ids),
-        evidence_question_ids=evidence_question_ids,
+
+    def build_page():
+        # 页面数据按当前成绩实时装配；无成绩数据时整体降级为 no_data。
+        data = assemble_session_analysis(
+            db, int(session_id), page_only=True,
+            include_answer_evidence=not overview or bool(evidence_question_ids),
+            evidence_question_ids=evidence_question_ids,
+        )
+        cause_inputs = [] if results_overview else display_cause_inputs(
+            data, state, question_ids={question_id} if question_id is not None else None,
+        )
+        class_names = session_analysis_class_names(data)
+        # 空字符串明确表示全场合并；省略参数仍兼容原来的首班读取。
+        selected_class = None if class_name == "" else (
+            class_name if class_name in class_names else next(iter(class_names), None)
+        )
+        if selected_class is not None:
+            data = split_session_analysis_by_class(data, class_names=[selected_class])[selected_class]
+        if question_id is not None:
+            from dataclasses import replace
+            if not any(info.question_id == question_id for info in data.questions):
+                raise ApiError(404, "question_not_found", "Question not found")
+            data = replace(data, questions=[info for info in data.questions if info.question_id == question_id])
+        page_data = build_class_page_data(
+            data, compact=view != "full", include_records=not overview, include_causes=not results_overview,
+        ) if data.students else None
+        return data, class_names, selected_class, page_data, cause_inputs
+
+    # The page builder groups every student's lost points. Cache its isolated
+    # result only. Always refresh job status, bank links and step history below.
+    data_root = infer_data_root(db_path)
+    state_key = hashlib.sha256(pickle.dumps(state, pickle.HIGHEST_PROTOCOL)).digest()
+    data, class_names, selected_class, page_data, cause_inputs = get_or_compute_versioned(
+        _CLASS_PAGES,
+        (str(db_path), int(session_id), str(data_root), str(reports_dir),
+         class_name, view, question_id, evidence_question_ids, state_key),
+        lambda: session_analysis_token(db, int(session_id), data_root, None),
+        build_page,
     )
-    cause_inputs = [] if results_overview else display_cause_inputs(
-        data, state, question_ids={question_id} if question_id is not None else None,
-    )
-    class_names = session_analysis_class_names(data)
-    # 空字符串明确表示全场合并；省略参数仍兼容原来的首班读取。
-    selected_class = None if class_name == "" else (
-        class_name if class_name in class_names else next(iter(class_names), None)
-    )
-    if selected_class is not None:
-        data = split_session_analysis_by_class(data, class_names=[selected_class])[selected_class]
     has_data = bool(data.students)
     active_jobs, _total = manager.list(
         session_id=int(session_id),
@@ -408,14 +426,6 @@ def get_class_analysis(
         limit=1,
     )
     active_job_id = active_jobs[0].id if active_jobs else None
-    if question_id is not None:
-        from dataclasses import replace
-        if not any(info.question_id == question_id for info in data.questions):
-            raise ApiError(404, "question_not_found", "Question not found")
-        data = replace(data, questions=[info for info in data.questions if info.question_id == question_id])
-    page_data = build_class_page_data(
-        data, compact=view != "full", include_records=not overview, include_causes=not results_overview,
-    ) if has_data else None
     from backend.score_import.context import is_import_session_data_root
 
     bank_path = question_bank_db_path(db_path)

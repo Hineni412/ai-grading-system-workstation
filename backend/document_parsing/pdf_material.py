@@ -1083,6 +1083,20 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
                 return paths_by_digest[digest]
 
             regions = block.get("pdf_regions", {}).get(role, ())
+            cells = block.get("pdf_calculation_cells") if role == "question" else None
+            if cells and regions:
+                # The review image is the full question. Read its shared instructions
+                # once, then finish both lines of each expression before moving right.
+                intro = []
+                for item in regions:
+                    if item["page"] > cells[0]["page"]:
+                        break
+                    left, top, right, bottom = item["bbox"]
+                    if item["page"] == cells[0]["page"]:
+                        bottom = min(bottom, cells[0]["bbox"][1])
+                    if bottom > top:
+                        intro.append({"page": item["page"], "bbox": [left, top, right, bottom]})
+                regions = [*intro, *cells]
             if role == "question" and regions and all(
                 not document[item["page"] - 1].get_text(clip=fitz.Rect(item["bbox"])).strip()
                 for item in regions
@@ -1123,7 +1137,7 @@ def read_pdf_material(pdf: bytes | fitz.Document, blocks, role, save_image, *, t
                     page, region, pages[index], store, records,
                     table_cell=number in table_numbers,
                     keep_complete_on_conflict=can_keep_complete_answer or has_shared_table,
-                    calculation_cell=role == "question" and bool(block.get("pdf_grid_cell")),
+                    calculation_cell=role == "question" and bool(cells or block.get("pdf_grid_cell")),
                     structured_question=role == "question")
                 if conflicts and (can_keep_complete_answer or has_shared_table):
                     use_complete_answer = can_keep_complete_answer

@@ -23,6 +23,7 @@ from backend.answer_regions.answer_region_session_lock import get_answer_region_
 from backend.repositories.access import GradingRepositoryAccess
 from path_manager import resolve_stored_file_path
 from backend.config_generation.template_analyzer import create_template_mapping_package
+from question_bank.atomic_files import replace_with_retry
 
 if TYPE_CHECKING:
     import fitz
@@ -219,7 +220,9 @@ class TemplateUploadService:
                         "regions_path": Path(mapping_package["paths"]["regions_path"]),
                     }
                     version_path.parent.mkdir(parents=True, exist_ok=True)
-                    package_dir.replace(version_path)
+                    # Windows can briefly lock a newly rendered package. Only
+                    # retry the move, before activating the new version once.
+                    replace_with_retry(package_dir, version_path)
                     mapping_targets = {
                         key: version_path / path.name for key, path in mapping_sources.items()
                     }
@@ -520,9 +523,7 @@ def _write_manifest(
     from backend.files.storage_ledger import track_storage_files
     with track_storage_files(temp_path):
         temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    from backend.files.storage_ledger import track_storage_files
-    with track_storage_files(temp_path, path):
-        temp_path.replace(path)
+    replace_with_retry(temp_path, path)
 
 
 def _generated_page_orientation(

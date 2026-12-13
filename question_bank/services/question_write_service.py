@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 
+from question_bank.atomic_files import replace_with_retry
 from question_bank.current_knowledge import CurrentKnowledgeResolver
 from question_bank.database.schema import connect, initialize_database
 from backend.files.storage_housekeeping import ReclaimPass, schedule_storage_reclaim
@@ -1662,7 +1663,7 @@ class QuestionBankWriteService:
                     json.dumps(upload.to_dict(), ensure_ascii=False, sort_keys=True),
                     encoding="utf-8",
                 )
-                os.replace(temporary, destination)
+                replace_with_retry(temporary, destination)
             except Exception:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise
@@ -1722,7 +1723,7 @@ class QuestionBankWriteService:
                     json.dumps(upload.to_dict(), ensure_ascii=False, sort_keys=True),
                     encoding="utf-8",
                 )
-                os.replace(temporary, destination)
+                await anyio.to_thread.run_sync(replace_with_retry, temporary, destination)
             except Exception:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise

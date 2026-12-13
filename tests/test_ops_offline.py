@@ -213,6 +213,8 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
     assert core.read_text() == "TEST-score-locks"
 
     from contextlib import closing
+    from backend.files.session_cleanup import preview_session_permanent_deletion
+    from backend.files.session_originals import measure_session_originals
     from backend.files.storage_ledger import ledger_path, refresh_storage_session_references, track_storage_paths
     from backend.repositories.grading_database import open_grading_repositories
 
@@ -240,6 +242,8 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
             return connection.execute("SELECT page_bytes FROM storage_sessions WHERE session_id=1").fetchone()[0]
 
     assert exam_page_bytes() == exclusive.stat().st_size
+    assert measure_session_originals(grading_db, ledger_root, 1)["page_bytes"] == exam_page_bytes()
+    assert preview_session_permanent_deletion(grading_db, 1, data_root=ledger_root)["protected_shared_paths"] == 1
     with track_storage_paths(ledger_root, exclusive):
         exclusive.write_bytes(b"TEST-replaced-original")
     assert exam_page_bytes() == exclusive.stat().st_size
@@ -247,6 +251,8 @@ def test_lean_export_skips_regenerable_and_historical_heavy_data(
         connection.execute("DELETE FROM jobs WHERE job_type='report_export'")
     refresh_storage_session_references(ledger_root)
     assert exam_page_bytes() == shared.stat().st_size + exclusive.stat().st_size
+    assert measure_session_originals(grading_db, ledger_root, 1)["page_bytes"] == exam_page_bytes()
+    assert preview_session_permanent_deletion(grading_db, 1, data_root=ledger_root)["protected_shared_paths"] == 0
     grading_db.close()
 
 

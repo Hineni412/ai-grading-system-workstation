@@ -4050,6 +4050,7 @@ def plan_cause_calls(
     prepare_data 可延迟补齐模型输入所需的题面与作答，只在有待整理题目时调用。
     """
     from backend.class_analysis import (
+        CAUSE_NAME_MERGE_PROMPT,
         ClassAnalysisStateStore,
         assemble_cause_data,
         build_cause_inputs,
@@ -4117,6 +4118,7 @@ def plan_cause_calls(
     pending_question_ids = []
     call_count = 0
     fresh_name_call_possible = False
+    merge_terms = {}
     estimated_tokens = 0
     for source in sources:
         plan = plan_cause_question(
@@ -4139,6 +4141,9 @@ def plan_cause_calls(
         # 选项路径不产生新名称，不触发归并调用。
         if plan["path"] in {"v3", "fill_v3"}:
             fresh_name_call_possible = True
+            for field in ("known_patterns", "standard_causes", "reserve_causes"):
+                for term in source.get(field) or []:
+                    merge_terms[field, term.get("name") or term.get("reason")] = term
         if plan["path"] == "option":
             option = plan["option"]
             estimated_tokens += (
@@ -4156,6 +4161,11 @@ def plan_cause_calls(
                     cause_analysis_prompt(plan.get("pending_source", source), qtypes.get(source["question_id"], ""))
                 ) + 12000
             )
+    if fresh_name_call_possible:
+        # 新名称和具体表现要等逐题回执才能确定，先计入已知词条、提示词和回复预留。
+        estimated_tokens += estimate_prompt_tokens(
+            CAUSE_NAME_MERGE_PROMPT + json.dumps(list(merge_terms.values()), ensure_ascii=False)
+        ) + 2000
     return {
         "total_questions": len(eligible),
         "pending_questions": len(pending_question_ids),

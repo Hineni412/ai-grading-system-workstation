@@ -29,7 +29,11 @@ export function useReviewKeyboard(options: {
     const card = [...(reviewPage.value?.querySelectorAll<HTMLElement>(
       '[data-review-item-id]',
     ) ?? [])].find((entry) => entry.dataset.reviewItemId === reviewItemId)
-    card?.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus()
+    const score = card?.querySelector<HTMLInputElement>('[data-score-position][aria-invalid="true"]:not(:disabled)')
+      ?? card?.querySelector<HTMLInputElement>('[data-score-position]:not(:disabled)')
+    const target = score ?? card?.querySelector<HTMLElement>('.review-answer-sheet__deep')
+    target?.focus()
+    target?.scrollIntoView({ block: 'nearest' })
   }
 
   async function focusBatchScore(reviewItemId: string): Promise<void> {
@@ -39,6 +43,8 @@ export function useReviewKeyboard(options: {
   }
 
   function onKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || !reviewPage.value || document.querySelector('[aria-modal="true"][data-state="open"]')
+      || (event.target instanceof Element && event.target !== document.body && !reviewPage.value.contains(event.target))) return
     if (
       !event.defaultPrevented
       && !event.altKey
@@ -49,7 +55,7 @@ export function useReviewKeyboard(options: {
       && (!isShortcutProtectedTarget(event.target)
         // 快捷给分输入框里的方向键仍用于切换题/学生
         || (event.target instanceof Element
-          && event.target.closest('.review-quick-score') !== null))
+          && event.target.matches('.review-quick-score__input')))
       && !(
         event.target instanceof Element
         && event.target.closest('.review-evidence-viewer')
@@ -71,6 +77,7 @@ export function useReviewKeyboard(options: {
       && !event.ctrlKey
       && !event.metaKey
       && !event.shiftKey
+      && mode.value === 'batch'
       && !isShortcutProtectedTarget(event.target)
       && (
         event.key.toLocaleLowerCase() === 'j'
@@ -79,7 +86,7 @@ export function useReviewKeyboard(options: {
     ) {
       reviewStore.moveSelection(event.key.toLocaleLowerCase() === 'j' ? 1 : -1)
       event.preventDefault()
-      if (mode.value === 'batch') void nextTick(focusSelectedBatchScore)
+      void nextTick(focusSelectedBatchScore)
       return
     }
     if (

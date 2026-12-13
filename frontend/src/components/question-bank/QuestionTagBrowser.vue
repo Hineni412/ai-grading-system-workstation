@@ -4,13 +4,15 @@ import { vSelectInput } from '../../lib/utils'
 import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { ChevronDown, X } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
+import { examPickerKey } from '../../composables/useSessionSwitch'
 import { useRoute, useRouter } from 'vue-router'
-import { knowledgeLeafLabel, questionBankApi, type QuestionBankFacets, type QuestionBankFilters, type QuestionBankSort, type QuestionSkillIndex } from '../../api/question-bank'
+import { knowledgeLeafLabel, questionBankApi, type QuestionBankFacets, type QuestionBankFilters, type QuestionSkillIndex } from '../../api/question-bank'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { TAG_DIMENSIONS, chapterLabel, migrateTagQuery, normalizeChapters, parseTagSelection, selectionQuery, toggleChapter, type TagDimensionKey, type TagSelection } from './question-tag-filters'
+import { initialFilters, sourceTypes, type SourceType, type TagPosition } from './question-tag-filters'
 import QuestionChapterTree from './QuestionChapterTree.vue'
 import PaperTags from './PaperTags.vue'
 import { paperExamYear, paperFullTitle, paperKind, paperShortName } from './paper-labels'
@@ -20,16 +22,18 @@ import DifficultyRangeFilter from './DifficultyRangeFilter.vue'
 import EssayTaskFilter from './EssayTaskFilter.vue'
 import QuestionSortControl from './QuestionSortControl.vue'
 import QuestionLedger from './QuestionLedger.vue'
+import { captureList, restoreList } from './question-navigation'
 import QuestionRestoreNotice from './QuestionRestoreNotice.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
 import '../../styles/knowledge-overview.css'
 
-const props = defineProps<{ index: QuestionSkillIndex | null; loading: boolean; error: string }>()
-const emit = defineEmits<{ retry: [] }>()
+const props = defineProps<{ index: QuestionSkillIndex | null; loading: boolean; error: string; position?: TagPosition }>()
+const emit = defineEmits<{ retry: []; upload: [] }>()
 const bank = useQuestionBankStore()
 const scope = useCurriculumScopeStore()
+const examPicker = inject(examPickerKey, ref(false))
 const mastery = useMasteryOverviewStore()
 const route = useRoute()
 const router = useRouter()
@@ -45,11 +49,20 @@ const facets = ref<QuestionBankFacets | null>(null)
 const facetsPending = ref(false)
 const typeNames = ref(new Map<string, string>())
 const facetsError = ref('')
-const sourceTypes = ['期中', '期末', '阶段练习', '中考'] as const
-type SourceType = typeof sourceTypes[number]
-type SourceFilter = { kind: 'types'; types: SourceType[] } | { kind: 'paper'; id: number }
-const filters = reactive<{ keyword: string; questionTypes: string[]; essayTerms: string[]; essayMode: "any" | "all"; difficultyMin: number; difficultyMax: number; source: SourceFilter; collapse: boolean; progress: string; tagStatus: NonNullable<QuestionBankFilters['tagStatus']>; criteriaReview: boolean; questionSort: QuestionBankSort; sameType: boolean }>({ keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10,
-  source: { kind: 'types', types: [] }, collapse: true, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
+const filters = reactive(props.position?.filters ?? initialFilters())
+const dimension = ref<TagDimensionKey>(props.position?.dimension ?? 'typeKeys')
+const stemSearch = ref<HTMLInputElement | null>(null)
+const cleared = ref<{ filters: ReturnType<typeof initialFilters>; tags: TagSelection }>()
+const chapterList = () => layout.value?.querySelector<HTMLElement>('.qb-chapter-options')
+let resume = props.position
+function capture(): TagPosition {
+  return {
+    filters: structuredClone(toRaw(filters)), dimension: dimension.value,
+    pending: Boolean(timer), page: timer ? 1 : (bank.appliedFilters.page ?? 1),
+    ...captureList(timer ? null : results.value), chapterTop: chapterList()?.scrollTop ?? 0,
+  }
+}
+defineExpose({ capture })
 const essayEnabled = computed(() => filters.questionTypes.includes('解答题'))
 const volumeLabel = computed(() => {
   const volume = scope.selectedVolume
@@ -73,6 +86,12 @@ const filteredSourcePapers = computed(() => {
 const sourcePaperId = computed(() => filters.source.kind === 'paper' ? filters.source.id : null)
 const selectedSourceTypes = computed(() => filters.source.kind === 'types' ? filters.source.types : [])
 const hasSourceFilter = computed(() => sourcePaperId.value !== null || selectedSourceTypes.value.length > 0)
+const hasLocalFilters = computed(() => Boolean(filters.keyword || filters.questionTypes.length
+  || hasSourceFilter.value || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all'
+  || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10))
+const hasFilters = computed(() => hasLocalFilters.value || chips.value.length > 0)
+const moreCount = computed(() => Number(filters.criteriaReview) + Number(filters.tagStatus !== 'all')
+  + Number(filters.questionSort !== 'newest') + Number(filters.questionTypes.includes('多选题') && !filters.questionTypes.includes('选择题')))
 const sourcePaper = computed(() => sourcePapers.value.find(paper => paper.id === sourcePaperId.value))
 const sourceSummary = computed(() => {
   const paper = sourcePaper.value
@@ -113,9 +132,37 @@ function chooseChapters(values: string[]) {
 }
 function clearConditions() {
   notice.value = ''
-  Object.assign(filters, { keyword: '', questionTypes: [], essayTerms: [], essayMode: "any", difficultyMin: 1, difficultyMax: 10, progress: '', tagStatus: 'all', criteriaReview: false, questionSort: 'newest', sameType: false })
-  filters.source = { kind: 'types', types: [] }
+  cleared.value = { filters: structuredClone(toRaw(filters)), tags: selection.value }
+  Object.assign(filters, initialFilters(), { collapse: filters.collapse })
   writeSelection(parseTagSelection({}))
+  stemSearch.value?.focus({ preventScroll: true })
+}
+function undoClear() {
+  if (!cleared.value) return
+  notice.value = ''
+  Object.assign(filters, toRaw(cleared.value.filters))
+  writeSelection(cleared.value.tags)
+  cleared.value = undefined
+  stemSearch.value?.focus({ preventScroll: true })
+}
+function resetSourceSearch() {
+  sourceSearch.value = ''
+  sourceSearchInput.value?.focus()
+}
+let focusResult = false
+function jumpToResult() {
+  if (timer || bank.listState === 'loading') {
+    focusResult = true
+    if (timer) {
+      void bank.selectQuestion(null)
+      void reload()
+    }
+    return
+  }
+  if (bank.listState !== 'ready') return
+  const title = results.value?.querySelector<HTMLElement>('.qb-question-list .qb-inline-card__title')
+  title?.focus({ preventScroll: true })
+  title?.closest('.qb-question-card')?.scrollIntoView({ block: 'start' })
 }
 function requestFilters(): QuestionBankFilters {
   const picked = selection.value
@@ -133,9 +180,11 @@ let facetController: AbortController | null = null
 let questionReadVersion: number | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastChapterKey: string | undefined
+let lastQuery = ''
 let pruneOnRead = false
 async function reload() {
   clearTimeout(timer)
+  timer = undefined
   if (!scope.selectedVolumeId || !props.index || (route.query.tab && route.query.tab !== 'tag' && route.query.tab !== 'skill')) return
   const migration = migrateTagQuery(route.query, props.index)
   if (migration.changed) {
@@ -147,11 +196,28 @@ async function reload() {
   if (lastChapterKey !== undefined && chapterKey !== lastChapterKey) pruneOnRead = true
   lastChapterKey = chapterKey
   const next = requestFilters()
+  const position = resume
+  const query = JSON.stringify(next)
+  const changed = lastQuery !== query
+  lastQuery = query
+  if (position) next.page = position.page
+  else if (!changed) next.page = bank.appliedFilters.page ?? 1
   const reading = bank.loadQuestions(next)
   questionReadVersion = bank.questionReadVersion
   void reading.then(() => nextTick(() => {
     const pane = results.value
-    if (!bank.selectedQuestionId && !pane?.querySelector('.qb-essay-task-filter[open]')) pane?.scrollTo?.({ top: 0 })
+    if (!pane || controller.signal.aborted) return
+    if (focusResult) {
+      focusResult = false
+      if (stemSearch.value === document.activeElement) return jumpToResult()
+    }
+    if (position) {
+      resume = undefined
+      restoreList(pane, position)
+      chapterList()?.scrollTo({ top: position.chapterTop })
+    } else if (changed && !bank.selectedQuestionId && !pane.querySelector('.qb-essay-task-filter[open]')) {
+      pane.scrollTo({ top: 0 })
+    }
   }))
   facetController?.abort()
   const controller = new AbortController()
@@ -195,8 +261,19 @@ watch([
   // 旧位置清理后筛选值可能不变，仍需接着读取题目与题数。
   () => route.query.tagDim, () => route.query.tag, () => route.query.section,
   () => route.query.scope, () => route.query.topic,
-], () => { bank.clearSelection(); refreshReferenceActive(); void reload() }, { immediate: true })
+], () => {
+  if (!resume && lastChapterKey === undefined) bank.clearSelection()
+  refreshReferenceActive()
+  void reload()
+}, { immediate: true })
+watch(selectionKey, () => {
+  bank.clearSelection()
+  if (chips.value.length) cleared.value = undefined
+})
 watch(filters, () => {
+  focusResult = false
+  if (hasLocalFilters.value || moreCount.value) cleared.value = undefined
+  resume = undefined
   bank.clearSelection()
   facetController?.abort()
   facetsPending.value = true
@@ -216,8 +293,20 @@ watch(essayEnabled, included => {
 function toggleAnswerType(value: string) {
   filters.questionTypes = filters.questionTypes.includes(value) ? filters.questionTypes.filter(type => type !== value) : [...filters.questionTypes, value]
 }
-function onSourceToggle() {
+function fitPopover(event: Event) {
+  const popover = event.target
+  if (!(popover instanceof HTMLDetailsElement) || !popover.open || !results.value) return
+  const bottom = results.value.getBoundingClientRect().bottom
+  let available = bottom - popover.getBoundingClientRect().bottom - 12
+  if (available < 220) {
+    results.value.scrollTop += 220 - available
+    available = bottom - popover.getBoundingClientRect().bottom - 12
+  }
+  popover.style.setProperty('--qb-filter-space', Math.max(160, available) + 'px')
+}
+function onSourceToggle(event: Event) {
   if (!sourcePopover.value?.open) return
+  fitPopover(event)
   if (bank.papersState === 'idle') void bank.loadPapers()
   void nextTick(() => sourceSearchInput.value?.focus())
 }
@@ -233,6 +322,7 @@ function toggleSourceType(type: SourceType) {
 function selectPage(checked: boolean) { bank.selectCurrentPage(checked) }
 function closePopovers(event: PointerEvent | KeyboardEvent) {
   if (event instanceof KeyboardEvent && (event.key !== 'Escape' || event.defaultPrevented)) return
+  if (event.target instanceof Element && event.target.closest('.t-select__dropdown, .t-popup__content, [role="dialog"]')) return
   for (const popover of layout.value?.querySelectorAll<HTMLDetailsElement>('details.qb-label-popover[open]') ?? []) {
     if (event.type === 'pointerdown' && event.target instanceof Node && popover.contains(event.target)) continue
     popover.open = false
@@ -248,7 +338,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <StatePanel v-if="!scope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="在左侧栏“当前考试”中选择教学学期。" />
+  <StatePanel v-if="!scope.selectedVolumeId" kind="empty" title="请先选择教学学期" description="选择学期后，可按章节、题型或知识点找题。">
+    <template #actions><AppButton @click="examPicker = true">选择教学学期</AppButton></template>
+  </StatePanel>
   <StatePanel v-else-if="loading && !index" kind="loading" title="正在读取题目…" />
   <StatePanel v-else-if="error && !index" kind="error" :title="error" retry-label="重新加载" @retry="emit('retry')" />
   <div v-else-if="index" ref="layout" class="qb-tag-layout">
@@ -269,7 +361,8 @@ onBeforeUnmount(() => {
     </aside>
     <main ref="results" class="qb-tag-results qb-question-pane qb-browse-pane">
       <section class="qb-tag-panel" aria-label="筛选题目">
-        <QuestionTagBar :index="index" :volume-label="volumeLabel" :facets="facets" :type-names="typeNames" :selection="selection" :error="facetsError" @toggle="toggleTag" @clear="writeSelection({ ...selection, [$event]: [] })" @retry="reload" />
+        <FeedbackBanner v-if="error" tone="warning" description="题目统计更新失败，当前显示上次的统计。" action-label="重试" @action="emit('retry')" />
+        <QuestionTagBar v-model:active="dimension" :index="index" :volume-label="volumeLabel" :facets="facets" :type-names="typeNames" :selection="selection" :error="facetsError" @toggle="toggleTag" @clear="writeSelection({ ...selection, [$event]: [] })" @retry="reload" />
         <FeedbackBanner v-if="notice" role="status" tone="warning" :description="notice" />
         <div v-if="chips.length" class="qb-selected-conditions">
           <small>已选</small>
@@ -285,14 +378,13 @@ onBeforeUnmount(() => {
               <p v-for="point in singleType.common_knowledge_points" :key="point.key">{{ point.label }} · {{ point.question_count }} / {{ singleType.count }} 题</p>
             </div>
           </details>
-          <AppButton variant="ghost" size="small" @click="clearConditions">清空条件</AppButton>
         </div>
         <div class="qb-permanent-filters">
           <div class="qb-filter-row"><small>作答形式</small><div class="qb-type-chips">
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': !filters.questionTypes.length }" :aria-pressed="!filters.questionTypes.length" @click="filters.questionTypes = []">全部</button>
             <button type="button" class="qb-filter-chip" :class="{ 'is-active': filters.questionTypes.some(type => /选择/.test(type)) }" :aria-pressed="filters.questionTypes.some(type => /选择/.test(type))" @click="toggleChoice">选择</button>
             <button v-for="type in ['填空题', '解答题']" :key="type" type="button" class="qb-filter-chip" :class="{ 'is-active': filters.questionTypes.includes(type) }" :aria-pressed="filters.questionTypes.includes(type)" @click="toggleAnswerType(type)">{{ type.slice(0, 2) }}</button>
-            <EssayTaskFilter :enabled="essayEnabled" :facets="facets?.essay_terms" :facets-pending="facetsPending" :facets-error="Boolean(facetsError)"
+            <EssayTaskFilter :enabled="essayEnabled" :facets="facets?.essay_terms" :facets-pending="facetsPending" :facets-error="Boolean(facetsError)" @toggle="fitPopover" @retry="reload"
               v-model:mode="filters.essayMode" v-model:terms="filters.essayTerms" />
           </div></div>
           <div class="qb-filter-row"><small>难度</small><DifficultyRangeFilter v-model:min="filters.difficultyMin" v-model:max="filters.difficultyMax" compact /></div>
@@ -305,31 +397,48 @@ onBeforeUnmount(() => {
             <details ref="sourcePopover" class="qb-label-popover qb-source-filter fx-disclosure-popover" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
               <input ref="sourceSearchInput" v-model="sourceSearch" type="search" class="app-input" aria-label="筛选来源" placeholder="筛选来源">
               <button type="button" class="qb-source-row" :class="{ 'is-active': !hasSourceFilter }" @click="chooseSource(null)">全部来源</button>
-              <div class="qb-source-list"><button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row" :class="{ 'is-active': sourcePaperId === paper.id }" :aria-pressed="sourcePaperId === paper.id" :title="paperFullTitle(paper)" :aria-label="`${paperFullTitle(paper)} · ${paper.question_count} 题`" @click="chooseSource(paper.id)"><span class="qb-source-row__name">{{ paperShortName(paper) }}</span><PaperTags :paper="paper" /><small>{{ paper.question_count }} 题</small></button><p v-if="!filteredSourcePapers.length" class="qb-help">没有匹配的来源。</p></div>
+              <StatePanel v-if="bank.papersState === 'loading' && !sourcePapers.length" compact kind="loading" title="正在读取来源…" />
+              <StatePanel v-else-if="bank.papersState === 'error'" compact kind="error" title="试卷来源暂时无法读取" retry-label="重试" @retry="bank.loadPapers()" />
+              <StatePanel v-else-if="!filteredSourcePapers.length" compact kind="empty" :title="sourceSearch ? '没有匹配的试卷' : '当前范围没有试卷'">
+                <template v-if="sourceSearch" #actions><AppButton variant="ghost" size="small" @click="resetSourceSearch">清空搜索</AppButton></template>
+              </StatePanel>
+              <div v-else class="qb-source-list">
+                <button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row"
+                  :class="{ 'is-active': sourcePaperId === paper.id }" :aria-pressed="sourcePaperId === paper.id"
+                  :title="paperFullTitle(paper)" :aria-label="`${paperFullTitle(paper)} · ${paper.question_count} 题`" @click="chooseSource(paper.id)">
+                  <span class="qb-source-row__name">{{ paperShortName(paper) }}</span><PaperTags :paper="paper" /><small>{{ paper.question_count }} 题</small>
+                </button>
+              </div>
             </div></details>
           </div>
         </div>
         <div class="qb-filter-line qb-tag-bottom">
-          <input v-model="filters.keyword" type="search" class="app-input qb-stem-search" aria-label="搜题干" placeholder="搜题干">
+          <input ref="stemSearch" v-model="filters.keyword" type="search" class="app-input qb-stem-search" aria-label="搜题干" placeholder="搜题干" @keydown.enter="!$event.isComposing && jumpToResult()">
           <label class="qb-progress-filter">教学进度<TSelect v-select-input v-model="filters.progress" class="app-select" aria-label="教学进度"><TOption value="" label="不限" /><TOption v-for="chapter in scope.selectedVolume?.chapters ?? []" :key="chapter.id" :value="chapter.id" :label="'已学到' + (chapter.label)" /></TSelect></label>
           <TCheckbox class="qb-duplicate-toggle" :class="{ 'is-active': filters.collapse }" v-model="filters.collapse">折叠重复题</TCheckbox>
-          <details class="qb-label-popover qb-more-filter fx-disclosure-popover"><summary>更多 <ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
+          <details class="qb-label-popover qb-more-filter fx-disclosure-popover" @toggle="fitPopover"><summary>更多<span v-if="moreCount">{{ moreCount }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
             <label>标签完整度<TSelect v-select-input v-model="filters.tagStatus" class="app-select"><TOption value="all" label="全部" /><TOption value="tagged" label="完整" /><TOption value="untagged" label="待完善" /></TSelect></label>
             <TCheckbox v-model="filters.criteriaReview">判定点待审核</TCheckbox><TCheckbox :checked="filters.questionTypes.includes('多选题')" @change="checked => filters.questionTypes = checked ? [...filters.questionTypes, '多选题'] : filters.questionTypes.filter(value => value !== '多选题')" value="多选题">多选题</TCheckbox>
             <QuestionSortControl v-model="filters.questionSort" />
             <TCheckbox :checked="bank.questions.length > 0 && bank.questions.every(question => bank.selectedQuestionIds.includes(question.id))" @change="checked => selectPage(checked)">选择本页</TCheckbox>
           </div></details>
-          <span class="qb-result-total">
+          <AppButton v-if="hasFilters || moreCount" variant="ghost" size="small" @click="clearConditions">清空条件</AppButton>
+          <AppButton v-else-if="cleared" variant="ghost" size="small" @click="undoClear">撤销清空</AppButton>
+          <span class="qb-result-total" role="status">
             <template v-if="bank.listState === 'ready' || bank.listState === 'empty'">
-              {{ chips.length || filters.keyword || filters.questionTypes.length || hasSourceFilter || filters.progress || filters.criteriaReview || filters.tagStatus !== 'all' || filters.sameType || filters.difficultyMin !== 1 || filters.difficultyMax !== 10 ? '筛选结果' : '本册试卷及相关中考题' }}
+              {{ hasFilters ? '筛选结果' : '本册试卷及相关中考题' }}
               · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small>
             </template>
+            <template v-else-if="bank.listState === 'loading'">正在更新题目…</template>
           </span>
           <QuestionRestoreNotice />
         </div>
       </section>
-      <StatePanel v-if="bank.listState === 'empty'" compact kind="empty" title="没有同时满足全部条件的题"><template #actions><AppButton variant="secondary" @click="clearConditions">清空条件</AppButton></template></StatePanel>
-      <QuestionLedger v-else />
+      <StatePanel v-if="bank.listState === 'empty' && hasFilters" compact kind="empty" title="没有同时满足全部条件的题" description="可放宽难度、来源或作答形式，也可以清空条件。" />
+      <StatePanel v-else-if="bank.listState === 'empty'" compact kind="empty" title="本册还没有可查看的题目">
+        <template #actions><AppButton size="small" @click="emit('upload')">上传试卷</AppButton></template>
+      </StatePanel>
+      <QuestionLedger v-else selection-in-tray />
     </main>
   </div>
 </template>

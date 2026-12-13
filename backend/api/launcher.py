@@ -23,7 +23,7 @@ from backend.schema_migrations import (
     ensure_application_schema,
 )
 from path_manager import get_path_manager
-from tools.ensure_frontend import ensure_frontend, validate_prepared_application
+from tools.ensure_frontend import SourceChangedDuringBuild, ensure_frontend, validate_prepared_application
 from update_tools.application_build import (
     PROGRAM_STATE_DIR,
     ApplicationBuildError,
@@ -89,6 +89,7 @@ EXIT_TAXONOMY_STORAGE = 12
 EXIT_FRONTEND_DIST = 13
 EXIT_OFFLINE_OPS = 14
 EXIT_UPDATE_PENDING = 15
+EXIT_SOURCE_CHANGED = 16
 
 
 def _run_startup_checks(paths: Any) -> int | None:
@@ -135,6 +136,10 @@ def _check_prepared_application(args: argparse.Namespace) -> int:
     except ProgramUpdatePending as exc:
         print(exc, file=sys.stderr)
         return EXIT_UPDATE_PENDING
+    except SourceChangedDuringBuild as exc:
+        # 由运行.bat 启动新进程，避免复用构建前已导入的后端模块。
+        print(exc, file=sys.stderr)
+        return EXIT_SOURCE_CHANGED
     except (ApplicationBuildError, OSError, SubprocessError) as exc:
         print(exc, file=sys.stderr)
         if (PROJECT_ROOT / "frontend" / "package.json").is_file():

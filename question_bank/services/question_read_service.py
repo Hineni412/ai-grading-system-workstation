@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import pickle
 import re
 import sqlite3
 import stat
@@ -11,13 +12,13 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, TypeVar
 
 from backend.file_access import (
     ControlledFileForbidden,
@@ -479,7 +480,11 @@ _PUBLIC_TAG_TYPES = tuple(
 )
 _CURRENT_PREVIEW_ORDER_SQL = "updated_at DESC, id DESC"
 _READ_RESULT_CACHE_LIMIT = 48
-_BROWSE_CACHE_LIMITS = {"skill_questions": 8, "facets": 4, "papers": 2, "exam_references": 2}
+_BROWSE_CACHE_LIMITS = {
+    "skill_questions": 8, "facets": 4, "papers": 2, "exam_references": 2,
+    "detail": 6, "media": 10, "analysis_status": 4,
+}
+_ReadResult = TypeVar("_ReadResult")
 _READ_RESULT_CACHE_LOCK = threading.Lock()
 _READ_RESULT_CACHE: OrderedDict[tuple[object, ...], object] = OrderedDict()
 _CACHE_MISS = object()
@@ -1074,7 +1079,12 @@ def _source_generation_token(db_path: Path) -> tuple[object, ...] | None:
     materials = versions.get("materials") if versions is not None else None
     if materials is not None:
         # 触发器按类别记数：训练草稿与作业簿记不再使题库读缓存失效。
-        return (str(source), "dv", int(materials), int(versions.get("essay_tasks", 0)))
+        try:
+            info = source.stat()
+        except OSError:
+            return None
+        return (str(source), "dv", int(materials), int(versions.get("essay_tasks", 0)),
+                info.st_dev, info.st_ino, int(versions.get("materials_global", 0)))
     token: list[object] = [str(source)]
     for candidate in (source, Path(f"{source}-wal")):
         try:
@@ -1133,7 +1143,9 @@ def _read_result_cache_get(key: tuple[object, ...], *, shared: bool = False) -> 
         if value is _CACHE_MISS:
             return _CACHE_MISS
         _READ_RESULT_CACHE.move_to_end(key)
-    return value if shared else deepcopy(value)
+    # Only in-process snapshots produced below are deserialized. No file or
+    # request supplies a pickle. Readers get independent, mutable page trees.
+    return value if shared else pickle.loads(value)
 
 
 def _read_cache_group(key: tuple[object, ...]) -> object:
@@ -1143,10 +1155,12 @@ def _read_cache_group(key: tuple[object, ...]) -> object:
 
 
 def _read_result_cache_put(key: tuple[object, ...], value: object) -> None:
+    # Serialize outside the lock so a large page never blocks unrelated hits.
+    stored = value if key[0] == "exam_references" else pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
     with _READ_RESULT_CACHE_LOCK:
         # Exam references are an internal read-only index; public results
         # receive independent copies.
-        _READ_RESULT_CACHE[key] = value if key[0] == "exam_references" else deepcopy(value)
+        _READ_RESULT_CACHE[key] = stored
         _READ_RESULT_CACHE.move_to_end(key)
         if key[0] == "collapsed_ids":
             # Group keys contain a candidate set, not just a 20-row page.
@@ -1177,6 +1191,42 @@ class QuestionBankReadService:
             if self.data_root is not None
             else None
         )
+
+    def _browse_version(self, kind: str) -> tuple | None:
+        if _ACTIVE_READ_SCOPE.get() is not None:
+            # An outer read may have pinned an earlier SQLite snapshot.
+            return None
+        generation = _source_generation_token(self.db_path)
+        if not generation or generation[1] != "dv":
+            # The materials version covers assets too. Without trigger
+            # coverage we must read the source, even if its mtime is unchanged.
+            return None
+        taxonomy = _taxonomy_generation_token() if kind in {"facets", "question_refs", "detail", "questions"} else None
+        projection = None
+        if kind != "media":
+            from integration.data_generation import database_change_stamp
+            from question_bank.services.question_projection import projection_path
+
+            try:
+                projection = database_change_stamp(projection_path(self.db_path, self.data_root))
+            except OSError:
+                return None
+        return generation, self._cache_data_root, taxonomy, projection
+
+    def _browse(
+        self, kind: str, args: tuple, read: Callable[[], _ReadResult],
+    ) -> _ReadResult:
+        version = self._browse_version(kind)
+        key = (kind, version, *args)
+        if version is not None:
+            cached = _read_result_cache_get(key)
+            if cached is not _CACHE_MISS:
+                return cached  # type: ignore[return-value]
+        with _read_connection(self.db_path):
+            result = read()
+        if version is not None and version == self._browse_version(kind):
+            _read_result_cache_put(key, result)
+        return result
 
     def _asset_generation(self, *, refresh: bool = False) -> tuple[tuple | None, dict | None]:
         """Reuse safe asset metadata within a request; unsafe reads disable caching."""
@@ -1336,7 +1386,7 @@ class QuestionBankReadService:
 
     def standard_summary(self, curriculum_volume_id: str) -> dict[str, Any]:
         """Current teaching standard, release history and volume-level counts."""
-        from question_bank.services.question_skill_index import skill_anchor_ids
+        from question_bank.services.question_skill_index import _anchor_names, skill_anchor_ids
         from question_bank.services.question_projection import teacher_versions
         from question_bank.services.skill_gaps import gap_items
         from question_bank.taxonomy.curriculum_catalog import curriculum_volume
@@ -1394,10 +1444,11 @@ class QuestionBankReadService:
             None,
         )
         volume = dict(volume)
+        anchor_names = _anchor_names(volume)
         skill_count = sum(
             1
             for key, node in snapshot["nodes"].items()
-            if key.startswith("sk_") and skill_anchor_ids(node, volume)
+            if key.startswith("sk_") and skill_anchor_ids(node, volume, names=anchor_names)
         )
         question_ids = set(snapshot["volumes"].get(curriculum_volume_id, ()))
         gaps = gap_items(snapshot, curriculum_volume_id, protected, volume)
@@ -1428,28 +1479,14 @@ class QuestionBankReadService:
         selected = None if paper_ids is None else tuple(sorted({int(qid) for qid in paper_ids if int(qid) > 0}))
         if selected == ():
             return []
-        generation = (
-            None
-            if _ACTIVE_READ_SCOPE.get() is not None
-            else _source_generation_token(self.db_path)
-        )
-        with _read_connection(self.db_path) as conn:
-            asset_generation, _manifest = self._asset_generation()
-            key = ("papers", generation, self._cache_data_root, asset_generation, bool(deleted),
-                   include_analysis, selected)
-            if generation is not None and asset_generation is not None:
-                cached = _read_result_cache_get(key)
-                if cached is not _CACHE_MISS:
-                    return cached  # type: ignore[return-value]
+        def read() -> list[dict[str, Any]]:
             items = self._list_papers(deleted=deleted, include_analysis=include_analysis, paper_ids=selected)
-        for item in items:
             if not include_analysis:
-                item['analysis_loaded'] = False
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, items)
-        return items
+                for item in items:
+                    item["analysis_loaded"] = False
+            return items
+
+        return self._browse("papers", (bool(deleted), include_analysis, selected), read)
 
     def _list_papers(self, *, deleted: bool = False, include_analysis: bool = True,
                      paper_ids: tuple[int, ...] | None = None) -> list[dict[str, Any]]:
@@ -1628,24 +1665,7 @@ class QuestionBankReadService:
         return items
 
     def list_questions(self, filters: QuestionReadFilters) -> QuestionReadPage:
-        generation = (
-            None
-            if _ACTIVE_READ_SCOPE.get() is not None
-            else _source_generation_token(self.db_path)
-        )
-        with _read_connection(self.db_path):
-            asset_generation, _manifest = self._asset_generation()
-            key = ("questions", generation, self._cache_data_root, asset_generation, filters)
-            if generation is not None and asset_generation is not None:
-                cached = _read_result_cache_get(key)
-                if cached is not _CACHE_MISS:
-                    return cached  # type: ignore[return-value]
-            result = self._list_questions(filters)
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, result)
-        return result
+        return self._browse("questions", (filters,), lambda: self._list_questions(filters))
 
     def session_analysis_status(
         self,
@@ -1654,7 +1674,14 @@ class QuestionBankReadService:
         include_question_ids: bool = False,
     ) -> dict[str, Any]:
         """Return the current saved projections for a grading session's linked questions."""
+        return self._browse(
+            "analysis_status", (int(grading_session_id), include_question_ids),
+            lambda: self._session_analysis_status(grading_session_id, include_question_ids),
+        )
 
+    def _session_analysis_status(
+        self, grading_session_id: int, include_question_ids: bool,
+    ) -> dict[str, Any]:
         with _read_connection(self.db_path) as conn:
             rows = conn.execute(
                 f"""
@@ -2079,22 +2106,10 @@ class QuestionBankReadService:
         Returns only id/paper_id/question_number so poll-driven refreshes do
         not drag rich content, tags or asset files across the wire.
         """
-        # Governed tag expansion needs the same active read context as the
-        # full question query, even when the caller only requests identities.
-        generation = _source_generation_token(self.db_path) if not filters.collapse_duplicates and _ACTIVE_READ_SCOPE.get() is None else None
-        asset_generation, _manifest = self._asset_generation()
-        key = ("question_refs", generation, self._cache_data_root, asset_generation, _taxonomy_generation_token(), filters)
-        if generation is not None and asset_generation is not None:
-            cached = _read_result_cache_get(key)
-            if cached is not _CACHE_MISS:
-                return cached  # type: ignore[return-value]
-        with _read_connection(self.db_path):
-            result = self._list_question_refs(filters)
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, result)
-        return result
+        if filters.collapse_duplicates:
+            with _read_connection(self.db_path):
+                return self._list_question_refs(filters)
+        return self._browse("question_refs", (filters,), lambda: self._list_question_refs(filters))
 
     def _list_question_refs(self, filters: QuestionReadFilters) -> QuestionReadPage:
         joins, where, params = self._read_filter_parts(filters)
@@ -2164,24 +2179,7 @@ class QuestionBankReadService:
         self,
         filters: QuestionReadFilters,
     ) -> dict[str, list[dict[str, Any]]]:
-        generation = (
-            None
-            if _ACTIVE_READ_SCOPE.get() is not None
-            else _source_generation_token(self.db_path)
-        )
-        with _read_connection(self.db_path):
-            asset_generation, _manifest = self._asset_generation()
-            key = ("facets", generation, self._cache_data_root, asset_generation, _taxonomy_generation_token(), filters)
-            if generation is not None and asset_generation is not None:
-                cached = _read_result_cache_get(key)
-                if cached is not _CACHE_MISS:
-                    return cached  # type: ignore[return-value]
-            result = self._list_facets(filters)
-        if (generation is not None and asset_generation is not None
-                and generation == _source_generation_token(self.db_path)
-                and asset_generation == self._asset_generation(refresh=True)[0]):
-            _read_result_cache_put(key, result)
-        return result
+        return self._browse("facets", (filters,), lambda: self._list_facets(filters))
 
     def tag_value_counts(
         self,
@@ -2997,6 +2995,22 @@ class QuestionBankReadService:
             ).fetchone() is not None
 
     def get_question(self, question_id: int) -> dict[str, Any] | None:
+        qid = int(question_id)
+        fields = self._browse("detail", (qid,), lambda: self._question_fields(qid))
+        if fields is None:
+            return None
+        row, tags, revision, extra = fields
+        # The optional rich-content file has its own lifetime. Re-read it via
+        # the controlled loader even on a database cache hit.
+        item = self._public_question_with_rich_content(row, tags, revision=revision)
+        item.update(extra)
+        item["assets"] = [
+            {"index": index, "url": f"/api/question-bank/questions/{question_id}/assets/{index}"}
+            for index in range(len(item["asset_urls"]))
+        ]
+        return item
+
+    def _question_fields(self, question_id: int) -> tuple | None:
         from question_bank.services.question_projection import load_progress_floors
 
         with _read_connection(self.db_path) as conn:
@@ -3066,15 +3080,11 @@ class QuestionBankReadService:
             selectable_skills = _question_skill_options(
                 tags, self.current_knowledge,
             )
+            snapshot = self._skill_snapshot(question_ids=(int(question_id),))
 
-        item = self._public_question_with_rich_content(
-            row,
-            tags,
-            revision=revision,
-        )
+        item: dict[str, Any] = {}
         item["criteria_needs_review"] = int(question_id) in review_ids
         item["teaching_progress"] = progress.get(int(question_id))
-        snapshot = self._skill_snapshot(question_ids=(int(question_id),))
         item["labels"] = _question_labels(snapshot, int(question_id))
         item["essay_parts"] = essay_parts
         item["selectable_skills"] = selectable_skills
@@ -3113,15 +3123,8 @@ class QuestionBankReadService:
             } else []
         )
         item["page_range"] = row["page_range"]
-        item["assets"] = [
-            {
-                "index": index,
-                "url": f"/api/question-bank/questions/{question_id}/assets/{index}",
-            }
-            for index in range(len(item["asset_urls"]))
-        ]
         item["previews"] = previews
-        return item
+        return dict(row), tags, revision, item
 
     def question_skill_options(self, question_id: int) -> list[dict[str, str]]:
         """本题可关联的技能 [{key, label}]；与题目详情 ``selectable_skills`` 同源。"""
@@ -3399,7 +3402,7 @@ class QuestionBankReadService:
 
     def _public_question_with_rich_content(
         self,
-        row: sqlite3.Row,
+        row: sqlite3.Row | dict[str, Any],
         tags: list[dict[str, Any]],
         *,
         revision: str,
@@ -3429,13 +3432,17 @@ class QuestionBankReadService:
             item["duplicate_labels_reused"] = False
         return item
 
-    def resolve_asset(self, question_id: int, asset_index: int) -> ResolvedFile:
+    def _media_row(self, question_id: int) -> dict[str, Any]:
         with _read_connection(self.db_path) as conn:
-            row = _load_question_media_row(conn, int(question_id))
+            row = _load_question_media_row(conn, question_id)
         if row is None:
             raise QuestionMediaNotFound("Question media resource not found")
+        return dict(row)
 
-        rich_payload = self._load_rich_content(int(question_id))
+    def resolve_asset(self, question_id: int, asset_index: int) -> ResolvedFile:
+        qid = int(question_id)
+        row = self._browse("media", (qid, "assets"), lambda: self._media_row(qid))
+        rich_payload = self._load_rich_content(qid)
         asset_paths, _ = _ordered_question_assets(row, rich_payload)
         index = int(asset_index)
         if index < 0 or index >= len(asset_paths):
@@ -3449,21 +3456,19 @@ class QuestionBankReadService:
         normalized_type = str(preview_type)
         if normalized_type not in {"question", "answer"}:
             raise QuestionMediaNotFound("Question media resource not found")
-        with _read_connection(self.db_path) as conn:
-            question = _load_question_media_row(conn, int(question_id))
-            if question is None:
+
+        def preview_path() -> str:
+            with _read_connection(self.db_path) as conn:
+                if _load_question_media_row(conn, int(question_id)) is None:
+                    raise QuestionMediaNotFound("Question media resource not found")
+                rows = _select_current_preview_rows(conn, int(question_id), preview_type=normalized_type)
+            if not rows or not str(rows[0]["_image_path"] or "").strip():
                 raise QuestionMediaNotFound("Question media resource not found")
-            rows = _select_current_preview_rows(
-                conn,
-                int(question_id),
-                preview_type=normalized_type,
-            )
-        if not rows or not str(rows[0]["_image_path"] or "").strip():
-            raise QuestionMediaNotFound("Question media resource not found")
-        return self._resolve_media_path(
-            rows[0]["_image_path"],
-            search_subdir=_QUESTION_PREVIEW_SUBDIR,
-        )
+            return rows[0]["_image_path"]
+
+        # The database association is versioned, file access is always live.
+        path = self._browse("media", (int(question_id), normalized_type), preview_path)
+        return self._resolve_media_path(path, search_subdir=_QUESTION_PREVIEW_SUBDIR)
 
     def _resolve_media_path(
         self,
@@ -4274,7 +4279,7 @@ def _load_question_media_row(
 
 
 def _ordered_question_assets(
-    row: sqlite3.Row,
+    row: sqlite3.Row | dict[str, Any],
     rich_payload: dict[str, Any] | None,
 ) -> tuple[list[str], list[tuple[str, list[dict[str, Any]]]]]:
     asset_paths = _question_asset_paths(
@@ -4531,7 +4536,7 @@ def _question_skill_options(
 
 
 def _public_question_item(
-    row: sqlite3.Row,
+    row: sqlite3.Row | dict[str, Any],
     tags: list[dict[str, Any]],
     *,
     asset_paths: list[str] | None = None,

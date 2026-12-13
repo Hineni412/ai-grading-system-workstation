@@ -42,7 +42,9 @@ function choose(student: StudentSearchOption<Id>): void {
   close()
 }
 function keydown(event: KeyboardEvent): void {
-  if (event.isComposing) return
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
+  if (dismissed.value && filter.value.studentId === null && filter.value.text.trim()
+    && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) dismissed.value = false
   if (event.key === 'Enter') {
     event.preventDefault()
     event.stopPropagation()
@@ -75,7 +77,7 @@ function keydown(event: KeyboardEvent): void {
       <div class="student-search-input__trigger">
         <slot name="prefix" />
         <input :id="inputId" v-model="text" class="app-input" type="search" role="combobox"
-          :aria-label="label" :placeholder="placeholder ?? '姓名、学号或拼音首字母'" :data-testid="testId"
+          :aria-label="label" :placeholder="placeholder ?? '姓名、学号、班级或拼音'" :data-testid="testId"
           autocomplete="off" aria-autocomplete="list" :aria-expanded="open" :aria-controls="open ? listId : undefined"
           :aria-activedescendant="active ? optionId(active) : undefined"
           @focus="focused = true; dismissed = false" @blur="focused = false; close()" @keydown="keydown">
@@ -104,6 +106,6 @@ function keydown(event: KeyboardEvent): void {
 .student-search-input { min-width: 0; }
 .student-search-input__trigger { position: relative; width: 100%; }
 .student-search-input__trigger input { width: 100%; font-size: inherit; }
-.student-search-input__option { display: grid; min-width: 0; }
+.student-search-input__option { display: grid; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .student-search-input__option > span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 </style>

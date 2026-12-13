@@ -98,30 +98,32 @@ class _LazyTrainingAssessmentGateway:
         )
 
 
-def get_grading_db() -> GradingRepositoryAccess:
+async def get_grading_db() -> GradingRepositoryAccess:
     """Compatibility dependency name; active callers receive repositories."""
     return open_grading_repositories(get_path_manager().db_path)
 
 
-def get_student_repository(
+# Lightweight dependency factories run inline. Keep file access, SQL and
+# service methods in the synchronous endpoints or worker dependencies.
+async def get_student_repository(
     db: GradingRepositoryAccess = Depends(get_grading_db),
 ) -> StudentRepositoryGateway:
     return db.students
 
 
-def get_session_repository(
+async def get_session_repository(
     db: GradingRepositoryAccess = Depends(get_grading_db),
 ) -> SessionRepositoryGateway:
     return db.sessions
 
 
-def get_student_roster_module(
+async def get_student_roster_module(
     students: StudentRepositoryGateway = Depends(get_student_repository),
 ) -> StudentRosterModule:
     return StudentRosterModule(students)
 
 
-def get_session_analysis_service(
+async def get_session_analysis_service(
     db: GradingRepositoryAccess = Depends(get_grading_db),
 ) -> SessionAnalysisService:
     return SessionAnalysisService(db)
@@ -171,7 +173,7 @@ def get_config_source_service(
     return ConfigSourceService(upload_config_dir)
 
 
-def get_templates_dir() -> Path:
+async def get_templates_dir() -> Path:
     return get_path_manager().templates_dir
 
 
@@ -193,27 +195,27 @@ def get_config_mapping_output_dir(
     return templates_dir
 
 
-def get_data_root() -> Path:
+async def get_data_root() -> Path:
     return get_path_manager().data_root
 
 
-def get_question_bank_db_path() -> Path:
+async def get_question_bank_db_path() -> Path:
     return get_path_manager().qb_db_path
 
 
-def get_exams_dir() -> Path:
+async def get_exams_dir() -> Path:
     return get_path_manager().exams_dir
 
 
-def get_reports_dir() -> Path:
+async def get_reports_dir() -> Path:
     return get_path_manager().reports_dir
 
 
-def get_backups_dir() -> Path:
+async def get_backups_dir() -> Path:
     return get_path_manager().backups_dir
 
 
-def get_outputs_dir() -> Path:
+async def get_outputs_dir() -> Path:
     return get_path_manager().outputs_dir
 
 
@@ -321,7 +323,7 @@ def get_request_read_context(
         ) from exc
 
 
-def get_request_diagnosis_profile_service(
+async def get_request_diagnosis_profile_service(
     context: RequestReadContext = Depends(
         get_request_read_context,
         scope="function",
@@ -418,20 +420,20 @@ def get_media_service(
     )
 
 
-def get_manual_review_service(
+async def get_manual_review_service(
     db: GradingRepositoryAccess = Depends(get_grading_db),
 ) -> ManualReviewService:
     return ManualReviewService(db)
 
 
-def get_review_application_service(
+async def get_review_application_service(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     manual_review_service: ManualReviewService = Depends(get_manual_review_service),
 ) -> ReviewApplicationService:
     return ReviewApplicationService(db, manual_review_service)
 
 
-def get_results_center_service(
+async def get_results_center_service(
     review_service: ReviewApplicationService = Depends(
         get_review_application_service
     ),
@@ -486,7 +488,7 @@ def create_job_manager(path_manager: PathManager | None = None) -> JobManager:
     return manager
 
 
-def get_job_manager(request: Request) -> JobManager:
+async def get_job_manager(request: Request) -> JobManager:
     manager = getattr(request.app.state, "job_manager", None)
     if manager is None:
         raise RuntimeError("JobManager is unavailable outside application lifespan")
@@ -570,7 +572,7 @@ def get_scan_grading_workspace(
     )
 
 
-def get_workbench_service(
+async def get_workbench_service(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     review_service: ReviewApplicationService = Depends(get_review_application_service),
     job_manager: JobManager = Depends(get_job_manager),

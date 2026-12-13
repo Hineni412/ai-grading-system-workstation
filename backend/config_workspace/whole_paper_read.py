@@ -19,6 +19,9 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from backend.config_workspace.sources import ConfigSourceError, ConfigSourceParseError, _image_type
+from backend.document_parsing.calculation_section import (
+    calculation_lines, calculation_sections, calculation_total, word_question_order,
+)
 from backend.document_parsing.pdf_material import PDF_CAPTION, pdf_caption_boxes, without_external_caption
 from backend.document_parsing.pdf_scan_material import draft_table_rows
 from backend.document_parsing.question_blocks import (
@@ -30,6 +33,7 @@ from backend.llm.diagnostics import response_text
 from backend.llm.policy import LLMRequestKind
 from backend.llm.transport import LLMProtocolAdapter
 from backend.llm.usage import response_diagnostics
+from question_bank.parsers.paper_numbering import PAREN_QUESTION_MARKER, boundary_text
 
 
 class _ReadModel(BaseModel):
@@ -79,6 +83,7 @@ _PROMPT = r"""你是数学试卷的逐题录入员。只照录提供的试卷与
 paper 为试卷，answer 为参考答案。合在一个文件时，答案也使用该文件的物理页或内容块编号。
 PDF 按物理页从 1 开始，以页面所见为准。Word 按提供的内容块号和 I 编号抄录，图表贴近哪道题看题意与图意，不能只看它在哪个相邻段落。
 照录所有大题，跨页接续。number 按大题在全卷出现的顺序从 1 连续编号，即使原卷某节从 1 重新编号也要接着编。小问、步骤序号和公式中的数字不是大题号。横表答案按题号和格列配对，每题只抄对应格。
+计算题分节没有独立大题号、只有（1）（2）等小问时，全节录成一道大题，横排、分行都保留小问编号和每问分值。只有明确独立题号才分成多题。后续分节从 1 重新编号时，接着前面的大题连续编号。
 保留小标题、限制条件、选项、空格线、单位、表格、小问、全部解答步骤与其他解法。表格用 Markdown 行。
 kind 只填原卷明确标注的大类：选择题、多选题、填空题、解答题。印刷的计算、证明、作图分节归解答题，原卷未标明则填其他。
 逐行保留原评分标准，印刷的给分紧跟对应步骤。重复、笔误及前后不一致处照原文录入。
@@ -231,6 +236,7 @@ def materialize_read(
         read = _WholePaper.model_validate_json(receipt["raw"])
     except (ValidationError, TypeError, KeyError):
         raise ConfigSourceParseError("whole_paper_read", "模型返回的整卷识读稿格式无效，原返回已保存。") from None
+    _align_calculation_questions(paper, read)
     numbers = [question.number for question in read.questions]
     actual = len(numbers)
     printed = printed_paper_question_count(paper.text)
@@ -239,7 +245,7 @@ def materialize_read(
     if printed is not None and printed != actual:
         raise ConfigSourceParseError("whole_paper_read",
             f"原卷印有 {printed} 题，本次返回了 {actual} 题。请用「上传并拆题」按原卷核对。")
-    if numbers != list(range(1, actual + 1)) and not _matches_printed_pdf_order(paper.pdf, read.questions):
+    if numbers != list(range(1, actual + 1)):
         raise ConfigSourceParseError("whole_paper_read",
             f"本次返回 {actual} 题，题号有缺漏、重复或顺序冲突，无法与原卷逐题对应。可改用「上传并拆题」核对。")
     if teacher_count is not None and teacher_count != actual:
@@ -343,28 +349,123 @@ def _invalid_question(q: _Question, field: str) -> ConfigSourceParseError:
     return ConfigSourceParseError("whole_paper_read", f"整卷识读稿第 {q.number} 题的{field}未通过核对，原返回已保存。")
 
 
-def _matches_printed_pdf_order(pdf: fitz.Document | None, questions: list[_Question]) -> bool:
-    """Use the independently located section numbers and pages to verify a numbering reset."""
-    if pdf is None:
-        return False
+def _join_calculation_parts(parts: list[_Question], number: int, heading: str) -> _Question:
+    def lines_for(role):
+        result = []
+        for index, part in enumerate(parts, 1):
+            lines = list(getattr(part, role + "_lines"))
+            if bool(lines) != bool(getattr(part, role + "_pages")):
+                raise _invalid_question(part, "原文位置")
+            if not lines:
+                if role == "question":
+                    raise _invalid_question(part, "题面")
+                continue
+            label = _SUBPART.match(lines[0].strip())
+            if label and int(label[1]) != index:
+                raise _invalid_question(part, "计算题小问编号")
+            if not label:
+                lines[0] = f"（{index}）" + lines[0]
+            result.extend(lines)
+        return result
+
+    total = calculation_total(heading, len(parts))
+    score = float(total) if total else None
+    if any(part.max_score is not None and not 0 < part.max_score < float("inf") for part in parts):
+        raise _invalid_question(parts[0], "计算题分值")
+    if all(part.max_score is not None for part in parts):
+        combined = sum(part.max_score for part in parts)
+        if score is not None and abs(combined - score) > 1e-6:
+            raise _invalid_question(parts[0], "计算题分值")
+        score = combined
+    return _Question(number=number, kind="解答题", max_score=score,
+                     question_pages=sorted({p for part in parts for p in part.question_pages}),
+                     answer_pages=sorted({p for part in parts for p in part.answer_pages}),
+                     question_lines=lines_for("question"), answer_lines=lines_for("answer"),
+                     figures=[f for part in parts for f in part.figures])
+
+
+@dataclass(frozen=True)
+class _SourceNumber:
+    number: int
+    printed: int
+    position: int
+    heading: str
+    part_positions: tuple[int, ...]
+
+
+def _source_numbers(paper: _ReadDocument) -> list[_SourceNumber]:
+    """Positions are physical pages for a PDF and original block indices for Word."""
+    if paper.pdf is None:
+        lines = [boundary_text(line) for line in paper.blocks]
+        groups = calculation_sections(lines)
+        order = word_question_order(lines, groups)
+        return [_SourceNumber(number, printed or number, i+1, lines[i],
+                              tuple(j+1 for j in groups.get(i, ()) for line in calculation_lines(lines[j])
+                                    if PAREN_QUESTION_MARKER.match(line)))
+                for i, (number, printed) in order.items()]
+    if not calculation_sections(paper.text.splitlines()):
+        return []
     from backend.document_parsing.rubric_auto_cropper import locate_pdf_question_regions
     from question_bank.parsers.type_detector import RepeatedQuestionNumberError
 
     try:
-        layout = locate_pdf_question_regions(pdf)
+        layout = locate_pdf_question_regions(paper.pdf)
     except RepeatedQuestionNumberError:
-        return False
-    marks = layout["question_marks"]
-    printed = layout["printed_numbers"]
-    return bool(printed) and not layout["issues"] and len(marks) == len(questions) and all(
-        question.number == printed.get(index, int(qid[1:]))
-        and bool(question.question_pages) and min(question.question_pages) == position[0] + 1
-        for question, (position, qid, index) in zip(questions, marks)
-    )
+        return []
+    if layout["issues"] or not layout["calculation_parts"]:
+        return []
+    records = layout["records"]
+    return [_SourceNumber(int(qid[1:]), layout["printed_numbers"].get(i, int(qid[1:])),
+                          pos[0]+1, records[i][2],
+                          tuple(records[p][0]+1 for p in layout["calculation_parts"].get(i, ())))
+            for pos, qid, i in layout["question_marks"]]
 
 
-_SUBPART = re.compile(r"^(?:【[^】]+】\s*)?(?:\$\s*)?[（(]([1-9])[）)]")
-_FORMULA_SUBPART = re.compile(r"^(?P<prefix>(?:【[^】]+】\s*)?)\$\s*\((?P<label>[1-9])\)(?P<formula>[^$]*)\$")
+def _align_calculation_questions(paper: _ReadDocument, read: _WholePaper) -> None:
+    """Only fold a split receipt when original labels and page positions agree."""
+    order = _source_numbers(paper)
+    if not order:
+        return
+    expanded = len(read.questions) > len(order)
+    expected = []
+    for source in order:
+        if expanded and source.part_positions:
+            expected.extend(enumerate(source.part_positions, 1))
+        else:
+            expected.append((source.printed, source.position))
+    numbers = [q.number for q in read.questions]
+    if (len(expected) != len(numbers)
+            or numbers not in ([n for n, _ in expected], list(range(1, len(expected)+1)))
+            or any(not q.question_pages or min(q.question_pages) != page
+                   for q, (_, page) in zip(read.questions, expected))):
+        if numbers != list(range(1, len(numbers)+1)):
+            return  # The existing numbering check rejects this receipt.
+        if len(numbers) != len(order):
+            raise ConfigSourceParseError("whole_paper_read", "计算题小问与原卷的题号或页码不一致，请核对原卷。")
+        return
+    aligned = []
+    start = 0
+    for source in order:
+        count = len(source.part_positions) if expanded and source.part_positions else 1
+        if count > 1:
+            item = _join_calculation_parts(read.questions[start:start+count], source.number, source.heading)
+        else:
+            item = read.questions[start].model_copy(update={"number": source.number})
+        if source.part_positions:
+            total = calculation_total(source.heading, len(source.part_positions))
+            if total:
+                item.max_score = float(total)
+                if item.question_lines and source.heading not in item.question_lines[0]:
+                    item.question_lines = [source.heading, *item.question_lines]
+        aligned.append(item)
+        start += count
+    if read.declared_total == len(read.questions):
+        read.declared_total = len(aligned)
+    read.questions = aligned
+
+
+_SUBPART = re.compile(r"^(?:【[^】]+】\s*)?(?:\$\s*)?[（(]([1-9]\d*)[）)]")
+_FORMULA_SUBPART = re.compile(r"^(?P<prefix>(?:【[^】]+】\s*)?)\$\s*\((?P<label>[1-9]\d*)\)(?P<formula>[^$]*)\$")
 
 
 def _rich_lines(lines: list[str]) -> list[dict[str, str]]:

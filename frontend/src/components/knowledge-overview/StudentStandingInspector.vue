@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { formatClassName } from '../../utils/class-label'
+import { vContentChange } from '../../lib/utils'
+import StatePanel from '../design-system/StatePanel.vue'
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import type { TrainingOverviewNode, TrainingOverviewStanding, TrainingOverviewStudent } from '../../api/training'
 import AppButton from '../design-system/AppButton.vue'
@@ -34,7 +37,7 @@ const body = useTemplateRef<HTMLElement>('body')
 const panels = computed<{ key: Panel; label: string }[]>(() => [
   { key: 'overview', label: '概览' }, { key: 'targets', label: `全部${props.targetLabel}` }, { key: 'exams', label: '各场位置' },
 ])
-const classLabel = computed(() => /^\d+$/.test(props.student.class_id) ? `${props.student.class_id} 班` : props.student.class_id)
+const classLabel = computed(() => formatClassName(props.student.class_id))
 const tierLabel = computed(() => props.standing?.tier ? STANDING_TIER_META[props.standing.tier].label : '场次不足')
 const counts = computed(() => props.targets.distribution)
 const concernCount = computed(() => counts.value.weak + counts.value.unsteady)
@@ -106,13 +109,13 @@ watch([panel, filter, () => props.student.student_id], () => {
       </div>
     </div>
 
-    <div ref="body" class="standing-inspector-body">
+    <div ref="body" v-content-change="student.student_id + ':' + panel + ':' + filter" class="standing-inspector-body">
       <section v-if="panel !== 'exams'" :aria-label="`本册${targetLabel}`">
         <div v-if="panel === 'overview'" class="standing-inspector-section-head">
           <h4>本册{{ targetLabel }}</h4>
           <small v-if="targets.items.length">有作答 {{ targets.items.length }} 项</small>
         </div>
-        <p v-if="!targets.items.length" class="standing-inspector-empty">本册暂无{{ targetLabel }}作答。</p>
+        <StatePanel v-if="!targets.items.length" compact kind="empty" :title="`本册暂无${targetLabel}作答`" />
         <template v-else>
           <template v-if="panel === 'overview'">
             <OverviewTierBar class="standing-inspector-meter" :distribution="counts" unit="项" />
@@ -153,7 +156,9 @@ watch([panel, filter, () => props.student.student_id], () => {
               </li>
             </ul>
           </div>
-          <p v-if="panel === 'targets' && !groups.length" class="standing-inspector-empty">当前档位没有{{ targetLabel }}。</p>
+          <StatePanel v-if="panel === 'targets' && !groups.length" compact kind="empty" :title="`当前档位没有${targetLabel}`">
+            <template #actions><AppButton size="small" variant="secondary" @click="filter = 'all'">查看全部{{ targetLabel }}</AppButton></template>
+          </StatePanel>
         </template>
       </section>
 
@@ -185,7 +190,7 @@ watch([panel, filter, () => props.student.student_id], () => {
             <span v-else :class="{ 'is-weak': currentPosition?.status === 'absent' }">{{ examLabel(currentPoint) }}</span>
           </div>
         </template>
-        <p v-else class="standing-inspector-empty">当前范围没有考试场次。</p>
+        <StatePanel v-else compact kind="empty" title="当前范围没有考试场次" />
       </section>
     </div>
 

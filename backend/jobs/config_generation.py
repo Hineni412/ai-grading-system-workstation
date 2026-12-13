@@ -174,6 +174,7 @@ def stage_config_source_generation_input(
     expected_question_count: int | None = None,
     use_printed_scores: bool = False,
     score_allocation_request_limit: int = 0,
+    example_review_request_limit: int = 0,
     asset_decisions: list[dict[str, Any]] | None = None,
     sync_to_question_bank: bool = False,
     curriculum_volume_id: str | None = None,
@@ -198,6 +199,7 @@ def stage_config_source_generation_input(
             "expected_question_count": expected_question_count,
             "use_printed_scores": use_printed_scores,
             "score_allocation_request_limit": score_allocation_request_limit,
+            "example_review_request_limit": example_review_request_limit,
             "asset_decisions": list(asset_decisions or []),
             "sync_to_question_bank": bool(sync_to_question_bank),
             "curriculum_volume_id": str(curriculum_volume_id or "").strip(),
@@ -950,6 +952,7 @@ def _run_config_generation_job_impl(
 
     def score_rubric(rubric_payload: dict[str, Any], scoring_blocks: list[dict[str, Any]]) -> bool:
         from backend.config_generation.exam_score_allocation import allocate_exam_scores, request_exam_scores
+        from backend.config_generation.exam_workload import exam_workloads
 
         def request_scores(plan: dict[str, Any]) -> dict[int, float]:
             fingerprint = hashlib.sha256(json.dumps(plan, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
@@ -957,7 +960,7 @@ def _run_config_generation_job_impl(
                 if fingerprint == score_receipt.get("fingerprint") and "points" in score_receipt:
                     return {point["id"]: point["score"] for point in score_receipt["points"]}
                 raise ValueError("上次配分没有可复用的结果，请在本场赋分核对。")
-            if local_only or tagging_ai_service_factory is None:
+            if local_only or inputs.get("score_allocation_request_limit") != 1 or tagging_ai_service_factory is None:
                 raise ValueError("本机没有可复用的配分结果，请在本场赋分核对。")
             service = tagging_ai_service_factory()
             score_receipt["fingerprint"] = fingerprint
@@ -968,9 +971,11 @@ def _run_config_generation_job_impl(
             checkpoint(rubric_payload, check_cancel=False)
             return scores
 
-        return allocate_exam_scores(rubric_payload, scoring_blocks,
-                                    use_printed_scores=inputs.get("use_printed_scores") is True,
-                                    request_scores=request_scores)
+        return allocate_exam_scores(
+            rubric_payload, scoring_blocks, profiles=exam_workloads(compose_bundle.items),
+            reuse_receipt=bool(score_receipt),
+            use_printed_scores=inputs.get("use_printed_scores") is True, request_scores=request_scores,
+        )
 
     analysis_artifact: DeferredAnalysisArtifact | None = None
     intake_classified: dict[str, Any] | None = None
@@ -1362,6 +1367,18 @@ def _run_config_generation_job_impl(
     else:
         analysis_bundle = previous_artifact.bundle
     context.raise_if_cancelled()
+    if (inputs.get("example_review_request_limit", 0) and not import_mode
+            and not local_only and sources and analysis_bundle.status == "succeeded"):
+        from backend.config_generation.example_review import review_exam_examples
+
+        save_analysis(analysis_bundle)
+        analysis_bundle = review_exam_examples(
+            bundle=analysis_bundle, sources=sources, blocks=confirmed_blocks,
+            images=question_images or {}, db_path=question_bank_db_path, data_root=resolved_data_root,
+            service=tagging_service, inputs=inputs, save_analysis=save_analysis, context=context,
+            save_input=lambda: _write_json_atomic(_input_path(upload_config_dir, input_id), inputs),
+            selected=targeted_source_refs if targeted_mode else None,
+        )
     artifact = save_analysis(analysis_bundle)
     exam_title = str(session.get("name") or "待命名试卷")
     compose_bundle = analysis_bundle
@@ -1551,7 +1568,7 @@ def _run_config_generation_job_impl(
                         payload = allocate_grading_config_scores(
                             structure, confirmed_blocks, document_text, report=report,
                             q_images=question_images or None, checkpoint=checkpoint,
-                            score_rubric=score_rubric if model_scoring_authorized else None,
+                            score_rubric=score_rubric if model_scoring_authorized or not inputs.get("use_printed_scores") else None,
                         )
     fill_missing_stem_summaries(payload, confirmed_blocks)
     if not targeted_mode:
@@ -1616,6 +1633,13 @@ def _run_config_generation_job_impl(
     if analysis_artifact is not None and summary["failed_batches"]:
         summary["analysis_checkpoint_hash"] = analysis_artifact.content_hash
     taxonomy_review_ids = _taxonomy_review_question_ids(payload)
+    if attempts := inputs.get("example_review_batches"):
+        summary["example_review"] = {
+            "requests": len(attempts),
+            "questions": sum(len(row["refs"]) for row in attempts),
+            "updated": sum(row["updated"] for row in attempts),
+            "fallback": sum(row["fallback"] for row in attempts),
+        }
     summary["taxonomy_review_count"] = len(taxonomy_review_ids)
     summary["taxonomy_review_question_ids"] = taxonomy_review_ids
     summary["question_bank_sync_requested"] = sync_to_question_bank

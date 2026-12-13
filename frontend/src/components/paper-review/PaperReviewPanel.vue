@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
+import AppButton from '../design-system/AppButton.vue'
 import { paperReviewApi, type PaperReview, type PaperMark } from '../../api/paper-review'
 import StatePanel from '../design-system/StatePanel.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -12,6 +13,7 @@ import { displayRate, dots, pct } from './display'
 import './paper-review.css'
 
 const props = defineProps<{ sessionId: number | null; revision?: number }>()
+defineEmits<{ details: [] }>()
 
 const review = ref<PaperReview | null>(null), cls = ref(''), loading = ref(true), error = ref('')
 const table = ref<InstanceType<typeof PaperTable> | null>(null)
@@ -54,7 +56,10 @@ onBeforeUnmount(()=>{alive=false; ++request; controller?.abort()})
         <FeedbackBanner v-if="error && review" tone="warning" title="当前显示上次读取的试卷评价" :description="error" action-label="重新读取" @action="load(sessionId, true)" />
         <StatePanel v-if="loading && !review" kind="loading" title="正在计算试卷评价" description="读取本场成绩、已保存错因和章节考情。" />
         <StatePanel v-else-if="error && !review" kind="error" title="试卷评价暂时无法读取" :description="error" retry-label="重新读取" @retry="load(sessionId)" />
-        <StatePanel v-else-if="!review || review.status==='no_data'" kind="empty" title="暂无可评价的成绩" description="本页只评价有完整评分的参考学生。批改后再来查看。" />
+        <StatePanel v-else-if="!review || review.status==='no_data'" kind="empty" title="暂无可评价的成绩"
+          description="试卷评价只统计评分完整的参考学生。请先核对成绩明细。">
+          <template #actions><AppButton size="small" @click="$emit('details')">查看成绩明细</AppButton></template>
+        </StatePanel>
         <template v-else>
           <PaperHero :key="review.session_id" :review="review" :cls="cls" @go="go" />
           <div class="pr-watch">

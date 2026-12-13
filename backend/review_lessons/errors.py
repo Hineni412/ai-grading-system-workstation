@@ -162,7 +162,8 @@ def attach_classroom_evidence(item, *, page, records, diagnosis, themes, label_o
         if not members:
             continue
         relevant.update(members)
-        title, category, _ = _theme_for(themes, cause["reason"], str(cause.get("category") or ""))
+        title, category, _ = _theme_for(themes, cause["reason"], str(cause.get("category") or ""),
+                                        item.get("id"))
         key = "cause-" + sha256(f"{category}|{title}".encode()).hexdigest()[:20]
         topics.setdefault(key, {"key": key, "kind": "cause", "title": title, "members": set()})
         topics[key]["members"].update(members)

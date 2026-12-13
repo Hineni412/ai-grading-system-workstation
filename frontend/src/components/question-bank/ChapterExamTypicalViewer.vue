@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { moveChoice } from './question-navigation'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import QuestionBasketButton from './QuestionBasketButton.vue'
 import { computed, ref, watch } from 'vue'
@@ -89,9 +91,11 @@ function selectTier(tier: ChapterExamCellColumn): void {
 
 async function toggleBasket(): Promise<void> {
   if (!pick.value) return
+  const id = pick.value.question_id
   if (assembly.loadState === 'idle') await assembly.load()
-  if (inBasket.value) await assembly.removeQuestion(pick.value.question_id)
-  else await assembly.addQuestions([pick.value.question_id])
+  if (assembly.loadState === 'loading' || assembly.loadState === 'error' || pick.value?.question_id !== id) return
+  if (inBasket.value) await assembly.removeQuestion(id)
+  else await assembly.addQuestions([id])
 }
 
 function retry(): void {
@@ -139,7 +143,7 @@ function onKeydown(event: KeyboardEvent): void {
     toggleFirstFigure()
   } else if (key === 'b') {
     event.preventDefault()
-    void toggleBasket()
+    if (!event.repeat) void toggleBasket()
   }
 }
 
@@ -163,7 +167,7 @@ function onOpenChange(open: boolean): void {
       <div class="cep-tv-head">
         <small class="cep-tv-meta">{{ card.sectionLabel }} · 本节第{{ card.rank }}常考 · {{ card.row.total }} 题 · {{ card.row.group_count }} 卷组</small>
         <small class="cep-tv-progress" :aria-label="`第 ${index + 1} 个${examTargetKind(card.row)}，共 ${cards.length} 个`">{{ index + 1 }} / {{ cards.length }}</small>
-        <div v-if="pick" class="app-segmented cep-tier-tabs" role="group" :aria-label="`${examTargetName(card.row)}难度档`">
+        <div v-if="pick" class="app-segmented cep-tier-tabs" role="group" :aria-label="`${examTargetName(card.row)}难度档`" @keydown="moveChoice($event, 'horizontal')">
           <button
             v-for="(row, rowIndex) in card.row.typical"
             :key="row.question_id"
@@ -176,6 +180,7 @@ function onOpenChange(open: boolean): void {
       </div>
     </template>
     <div v-if="pick" ref="bodyEl" class="cep-tv-body" @click.capture="onFigureClick">
+      <FeedbackBanner v-if="assembly.message" tone="warning" :description="assembly.message" />
       <StatePanel v-if="detailState === 'loading' && !question" kind="loading" title="正在读取题目…" />
       <StatePanel v-else-if="detailState === 'error' && !question" kind="error" title="题目暂时无法读取。" retry-label="重试" @retry="retry" />
       <QuestionContentRenderer

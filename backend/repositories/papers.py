@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from backend.repositories.base import RepositorySession, RepositorySessionProvider
+from backend.repositories.providers import cached_grading_read
 from backend.status_contracts import validate_status
 
 if TYPE_CHECKING:
@@ -469,10 +470,11 @@ class PaperRepositoryGateway:
         self,
         session_id: int,
     ) -> dict[str, int]:
-        with self._sessions.session(read_only=True) as session:
-            return PaperRepository(session).get_session_progress_source(
-                session_id
-            )
+        def read() -> dict[str, int]:
+            with self._sessions.session(read_only=True) as session:
+                return PaperRepository(session).get_session_progress_source(session_id)
+
+        return cached_grading_read(self._sessions, ("progress", int(session_id)), read)
 
     def get_failed_paper_rows(
         self,

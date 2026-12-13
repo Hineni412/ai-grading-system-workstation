@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogDescription } from 'reka-ui'
+import AppDialog from '../design-system/AppDialog.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
-import AppIconButton from '../design-system/AppIconButton.vue'
 import {
   questionBankApi,
   type SkillCandidateRunInfo,
@@ -23,7 +23,6 @@ const suggestionCount = ref<number | null>(null)
 const state = ref<'loading' | 'ready' | 'error' | 'submitting' | 'ambiguous' | 'running'>('loading')
 const submittingAgain = ref(false)
 const message = ref('')
-const showItems = ref(false)
 let controller: AbortController | undefined
 let returnTarget: HTMLElement | null = null
 let token = ''
@@ -222,15 +221,9 @@ onBeforeUnmount(() => { controller?.abort() })
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="!$event && emit('close')"><DialogPortal>
-    <DialogOverlay class="qb-modal-layer fx-overlay" @click.self="emit('close')">
-      <DialogContent class="qb-skill-run-dialog qb-import-dialog fx-dialog" @close-auto-focus="restoreFocus">
-        <header>
-          <DialogTitle as="h2">整理成关键步骤候选</DialogTitle>
-          <AppIconButton label="关闭整理面板" icon="close" @click="emit('close')" />
-        </header>
-        <DialogDescription>把挂不上关键步骤的判定点整理成候选，供你逐一审核。</DialogDescription>
-        <p v-if="state === 'loading'" role="status">正在统计关键步骤缺口，此步骤不调用模型…</p>
+  <AppDialog :open="open" title="整理成关键步骤候选" description="把挂不上关键步骤的判定点整理成候选，供你逐一审核。"
+    class="qb-skill-run-dialog" @update:open="!$event && emit('close')" @close-auto-focus="restoreFocus">
+        <StatePanel v-if="state === 'loading'" compact kind="loading" title="正在统计关键步骤缺口，此步骤不调用模型…" />
         <p v-if="message" role="alert" class="qb-feedback is-error app-notice">{{ message }}</p>
 
         <template v-if="state === 'ambiguous' && run && !preview">
@@ -279,7 +272,7 @@ onBeforeUnmount(() => { controller?.abort() })
             </li>
           </ul>
           <details class="qb-skill-run-items">
-            <summary @click="showItems = !showItems">查看逐条判定点 · {{ preview.items.length }} 条</summary>
+            <summary>查看逐条判定点 · {{ preview.items.length }} 条</summary>
             <ul>
               <li v-for="item in preview.items" :key="item.gap_key">
                 {{ item.paper_title }} 第{{ item.question_number }}题 · {{ item.target }}
@@ -298,7 +291,5 @@ onBeforeUnmount(() => { controller?.abort() })
           </footer>
         </template>
         <AppButton v-if="state === 'error'" variant="secondary" @click="loadPreview">重新统计</AppButton>
-      </DialogContent>
-    </DialogOverlay>
-  </DialogPortal></DialogRoot>
+  </AppDialog>
 </template>

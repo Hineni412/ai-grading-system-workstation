@@ -51,9 +51,11 @@ const markerClass = computed(() =>
     class="state-panel fx-enter min-w-0"
     :class="kind === 'empty'
       ? cn('flex flex-col items-center text-center', compact ? 'p-4' : 'px-6 py-10')
-      : cn('grid grid-cols-[var(--space-1)_minmax(0,1fr)] gap-4 rounded-(--radius-panel) border border-border bg-card p-5 shadow-[var(--shadow-raised)]', kind === 'error' && 'app-notice')"
+      : cn('grid grid-cols-[var(--space-1)_minmax(0,1fr)] rounded-(--radius-panel) border border-border bg-card',
+           compact ? 'gap-2 px-3 py-2' : 'gap-4 p-5', kind === 'error' && 'app-notice')"
     data-testid="state-panel"
     :data-kind="kind"
+    :data-compact="compact || undefined"
     :role="kind === 'error' ? 'alert' : 'status'"
     :aria-busy="kind === 'loading' ? 'true' : undefined"
   >
@@ -64,17 +66,17 @@ const markerClass = computed(() =>
         <component
           v-if="kind !== 'empty'"
           :is="kindIcons[kind]"
-          :class="cn('state-panel__icon size-5 shrink-0', iconClasses[kind], kind === 'loading' && 'animate-spin')"
+          :class="cn('state-panel__icon shrink-0', compact ? 'size-4' : 'size-5', iconClasses[kind], kind === 'loading' && 'motion-safe:animate-spin')"
           aria-hidden="true"
         />
         <h3
-          class="m-0 text-base"
-          :class="compact && kind === 'empty' ? 'font-medium text-(--color-text-secondary)' : 'font-semibold'"
+          class="m-0"
+          :class="compact ? 'text-(length:--font-size-dense) font-medium text-(--color-text-secondary)' : 'text-base font-semibold'"
         >{{ title }}</h3>
       </div>
       <p v-if="description" class="state-panel__description m-0 text-(--color-text-secondary)">{{ description }}</p>
       <p v-if="detail" class="state-panel__detail m-0 text-xs text-foreground">{{ detail }}</p>
-      <div v-if="kind === 'loading'" class="state-panel__skeletons grid gap-2 py-2" aria-hidden="true">
+      <div v-if="kind === 'loading' && !compact" class="state-panel__skeletons grid gap-2 py-2" aria-hidden="true">
         <span
           v-for="line in 3"
           :key="line"
@@ -84,6 +86,7 @@ const markerClass = computed(() =>
       <AppButton
         v-if="kind === 'error' && retryLabel"
         class="state-panel__action justify-self-start"
+        :size="compact ? 'small' : 'default'"
         variant="secondary"
         type="button"
         @click="$emit('retry')"
@@ -102,6 +105,12 @@ const markerClass = computed(() =>
 .state-panel__description { max-inline-size: 42em; font-size: var(--font-size-dense); line-height: var(--line-height-relaxed); text-wrap: pretty; overflow-wrap: anywhere; }
 .state-panel[data-kind='empty'] .state-panel__content { justify-items: center; }
 .state-panel__detail { overflow-wrap: anywhere; }
+.state-panel[data-kind='loading'][data-compact] {
+  grid-template-columns: minmax(0, 1fr);
+  background: transparent;
+  border-color: transparent;
+}
+.state-panel[data-kind='loading'][data-compact] .state-panel__marker { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .state-panel__skeleton { animation: state-panel-breathe 1.6s ease-in-out infinite alternate; }
   @keyframes state-panel-breathe { to { opacity: .45; } }

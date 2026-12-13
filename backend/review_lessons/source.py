@@ -23,7 +23,8 @@ def source_version(db, session_id, reports_dir, bank_path=None):
     else:
         grading = grading_read_token(db)
     analysis_path = ClassAnalysisStateStore(reports_dir)._path(session_id)
-    bank = question_bank_read_token(bank_path)
+    # Saved lesson revisions use logical versions, independent of the local file ID.
+    bank = question_bank_read_token(bank_path, include_file_identity=False)
     return json.loads(json.dumps([grading, file_state(analysis_path), bank, "classroom-v5"], default=str))
 
 

@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { vSelectInput } from '../../lib/utils'
+import { vContentChange, vSelectInput } from '../../lib/utils'
+import { moveInList } from '../../features/training/list-navigation'
+import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import StatusBadge from '../design-system/StatusBadge.vue'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, ref, watch } from 'vue'
@@ -7,7 +11,7 @@ import type { TrainingPaperGroup, TrainingPaperSummary } from '../../api/trainin
 import { PAPER_STAGES, paperStepIndex } from '../../features/training/training-papers'
 import { formatTime } from '../../lib/format'
 
-const props = defineProps<{ items: TrainingPaperSummary[]; selectedId: string; olderTotal?: number }>()
+const props = defineProps<{ items: TrainingPaperSummary[]; selectedId: string; olderTotal?: number; loadingMore?: boolean; moreError?: boolean; dismissing?: boolean }>()
 const emit = defineEmits<{ select: [id: string, button?: HTMLButtonElement]; loadMoreOlder: [] }>()
 
 const FILTERS = [
@@ -16,7 +20,7 @@ const FILTERS = [
 ] as const
 type StatusFilter = (typeof FILTERS)[number]['id']
 type KindFilter = 'all' | TrainingPaperSummary['kind']
-const fState = ref<StatusFilter>('active')
+const fState = ref<StatusFilter>(props.items.some(p => p.group === 'needs_you' || p.group === 'waiting') ? 'active' : 'all')
 const kState = ref<KindFilter>('all')
 const GROUP_ORDER: TrainingPaperGroup[] = ['needs_you', 'waiting', 'done', 'older']
 const GROUP_TITLES: Record<TrainingPaperGroup, string> = {
@@ -31,19 +35,36 @@ const visible = (p: TrainingPaperSummary) =>
   inScope(p.group) && (kState.value === 'all' || p.kind === kState.value)
 const olderLoaded = computed(() => props.items.filter(p => p.group === 'older').length)
 const olderMore = computed(() => Math.max(0, (props.olderTotal ?? 0) - olderLoaded.value))
+const scroll = ref<HTMLElement | null>(null)
 watch([() => props.selectedId, () => props.items], () => {
   const sel = props.items.find(p => p.draft_id === props.selectedId)
   if (sel && !visible(sel)) { fState.value = 'all'; kState.value = 'all' }
-})
+}, { immediate: true })
+watch([() => props.selectedId, scroll], () => {
+  const row = scroll.value?.querySelector<HTMLElement>('.is-selected')
+  row?.closest('details')?.setAttribute('open', '')
+  row?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
 const groups = computed(() => GROUP_ORDER.map(g => ({
   key: g, title: GROUP_TITLES[g], items: props.items.filter(p => p.group === g && visible(p)),
 })))
 
+const visibleItems = computed(() => groups.value.flatMap(g => g.items))
+function neighbor(id: string) {
+  const index = visibleItems.value.findIndex(item => item.draft_id === id)
+  return (visibleItems.value[index + 1] ?? visibleItems.value[index - 1])?.draft_id
+}
+defineExpose({ neighbor })
 function reconcileSelection() {
-  const visibleItems = groups.value.flatMap(g => g.items)
-  if (visibleItems.some(p => p.draft_id === props.selectedId)) return
-  const firstId = visibleItems[0]?.draft_id ?? ''
+  if (visibleItems.value.some(p => p.draft_id === props.selectedId)) return
+  const firstId = visibleItems.value[0]?.draft_id ?? ''
   if (firstId !== props.selectedId) emit('select', firstId)
+}
+watch(() => props.items, () => { if (!props.selectedId) reconcileSelection() })
+function resetFilters() {
+  fState.value = 'all'
+  kState.value = 'all'
+  reconcileSelection()
 }
 function changeStatusFilter(value: StatusFilter) {
   fState.value = value
@@ -97,7 +118,7 @@ function dateOf(p: TrainingPaperSummary) {
         <TOption value="handout" label="讲义" />
       </TSelect>
     </div>
-    <div class="tpl__scroll">
+    <div ref="scroll" class="tpl__scroll" v-content-change="fState + ':' + kState" @keydown="moveInList($event, '.tpl__item')">
       <template v-for="g in groups" :key="g.key">
         <section v-if="g.key !== 'older' && g.items.length" class="tpl__group">
           <h3 class="tpl__groupTitle">{{ g.title }}（{{ g.items.length }}）</h3>
@@ -110,11 +131,11 @@ function dateOf(p: TrainingPaperSummary) {
             </span>
             <span class="tpl__l2">
               <span class="tpl__dots" aria-hidden="true"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
-              <span class="tpl__status" :class="`is-${PAPER_STAGES[p.stage].tone}`">{{ PAPER_STAGES[p.stage].label }}</span>
+              <StatusBadge :tone="PAPER_STAGES[p.stage].tone" :label="PAPER_STAGES[p.stage].label" />
             </span>
           </button>
         </section>
-        <details v-else-if="g.items.length" class="tpl__older" :open="g.items.some(p => p.draft_id === selectedId)">
+        <details v-else-if="g.key === 'older' && g.items.length" class="tpl__older" :open="g.items.some(p => p.draft_id === selectedId)">
           <summary>{{ g.title }}（{{ g.items.length }}）</summary>
           <button v-for="p in g.items" :key="p.draft_id" type="button" class="tpl__item"
             :class="{ 'is-selected': p.draft_id === selectedId }" :aria-pressed="p.draft_id === selectedId" @click="emit('select', p.draft_id, $event.currentTarget as HTMLButtonElement)">
@@ -125,45 +146,46 @@ function dateOf(p: TrainingPaperSummary) {
             </span>
             <span class="tpl__l2">
               <span class="tpl__dots" aria-hidden="true"><i v-for="(d, i) in dotStates(p)" :key="i" :class="`dot--${d}`"></i></span>
-              <span class="tpl__status" :class="`is-${PAPER_STAGES[p.stage].tone}`">{{ PAPER_STAGES[p.stage].label }}</span>
+              <StatusBadge :tone="PAPER_STAGES[p.stage].tone" :label="PAPER_STAGES[p.stage].label" />
             </span>
           </button>
-          <button v-if="olderMore > 0" type="button" class="tpl__more app-text-action" @click="emit('loadMoreOlder')">显示更多（还有 {{ olderMore }} 份）</button>
         </details>
       </template>
-      <p v-if="!groups.some(g => g.items.length)" class="tpl__empty">没有符合条件的训练卷。</p>
+      <StatePanel v-if="!visibleItems.length" compact kind="empty" title="当前筛选没有匹配的训练卷或讲义">
+        <template v-if="fState !== 'all' || kState !== 'all'" #actions>
+          <AppButton size="small" variant="secondary" @click="resetFilters">清除筛选</AppButton>
+        </template>
+      </StatePanel>
+      <template v-if="inScope('older') && olderMore > 0">
+        <StatePanel v-if="moreError" compact kind="error" title="更早的训练卷读取失败" retry-label="重试" @retry="emit('loadMoreOlder')" />
+        <AppButton v-else variant="ghost" block size="small" :loading="loadingMore" :disabled="dismissing"
+          loading-label="正在读取…" @click="emit('loadMoreOlder')">加载更早的记录（剩 {{ olderMore }} 份）</AppButton>
+      </template>
     </div>
   </aside>
 </template>
 
 <style scoped>
-.tpl { width: 440px; flex: none; display: flex; flex-direction: column; border: 1px solid var(--color-border-subtle); border-radius: 12px; background: var(--color-bg-surface); overflow: hidden; }
-.tpl__filters { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--color-border-subtle); }
+.tpl { width: 448px; flex: none; display: flex; flex-direction: column; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); overflow: hidden; }
+.tpl__filters { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3); border-bottom: 1px solid var(--color-border-subtle); }
 .tpl__filters .app-segmented { flex: none; }
-.tpl__kind { margin-left: auto; min-width: 110px; --app-control-font-size: var(--font-size-caption); }
+.tpl__kind { margin-left: auto; width: 116px; min-width: 110px; --app-control-height:var(--control-height-small); }
 .tpl__scroll { overflow: auto; flex: 1; padding: 8px; }
 .tpl__group { margin-bottom: 10px; }
 .tpl__groupTitle { font-size: var(--font-size-caption); font-weight: 600; color: var(--color-text-muted); margin: 6px 4px; }
 .tpl__older { margin-top: 4px; }
 .tpl__older summary { font-size: var(--font-size-caption); color: var(--color-text-muted); cursor: pointer; padding: 4px; }
-.tpl__more { display: block; width: 100%; margin-top: 4px; padding-block: 6px; border: 0; background: transparent; font: inherit; font-size: var(--font-size-caption); color: var(--color-accent); cursor: pointer; text-align: center; }
 .tpl__item { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-panel); background: transparent; cursor: pointer; margin-bottom: 2px; text-align: start; }
 .tpl__item:hover { background: var(--color-bg-subtle); }
 .tpl__item.is-selected { background: var(--color-accent-subtle); box-shadow: inset 3px 0 0 var(--color-accent); }
 .tpl__l1 { display: flex; align-items: center; gap: 8px; }
 .tpl__tag { flex: none; font-size: var(--font-size-caption); padding: 1px 7px; border-radius: 5px; background: var(--color-accent-subtle); color: var(--color-accent); }
 .tpl__tag--handout { background: var(--color-warning-subtle); color: var(--color-warning); }
-.tpl__who { font-size: 13px; font-weight: 600; color: var(--color-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl__who { font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); color: var(--color-text-primary); overflow-wrap: anywhere; min-width: 0; }
 .tpl__date { margin-left: auto; flex: none; font-size: var(--font-size-caption); color: var(--color-text-muted); }
 .tpl__l2 { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
 .tpl__dots { display: inline-flex; gap: 4px; }
 .tpl__dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-border-strong); }
 .tpl__dots i.dot--done { background: var(--color-success); }
 .tpl__dots i.dot--in_progress { background: var(--color-accent); box-shadow: 0 0 0 2px var(--color-accent-subtle); }
-.tpl__status { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
-.tpl__status.is-warning { color: var(--color-warning); }
-.tpl__status.is-danger { color: var(--color-danger); }
-.tpl__status.is-success { color: var(--color-success); }
-.tpl__status.is-info { color: var(--color-info); }
-.tpl__empty { font-size: 13px; color: var(--color-text-muted); text-align: center; padding: 24px 0; }
 </style>

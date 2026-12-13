@@ -6,12 +6,11 @@ import os
 import re
 import shutil
 import tempfile
-import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, TypeVar, overload
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from backend.grading_workflow import (
@@ -22,6 +21,12 @@ from backend.scan_grading.grading_run_store import (
     ACTIVE_RUN_STATES, FINISHED_RUN_STATES, GradingRun, GradingRunStore,
     grading_run_outcome, grading_state_for_display, scan_batch_setting_key,
 )
+from integration.data_generation import live_results_token
+from integration.result_cache import ResultCache, get_or_compute_versioned
+
+
+_PREFLIGHT_VIEWS = ResultCache(16, max_bytes=16 * 1024 * 1024)
+_Projection = TypeVar("_Projection")
 
 
 class ScanGradingWorkspaceError(RuntimeError):
@@ -113,9 +118,6 @@ LEGACY_GRADING_MODE_MESSAGE = "旧批改方式已停用，请用 AI 批改重新
 
 class ScanGradingWorkspace:
     """隐藏上传文件、manifest 与后续扫描状态的会话级模块。"""
-
-    _locks_guard = threading.Lock()
-    _locks: dict[str, threading.RLock] = {}
 
     _allowed_uploads = {
         ".pdf": "application/pdf",
@@ -1501,15 +1503,61 @@ class ScanGradingWorkspace:
             )
         return current
 
-    def get_preflight(self, session_id: int, *, read_only: bool = False) -> dict[str, Any]:
-        with self._lock(session_id):
-            manifest, snapshot = self._preflight_snapshot(session_id, read_only=read_only)
-            payload, _status = self._preflight_payload(session_id, manifest, snapshot, read_only=read_only)
-            return payload
+    @overload
+    def get_preflight(
+        self, session_id: int, *, read_only: bool = False, project: None = None,
+    ) -> dict[str, Any]: ...
 
-    def _preflight_snapshot(
-        self, session_id: int, *, read_only: bool,
-    ) -> tuple[dict[str, Any], tuple[dict[str, Any], str]]:
+    @overload
+    def get_preflight(
+        self, session_id: int, *, read_only: bool = False, project: Callable[[dict[str, Any]], _Projection],
+    ) -> _Projection: ...
+
+    def get_preflight(
+        self, session_id: int, *, read_only: bool = False,
+        project: Callable[[dict[str, Any]], _Projection] | None = None,
+    ) -> dict[str, Any] | _Projection:
+        """Load the active batch, optionally retaining just a pure view of its payload."""
+        with self._lock(session_id):
+            manifest = self._preflight_manifest(session_id, read_only=read_only)
+            raw = self._analysis_bytes(session_id)
+            identity = hashlib.sha256(raw).hexdigest()
+            analysis = None
+
+            def load_analysis() -> dict[str, Any]:
+                nonlocal analysis
+                if analysis is None:
+                    analysis = self._parse_analysis(session_id, raw, str(manifest["batch_id"]))
+                return analysis
+
+            state = self._read_decision_state(session_id, load_analysis, identity, persist=not read_only)
+
+            def assemble():
+                payload, _status = self._assemble_preflight(session_id, manifest, load_analysis(), state)
+                return project(payload) if project is not None else payload
+
+            if self.grading_db_path is None:
+                return assemble()
+            # Reuse only an analysis already validated against this exact
+            # manifest. Recovery and decision migration still run on every read.
+            inputs = json.dumps(
+                (manifest, state["revision"], state.get("public_decisions", [])),
+                separators=(",", ":"),
+            ).encode("utf-8")
+            fingerprint = hashlib.sha256(inputs).digest()
+
+            def token():
+                grading = live_results_token(self.grading_db_path)
+                return (grading, identity, fingerprint) if grading is not None else None
+
+            return get_or_compute_versioned(
+                _PREFLIGHT_VIEWS,
+                (str(self.grading_db_path), str(self.data_root or self.exams_root.parent),
+                 str(self.templates_root), int(session_id), project),
+                token, assemble,
+            )
+
+    def _preflight_manifest(self, session_id: int, *, read_only: bool) -> dict[str, Any]:
         if self._replacement_commit_path(session_id).exists():
             raise ScanPreflightUnavailableError("答卷替换待收尾或核对。")
         if read_only:
@@ -1520,10 +1568,13 @@ class ScanGradingWorkspace:
             if not isinstance(manifest, dict):
                 raise ScanGradingWorkspaceError("scan upload batch is invalid")
         else:
-            manifest = self._load_or_create_manifest(session_id)
+            # Still recover an interrupted switch. A missing manifest would
+            # only create an in-memory draft, which cannot pass preflight.
+            self._recover_batch_transition(session_id)
+            manifest = self._read_manifest(session_id)
         if manifest.get("state") != "frozen":
             raise ScanGradingWorkspaceError("scan upload batch is not frozen")
-        return manifest, self._read_analysis(session_id, manifest=manifest)
+        return manifest
 
     @contextmanager
     def grading_progress_inputs(self, session_id: int):
@@ -1533,7 +1584,8 @@ class ScanGradingWorkspace:
             if self._transition_path(session_id).exists():
                 raise ScanPreflightUnavailableError("答卷批次正在切换。")
             try:
-                manifest, snapshot = self._preflight_snapshot(session_id, read_only=True)
+                manifest = self._preflight_manifest(session_id, read_only=True)
+                snapshot = self._read_analysis(session_id, manifest=manifest)
                 preflight, status = self._preflight_payload(session_id, manifest, snapshot, read_only=True)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise ScanPreflightUnavailableError("无法读取当前批次的预检。") from exc
@@ -1558,6 +1610,11 @@ class ScanGradingWorkspace:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         analysis, identity = snapshot
         state = self._read_decision_state(session_id, analysis, identity, persist=not read_only)
+        return self._assemble_preflight(session_id, manifest, analysis, state)
+
+    def _assemble_preflight(
+        self, session_id: int, manifest: dict[str, Any], analysis: dict[str, Any], state: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         groups = [self._public_group(session_id, item) for item in analysis.get("groups", [])
                   if isinstance(item, dict)]
         issues = [self._public_issue(session_id, item) for item in analysis.get("issues", [])
@@ -1791,46 +1848,75 @@ class ScanGradingWorkspace:
             }
 
     def resolve_preflight_media(self, session_id: int, media_ref: str) -> Path:
+        from backend.files.session_originals import originals_state
+
+        parts = str(media_ref or "").split(":")
+        if len(parts) != 3 or parts[2] not in {"front", "back"}:
+            raise ScanGradingWorkspaceError("preflight media reference is invalid")
         with self._lock(session_id):
-            parts = str(media_ref or "").split(":")
-            if len(parts) != 3 or parts[2] not in {"front", "back"}:
-                raise ScanGradingWorkspaceError("preflight media reference is invalid")
-            target_type, target_id, side = parts
-            analysis, _identity = self._read_analysis(session_id)
-            item: dict[str, Any] | None = None
-            if target_type == "group":
-                item = next(
-                    (
-                        candidate
-                        for candidate in analysis.get("groups", [])
-                        if isinstance(candidate, dict) and self._group_id(candidate) == target_id
-                    ),
-                    None,
-                )
-            elif target_type == "issue":
-                item = next(
-                    (
-                        candidate
-                        for candidate in analysis.get("issues", [])
-                        if isinstance(candidate, dict)
-                        and str(candidate.get("issue_id") or "") == target_id
-                    ),
-                    None,
-                )
-            if item is None:
+            # A saved preview URL can outlive its listing. A shared page can
+            # still exist on disk after this exam's originals were cleared.
+            if originals_state(self.data_root or self.exams_root.parent, session_id) in {"clearing", "cleared"}:
                 raise ScanGradingWorkspaceError("preflight media was not found")
-            raw_path = item.get(f"enhanced_{side}_image") or item.get(f"{side}_image")
-            if not raw_path:
-                raise ScanGradingWorkspaceError("preflight media was not found")
-            path = Path(str(raw_path))
-            if self.data_root is not None:
-                from backend.files.page_archive import resolve_archived_page_path
-                path = resolve_archived_page_path(self.data_root, raw_path)
-            path = path.resolve()
-            allowed_root = self.frozen_scan_dir(session_id).parent.resolve()
-            if not path.is_file() or not path.is_relative_to(allowed_root):
-                raise ScanGradingWorkspaceError("preflight media is outside the frozen batch")
-            return path
+            item, root = self._preflight_media_target(session_id, parts[0], parts[1])
+            return self._preflight_media_path(item.get(parts[2]), root)
+
+    def resolve_preflight_pages(
+        self, session_id: int, target_type: str, target_id: str,
+    ) -> tuple[Path, Path | None]:
+        """Read both sides of a review crop under the same batch lock."""
+        with self._lock(session_id):
+            item, root = self._preflight_media_target(session_id, target_type, target_id)
+            front = self._preflight_media_path(item.get("front"), root)
+            try:
+                back = self._preflight_media_path(item.get("back"), root)
+            except ScanGradingWorkspaceError:
+                back = None
+            return front, back
+
+    def _preflight_media_target(
+        self, session_id: int, target_type: str, target_id: str,
+    ) -> tuple[dict[str, Any], Path]:
+        if target_type not in {"group", "issue"} or ":" in target_id:
+            raise ScanGradingWorkspaceError("preflight media reference is invalid")
+        directory, batch_id = self.frozen_scan_input(session_id)
+        raw = self._analysis_bytes(session_id)
+
+        def build_index():
+            analysis = self._parse_analysis(session_id, raw, batch_id)
+            index = {}
+            for item in analysis.get("groups" if target_type == "group" else "issues", []):
+                if not isinstance(item, dict):
+                    continue
+                key = self._group_id(item) if target_type == "group" else str(item.get("issue_id") or "")
+                index.setdefault(key, {
+                    side: item.get(f"enhanced_{side}_image") or item.get(f"{side}_image")
+                    for side in ("front", "back")
+                })
+            return index
+
+        # Reuse only the filenames from this exact analysis. Always resolve
+        # archive replacements, file existence and the batch boundary below.
+        index = _PREFLIGHT_VIEWS.get_or_compute(
+            ("media", str(self.templates_root), int(session_id), batch_id,
+             target_type, hashlib.sha256(raw).digest()),
+            build_index,
+        )
+        if target_id not in index:
+            raise ScanGradingWorkspaceError("preflight media was not found")
+        return index[target_id], directory.parent.resolve()
+
+    def _preflight_media_path(self, raw_path: object, allowed_root: Path) -> Path:
+        if not raw_path:
+            raise ScanGradingWorkspaceError("preflight media was not found")
+        path = Path(str(raw_path))
+        if self.data_root is not None:
+            from backend.files.page_archive import resolve_archived_page_path
+            path = resolve_archived_page_path(self.data_root, raw_path)
+        path = path.resolve()
+        if not path.is_file() or not path.is_relative_to(allowed_root):
+            raise ScanGradingWorkspaceError("preflight media is outside the frozen batch")
+        return path
 
     def _load_or_create_manifest(self, session_id: int) -> dict[str, Any]:
         self._recover_batch_transition(session_id)
@@ -2078,26 +2164,35 @@ class ScanGradingWorkspace:
     ) -> Path:
         return self._batch_dir(session_id, manifest["batch_id"]) / "files" / item["storage_name"]
 
+    def _analysis_bytes(self, session_id: int) -> bytes:
+        path = self._session_dir(session_id) / "scan_analysis_latest.json"
+        if not path.exists():
+            raise ScanPreflightUnavailableError("scan preflight is not available")
+        return path.read_bytes()
+
+    def _parse_analysis(self, session_id: int, raw: bytes, batch_id: str | None) -> dict[str, Any]:
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ScanGradingWorkspaceError("scan preflight is invalid")
+        if batch_id is None:
+            batch_id = str(self._load_or_create_manifest(session_id)["batch_id"])
+        if str(payload.get("scan_batch_id") or "") != batch_id:
+            raise ScanPreflightUnavailableError("scan preflight belongs to another batch")
+        return payload
+
     def _read_analysis(
         self, session_id: int, *, manifest: dict[str, Any] | None = None,
         include_identity: bool = True,
     ) -> tuple[dict[str, Any], str]:
-        path = self._session_dir(session_id) / "scan_analysis_latest.json"
-        if not path.exists():
-            raise ScanPreflightUnavailableError("scan preflight is not available")
-        raw = path.read_bytes()
-        payload = json.loads(raw.decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise ScanGradingWorkspaceError("scan preflight is invalid")
-        manifest = manifest if manifest is not None else self._load_or_create_manifest(session_id)
-        if str(payload.get("scan_batch_id") or "") != str(manifest["batch_id"]):
-            raise ScanPreflightUnavailableError("scan preflight belongs to another batch")
+        raw = self._analysis_bytes(session_id)
+        batch_id = str(manifest["batch_id"]) if manifest is not None else None
+        payload = self._parse_analysis(session_id, raw, batch_id)
         return payload, hashlib.sha256(raw).hexdigest() if include_identity else ""
 
     def _read_decision_state(
         self,
         session_id: int,
-        analysis: dict[str, Any],
+        analysis: dict[str, Any] | Callable[[], dict[str, Any]],
         identity: str,
         *, persist: bool = True,
     ) -> dict[str, Any]:
@@ -2110,6 +2205,8 @@ class ScanGradingWorkspace:
             if isinstance(payload, dict):
                 if payload.get("analysis_identity") == identity:
                     return payload
+                if callable(analysis):
+                    analysis = analysis()
                 return self._migrate_decision_state(
                     session_id, payload, analysis, identity, persist=persist
                 )
@@ -2318,10 +2415,10 @@ class ScanGradingWorkspace:
     @contextmanager
     def _lock(self, session_id: int):
         from backend.files.session_cleanup import session_lifecycle_guard
-        key = f"{self.templates_root.resolve()}:{int(session_id)}"
-        with self._locks_guard:
-            lock = self._locks.setdefault(key, threading.RLock())
-        with session_lifecycle_guard(session_id), lock:
+
+        # This reentrant guard already serializes every workspace for this
+        # exam, including nested calls during recovery, archive and restore.
+        with session_lifecycle_guard(session_id):
             yield
 
     @staticmethod

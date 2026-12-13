@@ -2,12 +2,14 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArchiveRestore, BrushCleaning, ChevronDown } from '@lucide/vue'
-import { Button } from '../ui/button'
+import AppIconButton from '../design-system/AppIconButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import type { StorageOverview } from '../../api/ops'
 import { formatBytes } from '../../lib/format'
 
-const props = defineProps<{ storage: StorageOverview; busy: boolean }>()
+const props = defineProps<{ storage: StorageOverview; busy: boolean; backupBlocked: boolean }>()
 const emit = defineEmits<{
   clean: [category: { key: string; label: string }]
   manageBackups: []
@@ -61,6 +63,11 @@ function action(key: string): 'originals' | 'clean' | 'backups' | null {
   if (['cache', 'reports', 'update_copies'].includes(key)) return 'clean'
   return null
 }
+function actionLabel(key: string, label: string) {
+  if (key === 'originals') return '腾出空间'
+  if (key === 'backups') return '管理备份'
+  return `清理${label}`
+}
 function links(key: string): Array<{ label: string; run: () => void }> {
   if (key === 'question_bank' || key === 'bank_database') {
     return [{ label: '去题库管理', run: () => void router.push('/question-bank?tab=paper') }]
@@ -86,8 +93,9 @@ function runAction(key: string, label: string) {
 
 <template>
   <div class="settings-space-content">
-    <p v-if="storage.unreadable_count" class="settings-note">有 {{ storage.unreadable_count }} 处文件暂时无法读取，空间统计未包含这些文件。</p>
-    <div class="settings-space-groups">
+    <FeedbackBanner v-if="storage.unreadable_count" tone="warning" :description="`有 ${storage.unreadable_count} 处文件暂时无法读取，空间统计未包含这些文件。`" />
+    <StatePanel v-if="!visibleGroups.length && !storage.unreadable_count" kind="empty" compact title="还没有占用空间的业务文件" />
+    <div v-else class="settings-space-groups">
       <section v-for="group in visibleGroups" :key="group.key" class="settings-space-group">
         <h3><span>{{ group.label }}</span><span class="settings-space-group__size">{{ formatBytes(group.bytes) }}</span></h3>
         <div class="settings-space-cards">
@@ -98,22 +106,18 @@ function runAction(key: string, label: string) {
                 <span class="settings-space-card__size">{{ formatBytes(category.bytes) }}</span>
                 <ChevronDown :size="15" :stroke-width="1.8" class="settings-space-card__chevron" :class="{ 'is-open': expanded[category.key] }" aria-hidden="true" />
               </button>
-              <Button v-if="action(category.key)" variant="outline" size="icon-sm" type="button"
-                :title="action(category.key) === 'originals' ? '腾出空间' : action(category.key) === 'backups' ? '管理备份' : `清理${category.label}`"
-                :aria-label="action(category.key) === 'originals' ? '腾出空间' : action(category.key) === 'backups' ? '管理备份' : `清理${category.label}`"
-                :disabled="busy" @click="runAction(category.key, category.label)">
-                <ArchiveRestore v-if="action(category.key) === 'backups'" :size="16" :stroke-width="1.8" aria-hidden="true" />
-                <BrushCleaning v-else :size="16" :stroke-width="1.8" aria-hidden="true" />
-              </Button>
+              <AppIconButton v-if="action(category.key)" variant="secondary" size="small"
+                :label="actionLabel(category.key, category.label)" :icon="action(category.key) === 'backups' ? ArchiveRestore : BrushCleaning"
+                :disabled="busy || (category.key === 'backups' && backupBlocked)" @click="runAction(category.key, category.label)" />
             </div>
             <Transition name="fx-disclosure">
               <div v-if="expanded[category.key]" :id="`storage-category-${category.key}`" class="settings-space-card__details">
                 <p v-if="categoryDescriptions[category.key]" class="settings-space-card__desc">{{ categoryDescriptions[category.key] }}</p>
                 <div v-if="category.parts.length" class="settings-space-card__parts">
                   <div v-for="part in category.parts" :key="part.key" class="settings-space-card__part"><span>{{ part.label }}</span><span>{{ formatBytes(part.bytes) }}</span></div>
-                  <div v-if="links(category.key).length" class="settings-space-card__links">
-                    <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="link.run">{{ link.label }}</AppButton>
-                  </div>
+                </div>
+                <div v-if="links(category.key).length" class="settings-space-card__links">
+                  <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="link.run">{{ link.label }}</AppButton>
                 </div>
               </div>
             </Transition>

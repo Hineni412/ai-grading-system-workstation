@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import sqlite3
 from dataclasses import dataclass
+from itertools import repeat
 from math import isnan
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -287,11 +288,20 @@ class StudentRosterModule:
         }
         prepared_rows: list[tuple[int, str, str, str]] = []
         last_position_by_code: dict[str, int] = {}
-        for position, (index, raw_row) in enumerate(frame.iterrows()):
-            student_code = _clean_text(raw_row.get(resolved_mapping["student_code"]))
-            name = _clean_text(raw_row.get(resolved_mapping["name"]))
-            class_column = resolved_mapping["class_name"]
-            class_name = _clean_text(raw_row.get(class_column)) if class_column else ""
+
+        # Select the mapped columns once, keeping the source row index and
+        # string IDs (including leading zeros) from the CSV/XLSX reader.
+        def column(field: str):
+            label = resolved_mapping[field]
+            if label and label in frame:
+                return frame[label]
+            return repeat(None, len(frame))
+
+        rows = zip(frame.index, column("student_code"), column("name"), column("class_name"), strict=True)
+        for position, (index, code, raw_name, raw_class) in enumerate(rows):
+            student_code = _clean_text(code)
+            name = _clean_text(raw_name)
+            class_name = _clean_text(raw_class)
             prepared_rows.append((int(index) + 2, student_code, name, class_name))
             if student_code and name:
                 last_position_by_code[student_code] = position

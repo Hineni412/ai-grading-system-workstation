@@ -12,7 +12,8 @@ import {
   watch,
 } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useDebounceFn } from '@vueuse/core'
+import { onClickOutside, useDebounceFn } from '@vueuse/core'
+import { moveChoice } from './question-navigation'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppDialog from '../design-system/AppDialog.vue'
@@ -87,11 +88,37 @@ watch(keyword, (value) => {
 const year = ref('')
 const sourceType = ref('')
 const progressStatus = ref('')
+const paperSearch = ref<HTMLInputElement | null>(null)
+const extraFilters = ref<HTMLDetailsElement | null>(null)
+const titleInput = ref<HTMLInputElement | null>(null)
+const extraCount = computed(() => [year.value, sourceType.value, progressStatus.value].filter(Boolean).length)
+const filtering = computed(() => Boolean(keyword.value || category.value || onlyIssues.value || extraCount.value))
+function closeFilters(event?: Event) {
+  if (!extraFilters.value?.open || event?.defaultPrevented) return
+  extraFilters.value.open = false
+  if (event) {
+    event.preventDefault()
+    extraFilters.value.querySelector('summary')?.focus()
+  }
+}
+onClickOutside(extraFilters, () => closeFilters(), { ignore: ['.t-popup__content'] })
+function focusCancel(event: Event) {
+  if (!(event.target instanceof HTMLElement)) return
+  const cancel = event.target.querySelector<HTMLButtonElement>('.app-dialog__footer button')
+  if (!cancel) return
+  event.preventDefault()
+  cancel.focus({ preventScroll: true })
+}
 const editingPaperId = ref<number | null>(null)
 let editorReturnTarget: HTMLElement | null = null
 function returnEditorFocus(event: Event) { event.preventDefault(); editorReturnTarget?.focus({ preventScroll: true }) }
 const pendingDeletePapers = ref<QuestionBankPaper[]>([])
 const selectedPaperIds = ref(new Set<number>())
+const clearedPaperIds = ref<number[]>([])
+const batchBar = ref<HTMLElement | null>(null)
+watch(selectedPaperIds, selection => {
+  if (selection.size) clearedPaperIds.value = []
+})
 const batchMenuOpen = ref(false)
 const permanentDeleteImpact = ref<QuestionBankPaperPermanentDeleteImpact | null>(null)
 const permanentDeleteState = ref<'idle' | 'loading' | 'working' | 'error'>('idle')
@@ -315,6 +342,10 @@ function toggleFolder(key: string): void {
 }
 
 const selectedCount = computed(() => selectedPaperIds.value.size)
+const hiddenCount = computed(() => {
+  const visible = new Set(filteredPaperIds.value)
+  return [...selectedPaperIds.value].filter(id => !visible.has(id)).length
+})
 const selectedPapers = computed(() => store.papers.filter(
   (paper) => selectedPaperIds.value.has(paper.id),
 ))
@@ -338,6 +369,7 @@ const batchActionsDisabled = computed(() => selectedCount.value === 0 || paperAc
 // filter the next.
 watch(() => store.papers, (papers) => {
   const existing = new Set(papers.map((paper) => paper.id))
+  clearedPaperIds.value = clearedPaperIds.value.filter(id => existing.has(id))
   const next = new Set([...selectedPaperIds.value].filter((id) => existing.has(id)))
   if (next.size !== selectedPaperIds.value.size) selectedPaperIds.value = next
 })
@@ -377,7 +409,15 @@ function onFolderSelectChange(folder: PaperFolder, checked: boolean): void {
 
 function clearPaperSelection(): void {
   batchMenuOpen.value = false
+  clearedPaperIds.value = [...selectedPaperIds.value]
   selectedPaperIds.value = new Set()
+  void nextTick(() => batchBar.value?.querySelector<HTMLButtonElement>('.paper-undo')?.focus())
+}
+
+function undoPaperSelection() {
+  selectedPaperIds.value = new Set(clearedPaperIds.value)
+  clearedPaperIds.value = []
+  void nextTick(() => batchBar.value?.querySelector<HTMLButtonElement>('[aria-label="批量操作"]')?.focus())
 }
 
 onBeforeUnmount(() => {
@@ -635,9 +675,14 @@ function newestYearValue(folder: PaperFolder): number {
 
 function resetFilters(): void {
   keyword.value = ''
+  debouncedKeyword.value = ''
+  category.value = ''
+  onlyIssues.value = false
   year.value = ''
   sourceType.value = ''
   progressStatus.value = ''
+  closeFilters()
+  paperSearch.value?.focus()
 }
 
 async function loadQuestionIds(
@@ -910,6 +955,7 @@ async function savePaperMetadata(): Promise<void> {
   const title = paperDraft.value.title.trim()
   if (!title) {
     formError.value = '请填写试卷名称。'
+    titleInput.value?.focus()
     return
   }
   formError.value = ''
@@ -1058,32 +1104,36 @@ async function confirmPermanentDelete(): Promise<void> {
       </div>
     </header>
 
-    <FeedbackBanner v-if="analysisMessage" role="status" tone="info" :description="analysisMessage" />
+    <FeedbackBanner v-if="analysisMessage && !pendingAnswerDraft" tone="info" :description="analysisMessage" dismissible @dismiss="analysisMessage = ''" />
     <FeedbackBanner v-if="deleteNotice" role="status" tone="info" :description="deleteNotice" />
 
     <div class="paper-library__tools">
       <div class="paper-library__heading">
         <h2 id="paper-library-title">试卷目录</h2>
-        <small v-if="store.papersState === 'ready' && !analysisReadError && (!(onlyIssues || progressStatus) || analysisComplete)">{{ filteredPapers.length }} 份</small>
+        <AppButton v-if="filtering" variant="ghost" size="small" @click="resetFilters">清空筛选</AppButton>
+        <small v-if="store.papersState === 'ready' && !analysisReadError && (!(onlyIssues || progressStatus) || analysisComplete)" role="status">{{ filteredPapers.length }} 份</small>
       </div>
       <label class="paper-search">
         <span class="sr-only">搜索试卷</span><Search :size="15" aria-hidden="true" />
-        <input class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材">
+        <input ref="paperSearch" class="app-input" v-model="keyword" type="search" placeholder="搜索试卷名称、地区或教材">
       </label>
-      <div class="paper-category-chips app-segmented" role="group" aria-label="试卷类型">
+      <div class="paper-category-chips app-segmented" role="group" aria-label="试卷类型" @keydown="moveChoice($event, 'horizontal')">
         <button v-for="item in kindChips" :key="item.key" type="button" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button>
       </div>
-      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox><details class="paper-library__extra-filters fx-disclosure-popover"><summary><ListFilter :size="15" aria-hidden="true" />更多筛选</summary><div class="paper-library__filters">
+      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox>
+      <details ref="extraFilters" class="paper-library__extra-filters fx-disclosure-popover" @keydown.esc="closeFilters">
+        <summary><ListFilter :size="15" aria-hidden="true" />更多筛选<span v-if="extraCount">{{ extraCount }}</span></summary>
+        <div class="paper-library__filters">
       <label>
         <span>年份</span>
-        <TSelect v-select-input class="app-select" v-model="year">
+        <TSelect v-select-input class="app-select" aria-label="筛选年份" v-model="year">
           <TOption value="" label="全部年份" />
           <TOption v-for="item in years" :key="item" :value="item" :label="(item)" />
         </TSelect>
       </label>
       <label>
         <span>文件</span>
-        <TSelect v-select-input class="app-select" v-model="sourceType">
+        <TSelect v-select-input class="app-select" aria-label="筛选文件类型" v-model="sourceType">
           <TOption value="" label="全部文件" />
           <TOption value="docx" label="Word" />
           <TOption value="pdf" label="PDF" />
@@ -1092,7 +1142,7 @@ async function confirmPermanentDelete(): Promise<void> {
       </label>
       <label>
         <span>分析情况</span>
-        <TSelect v-select-input class="app-select" v-model="progressStatus">
+        <TSelect v-select-input class="app-select" aria-label="筛选分析情况" v-model="progressStatus">
           <TOption value="" label="全部进度" />
           <TOption value="complete" label="基础分析完整" />
           <TOption value="pending" label="基础分析未完成" />
@@ -1100,16 +1150,17 @@ async function confirmPermanentDelete(): Promise<void> {
           <TOption value="unlinked" label="关键步骤未直接关联（含中考选填）" />
         </TSelect>
       </label>
-      <AppButton variant="ghost" @click="resetFilters">清除</AppButton>
+      <AppButton variant="secondary" size="small" @click="closeFilters">收起筛选</AppButton>
     </div></details></div></div>
 
-    <div class="paper-batch-bar" :class="{ 'is-active': selectedCount > 0 }">
+    <div ref="batchBar" class="paper-batch-bar" :class="{ 'is-active': selectedCount > 0 }">
       <TCheckbox class="paper-batch-bar__select-all" aria-label="全选筛选结果" title="全选所有符合筛选条件的试卷，包含其他页" :checked="allFilteredSelected" :indeterminate="someFilteredSelected && !allFilteredSelected" :disabled="filteredPaperIds.length === 0" @change="checked => onSelectAllChange(checked)">
         全选
       </TCheckbox>
-      <span class="paper-batch-bar__info" role="status">
-        {{ selectedCount > 0 ? `已选 ${selectedCount} 份` : '未选择' }}
-      </span>
+      <AppButton v-if="clearedPaperIds.length" class="paper-undo" size="small" variant="ghost" @click="undoPaperSelection">
+        恢复选择
+      </AppButton>
+      <span v-else class="paper-batch-bar__info" role="status">{{ selectedCount ? `已选 ${selectedCount} 份` : '' }}</span>
       <span class="paper-batch-bar__spacer" />
       <PopoverRoot v-model:open="batchMenuOpen">
         <PopoverTrigger as-child>
@@ -1118,8 +1169,8 @@ async function confirmPermanentDelete(): Promise<void> {
           </AppButton>
         </PopoverTrigger>
         <PopoverPortal>
-          <PopoverContent class="qb-paper-actions fx-popover" align="end" :side-offset="6" :collision-padding="10" aria-label="所选试卷的批量操作">
-            <p class="qb-paper-actions__scope">所选 {{ selectedCount }} 份试卷</p>
+          <PopoverContent class="qb-paper-actions fx-popover" align="end" :side-offset="6" :collision-padding="10" aria-label="所选试卷的批量操作" @keydown="moveChoice($event, 'vertical', false)">
+            <p class="qb-paper-actions__scope">所选 {{ selectedCount }} 份试卷<template v-if="hiddenCount">，含筛选外 {{ hiddenCount }} 份</template></p>
             <button type="button" :disabled="batchActionsDisabled" @click="batchMenuOpen = false; fillSelectedPapers()">
               <span>补齐缺失分析</span><small>补缺失或过期项，保留完整结果和人工修改</small>
             </button>
@@ -1161,7 +1212,8 @@ async function confirmPermanentDelete(): Promise<void> {
       v-else-if="filteredPapers.length === 0"
       kind="empty"
       :title="store.papers.length ? '当前筛选下没有试卷' : '还没有导入试卷'"
-      :description="store.papers.length ? '可以清除筛选后再查看。' : undefined"
+      compact
+      :description="store.papers.length ? '可更换搜索词，或清空筛选。' : undefined"
     />
 
     <div v-else v-content-change="paperPage" class="paper-folders">
@@ -1216,7 +1268,7 @@ async function confirmPermanentDelete(): Promise<void> {
                     </PopoverTrigger>
                     <PopoverPortal>
                       <PopoverContent class="qb-paper-actions paper-row-actions fx-popover" align="end" :side-offset="6" :collision-padding="10"
-                        :aria-label="`试卷资料操作：${paper.title || `试卷 ${paper.id}`}`"
+                        :aria-label="`试卷资料操作：${paper.title || `试卷 ${paper.id}`}`" @keydown="moveChoice($event, 'vertical', false)"
                         @close-auto-focus="(event) => { if (editingPaperId !== null || pendingDeletePapers.length) event.preventDefault() }">
                         <PopoverClose as-child>
                           <button type="button" :aria-label="`编辑信息：${paper.title || `试卷 ${paper.id}`}`" @click="choosePaperAction(paper, 'edit')">
@@ -1268,23 +1320,24 @@ async function confirmPermanentDelete(): Promise<void> {
         >
           <SheetHeader class="paper-editor__header">
             <div>
-              <p>试卷标签</p>
               <SheetTitle as="h2">编辑试卷资料</SheetTitle>
-              <span>这里的内容会显示在试卷卡片，并用于题库筛选。</span>
+              <span>保存后更新试卷卡片和筛选信息。</span>
             </div>
           </SheetHeader>
 
           <form class="paper-editor__form" @submit.prevent="savePaperMetadata">
             <label class="is-wide">
               <span>试卷名称 <strong aria-hidden="true">*</strong></span>
-              <input class="app-input"
+              <input ref="titleInput" class="app-input"
                 v-model="paperDraft.title"
                 name="paper-title"
                 maxlength="255"
                 autocomplete="off"
                 :aria-invalid="Boolean(formError)"
+                :aria-describedby="formError ? 'qb-paper-name-error' : undefined"
+                @input="formError = ''"
               >
-
+              <span v-if="formError" id="qb-paper-name-error" role="alert">{{ formError }}</span>
             </label>
 
             <label>
@@ -1360,8 +1413,7 @@ async function confirmPermanentDelete(): Promise<void> {
               </label>
             </fieldset>
 
-            <FeedbackBanner v-if="formError" role="alert" tone="error" :description="formError" />
-            <FeedbackBanner v-else-if="store.paperWriteMessage" :class="{ 'is-error': store.paperWriteState === 'error' || store.paperWriteState === 'conflict' }" :role="store.paperWriteState === 'error' || store.paperWriteState === 'conflict' ? 'alert' : 'status'" tone="info" :description="store.paperWriteMessage" />
+            <FeedbackBanner v-if="store.paperWriteMessage" class="is-wide" :tone="store.paperWriteState === 'error' || store.paperWriteState === 'conflict' ? 'error' : 'info'" :description="store.paperWriteMessage" />
 
             <footer class="paper-editor__actions is-wide">
               <AppButton
@@ -1383,7 +1435,8 @@ async function confirmPermanentDelete(): Promise<void> {
           </form>
       </SheetContent>
     </Sheet>
-    <AppDialog :open="pendingDeletePapers.length > 0" title="确认彻底删除？" class="paper-trash-confirm" @update:open="(value: boolean) => { if (!value) cancelPermanentDelete() }">
+    <AppDialog :open="pendingDeletePapers.length > 0" title="确认彻底删除？" class="paper-trash-confirm"
+      :dismissible="permanentDeleteState !== 'working'" @open-auto-focus="focusCancel" @update:open="(value: boolean) => { if (!value) cancelPermanentDelete() }">
         <template v-if="pendingDeletePapers.length > 0">
           <strong v-if="pendingDeletePapers.length <= 1">
             {{ pendingDeletePapers[0]?.title || `未命名试卷 #${pendingDeletePapers[0]?.id}` }}
@@ -1410,7 +1463,9 @@ async function confirmPermanentDelete(): Promise<void> {
             已完成考试的答卷与成绩不受影响。
           </p>
           <FeedbackBanner v-if="permanentDeleteMessage" role="alert" tone="error" :description="permanentDeleteMessage" />
-          <footer>
+          <AppButton v-if="permanentDeleteState === 'error' && !permanentDeleteImpact" variant="secondary" size="small" @click="requestPermanentDelete(pendingDeletePapers)">重新核对删除影响</AppButton>
+        </template>
+        <template #footer>
             <AppButton
               variant="secondary"
               :disabled="permanentDeleteState === 'working'"
@@ -1422,19 +1477,21 @@ async function confirmPermanentDelete(): Promise<void> {
               @click="confirmPermanentDelete"
               :loading="permanentDeleteState === 'working'" loading-label="正在彻底删除"
             >确认彻底删除</AppButton>
-          </footer>
         </template>
     </AppDialog>
-    <AppDialog :open="Boolean(pendingAnswerDraft)" title="确认生成答案草稿？" class="paper-trash-confirm" @update:open="(value: boolean) => { if (!value) cancelAnswerDraft() }">
+    <AppDialog :open="Boolean(pendingAnswerDraft)" title="确认生成答案草稿？" class="paper-trash-confirm"
+      :dismissible="!answerDraftBusy" @open-auto-focus="focusCancel" @update:open="(value: boolean) => { if (!value) cancelAnswerDraft() }">
         <template v-if="pendingAnswerDraft">
           <strong>
             选中的 {{ pendingAnswerDraft.paperCount }} 份试卷、共 {{ pendingAnswerDraft.questionIds.length }} 道题
           </strong>
+          <FeedbackBanner v-if="analysisMessage" tone="warning" :description="analysisMessage" />
           <p>
             仅对其中还没有答案的题调用 AI 生成答案和解析草稿，已有答案的题目不会改动。
             会产生模型调用费用；生成结果一律标记为待复核，请教师核对后再使用。
           </p>
-          <footer>
+        </template>
+        <template #footer>
             <AppButton
               variant="secondary"
               :disabled="answerDraftBusy"
@@ -1446,7 +1503,6 @@ async function confirmPermanentDelete(): Promise<void> {
               @click="confirmAnswerDraft"
               :loading="answerDraftBusy" loading-label="正在提交生成任务"
             >确认生成</AppButton>
-          </footer>
         </template>
     </AppDialog>
   </section>
@@ -1994,10 +2050,12 @@ async function confirmPermanentDelete(): Promise<void> {
   font-size: var(--font-size-dense);
 }
 
-.paper-editor {
-  width: 580px;
+:global([data-slot="sheet-content"].paper-editor) {
+  width: min(580px, 52vw);
   max-width: 100%;
+  scroll-padding-bottom: 80px;
 }
+#qb-paper-name-error { color: var(--color-danger); font-size: var(--font-size-caption); }
 
 .paper-trash-drawer {
   background: var(--card);
@@ -2137,6 +2195,7 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-trash-confirm {
   width: 470px;
   max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .paper-trash-confirm strong {
@@ -2150,13 +2209,6 @@ async function confirmPermanentDelete(): Promise<void> {
   font-size: var(--font-size-dense);
   line-height: 1.7;
   margin: 8px 0 0;
-}
-
-.paper-trash-confirm footer {
-  display: flex;
-  gap: 9px;
-  justify-content: flex-end;
-  margin-top: 20px;
 }
 
 .paper-permanent-impact {
@@ -2322,13 +2374,17 @@ async function confirmPermanentDelete(): Promise<void> {
 }
 
 .paper-editor__actions {
+  position: sticky;
+  inset-block-end: 0;
+  background: var(--color-bg-surface);
+  z-index: 1;
   align-items: center;
   border-top: 1px solid var(--border);
   display: flex;
   gap: 9px;
   justify-content: flex-end;
   margin-top: 4px;
-  padding-top: 18px;
+  padding-block: var(--space-3);
 }
 
 @media (max-width: 1260px) {
@@ -2400,6 +2456,7 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-library__tool-line { justify-content: space-between; }
 .paper-library__tool-line > label { display: inline-flex; align-items: center; gap: 6px; }
 .paper-library__extra-filters { position: relative; }
+.paper-library__tools .paper-library__heading { min-height: var(--control-height-small); }
 .paper-library__extra-filters summary { display: flex; align-items: center; gap: 5px; min-height: var(--control-height-small); border-radius: var(--radius-control); padding-inline: var(--space-1); cursor: pointer; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .paper-library__extra-filters summary:hover, .paper-library__extra-filters[open] summary { color: var(--color-accent); background: var(--color-accent-subtle); }
 .paper-library__filters { position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; display: grid; gap: 8px; width: 250px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-overlay); }

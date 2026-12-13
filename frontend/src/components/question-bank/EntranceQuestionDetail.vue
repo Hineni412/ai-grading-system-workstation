@@ -2,13 +2,14 @@
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
 import QuestionBasketButton from './QuestionBasketButton.vue'
 import { ChevronDown } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { questionBankApi } from '../../api/question-bank'
 import type {
   EntranceCell, EntranceCorrespondenceItem, EntranceSameTypeItem,
   EntranceTypeOccurrence, EntranceTypeRow, QuestionBankDetail,
 } from '../../api/question-bank'
-import { useAssemblyStore } from '../../stores/assembly'
+import { useQuestionCardActions } from './useQuestionCardActions'
+import { moveChoice } from './question-navigation'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
@@ -24,13 +25,21 @@ const props = defineProps<{
   yearCount: number
 }>()
 const emit = defineEmits<{ select: [occurrence: EntranceTypeOccurrence] }>()
-const assembly = useAssemblyStore()
+const { isInBasket, toggleBasket } = useQuestionCardActions()
+const detailPane = ref<HTMLElement | null>(null)
+let returnTarget: HTMLElement | null = null
+let corrToken = 0
 const TAG_TEXT: Record<string, string> = {
   fixed_position: '题位固定', high_points: '高分值', difficulty_up: '难度上升',
 }
 const occ = computed(() => props.occurrence)
 watch(() => props.occurrence?.question_id, () => {
   shownQuestionId.value = null
+  returnTarget = null
+  corrToken++
+  corrTier.value = null
+  corrState.value = 'idle'
+  corrItems.value = []
 })
 const shownQuestionId = ref<number | null>(null)
 const shownTitle = ref('')
@@ -49,7 +58,7 @@ const sharedPosition = computed(() => {
   const position = occurrences[0]?.position
   return position && occurrences.every(item => item.position === position) ? position : null
 })
-const inBasket = computed(() => shownQid.value != null && assembly.draft.basket_ids.includes(shownQid.value))
+const inBasket = computed(() => shownQid.value != null && isInBasket(shownQid.value))
 const backToReference = computed(() => shownQuestionId.value != null)
 const sameCounts = computed(() => props.row?.same_type_counts ?? null)
 const sameOrdinary = computed(() => sameItems.value.filter(item => item.kind === 'ordinary'))
@@ -57,8 +66,8 @@ const sameEntrance = computed(() => sameItems.value.filter(item => item.kind ===
 
 async function loadDetail() {
   const id = shownQid.value
-  if (id == null) { detail.value = null; detailState.value = 'idle'; return }
   const my = ++token
+  if (id == null) { detail.value = null; detailState.value = 'idle'; return }
   detailState.value = 'loading'
   try {
     const value = await questionBankApi.getQuestion(id)
@@ -68,8 +77,8 @@ async function loadDetail() {
 let sameToken = 0
 async function loadSame() {
   const id = props.occurrence?.question_id
-  if (id == null || props.row?.kind !== 'type') { sameItems.value = []; sameState.value = 'idle'; return }
   const my = ++sameToken
+  if (id == null || props.row?.kind !== 'type') { sameItems.value = []; sameState.value = 'idle'; return }
   sameState.value = 'loading'
   try {
     const result = await questionBankApi.entranceSameType(id)
@@ -81,7 +90,7 @@ async function loadSame() {
   } catch { if (my === sameToken) sameState.value = 'error' }
 }
 watch(shownQid, () => { void loadDetail() }, { immediate: true })
-watch(() => props.occurrence?.question_id, () => { corrTier.value = null; corrItems.value = []; void loadSame() }, { immediate: true })
+watch(() => props.occurrence?.question_id, () => { void loadSame() }, { immediate: true })
 
 function relationText(item: EntranceSameTypeItem): string {
   if (item.relation === '待核对' || item.difficulty_gap == null) return '难度待核对'
@@ -106,45 +115,63 @@ function sectionClass(volumeId: string): string {
   const order = volumeOrder.value.get(volumeId)
   return props.selectedOrder != null && order != null && order <= props.selectedOrder ? 'is-learned' : 'is-unlearned'
 }
-function choose(occurrence: EntranceTypeOccurrence) { emit('select', occurrence) }
-async function toggleBasket() {
-  if (shownQid.value == null) return
-  if (assembly.loadState === 'idle') await assembly.load()
-  if (inBasket.value) await assembly.removeQuestion(shownQid.value)
-  else await assembly.addQuestions([shownQid.value])
+function choose(occurrence: EntranceTypeOccurrence) {
+  if (occurrence.question_id === occ.value?.question_id) shownQuestionId.value = null
+  emit('select', occurrence)
 }
-function showSame(item: EntranceSameTypeItem) {
-  shownQuestionId.value = item.question_id
+
+function openRelated(id: number, event: Event) {
+  returnTarget = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  shownQuestionId.value = id
+  void nextTick(() => {
+    const pane = detailPane.value
+    pane?.closest('.entrance-profile__detail')?.scrollTo({ top: 0 })
+    pane?.querySelector<HTMLButtonElement>('.entrance-detail__intro .entrance-detail__line button')?.focus()
+  })
+}
+
+function returnToReference() {
+  shownQuestionId.value = null
+  void nextTick(() => {
+    returnTarget?.focus()
+    returnTarget = null
+  })
+}
+
+function showSame(item: EntranceSameTypeItem, event: Event) {
+  openRelated(item.question_id, event)
   shownTitle.value = `同型题 · ${item.paper_title} 第 ${item.question_number} 题 · ${relationText(item)}`
 }
-function showCorrespondent(item: EntranceCorrespondenceItem) {
-  shownQuestionId.value = item.question_id
+function showCorrespondent(item: EntranceCorrespondenceItem, event: Event) {
+  openRelated(item.question_id, event)
   shownTitle.value = `相近题 · ${item.paper_title} 第 ${item.question_number} 题`
 }
 async function loadCorrespondence(tier: 'A' | 'B') {
   const id = occ.value?.question_id
   if (id == null) return
+  const request = ++corrToken
   corrTier.value = tier
   corrState.value = 'loading'
   try {
     const result = await questionBankApi.entranceCorrespondence(id, tier)
+    if (request !== corrToken) return
     corrItems.value = result.items
     corrState.value = 'ready'
-  } catch { corrState.value = 'error' }
+  } catch { if (request === corrToken) corrState.value = 'error' }
 }
 function displayName(name: string): string {
   return name.replace(/^\s*[\d☆]+(?:[.．]\d+)*[、.．]?\s*/, '').replace(/^题型[·：:]\s*/, '')
 }
 </script>
 <template>
-  <aside v-if="row" class="entrance-detail" aria-live="polite">
+  <aside v-if="row" ref="detailPane" class="entrance-detail" aria-live="polite">
     <header class="entrance-detail__intro">
       <h2>{{ displayName(row.name) }}</h2>
       <div v-if="row.type_pending || row.tags.length" class="entrance-detail__tags">
         <span v-if="row.type_pending" class="entrance-tag is-gone">题型待归类</span>
         <span v-for="tag in row.tags" :key="tag" class="entrance-tag" :class="{ 'is-hot': tag === 'all_years' || tag === 'high_points', 'is-new': tag === 'new_in_newest', 'is-gone': tag === 'absent_in_newest' }">{{ tagLabel(tag) }}</span>
       </div>
-      <div v-if="row.occurrences.length > 1" class="entrance-detail__occ" role="group" aria-label="参照题位">
+      <div v-if="row.occurrences.length > 1" class="entrance-detail__occ" role="group" aria-label="参照题位" @keydown="moveChoice($event, 'horizontal')">
         <span v-if="sharedPosition" class="entrance-detail__meta">{{ sharedPosition }}</span>
         <AppButton v-for="o in row.occurrences" :key="`${o.paper_id}:${o.question_id}`" variant="secondary" size="small"
           :class="{ 'is-selected': occ?.question_id === o.question_id }" :aria-pressed="occ?.question_id === o.question_id"
@@ -155,7 +182,7 @@ function displayName(name: string): string {
       <p v-else-if="!backToReference && occ" class="entrance-detail__meta">{{ occ.year }} · {{ occ.position }}</p>
       <div v-if="backToReference" class="entrance-detail__line">
         <h3>{{ shownTitle }}</h3>
-        <AppButton variant="ghost" size="small" @click="shownQuestionId = null">回到参照题</AppButton>
+        <AppButton variant="ghost" size="small" @click="returnToReference">回到参照题</AppButton>
       </div>
     </header>
     <StatePanel v-if="detailState === 'loading'" kind="loading" title="正在读取题目" compact />
@@ -163,7 +190,7 @@ function displayName(name: string): string {
     <QuestionContentRenderer v-else-if="detail" :blocks="detail.rich_content.question_blocks" :fallback="detail.question_text" />
     <div v-if="shownQid != null" class="entrance-detail__actions">
       <QuestionAnswerPreview v-if="detailState === 'ready' && detail" size="default" :title="`第 ${detail.question_number || detail.id} 题`" :question="detail" />
-      <QuestionBasketButton variant="secondary" :pressed="inBasket" @click="toggleBasket" />
+      <QuestionBasketButton variant="secondary" :pressed="inBasket" @click="toggleBasket(shownQid)" />
     </div>
     <section v-if="!backToReference && cell && (cell.sections.length || row.home_volume_id)" class="entrance-detail__section">
       <header class="entrance-detail__line">
@@ -174,7 +201,7 @@ function displayName(name: string): string {
         <span v-for="s in cell.sections" :key="s.key" class="entrance-state" :class="sectionClass(s.volume_id)">{{ s.name }}<template v-if="s.volume_id">（{{ volumeLabel(s.volume_id) }}）</template></span>
       </p>
     </section>
-    <section v-if="!backToReference" class="entrance-detail__section">
+    <section v-show="!backToReference" class="entrance-detail__section">
       <header class="entrance-detail__line">
         <h3>同型练习题</h3>
         <AppHelpTooltip v-if="row.kind === 'type'" label="同型题难度比较">
@@ -184,7 +211,7 @@ function displayName(name: string): string {
       </header>
       <p v-if="row.kind === 'knowledge'" class="entrance-detail__meta">题型待归类，暂无同型题。</p>
       <template v-else>
-        <div class="app-segmented entrance-detail__tabs" role="group" aria-label="同型题来源">
+        <div class="app-segmented entrance-detail__tabs" role="group" aria-label="同型题来源" @keydown="moveChoice($event, 'horizontal')">
           <button type="button" :aria-pressed="sameTab === 'ordinary'" @click="sameTab = 'ordinary'">普通试卷 {{ sameCounts?.ordinary ?? 0 }}</button>
           <button type="button" :aria-pressed="sameTab === 'entrance'" @click="sameTab = 'entrance'">其他中考卷 {{ sameCounts?.entrance ?? 0 }}</button>
         </div>
@@ -192,7 +219,7 @@ function displayName(name: string): string {
         <StatePanel v-else-if="sameState === 'error'" kind="error" title="同型题读取失败" retry-label="重试" compact @retry="loadSame" />
         <ul v-else class="entrance-detail__list">
           <li v-for="item in (sameTab === 'ordinary' ? sameOrdinary : sameEntrance)" :key="item.question_id">
-            <button class="app-text-action" type="button" @click="showSame(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small v-if="item.difficulty != null">（难度 {{ item.difficulty }}）</small></button>
+            <button class="app-text-action" type="button" @click="showSame(item, $event)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small v-if="item.difficulty != null">（难度 {{ item.difficulty }}）</small></button>
             <span class="entrance-detail__rel" :class="relationClass(item)">{{ relationText(item) }}</span>
           </li>
         </ul>
@@ -200,16 +227,16 @@ function displayName(name: string): string {
       </template>
       <details class="entrance-detail__corr">
         <summary><ChevronDown :size="14" aria-hidden="true" />外地中考相近题</summary>
-        <div class="entrance-detail__actions" role="group" aria-label="相近题档位">
+        <div class="entrance-detail__actions" role="group" aria-label="相近题档位" @keydown="moveChoice($event, 'horizontal')">
           <AppButton v-for="tier in (['A', 'B'] as const)" :key="tier" variant="secondary" size="small"
             :class="{ 'is-selected': corrTier === tier }" :aria-pressed="corrTier === tier"
             @click="loadCorrespondence(tier)">{{ tier === 'A' ? 'A 同位同考' : 'B 同考点' }}</AppButton>
         </div>
         <StatePanel v-if="corrState === 'loading'" kind="loading" title="正在读取相近题" compact />
-        <StatePanel v-else-if="corrState === 'error'" kind="error" title="相近题读取失败" compact />
+        <StatePanel v-else-if="corrState === 'error'" kind="error" title="相近题读取失败" retry-label="重试" compact @retry="corrTier && loadCorrespondence(corrTier)" />
         <ul v-else-if="corrTier && corrItems.length" class="entrance-detail__list entrance-detail__list--correspondence">
           <li v-for="item in corrItems" :key="item.question_id">
-            <button class="app-text-action" type="button" @click="showCorrespondent(item)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small>（{{ item.region }} · {{ item.year }}）</small></button>
+            <button class="app-text-action" type="button" @click="showCorrespondent(item, $event)">{{ item.paper_title }} · 第 {{ item.question_number }} 题<small>（{{ item.region }} · {{ item.year }}）</small></button>
             <small class="entrance-detail__meta">{{ item.reason }}</small>
           </li>
         </ul>

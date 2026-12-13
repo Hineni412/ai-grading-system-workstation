@@ -37,18 +37,10 @@
   border-block-end: var(--border-width) solid var(--color-border-default);
 }
 
-.review-deep-workspace__header button {
-  min-height: var(--control-height-default);
-  padding-inline: var(--space-3);
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-surface);
-  color: var(--color-text-primary);
-  cursor: pointer;
-}
-
 .review-deep-workspace__identity {
   min-width: 0;
+  max-width: 22rem;
+  overflow-wrap: anywhere;
 }
 
 .review-deep-workspace__student-nav {
@@ -130,9 +122,9 @@
   white-space: nowrap;
 }
 
-.review-deep-workspace__panel-toggle[aria-pressed="true"] {
+.review-deep-workspace__panel-toggle[aria-expanded="true"] {
   border-color: var(--color-accent);
-  background: var(--color-bg-selected);
+  background: var(--color-accent-subtle);
   color: var(--color-accent);
 }
 

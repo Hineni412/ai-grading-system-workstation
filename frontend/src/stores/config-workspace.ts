@@ -35,7 +35,8 @@ import { useConfirm } from '../composables/useConfirm'
 export type ExamAnalysisPreview = Awaited<ReturnType<typeof fetchConfigGenerationPreview>>
 
 export function authorizeExamLinks(request: ConfigGenerationRequest, preview: ExamAnalysisPreview, retryLinks: boolean): void {
-  const { duplicate_reanalysis_question_ids: duplicateIds, ...chapterPlan } = preview
+  const { duplicate_reanalysis_question_ids: duplicateIds, example_review_request_limit: reviewLimit, ...chapterPlan } = preview
+  request.example_review_request_limit = reviewLimit
   const plan = chapterPlan.link_plan
   request.reanalyze_duplicate_ids = duplicateIds
   if (chapterPlan.planned_requests) request.chapter_type_authorization = { ...chapterPlan, confirmed: true, request_limit: chapterPlan.planned_requests }
@@ -46,9 +47,16 @@ export function duplicateReanalysisNote(ids: string[], attempts: number): string
   return ids.length ? `已确认同题但旧评分资料不可复用，共 ${ids.length} 题（${ids.join('、')}）。这些题将按本卷材料分析，最多 ${ids.length * attempts} 次请求，计入本次首次分析上限。` : ''
 }
 
+export const examScoreNote = '默认在本机配满 100 分，整题、小问和步骤都用整数。原卷标分完整时按比例分配，其余按已标分值和作答任务分配。'
+
+export function exampleReviewNote(plan: ExamAnalysisPreview): string {
+  const limit = plan.example_review_request_limit
+  return limit ? `无参考答案的解答题会自动附上匹配的题库范例和解答，合批比对，最多增加 ${limit} 次请求。没有范例就跳过，比对失败沿用首轮结果，不重试。` : ''
+}
+
 export function originalScoreOption(request: ConfigGenerationRequest) {
   return {
-    label: '按原卷标分赋分。能对应到整题、小问或步骤的分值沿用原分，其余由模型分配。',
+    label: '按原卷标分赋分。保留原卷分值，标分完整时沿用原卷满分。缺少的分值最多请求模型 1 次。',
     checked: false,
     onChange: (checked: boolean) => { request.use_printed_scores = checked },
   }
@@ -70,13 +78,13 @@ export async function confirmExamAnalysis(
     label: `补关联和查六册词表时，超时后每批最多重试 2 次。含重试上限分别为 ${plan.request_limit * 3} 和 ${plan.classification_request_limit * 3} 次。超时请求也可能计费。`,
     checked: true, onChange: (checked) => { retryTimeouts = checked },
   })
-  const scoreScope = allocateScores ? '评分点默认由模型配分，最多请求 1 次。' : ''
+  const scoreScope = exampleReviewNote(preview) + (allocateScores ? examScoreNote : '')
   if (!await confirm({
     title: `确认${label}？`, confirmLabel: label,
     message: `${redoScope}${duplicateReanalysisNote(preview.duplicate_reanalysis_question_ids, 3)}本次共 ${plan.question_count} 道题，首次分析最多 ${preview.analysis_request_estimate} 次请求。每次超时后最多再试 2 次，含重试最多 ${preview.analysis_request_estimate * 3} 次。超时请求也可能计费。${stages}${chapterTypeCostNote(preview)}${scoreScope}按实际请求计费。`,
     options,
   })) return false
-  if (allocateScores) request.score_allocation_request_limit = 1
+  if (allocateScores) request.score_allocation_request_limit = request.use_printed_scores ? 1 : 0
   request.retry_analysis_timeouts = true
   authorizeExamLinks(request, preview, retryTimeouts)
   return true

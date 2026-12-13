@@ -115,7 +115,9 @@ export function reportPipelineOutcome(result: JobResponse['result']): string {
     notes.push(`${causes.failed_questions} 道题的错因整理未完成`)
   }
   if (auxiliary.length) notes.push(`附带资料保存失败：${auxiliary.join('、')}`)
-  if (themes.status === 'failed') notes.push('错法主题归类未完成')
+  if (typeof themes.pending === 'number' && themes.pending > 0) {
+    notes.push(`还有 ${themes.pending} 组教学错因待归类，保留原有结果`)
+  } else if (themes.status === 'failed') notes.push('错法主题归类未完成')
   if (typeof personal.failed === 'number' && personal.failed > 0) {
     notes.push(`${personal.failed} 人的个人报告未完成生成`)
   }

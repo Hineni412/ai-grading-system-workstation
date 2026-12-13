@@ -44,25 +44,34 @@ async function loadPlayerAssets(sessionId: number): Promise<void> {
 </script>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import StatePanel from '../design-system/StatePanel.vue'
 
 const props = defineProps<{
   sessionId: number; deck: ClassroomDeck
 } & LessonPlayerOptions>()
 const host = ref<HTMLElement | null>(null)
 const loadError = ref('')
+const loading = ref(false)
 let controller: LessonPlayerController | null = null
 let generation = 0
 
 async function mount() {
   const current = ++generation
+  loading.value = true
   loadError.value = ''
   destroy()
   try {
     await loadPlayerAssets(props.sessionId)
-    if (current !== generation || !host.value || !window.LessonPlayer) return
+    if (current !== generation || !host.value) return
+    if (!window.LessonPlayer) {
+      playerAssetsPromise = null
+      throw new Error('未加载课堂播放器')
+    }
     controller = window.LessonPlayer.mount(host.value, props.deck, { mode: props.mode })
   } catch {
     if (current === generation) loadError.value = '课堂播放器加载失败。'
+  } finally {
+    if (current === generation) loading.value = false
   }
 }
 function destroy() { controller?.destroy(); controller = null }
@@ -72,6 +81,7 @@ onBeforeUnmount(() => { generation++; destroy() })
 </script>
 
 <template>
-  <div v-if="loadError" role="alert">{{ loadError }} <button type="button" @click="mount">重试</button></div>
+  <StatePanel v-if="loadError" compact kind="error" :title="loadError" retry-label="重试" @retry="mount" />
+  <StatePanel v-else-if="loading" compact kind="loading" title="正在加载课堂播放器" />
   <div ref="host" class="lesson-player-host" />
 </template>

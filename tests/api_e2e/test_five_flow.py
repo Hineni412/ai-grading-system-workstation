@@ -16,6 +16,7 @@ from backend.jobs.store import JobStore
 def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     api_e2e,
     monkeypatch,
+    tmp_path,
 ) -> None:
     from io import BytesIO
     from random import Random
@@ -29,6 +30,35 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     from question_bank.services.source_question_link_service import SourceQuestionLinkService
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
     from tests.api_e2e.harness import SyntheticOCR, settle_semester_mastery
+    from backend.scan_grading.scan_identity import (
+        RosterEntry, assign_identities, build_vocabulary, extract_paper_evidence,
+    )
+
+    # With identical names only the class can disambiguate the owner. The
+    # recognizer sees two printed labels and a separate handwritten class digit.
+    class SeparateFields(SyntheticOCR):
+        def __call__(self, image):
+            return [([[x, 50], [x+50, 50], [x+50, 70], [x, 70]], label, .99)
+                    for x, label in ((70, "班级"), (370, "姓名"))], 0.
+
+        def line_probabilities(self, image, columns, *, detect=True):
+            lines = super().line_probabilities(image, columns, detect=detect)
+            if list(columns) == [0] and image.min() < 128:
+                return [("3", .99, lines[0][-1])]
+            return lines
+
+    roster = [RosterEntry(i, "Synthetic Student A", str(i)) for i in (3, 4)]
+    page = Image.new("RGB", (800, 1000), "#ccc")
+    ImageDraw.Draw(page).text((710, 52), "3", fill="black")  # Seat number, outside the identity fields.
+    fields = {"x": 0, "y": 0, "w": 600, "h": 120}
+    for expected in (None, 3):
+        if expected:
+            ImageDraw.Draw(page).text((160, 52), "3", fill="black")
+        evidence = extract_paper_evidence(page, fields, roster, build_vocabulary(roster),
+                                          key="sheet", file_key="file", ocr=SeparateFields())
+        owner, = assign_identities([evidence], roster)
+        assert owner.student_id == expected
+        assert owner.status == ("review" if expected is None else "auto")
 
     monkeypatch.setattr(SyntheticOCR, "name_prefix", "班级：姓名：")
     volume = "bnu24-math-g8-lower"
@@ -246,6 +276,26 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     assert all(response.status_code == 200 and response.headers["content-type"].startswith("image/")
                for response in originals)
     data_root = api_e2e.paths.data_root
+    # 即使共享页面仍在磁盘上，清理开始后也不能再从原链接读取。
+    from backend.files.session_originals import receipt_path
+    receipt = receipt_path(data_root, session_id)
+    saved_receipt = receipt.read_bytes() if receipt.is_file() else None
+    try:
+        for state in ("scans_released", "clearing", "cleared"):
+            receipt.write_text(json.dumps({
+                "version": 1, "session_id": session_id, "state": state, "deleted_files": 1,
+                "freed_bytes": {"scans": 1, "pages": 0, "annotations": 0},
+            }), encoding="utf-8")
+            available = state == "scans_released"
+            media = api_e2e.client.get(items_url).json()["items"][0]["media"]
+            assert media["originals_available"] is available
+            codes = [api_e2e.client.get(first["media"][key]).status_code for key in media_keys]
+            assert codes == ([200, 200, 200] if available else [404, 404, 410])
+    finally:
+        if saved_receipt is None:
+            receipt.unlink(missing_ok=True)
+        else:
+            receipt.write_bytes(saved_receipt)
     old_root = Path(data_root.anchor) / "TEST-previous-installation" / "user_data"
     scan_snapshot = api_e2e.paths.templates_dir / f"session_{session_id}" / "scan_analysis_latest.json"
     saved_snapshot = scan_snapshot.read_bytes()
@@ -575,7 +625,26 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     corrected_path.write_text(json.dumps(revised_rubric), encoding="utf-8")
     db.sessions.update_grading_session_config(
         session_id, rubric_path=str(corrected_path), answer_key_path=config["answer_key_path"])
-    assert settle_semester_mastery(worker) == {"published_semesters": 1, "reused_fits": 0}
+    # A report status can land between classification and the pinned read.
+    # The same job must publish the corrected denominator from a fresh read.
+    from backend.class_analysis import ClassAnalysisStateStore
+    from integration import semester_mastery_updates
+
+    original_revision = semester_mastery_updates.source_revision
+    classifications = []
+
+    def finish_report(service, volume_id=None):
+        if volume_id == volume and not classifications:
+            ClassAnalysisStateStore(api_e2e.paths.reports_dir).save(session_id, generated_at="2026-11-03T00:00:00Z")
+        revision = original_revision(service, volume_id)
+        if volume_id == volume:
+            classifications.append(json.loads(revision)[0] == "unclassified")
+        return revision
+
+    with monkeypatch.context() as reporting:
+        reporting.setattr(semester_mastery_updates, "source_revision", finish_report)
+        assert settle_semester_mastery(worker) == {"published_semesters": 1, "reused_fits": 0}
+    assert classifications == [True, False]
     revised_revision = worker.store.publication_identity(volume)[0]
     assert worker.store.read_model_observations(volume, revised_revision) != before_observations
     assert worker.store.read_personal_portrait(volume, session_id) is not None
@@ -586,6 +655,39 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     unlinked_revision = worker.store.publication_identity(volume)[0]
     remaining = worker.store.read_model_observations(volume, unlinked_revision)
     assert remaining and {row["session"] for row in remaining} == {later}
+    _check_diagnosis_after_replacement(api_e2e.paths, tmp_path)
+
+
+def _check_diagnosis_after_replacement(paths, tmp_path):
+    """A restored class must never see another class's cached student names."""
+    import sqlite3
+    from contextlib import closing
+    from integration.data_generation import data_versions, suspend_generation_connections
+    from integration.diagnosis_profile_service import DiagnosisProfileService
+
+    current, alternate = tmp_path / "a.db", tmp_path / "b.db"
+    with closing(sqlite3.connect(paths.db_path)) as source:
+        for path, name in ((current, "TEST First"), (alternate, "TEST Second")):
+            with closing(sqlite3.connect(path)) as copy:
+                source.backup(copy)
+                copy.execute("PRAGMA journal_mode=DELETE").fetchone()
+                copy.execute("UPDATE students SET name=? WHERE student_code='SYN-001'", (name,))
+                copy.commit()
+
+    def read_name():
+        service = DiagnosisProfileService(current, paths.qb_db_path, data_root=paths.data_root)
+        try:
+            profile = service.build_tag_profiles(scope={"mode": "all"}, exam_scope={"mode": "cross_exam"})
+            return next(s["student_name"] for s in profile["students"] if s["student_code"] == "SYN-001")
+        finally:
+            service.db.close()
+
+    assert read_name() == "TEST First"
+    versions = data_versions(current)
+    with suspend_generation_connections(current):
+        alternate.replace(current)
+    assert versions is not None and data_versions(current) == versions
+    assert read_name() == "TEST Second"
 
 
 
@@ -1141,6 +1243,7 @@ def test_restart_marks_inflight_jobs_failed_and_preserves_terminal(
     succeeded = store.create_job("report_export", {"session_id": 1})
     assert store.mark_running(running.id) is True
     store.finish(succeeded.id, "succeeded", result={"session_id": 1})
+    assert store.get_jobs([running.id, succeeded.id])[running.id].status == "running"
 
     restarted = JobManager(
         JobStore(store.db_path),
@@ -1155,6 +1258,9 @@ def test_restart_marks_inflight_jobs_failed_and_preserves_terminal(
             queued_response = client.get(f"/api/jobs/{queued.id}")
             running_response = client.get(f"/api/jobs/{running.id}")
             succeeded_response = client.get(f"/api/jobs/{succeeded.id}")
+            batch = client.post("/api/jobs/status-batch", json={
+                "ids": [succeeded.id, running.id, succeeded.id, queued.id, 999999],
+            })
 
         assert queued_response.status_code == 200
         assert running_response.status_code == 200
@@ -1162,6 +1268,13 @@ def test_restart_marks_inflight_jobs_failed_and_preserves_terminal(
         assert queued_response.json()["status"] == "failed"
         assert running_response.json()["status"] == "failed"
         assert succeeded_response.json()["status"] == "succeeded"
+        assert batch.status_code == 200
+        assert batch.json()["items"] == [
+            {"id": succeeded.id, "found": True, "job": succeeded_response.json()},
+            {"id": running.id, "found": True, "job": running_response.json()},
+            {"id": queued.id, "found": True, "job": queued_response.json()},
+            {"id": 999999, "found": False, "job": None},
+        ]
 
         stored_running = restarted.get(running.id)
         assert stored_running is not None
@@ -1178,10 +1291,18 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
 ) -> None:
     from io import BytesIO
     import json
+    import sqlite3
     from openpyxl import Workbook
     from backend.repositories.students import StudentRecord
 
     client = api_e2e.client
+    # A duplicate in a later batch must leave both the roster and its
+    # revision intact before student matching and final-score import.
+    original = api_e2e.db.students.student_roster_snapshot()
+    extra = [StudentRecord(f"TEST-{i:04d}", "Synthetic Student") for i in range(10)]
+    with pytest.raises(sqlite3.IntegrityError):
+        api_e2e.db.students.upsert_students_if_revision([*extra, extra[0]], expected_revision=original[1])
+    assert api_e2e.db.students.student_roster_snapshot() == original
     # A third student is needed for the three combined-score cases
     # (full, zero and intermediate); put the roster into class 1 so the
     # workbook title's 「1班」 hint participates in matching.

@@ -9,6 +9,7 @@ from typing import Any
 
 from PIL import Image
 
+from backend.document_parsing.calculation_section import calculation_decimals, calculation_sections
 from backend.media.annotation_renderer import AnnotationCoverageError, render_annotated_page, render_annotated_paper
 from backend.answer_regions.answer_region_geometry import answer_regions_with_template_source_sizes
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
@@ -453,6 +454,11 @@ def detect_printed_question_anchors(
             lines = read_ocr_lines(image_array, page=page, ocr_engine=ocr_engine)
         except Exception:
             continue
+        if calculation_sections([line["text"] for line in sorted(lines, key=lambda row: (row["y"], row["x"]))
+                                 if line["confidence"] >= .55]):
+            # The following printed 1 can belong to Q2. Use the teacher's
+            # confirmed regions for every parent instead of mixing both systems.
+            return {}
         for candidate in printed_question_candidates(lines, expected_parents):
             candidates.setdefault(candidate["question_id"], []).append(
                 {key: value for key, value in candidate.items() if key != "question_id"}
@@ -509,9 +515,11 @@ def printed_question_candidates(
 ) -> list[dict[str, Any]]:
     """Keep every plausible printed number; callers choose their own anchors."""
     candidates = []
-    for line in lines:
+    ordered = sorted(lines, key=lambda row: (row["y"], row["x"]))
+    decimals = calculation_decimals([row["text"] for row in ordered])
+    for i, line in enumerate(ordered):
         match = _PRINTED_QUESTION_NUMBER.match(line["text"])
-        if match is None or not line["confidence"] >= 0.55:
+        if match is None or i in decimals or not line["confidence"] >= 0.55:
             continue
         question_id = f"Q{int(match.group(1))}"
         if question_id in expected_parents:

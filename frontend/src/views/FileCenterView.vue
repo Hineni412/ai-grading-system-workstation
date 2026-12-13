@@ -38,6 +38,7 @@ const props = withDefaults(defineProps<{
   variant: 'page',
 })
 
+const emit = defineEmits<{ navigate: [] }>()
 const isPopover = computed(() => props.variant === 'popover')
 const chromeless = computed(() => props.embedded || isPopover.value)
 
@@ -51,6 +52,12 @@ const jobStore = useJobStore()
 const resultsStore = useResultsCenterStore()
 const actionMessage = ref('')
 const actionError = ref('')
+const excelError = ref('')
+const personalError = ref('')
+const excelSubmitting = ref(false)
+const openingPersonal = ref(false)
+const importing = computed(() => sessionStore.currentSession?.kind === 'zhixue_import')
+const downloading = ref(new Set<number>())
 const confirmingReportDeletion = ref(false)
 const originalsAvailable = computed(() => fileCenter.reportContext?.originals_available ?? true)
 const excelSettingsOpen = ref(false)
@@ -64,23 +71,36 @@ const personalExportOpen = ref(false)
 const personalStates = ref<PersonalReportState[]>([])
 const personalStatesReady = ref(false)
 let personalController: AbortController | null = null
-const personalSummary = computed(() => personalStatesReady.value
-  ? `本场：已生成 ${personalStates.value.filter(s => ['current', 'stale', 'old_prompt'].includes(s.status)).length} · 可更新 ${personalStates.value.filter(s => s.status === 'stale').length} · 未生成 ${personalStates.value.filter(s => s.status === 'missing' && !s.read_error).length} · 不可生成 ${personalStates.value.filter(s => s.status === 'unavailable').length} · 暂无法读取 ${personalStates.value.filter(s => s.status === 'missing' && s.read_error).length}（人）`
-  : '正在读取个人报告状态…')
+const personalSummary = computed(() => {
+  if (importing.value) return '导入的考试不生成个人报告。'
+  if (!personalStatesReady.value) return personalError.value ? '' : '正在读取个人报告状态…'
+  const reports = personalStates.value
+  const saved = reports.filter(s => ['current', 'stale', 'old_prompt'].includes(s.status)).length
+  const stale = reports.filter(s => s.status === 'stale').length
+  const missing = reports.filter(s => s.status === 'missing' && !s.read_error).length
+  const unavailable = reports.filter(s => s.status === 'unavailable').length
+  const failed = reports.filter(s => s.status === 'missing' && s.read_error).length
+  return [
+    saved && `已生成 ${saved} 人${stale ? `（其中 ${stale} 人可更新）` : ''}`,
+    missing && `未生成 ${missing} 人`, unavailable && `不可生成 ${unavailable} 人`,
+    failed && `暂无法读取 ${failed} 人`,
+  ].filter(Boolean).join(' · ')
+})
 const personalExamOptions = computed(() => sessionStore.sessions.filter(s => !s.is_deleted &&
   (sessionStore.currentSession?.curriculum_volume_id ? s.curriculum_volume_id === sessionStore.currentSession.curriculum_volume_id : s.id === sessionStore.selectedSessionId)))
 async function refreshPersonal() {
   personalController?.abort()
+  personalError.value = ''
   const sid = sessionStore.selectedSessionId
-  if (sid === null) return
+  if (sid === null || importing.value) return
   const next = new AbortController()
   personalController = next
   try {
     const value = await personalReportsApi.states(sid, next.signal)
     if (!next.signal.aborted) { personalStates.value = value; personalStatesReady.value = true }
-  } catch { if (!next.signal.aborted) actionError.value = '个人报告状态暂时无法读取，请重新加载。' }
+  } catch { if (!next.signal.aborted) personalError.value = '个人报告状态暂时无法读取。' }
 }
-watch(() => sessionStore.selectedSessionId, () => {
+watch([() => sessionStore.selectedSessionId, importing], () => {
   personalStatesReady.value = false; personalStates.value = []; personalExportOpen.value = false; void refreshPersonal()
 }, {immediate: true})
 watch(() => resultsStore.updatedAt, () => { void refreshPersonal() })
@@ -105,9 +125,13 @@ function exportedPersonal() {
 }
 async function openPersonalExport() {
   const sid = sessionStore.selectedSessionId
-  if (sid === null) return
-  await resultsStore.ensure(sid)
-  if (sessionStore.selectedSessionId !== sid) return
+  if (sid === null || openingPersonal.value) return
+  actionError.value = ''
+  actionMessage.value = ''
+  openingPersonal.value = true
+  try { await resultsStore.ensure(sid) }
+  finally { openingPersonal.value = false }
+  if (unmounting || sessionStore.selectedSessionId !== sid) return
   if (!resultsStore.results || resultsStore.sessionId !== sid || resultsStore.state === 'error' || resultsStore.state === 'stale-error') {
     actionError.value = resultsStore.errorMessage || '学生名单暂时无法读取，请重新加载。'
     return
@@ -150,7 +174,8 @@ const automaticHiddenStudentIds = computed(() => {
 const previewHiddenStudentIds = computed(() => {
   const hidden = new Set(automaticHiddenStudentIds.value)
   if (manualHideEnabled.value) {
-    for (const studentId of manualHiddenStudentIds.value) hidden.add(studentId)
+    const eligible = new Set(eligibleExcelStudents.value.map(s => s.student_id))
+    for (const studentId of manualHiddenStudentIds.value) if (eligible.has(studentId)) hidden.add(studentId)
   }
   return hidden
 })
@@ -168,7 +193,7 @@ const reportDefinitions: Array<{
 }> = [
   {
     type: 'score_excel',
-    kind: '表格',
+    kind: 'Excel',
     title: '成绩表',
     description: '用于汇总、复核和后续统计的 Excel 成绩文件。',
   },
@@ -180,7 +205,7 @@ const reportDefinitions: Array<{
   },
   {
     type: 'personal_analysis_html',
-    kind: 'AI 分析',
+    kind: 'HTML / ZIP',
     title: '学生个人分析报告',
     description: '在线查看个人报告；AI 部分由成绩中心「AI 整理」生成。导出复用已生成内容，不调用模型。',
   },
@@ -239,6 +264,8 @@ watch(
   (sessionId) => {
     actionMessage.value = ''
     actionError.value = ''
+    excelError.value = ''
+    excelSubmitting.value = false
     excelSettingsOpen.value = false
     manualHiddenStudentIds.value = []
     manualStudentSearch.value = emptyStudentSearch
@@ -275,8 +302,11 @@ function reportJobs(type: ReportType): ReportHistoryJob[] {
 
 async function generateReport(type: ReportType, forceRegenerate = false): Promise<void> {
   if (type === 'review_lesson_html') {
-    await router.push({ path: '/results', query: { tab: 'lesson', class: '',
-      ...(sessionStore.selectedSessionId === null ? {} : { session: String(sessionStore.selectedSessionId) }) } })
+    if (router.currentRoute.value.path !== '/results' || router.currentRoute.value.query.tab !== 'lesson') {
+      await router.push({ path: '/results', query: { tab: 'lesson', class: '',
+        ...(sessionStore.selectedSessionId === null ? {} : { session: String(sessionStore.selectedSessionId) }) } })
+    }
+    if (router.currentRoute.value.query.tab === 'lesson') emit('navigate')
     return
   }
   if (type === 'score_excel') {
@@ -296,16 +326,22 @@ async function generateReport(type: ReportType, forceRegenerate = false): Promis
     if (sessionStore.selectedSessionId !== sessionId) return
     await fileCenter.load(sessionId)
     if (sessionStore.selectedSessionId !== sessionId) return
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      actionError.value = job.status === 'failed' ? '文件生成失败，请核对任务中心的失败原因。' : '文件生成已取消。'
+      return
+    }
     actionMessage.value = job.status === 'succeeded'
       ? '已有可下载文件。'
       : `${reportTypeLabel(type)}已加入生成队列。`
   } catch {
     if (sessionStore.selectedSessionId !== sessionId) return
-    actionError.value = '文件生成请求未能提交，请刷新登记簿后重试。'
+    actionError.value = '未能确认生成结果。请先核对任务中心，再决定是否重试。'
   }
 }
 
 function openExcelSettings(forceRegenerate = false): void {
+  excelError.value = ''
+  actionMessage.value = ''
   excelForceRegenerate.value = forceRegenerate
   excelSettingsOpen.value = true
   actionError.value = ''
@@ -319,7 +355,9 @@ function closeExcelSettings(): void {
 
 async function submitConfiguredScoreExcel(): Promise<void> {
   const sessionId = sessionStore.selectedSessionId
-  if (sessionId === null) return
+  if (sessionId === null || excelSubmitting.value) return
+  excelError.value = ''
+  excelSubmitting.value = true
   const safeBottomN = Math.max(
     0,
     Math.min(100, Math.trunc(hideBottomN.value || 0)),
@@ -349,13 +387,19 @@ async function submitConfiguredScoreExcel(): Promise<void> {
     if (sessionStore.selectedSessionId !== sessionId) return
     await fileCenter.load(sessionId)
     if (sessionStore.selectedSessionId !== sessionId) return
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      excelError.value = job.status === 'failed' ? '成绩表生成失败，已保留当前设置。' : '成绩表生成已取消，已保留当前设置。'
+      return
+    }
     closeExcelSettings()
     actionMessage.value = job.status === 'succeeded'
       ? '已有相同设置的成绩表。'
       : '成绩表已按当前设置加入生成队列。'
   } catch {
     if (sessionStore.selectedSessionId !== sessionId) return
-    actionError.value = '成绩表生成请求未能提交，请核对设置后重试。'
+    excelError.value = '未能确认生成结果。当前设置已保留，请先核对任务中心再重试。'
+  } finally {
+    if (sessionStore.selectedSessionId === sessionId) excelSubmitting.value = false
   }
 }
 
@@ -364,6 +408,9 @@ function isRetainedReport(job: JobResponse): boolean {
 }
 
 async function download(job: JobResponse): Promise<void> {
+  if (downloading.value.has(job.id)) return
+  downloading.value.add(job.id)
+  const scope = sessionStore.selectedSessionId
   actionError.value = ''
   actionMessage.value = ''
   try {
@@ -376,6 +423,7 @@ async function download(job: JobResponse): Promise<void> {
     anchor.click()
     anchor.remove()
     URL.revokeObjectURL(url)
+    if (scope !== sessionStore.selectedSessionId) return
     actionMessage.value = isRetainedReport(job)
       ? `已开始下载：${downloaded.filename}。这份报告已留存在本机，之后可随时再次下载，不会重新产生费用。`
       : `已开始下载：${downloaded.filename}。本机副本随后删除，需要时请重新生成。`
@@ -388,7 +436,9 @@ async function download(job: JobResponse): Promise<void> {
       }
     }
   } catch {
-    actionError.value = '文件已失效或暂时无法下载，可以重新生成后再试。'
+    if (scope === sessionStore.selectedSessionId) actionError.value = '文件已失效或暂时无法下载，可以重新生成后再试。'
+  } finally {
+    downloading.value.delete(job.id)
   }
 }
 
@@ -490,6 +540,10 @@ defineExpose({ dialogOpen })
         />
         <FileReportLedger :originals-available="originalsAvailable" :personal-summary="personalSummary"
           v-else
+          :personal-error="personalError"
+          :opening-personal="openingPersonal"
+          :downloading="downloading"
+          @refresh-personal="refreshPersonal"
           :rows="reportRows"
           :history-open="historyOpen"
           :is-popover="isPopover"
@@ -515,7 +569,8 @@ defineExpose({ dialogOpen })
           :eligible-students="eligibleExcelStudents"
           :hidden-count="previewHiddenStudentIds.size"
           :visible-count="previewVisibleStudentCount"
-          :submitting="fileCenter.submittingKey === 'report:score_excel'"
+          :submitting="excelSubmitting || fileCenter.submittingKey === 'report:score_excel'"
+          :error="excelError"
           @close="closeExcelSettings"
           @submit="submitConfiguredScoreExcel"
         />

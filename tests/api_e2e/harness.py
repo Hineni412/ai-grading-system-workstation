@@ -967,6 +967,7 @@ def serve_browser_review() -> None:
 
     import path_manager
     import uvicorn
+    from backend.llm.diagnostics import JsonlDiagnosticJournal
     from tests.question_bank_support import _seed_question_bank, _seed_skill_browsing
 
     parser = argparse.ArgumentParser()
@@ -1021,7 +1022,15 @@ def serve_browser_review() -> None:
     try:
         app = create_app(path_manager=paths, performance_sink=sink)
         install_dependency_overrides(app, db=db, manager=manager, paths=paths)
-        with patch("backend.document_parsing.local_ocr.get_local_ocr", SyntheticOCR):
+        # The router can be imported before the harness redirects the log root.
+        # Bind reads explicitly to this run, including the prepared-browser path.
+        with (
+            patch("backend.document_parsing.local_ocr.get_local_ocr", SyntheticOCR),
+            patch(
+                "backend.api.routers.ai_diagnostics._JOURNAL",
+                JsonlDiagnosticJournal(sandbox / "logs" / "llm_diagnostics.jsonl"),
+            ),
+        ):
             if args.prepared:
                 app.state.job_manager = manager
                 uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)

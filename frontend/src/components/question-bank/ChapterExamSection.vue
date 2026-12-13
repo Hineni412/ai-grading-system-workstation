@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { moveChoice } from './question-navigation'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
@@ -415,7 +416,7 @@ function onTypicalKeydown(event: KeyboardEvent): void {
     <header class="cep-car-head">
       <h4 :id="`cep-typical-${section.id}`" class="cep-typical-title">典型题</h4>
       <span class="cep-car-count">{{ activeCard + 1 }} / {{ typicalCards.length }}</span>
-      <div v-if="typicalCards.length > 1" class="cep-car-dots" role="group" aria-label="选择典型题卡片">
+      <div v-if="typicalCards.length > 1" class="cep-car-dots" role="group" aria-label="选择典型题卡片" @keydown="moveChoice($event, 'horizontal')">
         <button
           v-for="(card, index) in typicalCards"
           :key="card.key"
@@ -454,7 +455,7 @@ function onTypicalKeydown(event: KeyboardEvent): void {
             </div>
           </div>
           <div class="cep-qcard-actions">
-            <div class="app-segmented cep-tier-tabs" role="group" :aria-label="`${skillName(card.row)}难度档`">
+            <div class="app-segmented cep-tier-tabs" role="group" :aria-label="`${skillName(card.row)}难度档`" @keydown="moveChoice($event, 'horizontal')">
               <button
                 v-for="(pick, index) in card.row.typical"
                 :key="pick.question_id"

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
+from pydantic import TypeAdapter
 
 from backend.api.app import ApiError
 from backend.api.dependencies import (
@@ -31,7 +32,7 @@ from backend.api.schemas.review import (
 from backend.api.schemas.review_rubric import ReviewRubricSectionResponse
 from backend.name_pinyin import student_name_initials, student_name_pinyin
 from backend.repositories.access import GradingRepositoryAccess
-from backend.review.manual_context import current_manual_context
+from backend.review.manual_context import current_manual_context, current_manual_snapshot
 from backend.review.rubric import (
     ReviewRubricConfigError,
     ReviewRubricQuestionConflictError,
@@ -41,6 +42,7 @@ from backend.review.service import (
     ReviewApplicationService,
     ReviewConfirmationInput,
     ReviewDetailNotFoundError,
+    ReviewItem,
     ReviewRevisionConflictError,
     ReviewValidationError,
 )
@@ -48,6 +50,7 @@ from backend.scan_grading.workspace import ScanGradingWorkspace
 from backend.files.session_originals import originals_state
 
 router = APIRouter(prefix="/api", tags=["review"])
+_REVIEW_LIST_JSON = TypeAdapter(ReviewItemListResponse)
 
 
 from backend.api.schemas.score_import import ImportDiagnosisConfirmation
@@ -127,7 +130,7 @@ def list_review_questions(
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
 ) -> ReviewQuestionListResponse:
     session = _require_session(db.sessions, session_id)
-    manual_context = current_manual_context(session_id, workspace)
+    manual_context = current_manual_snapshot(session_id, workspace)
     questions = review_service.list_questions(
         session_id,
         session,
@@ -161,26 +164,33 @@ def list_review_question_items(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     review_service: ReviewApplicationService = Depends(get_review_application_service),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
-) -> ReviewItemListResponse:
+) -> Response:
     session = _require_session(db.sessions, session_id)
-    manual_context = current_manual_context(session_id, workspace, read_only=student_id is not None)
-    review_items = review_service.list_items(
-        session_id,
-        session,
-        requested_question_id=question_id,
-        requested_student_id=student_id,
-        needs_review_only=needs_review_only,
-        scope=scope,
-        manual_context=manual_context,
-    )
-    items = [
-        _review_item_response(
-            item,
-            data_root=workspace.data_root or workspace.exams_root.parent,
+    manual_context = current_manual_snapshot(session_id, workspace, read_only=student_id is not None)
+    # A receipt belongs to the exam. Recheck it on every request, including
+    # cache hits, so clearing originals immediately disables the media links.
+    available = originals_state(
+        workspace.data_root or workspace.exams_root.parent, session_id
+    ) not in {"clearing", "cleared"}
+
+    def render() -> bytes:
+        review_items = review_service.list_items(
+            session_id,
+            session,
+            requested_question_id=question_id,
+            requested_student_id=student_id,
+            needs_review_only=needs_review_only,
+            scope=scope,
+            manual_context=manual_context,
         )
-        for item in review_items
-    ]
-    return ReviewItemListResponse(items=items, total=len(items))
+        items = [_review_item_response(item, originals_available=available) for item in review_items]
+        return _REVIEW_LIST_JSON.dump_json(ReviewItemListResponse(items=items, total=len(items)))
+
+    content = render() if student_id is not None else review_service.cached_view(
+        session_id, session, manual_context=manual_context,
+        view=("review-response", question_id, needs_review_only, scope, available), compute=render,
+    )
+    return Response(content, media_type="application/json")
 
 
 @router.get(
@@ -238,15 +248,8 @@ def confirm_review_question_items(
     session = _require_session(db.sessions, session_id)
     manual_context = current_manual_context(session_id, workspace)
     # 只对真正清掉待复核条目的确认触发自动整理；对已是最终分的重复确认不产生调用。
-    had_pending = bool(
-        review_service.list_items(
-            session_id,
-            session,
-            requested_question_id=question_id,
-            scope="teacher_pending",
-            manual_context=manual_context,
-            include_evidence=False,
-        )
+    had_pending = review_service.has_pending_for_question(
+        session_id, session, question_id, manual_context=manual_context,
     )
     try:
         result = review_service.confirm(
@@ -299,15 +302,8 @@ def confirm_review_question_items(
     if had_pending:
         # 同一题还有待复核条目时整场必然未清空，直接跳过；否则把触发判定
         # 放到后台线程里做，不占确认请求的响应时间。
-        still_pending = bool(
-            review_service.list_items(
-                session_id,
-                session,
-                requested_question_id=question_id,
-                scope="teacher_pending",
-                manual_context=manual_context,
-                include_evidence=False,
-            )
+        still_pending = review_service.has_pending_for_question(
+            session_id, session, question_id, manual_context=manual_context,
         )
         if not still_pending:
             _launch_report_pipeline_trigger(
@@ -362,16 +358,19 @@ def _launch_report_pipeline_trigger(**kwargs) -> threading.Thread:
     return thread
 
 
+_ITEM_FIELDS = tuple(field.name for field in fields(ReviewItem))
+
+
 def _review_item_response(
-    item: object,
+    item: ReviewItem,
     *,
-    data_root: Path | None = None,
+    originals_available: bool,
 ) -> ReviewItemResponse:
-    values = asdict(item)
+    values = {name: getattr(item, name) for name in _ITEM_FIELDS}
     values["pinyin_initials"] = student_name_initials(values["student_name"])
     values["pinyin_full"] = student_name_pinyin(values["student_name"])
     session_id = int(values["session_id"])
-    if originals_state(data_root, session_id) in {"clearing", "cleared"}:
+    if not originals_available:
         values["media"] = ReviewMediaLinksResponse(originals_available=False)
         return ReviewItemResponse.model_validate(values)
     metadata = values.get("metadata")

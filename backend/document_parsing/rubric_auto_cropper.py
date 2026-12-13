@@ -9,6 +9,9 @@ from itertools import groupby
 import fitz  # PyMuPDF — module-level so helper functions can reference it
 from PIL import Image
 
+from backend.document_parsing.calculation_section import (
+    calculation_decimals, calculation_sections, calculation_total, main_numbers,
+)
 from backend.document_parsing.pdf_document import open_pdf
 from question_bank.parsers.paper_numbering import (
     ANSWER_HEADING,
@@ -136,7 +139,6 @@ def _stack_images(images: list["Image.Image"], bg: tuple = (255, 255, 255)) -> "
 
 _ROW_NUMBER = re.compile(r"(?<!\S)(?:第\s*\d{1,3}\s*[题題]|\d{1,3}\s*[.．、])")
 _GRID_NUMBER = re.compile(r"[（(]\s*(\d{1,2})\s*[）)]")
-_CALCULATION_HEADING = re.compile(r"^(?:[一二三四五六七八九十]+|\d+)\s*[、.．]\s*计算题")
 _GRID_ANSWER_NUMBERING_ISSUE = "试卷分节重新编号，答案未覆盖对应的连续题号，请核对答案归属。"
 _SECTION_COUNT = re.compile(r"(?:共|计)\s*([0-9]+|[一二两三四五六七八九十百]+)\s*(?:道|个)?\s*(?:小)?题")
 _FOLIO = re.compile(
@@ -311,15 +313,13 @@ def _native_lines(page, answer_page):
     sections = sorted((line["bbox"][1], value) for line in native
                       if (value := "".join(c["c"] for span in line["spans"] for c in span["chars"]).strip())
                       and question_section_type(value) is not None)
-    grid_start, grid_end = math.inf, math.inf
-    if sections and _CALCULATION_HEADING.match(sections[0][1]):
-        grid_start = sections[0][0]
-        grid_end = sections[1][0] if len(sections) > 1 else heading_y
+    grids = [(y, sections[i+1][0] if i+1 < len(sections) else heading_y)
+             for i, (y, title) in enumerate(sections) if question_section_type(title) == "calculation"]
     for line in native:
         chars = [char for span in line["spans"] for char in span["chars"]]
         value = "".join(char["c"] for char in chars)
         y = line["bbox"][1]
-        in_grid = not answer_page and grid_start < y < grid_end
+        in_grid = not answer_page and any(start < y < end for start, end in grids)
         if not in_grid and not answer_page and y <= heading_y:
             yield tuple(line["bbox"]), value.strip()
             continue
@@ -372,40 +372,22 @@ def _answer_rows(records, raw, answer_heading, whole_document_is_answer):
     return rows
 
 
-def _calculation_grid_rows(records):
-    from question_bank.parsers.type_detector import question_section_type
-
-    ordered = sorted(range(len(records)), key=lambda i: (records[i][0], records[i][1][1]))
-    headings = [i for i in ordered if question_section_type(records[i][2]) is not None]
-    if not headings or not _CALCULATION_HEADING.match(records[headings[0]][2]):
-        return []
-    first_page, _, _ = records[headings[0]]
-    start = ordered.index(headings[0])
-    stop = ordered.index(headings[1]) if len(headings) > 1 else len(ordered)
-    candidates = []
-    for i in ordered[start+1:stop]:
-        page, box, text = records[i]
-        if page != first_page or looks_like_answer_section_heading(text):
-            break
-        match = PAREN_QUESTION_MARKER.match(text)
-        if match:
-            candidates.append((box, int(match.group("number")), i))
-        elif MAIN_QUESTION_MARKER.match(text) and not line_marker_is_decimal_looking(text):
-            return []
-    rows = []
-    for entry in candidates:
-        box = entry[0]
-        if not rows or box[1] - rows[-1][0][0][1] > (box[3] - box[1]) * .65:
-            rows.append([])
-        rows[-1].append(entry)
-    for row in rows:
-        row.sort(key=lambda item: item[0][0])
-        if any(right[0][0] < left[0][2] - 1 for left, right in zip(row, row[1:])):
-            return []
-    numbers = [number for row in rows for _, number, _ in row]
-    if not any(len(row) > 1 for row in rows) or numbers != list(range(1, len(numbers) + 1)):
-        return []
-    return [[i for _, _, i in row] for row in rows]
+def _calculation_rows(records, ordered):
+    """Keep cells for formula reading, independently of the number of parent questions."""
+    groups = {}
+    for heading, indices in calculation_sections([records[i][2] for i in ordered]).items():
+        rows = []
+        for index in indices:
+            i = ordered[index]
+            page, box, _ = records[i]
+            if (not rows or records[rows[-1][0]][0] != page
+                    or abs(box[1] - records[rows[-1][0]][1][1]) > (box[3] - box[1]) * .65):
+                rows.append([])
+            rows[-1].append(i)
+        for row in rows:
+            row.sort(key=lambda i: records[i][1][0])
+        groups[ordered[heading]] = rows
+    return groups
 
 
 def _recover_answer_markers(records, raw, question_marks, answer_marks, position):
@@ -691,7 +673,8 @@ def locate_pdf_question_regions(pdf_bytes: bytes | fitz.Document, *, layout_page
             sizes.append((page.rect.width, page.rect.height))
             supplied = (layout_pages or {}).get(pg, (layout_pages or {}).get(str(pg)))
             native = [(pg, box, text) for box, text in _native_lines(page, answer_page)]
-            if supplied and not (not answer_page and _calculation_grid_rows(native)):
+            if supplied and (answer_page or not _calculation_rows(native, sorted(
+                    range(len(native)), key=lambda i: native[i][1][1]))):
                 for item in supplied:
                     box = tuple(float(v) for v in item.get("bbox", ()))
                     if len(box) != 4:
@@ -708,8 +691,13 @@ def locate_pdf_question_regions(pdf_bytes: bytes | fitz.Document, *, layout_page
     footers = {pg: [records[i][1] for i in indices] for pg, indices in footer_indices.items()}
     excluded = {i for indices in footer_indices.values() for i in indices}
     records = [record for i, record in enumerate(records) if i not in excluded]
+    decimals = set()
+    if not whole_document_is_answer:
+        top_down = sorted(range(len(records)), key=lambda i: (records[i][0], records[i][1][1]))
+        decimals = {top_down[i] for i in calculation_decimals([records[j][2] for j in top_down])}
     raw = [(index, int(m.group("number"))) for index, (_, _, value) in enumerate(records)
-           if (m := MAIN_QUESTION_MARKER.match(value)) and 1 <= int(m.group("number")) <= 99]
+           if index not in decimals and (m := MAIN_QUESTION_MARKER.match(value))
+           and 1 <= int(m.group("number")) <= 99]
     heading = min(((pg, box[1]) for pg, box, text in records
                    if looks_like_answer_section_heading(text)), default=None)
     rows = _answer_rows(records, raw, heading, whole_document_is_answer)
@@ -784,25 +772,30 @@ def locate_pdf_question_regions(pdf_bytes: bytes | fitz.Document, *, layout_page
                 if question_section_type(value) is not None]
     sections.sort()
     original_question_ids = {qid for _, qid, _ in q_marks}
-    question_rows = _calculation_grid_rows(records) if not whole_document_is_answer else []
+    groups = {} if whole_document_is_answer else _calculation_rows(records, ordered)
+    grid_parts = {i: [part for row in rows for part in row] for i, rows in groups.items()}
+    question_rows = [row for rows in groups.values() for row in rows]
     grid_markers = [i for row in question_rows for i in row]
-    if grid_markers and q_marks and q_marks[0][0] <= position(*records[grid_markers[-1]][:2]):
-        # A full-width calculation section must precede the other numbered questions.
-        question_rows, grid_markers = [], []
-    offset = len(grid_markers) if grid_markers and q_marks and q_marks[0][1] == "Q1" else 0
     grid_issues = []
-    if grid_markers and q_marks and not offset and int(q_marks[0][1][1:]) <= len(grid_markers):
-        grid_issues.append("计算题和下一节的题号重叠，无法确认对应关系，请核对原卷。")
-        question_rows, grid_markers = [], []
-    printed_numbers = {i: int(qid[1:]) for _, qid, i in q_marks} if offset else {}
-    if grid_markers:
-        ordinary_marks = [(pos, f"Q{int(qid[1:]) + offset}", i) for pos, qid, i in q_marks]
-        q_marks = [(position(*records[i][:2]), f"Q{n}", i) for n, i in enumerate(grid_markers, 1)]
-        q_marks.extend(ordinary_marks)
+    printed_numbers = {}
+    if groups:
+        for heading, parts in grid_parts.items():
+            labels = [int(PAREN_QUESTION_MARKER.match(records[i][2])["number"]) for i in parts]
+            if labels != list(range(1, len(parts)+1)):
+                grid_issues.append(f"第 {records[heading][0]+1} 页计算题的小问编号不连续，请核对原卷。")
+        entries = [(pos, int(qid[1:]), i) for pos, qid, i in q_marks if i not in groups]
+        entries.extend((position(*records[i][:2]), None, i) for i in groups)
+        entries.sort(key=lambda item: item[0])
+        numbers = main_numbers([original for _, original, _ in entries])
+        q_marks = []
+        for (pos, original, i), number in zip(entries, numbers):
+            if original is not None and original != number:
+                printed_numbers[i] = original
+            q_marks.append((pos, f"Q{number}", i))
     if answer_start and a_marks:
         a_marks = _recover_answer_markers(records, raw, q_marks, a_marks, position)
     tables = list(_answer_table_regions(records, sizes, splits, answer_start, whole_document_is_answer))
-    if offset and (a_marks or tables):
+    if printed_numbers and (a_marks or tables):
         answer_ids = {qid for _, qid, _ in a_marks} | {f"Q{n}" for _, _, numbers in tables for n in numbers}
         if answer_ids != {qid for _, qid, _ in q_marks}:
             grid_issues.append(_GRID_ANSWER_NUMBERING_ISSUE)
@@ -813,6 +806,7 @@ def locate_pdf_question_regions(pdf_bytes: bytes | fitz.Document, *, layout_page
     retained = {i for _, _, i in marks}
     from backend.document_parsing.question_blocks import _ANSWER_BLOCK_LABEL
     landmarks = {i: "分节标题" for _, i in sections}
+    landmarks.update({i: "计算题小问" for i in grid_markers})
     for pos, qid, i in marks:
         landmarks[i] = f"第 {qid[1:]} 题"
     if not whole_document_is_answer:
@@ -845,6 +839,8 @@ def locate_pdf_question_regions(pdf_bytes: bytes | fitz.Document, *, layout_page
             if count:
                 stop = sections[section_idx + 1][0] if section_idx + 1 < len(sections) else (answer_start or end)
                 numbers = [qid[1:] for pos, qid, _ in q_marks if start < pos < stop]
+                if idx in grid_parts:
+                    numbers = [str(i+1) for i in range(len(grid_parts[idx]))]
                 expected = _printed_count(count[1])
                 if len(numbers) != expected:
                     label = re.split(r"[（(：:]", title, maxsplit=1)[0].strip()[:30]
@@ -864,6 +860,7 @@ def locate_pdf_question_regions(pdf_bytes: bytes | fitz.Document, *, layout_page
     return {"records": records, "ordered": ordered, "splits": splits,
             "question_marks": q_marks, "answer_marks": a_marks,
              "answer_start": answer_start, "end": end,
+             "calculation_parts": grid_parts,
              "question_cells": {i: cells[i] for i in grid_set if i in cells},
              "answer_cells": {i: cell for i, cell in cells.items() if i not in grid_set},
              "printed_numbers": printed_numbers,
@@ -887,6 +884,7 @@ def parse_pdf_question_blocks(
 
     records, splits = regions["records"], regions["splits"]
     question_cells = regions.get("question_cells", {})
+    calculation_parts = regions.get("calculation_parts", {})
     question_marks = regions["question_marks"]
     printed_numbers = regions.get("printed_numbers", {})
     def position(record):
@@ -915,9 +913,10 @@ def parse_pdf_question_blocks(
 
     section_scores = {}
     hint_lines = [records[i][2] for i in regions["ordered"]]
-    if question_cells:
+    if calculation_parts:
         numbers = {i: qid[1:] for _, qid, i in question_marks}
-        hint_lines = [f"{numbers[i]}. " if i in numbers else records[i][2]
+        hint_lines = [f"{records[i][2]}\n{numbers[i]}. " if i in calculation_parts
+                      else f"{numbers[i]}. " if i in numbers else records[i][2]
                       for i in regions["ordered"]]
     hints = _question_type_hints_from_section_headings(
         "\n".join(hint_lines), section_scores=section_scores)
@@ -941,25 +940,32 @@ def parse_pdf_question_blocks(
         stop = (question_marks[index+1][0] if index+1 < len(question_marks)
                 else regions["answer_start"] or regions["end"])
         stop = _content_stop(regions, pos, stop)
-        cell = question_cells.get(record_index)
-        if cell:
-            lines = [records[record_index][2]]
-            lines.extend(value for i, value in lines_in_cell(pos[0], cell) if i != record_index)
+        parts = calculation_parts.get(record_index)
+        if parts:
+            lines = lines_between(pos, position(records[parts[0]]), record_index)
+            for part in parts:
+                lines.append(records[part][2])
+                lines.extend(value for i, value in lines_in_cell(records[part][0], question_cells[part])
+                             if i != part)
         else:
             lines = lines_between(pos, stop, record_index)
         number = int(qid[1:])
-        marker = PAREN_QUESTION_MARKER if cell else MAIN_QUESTION_MARKER
-        lines[0] = f"{number}. " + marker.sub("", lines[0], count=1)
+        lines[0] = f"{number}. " + MAIN_QUESTION_MARKER.sub("", lines[0], count=1)
         if answers.get(qid):
             lines += ["【答案】", *answers[qid]]
         block = _parse_inline_segment(number, lines, {}, section_type=hints.get(str(number), ""),
                                       source_only=source_only)
         if block:
-            if cell:
-                block["pdf_grid_cell"] = True
+            if parts:
+                block["pdf_calculation_cells"] = [
+                    {"page": records[i][0]+1, "bbox": list(question_cells[i])} for i in parts
+                ]
+                total = calculation_total(records[record_index][2], len(parts))
+                if total:
+                    block["section_item_points"] = total
             if record_index in printed_numbers:
                 block["pdf_printed_question_number"] = printed_numbers[record_index]
-            if str(number) in section_scores and not _printed_item_score(lines[0].strip()):
+            if not parts and str(number) in section_scores and not _printed_item_score(lines[0].strip()):
                 block["section_item_points"] = section_scores[str(number)]
             block["source_position"] = {"page": pos[0] + 1, "column": pos[1] + 1,
                                         "bbox": list(records[record_index][1]),
@@ -967,7 +973,7 @@ def parse_pdf_question_blocks(
             answer_positions = []
             for i in regions["ordered"]:
                 record = records[i]
-                if not cell and pos < position(record) < stop and _ANSWER_BLOCK_LABEL.match(record[2]):
+                if pos < position(record) < stop and _ANSWER_BLOCK_LABEL.match(record[2]):
                     answer_positions.append({"kind": "inline", "page": record[0] + 1,
                                              "column": position(record)[1] + 1, "bbox": list(record[1])})
                     break
@@ -1053,7 +1059,6 @@ def extract_pdf_question_images(
         q_marks = regions["question_marks"]
         a_marks = regions["answer_marks"]
         cells = regions["answer_cells"]
-        question_cells = regions.get("question_cells", {})
         edges = regions["edges"]
         positions = crop_positions if crop_positions is not None else {}
 
@@ -1065,8 +1070,7 @@ def extract_pdf_question_images(
             return (pg, int(pg in splits and box[0] >= splits[pg]), box[1])
 
         def crops(start, stop, qid, kind, marker=None, *, uncertain_continuation=False):
-            cell = question_cells.get(marker) if kind == "question" else None
-            cell = cell or cells.get(marker)
+            cell = cells.get(marker)
             if cell:
                 clip = fitz.Rect(cell) & regions["body_bounds"].get(start[0], doc[start[0]].rect)
                 remember(qid, kind, start[0], clip)
@@ -1134,7 +1138,7 @@ def extract_pdf_question_images(
             stop = _content_stop(regions, start, stop)
             inline = [position(pg, box) for pg, box, value in records
                       if start < position(pg, box) < stop and _ANSWER_BLOCK_LABEL.match(value)]
-            boundary = min(inline) if inline and not whole_document_is_answer and marker not in question_cells else stop
+            boundary = min(inline) if inline and not whole_document_is_answer else stop
             next_number = int(q_marks[index+1][1][1:]) if index+1 < len(q_marks) else math.inf
             gap = any(int(qid[1:]) < n < next_number for n in missing_numbers)
             questions[qid] = crops(start, boundary, qid, "question", marker, uncertain_continuation=gap)

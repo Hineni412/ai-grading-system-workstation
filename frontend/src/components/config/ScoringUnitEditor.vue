@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { X } from '@lucide/vue'
+import { Plus, X } from '@lucide/vue'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import ScoringEvidenceEditor from './ScoringEvidenceEditor.vue'
 import {
   evidenceError, evidenceInput, evidenceSignature, mergeStepDrafts, pointDraft,
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   command: [command: ConfigEditorCommand]
   retry: [questionId: string]
   close: []
+  dirty: [value: boolean]
 }>()
 
 const localParts = ref<ScoringPartDraft[]>([])
@@ -37,6 +39,54 @@ const validationError = ref('')
 const selectedSteps = ref<string[]>([])
 const expandedStep = ref('')
 const applied = ref(false)
+const editor = ref<HTMLElement | null>(null)
+let originalStructure = ''
+const undo = ref<{ label: string; parts: ScoringPartDraft[]; selected: string[]; expanded: string } | null>(null)
+const undoButton = ref<InstanceType<typeof AppButton> | null>(null)
+
+function rememberStructure(label: string): void {
+  // 只在当前编辑区保留上次删除或合并前的内容，继续录入后不再覆盖新输入。
+  undo.value = { label, parts: JSON.parse(JSON.stringify(localParts.value)),
+    selected: [...selectedSteps.value], expanded: expandedStep.value }
+  applied.value = false
+  emit('dirty', true)
+  validationError.value = ''
+  void nextTick(() => undoButton.value?.focus())
+}
+
+function clearUndo(): void {
+  undo.value = null
+  applied.value = false
+  emit('dirty', true)
+  validationError.value = ''
+}
+
+function restoreStructure(): void {
+  if (!undo.value || props.disabled) return
+  localParts.value = undo.value.parts
+  selectedSteps.value = undo.value.selected
+  expandedStep.value = undo.value.expanded
+  clearUndo()
+  emit('dirty', JSON.stringify(localParts.value) !== originalStructure)
+  void nextTick(() => editor.value?.querySelector<HTMLElement>('h3')?.focus())
+}
+
+function focusGoal(partIndex: number): void {
+  void nextTick(() => {
+    const part = editor.value?.querySelectorAll('.scoring-unit-editor__part')[partIndex]
+    const goals = part?.querySelectorAll('textarea.scoring-unit-editor__target')
+    const goal = goals?.[goals.length - 1]
+    if (goal instanceof HTMLTextAreaElement) {
+      goal.focus({ preventScroll: true })
+      goal.scrollIntoView({ block: 'nearest' })
+    }
+  })
+}
+
+function toggleStep(id: string, checked: boolean): void {
+  selectedSteps.value = checked ? [...selectedSteps.value, id] : selectedSteps.value.filter(key => key !== id)
+  validationError.value = ''
+}
 let originalEvidence = ''
 let nextPartNumber = 1
 let nextStepNumber = 1
@@ -73,6 +123,7 @@ const manualValidationError = computed(() => {
 })
 
 function resetParts(): void {
+  undo.value = null
   const grouped = new Map<string, ScoringPartDraft>()
   for (const row of props.rows) {
     let part = grouped.get(row.part_id)
@@ -99,33 +150,43 @@ function resetParts(): void {
   selectedSteps.value = []
   expandedStep.value = ''
   applied.value = Boolean(props.command)
+  originalStructure = JSON.stringify(localParts.value)
+  emit('dirty', false)
 }
 
 function addPart(): void {
+  clearUndo()
   localParts.value.push({
     part_id: `P${nextPartNumber++}`,
     steps: [{ step_id: 'S1', score: 0, core_goal: '', source_step_ids: [], evidence: null }],
   })
+  focusGoal(localParts.value.length - 1)
 }
 
 function removePart(index: number): void {
-  if (localParts.value.length <= 1) return
+  const part = localParts.value[index]
+  if (!part || localParts.value.length <= 1) return
+  rememberStructure(`已移除第 ${index + 1} 小问`)
+  selectedSteps.value = selectedSteps.value.filter(key => !key.startsWith(`${part.part_id}/`))
   localParts.value.splice(index, 1)
 }
 
 function addStep(partIndex: number): void {
   const part = localParts.value[partIndex]
   if (!part) return
+  clearUndo()
   const stepId = `S${nextStepNumber++}`
   part.steps.push({ step_id: stepId, score: 0, core_goal: '', source_step_ids: [],
     evidence: bankVersion.value ? pointDraft([]) : null })
   expandedStep.value = `${part.part_id}/${stepId}`
-  applied.value = false
+  focusGoal(partIndex)
 }
 
 function removeStep(partIndex: number, stepIndex: number): void {
   const part = localParts.value[partIndex]
   if (!part || part.steps.length <= 1) return
+  rememberStructure(`已移除第 ${partIndex + 1} 小问的步骤 ${stepIndex + 1}`)
+  selectedSteps.value = selectedSteps.value.filter(key => key !== `${part.part_id}/${part.steps[stepIndex]?.step_id}`)
   part.steps.splice(stepIndex, 1)
   const dependent = part.steps.find(step => step.evidence?.depends_on.some(id =>
     !part.steps.some(item => item.step_id === id || item.evidence?.pointIds.includes(id))))
@@ -148,6 +209,7 @@ function mergeSelected(partIndex: number): void {
     validationError.value = '请先补全选中步骤的判定条件与冲突选择。'
     return
   }
+  rememberStructure(`已合并第 ${partIndex + 1} 小问的 ${steps.length} 个步骤`)
   const merged = mergeStepDrafts(steps, `S${nextStepNumber++}`)
   part.steps.splice(first, indexes.length, merged)
   selectedSteps.value = []
@@ -199,18 +261,20 @@ function applyStructure(): void {
   applied.value = true
 }
 
-watch(
-  () => [props.questionId, props.rows, props.scoreReviewRequired, props.command] as const,
-  resetParts,
-  { immediate: true, deep: true },
-)
+// 父页切换步骤或调整布局会重新筛出本题的行。行内容未变时保留未应用的本地输入。
+watch([() => props.questionId, () => props.rows, () => props.scoreReviewRequired, () => props.command],
+  ([id, rows, review, command], [previousId, previousRows, previousReview, previousCommand]) => {
+    if (id === previousId && command === previousCommand && review === previousReview
+      && previousRows?.length === rows.length && rows.every((row, index) => row === previousRows[index])) return
+    resetParts()
+  }, { immediate: true })
 </script>
 
 <template>
-  <section class="scoring-unit-editor" :aria-labelledby="`scoring-unit-${questionId}`" @input="applied = false">
+  <section ref="editor" class="scoring-unit-editor" :aria-labelledby="`scoring-unit-${questionId}`" @input="clearUndo">
     <header class="scoring-unit-editor__header">
       <div>
-        <h3 :id="`scoring-unit-${questionId}`">{{ questionId }} 解答题结构</h3>
+        <h3 :id="`scoring-unit-${questionId}`" tabindex="-1">{{ questionId }} 解答题结构</h3>
         <span class="scoring-unit-editor__summary">{{ localParts.length }} 小问 · {{ stepCount }} 个步骤点</span>
       </div>
       <div class="scoring-unit-editor__total" :class="{ 'is-invalid': Boolean(manualValidationError) }">
@@ -224,20 +288,21 @@ watch(
     </p>
 
     <div class="scoring-unit-editor__parts">
-      <article v-for="(part, partIndex) in localParts" :key="partIndex" class="scoring-unit-editor__part">
+      <article v-for="(part, partIndex) in localParts" :key="part.part_id" class="scoring-unit-editor__part">
         <header>
           <div class="scoring-unit-editor__part-title">
             <strong>第 {{ partIndex + 1 }} 小问</strong>
             <span>{{ part.steps.length }} 个步骤点 · {{ partTotal(part) ?? '待确定' }} 分</span>
           </div>
           <AppButton
+            v-if="!bankVersion && localParts.length > 1"
             type="button"
-            :disabled="disabled || Boolean(bankVersion) || localParts.length <= 1"
+            :disabled="disabled"
             :aria-label="`删除第 ${partIndex + 1} 小问`"
             class="is-danger" variant="ghost" size="small" @click="removePart(partIndex)"
           >删除小问</AppButton>
         </header>
-        <div class="scoring-unit-editor__merge-bar">
+        <div v-if="part.steps.length > 1" class="scoring-unit-editor__merge-bar">
           <span>勾选相邻步骤后合并，合并分值可再调整。</span>
           <AppButton type="button" size="small" variant="ghost" :disabled="disabled || selectedSteps.filter(key => key.startsWith(`${part.part_id}/`)).length < 2"
             :aria-label="`合并第 ${partIndex + 1} 小问选中步骤`" @click="mergeSelected(partIndex)">合并选中步骤</AppButton>
@@ -246,12 +311,14 @@ watch(
           <div v-for="(step, stepIndex) in part.steps" :key="step.step_id" class="scoring-unit-editor__step"
             :class="{ 'is-expanded': expandedStep === `${part.part_id}/${step.step_id}` && step.evidence }">
           <div class="scoring-unit-editor__step-card">
-            <input v-model="selectedSteps" class="scoring-unit-editor__pick" type="checkbox" :value="`${part.part_id}/${step.step_id}`"
-              :disabled="disabled" :aria-label="`选择第 ${partIndex + 1} 小问步骤 ${stepIndex + 1}`">
+            <TCheckbox v-if="part.steps.length > 1" class="scoring-unit-editor__pick"
+              :checked="selectedSteps.includes(`${part.part_id}/${step.step_id}`)" :disabled="disabled"
+              :aria-label="`选择第 ${partIndex + 1} 小问步骤 ${stepIndex + 1}`"
+              @change="checked => toggleStep(`${part.part_id}/${step.step_id}`, checked)" />
             <strong class="scoring-unit-editor__step-title">步骤 {{ stepIndex + 1 }}</strong>
             <label class="scoring-unit-editor__goal">
               <span class="sr-only">评分目标</span>
-              <textarea class="app-input"
+              <textarea class="app-input scoring-unit-editor__target"
                 v-model="step.core_goal"
                 rows="1"
                 :disabled="disabled"
@@ -270,37 +337,41 @@ watch(
               >
               <span>分</span>
             </label>
-            <AppIconButton size="compact"
+            <AppIconButton v-if="part.steps.length > 1 && (!bankVersion || !step.source_step_ids.length)" size="compact"
               type="button"
               class="scoring-unit-editor__remove-step is-danger"
-              :disabled="disabled || part.steps.length <= 1 || (Boolean(bankVersion) && step.source_step_ids.length > 0)"
+              :disabled="disabled"
               :label="`删除第 ${partIndex + 1} 小问步骤 ${stepIndex + 1}`"
               @click="removeStep(partIndex, stepIndex)"
             ><X :size="16" aria-hidden="true" /></AppIconButton>
           </div>
-          <button v-if="step.evidence" type="button" class="scoring-unit-editor__inspect app-disclosure app-disclosure--caret" :disabled="disabled"
+          <AppButton v-if="step.evidence" variant="disclosure" size="small" class="scoring-unit-editor__inspect" :disabled="disabled"
             :aria-expanded="expandedStep === `${part.part_id}/${step.step_id}`"
-            @click="expandedStep = expandedStep === `${part.part_id}/${step.step_id}` ? '' : `${part.part_id}/${step.step_id}`">核对判定点{{ evidenceError(step.evidence) ? ' · 待补全或选择' : '' }}</button>
+            @click="expandedStep = expandedStep === `${part.part_id}/${step.step_id}` ? '' : `${part.part_id}/${step.step_id}`">核对判定点{{ evidenceError(step.evidence) ? ' · 待补全或选择' : '' }}</AppButton>
           <Transition name="fx-disclosure">
             <ScoringEvidenceEditor v-if="step.evidence && expandedStep === `${part.part_id}/${step.step_id}`"
-              v-model="step.evidence" :disabled="disabled" :dependencies="dependencies(part, stepIndex)" />
+              v-model="step.evidence" :disabled="disabled" :dependencies="dependencies(part, stepIndex)" @change="clearUndo" />
           </Transition>
           </div>
-          <button type="button" class="scoring-unit-editor__add-step" :disabled="disabled" @click="addStep(partIndex)">
-            ＋ 添加步骤点
-          </button>
+          <AppButton class="scoring-unit-editor__add-step" :disabled="disabled" @click="addStep(partIndex)">
+            <template #leading><Plus :size="15" /></template>添加步骤点
+          </AppButton>
         </div>
       </article>
     </div>
 
-    <button type="button" class="scoring-unit-editor__add-part" :disabled="disabled || Boolean(bankVersion)" @click="addPart">
-      ＋ 添加小问
-    </button>
+    <AppButton v-if="!bankVersion" class="scoring-unit-editor__add-part" :disabled="disabled" @click="addPart">
+      <template #leading><Plus :size="15" /></template>添加小问
+    </AppButton>
+    <div v-if="undo" class="scoring-unit-editor__undo" role="status">
+      {{ undo.label }}，尚未应用。
+      <AppButton ref="undoButton" size="small" :disabled="disabled" @click="restoreStructure">撤销</AppButton>
+    </div>
     <p v-if="bankVersion" class="scoring-evidence__note">本题的小问与题面保持对应。已有步骤通过合并调整，新增后尚未保存的步骤可以删除。</p>
     <p v-if="validationError || manualValidationError" role="alert">
       {{ validationError || manualValidationError }}
     </p>
-    <p v-if="applied" class="scoring-evidence__note" role="status">本题修改已应用。点击“保存评分依据”后，题库与本场判定资料一并更新。</p>
+    <p v-if="applied" class="scoring-evidence__note" role="status">本题修改已应用，尚未保存。点击「保存评分依据」后生效。</p>
     <p v-else-if="draftTotal !== null && expectedTotal !== null && Math.abs(draftTotal - expectedTotal) > 0.000001" class="scoring-unit-editor__warning" role="status">
       本题由 {{ expectedTotal }} 分调整为 {{ draftTotal }} 分，可以按当前人工设置保存。
     </p>

@@ -3,9 +3,11 @@ import { computed, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import { useAssemblyStore } from '../../stores/assembly'
+import { validPaperQuestionCount } from '../../api/paper-rules'
 import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import AssemblyPaperSheet from '../question-assembly/AssemblyPaperSheet.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import '../../styles/question-assembly.css'
@@ -47,7 +49,7 @@ const unmetRules = computed(() => {
   if (!rules.value) return 0
   const codes = new Set((assembly.draft.rule_violations ?? []).map((violation) => violation.code))
   let unmet = codes.size
-  if (isTraining.value && (assembly.selectedQuestionCount < 8 || assembly.selectedQuestionCount > 12)) unmet += 1
+  if (isTraining.value && !validPaperQuestionCount('training', assembly.selectedQuestionCount)) unmet += 1
   return unmet
 })
 
@@ -120,7 +122,12 @@ async function clear(): Promise<void> {
       <span class="assembly-basket__title" :title="assembly.draft.title">{{ assembly.draft.title || '未命名试卷' }}</span>
     </SheetHeader>
     <div class="assembly-basket__scroll">
-      <div class="assembly-basket__sum">
+      <StatePanel v-if="assembly.loadState === 'loading'" compact kind="loading" title="正在读取试卷篮…" />
+      <StatePanel v-else-if="assembly.loadState === 'error'" compact kind="error" title="试卷篮暂时无法读取" retry-label="重试" @retry="assembly.load()" />
+      <template v-else>
+      <p v-if="assembly.saveState === 'saving'" role="status" class="assembly-basket__note">正在保存试卷篮…</p>
+      <FeedbackBanner v-else-if="assembly.message" tone="warning" :title="assembly.saveState === 'conflict' || assembly.saveState === 'error' ? '试卷篮未保存' : undefined" :description="assembly.message" />
+      <div v-if="assembly.selectedQuestionCount || rules" class="assembly-basket__sum">
         <p class="assembly-basket__line"><b>{{ assembly.selectedQuestionCount }} 题</b><template v-if="assembly.missingQuestionIds.length"> · 可用 {{ assembly.orderedQuestions.length }} 题</template> · 约 {{ minutes }} 分钟<template v-if="context === 'class' && total"> · 覆盖失分题 {{ covered ?? 0 }}/{{ total }}</template></p>
         <p class="assembly-basket__comp">选 {{ counts.choice }} · 填 {{ counts.fill }} · 解 {{ counts.essay }}<template v-if="rules">/{{ rules.max_written_questions }}</template> · 难度 {{ difficultyText }}</p>
         <button
@@ -132,11 +139,16 @@ async function clear(): Promise<void> {
           @click="openRules"
         >{{ unmetRules ? `有 ${unmetRules} 条未满足` : '规则全部满足 ✓' }}</button>
       </div>
-      <p v-if="assembly.loadState === 'loading'" role="status" class="assembly-basket__note">正在读取试卷篮…</p>
-      <FeedbackBanner v-if="assembly.message" role="status" tone="info" :description="assembly.message" />
-      <AssemblyPaperSheet variant="drawer" :swap="context === 'class'" @replace="replaceQuestion" />
+      <StatePanel v-if="!assembly.selectedQuestionCount" kind="empty" title="试卷篮为空"
+        description="在题卡上点“加入试卷篮”，也可以先勾选多道题再一起加入。">
+        <template #actions><AppButton variant="secondary" @click="emit('update:open', false)">返回选题</AppButton></template>
+      </StatePanel>
+      <StatePanel v-else-if="assembly.questionsState === 'error'" compact kind="error" title="题目暂时无法读取" retry-label="重试" @retry="assembly.loadQuestions(true)" />
+      <StatePanel v-else-if="assembly.questionsState === 'loading' && !assembly.orderedQuestions.length" compact kind="loading" title="正在读取题目…" />
+      <AssemblyPaperSheet v-else variant="drawer" :swap="context === 'class'" @replace="replaceQuestion" />
+      </template>
     </div>
-    <footer class="assembly-basket__foot">
+    <footer v-if="assembly.loadState === 'ready' || assembly.loadState === 'empty'" class="assembly-basket__foot">
       <AppButton
         v-if="context === 'class'"
         variant="primary"
@@ -149,7 +161,7 @@ async function clear(): Promise<void> {
         :as="RouterLink"
         @click="emit('update:open', false)"
       >去整理与出卷 →</AppButton>
-      <AppButton variant="ghost" class="is-danger" :disabled="!assembly.selectedQuestionCount" @click="clear">清空</AppButton>
+      <AppButton v-if="assembly.selectedQuestionCount" variant="ghost" class="is-danger" :disabled="assembly.saveState === 'saving'" @click="clear">清空</AppButton>
     </footer>
   </SheetContent>
   </Sheet>

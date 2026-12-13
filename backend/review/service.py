@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import pickle
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from contextlib import closing
+from dataclasses import dataclass, field, fields
+from operator import attrgetter
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+from backend.grading_workflow import teacher_lock_scale_changed
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
 from backend.repositories.results import RubricUnreadableError
 from backend.repositories.review import REVIEW_CONFIRMED_REASON, ReviewAdjustmentOwnershipError
@@ -19,7 +24,7 @@ from backend.scan_grading.grading_completeness import (
     review_confidence_threshold,
 )
 from path_manager import resolve_stored_file_path
-from integration.data_generation import file_state, grading_read_token
+from integration.data_generation import grading_read_token, resolved_file_state
 from integration.result_cache import (
     ResultCache,
     cache_values,
@@ -34,7 +39,12 @@ from backend.question_id_contract import (
     resolve_known_question_id,
 )
 
-_LIST_ITEMS_CACHE = ResultCache(24, max_bytes=64 * 1024 * 1024)
+_REVIEW_VIEWS = ResultCache(24, max_bytes=64 * 1024 * 1024)
+_View = TypeVar("_View")
+
+# GET routes pass the immutable JSON from current_manual_snapshot. Internal
+# callers can still provide an editable context; writes always use a dict.
+ManualReadContext = dict[str, Any] | bytes | None
 
 REVIEW_CONFIRMED_CATEGORY = "已复核"
 REVIEW_CONFIRMED_SUMMARY = "manual_review_confirmed"
@@ -43,6 +53,12 @@ AI_RESULT_CONFLICT_CATEGORY = "AI 评分结果冲突"
 AI_RESULT_CONFLICT_SUMMARY = "duplicate_ai_results_for_scoring_item"
 AI_RESULT_INCOMPLETE_CATEGORY = "AI 结果未通过校验"
 AI_RESULT_INCOMPLETE_SUMMARY = "ai_result_incomplete"
+
+
+def _materialize_context(context: ManualReadContext) -> dict[str, Any] | None:
+    return json.loads(context) if isinstance(context, bytes) else context
+
+
 class ReviewDetailNotFoundError(LookupError):
     def __init__(
         self,
@@ -95,6 +111,14 @@ class ReviewItem:
     metadata: dict[str, Any] = field(default_factory=dict)
     question_type: str | None = None
 
+    def __reduce__(self):
+        # Keep mutable evidence isolated in the process-local cache without
+        # walking the frozen dataclass field definitions once per score.
+        return type(self), _item_values(self)
+
+
+_item_values = attrgetter(*(column.name for column in fields(ReviewItem)))
+
 
 @dataclass(frozen=True, slots=True)
 class ReviewQuestion:
@@ -107,6 +131,13 @@ class ReviewQuestion:
     teacher_confirmed_count: int
     max_score: float
     question_type: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ScoredCounts:
+    totals: Counter[str]
+    pending: Counter[str]
+    pending_detail_ids: set[int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,8 +178,9 @@ class ReviewApplicationService:
         requested_student_id: int | None = None,
         needs_review_only: bool = False,
         scope: str | None = None,
-        manual_context: dict[str, Any] | None = None,
+        manual_context: ManualReadContext = None,
         include_evidence: bool = True,
+        cache_items: bool = True,
     ) -> list[ReviewItem]:
         def load_items() -> list[ReviewItem]:
             return self._list_items_uncached(
@@ -158,32 +190,45 @@ class ReviewApplicationService:
                 requested_student_id=requested_student_id,
                 needs_review_only=needs_review_only,
                 scope=scope,
-                manual_context=manual_context,
+                manual_context=_materialize_context(manual_context),
                 include_evidence=include_evidence,
             )
 
-        if requested_student_id is not None:
+        if requested_student_id is not None or not cache_items:
             return load_items()
-        key = (
-            "review-list-items",
-            str(Path(self.db.db_path).resolve(strict=False)),
-            int(session_id),
-            cache_values(session),
-            (
-                str(requested_question_id)
-                if requested_question_id is not None
-                else None
-            ),
-            bool(needs_review_only),
-            str(scope) if scope is not None else None,
-            cache_values(manual_context),
-            bool(include_evidence),
+        return self.cached_view(
+            session_id, session, manual_context=manual_context,
+            view=("items", requested_question_id, needs_review_only, scope, include_evidence),
+            compute=load_items,
         )
+
+    def _view_key(
+        self, session_id: int, session: dict[str, Any], view: tuple, manual_context: ManualReadContext,
+    ) -> tuple:
+        # A batch can contain thousands of papers. Keep a fingerprint including
+        # manual edits rather than storing another roster with every view.
+        context = None
+        if manual_context is not None:
+            encoded = (manual_context if isinstance(manual_context, bytes)
+                       else pickle.dumps(manual_context, pickle.HIGHEST_PROTOCOL))
+            context = hashlib.sha256(encoded).digest()
+        return view, str(self.db.db_path), int(session_id), cache_values(session), context
+
+    def cached_view(
+        self,
+        session_id: int,
+        session: dict[str, Any],
+        *,
+        view: tuple,
+        compute: Callable[[], _View],
+        manual_context: ManualReadContext = None,
+    ) -> _View:
+        """Use the same invalidation and memory budget for ledger views and their summaries."""
         return get_or_compute_versioned(
-            _LIST_ITEMS_CACHE,
-            key,
+            _REVIEW_VIEWS,
+            self._view_key(session_id, session, view, manual_context),
             lambda: self._list_items_token(session),
-            load_items,
+            compute,
         )
 
     def _list_items_token(self, session: dict[str, Any]) -> tuple | None:
@@ -194,7 +239,7 @@ class ReviewApplicationService:
         # Review scores and combined groups both come from this rubric.
         rubric_value = session.get("rubric_path")
         rubric_state = (
-            file_state(
+            resolved_file_state(
                 resolve_stored_file_path(
                     rubric_value, data_root=_data_root(self.db)
                 )
@@ -222,8 +267,19 @@ class ReviewApplicationService:
         rubric = _load_review_rubric(session, self.db)
         score_map, question_catalog, current_id_by_resolved, question_type_by_id = _load_scoring_item_map(rubric)
         combined_groups = combined_scoring_groups(rubric)
+
+        def matches_question(stored_id: str) -> bool:
+            return _current_scoring_item_id(
+                stored_id, score_map, question_catalog, current_id_by_resolved,
+            ) == requested_question_id
+
+        select_frozen = (manual_context is not None and requested_question_id is not None
+                         and requested_student_id is None and not combined_groups)
         raw_rows = self.db.reviews.get_session_review_rows(
             int(session_id), include_evidence=include_evidence, student_id=requested_student_id,
+            # Combined grades need all the member rows on a paper.
+            question_id=requested_question_id if manual_context is None and not combined_groups else None,
+            matches_question=matches_question if select_frozen else None,
         )
         locks = self.db.reviews.list_teacher_score_locks(
             session_id, str(manual_context.get("scan_batch_id") or "").strip(), student_id=requested_student_id,
@@ -291,10 +347,11 @@ class ReviewApplicationService:
                 needs_review_only,
             )
         ]
+        sort_keys = {qid: _question_sort_key(qid) for qid in {item.question_id for item in filtered_items}}
         return sorted(
             filtered_items,
             key=lambda item: (
-                _question_sort_key(item.question_id),
+                sort_keys[item.question_id],
                 item.class_name or "",
                 item.student_code or "",
                 item.student_name,
@@ -403,19 +460,17 @@ class ReviewApplicationService:
             tuple[int, str],
             list[dict[str, Any]],
         ] = {}
-        result_id_by_student: dict[int, int] = {}
+        current_ids: dict[str, str | None] = {}
         for row in raw_rows:
             student_id = int(row.get("student_id") or 0)
-            if student_id > 0:
-                result_id_by_student.setdefault(
-                    student_id, int(row.get("result_id") or 0)
+            stored_id = str(row.get("question_id") or "").strip()
+            if stored_id not in current_ids:
+                current_ids[stored_id] = _current_scoring_item_id(
+                    stored_id, score_map, question_catalog, current_id_by_resolved,
                 )
-            current_question_id = _current_scoring_item_id(
-                row.get("question_id"),
-                score_map,
-                question_catalog,
-                current_id_by_resolved,
-            )
+            current_question_id = current_ids[stored_id]
+            if requested_question_id is not None and current_question_id != requested_question_id:
+                continue
             if student_id > 0 and current_question_id is not None:
                 ai_rows_by_key.setdefault(
                     (student_id, current_question_id),
@@ -440,28 +495,9 @@ class ReviewApplicationService:
             and (int(paper["student_id"]), qid) not in grouped_members
             for paper in papers for qid in selected_scores
         )
-        incomplete_keys: set[tuple[int, str]] = set()
-        try:
-            incomplete_results = self.db.results.list_incomplete_results(session_id) if needs_completeness_check else []
-        except RubricUnreadableError as exc:
-            raise ReviewRubricConfigError(str(exc)) from exc
-        except Exception:
-            incomplete_results = []
-        for incomplete in incomplete_results:
-            incomplete_student_id = int(incomplete.get("student_id") or 0)
-            if incomplete_student_id <= 0:
-                continue
-            for missing_id in incomplete.get("missing_question_ids") or []:
-                current_missing_id = _current_scoring_item_id(
-                    missing_id,
-                    score_map,
-                    question_catalog,
-                    current_id_by_resolved,
-                )
-                if current_missing_id is not None:
-                    incomplete_keys.add(
-                        (incomplete_student_id, current_missing_id)
-                    )
+        incomplete_keys = self._incomplete_scoring_keys(
+            session_id, score_map, question_catalog, current_id_by_resolved,
+        ) if needs_completeness_check else set()
 
         source_regions = {
             qid: _source_region_id(regions, qid) for qid in selected_scores
@@ -481,12 +517,7 @@ class ReviewApplicationService:
                 ai_result_conflict = len(matching_rows) > 1
                 row = matching_rows[0] if len(matching_rows) == 1 else None
                 lock = lock_by_key.get((student_id, question_id))
-                lock_scale_changed = bool(
-                    lock and (
-                        abs(float(lock.get("max_score") or 0) - float(max_score)) > 1e-6
-                        or float(lock.get("score_awarded") or 0) > float(max_score) + 1e-6
-                    )
-                )
+                lock_scale_changed = bool(lock and teacher_lock_scale_changed(lock, score_map))
                 if ai_review_only and (row is None or lock is not None):
                     continue
                 if teacher_pending_only and lock is not None and not lock_scale_changed:
@@ -673,6 +704,34 @@ class ReviewApplicationService:
                 )
         return items
 
+    def _scored_counts(
+        self, session_id: int, session: dict[str, Any], question_types: dict[str, str | None],
+    ) -> _ScoredCounts:
+        """Read the flags once for the queue, the workbench and per-student analysis."""
+        def collect() -> _ScoredCounts:
+            counts = _ScoredCounts(Counter(), Counter(), set())
+            for row in self.db.reviews.iter_ai_review_count_rows(session_id):
+                qid = str(row.get("question_id") or "").strip()
+                if not qid or int(row.get("detail_id") or 0) <= 0 or int(row.get("student_id") or 0) <= 0:
+                    continue
+                counts.totals[qid] += 1
+                if _row_needs_ai_review(row, question_types.get(qid), _compact_review_metadata(row.get("raw_json"), qid)):
+                    counts.pending[qid] += 1
+                    counts.pending_detail_ids.add(int(row["detail_id"]))
+            return counts
+
+        return self.cached_view(
+            session_id, session, view=("scored-counts", cache_values(question_types)), compute=collect,
+        )
+
+    def pending_detail_ids(
+        self, session_id: int, session: dict[str, Any],
+    ) -> set[int]:
+        """Flags for scored details only. Combined scores have no detail ID."""
+        rubric = _load_review_rubric(session, self.db)
+        _, _, _, question_types = _load_scoring_item_map(rubric)
+        return self._scored_counts(session_id, session, question_types).pending_detail_ids
+
     def ai_review_summary(
         self,
         session_id: int,
@@ -681,47 +740,99 @@ class ReviewApplicationService:
         manual_context: dict[str, Any] | None = None,
     ) -> dict[str, int]:
         """Count scored items using the review queue's rubric and status rules."""
-        rubric = _load_review_rubric(session, self.db)
-        if combined_scoring_groups(rubric):
-            items = self.list_items(session_id, session, scope="ai_review", manual_context=manual_context,
-                                    include_evidence=False)
-            return {"question_count": len({item.question_id for item in items}), "item_count": len(items)}
+        questions = self.list_questions(session_id, session, scope="ai_review", manual_context=manual_context)
+        return {"question_count": len(questions), "item_count": sum(q.total_count for q in questions)}
 
-        score_map, catalog, current_ids, question_types = _load_scoring_item_map(rubric)
-        rows = self.db.reviews.iter_ai_review_count_rows(session_id)
-        counts: Counter[str] = Counter()
-        if manual_context is None:
-            for row in rows:
-                question_id = str(row.get("question_id") or "").strip()
-                if _scored_row_needs_ai_review(row, question_id, question_types):
-                    counts[question_id] += 1
-        else:
-            paper_counts = Counter(int(paper["student_id"]) for paper in manual_context.get("papers", [])
-                                   if isinstance(paper, dict) and paper.get("student_id") is not None)
-            batch_id = str(manual_context.get("scan_batch_id") or "").strip()
-            locked = {(int(lock["student_id"]), str(lock["question_id"]))
-                      for lock in self.db.reviews.list_teacher_score_locks(session_id, batch_id)}
-            needs_review: dict[tuple[int, str], bool] = {}
-            normalized_ids: dict[str, str | None] = {}
-            for row in rows:
-                student_id = int(row.get("student_id") or 0)
-                if student_id <= 0 or student_id not in paper_counts:
-                    continue
-                stored_id = str(row.get("question_id") or "").strip()
-                if stored_id not in normalized_ids:
-                    normalized_ids[stored_id] = _current_scoring_item_id(stored_id, score_map, catalog, current_ids)
-                question_id = normalized_ids[stored_id]
-                if question_id is None or (student_id, question_id) in locked:
-                    continue
-                key = (student_id, question_id)
-                # The review queue marks duplicate results for a scoring item as failed.
-                needs_review[key] = key not in needs_review and _scored_row_needs_ai_review(
-                    row, stored_id, question_types,
+    def _incomplete_scoring_keys(
+        self, session_id: int, score_map: dict[str, float],
+        question_catalog: QuestionIdCatalog | None, current_id_by_resolved: dict[str, str],
+    ) -> set[tuple[int, str]]:
+        incomplete_keys: set[tuple[int, str]] = set()
+        try:
+            incomplete_results = self.db.results.list_incomplete_results(session_id)
+        except RubricUnreadableError as exc:
+            raise ReviewRubricConfigError(str(exc)) from exc
+        except Exception:
+            incomplete_results = []
+        for incomplete in incomplete_results:
+            incomplete_student_id = int(incomplete.get("student_id") or 0)
+            if incomplete_student_id <= 0:
+                continue
+            for missing_id in incomplete.get("missing_question_ids") or []:
+                current_missing_id = _current_scoring_item_id(
+                    missing_id,
+                    score_map,
+                    question_catalog,
+                    current_id_by_resolved,
                 )
-            for (student_id, question_id), pending in needs_review.items():
-                if pending:
-                    counts[question_id] += paper_counts[student_id]
-        return {"question_count": len(counts), "item_count": counts.total()}
+                if current_missing_id is not None:
+                    incomplete_keys.add(
+                        (incomplete_student_id, current_missing_id)
+                    )
+        return incomplete_keys
+
+    def _batch_questions(
+        self, session_id: int, context: dict[str, Any], scope: str, scores: dict[str, float],
+        catalog: QuestionIdCatalog | None, current_ids: dict[str, str],
+        types: dict[str, str | None], order: dict[str, tuple],
+    ) -> list[ReviewQuestion]:
+        """Count the same paper/question pairs as the unified queue, without their evidence."""
+        papers = Counter(int(p["student_id"]) for p in context.get("papers", [])
+                         if isinstance(p, dict) and p.get("student_id") is not None)
+        batch_id = str(context.get("scan_batch_id") or "").strip()
+        locks = {(int(lock["student_id"]), str(lock["question_id"])): lock
+                 for lock in self.db.reviews.list_teacher_score_locks(session_id, batch_id)}
+        statuses: dict[tuple[int, str], str] = {}
+        normalized: dict[str, str | None] = {}
+        for row in self.db.reviews.iter_ai_review_count_rows(session_id):
+            student = int(row.get("student_id") or 0)
+            if student <= 0 or student not in papers:
+                continue
+            stored = str(row.get("question_id") or "").strip()
+            if stored not in normalized:
+                normalized[stored] = _current_scoring_item_id(stored, scores, catalog, current_ids)
+            qid = normalized[stored]
+            if qid is None:
+                continue
+            key = (student, qid)
+            if key in statuses:
+                statuses[key] = "failed"
+            elif int(row.get("detail_id") or 0) <= 0:
+                statuses[key] = "ungraded"
+            else:
+                flags = _compact_review_metadata(row.get("raw_json"), stored)
+                pending = _row_needs_ai_review(row, types.get(stored), flags)
+                statuses[key] = "ai_review" if pending else "ai_ready"
+
+        incomplete = None
+        questions = []
+        for qid in sorted(scores, key=order.__getitem__):
+            counts: Counter[str] = Counter()
+            confirmed = 0
+            for student, amount in papers.items():
+                key = (student, qid)
+                lock = locks.get(key)
+                status = statuses.get(key)
+                if lock is not None:
+                    status = "failed" if teacher_lock_scale_changed(lock, scores) else "teacher_final"
+                elif status is None:
+                    if scope == "ai_review":
+                        continue
+                    if incomplete is None:
+                        incomplete = self._incomplete_scoring_keys(session_id, scores, catalog, current_ids)
+                    status = "failed" if key in incomplete else "ungraded"
+                if _status_matches_scope(status, scope):
+                    counts[status] += amount
+                    if lock is not None:
+                        confirmed += amount
+            if counts:
+                questions.append(ReviewQuestion(
+                    question_id=qid, total_count=counts.total(), needs_review_count=counts["ai_review"],
+                    ungraded_count=counts["ungraded"], failed_count=counts["failed"],
+                    ai_ready_count=counts["ai_ready"], teacher_confirmed_count=confirmed,
+                    max_score=float(scores[qid]), question_type=types.get(qid),
+                ))
+        return questions
 
     def list_questions(
         self,
@@ -729,59 +840,104 @@ class ReviewApplicationService:
         session: dict[str, Any],
         *,
         scope: str | None = None,
-        manual_context: dict[str, Any] | None = None,
+        manual_context: ManualReadContext = None,
     ) -> list[ReviewQuestion]:
-        by_question: dict[str, ReviewQuestion] = {}
-        for item in self.list_items(
-            session_id,
-            session,
-            scope=scope,
-            manual_context=manual_context,
-            include_evidence=False,
-        ):
-            current = by_question.get(item.question_id)
-            if current is None:
-                current = ReviewQuestion(
-                    question_id=item.question_id,
-                    total_count=0,
-                    needs_review_count=0,
-                    ungraded_count=0,
-                    failed_count=0,
-                    ai_ready_count=0,
-                    teacher_confirmed_count=0,
-                    max_score=item.max_score,
-                    question_type=item.question_type,
-                )
-            by_question[item.question_id] = ReviewQuestion(
-                question_id=item.question_id,
-                total_count=current.total_count + 1,
-                needs_review_count=(
-                    current.needs_review_count
-                    + int(item.score_status == "ai_review")
-                ),
-                ungraded_count=(
-                    current.ungraded_count
-                    + int(item.score_status == "ungraded")
-                ),
-                failed_count=(
-                    current.failed_count
-                    + int(item.score_status == "failed")
-                ),
-                ai_ready_count=(
-                    current.ai_ready_count
-                    + int(item.score_status == "ai_ready")
-                ),
-                teacher_confirmed_count=(
-                    current.teacher_confirmed_count
-                    + int(item.teacher_locked)
-                ),
-                max_score=max(current.max_score, item.max_score),
-                question_type=current.question_type or item.question_type,
-            )
-        return sorted(
-            by_question.values(),
-            key=lambda item: _question_sort_key(item.question_id),
+        def summarize() -> list[ReviewQuestion]:
+            # A scored paper without manual assignments or combined scores
+            # has only two statuses. Stream its counters instead of creating
+            # a ReviewItem with names and evidence for every detail.
+            normalized = str(scope or "").strip()
+            context = _materialize_context(manual_context)
+            if context is not None and normalized in {
+                "", "all", "ai_review", "teacher_pending", "ungraded", "teacher_final",
+            }:
+                rubric = _load_review_rubric(session, self.db)
+                if not combined_scoring_groups(rubric):
+                    scores, catalog, current_ids, types = _load_scoring_item_map(rubric)
+                    order = {qid: tuple(_question_sort_key(qid)) for qid in scores}
+                    if len(set(order.values())) == len(order):
+                        return self._batch_questions(
+                            session_id, context, normalized, scores, catalog, current_ids, types, order,
+                        )
+            if context is None and normalized in {"", "all", "ai_review", "teacher_pending"}:
+                rubric = _load_review_rubric(session, self.db)
+                if not combined_scoring_groups(rubric):
+                    scores, _, _, types = _load_scoring_item_map(rubric)
+                    counts = self._scored_counts(session_id, session, types)
+                    totals = counts.pending if normalized in {"ai_review", "teacher_pending"} else counts.totals
+                    order = {qid: tuple(_question_sort_key(qid)) for qid in totals}
+                    # For equal keys (Q01 and Q1), keep the full student sort as tie breaker.
+                    if len(set(order.values())) == len(order):
+                        return [
+                            ReviewQuestion(
+                                question_id=qid,
+                                total_count=totals[qid],
+                                needs_review_count=counts.pending[qid],
+                                ungraded_count=0,
+                                failed_count=0,
+                                ai_ready_count=totals[qid] - counts.pending[qid],
+                                teacher_confirmed_count=0,
+                                max_score=float(scores.get(qid) or 0),
+                                question_type=types.get(qid),
+                            )
+                            for qid in sorted(totals, key=order.__getitem__)
+                        ]
+            # Cache only the per-question counts. No student evidence is needed
+            # to reopen the queue or to count pending reviews before reporting.
+            groups: dict[str, list[ReviewItem]] = defaultdict(list)
+            for item in self._list_items_uncached(
+                int(session_id), session, scope=scope, manual_context=context,
+                include_evidence=False,
+            ):
+                groups[item.question_id].append(item)
+            questions = []
+            for question_id, items in groups.items():
+                statuses = Counter(item.score_status for item in items)
+                questions.append(ReviewQuestion(
+                    question_id=question_id,
+                    total_count=len(items),
+                    needs_review_count=statuses["ai_review"],
+                    ungraded_count=statuses["ungraded"],
+                    failed_count=statuses["failed"],
+                    ai_ready_count=statuses["ai_ready"],
+                    teacher_confirmed_count=sum(item.teacher_locked for item in items),
+                    max_score=max(item.max_score for item in items),
+                    question_type=next((item.question_type for item in items if item.question_type), items[-1].question_type),
+                ))
+            return questions
+
+        return self.cached_view(
+            session_id, session, manual_context=manual_context,
+            view=("questions", scope), compute=summarize,
         )
+
+    def has_pending_for_question(
+        self, session_id: int, session: dict[str, Any], question_id: str,
+        *, manual_context: dict[str, Any] | None,
+    ) -> bool:
+        """Decide whether a confirmation can clear the last pending item."""
+        if manual_context is None:
+            rubric = _load_review_rubric(session, self.db)
+            if not combined_scoring_groups(rubric):
+                # A scored detail without a frozen batch can only be ready or
+                # pending. Stop at the first match and close the read snapshot.
+                _, _, _, types = _load_scoring_item_map(rubric)
+                with closing(self.db.reviews.iter_ai_review_count_rows(
+                    session_id, question_id=question_id,
+                )) as rows:
+                    return any(
+                        question_id and int(row["detail_id"]) > 0 and int(row["student_id"]) > 0
+                        and _row_needs_ai_review(
+                            row, types.get(question_id), _compact_review_metadata(row["raw_json"], question_id),
+                        )
+                        for row in rows
+                    )
+        # Manual queues can have missing scores or locks. Combined groups can
+        # hide their members. The full queue handles both cases.
+        return bool(self.list_items(
+            session_id, session, requested_question_id=question_id, scope="teacher_pending",
+            manual_context=manual_context, include_evidence=False,
+        ))
 
     def prepare_adjustments(
         self,
@@ -799,10 +955,9 @@ class ReviewApplicationService:
             raise ReviewValidationError("Review confirmation must contain at least one item.")
 
         score_map = _load_score_map(session, self.db)
-        detail_lookup = {
-            int(row.get("detail_id") or 0): row
-            for row in self.db.reviews.get_session_review_rows(requested_session_id)
-        }
+        detail_lookup = self.db.reviews.get_adjustment_details(
+            requested_session_id, [int(item.detail_id or 0) for item in items],
+        )
         normalized: list[dict[str, Any]] = []
         seen_detail_ids: set[int] = set()
         for item in items:
@@ -1513,15 +1668,6 @@ def _compact_review_metadata(raw_json: Any, question_id: str) -> dict[str, bool]
             for key in ("need_review", "needs_human_review", "alternative_solution_detected")}
 
 
-def _scored_row_needs_ai_review(
-    row: dict[str, Any], question_id: str, question_types: dict[str, str | None],
-) -> bool:
-    if not question_id or int(row.get("detail_id") or 0) <= 0 or int(row.get("student_id") or 0) <= 0:
-        return False
-    flags = _compact_review_metadata(row.get("raw_json"), question_id)
-    return _row_needs_ai_review(row, question_types.get(question_id), flags)
-
-
 def _row_needs_ai_review(row: dict[str, Any], question_type: str | None, metadata: dict[str, Any]) -> bool:
     return _is_substantive_review_reason(
         str(row.get("deduction_reason") or ""),
@@ -1533,22 +1679,18 @@ def _row_needs_ai_review(row: dict[str, Any], question_type: str | None, metadat
     )
 
 
-def _item_matches_scope(
-    item: ReviewItem,
-    scope: str,
-    needs_review_only: bool,
-) -> bool:
+def _item_matches_scope(item: ReviewItem, scope: str, needs_review_only: bool) -> bool:
+    if not scope:
+        return not needs_review_only or item.needs_review
+    return _status_matches_scope(item.score_status, scope)
+
+
+def _status_matches_scope(status: str, scope: str) -> bool:
     if scope == "teacher_pending":
-        return item.score_status in {"ungraded", "ai_review", "failed"}
-    if scope == "ungraded":
-        return item.score_status == "ungraded"
-    if scope == "ai_review":
-        return item.score_status == "ai_review"
-    if scope == "teacher_final":
-        return item.score_status == "teacher_final"
-    if scope == "all":
-        return True
-    return not needs_review_only or item.needs_review
+        return status in {"ungraded", "ai_review", "failed"}
+    if scope in {"ungraded", "ai_review", "teacher_final"}:
+        return status == scope
+    return scope in {"", "all"}
 
 
 def _detail_metadata_for_qid(raw_json: dict[str, Any], question_id: str) -> dict[str, Any]:
@@ -1617,11 +1759,9 @@ def _is_substantive_review_reason(reason: str, cat: str = "", confidence: Any = 
     if explicit_review:
         return True
 
-    review_markers = ["需复核", "踴", "锟借复锟"]
-    if any(marker in cat_text for marker in review_markers):
-        return True
-    if any(marker in text for marker in review_markers):
-        return True
+    for marker in ("需复核", "踴", "锟借复锟"):
+        if marker in cat_text or marker in text:
+            return True
 
     clean_confidence = _clean_confidence(confidence)
     return clean_confidence is not None and clean_confidence < review_confidence_threshold(objective)

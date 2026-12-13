@@ -27,7 +27,10 @@ import {
 import { isEntranceQuestion, questionBankApi, skillLeafLabel, type QuestionBankListItem } from '../../api/question-bank'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
-import { difficultyLevel } from '../../lib/utils'
+import { difficultyLevel, vContentChange } from '../../lib/utils'
+import { moveInList } from '../../features/training/list-navigation'
+import { moveNavigationFocus } from '../../lib/navigation-focus'
+import { formatClassName } from '../../utils/class-label'
 import { useJobStore } from '../../stores/jobs'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -49,6 +52,7 @@ import {
 const props = defineProps<{
   initialDraftId?: string
   initialFocus?: InitialFocus
+  initialStep?: 'review' | 'print'
   skipRestore?: boolean
   diagnosis: TrainingDiagnosis | TrainingPaperDiagnosis | null
   scope: TrainingStudentScopeRequest
@@ -83,6 +87,7 @@ const emit = defineEmits<{
   contextChange: [context: { mode: 'individual' | 'shared'; studentCount: number; questionCount: number; difficultyMax: number; purpose: 'training' | 'handout' } | null]
   workspaceChange: [value: { steps: StepProgressStep[]; current: string; revision: number } | null]
   focusConsumed: []
+  discarded: []
 }>()
 
 type RequestState = 'idle' | 'loading' | 'ready' | 'error' | 'editing'
@@ -326,13 +331,24 @@ const pendingItemEdit = shallowRef<{
 } | null>(null)
 const pendingEditReason = ref('')
 const pendingEditInput = ref<HTMLInputElement | null>(null)
+const directory = ref<HTMLElement | null>(null)
+const reviewPositions = new Map<string, { purpose: typeof reviewPurpose.value; item: string; top: number }>()
+watch(() => draft.value?.draft_id, () => reviewPositions.clear())
 let editTrigger: HTMLElement | null = null
 
-watch([() => draft.value?.draft_id, () => selectedDraftStudent.value?.student_id], () => {
-  reviewPurpose.value = 'all'
-  selectedReviewItemId.value = ''
+watch([() => draft.value?.draft_id, () => selectedDraftStudent.value?.student_id], ([draftId, id], [previousDraftId, previousId]) => {
+  if (previousId && draftId === previousDraftId) {
+    reviewPositions.set(previousId, { purpose: reviewPurpose.value, item: selectedReviewItemId.value, top: directory.value?.scrollTop ?? 0 })
+  }
+  const saved = id ? reviewPositions.get(id) : undefined
+  reviewPurpose.value = saved?.purpose ?? 'all'
+  selectedReviewItemId.value = saved?.item ?? ''
   pendingItemEdit.value = null
-  reviewBody.value?.scrollTo({ top: 0 })
+  void nextTick(() => {
+    if (directory.value) directory.value.scrollTop = saved?.top ?? 0
+    if (currentReviewItem.value) void showReviewItem(currentReviewItem.value)
+    else if (reviewBody.value) reviewBody.value.scrollTop = 0
+  })
 })
 
 async function showReviewItem(item: PersonalizedRecommendationItem): Promise<void> {
@@ -341,11 +357,20 @@ async function showReviewItem(item: PersonalizedRecommendationItem): Promise<voi
   const body = reviewBody.value
   if (!body) return
   if (reviewLayout.value === 'directory') {
-    body.querySelector('.personalized-match__material')?.scrollTo({ top: 0 })
+    const list = directory.value
+    const current = list?.querySelector('[aria-pressed="true"]')
+    if (list && current) {
+      const viewport = list.getBoundingClientRect()
+      const row = current.getBoundingClientRect()
+      if (row.top < viewport.top) list.scrollTop += row.top - viewport.top
+      else if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom
+    }
+    const material = body.querySelector('.personalized-match__material')
+    if (material) material.scrollTop = 0
     return
   }
   const match = Array.from(body.querySelectorAll<HTMLElement>('[data-review-item]')).find(row => row.dataset.reviewItem === item.item_id)
-  body.scrollTo({ top: match ? body.scrollTop + match.getBoundingClientRect().top - body.getBoundingClientRect().top : 0 })
+  body.scrollTop = match ? body.scrollTop + match.getBoundingClientRect().top - body.getBoundingClientRect().top : 0
 }
 
 function moveReview(offset: number): void {
@@ -509,7 +534,14 @@ function rememberDraft(draftId: string): void {
 }
 
 let restoring = false
+let restoreRequest = 0
 watch(() => props.initialDraftId, id => {
+  restoreRequest++
+  restoreFailed.value = false
+  if (restoring) {
+    restoring = false
+    state.value = 'idle'
+  }
   if (id && draft.value && id !== draft.value.draft_id) {
     draft.value = null
     paperInstances.value = []
@@ -517,31 +549,37 @@ watch(() => props.initialDraftId, id => {
     state.value = 'idle'
   }
 })
+const restoreFailed = ref(false)
 async function restoreDraft(): Promise<void> {
   if (props.skipRestore || restoring || draft.value || state.value !== 'idle') return
   const stored = props.initialDraftId ? { draftId: props.initialDraftId } : loadPaperDraftSession()
   if (!stored) return
+  const request = ++restoreRequest
   restoring = true
+  restoreFailed.value = false
   state.value = 'loading'
   try {
     const restored = await trainingApi.getPersonalizedDraft(stored.draftId)
+    if (!componentActive || request !== restoreRequest) return
     const [instances, batches] = await Promise.all([
       trainingApi.listPaperInstances(stored.draftId),
       trainingApi.listPaperBatches(stored.draftId),
     ])
+    if (!componentActive || request !== restoreRequest) return
     draft.value = restored
     paperInstances.value = instances
     paperBatch.value = batches[0] ?? null
     selectedDraftStudentId.value = restored.students[0]?.student_id ?? ''
     state.value = 'ready'
     await Promise.resolve()
-    viewStep.value = instances.some(instance => instance.status === 'frozen') ? 'scan' : 'review'
-    actionMessage.value = '已恢复保存的草稿，沿用当时的设置与题目；已生成试卷仍可查看。'
+    viewStep.value = props.initialStep ?? (instances.some(instance => instance.status === 'frozen') ? 'scan' : 'review')
+    actionMessage.value = ''
   } catch {
+    if (!componentActive || request !== restoreRequest) return
     state.value = 'idle'
-    actionMessage.value = '保存的草稿暂时无法打开，保存记录仍保留，可再次尝试。'
+    restoreFailed.value = true
   } finally {
-    restoring = false
+    if (request === restoreRequest) restoring = false
   }
 }
 
@@ -612,7 +650,7 @@ async function discardDraft(): Promise<void> {
   stopPaperStatusRead()
   state.value = 'idle'
   errorMessage.value = ''
-  actionMessage.value = '已放弃该草稿，回到出卷设置；勾选与设置保持不变，可调整后重新生成。'
+  emit('discarded')
 }
 
 watch(workflowStage, (stage) => emit('stageChange', stage), { immediate: true })
@@ -625,7 +663,7 @@ watch(
   [requestSettings, () => JSON.stringify([...(props.scope.student_ids ?? [])].sort())],
   () => {
     // 草稿自带生成时的证据快照；重读同一批学生不清空草稿。
-    if (props.initialDraftId && draft.value?.draft_id === props.initialDraftId) return
+    if (props.initialDraftId && (restoring || draft.value?.draft_id === props.initialDraftId)) return
     // 设置变化仅取消旧请求回调，已保存草稿仍按编号恢复。
     draft.value = null
     selectedDraftStudentId.value = ''
@@ -646,7 +684,7 @@ watch(
 watch(
   [requestSettings, () => props.diagnosis, () => props.initialDraftId],
   () => {
-    void restoreDraft()
+    if (!restoreFailed.value) void restoreDraft()
   },
   { immediate: true },
 )
@@ -1223,6 +1261,9 @@ async function editItem(
         :loading="state === 'loading'" loading-label="正在生成并核对草稿" @click="generate">生成个性化草稿</AppButton>
     </section></details>
     <p v-if="errorMessage" class="training-feedback is-warning app-notice" role="alert">{{ errorMessage }}</p>
+    <StatePanel v-if="initialDraftId && !draft && state === 'loading'" kind="loading" compact title="正在打开草稿与出卷记录" />
+    <StatePanel v-if="restoreFailed && !draft && state === 'idle'" kind="error" compact
+      title="暂时无法打开草稿，保存记录仍保留" retry-label="重新打开草稿" @retry="restoreDraft" />
 
     <template v-if="draft">
 
@@ -1248,6 +1289,7 @@ async function editItem(
             @click="viewStep = 'print'">{{ isHandout ? '去导出讲义' : hasPrintablePapers ? '查看打印试卷' : '审核完成，去出卷' }}</AppButton>
         </header>
 
+        <FeedbackBanner v-if="actionMessage" role="status" tone="info" :description="actionMessage" />
         <template v-if="selectedDraftStudent">
           <div class="review-overview">
             <div class="review-summary">
@@ -1287,23 +1329,26 @@ async function editItem(
           <div class="personalized-workbench" :class="`is-${reviewLayout}`">
             <nav class="personalized-student-list" :aria-label="effectivePaperMode === 'shared' ? '同卷学生列表' : '一人一卷学生列表'">
               <header><strong>{{ effectivePaperMode === 'shared' ? '共同练习学生' : '学生草稿' }}</strong><span>{{ draft.students.length }} 人</span></header>
-              <div class="review-scroll">
+              <div class="review-scroll" @keydown="moveInList($event, 'button[aria-pressed]')">
                 <button v-for="student in draft.students" :key="student.student_id" type="button"
+                  :tabindex="selectedDraftStudent.student_id === student.student_id ? 0 : -1"
                   :aria-pressed="selectedDraftStudent.student_id === student.student_id" @click="selectedDraftStudentId = student.student_id">
                   <strong>{{ student.student_name || student.student_code || student.student_id }}</strong>
-                  <small>{{ [student.class_id, student.student_code].filter(Boolean).join(' · ') }}</small>
+                  <small>{{ [formatClassName(student.class_id), student.student_code].filter(Boolean).join(' · ') }}</small>
                   <span>{{ instancesForStudent(student.student_id)[0]?.status === 'frozen' ? '已出卷' : instancesForStudent(student.student_id).length ? '待审核' : `${student.items.length} 题草稿` }}</span>
                 </button>
               </div>
             </nav>
             <nav v-if="reviewLayout === 'directory'" class="review-directory" aria-label="题目目录">
               <header><strong>题目目录</strong><span>{{ reviewItems.length }} 题</span></header>
-              <ol class="review-scroll">
+              <ol ref="directory" class="review-scroll" v-content-change="selectedDraftStudent.student_id + ':' + reviewPurpose"
+                @keydown="moveInList($event, 'button[aria-pressed]')">
                 <template v-for="(item, index) in reviewItems" :key="item.item_id">
                   <li v-if="item.knowledge_section && (index === 0 || reviewItems[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)"
                     class="review-directory__section">{{ skillLeafLabel(item.knowledge_section.title) }}</li>
                   <li>
-                    <button type="button" :aria-pressed="currentReviewItem?.item_id === item.item_id" @click="showReviewItem(item)">
+                    <button type="button" :aria-pressed="currentReviewItem?.item_id === item.item_id"
+                      :tabindex="currentReviewItem?.item_id === item.item_id ? 0 : -1" @click="showReviewItem(item)">
                       <span class="review-directory__number">{{ item.item_order }}</span>
                       <span class="review-directory__label">
                         <strong>{{ skillLeafLabel(item.primary_skill_name || item.matched_name) }}</strong>
@@ -1315,14 +1360,18 @@ async function editItem(
               </ol>
             </nav>
             <section class="review-reader" aria-label="草稿题面">
-              <nav v-if="reviewLayout === 'continuous' && reviewItems.length" class="review-jumps" aria-label="题号跳转">
+              <nav v-if="reviewLayout === 'continuous' && reviewItems.length" class="review-jumps" aria-label="题号跳转" @keydown="moveNavigationFocus($event, 'button')">
                 <AppButton v-for="item in reviewItems" :key="item.item_id" variant="secondary" size="small"
                   :aria-label="`跳到第 ${item.item_order} 题`" :aria-pressed="item.item_id === currentReviewItem?.item_id"
                   @click="showReviewItem(item)">{{ item.item_order }}</AppButton>
               </nav>
-              <div ref="reviewBody" class="review-reader__body review-scroll" :tabindex="reviewLayout === 'continuous' ? 0 : -1">
+              <div ref="reviewBody" v-content-change="selectedDraftStudent.student_id + ':' + (reviewLayout === 'directory' ? currentReviewItem?.item_id : reviewPurpose)" class="review-reader__body review-scroll" :tabindex="reviewLayout === 'continuous' ? 0 : -1">
                 <StatePanel v-if="!displayedReviewItems.length" kind="empty" compact
-                  :title="selectedDraftStudent.items.length ? '该类练习暂无题目。' : '该学生的草稿暂无题目。'" />
+                  :title="selectedDraftStudent.items.length ? '该类练习暂无题目。' : '该学生的草稿暂无题目。'">
+                  <template v-if="selectedDraftStudent.items.length" #actions>
+                    <AppButton variant="secondary" size="small" @click="setReviewPurpose('all')">查看全部题目</AppButton>
+                  </template>
+                </StatePanel>
                 <ol v-else class="personalized-match-list">
                   <template v-for="({ item, keySteps, reason, evidence, otherEvidence }, index) in reviewCards" :key="item.item_id">
                     <li v-if="reviewLayout === 'continuous' && item.knowledge_section && (index === 0 || displayedReviewItems[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)"
@@ -1434,7 +1483,7 @@ async function editItem(
                 <template v-for="row in printRows" :key="row.student.student_id">
                   <tr>
                     <th scope="row">{{ row.student.student_name || row.student.student_code || row.student.student_id }}</th>
-                    <td>{{ row.student.class_id }}</td>
+                    <td>{{ formatClassName(row.student.class_id) }}</td>
                     <td class="is-num">{{ row.student.items.length }} 题</td>
                     <td><StatusBadge v-bind="printStatus(row)" /></td>
                   </tr>
@@ -1442,9 +1491,9 @@ async function editItem(
                   <tr v-if="row.instances.length" class="print-row-files">
                     <td colspan="4">
                       <details>
-                        <summary>试卷文件（{{ row.instances.length }}）</summary>
+                        <summary :aria-label="`${row.student.student_name || row.student.student_code}的试卷文件（${row.instances.length}）`">试卷文件（{{ row.instances.length }}）</summary>
                         <div v-for="instance in row.instances" :key="instance.paper_instance_id" class="paper-file">
-                          <span>{{ instance.created_at?.slice(0, 10) || '已保存' }} · {{ instance.question_count }} 题 · {{ instance.pages.length }} 页</span>
+                          <span>第 {{ instance.series_version }} 次出卷 · {{ instance.created_at?.slice(0, 10) || '已保存' }} · {{ instance.question_count }} 题 · {{ instance.pages.length }} 页</span>
                           <StatusBadge :tone="instance.status === 'frozen' ? 'success' : 'warning'" :label="instance.status === 'frozen' ? '可打印' : '待生成 PDF'" />
                           <AppButton v-if="instance.downloads.frozen_pdf" variant="secondary" size="small" :disabled="Boolean(paperBusy)"
                             @click="downloadPaper(instance, 'frozen_pdf')">下载 PDF 试卷</AppButton>
@@ -1484,7 +1533,7 @@ async function editItem(
             <div v-if="paperBatch" class="print-batch-actions">
               <AppButton v-if="paperBatch.status === 'creating'" variant="secondary" :loading="paperCancelBusy"
                 loading-label="正在停止未开始的出卷" @click="cancelPaperBatch">
-                停止未开始学生
+                停止未开始的出卷
               </AppButton>
               <AppButton v-if="paperBatchNeedsContinuation || paperBatch.failures.length" variant="secondary" :disabled="Boolean(paperBusy)"
                 :loading="paperBusy === 'batch-retry'" loading-label="正在处理原批次"
@@ -1612,7 +1661,7 @@ async function editItem(
   display: flex;
   flex-direction: column;
   min-height: 430px;
-  height: calc(100dvh - var(--training-page-header-height, 72px) - var(--page-inset-top) - var(--page-inset-bottom));
+  height: var(--draft-panel-height, auto);
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-panel);
   background: var(--color-bg-surface);
@@ -1807,7 +1856,15 @@ async function editItem(
 .print-heading, .print-format, .print-actions, .print-actions > div, .paper-file, .print-batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .print-heading h3 { font-size: var(--font-size-h2); }
 .print-heading p, .print-format p, .print-state, .paper-file span { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.print-table-wrap { overflow-x: auto; }
+.print-table-wrap { min-width: 0; overflow: auto; }
+.print-table th, .print-table td { overflow-wrap: anywhere; }
+.print-table thead { position: sticky; top: 0; z-index: 1; background: var(--color-bg-subtle); }
+@media (min-width: 1120px) {
+  .personalized-print { display: flex; flex-direction: column; max-height: var(--draft-panel-height); }
+  .print-content { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+  .print-content > :not(.print-table-wrap), .print-actions { flex: none; }
+  .print-table-wrap { min-height: 110px; }
+}
 .print-format { border-block-end: 1px solid var(--color-border-subtle); padding-block: var(--space-2); }
 .print-actions { justify-content: space-between; border-top: 1px solid var(--color-border-subtle); padding: var(--space-2) var(--space-5); }
 .print-row-warning, .formula-note { color: var(--color-warning); font-size: var(--font-size-caption); }

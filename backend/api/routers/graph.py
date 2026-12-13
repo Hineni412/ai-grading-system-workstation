@@ -17,7 +17,6 @@ from backend.api.schemas.graph import (
     CurrentGraphQueryRequest,
     CurrentGraphResponse,
     GraphExamRecord,
-    GraphQueryRequest,
 )
 from integration.data_generation import commit_generation, data_version_token
 from integration.result_cache import ResultCache
@@ -57,7 +56,7 @@ def _raise_current_knowledge_unavailable(
 GraphServiceProvider = CurrentKnowledgeGraphQueryService | Callable[
     [], CurrentKnowledgeGraphQueryService
 ]
-_GRAPH_QUERY_CACHE = ResultCache(limit=24)
+_GRAPH_QUERY_CACHE = ResultCache(limit=24, max_bytes=32 * 1024 * 1024)
 
 
 def get_current_graph_query_service() -> GraphServiceProvider:
@@ -173,16 +172,27 @@ def get_current_graph_evidence(
         get_current_graph_query_service
     ),
 ) -> CurrentGraphEvidenceResponse:
-    profile = _build_profile(body, diagnosis_service)
     graph_service = _materialize_graph_service(graph_service_provider)
-    try:
-        payload = graph_service.evidence(
-            profile,
+    scope = body.scope.model_dump(exclude_none=True)
+    exam_scope = body.exam_scope.model_dump(exclude_none=True)
+    record = (body.exam_record.session_id, body.exam_record.question_id) if body.exam_record else None
+
+    def compute() -> dict[str, Any]:
+        return graph_service.evidence(
+            _build_profile_dicts(diagnosis_service, scope, exam_scope),
             stable_key=body.stable_key,
             page=body.page,
             page_size=body.page_size,
-            exam_record=(body.exam_record.session_id, body.exam_record.question_id) if body.exam_record else None,
+            exam_record=record,
         )
+
+    try:
+        payload = _graph_view(
+            diagnosis_service, graph_service, scope, exam_scope,
+            ("evidence", body.stable_key, body.page, body.page_size, record), compute,
+        )
+        # Only the page of source references is cached. Scores, diagnosis and
+        # access to originals are checked against the current request every time.
         _attach_assessment_evidence(payload, diagnosis_service, exam_record=body.exam_record)
     except KeyError as exc:
         raise ApiError(
@@ -215,11 +225,8 @@ def _attach_assessment_evidence(
     items = payload.get("items")
     if not isinstance(items, list) or not items:
         return
-    fetch = getattr(
-        getattr(getattr(diagnosis_service, "db", None), "results", None),
-        "get_active_assessment_evidence",
-        None,
-    )
+    results = getattr(getattr(diagnosis_service, "db", None), "results", None)
+    fetch = getattr(results, "get_active_assessment_evidence", None)
     if not callable(fetch):
         return
     session_ids = sorted(
@@ -241,8 +248,12 @@ def _attach_assessment_evidence(
     question_ids = (exam_record.question_id,) if exam_record else tuple(sorted({
         str(item.get("question_id") or "") for item in items if isinstance(item, dict)
     }))
-    rows = fetch(student_ids=student_ids, session_ids=session_ids, question_ids=question_ids,
-                 include_assessment_state=exam_record is not None)
+    links = getattr(results, "get_active_assessment_links", None)
+    if exam_record is None and callable(links):
+        rows = links(student_ids=student_ids, session_ids=session_ids, question_ids=question_ids)
+    else:
+        rows = fetch(student_ids=student_ids, session_ids=session_ids, question_ids=question_ids,
+                     include_assessment_state=exam_record is not None)
     index: dict[tuple[int, int, str], dict[str, Any]] = {}
     for row in rows:
         key = (
@@ -363,33 +374,40 @@ def compute_graph_query_payload(
         return graph_service.query(profile, query, mastery_by_key=mastery_by_key)
 
 
+    return _graph_view(
+        diagnosis_service, graph_service, scope, exam_scope,
+        ("query", query.knowledge_keys, query.prerequisite_depth), _compute,
+    )
+
+
+def _graph_view(
+    diagnosis_service: DiagnosisProfileService,
+    graph_service: CurrentKnowledgeGraphQueryService,
+    scope: Mapping[str, Any],
+    exam_scope: Mapping[str, Any],
+    view: tuple,
+    compute: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
     key_fn = getattr(diagnosis_service, "tag_profile_cache_key", None)
     if not callable(key_fn):
-        return _compute()
-    key = ("graph-query-v1",
-           str(Path(graph_service.db_path).resolve(strict=False)),
-           str(getattr(graph_service.resolver, "release_id", "")),
-           key_fn(scope=dict(scope), exam_scope=dict(exam_scope)),
-           query.knowledge_keys, query.prerequisite_depth,
-           publication_identity(
-               getattr(diagnosis_service, "question_bank_db_path", None),
-               exam_scope.get('curriculum_volume_id')))
+        return compute()
+    resolver = graph_service.resolver
+    key = (
+        view, str(Path(graph_service.db_path).resolve(strict=False)),
+        resolver.release_id, resolver.content_hash, resolver.taxonomy_revision,
+        key_fn(scope=dict(scope), exam_scope=dict(exam_scope)),
+        data_version_token(graph_service.db_path, "taxonomy", "training_ops"),
+        publication_identity(
+            getattr(diagnosis_service, "question_bank_db_path", None),
+            exam_scope.get("curriculum_volume_id"),
+            read_connection=getattr(diagnosis_service, "question_bank_connection", None),
+        ),
+    )
     payload, stale = _GRAPH_QUERY_CACHE.get_or_compute(
-        key, lambda: (_compute(), getattr(diagnosis_service, 'stale_semester_publication', False)))
+        key, lambda: (compute(), getattr(diagnosis_service, 'stale_semester_publication', False)))
     if stale:
         diagnosis_service.stale_semester_publication = True
     return payload
-
-
-def _build_profile(
-    body: GraphQueryRequest,
-    service: DiagnosisProfileService,
-) -> dict[str, Any]:
-    return _build_profile_dicts(
-        service,
-        body.scope.model_dump(exclude_none=True),
-        body.exam_scope.model_dump(exclude_none=True),
-    )
 
 
 __all__ = [

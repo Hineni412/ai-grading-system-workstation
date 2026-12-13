@@ -13,7 +13,6 @@
 
 @media (min-width: 1101px) {
   .results-center > header.page-header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--space-4); }
-  .results-center .page-header__meta { max-width: 100%; overflow-wrap: anywhere; }
 }
 
 .results-conclusion__line,
@@ -97,7 +96,7 @@
 }
 
 .results-conclusion__line {
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .results-conclusion__stats {
@@ -106,16 +105,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.results-conclusion__done {
-  color: var(--muted-foreground);
-  font-size: var(--font-size-caption);
-}
-
 .results-chip {
   min-height: var(--control-height-small);
-  padding-inline: var(--space-1);
+  padding-inline: var(--space-2);
   border: var(--border-width) solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--card);
   color: var(--foreground);
   font-size: var(--font-size-caption);
@@ -228,15 +222,16 @@
   flex: 1;
   min-width: 0;
   justify-content: safe flex-end;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
-.results-filter-bar > button {
+.results-filter-bar > button:not(.app-button) {
   flex: none;
   min-height: var(--control-height-small);
-  padding-inline: var(--space-1);
-  border-color: var(--border);
-  color: var(--muted-foreground);
+  padding-inline: var(--space-2);
+  border: var(--border-width) solid var(--color-border-default);
+  border-radius: var(--radius-control);
+  color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
 }
 
@@ -260,18 +255,22 @@
   font-size: var(--font-size-caption);
 }
 
-.results-filter-bar button.is-active {
+.results-filter-bar > button.is-active:not(.app-button) {
   border-color: var(--primary);
   background: var(--accent);
   color: var(--primary);
   font-weight: var(--font-weight-semibold);
 }
 
-.results-filter-bar .results-filter-chip {
-  border-color: var(--primary);
-  background: var(--accent);
-  color: var(--primary);
-  font-weight: var(--font-weight-medium);
+.results-chip:hover,
+.results-filter-bar > button:not(.app-button):hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+
+.results-filter-bar > button:disabled {
+  cursor: not-allowed;
+  opacity: .65;
 }
 
 .results-filter-bar > span {
@@ -327,6 +326,7 @@
   flex: 1;
   min-height: 0;
   max-height: none;
+  scroll-padding: 64px var(--space-2) var(--space-2) 316px;
 }
 
 .results-back-top {
@@ -440,8 +440,9 @@
   font-style: normal;
 }
 
-.results-matrix tbody .results-matrix__identity > button {
-  display: grid;
+.results-matrix .results-matrix__student {
+  display: inline-grid;
+  vertical-align: middle;
   width: 100%;
   min-height: 0;
   justify-items: start;
@@ -453,19 +454,27 @@
   text-align: start;
 }
 
-.results-matrix tbody .results-matrix__identity > button:hover {
+.results-matrix .results-matrix__student.has-report {
+  width: calc(100% - 32px);
+}
+
+.results-matrix .results-matrix__student:has(+ .personal-report-unavailable) {
+  width: calc(100% - 4.5em);
+}
+
+.results-matrix .results-matrix__student:hover {
   background: transparent;
   color: var(--primary);
 }
 
-.results-matrix tbody .results-matrix__identity > button > span {
+.results-matrix__student > span {
   width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.results-matrix tbody .results-matrix__identity > button > span:not(.results-matrix__name),
+.results-matrix__student > span:not(.results-matrix__name),
 .results-matrix__total > span {
   display: block;
   margin-top: 2px;
@@ -869,6 +878,15 @@
 
 .overview__duo > .overview__section {
   border-top: 0;
+}
+
+.overview__duo--single {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto;
+}
+
+.overview__classes-card > .overview__tile-sub {
+  margin-top: var(--space-2);
 }
 
 .overview__classes-card {
@@ -1909,7 +1927,7 @@
 
 .class-analysis__cause-paper-head,
 .class-analysis__detail-header {
-  scroll-margin-block-start: calc(72px + var(--space-3));
+  scroll-margin-block-start: calc(var(--page-header-height) + var(--space-3));
 }
 
 .class-analysis__cause-paper-head h3 {

@@ -11,6 +11,7 @@ import { formatPercent } from '../../lib/format'
 import { formatClassName } from '../../utils/class-label'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
+import { moveInList } from '../../features/training/list-navigation'
 import StudentTargetQuestions from './StudentTargetQuestions.vue'
 import { TIER_LABELS } from '../knowledge-overview/model'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
@@ -20,6 +21,7 @@ const props = defineProps<{
   student: StudentIdentity | TrainingReadStudent | null
   diagnosis?: TrainingReadDiagnosis
   initialTarget?: string
+  initialLabel?: string
 }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ 'wrong-book': [studentId: string] }>()
@@ -61,7 +63,14 @@ const groups = computed(() => {
     return { tier, items }
   })
 })
-const selected = computed(() => groups.value.flatMap(group => group.items).find(point => point.knowledge_key === selectedKey.value))
+const selected = computed(() => {
+  const key = selectedKey.value
+  if (!key) return null
+  // 从学情的「全部题型」进入时，已掌握和证据不足的题型也应留在左栏。
+  return facts.value.get(key) ?? groups.value.flatMap(group => group.items).find(point => point.knowledge_key === key)
+    ?? (key === props.initialTarget && props.initialLabel ? { knowledge_key: key, knowledge_point: props.initialLabel } : null)
+})
+const populatedGroups = computed(() => groups.value.filter(group => group.items.length))
 function isType(key: string) { return trainingTargetLabelForKey(basis.value, key) === '题型' }
 
 const score = computed(() => {
@@ -158,11 +167,12 @@ function returnToRoster(event: Event) {
           </p>
         </SheetHeader>
 
-        <div class="student-overview__body">
+        <div class="student-overview__body" @keydown="moveInList($event, '.student-overview__target')">
           <StatePanel v-if="readState === 'error'" kind="error" compact title="暂时无法读取该生考试作答" retry-label="重试" @retry="retry++" />
           <p v-else-if="pending" class="student-overview__note" role="status">正在更新学情，当前为上次发布的记录。</p>
-          <StatePanel v-if="!basis && readState === 'loading'" kind="loading" compact title="正在读取学生概况…" />
-          <section v-for="{ tier, items } in (basis ? groups : [])" :key="tier" class="student-overview__group"
+          <StatePanel v-if="!populatedGroups.length && readState === 'loading'" kind="loading" compact title="正在读取学生概况…" />
+          <StatePanel v-else-if="!populatedGroups.length && readState === 'ready'" kind="empty" compact title="本册暂无明显薄弱或还不稳的项目" />
+          <section v-for="{ tier, items } in populatedGroups" :key="tier" class="student-overview__group"
             :class="`is-${tier}`" :aria-labelledby="`${listId}-${tier}-title`">
             <header class="student-overview__group-head">
               <h3 :id="`${listId}-${tier}-title`">{{ TIER_LABELS[tier] }}</h3>

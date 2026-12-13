@@ -447,7 +447,8 @@ watch(
   { immediate: true },
 )
 
-watch([comparisonId, () => comparisonId.value === null ? 0 : comparisonResultsRevision(comparisonId.value)], ([sessionId]) => {
+const comparisonRetry = ref(0)
+watch([comparisonId, comparisonRetry, () => comparisonId.value === null ? 0 : comparisonResultsRevision(comparisonId.value)], ([sessionId]) => {
   comparisonController?.abort()
   previousResults.value = null
   if (sessionId === null) {
@@ -857,7 +858,7 @@ async function locateRate(qid: string): Promise<void> {
       </div>
     </div>
 
-    <div class="overview__duo">
+    <div class="overview__duo" :class="{ 'overview__duo--single': !comparisonOptions.length }">
     <section class="overview__section overview__classes-card" aria-labelledby="overview-classes-title">
       <h2 id="overview-classes-title" class="overview__title">班级对比<AppHelpTooltip label="班级对比口径"><p>分数分布按评分完整的参考学生计算占比；窄色段悬停查看百分比与人数。</p><p v-if="previousState === 'ready' && comparisonName !== null">↑↓ 为较「{{ comparisonName }}」的变化；平均分仅在两次满分相同时比较，及格率、优秀率按百分点。</p></AppHelpTooltip></h2>
       <div class="overview__table-wrap">
@@ -937,8 +938,12 @@ async function locateRate(qid: string): Promise<void> {
           <i :data-band="band.id" aria-hidden="true"></i>{{ band.label }} {{ band.range }}
         </span>
       </p>
+      <p v-if="!comparisonOptions.length" class="overview__tile-sub">
+        没有可对比的上一场考试，暂不显示跨线和排名变化。
+      </p>
     </section>
     <section
+      v-if="comparisonOptions.length"
       class="overview__section overview__cross-card"
       aria-labelledby="overview-cross-title"
       data-testid="line-crossings"
@@ -953,17 +958,15 @@ async function locateRate(qid: string): Promise<void> {
           :students="scatterStudents"
         />
       </div>
-      <p v-if="!comparisonOptions.length" class="overview__tile-sub">
-        没有可对比的上一场考试
-      </p>
       <Skeleton
-        v-else-if="previousState === 'loading'"
+        v-if="previousState === 'loading'"
         class="overview__skeleton-block"
         aria-hidden="true"
       />
-      <p v-else-if="previousState === 'error'" class="overview__tile-sub">
-        对比考试的成绩暂时无法读取。
-      </p>
+      <StatePanel v-else-if="previousState === 'error'" kind="error" compact
+        title="对比考试的成绩暂时无法读取" retry-label="重新读取" @retry="comparisonRetry++" />
+      <StatePanel v-else-if="previousState === 'ready' && !crossings.comparedCount" kind="empty" compact
+        title="两场考试中没有同班且成绩完整的学生" />
       <template v-else-if="previousState === 'ready'">
         <p class="overview__tile-sub">
           较「{{ comparisonName }}」，两场都有完整成绩且同班的 {{ crossings.comparedCount }} 人
@@ -1122,6 +1125,7 @@ async function locateRate(qid: string): Promise<void> {
               </ol>
               <p v-else class="overview__scatter-empty">
                 {{ scatterSearch !== null ? '没有匹配的学生' : '没有学生' }}
+                <AppButton v-if="scatterSearch !== null" variant="ghost" size="small" @click="scatterQuery = emptyStudentSearch">清除搜索</AppButton>
               </p>
             </section>
           </div>
@@ -1134,19 +1138,17 @@ async function locateRate(qid: string): Promise<void> {
         </figure>
       </template>
     </section>
-    <section class="overview__section overview__ranks-card" aria-labelledby="overview-ranks-title">
+    <section v-if="comparisonOptions.length" class="overview__section overview__ranks-card" aria-labelledby="overview-ranks-title">
       <h2 id="overview-ranks-title" class="overview__title">排名变化</h2>
-      <p v-if="!comparisonOptions.length" class="overview__tile-sub">
-        没有可对比的上一场考试
-      </p>
       <Skeleton
-        v-else-if="previousState === 'loading'"
+        v-if="previousState === 'loading'"
         class="overview__skeleton-block"
         aria-hidden="true"
       />
-      <p v-else-if="previousState === 'error'" class="overview__tile-sub">
-        对比考试的成绩暂时无法读取。
-      </p>
+      <StatePanel v-else-if="previousState === 'error'" kind="error" compact
+        title="排名变化暂时无法读取" retry-label="重新读取" @retry="comparisonRetry++" />
+      <StatePanel v-else-if="previousState === 'ready' && !rankEntries.length" kind="empty" compact
+        title="没有可以对比名次的学生" />
       <div v-else-if="previousState === 'ready'" class="overview__ranks">
           <div
             v-for="group in [
@@ -1207,6 +1209,7 @@ async function locateRate(qid: string): Promise<void> {
       :session-id="sessionId" :scope="scope" :revision="revision"
       :rows="questionsInOrder" :students="studentsInScope" :session-name="results.session_name"
       @locate="locateRate"
+      @diagnose="openQuestion"
     />
 
     <section ref="rateDisclosure" class="overview__section overview__rates"

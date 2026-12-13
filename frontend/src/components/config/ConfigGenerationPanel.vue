@@ -25,6 +25,8 @@ import {
   authorizeExamLinks,
   duplicateReanalysisNote,
   confirmExamAnalysis,
+  examScoreNote,
+  exampleReviewNote,
   originalScoreOption,
   type ExamAnalysisPreview,
   generationConfigSaved,
@@ -71,6 +73,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   continue: []
   review: [questionId: string]
+  chooseVolume: []
+  reviewAsset: []
   reloadEditor: []
 }>()
 
@@ -96,6 +100,7 @@ const analysisVolumeId = computed(() => curriculumScope.volumes.find(
   volume => volume.id === props.curriculumVolumeId,
 )?.id ?? null)
 const missingVolumeMessage = '请在上方选择并保存「所属教学学期」。'
+const missingAssetMessage = '所选题目仍有图片待核对，请先指定图片归属。'
 const generationBlockReason = computed(() => {
   if (configStore.hasPendingEditorSave) {
     return props.importLayout ? '请先完成上一项保存。' : '请先回到本场赋分处理评分依据保存。'
@@ -109,7 +114,7 @@ const generationBlockReason = computed(() => {
     : source.assets.filter((item) => item.assignment_state === 'uncertain')
       .map((item) => item.asset_id)
   const unresolved = uncertainIds.filter((item) => !resolved.has(item)).length
-  if (unresolved > 0 && !generationAvailable.value) return '所选题目仍有图片待核对，请先指定图片归属。'
+  if (unresolved > 0 && !generationAvailable.value) return missingAssetMessage
   if (curriculumLoading.value) return '正在读取教材目录。'
   if (curriculumError.value) return curriculumError.value
   if (analysisVolumeId.value === null) return missingVolumeMessage
@@ -703,10 +708,10 @@ async function startGeneration(): Promise<void> {
         const links = plan.link_plan
         if (!await confirm({
           title: '发送前确认', confirmLabel: '确认发送',
-          message: `共 ${links.question_count} 道题，首次分析最多 ${analysisLimit} 次，补关联最多 ${links.request_limit * linkAttempts} 次，查六册词表最多 ${links.classification_request_limit * linkAttempts} 次。${chapterTypeCostNote(plan)}评分点默认由模型配分，最多请求 1 次。按实际请求计费。`,
+          message: `共 ${links.question_count} 道题，首次分析最多 ${analysisLimit} 次，补关联最多 ${links.request_limit * linkAttempts} 次，查六册词表最多 ${links.classification_request_limit * linkAttempts} 次。${exampleReviewNote(plan)}${chapterTypeCostNote(plan)}${examScoreNote}按实际请求计费。`,
           option: originalScoreOption(request),
         })) return
-        request.score_allocation_request_limit = 1
+        request.score_allocation_request_limit = request.use_printed_scores ? 1 : 0
       }
       if (input !== estimateInput.value || plan !== estimate.value) return
       request.retry_analysis_transient_errors = retryAnalysis.value
@@ -916,7 +921,7 @@ watch(
       <template v-if="estimate">
         <p v-if="estimate.duplicate_reanalysis_question_ids.length">{{ duplicateReanalysisNote(estimate.duplicate_reanalysis_question_ids, retryAnalysis ? 3 : 1) }}</p>
         <p v-if="reanalysisIds.length">按本卷重新分析 {{ reanalysisIds.join('、') }}，其他可复用题沿用已有分析。</p>
-        <p>按实际请求计费，重试也可能计费。首次分析最多 {{ estimate.analysis_request_estimate * (retryAnalysis ? 3 : 1) }} 次，补关联最多 {{ estimate.link_plan.request_limit * (retryLinks ? 3 : 1) }} 次，查六册词表最多 {{ estimate.link_plan.classification_request_limit * (retryLinks ? 3 : 1) }} 次。{{ chapterTypeCostNote(estimate) }}</p>
+        <p>按实际请求计费，重试也可能计费。首次分析最多 {{ estimate.analysis_request_estimate * (retryAnalysis ? 3 : 1) }} 次，补关联最多 {{ estimate.link_plan.request_limit * (retryLinks ? 3 : 1) }} 次，查六册词表最多 {{ estimate.link_plan.classification_request_limit * (retryLinks ? 3 : 1) }} 次。{{ exampleReviewNote(estimate) }}{{ chapterTypeCostNote(estimate) }}</p>
         <label><input v-model="retryAnalysis" type="checkbox"> 首次分析遇到超时或临时服务错误（含 HTTP 520），每批最多重试 2 次</label>
         <label v-if="estimate.link_plan.request_limit"><input v-model="retryLinks" type="checkbox"> 补关联和查六册词表遇到超时，每批最多重试 2 次</label>
       </template>
@@ -954,8 +959,16 @@ watch(
           <AppButton variant="secondary" @click="loadCurriculum">重试读取教材</AppButton>
         </span>
         <span v-if="job === null && generationBlockReason && generationBlockReason !== curriculumError"
-          class="config-generation__blocking-reason app-notice" role="status">{{ generationBlockReason }}</span>
-        <span class="config-generation__console-count">分析通过 {{ passedStateCount }} 题 · {{ redStateCount }} 题需处理<template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template></span>
+          class="config-generation__blocking-reason app-notice" role="status">
+          {{ generationBlockReason }}
+          <AppButton v-if="generationBlockReason === missingVolumeMessage" size="small"
+            @click="emit('chooseVolume')">选择教学学期</AppButton>
+          <AppButton v-else-if="generationBlockReason === missingAssetMessage" size="small"
+            @click="emit('reviewAsset')">定位待核对图片</AppButton>
+        </span>
+        <span v-if="job || passedStateCount || redStateCount" class="config-generation__console-count">
+          分析通过 {{ passedStateCount }} 题<template v-if="redStateCount"> · {{ redStateCount }} 题需处理</template><template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template>
+        </span>
         <span
           v-if="job === null && reusablePreviewCount > 0"
           class="config-generation__console-reuse"
@@ -965,7 +978,6 @@ watch(
           v-if="job === null"
           name="开始生成"
           variant="primary"
-          class="config-generation__primary"
           :disabled="!estimate || submitting || workspacePending"
           :loading="submitting"
           loading-label="正在提交分析任务"
@@ -1181,7 +1193,7 @@ watch(
         </div>
       </div>
 
-      <p v-if="scoringDraftAvailable && scoreAllocationFailed" class="app-notice">自动配分未能满足本卷约束。请在「本场赋分」填写各题分值。</p>
+      <p v-if="scoringDraftAvailable && scoreAllocationFailed" class="app-notice">{{ scoreAllocationError || '自动配分未能满足本卷约束。' }}请在「本场赋分」核对。</p>
       <div v-if="!scoringDraftAvailable && !importLayout && terminal && outcome === 'partial' && failedBatches.length === 0 && scoreAllocationPending && !intakeBlocked" class="config-generation__partial">
         <p>
           <strong>
@@ -1264,7 +1276,11 @@ watch(
               <AppButton variant="secondary" size="small" @click="loadCurriculum">重试读取教材</AppButton>
             </span>
           </p>
-          <p v-if="generationBlockReason" class="import-sticky-bar__sub is-warning">{{ generationBlockReason }}</p>
+          <p v-if="generationBlockReason && generationBlockReason !== curriculumError" class="import-sticky-bar__sub is-warning">
+            {{ generationBlockReason }}
+            <AppButton v-if="generationBlockReason === missingVolumeMessage" size="small" @click="emit('chooseVolume')">选择教学学期</AppButton>
+            <AppButton v-else-if="generationBlockReason === missingAssetMessage" size="small" @click="emit('reviewAsset')">定位待核对图片</AppButton>
+          </p>
           <AnalysisFees />
         </template>
         <template v-else-if="active">

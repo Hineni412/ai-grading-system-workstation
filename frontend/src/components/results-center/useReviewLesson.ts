@@ -260,15 +260,50 @@ export function useReviewLesson(props: ReviewLessonProps) {
 
   /* ---------- plan mutations (mirror prototype rules) ---------- */
 
+  // 撤销只还原当前讲评稿的上一次大纲操作，仍由原来的保存流程确认。
+  const undoLabel = ref('')
+  let undoChange: (() => void) | null = null
+  function remember(label: string, restore: () => void) {
+    undoLabel.value = label
+    undoChange = restore
+  }
+  watch(deck, () => {
+    undoLabel.value = ''
+    undoChange = null
+  }, { flush: 'sync' })
+  function undoOutline() {
+    if (!undoChange || actionBusy.value) return
+    undoChange()
+    undoChange = null
+    undoLabel.value = ''
+  }
+  function rememberCards(label: string, cards: LessonCard[]) {
+    const before = cards.map(card => ({
+      card, tier: card.tier, arranged: card.arranged,
+      parts: card.items.flatMap(item => item.parts.map(part => ({ part, included: part.included }))),
+    }))
+    remember(label, () => {
+      for (const { card, tier, arranged, parts } of before) {
+        card.tier = tier
+        card.arranged = arranged
+        for (const { part, included } of parts) part.included = included
+      }
+    })
+  }
   function cycleTier(cardId: string) {
     const c = card(cardId); if (!c) return
+    rememberCards('切换讲法', [c])
     const prev = c.tier
     c.tier = TIERS[(TIERS.indexOf(c.tier) + 1) % TIERS.length]!
-    if (c.tier === '不讲') return setArranged(cardId, false)
-    if (prev === '不讲') return setArranged(cardId, true)
+    if (c.tier === '不讲') return arrange(c, false)
+    if (prev === '不讲') return arrange(c, true)
   }
   function setArranged(cardId: string, value: boolean) {
     const c = card(cardId); if (!c) return
+    rememberCards('选题', [c])
+    arrange(c, value)
+  }
+  function arrange(c: LessonCard, value: boolean) {
     if (value) {
       if (c.tier === '不讲') c.tier = '略讲'
       const parts = c.items.flatMap(item => item.parts)
@@ -280,7 +315,8 @@ export function useReviewLesson(props: ReviewLessonProps) {
     const targets = Object.values(deck.value?.cards ?? {}).filter(c => c.tier === tier)
     if (!targets.length) return
     const value = !targets.every(c => c.arranged)
-    targets.forEach(c => setArranged(c.id, value))
+    rememberCards('批量选题', targets)
+    targets.forEach(c => arrange(c, value))
   }
   function moveCard(view: LessonView, blockId: string, cardId: string, anchorId: string | null, before: boolean) {
     const current = deck.value
@@ -296,8 +332,11 @@ export function useReviewLesson(props: ReviewLessonProps) {
       if (at < 0) return
       to = at + (before ? 0 : 1)
     }
-    order.splice(from, 1)
     if (to > from) to -= 1
+    if (to === from) return
+    const previous = [...order]
+    remember('移动题卡', () => { order.splice(0, order.length, ...previous) })
+    order.splice(from, 1)
     order.splice(to, 0, cardId)
   }
   function findItem(itemId: string) {
@@ -310,6 +349,8 @@ export function useReviewLesson(props: ReviewLessonProps) {
   function setPartIncluded(itemId: string, partKey: string, value: boolean) {
     const hit = findItem(itemId); if (!hit) return
     const part = hit.item.parts.find(p => p.key === partKey); if (!part) return
+    const previous = part.included
+    remember('选择小问', () => { part.included = previous })
     part.included = value
   }
 
@@ -414,7 +455,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
   return reactive({ draft, deck, loading, creating, error, saving, saveError, dirty, sourceChanged, legacyDraft,
     outlineBlocks, cardCount, arrangedCount, hasVariants, classNames, saveStatus, selectedCard, selectedBlock, selected,
     syncingScores, preparing, actionBusy, pendingExport, exportJob, exportState, notice, sid, cls,
-    cycleTier, setArranged, batchTier, moveCard, setPartIncluded, selectEntry, setView,
+    cycleTier, setArranged, batchTier, moveCard, setPartIncluded, selectEntry, setView, undoLabel, undoOutline,
     flush, load, create, exportLesson, cancelExport, withSavedLesson,
     htmlUrl: (jobId: number) => api.htmlUrl(sid.value, cls.value, jobId),
     terminal: (status: string) => ['succeeded', 'failed', 'cancelled'].includes(status),

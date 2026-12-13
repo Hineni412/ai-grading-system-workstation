@@ -126,6 +126,7 @@
 .file-report-table__history-name {
   display: grid;
   min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
   color: var(--color-text-primary);
   font-weight: var(--font-weight-medium);
@@ -367,8 +368,11 @@
   }
 }
 
-/* 导出弹层：紧凑三行模式 */
-.file-center--popover {
+.file-center--popover,
+.file-center--popover .file-section {
+  min-width: 0;
+  gap: var(--space-2);
+  border: 0;
   padding: 0;
 }
 
@@ -382,10 +386,48 @@
 
 .file-center__row {
   display: grid;
-  gap: var(--space-1);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
   padding: var(--space-2);
-  border: var(--border-width) solid var(--color-border-subtle);
-  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
+
+.file-center__row + .file-center__row {
+  padding-block-start: var(--space-4);
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}
+
+.file-center__row > :is(.file-center__row-notes, .file-report-table__history-list),
+.file-center__row:has(.file-status,.file-center__row-time) > :is(.file-center__row-actions, .file-center__row-head) {
+  grid-column: 1 / -1;
+}
+
+.file-center__row:not(:has(.file-status,.file-center__row-time)) .file-center__row-actions {
+  grid-area: 1 / 2;
+}
+
+.file-center__row .file-report-table__kind { margin: 0; }
+.file-center__row-notes { margin: 0; }
+
+.excel-settings-form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.excel-settings-dialog__explanation {
+  line-height: var(--line-height-body);
+}
+
+.excel-settings-dialog__summary {
+  align-self: center;
+  margin-right: auto;
+  font-size: var(--font-size-dense);
+}
+
+.excel-settings-group {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .file-center__row-head {

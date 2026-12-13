@@ -134,12 +134,31 @@ def build_question_tag_graph_evidence(
     profile: Mapping[str, Any],
     knowledge_key: str,
 ) -> list[dict[str, Any]]:
-    target = str(knowledge_key or "").strip()
-    items: list[dict[str, Any]] = []
-    seen: set[tuple[int, int, str, int]] = set()
+    items, _ = question_tag_evidence_page(profile, (knowledge_key,))
+    return items
+
+
+def question_tag_evidence_page(
+    profile: Mapping[str, Any],
+    knowledge_keys: Iterable[str],
+    *,
+    exam_record: tuple[int, str] | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Deduplicate source references before formatting the requested page.
+
+    A governed point can have several historical keys. The first matching key
+    in the resolver's order owns a duplicate, even if another occurs earlier
+    in a student's profile.
+    """
+    keys = dict.fromkeys(str(key or "").strip() for key in knowledge_keys)
+    keys.pop("", None)
     students = profile.get("students")
-    if not target or not isinstance(students, list):
-        return items
+    if not keys or not isinstance(students, list):
+        return [], 0
+    priority = {key: index for index, key in enumerate(keys)}
+    sources = {}
     for student in students:
         if not isinstance(student, Mapping):
             continue
@@ -147,73 +166,44 @@ def build_question_tag_graph_evidence(
         weak_points = student.get("weak_points")
         if student_id is None or not isinstance(weak_points, list):
             continue
-        for weak_point in weak_points:
-            if (
-                not isinstance(weak_point, Mapping)
-                or str(weak_point.get("knowledge_key") or "").strip() != target
-            ):
+        for point in weak_points:
+            if not isinstance(point, Mapping):
                 continue
-            knowledge_label = str(
-                weak_point.get("knowledge_point") or ""
-            ).strip()
-            references = weak_point.get("source_question_refs")
-            if not isinstance(references, list):
+            key = str(point.get("knowledge_key") or "").strip()
+            references = point.get("source_question_refs")
+            if key not in priority or not isinstance(references, list):
                 continue
             for reference in references:
                 if not isinstance(reference, Mapping):
                     continue
                 session_id = _integer(reference.get("session_id"))
                 question_id = str(reference.get("question_id") or "")
-                bank_question_id = _integer(reference.get("bank_question_id"))
-                identity = (
-                    student_id,
-                    session_id,
-                    question_id,
-                    bank_question_id,
-                )
-                if identity in seen:
+                if exam_record is not None and (session_id, question_id) != exam_record:
                     continue
-                seen.add(identity)
-                raw_context = weak_point.get("tag_context")
-                raw_errors = weak_point.get("error_counts")
-                items.append(
-                    {
-                        "student_id": student_id,
-                        "student_code": str(student.get("student_code") or ""),
-                        "student_name": str(student.get("student_name") or ""),
-                        "class_id": str(student.get("class_id") or ""),
-                        "knowledge_key": target,
-                        "knowledge_label": knowledge_label,
-                        "session_id": session_id,
-                        "session_name": str(reference.get("session_name") or ""),
-                        "question_id": question_id,
-                        "bank_question_id": bank_question_id,
-                        "score_awarded": _number(reference.get("score_awarded")),
-                        "full_score": _number(reference.get("full_score")),
-                        "score_rate": _optional_number(reference.get("score_rate")),
-                        **_public_assessment(reference),
-                        "source_kind": str(
-                            reference.get("source_kind") or "current_exam"
-                        ),
-                        "tag_context": _normalized_tag_context(raw_context),
-                        "actionable_reasons": _unique_text(
-                            str(value or "").strip()
-                            for value in weak_point.get("actionable_reasons", [])
-                        )
-                        if isinstance(weak_point.get("actionable_reasons"), list)
-                        else [],
-                        "error_counts": _normalized_error_counts(raw_errors),
-                    }
-                )
-    return sorted(
-        items,
-        key=lambda item: (
-            item["session_id"],
-            item["student_id"],
-            item["question_id"],
-            item["bank_question_id"],
-        ),
-    )
+                identity = (session_id, student_id, question_id, _integer(reference.get("bank_question_id")))
+                previous = sources.get(identity)
+                if previous is None or priority[key] < priority[previous[0]]:
+                    sources[identity] = key, student, point, reference
+
+    items = []
+    stop = None if limit is None else offset + limit
+    for identity in sorted(sources)[offset:stop]:
+        key, student, point, reference = sources[identity]
+        reasons = point.get("actionable_reasons")
+        items.append({
+            "student_id": identity[1],
+            "student_code": str(student.get("student_code") or ""),
+            "student_name": str(student.get("student_name") or ""),
+            "class_id": str(student.get("class_id") or ""),
+            "knowledge_key": key,
+            "knowledge_label": str(point.get("knowledge_point") or "").strip(),
+            **_public_source_reference(reference),
+            "tag_context": _normalized_tag_context(point.get("tag_context")),
+            "actionable_reasons": _unique_text(str(value or "").strip() for value in reasons)
+            if isinstance(reasons, list) else [],
+            "error_counts": _normalized_error_counts(point.get("error_counts")),
+        })
+    return items, len(sources)
 
 
 def _positive_int(value: object) -> int | None:
@@ -330,4 +320,5 @@ __all__ = [
     "build_question_tag_graph_evidence",
     "build_question_tag_graph_nodes",
     "build_question_tag_graph_rows",
+    "question_tag_evidence_page",
 ]

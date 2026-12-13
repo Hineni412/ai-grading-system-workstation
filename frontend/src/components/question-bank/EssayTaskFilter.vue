@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { ChevronDown, X } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
+import { moveChoice } from './question-navigation'
+import StatePanel from '../design-system/StatePanel.vue'
 import { questionBankApi, type EssayCatalog, type QuestionBankFacet } from '../../api/question-bank'
 
 const props = defineProps<{ enabled: boolean; facets?: QuestionBankFacet[]; facetsPending: boolean; facetsError: boolean }>()
 const mode = defineModel<'any' | 'all'>('mode', { required: true })
+const emit = defineEmits<{ retry: [] }>()
 const terms = defineModel<string[]>('terms', { required: true })
 const modes = [{ value: 'any', label: '其中含有' }, { value: 'all', label: '整题都是' }] as const
 const popover = ref<HTMLDetailsElement | null>(null)
@@ -113,20 +116,18 @@ function toggleConditions(term: string) {
       </span>
     </summary>
     <div v-if="enabled" class="qb-essay-task-menu">
-      <div class="app-segmented qb-essay-task-modes" role="group" aria-label="解答任务匹配范围">
+      <div class="app-segmented qb-essay-task-modes" role="group" aria-label="解答任务匹配范围" @keydown="moveChoice($event, 'horizontal', false)">
         <button v-for="item in modes" :key="item.value" type="button" :aria-pressed="mode === item.value" @click="chooseMode(item.value)">{{ item.label }}</button>
       </div>
       <div class="qb-essay-task-selections" role="group" aria-label="已选解答任务">
         <button v-for="term in terms" :key="term" type="button" class="qb-filter-chip is-active"
           :aria-label="`移除 ${termLabel(term)}`" @click="removeTerm(term)">{{ termLabel(term) }}<X :size="14" aria-hidden="true" /></button>
       </div>
-      <div v-if="catalogError" class="qb-essay-task-status" role="status">
-        解答任务词表暂时无法读取。<button type="button" class="qb-essay-task-link" @click="loadCatalog">重试</button>
-      </div>
-      <p v-else-if="!catalog || (!facets && !facetsError)" class="qb-essay-task-status" role="status">正在读取解答任务…</p>
-      <p v-else-if="facetsError" class="qb-essay-task-status" role="status">解答任务题数暂时无法读取。</p>
+      <StatePanel v-if="catalogError" compact kind="error" title="解答任务词表暂时无法读取" retry-label="重试" @retry="loadCatalog" />
+      <StatePanel v-else-if="!catalog || (!facets && !facetsError)" compact kind="loading" title="正在读取解答任务…" />
+      <StatePanel v-else-if="facetsError" compact kind="error" title="解答任务题数暂时无法读取" retry-label="重试" @retry="emit('retry')" />
       <div v-else class="qb-essay-task-groups">
-        <div class="qb-essay-task-categories" role="group" aria-label="任务分类">
+        <div class="qb-essay-task-categories" role="group" aria-label="任务分类" @keydown="moveChoice">
           <button v-for="item in groups" :key="item.name" type="button" class="qb-essay-task-choice"
             :aria-pressed="group?.name === item.name" @click="chooseGroup(item.name)">{{ item.name }}</button>
         </div>

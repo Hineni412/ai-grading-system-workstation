@@ -71,22 +71,12 @@ onMounted(() => {
 }
 
 .knowledge-training-page > .knowledge-training-header {
-  flex: none;
   min-width: 0;
-  min-height: 72px;
   border-bottom-color: var(--color-border-subtle);
-}
-
-.knowledge-training-header .page-header__title {
-  white-space: nowrap;
 }
 
 .knowledge-training-header .page-header__meta {
   font-size: var(--font-size-caption);
-}
-
-.knowledge-training-header .page-header__navigation {
-  min-width: 0;
 }
 
 </style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { ref, watch } from 'vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import type { ResultsCenterItem } from '../../api/results-center'
 import { reviewStatus } from './review-status'
@@ -15,6 +16,15 @@ const props = defineProps<{
   switching: boolean
   studentName: string
 }>()
+const strip = ref<HTMLElement>()
+watch([strip, () => props.selectedQuestionId, () => props.entries], () => {
+  const selected = strip.value?.querySelector<HTMLElement>('[aria-current="true"]')
+  if (!selected) return
+  if (strip.value?.contains(document.activeElement) && document.activeElement?.matches('.review-student-strip__chip')) {
+    selected.focus({ preventScroll: true })
+  }
+  selected.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+}, { flush: 'post' })
 const emit = defineEmits<{
   'question-nav': [direction: -1 | 1]
   'open-question': [questionId: string, reviewItemId: string]
@@ -50,10 +60,17 @@ function questionNavEnabled(direction: -1 | 1): boolean {
   return entries.slice(direction < 0 ? 0 : index + 1, direction < 0 ? index : undefined)
     .some((entry) => entry.item !== null)
 }
+function navigate(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  if (!props.switching) emit('question-nav', event.key === 'ArrowLeft' ? -1 : 1)
+}
 </script>
 
 <template>
   <nav
+    ref="strip"
     class="review-question-strip review-student-strip"
     data-testid="student-question-strip"
     :aria-label="`${studentName} 各题得分与切换`"
@@ -82,6 +99,8 @@ function questionNavEnabled(direction: -1 | 1): boolean {
       :style="stripChipStyle(entry.item)"
       :title="entry.item ? `${entry.questionId} · ${stripStatusLabel(entry.item.score_status)} · ${stripScoreText(entry.item.score_awarded)}/${stripScoreText(entry.item.max_score)} 分` : '无作答记录'"
       :aria-current="entry.questionId === selectedQuestionId ? 'true' : undefined"
+      :tabindex="entry.questionId === selectedQuestionId ? 0 : -1"
+      @keydown="navigate"
       :aria-label="entry.item === null
         ? `${entry.questionId}，无作答记录`
         : `${entry.questionId}，得分 ${stripScoreText(entry.item.score_awarded)} 分`"

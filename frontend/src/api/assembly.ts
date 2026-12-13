@@ -1,6 +1,7 @@
 import { apiClient, refreshHeaderHandler } from './client'
 import { CAUSE_RESULT_STATES, type CauseResultState, type ClassCauseKind } from './class-analysis'
 import { decodeJobResponse, type JobResponse } from './jobs'
+import { validPaperQuestionCount } from './paper-rules'
 import {
   isQuestionBankRichContent,
   type QuestionBankRichContent,
@@ -316,9 +317,9 @@ function isExportFormat(value: unknown): value is AssemblyExportFormat {
 }
 
 function isPaperRules(v: unknown): v is PaperRules {
-  if (!isRecord(v) || !['handout','training'].includes(String(v.purpose))) return false
-  const count = Number(v.question_count)
-  return isPositiveInteger(v.question_count) && (v.purpose !== 'training' || (count >= 8 && count <= 12))
+  if (!isRecord(v) || (v.purpose !== 'handout' && v.purpose !== 'training')) return false
+  const count = v.question_count
+  return isPositiveInteger(count) && validPaperQuestionCount(v.purpose, count)
     && isPositiveInteger(v.difficulty_max) && Number(v.difficulty_max) <= 10
     && isPositiveInteger(v.max_questions_per_skill) && Number(v.max_questions_per_skill) <= count
     && isCount(v.max_written_questions) && Number(v.max_written_questions) <= count && isCount(v.recent_activity_count)

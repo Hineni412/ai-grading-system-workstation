@@ -2,8 +2,8 @@
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
-import { ChevronRight, GripVertical } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ChevronDown, ChevronRight, ChevronUp, GripVertical, PanelLeft, PanelRight } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { STEP_STATE_LABELS, type KeyStepStats } from '../../api/step-diagnosis'
 
 import {
@@ -45,6 +45,8 @@ const emit = defineEmits<{
 const panel = ref<HTMLElement | null>(null)
 const position = ref<{ x: number; y: number } | null>(null)
 const dragging = ref(false)
+const collapsed = ref(false)
+const onLeft = computed(() => (position.value?.x ?? window.innerWidth) + (panel.value?.offsetWidth ?? 0) / 2 < window.innerWidth / 2)
 let returnFocus: HTMLElement | null = null
 let dragStart: { pointerId: number; x: number; y: number; left: number; top: number } | null = null
 const floatingStyle = computed(() => props.embedded !== true && position.value
@@ -64,6 +66,20 @@ function keepCardVisible(): void {
   if (!panel.value) return
   const bounds = panel.value.getBoundingClientRect()
   placeCard(bounds.left, bounds.top)
+}
+
+function placeBesideWork(side: 'left' | 'right'): void {
+  if (!panel.value) return
+  const workspace = document.querySelector('.review-page')?.getBoundingClientRect()
+  const toolbar = document.querySelector('.review-batch-toolbar, .review-deep-workspace__header')
+  const left = side === 'left' ? (workspace?.left ?? 0) + 16 : (workspace?.right ?? window.innerWidth) - panel.value.offsetWidth - 16
+  placeCard(left, (toolbar?.getBoundingClientRect().bottom ?? 80) + 8)
+}
+
+async function toggleCollapse(): Promise<void> {
+  collapsed.value = !collapsed.value
+  await nextTick()
+  keepCardVisible()
 }
 
 function startDrag(event: PointerEvent): void {
@@ -87,6 +103,7 @@ function stopDrag(): void {
 }
 
 function moveWithKeys(event: KeyboardEvent): void {
+  if (event.isComposing || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
   const directions: Record<string, [number, number]> = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }
   const direction = directions[event.key]
   if (!direction || !panel.value) return
@@ -106,8 +123,8 @@ function closeOnEscape(event: KeyboardEvent): void {
 onMounted(() => {
   if (props.embedded === true || !panel.value) return
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  placeCard(window.innerWidth - panel.value.offsetWidth - 24, 88)
-  panel.value.focus({ preventScroll: true })
+  placeBesideWork('right')
+  if (returnFocus?.matches('.review-deep-workspace__panel-toggle')) panel.value.focus({ preventScroll: true })
   window.addEventListener('resize', keepCardVisible)
 })
 
@@ -115,7 +132,7 @@ onBeforeUnmount(() => {
   if (props.embedded === true) return
   window.removeEventListener('resize', keepCardVisible)
   if (panel.value?.contains(document.activeElement)) {
-    const target = returnFocus?.isConnected ? returnFocus
+    const target = returnFocus?.isConnected && returnFocus.matches('.review-deep-workspace__panel-toggle') ? returnFocus
       : document.querySelector<HTMLElement>('.review-page .review-deep-workspace__panel-toggle')
     target?.focus({ preventScroll: true })
   }
@@ -230,7 +247,7 @@ watch(
     v-bind="$attrs"
     ref="panel"
     class="review-answer-panel"
-    :class="{ 'review-answer-panel--embedded': embedded, 'review-answer-panel--floating': !embedded, 'review-answer-panel--diagnosis': diagnosis, 'is-dragging': dragging }"
+    :class="{ 'review-answer-panel--embedded': embedded, 'review-answer-panel--floating': !embedded, 'review-answer-panel--diagnosis': diagnosis, 'is-dragging': dragging, 'is-collapsed': collapsed }"
     :style="floatingStyle"
     data-testid="review-answer-panel"
     :role="props.embedded === true ? undefined : 'dialog'"
@@ -241,14 +258,18 @@ watch(
   >
     <header v-if="props.embedded !== true" class="review-answer-panel__header">
       <h3><button type="button" class="review-answer-panel__drag-handle"
-        aria-label="移动题目与答案题卡，按方向键调整位置" title="拖动移动；方向键微调"
+        aria-label="移动题目与答案题卡，按方向键调整位置" title="拖动题卡或按方向键微调"
         @pointerdown="startDrag" @pointermove="moveCard" @pointerup="stopDrag"
         @pointercancel="stopDrag" @lostpointercapture="stopDrag" @keydown="moveWithKeys"
-      ><GripVertical :size="16" aria-hidden="true" />题目与答案</button></h3>
+      ><GripVertical :size="16" aria-hidden="true" />题目与答案 <span :title="questionId">{{ questionId }}</span></button></h3>
+      <AppIconButton size="small" :label="onLeft ? '移到右侧' : '移到左侧'" :icon="onLeft ? PanelRight : PanelLeft"
+        @click="placeBesideWork(onLeft ? 'right' : 'left')" />
+      <AppIconButton size="small" :label="collapsed ? '展开题卡' : '收起题卡'" :icon="collapsed ? ChevronDown : ChevronUp"
+        :aria-expanded="!collapsed" @click="toggleCollapse" />
       <AppIconButton label="关闭题目与答案面板" icon="close" @click="emit('close')" />
     </header>
 
-    <div :key="`${sessionId}:${questionId}`" class="review-answer-panel__scroll">
+    <div v-show="!collapsed" :key="`${sessionId}:${questionId}`" class="review-answer-panel__scroll">
       <section class="review-answer-panel__section review-answer-panel__stem"
         :aria-labelledby="diagnosis ? undefined : 'review-answer-question-title'" :aria-label="diagnosis ? '原题' : undefined">
         <h4 v-if="!diagnosis" id="review-answer-question-title">{{ currentPartOnly ? `第 ${subIndex} 小问题干` : '原题' }}</h4>
@@ -296,6 +317,7 @@ watch(
         </p>
         <section v-for="group in referenceGroups" :key="group.id" class="review-answer-panel__part">
           <h5 v-if="!diagnosis && rubricParts.length > 1">{{ group.parts[0]?.label || group.id }}</h5>
+          <span v-if="!embedded" class="review-answer-panel__reference-label">参考解答与小问规则</span>
           <Teleport :to="referenceTarget ?? 'body'" :disabled="!referenceTarget">
             <QuestionAnswerPreview label="参考解答与小问规则" :title="group.title"
               :stem-label="currentPartOnly ? '本小问题干' : undefined"
@@ -331,7 +353,7 @@ watch(
               class="review-answer-panel__point"
             >
               <summary class="review-answer-panel__point-header">
-                <ChevronRight v-if="embedded" class="review-answer-panel__point-chevron" :size="14" aria-hidden="true" />
+                <ChevronRight class="review-answer-panel__point-chevron" :size="14" aria-hidden="true" />
                 <span class="review-answer-panel__point-identity">{{ point.step_id }}</span>
                 <QuestionHtmlBlock
                   class="review-answer-panel__point-goal fx-disclosure-clamp"
@@ -359,6 +381,8 @@ watch(
                   </span>
                 </span>
               </summary>
+              <p v-if="!embedded && !point.required_elements.length && !point.deduction_rules.length && point.answer_kind !== 'conditions'"
+                class="review-answer-panel__muted">未列出其他得分条件或扣分例外。</p>
               <p v-if="point.answer_kind === 'conditions'" class="review-answer-panel__answer-kind">
                 按条件判对，参考答案只是示例。满足全部条件即可得分。
               </p>

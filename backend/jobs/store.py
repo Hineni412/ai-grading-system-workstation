@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.schema_migrations import ensure_schema_current
-from integration.data_generation import connect_source_writer
+from integration.data_generation import connect_source_writer, read_live_row, read_live_rows
 
 from .updates import TaskUpdates
 
@@ -1483,8 +1483,7 @@ class JobStore:
         return loaded, True
 
     def get_job(self, job_id: int) -> JobRecord | None:
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id),)).fetchone()
+        row = read_live_row(self.db_path, "SELECT * FROM jobs WHERE id = ?", (int(job_id),))
         return _job_record(row) if row is not None else None
 
     def get_jobs(self, job_ids: Sequence[int]) -> dict[int, JobRecord]:
@@ -1493,11 +1492,14 @@ class JobStore:
         if not unique_ids:
             return {}
         placeholders = ", ".join("?" for _ in unique_ids)
-        with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT * FROM jobs WHERE id IN ({placeholders})",
-                unique_ids,
-            ).fetchall()
+        sql = f"SELECT * FROM jobs WHERE id IN ({placeholders})"
+        # Browser status batches contain at most 50 IDs. Larger housekeeping
+        # queries use their own connection so they cannot stall other polls.
+        if len(unique_ids) <= 50:
+            rows = read_live_rows(self.db_path, sql, tuple(unique_ids))
+        else:
+            with self._connect() as conn:
+                rows = conn.execute(sql, unique_ids).fetchall()
         return {int(row["id"]): _job_record(row) for row in rows if row is not None}
 
     def list_jobs(
@@ -1509,6 +1511,7 @@ class JobStore:
         limit: int = 20,
         offset: int = 0,
         result_outcome: str | None = None,
+        published_only: bool = False,
     ) -> tuple[list[JobRecord], int]:
         """Filter valid JSON payload session_id and return id-desc pagination."""
         clean_job_types = tuple(
@@ -1529,6 +1532,14 @@ class JobStore:
 
         conditions: list[str] = []
         values: list[object] = []
+        if clean_job_types:
+            placeholders = ",".join("?" for _ in clean_job_types)
+            conditions.append(f"job_type IN ({placeholders})")
+            values.extend(clean_job_types)
+        if clean_statuses:
+            placeholders = ",".join("?" for _ in clean_statuses)
+            conditions.append(f"status IN ({placeholders})")
+            values.extend(clean_statuses)
         if session_id is not None:
             conditions.append(
                 "CASE "
@@ -1540,14 +1551,21 @@ class JobStore:
                 "END"
             )
             values.append(int(session_id))
-        if clean_job_types:
-            placeholders = ",".join("?" for _ in clean_job_types)
-            conditions.append(f"job_type IN ({placeholders})")
-            values.extend(clean_job_types)
-        if clean_statuses:
-            placeholders = ",".join("?" for _ in clean_statuses)
-            conditions.append(f"status IN ({placeholders})")
-            values.extend(clean_statuses)
+        if published_only:
+            # Preserve bool(payload.get("publish", True)), including older
+            # exports without a flag. Filter before counting and pagination.
+            conditions.append("""
+                CASE WHEN json_valid(payload_json) THEN
+                    CASE json_type(payload_json, '$.publish')
+                        WHEN 'null' THEN 0
+                        WHEN 'false' THEN 0
+                        WHEN 'text' THEN json_extract(payload_json, '$.publish') != ''
+                        WHEN 'array' THEN json_array_length(payload_json, '$.publish') > 0
+                        WHEN 'object' THEN json_extract(payload_json, '$.publish') != '{}'
+                        ELSE COALESCE(json_extract(payload_json, '$.publish') != 0, 1)
+                    END
+                ELSE 0 END
+            """)
 
         if result_outcome is not None:
             conditions.append("json_valid(result_json)=1 AND json_extract(result_json, '$.outcome')=?")
@@ -1555,6 +1573,8 @@ class JobStore:
 
         where_sql = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         with self._connect() as conn:
+            # Keep the page and its total on the same committed snapshot.
+            conn.execute("BEGIN")
             total = int(
                 conn.execute(
                     f"SELECT COUNT(*) FROM jobs{where_sql}",
@@ -1838,11 +1858,7 @@ class JobStore:
             return cursor.rowcount == 1
 
     def is_cancel_requested(self, job_id: int) -> bool:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT cancel_requested FROM jobs WHERE id = ?",
-                (int(job_id),),
-            ).fetchone()
+        row = read_live_row(self.db_path, "SELECT cancel_requested FROM jobs WHERE id = ?", (int(job_id),))
         return bool(row and int(row["cancel_requested"]))
 
     def interrupted_question_bank_sync_owners(self) -> list[tuple[int, int]]:

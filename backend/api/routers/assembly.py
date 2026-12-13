@@ -43,7 +43,7 @@ from backend.api.schemas.training import RecommendationRulesRequest
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from integration.data_generation import commit_generation, data_version_token
 from integration.diagnosis_profile_service import DiagnosisProfileService
-from integration.result_cache import ResultCache
+from integration.result_cache import ResultCache, get_or_compute_versioned
 from integration.semester_mastery_store import publication_identity
 from question_bank.question_types import training_keys
 from question_bank.recommendation.personalized import PersonalizedRecommendationModule, PersonalizedRecommendationError, _candidate_training_keys
@@ -68,7 +68,7 @@ NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 _LEADING_SCORE = re.compile(r"^[（(]\s*(\d+)\s*分\s*[）)]")
 # Whole-result cache for the diagnosis, recent originals and selection rules.
 _ASSISTANT_CACHE = ResultCache(limit=16)
-_EXAM_QUESTIONS_CACHE = ResultCache(limit=8)
+_EXAM_QUESTIONS_CACHE = ResultCache(limit=8, max_bytes=32 * 1024 * 1024)
 _PUBLISHED_EXAM_BASIS = "assembly-exam-basis-v2"
 _PUBLISHED_DEFAULT_CANDIDATES = "assembly-default-candidates-v3"
 _DEFAULT_ASSEMBLY_SELECTION = (1, 8, 3, "handout")
@@ -100,14 +100,27 @@ def _assembly_publication(service, volume_id: str, expected: str | None):
     return identity
 
 
-def _exam_basis_key(service, classes, volume, *, publication_week=None):
-    return (
-        service.tag_profile_cache_key(
+def _exam_basis(service: DiagnosisProfileService, classes: list[str], volume: str, publication):
+    """The exam selector and quick draft use the same scores before applying their filters."""
+    def source():
+        if service.cache_identity is None:
+            return None
+        identity = service.tag_profile_cache_key(
             scope={"mode": "class", "class_ids": classes, "use_historical_fallback": False},
             exam_scope={"mode": "semester", "curriculum_volume_id": volume},
-            publication_week=publication_week),
-        _uploaded_generation(service),
+            publication_week=publication[1] if publication is not None else None)
+        return identity, publication, service.assembly_file_state(volume)
+
+    basis, stale = get_or_compute_versioned(
+        _EXAM_QUESTIONS_CACHE,
+        (str(service.data_root), service.materialized_mastery, volume, tuple(classes)),
+        source,
+        lambda: (service.assembly_exam_basis(class_ids=classes, volume_id=volume),
+                 service.stale_semester_publication),
     )
+    if stale:
+        service.stale_semester_publication = True
+    return basis
 
 
 def _candidate_data_version(db_path, *, purpose, recent_activity_count):
@@ -367,14 +380,7 @@ def get_assistant_exam_questions(
             basis = (_read_prepared_assembly(service, volume, _PUBLISHED_EXAM_BASIS, roster)
                      if body.roster_class_ids else None)
             if basis is None:
-                basis_key = _exam_basis_key(service, roster, volume,
-                    publication_week=publication[1] if publication is not None else None)
-                basis, stale = _EXAM_QUESTIONS_CACHE.get_or_compute(
-                    ("assembly-exam-questions", basis_key, publication),
-                    lambda: (service.assembly_exam_basis(class_ids=roster, volume_id=volume),
-                             service.stale_semester_publication))
-                if stale:
-                    service.stale_semester_publication = True
+                basis = _exam_basis(service, roster, volume, publication)
             result = basis.view(classes)
             if body.roster_class_ids:
                 result["publication"] = publication[-1] if publication is not None else None
@@ -401,12 +407,15 @@ def quick_draft(
     recommendations: PersonalizedRecommendationModule = Depends(get_request_personalized_recommendation_module),
 ) -> dict:
     rules = body.rules.model_dump()
-    if body.publication is not None:
-        _assembly_publication(diagnosis_service, body.curriculum_volume_id, body.publication)
+    volume = body.curriculum_volume_id
+    classes = sorted({str(item) for item in body.class_ids})
+    if body.publication is not None or isinstance(diagnosis_service, DiagnosisProfileService):
+        publication = _assembly_publication(diagnosis_service, volume, body.publication)
     source_generation = commit_generation(recommendations.db_path)
-    evidence = diagnosis_service.assembly_exam_questions(
-        class_ids=sorted({str(item) for item in body.class_ids}),
-        volume_id=body.curriculum_volume_id)
+    if isinstance(diagnosis_service, DiagnosisProfileService):
+        evidence = _exam_basis(diagnosis_service, classes, volume, publication).view(classes)
+    else:
+        evidence = diagnosis_service.assembly_exam_questions(class_ids=classes, volume_id=volume)
     scored_questions = [q for e in evidence['exams'] if not body.session_ids or e['session_id'] in body.session_ids
                         for q in e['questions'] if q['class_rate'] is not None]
     if body.score_rate_range is None:

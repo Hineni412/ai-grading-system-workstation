@@ -101,7 +101,15 @@
 .paper-review .pr-legend b { font-size:var(--font-size-caption); }
 .paper-review .pr-legend p { font-size:var(--font-size-caption); color:var(--pr-muted); margin:3px 0; }
 .paper-review .pr-filters { display:flex; flex-wrap:wrap; gap:var(--space-1); padding:var(--space-2) var(--space-4); background:var(--color-bg-subtle); }
-.paper-review .pr-table-scroll { overflow-x:auto; }
+.paper-review .pr-table-scroll { overflow:auto; max-height: 66dvh; scroll-padding-block-start: var(--control-height-large); }
+.paper-review .pr-table-scroll thead { position: sticky; top: 0; z-index: 2; background: var(--color-bg-subtle); }
+.paper-review .pr-table-scroll tr[aria-expanded] { scroll-margin-block-start: 76px; }
+.paper-review .pr-table-scroll tr[aria-expanded="true"] { background: var(--color-accent-subtle); }
+.paper-review .pr-table-scroll tr:focus-visible,
+.paper-review .pr-watch-row:focus-visible,
+.paper-review .pr-dim-panel:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.paper-review .pr-dim-panel { scroll-margin-block-start: 84px; overflow-wrap: anywhere; }
+.paper-review .pr-item-detail > * { min-width: 0; overflow-wrap: anywhere; }
 .paper-review table { border-collapse:collapse; table-layout:fixed; width:100%; font-size:var(--font-size-dense); min-width:1040px; font-variant-numeric:tabular-nums; }
 .paper-review .pr-col-id { width:116px; }
 .paper-review .pr-col-type { width:30%; }

@@ -157,8 +157,10 @@ const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => {
   }
 })
 const effectiveSource = computed<EvidenceSource>(() =>
-  mediaUrls.value[props.source] !== null ? props.source : 'crop',
+  mediaUrls.value[props.source] ? props.source
+    : availableSources.value[0] ?? 'crop',
 )
+const availableSources = computed(() => (Object.keys(sourceLabels) as EvidenceSource[]).filter(source => mediaUrls.value[source]))
 const sourceUrl = computed(() =>
   mediaUrls.value[viewer.source.value] ?? mediaUrls.value.crop,
 )
@@ -396,7 +398,12 @@ onBeforeUnmount(() => {
   <section class="review-evidence-viewer" aria-label="答卷证据查看器">
     <p v-if="reviewItem.media.originals_available === false" class="review-evidence-cleared" role="status">原卷已清理，分数和作答记录仍保留。</p>
     <div v-else class="review-evidence-toolbar" role="toolbar" aria-label="图片查看工具">
-      <slot name="leading" />
+      <slot name="leading">
+        <div v-if="!expandable && !annotations && availableSources.length > 1" class="review-deep-workspace__sources" role="group" aria-label="证据来源">
+          <button v-for="source in availableSources" :key="source" type="button"
+            :aria-pressed="viewer.source.value === source" @click="viewer.selectSource(source)">{{ sourceLabels[source] }}</button>
+        </div>
+      </slot>
       <span class="review-evidence-toolbar__spacer" aria-hidden="true"></span>
       <div class="review-evidence-toolbar__group" role="group" aria-label="缩放方式">
         <button type="button" @click="viewer.fitWidth">适应宽度</button>
@@ -519,7 +526,8 @@ onBeforeUnmount(() => {
           />
         </Transition>
       </div>
-      <p v-if="viewer.loadState.value === 'loading'" class="review-evidence-state">
+      <p v-if="!sourceUrl" class="review-evidence-state" role="status">这份答卷未提供图片，仍可查看评分记录。</p>
+      <p v-else-if="viewer.loadState.value === 'loading'" class="review-evidence-state" role="status">
         正在读取图片…
       </p>
       <div v-else-if="viewer.loadState.value === 'error'" class="review-evidence-state" role="alert">
@@ -528,7 +536,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    
   </section>
 </template>
 

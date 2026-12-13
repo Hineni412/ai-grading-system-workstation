@@ -197,7 +197,7 @@ def commit_student_import(
     try:
         result = roster.commit_import(
             request.expected_revision,
-            [item.model_dump() for item in request.items],
+            request.model_dump(include={"items"})["items"],
         )
     except StudentRosterConflict as exc:
         raise ApiError(
@@ -229,13 +229,12 @@ def upsert_students(
             for item in request.items
         ]
     )
-    items = [_student_response(row) for row in students.list_students()]
-    return StudentUpsertResponse(
-        inserted=int(result["inserted"]),
-        updated=int(result["updated"]),
-        total=int(result["total"]),
-        items=items,
-    )
+    # This write just changed the roster. Validate its fresh rows in one
+    # pass and avoid compressing another copy of the entire class list.
+    return StudentUpsertResponse.model_validate({
+        **result,
+        "items": students.list_students(cache_result=False),
+    })
 
 
 @router.patch(

@@ -255,6 +255,7 @@
 
 .app-sidebar__settings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: none;
   gap: var(--space-1);
   padding-top: var(--space-2);
@@ -462,10 +463,13 @@
 
 /* 考试切换浮层：浅色卡片（含深色侧栏下的两种触发形态共用） */
 .exam-switcher-popover {
-  z-index: 1400;
+  z-index: 1050;
   display: grid;
-  width: 304px;
+  width: 328px;
   max-width: calc(100vw - 16px);
+  max-height: var(--reka-popover-content-available-height);
+  overflow: auto;
+  overscroll-behavior: contain;
   gap: 8px;
   padding: 10px;
   border: var(--border-width) solid var(--color-border-default);
@@ -505,9 +509,11 @@
 
 .exam-switcher-popover__search:focus-within {
   border-color: var(--color-accent);
+  box-shadow: var(--focus-ring);
 }
 
-.exam-switcher-popover__search-input {
+.exam-switcher-popover__search-input,
+.exam-switcher-popover__search-input:focus-visible {
   width: 100%;
   min-width: 0;
   min-height: var(--control-height-default);
@@ -517,6 +523,7 @@
   font: inherit;
   font-size: var(--font-size-dense);
   outline: none;
+  box-shadow: none;
 }
 
 .exam-switcher-popover__search-input::placeholder {
@@ -546,14 +553,18 @@
 
 
 .exam-switcher-popover__list {
+  display: grid;
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .exam-switcher-popover__list-content {
   display: grid;
-  max-height: 280px;
+  max-height: min(280px, 40dvh);
   gap: 2px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 .exam-switcher-popover__row {
@@ -568,7 +579,8 @@
 }
 
 .exam-switcher-popover__row[data-highlighted] {
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-selected);
+  box-shadow: inset 0 0 0 var(--border-width) var(--color-border-strong);
 }
 
 .exam-switcher-popover__row-main {
@@ -578,11 +590,10 @@
 }
 
 .exam-switcher-popover__row-name {
-  overflow: hidden;
   font-size: var(--font-size-dense);
   font-weight: var(--font-weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  line-height: var(--line-height-body);
 }
 
 .exam-switcher-popover__row-name.is-empty {
@@ -737,7 +748,7 @@
   border-radius: var(--radius-control);
   background: var(--color-bg-surface);
   color: var(--color-accent-active);
-  transform: translateY(calc(-100% - var(--space-2)));
+  transform: translateY(calc(-100% - var(--space-4)));
   transition: transform var(--duration-base);
 }
 

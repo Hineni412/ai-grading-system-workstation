@@ -73,6 +73,10 @@ def smooth_difficulty(a: float | None, b: float | None) -> float:
     return .55 + .45 * math.exp(-abs(a - b) / 2) if a is not None and b is not None else 1.0
 
 
+def _final_score(semantic: float, wording: float, difficulty: float) -> float:
+    return max(.88 * semantic + .12 * wording, WORDING_ONLY_WEIGHT * wording) * difficulty
+
+
 @dataclass(frozen=True)
 class SimilarityPart:
     skills: frozenset[str]
@@ -93,10 +97,12 @@ class SimilarityQuestion:
     text_grams: frozenset[str] = field(init=False)
 
     def __post_init__(self):
-        object.__setattr__(self, "text_grams", grams(clean_text(self.text)))
+        # Stored candidates already have their wording overlap from the index.
+        object.__setattr__(self, "text_grams", grams(clean_text(self.text)) if self.text else frozenset())
 
 
 WEIGHTED_TAGS = ("type", "skill", "method", "model", "special_type", "thought", "ability")
+_NO_TAGS: frozenset[str] = frozenset()
 
 
 class SimilarityRules:
@@ -104,8 +110,10 @@ class SimilarityRules:
         self.idf = idf
 
     def weighted_dice(self, a: SimilarityQuestion, b: SimilarityQuestion, dimension: str) -> float:
-        left, right = a.tags.get(dimension, frozenset()), b.tags.get(dimension, frozenset())
+        left, right = a.tags.get(dimension, _NO_TAGS), b.tags.get(dimension, _NO_TAGS)
         weights = self.idf[dimension]
+        if not left and not right:
+            return 0.0
         total = sum(weights[t] for t in left) + sum(weights[t] for t in right)
         return 2 * sum(self.idf[dimension].get(t, 1) for t in left & right) / total if total else 0.0
 
@@ -128,7 +136,7 @@ class SimilarityRules:
         return .5 * (statistics.mean(max(row) for row in matrix)
                      + statistics.mean(max(row[j] for row in matrix) for j in range(len(b.parts))))
 
-    def components(self, a: SimilarityQuestion, b: SimilarityQuestion, *, wording: float | None = None) -> dict[str, float]:
+    def _semantic_components(self, a: SimilarityQuestion, b: SimilarityQuestion) -> tuple[dict[str, float], float]:
         scores = {dim: self.weighted_dice(a, b, dim) for dim in self.idf}
         scores["knowledge"] = max(
             dice(a.tags.get("topic", frozenset()), b.tags.get("topic", frozenset())),
@@ -141,12 +149,16 @@ class SimilarityRules:
         if a.parts and b.parts:
             active.add("demand")
         semantic = sum(WEIGHTS[d] * scores[d] for d in active) / sum(WEIGHTS[d] for d in active)
+        return scores, semantic
+
+    def components(self, a: SimilarityQuestion, b: SimilarityQuestion, *, wording: float | None = None) -> dict[str, float]:
+        scores, semantic = self._semantic_components(a, b)
         if wording is None:
             wording = dice(a.text_grams, b.text_grams)
         scores["wording"] = wording
         scores["semantic"] = semantic
         scores["difficulty"] = smooth_difficulty(a.difficulty, b.difficulty)
-        scores["final"] = max(.88 * semantic + .12 * wording, WORDING_ONLY_WEIGHT * wording) * scores["difficulty"]
+        scores["final"] = _final_score(semantic, wording, scores["difficulty"])
         return scores
 
 
@@ -419,6 +431,9 @@ def rank_stored(bank, question_id, text, limit):
     rules = SimilarityRules(idf)
     scores = {}
     reasons = {}
+    # Within this one query the target and IDF are fixed. Exact tag and part
+    # matches share the semantic calculation, never the wording or difficulty.
+    features: dict[tuple[str, str], tuple[float, frozenset[str]]] = {}
     # Without a shared indexed feature, the section/chapter contribution plus
     # the wording blend stays below .25 even for identical wording. Keep these
     # candidates only when the wording-only branch could reach the threshold.
@@ -432,13 +447,22 @@ def rank_stored(bank, question_id, text, limit):
         ) m JOIN proj.similarity_question q ON q.question_id=m.doc
         WHERE m.shared_feature OR ? * (2.0 * m.shared_grams / (q.gram_count + ?)) >= ?
     """, (json.dumps(sorted(wanted)), question_id, WORDING_ONLY_WEIGHT, grams_count, RULE_THRESHOLD)):
-        candidate = _stored_question(row)
+        key = row["tags"], row["parts"]
+        shared = features.get(key)
+        if shared is None:
+            candidate = _stored_question(row)
+            _, semantic = rules._semantic_components(target, candidate)
+            types = candidate.tags.get("type", _NO_TAGS)
+            if len(features) < 256 and len(key[0]) + len(key[1]) <= 4096:
+                features[key] = semantic, types
+        else:
+            semantic, types = shared
         total = grams_count + row["gram_count"]
         wording = 2 * row["shared_grams"] / total if total else 0.0
-        score = rules.components(target, candidate, wording=wording)["final"]
+        score = _final_score(semantic, wording, smooth_difficulty(target.difficulty, row["difficulty"]))
         if score >= RULE_THRESHOLD:
-            scores[candidate.qid] = score
-            reasons[candidate.qid] = (wording, candidate.tags.get("type", frozenset()))
+            scores[row["question_id"]] = score
+            reasons[row["question_id"]] = (wording, types)
     if not scores:
         return []
     # BM25's top 80 is over the entire visible corpus, including questions that

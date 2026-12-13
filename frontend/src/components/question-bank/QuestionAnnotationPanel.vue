@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import QuestionAnswerPreview from './QuestionAnswerPreview.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import { vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
@@ -273,8 +274,17 @@ function patternSkillHint(item: QuestionErrorPattern): string {
   return `关联关键步骤：${labels.join('、')}${suffix}`
 }
 
+const patternInput = ref<HTMLInputElement | null>(null)
+let patternEditButton: HTMLElement | null = null
+function cancelPatternEdit() {
+  patternEdit.value = null
+  patternEditButton?.focus()
+  patternEditButton = null
+}
 function beginPatternEdit(item: QuestionErrorPattern): void {
+  patternEditButton = document.activeElement instanceof HTMLElement ? document.activeElement : null
   patternEdit.value = item
+  void nextTick(() => patternInput.value?.focus())
   patternName.value = item.pattern
   patternCategory.value = item.category ?? ''
   patternSkill.value = item.skill_key ?? ''
@@ -338,8 +348,8 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
 </script>
 <template>
   <div class="qb-annotation" :class="{ 'qb-annotation--inline': inlineDetails, 'is-editing': editing || patternEdit }">
-    <p v-if="store.detailState === 'loading'" role="status">正在打开题目详情…</p>
-    <div v-else-if="store.detailState === 'error'" role="alert">{{ store.detailError }} <AppButton variant="ghost" size="small" @click="store.selectQuestion(store.selectedQuestionId)">重新打开</AppButton></div>
+    <StatePanel v-if="store.detailState === 'loading'" compact kind="loading" title="正在打开题目详情…" />
+    <StatePanel v-else-if="store.detailState === 'error'" compact kind="error" :title="store.detailError || '题目详情暂时无法读取'" retry-label="重新打开" @retry="store.selectQuestion(store.selectedQuestionId)" />
     <template v-else-if="store.detail && question">
       <div class="qb-expanded-body">
         <div v-if="task && skillReview" class="qb-task-bar qb-skill-task" :data-kind="task.kind">
@@ -508,14 +518,14 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
               <p v-if="!wrongOptionRows.length && !otherPatterns.length" class="qb-help">本题暂无典型错法。</p>
               <div v-if="patternEdit" class="qb-patterns__editor">
                 <h4>调整典型错法</h4>
-                <label>错法名称<input class="app-input" v-model="patternName" maxlength="80"></label>
+                <label>错法名称<input ref="patternInput" class="app-input" v-model="patternName" maxlength="80"></label>
                 <label>错误大类<TSelect v-select-input class="app-select" v-model="patternCategory"><TOption value="" label="请选择" /><TOption v-for="category in availableCategories" :key="category" :value="category" :label="(category)" /></TSelect></label>
                 <label>关联关键步骤<TSelect v-select-input class="app-select" v-model="patternSkill"><TOption value="" label="不关联" /><TOption v-for="skill in patternSkillOptions" :key="skill.key" :value="skill.key" :label="(skill.label)" /></TSelect></label>
                 <p v-if="patternEdit.skill_source === 'criterion' && (patternEdit.skill_labels?.length || patternEdit.skill_label)" class="qb-help">
                   当前关键步骤由判定点得出；选择其他关键步骤将作为教师设定保存。
                 </p>
                 <div class="qb-patterns__actions">
-                  <AppButton type="button" variant="ghost" size="small" @click="patternEdit = null">取消</AppButton>
+                  <AppButton type="button" variant="ghost" size="small" @click="cancelPatternEdit">取消</AppButton>
                   <AppButton variant="primary" :disabled="!patternName.trim() || !patternCategory"
                     :loading="patternSaving" loading-label="正在保存错法" @click="changePattern(patternEdit, 'edit')">保存错法</AppButton>
                 </div>

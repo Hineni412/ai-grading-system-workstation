@@ -8,14 +8,12 @@
 }
 
 /* 页头考试信息块（#meta 插槽） */
-.import-exam-chip { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.import-exam-chip__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
-.import-exam-chip__name {
-  min-width: 0; max-inline-size: min(320px, 100%); overflow-wrap: anywhere;
+.import-exam-name {
+  max-inline-size: 320px;
   font-size: var(--font-size-body); font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
 }
-.import-exam-chip__meta { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.import-exam-date { flex: none; font-size: var(--font-size-caption); }
 
 /* 直达打开/刷新时对阶段容器 programmatic focus 产生的粗框，仅导入版式去掉可见描边 */
 .import-workspace :is(#session-draft-title, #config-source-stage, #config-generation-stage):focus,
@@ -55,12 +53,18 @@
 
 /* 导入成绩页面板内的吸底条：贴合面板底部，不再自成浮层 */
 .import-scores .import-panel > .import-sticky-bar {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-6);
   border: 0;
   border-block-start: var(--border-width) solid var(--color-border-subtle);
   border-radius: 0 0 var(--radius-panel) var(--radius-panel);
   box-shadow: none;
   margin-block-start: var(--space-5);
 }
+.import-scores #import-confirm-notice { flex-basis: 100%; max-height: 22vh; overflow: auto; }
+.import-scores .import-sticky-bar__status { flex: 1 1 16rem; flex-wrap: wrap; overflow-wrap: anywhere; }
+.import-scores .import-sticky-bar__actions { max-width: 100%; margin-inline-start: auto; }
 
 /* 顶部“资料”面板：草稿行 + 上传行，同一张白卡 */
 .import-workspace .config-intake-bar { display: block; margin: 0; padding: 0; border: 0; background: transparent; }
@@ -160,36 +164,31 @@
 .import-scope-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-block-start: var(--space-3); }
 .import-scope-row__count { font-size: var(--font-size-dense); }
 .import-scope-row__reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
-/* 导入成绩页：整块面板内的编号分区 */
-.import-scores .import-panel { padding: var(--space-1) 0 0; border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); }
+/* 导入成绩页 */
+.import-scores .import-panel { margin-block-start: var(--page-inset-top); padding: var(--space-1) 0 0; border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); }
 .import-scores .import-panel > .feedback-banner { margin: var(--space-4) var(--space-6); }
-.import-sec { padding: var(--space-5) var(--space-6); }
-.import-sec + .import-sec { border-block-start: var(--border-width) solid var(--color-border-subtle); }
-.import-sec__head { display: flex; align-items: center; gap: var(--space-3); margin-block-end: var(--space-3); }
-.import-sec__head h2 { margin: 0; font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
-.import-sec__n {
-  width: 22px; height: 22px; flex: none; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: var(--color-bg-subtle); color: var(--color-text-secondary);
-  font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold);
-}
-.import-sec__side { margin-inline-start: auto; display: flex; align-items: center; gap: var(--space-3); }
-.import-sec__desc { margin: calc(var(--space-3) * -1) 0 var(--space-3); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.import-scores .import-sec { padding: var(--space-5) var(--space-6); }
+.import-scores .import-sec + .import-sec { border-block-start: var(--border-width) solid var(--color-border-subtle); }
+.import-scores .import-sec__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-block-end: var(--space-3); }
+.import-scores .import-sec__head h2 { margin: 0; font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
+.import-scores .import-sec__side { margin-inline-start: auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 
 /* 题目与满分大表 */
-.import-map-table th, .import-map-table td { padding-block: var(--space-2); }
-.import-map-table tr.is-attention > :is(th, td) { background: var(--color-warning-subtle); }
-.import-map-table tr.is-attention > :first-child { box-shadow: inset 3px 0 0 var(--color-warning); }
-.import-map-table .import-basis { font-size: var(--font-size-caption); color: var(--color-text-secondary); white-space: normal; }
-.import-map-table .import-basis p { margin: 0 0 var(--space-1); }
-.import-map-table tfoot td { background: var(--color-bg-subtle); font-weight: var(--font-weight-medium); }
-.import-map-table .import-question-choices { flex-wrap: nowrap; }
+.import-scores .import-map-table :is(th, td) { padding-block: var(--space-2); }
+.import-scores .import-map-table tr.is-attention > :is(th, td) { background: var(--color-warning-subtle); }
+.import-scores .import-map-table tr.is-attention > th { box-shadow: inset 3px 0 0 var(--color-warning); }
+.import-scores .import-map-table .import-basis { font-size: var(--font-size-caption); color: var(--color-text-secondary); white-space: normal; }
+.import-scores .import-map-table .import-basis p { margin: 0 0 var(--space-1); }
+.import-scores .import-map-table tfoot td { background: var(--color-bg-subtle); font-weight: var(--font-weight-medium); }
+.import-scores .import-map-table .import-question-choices { flex-wrap: wrap; }
+.import-scores .import-question-choices .t-radio__label { white-space: nowrap; }
 
-@media (max-width: 1100px) {
-  .import-workspace > .page-header { flex-wrap: wrap; gap: var(--space-2); padding-block: var(--space-3); }
+@media (max-width: 900px) {
   .import-workspace .page-header__lead { flex: 0 0 100%; }
   .import-workspace .page-header__actions { flex: 1 1 100%; justify-content: flex-start; width: 100%; }
   .import-workspace .config-stage-rail { max-width: 100%; overflow-x: auto; }
+}
+@media (max-width: 1100px) {
   .import-section-heading { flex-wrap: wrap; gap: var(--space-3); }
 }
 @media (max-width: 720px) {

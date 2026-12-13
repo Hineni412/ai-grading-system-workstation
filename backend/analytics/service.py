@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -99,26 +100,39 @@ class SessionAnalysisService:
         self,
         session_id: int,
         class_name: str | None = None,
+        *,
+        session: dict[str, Any] | None = None,
     ) -> list[QuestionAnalysisRow]:
         """Return per-question totals for one class or all classes."""
-        session = self.db.sessions.get_grading_session(int(session_id))
+        if session is None:
+            session = self.db.sessions.get_grading_session(int(session_id))
+        return self.review_service.cached_view(
+            session_id, session or {}, view=("analysis-questions", class_name),
+            compute=lambda: self._question_rows(session_id, session, class_name),
+        )
+
+    def _question_rows(
+        self, session_id: int, session: dict[str, Any] | None, class_name: str | None,
+    ) -> list[QuestionAnalysisRow]:
         score_map, _type_map = load_session_score_type_maps(
             session,
             data_root=_data_root(self.db),
         )
         results, details_by_result = self.db.results.get_session_analysis_source(
-            int(session_id), class_name
+            int(session_id), class_name, scores_only=True,
         )
         buckets: dict[tuple[str, str], _QuestionTotals] = {}
+        question_ids: dict[str, str] = {}
         for result in results:
             result_class_name = str(result.get("class_name") or "未分班")
             details = details_by_result.get(int(result["result_id"]), [])
-            for detail in normalize_question_analysis_details(details, score_map):
-                question_id = str(detail.get("question_id") or "").strip()
-                if not question_id:
-                    continue
+            # Aggregate each student's attempts before applying the cap. No
+            # per-detail evidence, IDs or joined reason text is needed here.
+            scores: dict[str, float] = {}
+            for question_id, _, detail in _canonical_details(details, score_map, question_ids):
+                scores[question_id] = scores.get(question_id, 0.0) + float(detail.get("score_awarded") or 0)
+            for question_id, score_awarded in scores.items():
                 max_score = float(score_map.get(question_id) or 0)
-                score_awarded = float(detail.get("score_awarded") or 0)
                 if max_score <= 0:
                     max_score = max(score_awarded, 0.0)
                 elif score_awarded > max_score:
@@ -156,13 +170,25 @@ class SessionAnalysisService:
         session_id: int,
         question_id: str,
         class_name: str | None = None,
+        *,
+        session: dict[str, Any] | None = None,
     ) -> list[StudentAnalysisRow]:
         """Return direct details plus legacy inferred child full-score rows."""
         raw_requested_question_id = str(question_id or "").strip()
         if not raw_requested_question_id:
             return []
 
-        session = self.db.sessions.get_grading_session(int(session_id))
+        if session is None:
+            session = self.db.sessions.get_grading_session(int(session_id))
+        return self.review_service.cached_view(
+            session_id, session or {}, view=("analysis-students", class_name, raw_requested_question_id),
+            compute=lambda: self._student_rows(session_id, session, raw_requested_question_id, class_name),
+        )
+
+    def _student_rows(
+        self, session_id: int, session: dict[str, Any] | None,
+        raw_requested_question_id: str, class_name: str | None,
+    ) -> list[StudentAnalysisRow]:
         score_map, _type_map = load_session_score_type_maps(
             session,
             data_root=_data_root(self.db),
@@ -171,19 +197,32 @@ class SessionAnalysisService:
             resolve_known_question_id(raw_requested_question_id, score_map)
             or raw_requested_question_id
         )
-        review_by_detail_id = {
-            item.detail_id: item.needs_review
-            for item in self.review_service.list_items(
-                int(session_id),
-                session or {},
-            )
-        }
+        pending = self.review_service.pending_detail_ids(int(session_id), session or {})
         selected_max_score = score_map.get(requested_question_id)
         selected_parent_id = question_parent_id(requested_question_id)
+        selected = {requested_question_id, selected_parent_id}
         rows: list[StudentAnalysisRow] = []
+        question_ids: dict[str, str] = {}
+
+        def select_ids(stored_ids: Iterable[str]) -> list[str] | None:
+            matches = []
+            spellings: dict[str, str] = {}
+            for stored in stored_ids:
+                raw = str(stored or "").strip()
+                if not raw:
+                    continue
+                canonical = canonical_question_id_for_score(raw, score_map)
+                question_ids[raw] = canonical
+                if spellings.setdefault(canonical, raw) != raw:
+                    # These spellings might occur on the same paper. Preserve
+                    # validation of every question before filtering in Python.
+                    return None
+                if canonical in selected:
+                    matches.append(stored)
+            return matches
 
         results, details_by_result = self.db.results.get_session_analysis_source(
-            int(session_id), class_name
+            int(session_id), class_name, select_ids=select_ids,
         )
         for result in results:
             result_class_name = str(result.get("class_name") or "未分班")
@@ -192,6 +231,8 @@ class SessionAnalysisService:
             normalized_details = normalize_question_analysis_details(
                 details,
                 score_map,
+                question_ids,
+                selected=selected,
             )
             direct_details: list[dict[str, Any]] = []
             for detail in normalized_details:
@@ -212,10 +253,7 @@ class SessionAnalysisService:
                         class_name=result_class_name,
                         question_id=canonical_question_id,
                         max_score=max_score,
-                        needs_review=any(
-                            review_by_detail_id.get(detail_id, False)
-                            for detail_id in source_detail_ids
-                        ),
+                        needs_review=not pending.isdisjoint(source_detail_ids),
                     )
                 )
 
@@ -243,10 +281,7 @@ class SessionAnalysisService:
                     question_id=requested_question_id,
                     max_score=float(selected_max_score),
                     score_awarded=float(selected_max_score),
-                    needs_review=review_by_detail_id.get(
-                        int(parent_detail.get("detail_id") or 0),
-                        False,
-                    ),
+                    needs_review=int(parent_detail.get("detail_id") or 0) in pending,
                 )
             )
 
@@ -256,7 +291,6 @@ class SessionAnalysisService:
                 item.class_name,
                 item.student_code or "",
                 item.student_name,
-                question_sort_key(item.question_id),
                 item.detail_id,
             ),
         )
@@ -313,17 +347,44 @@ def score_type_maps_from_rubric(rubric: dict[str, Any]) -> tuple[dict[str, float
     return score_map, type_map
 
 
-def normalize_question_analysis_details(
+def _canonical_details(
     details: list[dict[str, Any]],
     score_map: dict[str, float],
-) -> list[dict[str, Any]]:
-    merged: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
+    question_ids: dict[str, str],
+) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    # Historical spellings only depend on this rubric, not on the student.
+    spellings: dict[str, str] = {}
     for detail in details:
         raw_question_id = str(detail.get("question_id") or "").strip()
         if not raw_question_id:
             continue
-        question_id = canonical_question_id_for_score(raw_question_id, score_map)
+        if raw_question_id not in question_ids:
+            question_ids[raw_question_id] = canonical_question_id_for_score(raw_question_id, score_map)
+        question_id = question_ids[raw_question_id]
+        # Even a single-question read must reject conflicting historical IDs
+        # elsewhere on this paper. Only build the requested score and its parent.
+        previous = spellings.setdefault(question_id, raw_question_id)
+        if previous != raw_question_id:
+            raise QuestionIdContractError(
+                f"多个历史题号同时对应当前题号 {question_id}: "
+                f"{previous!r}, {raw_question_id!r}"
+            )
+        yield question_id, raw_question_id, detail
+
+
+def normalize_question_analysis_details(
+    details: list[dict[str, Any]],
+    score_map: dict[str, float],
+    question_ids: dict[str, str] | None = None,
+    *,
+    selected: set[str | None] | None = None,
+) -> list[dict[str, Any]]:
+    if question_ids is None:
+        question_ids = {}
+    merged: dict[str, dict[str, Any]] = {}
+    for question_id, raw_question_id, detail in _canonical_details(details, score_map, question_ids):
+        if selected is not None and question_id not in selected:
+            continue
         if question_id not in merged:
             item = dict(detail)
             item["question_id"] = question_id
@@ -332,26 +393,18 @@ def normalize_question_analysis_details(
             item["_source_detail_ids"] = []
             item["_deduction_reasons"] = []
             merged[question_id] = item
-            order.append(question_id)
         item = merged[question_id]
-        source_question_ids = item["_source_question_ids"]
-        if source_question_ids and raw_question_id not in source_question_ids:
-            raise QuestionIdContractError(
-                f"多个历史题号同时对应当前题号 {question_id}: "
-                f"{source_question_ids[0]!r}, {raw_question_id!r}"
-            )
         item["score_awarded"] = float(item.get("score_awarded") or 0) + float(
             detail.get("score_awarded") or 0
         )
-        source_question_ids.append(raw_question_id)
+        item["_source_question_ids"].append(raw_question_id)
         item["_source_detail_ids"].append(int(detail.get("detail_id") or 0))
         reason = str(detail.get("deduction_reason") or "").strip()
         if reason:
             item["_deduction_reasons"].append(reason)
 
     normalized: list[dict[str, Any]] = []
-    for question_id in order:
-        item = merged[question_id]
+    for question_id, item in merged.items():
         full_score = float(score_map.get(question_id) or 0)
         if full_score > 0 and float(item.get("score_awarded") or 0) > full_score:
             item["score_awarded"] = full_score

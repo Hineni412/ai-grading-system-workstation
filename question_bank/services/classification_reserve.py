@@ -57,17 +57,22 @@ def reserve_items(read_service, taxonomy_suggestions) -> dict[str, Any]:
                 'volume_id': row.get('curriculum_volume_id'), 'proposal_id': None,
                 'proposed_name': '', 'point_ids': []})
     page = taxonomy_suggestions.governance.list_proposals(status='pending')
-    _, lookup = taxonomy_suggestions.governance.snapshot_and_identity_lookup()
+    eligible_by_field: dict[str, set[int]] = {}
+    lookup: dict[str, dict[str, str]] = {}
+    if page['items'] and items:
+        _, lookup = taxonomy_suggestions.governance.snapshot_and_identity_lookup()
+        for item in items:
+            eligible_by_field.setdefault(item['field'], set()).add(item['question_ids'][0])
     for proposal in page['items']:
         field = str(proposal.get('dimension') or '')
-        if field not in FIELDS:
+        if field not in FIELDS or field not in eligible_by_field:
             continue
         # Published canonical words/aliases are no longer reserves. Old review
         # records stay in their history rather than creating a second queue.
         normalized = ''.join(str(proposal['proposed_name']).split()).casefold()
         if normalized in lookup.get(field, {}):
             continue
-        eligible = {item['question_ids'][0] for item in items if item['field'] == field}
+        eligible = eligible_by_field[field]
         ids = sorted({int(qid) for qid in proposal.get('active_question_refs', [])} & eligible)
         if ids:
             items.append({'key': f"term:{proposal['id']}", 'field': field,

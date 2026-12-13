@@ -447,15 +447,29 @@ function selectQuestion(questionId: string): void {
   void router.replace({ query: { ...route.query, question: questionId } })
 }
 
+function sortQuestions(mode: 'type' | 'rate') {
+  const current = selectedQuestionId.value
+  sortMode.value = mode
+  if (current && selectedQuestionId.value !== current) selectQuestion(current)
+}
+
 function listRowFor(questionId: string): HTMLElement | null {
   return [...(listRoot.value?.querySelectorAll<HTMLElement>('[data-question-id]') ?? [])]
     .find((element) => element.dataset.questionId === questionId) ?? null
 }
 
-watch(selectedQuestionId, async (questionId) => {
-  if (questionId === null) return
+watch([selectedQuestionId, sortMode, () => selectedHotspot.value?.key], async ([questionId, mode]) => {
   await nextTick()
-  listRowFor(questionId)?.scrollIntoView?.({ block: 'nearest' })
+  const row = mode === 'step'
+    ? listRoot.value?.querySelector<HTMLElement>('[data-step-key][aria-selected=true]')
+    : questionId && listRowFor(questionId)
+  if (!row) return
+  const list = row.closest<HTMLElement>('.class-analysis__list-items')
+  if (!list) return
+  const bounds = list.getBoundingClientRect()
+  const rect = row.getBoundingClientRect()
+  if (rect.top < bounds.top) list.scrollTop += rect.top - bounds.top
+  else if (rect.bottom > bounds.bottom) list.scrollTop += rect.bottom - bounds.bottom
 })
 
 watch(
@@ -495,14 +509,27 @@ async function loadQuestionDetail(sessionId: number, className: string, question
   }
 }
 
+function retryQuestionDetail() {
+  if (props.sessionId === null || selectedQuestionId.value === null) return
+  questionReadKey = null
+  void loadQuestionDetail(props.sessionId, selectedClass.value, selectedQuestionId.value)
+}
+
 function onListKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.isComposing || event.defaultPrevented) return
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
+    || !(event.target instanceof Element) || !event.target.closest('[role="option"]')) return
+  const nextIndex = (index: number, count: number) => {
+    if (event.key === 'Home') return 0
+    if (event.key === 'End') return count - 1
+    return event.key === 'ArrowDown' ? Math.min(index + 1, count - 1) : Math.max(index - 1, 0)
+  }
   if (sortMode.value === 'step') {
     const list = hotspots.value
     if (!list.length) return
     event.preventDefault()
     const index = list.findIndex((entry) => entry.key === selectedHotspot.value?.key)
-    const target = list[event.key === 'ArrowDown' ? Math.min(index + 1, list.length - 1) : Math.max(index - 1, 0)]
+    const target = list[nextIndex(index, list.length)]
     if (target) {
       selectKeyStep(target.key)
       void nextTick(() => [...(listRoot.value?.querySelectorAll<HTMLElement>('[data-step-key]') ?? [])]
@@ -514,10 +541,7 @@ function onListKeydown(event: KeyboardEvent): void {
   if (!list.length) return
   event.preventDefault()
   const index = list.findIndex((question) => question.question_id === selectedQuestionId.value)
-  const nextIndex = event.key === 'ArrowDown'
-    ? Math.min(index + 1, list.length - 1)
-    : Math.max(index - 1, 0)
-  const target = list[nextIndex]
+  const target = list[nextIndex(index, list.length)]
   if (!target) return
   selectQuestion(target.question_id)
   void nextTick(() => listRowFor(target.question_id)?.focus())
@@ -581,6 +605,7 @@ watch(
       return
     }
     selectedClass.value = props.initialClass ?? ''
+    patternEdit.value = null
     analysis.value = null
     void load()
   },
@@ -745,12 +770,12 @@ async function savePatternEdit(): Promise<void> {
       category: draft.category || null,
       operation_token: `${sessionId}:${draft.questionId}:${Date.now()}`,
     })
-    if (props.sessionId !== sessionId) return
+    if (props.sessionId !== sessionId || patternEdit.value !== draft) return
     patternEdit.value = null
     invalidateClassAnalysis(sessionId)
     await load()
   } catch (error) {
-    if (props.sessionId !== sessionId) return
+    if (props.sessionId !== sessionId || patternEdit.value !== draft) return
     patternEditError.value = error instanceof ApiError
       ? (error.code === 'cause_pattern_not_ready' || error.code === 'cause_pattern_group_missing'
         ? '错因整理结果已变化，请刷新页面后重试。'
@@ -899,7 +924,11 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
           kind="empty"
           :title="importSession ? '当前范围尚无已导入成绩' : '当前范围尚无已批改成绩'"
           data-testid="class-analysis-empty"
-        />
+        >
+          <template v-if="selectedClass" #actions>
+            <AppButton size="small" @click="onClassScopeChange(''); load()">查看全部班级</AppButton>
+          </template>
+        </StatePanel>
         <StatePanel
           v-else-if="generating && !data"
           kind="loading"
@@ -920,13 +949,13 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                   type="button"
                   :aria-pressed="sortMode === 'rate'"
                   title="得分率从低到高，相同得分率按题号排列"
-                  @click="sortMode = 'rate'"
+                  @click="sortQuestions('rate')"
                 >按得分率</button>
                 <button
                   type="button"
                   :aria-pressed="sortMode === 'type'"
                   data-testid="sort-type"
-                  @click="sortMode = 'type'"
+                  @click="sortQuestions('type')"
                 >{{ typeGroups ? '按题型' : '按题号' }}</button>
                 <button
                   v-if="data.step_diagnosis"
@@ -943,6 +972,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                   <button type="button" role="option"
                     class="class-analysis__list-row" :class="{ 'is-selected': hotspot.key === selectedHotspot?.key }"
                     :aria-selected="hotspot.key === selectedHotspot?.key" :data-step-key="hotspot.key"
+                    :tabindex="hotspot.key === selectedHotspot?.key ? 0 : -1"
                     @click="selectKeyStep(hotspot.key)">
                     <span class="class-analysis__list-head"><strong>{{ hotspot.name }}</strong><span class="class-analysis__list-rate">{{ hotspotRate(hotspot.independent, hotspot.observed) }}</span></span>
                     <span class="class-analysis__ratebar class-analysis__ratebar--low" aria-hidden="true"><i :style="{ width: hotspotRate(hotspot.independent, hotspot.observed) }"></i></span>
@@ -985,6 +1015,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     class="class-analysis__list-row"
                     :class="{ 'is-selected': question.question_id === selectedQuestionId }"
                     :aria-selected="question.question_id === selectedQuestionId"
+                    :tabindex="question.question_id === selectedQuestionId ? 0 : -1"
                     :data-question-id="question.question_id"
                     @click="selectQuestion(question.question_id)"
                   >
@@ -1025,7 +1056,8 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                 <span v-if="selectedHotspot.confirmed_ai">其中 {{ selectedHotspot.confirmed_ai }} 人为教师确认总分，步骤为 AI 判断</span>
               </header>
               <StatePanel v-if="questionDetailState === 'loading'" kind="loading" compact title="正在读取本题诊断…" />
-              <StatePanel v-else-if="questionDetailState === 'error'" kind="error" compact title="本题诊断暂时无法读取，请重新选择题目。" />
+              <StatePanel v-else-if="questionDetailState === 'error'" kind="error" compact title="本题诊断暂时无法读取"
+                retry-label="重新读取" @retry="retryQuestionDetail" />
               <div v-else-if="questionDetailState === 'ready'" class="class-analysis__detail-columns">
                 <section class="class-analysis__outcome-section key-step__questions" aria-label="涉及的步骤">
                   <h3>涉及的步骤</h3>
@@ -1144,6 +1176,10 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       <i class="is-zero" :style="{ width: structureWidth(selectedStructure.zero, selectedStructure.resolved) }" :title="`0 分 ${selectedStructure.zero} 人`"></i>
                     </span>
                   </section>
+                  <StatePanel v-if="questionDetailState === 'loading'" kind="loading" compact title="正在读取失分情况和错因" />
+                  <StatePanel v-else-if="questionDetailState === 'error'" kind="error" compact title="本题失分情况和错因暂时无法读取"
+                    retry-label="重新读取" @retry="retryQuestionDetail" />
+                  <template v-else>
                   <section class="class-analysis__outcome-section" aria-label="失分情况">
                     <h3>失分情况</h3>
                     <div
@@ -1314,6 +1350,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       </Transition>
                     </details>
                   </section>
+                  </template>
                 </div>
               </div>
             </div>
@@ -1322,24 +1359,24 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
       </template>
     </section>
 
-  <AppDialog :open="patternEdit !== null" :title="patternEdit ? `${patternEdit.questionId} · 修改错法` : '修改错法'" class="class-analysis__preview" data-testid="cause-edit-dialog" @update:open="(value: boolean) => { if (!value) patternEdit = null }">
+  <AppDialog :open="patternEdit !== null" :dismissible="!patternEditLoading" :title="patternEdit ? `${patternEdit.questionId} · 修改错法` : '修改错法'" class="class-analysis__preview" data-testid="cause-edit-dialog" @update:open="(value: boolean) => { if (!value) patternEdit = null }">
         <template v-if="patternEdit">
           <p class="class-analysis__note">修改名称后，同题考试会沿用新名称。</p>
           <label class="class-analysis__field">
             <span>错法名称</span>
-            <input v-model="patternEdit.newReason" class="class-analysis__input app-input" data-testid="cause-edit-reason" maxlength="40" />
+            <input v-model="patternEdit.newReason" class="class-analysis__input app-input" data-testid="cause-edit-reason" maxlength="40" :disabled="patternEditLoading" />
           </label>
           <label class="class-analysis__field">
             <span>错误大类</span>
-            <TSelect v-select-input class="app-select" v-model="patternEdit.category" aria-label="错误大类" data-testid="cause-edit-category" :options="(KIND_CATEGORIES[patternEdit.kind] ?? []).map(category => ({ value: category, label: category }))" />
+            <TSelect v-select-input class="app-select" v-model="patternEdit.category" aria-label="错误大类" data-testid="cause-edit-category" :disabled="patternEditLoading" :options="(KIND_CATEGORIES[patternEdit.kind] ?? []).map(category => ({ value: category, label: category }))" />
           </label>
           <p v-if="patternEditError" class="class-analysis__error app-notice" role="alert">{{ patternEditError }}</p>
-          <div class="class-analysis__dialog-actions">
+        </template>
+        <template v-if="patternEdit" #footer>
             <AppButton type="button" :disabled="patternEditLoading" variant="ghost" size="small" @click="patternEdit = null">取消</AppButton>
             <AppButton variant="primary" :loading="patternEditLoading" loading-label="正在保存" :disabled="!patternEdit.newReason.trim()" data-testid="cause-edit-submit" @click="savePatternEdit">
               保存修改
             </AppButton>
-          </div>
         </template>
   </AppDialog>
 </template>

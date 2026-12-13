@@ -29,6 +29,7 @@ import {
 import { dedupeAcceptedAnswers } from '../../utils/answer-dedupe'
 import { isRubricOnlyDeduction } from '../../utils/grading-reasons'
 import AppButton from '../design-system/AppButton.vue'
+import StatePanel from '../design-system/StatePanel.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import ReviewStepRecord from '../review/ReviewStepRecord.vue'
 import PaperMarksLayer from './PaperMarksLayer.vue'
@@ -473,7 +474,7 @@ function readReviewSelection(): Promise<boolean> {
   return promise
 }
 
-defineExpose({ readReviewSelection })
+defineExpose({ readReviewSelection, selectedItemKey })
 
 async function submitReviewContext(): Promise<void> {
   const item = reviewContext.value.item
@@ -650,7 +651,9 @@ function onQuestionKeydown(event: KeyboardEvent): void {
     event.key !== 'ArrowUp' && event.key !== 'ArrowDown'
     && event.key !== 'PageUp' && event.key !== 'PageDown'
   ) return
-  if (event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (!(event.target instanceof Element) || !event.target.closest('.results-drawer')
+    || document.querySelector('.app-dialog[data-state="open"]')) return
   if (questionKeyEditable(event.target)) return
   const next = props.items[selectedIndex.value + (
     event.key === 'ArrowUp' || event.key === 'PageUp' ? -1 : 1
@@ -830,12 +833,15 @@ watch(pageStepMarks, () => {
             <StepMarksLayer v-else-if="pageStepMarks.length || pageAnswerMarks.length" :marks="pageStepMarks"
               :answers="pageAnswerMarks" :active-key="activePageStep?.key" />
           </div>
-          <p v-else class="paper-panel__note">
-            {{ imported ? (workspaceState === 'loading' ? '正在读取答题卡…' : '这一面答题卡无法读取。请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。') : '原卷页暂时无法读取；原卷清理后只保留分数和作答记录。' }}
-          </p>
-          <p v-if="imported && workspaceState === 'error'" class="paper-panel__note">
-            题框读取失败，仅显示原卷
-          </p>
+          <StatePanel v-else-if="imported && workspaceState === 'loading'" compact kind="loading" title="正在读取答题卡" />
+          <StatePanel v-else-if="imported && workspaceState === 'error'" compact kind="error" title="答题卡暂时无法读取"
+            retry-label="重新读取" @retry="loadWorkspace" />
+          <StatePanel v-else-if="pageUrl && failedPageUrls.has(pageUrl)" compact kind="error"
+            :title="imported ? '答题卡图片暂时无法读取' : '原卷页暂时无法读取'"
+            :description="imported ? undefined : '原卷清理后只保留分数和作答记录。'"
+            retry-label="重新读取" @retry="pageUrl && failedPageUrls.delete(pageUrl)" />
+          <StatePanel v-else compact kind="empty" :title="imported ? '未找到这一面的答题卡' : '没有可显示的原卷页'"
+            :description="imported ? '请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。' : '原卷清理后只保留分数和作答记录。'" />
         </template>
       </div>
     </div>
@@ -904,9 +910,8 @@ watch(pageStepMarks, () => {
               正在读取评分标准…
             </p>
             <template v-else>
-              <p v-if="reviewContext.rubricFailed" class="paper-list__warning">
-                评分标准暂时无法读取
-              </p>
+              <StatePanel v-if="reviewContext.rubricFailed" compact kind="error" title="评分标准暂时无法读取"
+                retry-label="重新读取" @retry="readReviewSelection" />
               <template v-else-if="reviewContext.rubric && rubricParts.length">
                 <section
                   v-for="part in rubricParts"

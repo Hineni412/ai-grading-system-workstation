@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query
@@ -39,10 +38,10 @@ def list_question_analysis(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     service: SessionAnalysisService = Depends(get_session_analysis_service),
 ) -> QuestionAnalysisListResponse:
-    _require_session(db.sessions, session_id)
+    session = _require_session(db.sessions, session_id)
     clean_class_name = _clean_optional_text(class_name)
     clean_question_id = _clean_optional_text(question_id)
-    rows = service.list_questions(session_id, class_name=clean_class_name)
+    rows = service.list_questions(session_id, class_name=clean_class_name, session=session)
     if clean_question_id is not None:
         rows = [row for row in rows if row.question_id == clean_question_id]
     total = len(rows)
@@ -53,9 +52,9 @@ def list_question_analysis(
             class_name=clean_class_name,
             question_id=clean_question_id,
         ),
-        classes=_session_classes(db, session_id),
+        classes=db.results.get_session_classes(session_id),
         items=[
-            QuestionAnalysisItem(**asdict(row))
+            QuestionAnalysisItem.model_validate(row, from_attributes=True)
             for row in rows[offset : offset + page_size]
         ],
         total=total,
@@ -78,24 +77,34 @@ def list_student_analysis(
     db: GradingRepositoryAccess = Depends(get_grading_db),
     service: SessionAnalysisService = Depends(get_session_analysis_service),
 ) -> StudentAnalysisListResponse:
-    _require_session(db.sessions, session_id)
+    session = _require_session(db.sessions, session_id)
     clean_question_id = question_id.strip()
     clean_class_name = _clean_optional_text(class_name)
     rows = service.list_students(
         session_id,
         clean_question_id,
         class_name=clean_class_name,
+        session=session,
     )
     total = len(rows)
     offset = (page - 1) * page_size
     items = []
-    for row in rows[offset : offset + page_size]:
-        public_row = asdict(row)
-        public_row["evidence_url"] = (
+    page_rows = rows[offset : offset + page_size]
+    originals_available = bool(page_rows) and originals_state(
+        db.db_path.parent.parent, session_id
+    ) not in {"clearing", "cleared"}
+    for row in page_rows:
+        evidence_url = (
             f"/api/sessions/{session_id}/results/{row.result_id}"
             f"/details/{row.detail_id}/crop"
-        ) if originals_state(db.db_path.parent.parent, session_id) not in {"clearing", "cleared"} else None
-        items.append(StudentAnalysisItem(**public_row))
+        ) if originals_available else None
+        items.append(StudentAnalysisItem(
+            result_id=row.result_id, detail_id=row.detail_id, student_id=row.student_id,
+            student_code=row.student_code, student_name=row.student_name, class_name=row.class_name,
+            question_id=row.question_id, score_awarded=row.score_awarded, max_score=row.max_score,
+            deduction_amount=row.deduction_amount, deduction_reason=row.deduction_reason,
+            needs_review=row.needs_review, evidence_url=evidence_url,
+        ))
     return StudentAnalysisListResponse(
         scope=AnalysisScope(
             session_id=session_id,
@@ -107,18 +116,6 @@ def list_student_analysis(
         page=page,
         page_size=page_size,
         total_pages=_total_pages(total, page_size),
-    )
-
-
-def _session_classes(
-    db: GradingRepositoryAccess,
-    session_id: int,
-) -> list[str]:
-    return sorted(
-        {
-            str(row.get("class_name") or "未分班")
-            for row in db.results.get_session_results(int(session_id))
-        }
     )
 
 

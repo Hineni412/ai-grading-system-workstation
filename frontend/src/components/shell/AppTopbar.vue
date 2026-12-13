@@ -21,8 +21,6 @@ const pageTitle = computed(() => String(route.meta.title ?? '工作台'))
     class="app-topbar"
     data-testid="app-topbar"
   >
-    <a class="app-topbar__skip-link" href="#main-workspace">跳到主要工作区</a>
-
     <div class="app-topbar__page">
       <AppIconButton
         class="app-topbar__navigation-toggle"

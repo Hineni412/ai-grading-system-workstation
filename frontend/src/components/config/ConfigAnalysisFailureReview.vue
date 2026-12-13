@@ -72,8 +72,28 @@ const flagged = computed(() => new Set(issues.value
   .map((issue) => issue.part + ':' + issue.point)))
 const message = computed(() => detail.value?.message || props.questionDescriptions?.[questionId.value] || props.description)
 
-watch([questionId, () => props.jobId, readAttempt], async (_, __, onCleanup) => {
+watch(() => props.questionIds, ids => {
+  if (!ids.includes(questionId.value)) questionId.value = ids[0] ?? ''
+})
+
+function navigateQuestions(event: KeyboardEvent): void {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const ids = props.questionIds
+  const current = ids.indexOf(questionId.value)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? ids.length - 1
+    : event.key === 'ArrowRight' ? (current + 1) % ids.length
+      : event.key === 'ArrowLeft' ? (current + ids.length - 1) % ids.length : -1
+  if (next < 0 || !ids[next]) return
+  event.preventDefault()
+  event.stopPropagation()
+  questionId.value = ids[next]!
+  const buttons = (event.currentTarget as HTMLElement).querySelectorAll('button')
+  buttons[next]?.focus()
+}
+
+watch([questionId, () => props.sessionId, () => props.jobId, readAttempt], async (_, __, onCleanup) => {
   detail.value = null
+  loading.value = false
   answerOpen.value = false
   comparedPoint.value = null
   readFailed.value = false
@@ -147,8 +167,9 @@ function toggleAnswer(): void {
 
 <template>
   <div class="failure-review">
-    <nav v-if="questionIds.length > 1" class="failure-review__questions" aria-label="本批题目">
+    <nav v-if="questionIds.length > 1" class="failure-review__questions" aria-label="本批题目" @keydown="navigateQuestions">
       <AppButton v-for="id in questionIds" :key="id" size="small"
+        :tabindex="id === questionId ? 0 : -1"
         :variant="id === questionId ? 'secondary' : 'ghost'" :aria-pressed="id === questionId"
         @click="questionId = id">{{ questionLabel(id) }}</AppButton>
     </nav>
@@ -209,7 +230,7 @@ function toggleAnswer(): void {
           <strong v-if="category">{{ category }}</strong>
           <p v-if="message">{{ message }}</p>
           <p v-if="loading" class="failure-review__muted" role="status">正在读取已保存的详情…</p>
-          <p v-if="readFailed" class="failure-review__read-failed">
+          <p v-if="readFailed" role="alert" class="failure-review__read-failed">
             暂时无法读取已保存的详情。
             <AppButton variant="ghost" size="small" @click="readAttempt++">重新读取</AppButton>
           </p>
