@@ -33,7 +33,7 @@ export type AnswerRoster = {
 }
 export type CauseDetailTarget =
   | { kind: 'question'; questionId: string }
-  | { kind: 'student'; studentId: number; themeKey?: string }
+  | { kind: 'student'; studentId: number; themeKey?: string; questionId?: string }
   | ({ kind: 'roster' } & AnswerRoster)
 
 type EvidencePaper = NonNullable<RosterStudent['papers']>[number]
@@ -122,7 +122,11 @@ const studentThemes = computed(() => {
       { sessionId: props.sessionId, sessionName: props.sessionName, questionIds: entry.question_ids },
       ...entry.earlier.map(p => ({ sessionId: p.session_id, sessionName: p.session_name, questionIds: p.question_ids })),
     ].filter(paper => paper.questionIds.length)
-      .map(paper => ({ ...paper, choices: groupQuestions(paper) }))
+      .map(paper => ({
+        ...paper,
+        choices: target.questionId && theme.key === target.themeKey && paper.sessionId === props.sessionId
+          ? rosterQuestions(paper) : groupQuestions(paper),
+      }))
     return [{ theme, entry, papers, choices: papers.flatMap(paper => paper.choices) }]
   }).sort((a, b) => Number(repeated(b.entry)) - Number(repeated(a.entry)))
 })
@@ -253,7 +257,7 @@ function selectStudentEvidence(topic: (typeof studentThemes.value)[number], ques
 function isSelectedStudentEvidence(themeKey: string, question: EvidenceQuestion): boolean {
   const active = evidence.value
   return active?.themeKey === themeKey && active.question.sessionId === question.sessionId
-    && active.question.parentId === question.parentId
+    && active.question.label === question.label
 }
 let questionScroll = 0
 async function returnToQuestion() {
@@ -388,7 +392,9 @@ watch(() => props.target, (target) => {
   } else if (target?.kind === 'student') {
     const topic = studentThemes.value.find(row => row.theme.key === target.themeKey && row.choices.length)
       ?? studentThemes.value.find(row => row.choices.length)
-    if (topic?.choices[0]) selectStudentEvidence(topic, topic.choices[0])
+    const question = topic?.choices.find(q => q.sessionId === props.sessionId && q.label === target.questionId)
+      ?? topic?.choices[0]
+    if (topic && question) selectStudentEvidence(topic, question)
   }
 }, { immediate: true })
 onBeforeUnmount(() => evidenceController?.abort())
@@ -552,7 +558,7 @@ function togglePreview(event: Event): void {
             <div v-for="paper in topic.papers" :key="paper.sessionId" class="cause-drawer__archive-paper">
               <span>{{ paperLabel(paper) }}</span>
               <div class="cause-drawer__archive-questions">
-                <AppButton v-for="question in paper.choices" :key="question.parentId" variant="secondary" size="small"
+                <AppButton v-for="question in paper.choices" :key="question.label" variant="secondary" size="small"
                   :class="{ 'is-selected': isSelectedStudentEvidence(topic.theme.key, question) }"
                   :aria-label="`查看${paperLabel(paper)} ${question.label} 作答`"
                   :aria-pressed="isSelectedStudentEvidence(topic.theme.key, question)"
