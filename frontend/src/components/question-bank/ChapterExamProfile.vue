@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { preferredScrollBehavior } from '../../lib/utils'
+import { ArrowLeft, ChevronLeft, ChevronRight, Info, LayoutGrid, Library } from '@lucide/vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { examPickerKey } from '../../composables/useSessionSwitch'
 import { useRoute, useRouter } from 'vue-router'
@@ -9,7 +9,8 @@ import {
   type ChapterExamCellColumn,
   type ChapterExamProfile,
   type ChapterExamSection as ChapterExamSectionData,
-  type ChapterExamStage,
+  type ChapterExamChapter as Chapter,
+  type ChapterExamSkillRow as Skill,
   type ChapterExamStageStats,
   type QuestionBankFilters,
   type QuestionBankListItem,
@@ -23,7 +24,11 @@ import { useQuestionBankStore } from '../../stores/question-bank'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import AppButton from '../design-system/AppButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
-import { moveChoice } from './question-navigation'
+import AppDialog from '../design-system/AppDialog.vue'
+import ChapterExamAtlas from './ChapterExamAtlas.vue'
+import ChapterExamLibrary from './ChapterExamLibrary.vue'
+import { chapterTotal, mainSection, positions, stageNames, subsetIds, tierNames, tiers, type ChapterView,
+  type ExamEvidence, type ExamSubset } from './chapterExamData'
 import StatePanel from '../design-system/StatePanel.vue'
 import OverviewScopeBar from '../knowledge-overview/OverviewScopeBar.vue'
 import QuestionLedger from './QuestionLedger.vue'
@@ -32,7 +37,7 @@ import QuestionSimilarSheet from './QuestionSimilarSheet.vue'
 import ChapterExamOverview from './ChapterExamOverview.vue'
 import ChapterExamSection from './ChapterExamSection.vue'
 import ChapterExamTypicalViewer from './ChapterExamTypicalViewer.vue'
-import { typicalCardsOf } from './chapterExamTypical'
+import { examTargetName, typicalCardsOf } from './chapterExamTypical'
 import '../../styles/chapter-exam-profile.css'
 
 
@@ -52,14 +57,6 @@ const scrollEl = ref<HTMLElement | null>(null)
 const drawerOpen = ref(false)
 const cellHeading = ref('')
 const cellIds = ref<number[]>([])
-const spySection = ref<string | null>(null)
-const spyVisible = new Set<string>()
-let observer: IntersectionObserver | null = null
-let urlTimer: ReturnType<typeof setTimeout> | undefined
-let spyMuted = false
-let spySettleTimer: ReturnType<typeof setTimeout> | undefined
-let scrollTargetId: string | null | undefined
-let scrollRealigns = 0
 const chapterItems = shallowRef(new Map<number, QuestionBankListItem>())
 const itemStates = ref(new Map<number, 'loading' | 'missing' | 'error'>())
 const queuedItems = new Set<number>()
@@ -80,25 +77,40 @@ const currentChapter = computed(() => {
   const chapterId = queryText('chapter')
   return bySection ?? chapters.find(chapter => chapter.id === chapterId) ?? chapters[0]
 })
-const chapterSections = computed(
-  () => (currentChapter.value?.sections ?? []).filter(section => section.main_count > 0),
-)
-const blockIds = computed(() => ['overview', ...chapterSections.value.map(section => section.id)])
-const currentSection = computed(
-  () => chapterSections.value.find(section => section.id === spySection.value),
-)
-
+const view = ref<ChapterView>('home')
+const libraryOpen = ref(false)
+const guideOpen = ref(false)
+const choice = ref<{ section: string; key: string | null }>()
+const allSections = computed(() => profile.value?.chapters.flatMap(chapter => chapter.sections) ?? [])
+const total = computed(() => profile.value?.chapters.reduce((sum, ch) => sum + chapterTotal(ch), 0) ?? 0)
+const cardCount = computed(() => allSections.value.reduce((sum, s) => sum + typicalCardsOf(s).length, 0))
+const currentSection = computed(() => {
+  const chapter = currentChapter.value
+  if (!chapter) return
+  return chapter.sections.find(section => section.id === queryText('section')) ?? mainSection(chapter)
+})
+const currentSkill = computed(() => {
+  const section = currentSection.value
+  if (!section) return
+  const saved = choice.value
+  const selected = saved?.section === section.id ? section.skills.find(row => row.key === saved.key) : undefined
+  return selected ?? section.skills.find(row => row.typical.length) ?? section.skills[0]
+})
+const lessonIndex = computed(() => allSections.value.findIndex(s => s.id === currentSection.value?.id))
+const scopeNote = '明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。'
 const masteryNodes = computed(() => new Map<string, TrainingOverviewNode>(
   (masteryStore.overview?.nodes ?? [])
     .filter(node => node.kind === 'skill' || node.kind === 'type')
     .map(node => [node.knowledge_key, node]),
 ))
-const masteryState = computed<'idle' | 'loading' | 'ready' | 'error'>(() => {
+const masteryState = computed<ExamEvidence['state']>(() => {
   const state = masteryStore.loadState
   if (state === 'error') return 'error'
   if (state === 'ready' || state === 'stale-error') return 'ready'
   return 'loading'
 })
+
+const evidence = computed<ExamEvidence>(() => ({ nodes: masteryNodes.value, state: masteryState.value }))
 
 function storageKey(): string {
   return `chapter-exam:last:${scope.selectedVolumeId}`
@@ -110,7 +122,7 @@ function persistLast(): void {
   try {
     localStorage.setItem(storageKey(), JSON.stringify({
       chapterId: chapter.id,
-      sectionId: spySection.value,
+      sectionId: currentSection.value?.id,
     }))
   } catch { /* 存储不可用时静默忽略 */ }
 }
@@ -162,6 +174,10 @@ async function loadProfile(): Promise<void> {
   }
 }
 watch(() => scope.selectedVolumeId, volumeId => {
+  view.value = 'home'
+  choice.value = undefined
+  libraryOpen.value = false
+  guideOpen.value = false
   if (volumeId) void masteryStore.peek(volumeId, true)
   profile.value = volumeId ? bank.chapterExamProfiles.get(volumeId) ?? null : null
   if (profile.value) restoreLast()
@@ -176,10 +192,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onEscape)
   if (questionReadVersion !== undefined) bank.cancelQuestionRead(questionReadVersion)
   controller?.abort()
-  observer?.disconnect()
-  clearTimeout(urlTimer)
-  clearTimeout(spySettleTimer)
-  scrollEl.value?.removeEventListener('scrollend', settleSpy)
 })
 onMounted(() => document.addEventListener('keydown', onEscape))
 
@@ -194,6 +206,8 @@ function onEscape(event: KeyboardEvent): void {
     return
   }
   if (similarSource.value) closeSimilar()
+  else if (drawerOpen.value || viewerStart.value || libraryOpen.value || guideOpen.value) return
+  else if (view.value !== 'home' && !document.querySelector('[role="dialog"]')) switchView('home')
   else if (!document.querySelector('[role="dialog"][aria-modal="true"]')) void bank.selectQuestion(null)
 }
 
@@ -221,7 +235,7 @@ async function fetchAllPages(
   return { ...first, items, total_pages: 1 }
 }
 
-// 同次渲染的各小节共用一次题卡请求。
+// 仅在显示题卡时读取题面，同章切换共用缓存。
 function requestCard(id: number): void {
   const state = itemStates.value.get(id)
   if (chapterItems.value.has(id) || state === 'loading' || state === 'missing') return
@@ -258,17 +272,25 @@ watch([currentChapter, () => bank.readRevision], () => {
   cardRevision.value++
 }, { flush: 'sync' })
 
-function openCell(title: string, ids: number[]): void {
-  const unique = [...new Set(ids)]
-  if (!unique.length) return
+const subset = ref<ExamSubset>()
+function openCell(value: ExamSubset): void {
+  subset.value = value
+  drawerOpen.value = true
+  applySubset()
+}
+
+function applySubset() {
+  if (!subset.value) return
+  const unique = subsetIds(subset.value)
+  const title = subset.value.section.label
+  if (questionReadVersion !== undefined) bank.cancelQuestionRead(questionReadVersion)
   cellIds.value = unique.slice(0, 500)
   cellHeading.value = `${title} · ${unique.length} 题${unique.length > 500 ? '（显示前 500 题）' : ''}`
-  drawerOpen.value = true
   void bank.selectQuestion(null)
   bank.questions = []
   bank.total = 0
   bank.totalPages = 1
-  loadCell()
+  if (unique.length) loadCell()
 }
 
 function loadCell() {
@@ -281,6 +303,7 @@ function onDrawerUpdate(open: boolean): void {
   if (!open) {
     if (questionReadVersion !== undefined) bank.cancelQuestionRead(questionReadVersion)
     cellHeading.value = ''
+    subset.value = undefined
     void bank.selectQuestion(null)
   }
 }
@@ -321,158 +344,59 @@ function closeBrowse(): void {
   void nextTick(() => trigger?.focus({ preventScroll: true }))
 }
 
-function queueUrlWrite(): void {
-  clearTimeout(urlTimer)
-  urlTimer = setTimeout(() => {
-    const chapter = currentChapter.value
-    if (!chapter) return
-    void router.replace({
-      query: {
-        ...route.query,
-        tab: 'exam',
-        chapter: chapter.id,
-        section: spySection.value ?? undefined,
-        stage: undefined,
-      },
-    })
-  }, 300)
-}
-
-function setCurrent(id: string | null): void {
-  if (spySection.value === id) return
-  spySection.value = id
-  persistLast()
-  queueUrlWrite()
-}
-
-function blockEl(id: string): HTMLElement | null {
-  return scrollEl.value?.querySelector<HTMLElement>(`[data-cep-block="${id.replace(/"/g, '')}"]`) ?? null
-}
-
-function doScroll(id: string | null, behavior: ScrollBehavior): void {
-  const root = scrollEl.value
-  if (!root) return
-  if (!id) {
-    root.scrollTo?.({ top: 0, behavior })
-    return
-  }
-  blockEl(id)?.scrollIntoView?.({ behavior, block: 'start' })
-}
-
-function scrollToBlock(id: string | null, behavior: ScrollBehavior = preferredScrollBehavior()): void {
-  if (!scrollEl.value) return
-  scrollTargetId = id
-  scrollRealigns = 0
-  muteSpyWhileScrolling()
-  doScroll(id, behavior)
-}
-
-function jumpTo(id: string | null): void {
-  setCurrent(id)
-  scrollToBlock(id)
-}
-
-function evaluateSpy(): void {
-  const current = [...blockIds.value].reverse().find(id => spyVisible.has(id))
-  if (current !== undefined) setCurrent(current === 'overview' ? null : current)
-}
-
-// 程序化滚动途中忽略 spy 结果：scrollend 或兜底计时后统一评估一次，避免滚动经过的小节被写进 URL。
-function muteSpyWhileScrolling(): void {
-  spyMuted = true
-  clearTimeout(spySettleTimer)
-  spySettleTimer = setTimeout(settleSpy, 800)
-}
-
-// 滚动后才渲染完的内容（典型题、公式）会让目标块漂移，落定后校正位置再评估。
-function realignScrollTarget(): boolean {
-  const root = scrollEl.value
-  const id = scrollTargetId
-  if (!root || id === undefined || scrollRealigns >= 3) return false
-  const el = id === null ? null : blockEl(id)
-  if (id !== null && !el) return false
-  const offset = id === null
-    ? root.scrollTop
-    : el!.getBoundingClientRect().top - root.getBoundingClientRect().top
-  if (Math.abs(offset) <= 24) return false
-  scrollRealigns += 1
-  muteSpyWhileScrolling()
-  doScroll(id, 'auto')
-  return true
-}
-
-function settleSpy(): void {
-  clearTimeout(spySettleTimer)
-  spySettleTimer = undefined
-  if (!spyMuted) return
-  spyMuted = false
-  if (realignScrollTarget()) return
-  scrollTargetId = undefined
-  scrollRealigns = 0
-  evaluateSpy()
-}
-
-function onSpy(entries: IntersectionObserverEntry[]): void {
-  for (const entry of entries) {
-    const id = (entry.target as HTMLElement).dataset.cepBlock
-    if (!id) continue
-    if (entry.isIntersecting) spyVisible.add(id)
-    else spyVisible.delete(id)
-  }
-  if (!spyMuted) evaluateSpy()
-}
-
-function setupSpy(): void {
-  observer?.disconnect()
-  observer = null
-  const root = scrollEl.value
-  if (!root || typeof IntersectionObserver === 'undefined') return
-  root.addEventListener('scrollend', settleSpy)
-  observer = new IntersectionObserver(onSpy, { rootMargin: '-10% 0px -60% 0px' })
-  root.querySelectorAll<HTMLElement>('[data-cep-block]').forEach(el => observer!.observe(el))
-}
-
-watch(currentChapter, (chapter, previous) => {
-  if (!chapter || chapter === previous) return
-  if (chapter.id === previous?.id) return
-  spyVisible.clear()
-  const raw = queryText('section')
-  spySection.value = raw && chapterSections.value.some(section => section.id === raw) ? raw : null
+watch(() => currentChapter.value?.id, () => {
   bank.clearSelection()
-  void bank.selectQuestion(null)
-  drawerOpen.value = false
-  cellHeading.value = ''
-  void nextTick(() => {
-    setupSpy()
-    scrollToBlock(spySection.value, 'auto')
-  })
-  persistLast()
-}, { immediate: true })
-
-watch(() => route.query.section, (raw) => {
-  const id = typeof raw === 'string' && raw ? raw : null
-  const valid = id && chapterSections.value.some(section => section.id === id) ? id : null
-  if (valid === spySection.value) return
-  spySection.value = valid
-  persistLast()
-  void nextTick(() => scrollToBlock(valid))
+  if (drawerOpen.value) onDrawerUpdate(false)
+  else void bank.selectQuestion(null)
+  similarSource.value = null
+  viewerStart.value = null
+})
+watch([currentSection, currentChapter], () => {
+  if (queryText('chapter') || queryText('section')) persistLast()
 })
 
-function selectChapter(id: string): void {
-  void bank.selectQuestion(null)
-  void router.replace({
-    query: { ...route.query, tab: 'exam', chapter: id, section: undefined, stage: undefined, question: undefined },
+let homeOffset = 0
+function switchView(next: ChapterView) {
+  if (view.value === 'home') homeOffset = scrollEl.value?.scrollTop ?? 0
+  view.value = next
+  void nextTick(() => {
+    if (scrollEl.value) scrollEl.value.scrollTop = next === 'home' ? homeOffset : 0
   })
 }
 
-function chipLabel(section: ChapterExamSectionData): string {
-  return section.label.split(/\s+/)[0] || section.label
+function selectSection(section: ChapterExamSectionData, skill?: Skill) {
+  const chapter = profile.value?.chapters.find(c => c.sections.some(s => s.id === section.id))
+  if (!chapter) return
+  if (skill) choice.value = { section: section.id, key: skill.key }
+  else if (currentSection.value?.id !== section.id) choice.value = undefined
+  if (currentSection.value?.id === section.id && currentChapter.value?.id === chapter.id) return
+  void router.replace({
+    query: { ...route.query, tab: 'exam', chapter: chapter.id, section: section.id, stage: undefined, question: undefined },
+  })
 }
-
-function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamStage): string {
-  const cell = section.coverage[stageKey]
-  const percent = cell.percent === null ? '—' : `${cell.percent}%`
-  return `${cell.groups}/${cell.of} 组（${percent}）`
+function selectChapter(chapter: Chapter) {
+  const section = mainSection(chapter)
+  if (section) selectSection(section)
+  else void router.replace({
+    query: { ...route.query, tab: 'exam', chapter: chapter.id, section: undefined, stage: undefined, question: undefined },
+  })
+  switchView('home')
+  homeOffset = 0
+}
+function fromAtlas(section: ChapterExamSectionData) {
+  selectSection(section)
+  homeOffset = 0
+  switchView('home')
+}
+function fromLibrary(section: ChapterExamSectionData, skill: Skill) {
+  libraryOpen.value = false
+  selectSection(section, skill)
+  switchView('lesson')
+}
+function goLesson(index: number) {
+  const section = allSections.value[index]
+  if (section) selectSection(section)
+  if (scrollEl.value) scrollEl.value.scrollTop = 0
 }
 </script>
 
@@ -495,90 +419,73 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
     title="本学期没有可展示的章节" description="可切换教学学期，查看其他册别的章节考情。">
     <template #actions><AppButton @click="examPicker = true">切换教学学期</AppButton></template>
   </StatePanel>
-  <div v-else-if="profile" class="chapter-exam qb-browse-pane">
+  <div v-else-if="profile" class="chapter-exam">
     <FeedbackBanner v-if="loadState === 'error'" tone="warning" description="章节考情更新失败，正在显示上次的结果。" action-label="重试" @action="loadProfile" />
-    <header class="cep-head">
-      <nav class="cep-chapters" aria-label="教材章节" @keydown="moveChoice($event, 'horizontal')">
-        <AppButton
-          v-for="chapter in profile.chapters"
-          :key="chapter.id"
-          size="small"
-          class="cep-chapter-tab"
-          :class="{ 'is-selected': chapter.id === currentChapter?.id }"
-          :aria-current="chapter.id === currentChapter?.id ? 'true' : undefined"
-          :title="`本章主考 ${chapter.totals.midterm.main + chapter.totals.final.main} 题`"
-          :aria-label="`${chapter.label} · 本章主考 ${chapter.totals.midterm.main + chapter.totals.final.main} 题`"
-          @click="selectChapter(chapter.id)"
-        >{{ chapter.label }}<small>{{ chapter.totals.midterm.main + chapter.totals.final.main }}</small></AppButton>
-      </nav>
-      <div class="cep-context">
-        <nav v-if="currentChapter" class="cep-index" aria-label="小节索引" @keydown="moveChoice($event, 'horizontal')">
-          <button
-            type="button"
-            class="qb-filter-chip cep-index-chip"
-            :class="{ 'is-active': !currentSection }"
-            :aria-current="!currentSection ? 'true' : undefined"
-            @click="jumpTo(null)"
-          >本章总览</button>
-          <button
-            v-for="section in currentChapter.sections"
-            :key="section.id"
-            type="button"
-            class="qb-filter-chip cep-index-chip"
-            :class="{ 'is-active': currentSection?.id === section.id }"
-            :aria-current="currentSection?.id === section.id ? 'true' : undefined"
-            :disabled="!section.main_count"
-            :title="section.label"
-            @click="jumpTo(section.id)"
-          >{{ chipLabel(section) }}</button>
-        </nav>
-        <div class="cep-scope">
-          <OverviewScopeBar weak-share-note="明显薄弱占比 = 明显薄弱人数 ÷（明显薄弱＋不稳＋掌握人数），证据不足的学生不进分母。" />
-        </div>
+    <div ref="scrollEl" class="ce-scroll">
+      <div class="ce-toolbar">
+        <button v-if="view!=='home'" class="ce-link" type="button" @click="switchView('home')">
+          <ArrowLeft :size="16" />返回章节分析
+        </button>
+        <template v-if="view==='lesson'">
+          <strong>{{ currentChapter?.label }}</strong>
+          <div class="ce-jump">
+            <button type="button" aria-label="上一节" :disabled="lessonIndex<1" @click="goLesson(lessonIndex-1)"><ChevronLeft :size="16" /></button>
+            <select aria-label="选择备课小节" :value="currentSection?.id" @change="goLesson(($event.target as HTMLSelectElement).selectedIndex)">
+              <optgroup v-for="c in profile.chapters" :key="c.id" :label="c.label">
+                <option v-for="s in c.sections" :key="s.id" :value="s.id">{{ s.label }}</option>
+              </optgroup>
+            </select>
+            <button type="button" aria-label="下一节" :disabled="lessonIndex+1>=allSections.length" @click="goLesson(lessonIndex+1)"><ChevronRight :size="16" /></button>
+          </div>
+        </template>
+        <template v-else>
+          <strong>{{ scope.selectedVolume?.label }}</strong>
+          <span class="ce-legend">
+            <span v-for="row in stages" :key="row.stage"><i :class="row.stage" />{{ stageNames[row.stage] }} {{ row.group_count }} {{ row.unit }}</span>
+          </span>
+          <span>主考题 {{ total.toLocaleString('zh-CN') }} 道</span>
+          <button type="button" aria-label="统计口径" title="统计口径及合并卷组" class="ce-link" @click="guideOpen=true"><Info :size="16" /></button>
+          <button v-if="view==='home'" type="button" class="ce-link ce-map-link" @click="switchView('atlas')">
+            <LayoutGrid :size="15" />全册热力图
+          </button>
+        </template>
+        <div class="ce-spacer" />
+        <span v-if="view==='home' && masteryStore.overview" class="ce-session">本学期 {{ masteryStore.overview.exam_scope.sessions.length }} 场考试 + 已发布训练</span>
+        <div v-if="view!=='home'" class="ce-scope"><OverviewScopeBar :weak-share-note="scopeNote" /></div>
+        <button type="button" class="ce-link ce-library-link" @click="libraryOpen=true"><Library :size="16" />典型题卡 {{ cardCount }}</button>
       </div>
-    </header>
-    <div ref="scrollEl" class="cep-scroll">
-      <section v-if="currentChapter" class="cep-block" data-cep-block="overview" aria-label="本章总览">
-        <ChapterExamOverview
-          :chapter="currentChapter"
-          :stages="stages"
-          :merged-groups="profile.merged_groups"
-          :mastery="masteryNodes"
-          :mastery-state="masteryState"
-          @section="jumpTo"
-          @cell="openCell"
-        />
-      </section>
-      <section
-        v-for="section in chapterSections"
-        :key="section.id"
-        class="cep-block cep-section-block"
-        :data-cep-block="section.id"
-      >
-        <header class="cep-section-head">
-          <h3 class="cep-block-title">{{ section.label }}</h3>
-          <p class="cep-coverage">
-            <span>本节主考 <b>{{ section.main_count }}</b> 题</span>
-            <span>出卷率 · 期中 <b>{{ sectionCoverage(section, 'midterm') }}</b></span>
-            <span>期末 <b>{{ sectionCoverage(section, 'final') }}</b></span>
-          </p>
-        </header>
-        <ChapterExamSection
-          :section="section"
-          :is-current="section.id === currentSection?.id"
-          :stages="stages"
-          :mastery="masteryNodes"
-          :mastery-state="masteryState"
-          :items="chapterItems"
-          :item-states="itemStates"
-          :card-revision="cardRevision"
-          @cell="openCell"
-          @read-card="requestCard"
-          @similar="openSimilar"
-          @browse="openBrowse"
-        />
-      </section>
+      <div v-show="view==='home'" class="ce-home">
+        <ChapterExamOverview v-if="currentChapter" :profile="profile" :chapter="currentChapter" :section="currentSection"
+          :skill="currentSkill" :evidence="evidence" :visible="view==='home'" @chapter="selectChapter"
+          @select="selectSection" @cell="openCell" @guide="guideOpen=true">
+          <div v-if="view==='home'" class="ce-scope"><OverviewScopeBar :weak-share-note="scopeNote" /></div>
+        </ChapterExamOverview>
+      </div>
+      <ChapterExamAtlas v-show="view==='atlas'" :profile="profile" :selected="currentSection" :evidence="evidence" @select="fromAtlas" />
+      <div v-show="view!=='atlas'">
+        <ChapterExamSection v-if="currentSection" :section="currentSection" :skill="currentSkill"
+          :lesson="view==='lesson'" :visible="view!=='atlas'" :evidence="evidence" :items="chapterItems"
+          :item-states="itemStates" :card-revision="cardRevision" @cell="openCell"
+          @select="selectSection(currentSection!,$event)" @read-card="requestCard" @similar="openSimilar"
+          @browse="openBrowse" @lesson="switchView('lesson')" @library="libraryOpen=true" @popular="selectChapter(currentChapter!)" />
+      </div>
     </div>
+    <ChapterExamLibrary v-if="libraryOpen" :profile="profile" @close="libraryOpen=false" @select="fromLibrary" />
+    <AppDialog v-model:open="guideOpen" title="统计口径" width="wide">
+      <div class="ce-guide">
+        <p>本册计入期中、期末真题 {{ profile.counted_question_count }} 道，其中 {{ total }} 道有本册主考章节。每道整题只归入一个主考小节。</p>
+        <p><b>卷组</b>　同阶段的同源试卷合为一组。同组考到多个小节，统计整章出卷率时仅算一组。</p>
+        <p><b>出卷率</b>　考过该章或该节的卷组数除以同阶段全部卷组数。变化为期末减期中，单位为百分点。</p>
+        <p><b>每组题量</b>　主考题数除以同阶段全部卷组数，包括未考到的卷组。</p>
+        <p><b>难度</b>　基础为 1 至不足 4，中档为 4 至不足 7，提高为 7 起。提高题占比按该阶段本章主考题数计算。</p>
+        <p><b>题型与题号</b>　同一题型跨节出现时，本章合并统计，卷组去重。难度色段只含已分档的题。题号 20+ 合并第 20 题及以后，未标题号的题仍可从本节题单查看。</p>
+        <p><b>优先讲</b>　主考至少 3 题且明显薄弱占比至少 30%。{{ scopeNote }} 班级筛选只影响学情和优先讲，不影响真题统计。</p>
+        <details v-if="profile.merged_groups.length">
+          <summary>查看合并的 {{ profile.merged_groups.length }} 个卷组</summary>
+          <p v-for="(group,i) in profile.merged_groups" :key="i">{{ stageNames[group.stage] }}　{{ group.papers.map(p => p.title).join('、') }}</p>
+        </details>
+      </div>
+    </AppDialog>
     <footer v-if="bank.selectedCount && !drawerOpen" class="cep-selection" role="status">
       <span>已选 <strong>{{ bank.selectedCount }}</strong> 题</span>
       <span class="cep-selection__actions">
@@ -594,7 +501,26 @@ function sectionCoverage(section: ChapterExamSectionData, stageKey: ChapterExamS
         <SheetTitle as="h2">{{ cellHeading }}</SheetTitle>
       </SheetHeader>
       <FeedbackBanner v-if="assembly.message" tone="warning" :description="assembly.message" />
-      <QuestionLedger show-restore :retry-list="loadCell" />
+      <div v-if="subset" class="ce-filters" @change="applySubset">
+        <select v-model="subset.skill" aria-label="题型或关键步骤">
+          <option :value="undefined">本节全部</option>
+          <option v-for="s in subset.section.skills" :key="s.key ?? 'unlinked'" :value="s">{{ examTargetName(s) }}</option>
+        </select>
+        <select v-model="subset.stage" aria-label="考试阶段">
+          <option :value="undefined">全部阶段</option>
+          <option v-for="s in stages" :key="s.stage" :value="s.stage">{{ stageNames[s.stage] }}</option>
+        </select>
+        <select v-model="subset.tier" aria-label="难度">
+          <option :value="undefined">全部难度</option>
+          <option v-for="t in tiers" :key="t" :value="t">{{ tierNames[t] }}</option>
+        </select>
+        <select v-model="subset.position" aria-label="题号">
+          <option :value="undefined">全部题号</option>
+          <option v-for="p in positions" :key="p" :value="p">第 {{ p }} 题</option>
+        </select>
+      </div>
+      <p v-if="!cellIds.length" class="ce-blank">没有符合条件的真题，请调整筛选。</p>
+      <QuestionLedger v-else show-restore :retry-list="loadCell" />
     </SheetContent>
   </Sheet>
 

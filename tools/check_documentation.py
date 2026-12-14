@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -196,9 +197,27 @@ def _normalized_backtick_reference(raw: str) -> str:
     return normalized
 
 
+def _tracked_paths(root: Path) -> set[Path] | None:
+    # Source archives have no index. Never consult a parent checkout for them.
+    if not (root / ".git").exists():
+        return None
+    files = subprocess.check_output(["git", "ls-files", "-z"], cwd=root, encoding="utf-8")
+    tracked = {Path(name) for name in files.split("\0") if name}
+    return tracked | {parent for path in tracked for parent in path.parents}
+
+
 def check_markdown_links(project_root: Path) -> list[DocumentationIssue]:
     root = Path(project_root).resolve()
     issues: list[DocumentationIssue] = []
+    tracked = _tracked_paths(root)
+
+    def available(target: Path) -> bool:
+        resolved = target.resolve()
+        return (
+            resolved.is_relative_to(root)
+            and resolved.exists()
+            and (tracked is None or resolved.relative_to(root) in tracked)
+        )
 
     for path in _markdown_files(root):
         text = path.read_text(encoding="utf-8")
@@ -216,13 +235,13 @@ def check_markdown_links(project_root: Path) -> list[DocumentationIssue]:
                         f"Markdown target must use a relative path: {raw}",
                     )
                 )
-            elif not (path.parent / target).resolve().exists():
+            elif not available(path.parent / target):
                 issues.append(
                     DocumentationIssue(
                         "DOC001",
                         _relative(root, path),
                         _line_number(text, match.start()),
-                        f"Markdown target does not exist: {raw}",
+                        f"Markdown target is missing or not tracked in the repository: {raw}",
                     )
                 )
 
@@ -252,13 +271,13 @@ def check_markdown_links(project_root: Path) -> list[DocumentationIssue]:
             ):
                 continue
             candidates = (root / normalized, path.parent / normalized)
-            if not any(candidate.resolve().exists() for candidate in candidates):
+            if not any(available(candidate) for candidate in candidates):
                 issues.append(
                     DocumentationIssue(
                         "DOC002",
                         relative_path,
                         _line_number(text, match.start()),
-                        f"Backtick file reference does not exist: {raw}",
+                        f"Backtick file reference is missing or not tracked in the repository: {raw}",
                     )
                 )
 

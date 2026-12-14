@@ -4774,9 +4774,6 @@ class PersonalizedRecommendationModule:
             preferred_active_patterns,
         )
         from question_bank.services.file_cache import batch_file_reads, question_identity_map
-        from backend.cause_catalog import load_catalog, match_predictions
-
-        cause_catalog = load_catalog(self.db_path)
         with batch_file_reads(self.data_root):
             with connect(self.db_path) as connection:
                 patterns = list_patterns(connection, candidate_ids, include_predicted=True, statuses=("candidate", "confirmed"))
@@ -4898,8 +4895,7 @@ class PersonalizedRecommendationModule:
                                 "secondary_type_keys": sorted(
                                     str(v) for v in skill_tags.get("secondary_type", ()) if is_type_key(v)),
                                 "difficulty_features": _active_difficulty_features(feature_by_question.get(question_id, [])),
-                                "error_patterns": match_predictions(
-                                    preferred_active_patterns(patterns.get(question_id, [])), cause_catalog, stable_keys),
+                                "error_patterns": preferred_active_patterns(patterns.get(question_id, [])),
                                 "question_text": str(row["question_text"] or ""),
                                 "solution_template": _practice_template(re.split(r"【解答】", str(row["answer_text"] or ""))[-1].split("【点评】")[0])
                                                      if "【解答】" in str(row["answer_text"] or "") else "",

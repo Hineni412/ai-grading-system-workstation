@@ -1240,6 +1240,8 @@ def _check_model_alternatives_against_canonical_answer():
 
 
 def _check_system_solution_grading():
+    from copy import deepcopy
+
     from backend.scan_grading.ai_batch_grading_service import MajorQuestionSpec, validate_ai_major_response
 
     canonical = r"$\begin{cases} x=0.5 \\ y=2 \end{cases}$"
@@ -1283,6 +1285,7 @@ def _check_system_solution_grading():
                 "student_evidence": written, "requirement_evidence": "按规范写出结果",
             }
         replies["items"].append({"paper_key": paper_key, "student_id": index, "grading_details": [detail]})
+    parameter_reply = deepcopy(replies["items"][2])
     accepted, failed = validate_ai_major_response(replies, manifest, spec)
     assert failed == []
     assert [
@@ -1292,6 +1295,241 @@ def _check_system_solution_grading():
     ] == [(score, final_step, deduction) for _, _, _, score, final_step, deduction in cases]
     assert all(item["metadata"][0]["step_assessments"][0]["score_awarded"] == 2 for item in accepted)
     assert accepted[1]["details"][0].error_category == "表达不规范"
+
+    # 联立求参数的中间值可直接写“解得”，不能再按独立方程组答案扣大括号分。
+    parameters = deepcopy(spec)
+    parameter_part = parameters.rubric["questions"][0]["parts"][0]
+    parameter_answer = r"$\begin{cases} k=2 \\ b=1 \end{cases}$"
+    parameters.answer_key["questions"][0]["canonical_answer"] = parameter_answer
+    parameter_part["steps"][0]["core_goal"] = "列出联立关系"
+    parameter_part["steps"][1].update(core_goal="求 k 和 b 的值", answer_anchor=parameter_answer)
+    solution_step = parameter_reply["grading_details"][0]
+    solution_step.update(score_awarded=5, observed_answer="k+b=3，2k+b=5，解得 k=2, b=1")
+    solution_step["step_assessments"][0].update(student_evidence="k+b=3，2k+b=5", reason="列式正确")
+    solution_step["step_assessments"][1].update(achievement="full", score_awarded=3,
+        student_evidence="k=2, b=1", missing_or_error="", reason="参数值正确")
+    for kind, calculation, deduction in (
+        ("general", False, 0), ("values", False, 0), ("values", True, 1), ("system", False, 1),
+    ):
+        parameter_part["equation_policy"] = dict(kind=kind, require_setup=False,
+            require_conclusion=False, require_calculation=calculation, require_selection=False)
+        accepted, failed = validate_ai_major_response(dict(question_id="Q38", items=[deepcopy(parameter_reply)]),
+            dict(items=[manifest["items"][2]]), parameters)
+        assert not failed and accepted[0]["details"][0].score_awarded == 5 - deduction, (kind, calculation)
+        assert accepted[0]["metadata"][0]["presentation_deduction"] == deduction
+
+    # 同一大题的实际结论、代数值和整数方案采用各自的要求，书写分独立于数学步骤。
+    from types import SimpleNamespace
+    from backend.equation_policy import configure_equation_parts
+    from backend.scan_grading.ai_batch_grading_service import build_ai_major_prompt, build_major_question_specs
+    from backend.scan_grading.equation_checks import uses_checks
+    from backend.scan_grading.scoring_prompt_rules import major_response_format
+
+    labels = ["求两种票价", "求 x 和 y 的值", "列出所有整数方案"]
+    ids = [f"Q8(P{i})" for i in range(1, 4)]
+    parts = [dict(part_id=qid, evidence_part_id=f"part-{i}", response_mode="process_required",
+                  part_score=6, steps=[dict(step_id="S1", step_score=3, core_goal="列式"),
+                                      dict(step_id="S2", step_score=3, core_goal="求值")])
+             for i, qid in enumerate(ids, 1)]
+    config = {"rubric": {"questions": [dict(question_id="Q8", question_type="calculation",
+                                            parts=parts, max_score=18)]}}
+    evidence = [SimpleNamespace(part_id=f"part-{i}", label=f"（{i}）", full_answer="列方程组，解得。",
+                                evidence_points=[]) for i in range(1, 4)]
+    tasks = [dict(label=str(i), tasks=[dict(kind="求指定量", application=True, grid=False, basis=t)])
+             for i, t in enumerate(labels, 1)]
+    item = SimpleNamespace(source_question_ref="Q8", reused_from_question_id=None, essay_tasks=tasks,
+                           solution_evidence=SimpleNamespace(parts=evidence), tag_analysis={})
+    block = dict(question_id="Q8", question_text="".join(f"（{i}）{t}。" for i, t in enumerate(labels, 1)))
+    configure_equation_parts(config, [item], [block], {})
+    assert [p["equation_policy"]["kind"] for p in parts] == ["application", "values", "plans"]
+    assert not parts[2]["equation_policy"]["require_selection"]
+    assert not parts[0]["equation_policy"]["require_calculation"]
+    spec, = build_major_question_specs(config["rubric"], {})
+    assert uses_checks(spec)
+    instructions, static, _ = build_ai_major_prompt(spec, {"items": []})
+    assert "列对方程组再直接写解得" in instructions and "清单本身是有效作答" in instructions
+    assert "equation_policy" in static and "conclusion_evidence" in instructions
+    schema = major_response_format(with_equations=True)["schema"]["properties"]["items"]["items"]
+    assert "equation_check" in schema["properties"]["grading_details"]["items"]["required"]
+    qid = ids[0]
+    equations = "{x+y=13,2x+y=21}"
+    solution = "解得{x=8,y=5}"
+
+    def grade(qid, setup, conclusion, text, *, check=True, step_loss="", only_answer=False, start=None):
+        if start is None:
+            start = "甲票每张x元，乙票每张y元" if setup == "present" else ""
+        detail = dict(question_id=qid, score_awarded=6, confidence_score=100,
+                      observed_answer=start + equations + solution + text,
+                      step_assessments=[dict(part_id=qid, step_id=f"S{i}", achievement="full",
+                                             score_awarded=3, student_evidence=w, reason="关系或数值正确")
+                                        for i, w in enumerate((equations, solution), 1)])
+        if step_loss:
+            detail["step_assessments"][1].update(achievement="none", score_awarded=0,
+                missing_or_error=step_loss, reason=step_loss)
+            detail["score_awarded"] = 3
+        if only_answer:
+            detail.update(observed_answer=solution, answer_only_correct=True, score_awarded=1)
+            for step in detail["step_assessments"]:
+                step.update(achievement="none", score_awarded=0, student_evidence="",
+                            missing_or_error="只有正确结论，没有列式", reason="未见独立过程")
+        if check:
+            detail["equation_check"] = dict(setup=setup, setup_evidence=start or equations,
+                conclusion=conclusion, conclusion_evidence=text or solution, unit="correct")
+        reply = dict(question_id="Q8", items=[dict(paper_key="sample", student_id=1, grading_details=[detail])])
+        request = dict(items=[dict(paper_key="sample", student_id=1, target_detail_question_ids=[qid])])
+        accepted, failed = validate_ai_major_response(reply, request, spec)
+        assert failed == []
+        metadata = accepted[0]["metadata"][0]
+        expected_steps = [0, 0] if only_answer else [3, 0 if step_loss else 3]
+        assert [s["score_awarded"] for s in metadata["step_assessments"]] == expected_steps
+        return (accepted[0]["details"][0].score_awarded, metadata["presentation_deduction"],
+                metadata["needs_human_review"])
+
+    statement = "∴甲票每张8元，乙票每张5元"
+    assert grade(qid, "present", "present", statement) == (6, 0, False)
+    assert grade(qid, "missing", "present", statement) == (5, 1, False)
+    assert grade(qid, "present", "missing", "") == (5, 1, False)
+    assert grade(qid, "missing", "missing", "") == (4, 2, False)
+    assert grade(qid, "present", "reversed", "答：甲票5元，乙票8元") == (5, 1, True)
+    assert grade(qid, "present", "unclear", "") == (6, 0, True)
+    assert grade(qid, "present", "present", "", check=False) == (6, 0, True)
+    assert grade(ids[1], "not_applicable", "not_applicable", "", check=False) == (6, 0, False)
+    assert grade(qid, "present", "missing", statement) == (6, 0, True)
+    assert grade(qid, "present", "missing", "∴x=8,y=5") == (5, 1, False)
+    assert grade(qid, "present", "present", "∴x=8,y=5") == (6, 0, True)
+    assert grade(qid, "present", "present", statement, start=equations) == (6, 0, True)
+    assert grade(qid, "missing", "present", statement, start="甲票每张x元，乙票每张y元") == (6, 0, True)
+    assert grade(qid, "present", "missing", "未写答句") == (6, 0, True)
+    assert grade(qid, "missing", "missing", "", only_answer=True) == (1, 0, False)
+    assert grade(qid, "present", "present", statement, step_loss="未写消元过程") == (3, 0, True)
+    assert grade(qid, "present", "missing", "", step_loss="未写答句") == (3, 0, True)
+    assert grade(qid, "present", "missing", "", step_loss="只列出方程，未求值") == (3, 0, False)
+    assert grade(qid, "present", "missing", "", step_loss="结果计算错误") == (3, 0, False)
+    assert grade(qid, "present", "reversed", "答：甲票5元，乙票8元", step_loss="结果错误") == (3, 0, False)
+    assert grade(qid, "missing", "missing", "", step_loss="结果错误") == (2, 1, False)
+    assert grade(qid, "missing", "missing", "", step_loss="未写设元说明") == (3, 0, True)
+    assert grade(qid, "present", "missing", "甲票每张8元，乙票每张5元") == (6, 0, True)
+    assert grade(ids[2], "not_applicable", "missing", "") == (5, 1, False)
+    assert grade(ids[2], "not_applicable", "present", "甲方案和乙方案", step_loss="未说明筛选过程") == (3, 0, True)
+    assert grade(ids[2], "not_applicable", "present", "甲方案和乙方案", step_loss="费用相加出错") == (3, 0, False)
+    explicit = dict(block, question_text="（1）求票价，写出详细求解过程。（2）求x和y的值。（3）列全方案并说明筛选依据。")
+    configure_equation_parts(config, [item], [explicit], {})
+    assert parts[0]["equation_policy"]["require_calculation"] and parts[2]["equation_policy"]["require_selection"]
+    assert grade(ids[2], "not_applicable", "present", "甲方案和乙方案", step_loss="未说明筛选过程") == (3, 0, False)
+
+    # 含费用最优目标的枚举题分开计算各方案、完整性、比较和结果。
+    assert not parts[2].get("requires_plan_enumeration")
+    choice_only = dict(block, question_text="（1）求票价。（2）求x和y的值。（3）已给两种方案，写出费用最低的方案。")
+    configure_equation_parts(config, [item], [choice_only], {})
+    assert not parts[2].get("requires_plan_enumeration")
+    limited = dict(block, question_text="（1）求票价。（2）求x和y的值。（3）最多可买5件。列出所有方案并说明理由。")
+    configure_equation_parts(config, [item], [limited], {})
+    assert not parts[2].get("requires_plan_enumeration") and parts[2]["equation_policy"]["require_selection"]
+    goals = ["建立方案约束 订单数量", "列出可行方案 甲1乙3", "列出可行方案 甲2乙2",
+             "列出可行方案 甲3乙1", "列全3种方案", "比较各方案费用", "确定最优结果 最低费用"]
+    part = parts[2]
+    values = [2, 1, 1, 1, 2, 2, 1]
+    part.update(part_score=10, steps=[dict(step_id=f"S{n}", step_score=v, core_goal=g)
+                for n, (v, g) in enumerate(zip(values, goals), 1)])
+    config["rubric"]["questions"][0]["max_score"] = 22
+    tasks[2]["tasks"][0].update(kind="解不等式组", basis="列出所有方案并选费用最低的方案")
+    evidence[2].evidence_points = [SimpleNamespace(target=g) for g in goals]
+    opt = dict(block, question_text="（1）求票价。（2）求x和y的值。（3）列出所有方案，选择费用最低的并说明理由。")
+    configure_equation_parts(config, [item], [opt], {})
+    assert part["requires_plan_enumeration"] and not part["equation_policy"]["require_selection"]
+    spec, = build_major_question_specs(config["rubric"], {})
+    assert "同一方案重复出现只计一次" in build_ai_major_prompt(spec, {"items": []})[0]
+
+    def check_options(credits, expected, *, duplicate=False, review=False):
+        excerpts = ["x+y=4", "甲1乙3", "甲1乙3" if duplicate else "甲2乙2", "甲3乙1",
+                    "共三种", "7<8<9", "最少7元"]
+        steps = [dict(part_id=ids[2], step_id=f"S{j}", achievement="full" if v else "none",
+                      score_awarded=v, student_evidence=excerpt if v else "",
+                      missing_or_error="" if v else "未给出对应成果", reason="核对数量及费用")
+                 for j, (v, excerpt) in enumerate(zip(credits, excerpts, strict=True), 1)]
+        detail = dict(question_id=ids[2], score_awarded=sum(credits), confidence_score=99,
+                      observed_answer="设甲x件、乙y件。" + "，".join(s["student_evidence"] for s in steps),
+                      step_assessments=steps, equation_check=dict(setup="present", setup_evidence="设甲x件、乙y件",
+                      conclusion="present", conclusion_evidence="甲1乙3", unit="correct"))
+        reply = dict(question_id="Q8", items=[dict(paper_key="sample", student_id=1, grading_details=[detail])])
+        request = dict(items=[dict(paper_key="sample", student_id=1, target_detail_question_ids=[ids[2]])])
+        accepted, failed = validate_ai_major_response(reply, request, spec)
+        assert not failed and accepted[0]["details"][0].score_awarded == expected
+        assert accepted[0]["metadata"][0]["needs_human_review"] is review
+
+    check_options([2, 1, 1, 0, 0, 0, 0], 4)
+    check_options([2, 1, 1, 1, 2, 2, 0], 9)
+    check_options([2, 1, 1, 1, 2, 0, 1], 8)
+    check_options([2, 1, 1, 0, 2, 0, 0], 6, review=True)
+    check_options(values, 10, duplicate=True, review=True)
+    check_options(values, 10)
+
+    from backend.scan_grading.equation_checks import assess_writing, uses_verification
+    from question_bank.essay_tasks import PARENT, TASK_REQUIREMENTS
+
+    # 仅列举时以方案产出判定是否查答句。只列约束和漏列均保留已得分，不提示缺答。
+    listing = part["steps"][:5]
+    for outputs in (listing[1:], [listing[1]], [listing[-1]], [dict(listing[-1], core_goal="写出全部采购方案")]):
+        rubric_steps = [listing[0], *outputs]
+        for earned in sorted({0, len(outputs) - 1, len(outputs)}):
+            complete = earned == len(outputs)
+            assessments = [dict(step_id=s["step_id"], achievement="full" if i <= earned else "none",
+                                score_awarded=s["step_score"] if i <= earned else 0)
+                           for i, s in enumerate(rubric_steps)]
+            score = sum(s["score_awarded"] for s in assessments)
+            check = dict(setup="not_applicable", conclusion="present" if complete else "not_applicable",
+                         conclusion_evidence="甲1乙3，甲2乙2，甲3乙1" if complete else "", unit="not_applicable")
+            detail = dict(step_assessments=assessments, equation_check=check)
+            assert assess_writing(part["equation_policy"], detail, score, rubric_steps=rubric_steps) == (0, [], [])
+            assert detail["equation_check"]["conclusion"] == check["conclusion"]
+            if complete:
+                detail["equation_check"] = dict(check, conclusion="reversed", conclusion_evidence="答：第一种甲3件、乙1件")
+                charged, _, concerns = assess_writing(part["equation_policy"], detail, score, rubric_steps=rubric_steps)
+                assert charged == 1 and concerns
+
+    assert len(PARENT) == 23 and set(TASK_REQUIREMENTS) == set(PARENT)
+    item.reused_from_question_id = 123
+    item.tag_analysis["part_features"] = [{"part_id": "part-2", "cases": 1}]
+    for variables in ("m", "a、b、c", "a，b和c"):
+        prompt = dict(block, question_text=f"（1）求{variables}的值。（2）求函数关系式。（3）列全方案。")
+        configure_equation_parts(config, [item], [prompt], {})
+        assert parts[0]["equation_policy"]["kind"] == "values"
+        assert not parts[0]["equation_policy"]["require_conclusion"]
+    tasks[0]["tasks"] = [dict(kind="解方程", application=False, object="分式", grid=False, basis="解分式方程")]
+    tasks[1]["tasks"] = [dict(kind=k, application=False, grid=False, basis=k)
+                         for k in ("求函数关系式", "几何求量", "判断并说明理由", "函数作图")]
+    tasks[2]["tasks"] = [dict(kind="解不等式组", application=True, grid=False, basis="列出所有方案")]
+    evidence[2].evidence_points = []
+    parts[2]["steps"] = [dict(step_id="S1", core_goal="列不等式组", step_score=2),
+                         dict(step_id="S2", core_goal="列出方案", step_score=3)]
+    mixed = dict(block, question_text="（1）解分式方程。（2）求函数关系式，作图并说明理由。（3）最多买5件，列出所有方案。")
+    configure_equation_parts(config, [item], [mixed], {})
+    assert parts[0]["equation_policy"]["require_calculation"]
+    assert not parts[1]["equation_policy"]["require_calculation"]
+    assert not parts[2].get("requires_plan_enumeration")
+    assert all(term in " ".join(parts[1]["task_requirements"]) for term in ("取值范围", "几何依据", "判断结论", "关键点", "分支"))
+    assert not parts[2]["equation_policy"]["require_calculation"]
+    spec, = build_major_question_specs(config["rubric"], {})
+    assert uses_verification(spec) and "verification_evidence" in build_ai_major_prompt(spec, {"items": []})[0]
+    policy = parts[0]["equation_policy"]
+    assert policy["require_verification"] and not policy["require_setup"] and not policy["require_conclusion"]
+    for status, evidence_text, deduction, review in (
+        ("missing", "x=2", 1, False), ("invalid", "x=2或x=1", 1, False),
+        ("missing", "经检验，x=2是原方程的解", 0, True), ("unclear", "", 0, True),
+    ):
+        result = dict(step_id="S2", achievement="full", score_awarded=3)
+        detail = dict(step_assessments=[result], equation_check=dict(verification=status, verification_evidence=evidence_text))
+        charged, _, concerns = assess_writing(policy, detail, 3, rubric_steps=parts[0]["steps"])
+        assert charged == deduction and bool(concerns) is review
+    steps = [*parts[0]["steps"], dict(step_id="S3", core_goal="验根", step_score=1)]
+    detail = dict(step_assessments=[result, dict(step_id="S3", achievement="none", score_awarded=0, reason="未验根")],
+                  equation_check=dict(verification="missing", verification_evidence="x=2"))
+    assert assess_writing(policy, detail, 3, rubric_steps=steps) == (0, [], [])
+    partial = dict(step_assessments=[result, dict(step_id="S3", achievement="none", score_awarded=0)],
+                   equation_check=dict(conclusion="missing", conclusion_evidence="甲=8"))
+    parallel = [dict(step_id="S2", core_goal="求甲"), dict(step_id="S3", core_goal="求乙")]
+    application = dict(policy, require_conclusion=True, require_verification=False)
+    assert assess_writing(application, partial, 3, rubric_steps=parallel) == (0, [], [])
 
 
 def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
@@ -1426,12 +1664,20 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
                          {"step_id": "S2", "achievement": "full", "score_awarded": 2, "student_evidence": "5²+12²=169，边长13", "reason": "列式与计算正确", "learning_impact": "local"}]}
         grades = [grade]
         if qid == "Q33":
-            assert payload["question_tags"]["Q33(P1)"]["standard_causes"][0]["id"] == "SC_TEST"
+            assert "SC_TEST" not in str(payload)
             from backend.llm.structured_output import response_validator
-            response_validator({"text": {"format": kwargs["response_format"]}})
-            assert "standard_cause_id" in str(kwargs["response_format"])
-            grade["step_assessments"][0]["standard_cause_id"] = "SC_TEST"
-            grade["step_assessments"][1]["standard_cause_id"] = "SC_UNKNOWN"
+            fmt = kwargs["response_format"]
+            response_validator({"text": {"format": fmt}})
+            from backend.llm.structured_output import NULLABLE_STRING, STRING, object_schema, strict_format
+            probe = strict_format(fmt["name"], step={"anyOf": [
+                object_schema(reason=STRING, mechanism=NULLABLE_STRING), object_schema(reason=STRING)]})
+            validate = response_validator({"text": {"format": probe}})
+            validate({"step": {"reason": "TEST-无标签"}})
+            validate({"step": {"reason": "TEST-类型异常", "mechanism": []}})
+            assert probe["schema"]["properties"]["step"]["anyOf"][0]["properties"]["mechanism"] == NULLABLE_STRING
+            assert "mechanism" in str(kwargs["response_format"])
+            grade["step_assessments"][0]["mechanism"] = "缺少推理依据或前提"
+            grade["step_assessments"][1]["mechanism"] = "SC_UNKNOWN"
             grades.append({
                 "question_id": "Q33(P2)", "score_awarded": 3, "confidence_score": 98,
                 "observed_answer": "5²+12²=169，边长13", "alternative_solution_detected": True,
@@ -1480,8 +1726,8 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     assert metadata["Q33(P1)"]["needs_human_review"] is False
     assert metadata["Q33(P1)"]["step_assessments"][0]["achievement"] == "none"
     assert metadata["Q33(P1)"]["step_assessments"][0]["learning_impact"] == "local"
-    assert metadata["Q33(P1)"]["step_assessments"][0]["standard_cause_id"] == "SC_TEST"
-    assert "standard_cause_id" not in metadata["Q33(P1)"]["step_assessments"][1]
+    assert metadata["Q33(P1)"]["step_assessments"][0]["mechanism"] == "缺少推理依据或前提"
+    assert "mechanism" not in metadata["Q33(P1)"]["step_assessments"][1]
     assert "learning_impact" not in metadata["Q33(P1)"]["step_assessments"][1]
     assert metadata["Q34"]["need_review"] is False and metadata["Q35"]["need_review"] is True
     assert metadata["Q34"]["recognized_answer"] == "" and metadata["Q34"]["raw_answer"] == "H"

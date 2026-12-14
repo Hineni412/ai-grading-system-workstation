@@ -2,7 +2,7 @@
 import { preferredScrollBehavior } from '../../lib/utils'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Trash2 } from '@lucide/vue'
+import { Archive, ChevronRight, FileStack, RefreshCw, Trash2 } from '@lucide/vue'
 import AppDialog from '../design-system/AppDialog.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -73,9 +73,20 @@ async function refreshOriginals() {
   originalsError.value = ''
   await refreshStorage()
 }
+const originalsOpen = ref(false)
+const examBytes = computed(() => storage.value?.sessions.reduce((sum, row) => sum + row.scan_bytes + row.page_bytes, 0) ?? 0)
+const originalsBytes = computed(() => storage.value?.categories.find(item => item.key === 'originals')?.bytes ?? examBytes.value)
+let tableTop = position.value?.table ?? 0
+watch(originalsOpen, open => {
+  if (!open) tableTop = originalsTable.value?.scrollTop ?? tableTop
+})
+watch(originalsTable, element => {
+  if (element) element.scrollTop = tableTop
+}, { flush: 'post' })
 function goOriginals() {
-  originalsHeading.value?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' })
-  originalsHeading.value?.focus({ preventScroll: true })
+  originalsError.value = ''
+  originalsNotice.value = ''
+  originalsOpen.value = true
 }
 async function manageAi() {
   await nextTick()
@@ -195,9 +206,13 @@ function rememberBackupRow() {
   returnAction = previousAction?.dataset.backupAction ?? ''
 }
 watch(dialog, async (current, previous) => {
-  if (!current || !previous) return
+  if (!originalsOpen.value && (!current || !previous)) return
   await nextTick()
   if (dialog.value !== current) return
+  if (!current) {
+    restoreOpener()
+    return
+  }
   if (current === 'restore-pick' && restoreList.value) {
     restoreList.value.scrollTop = backupScroll
     const trigger = Array.from(restoreList.value.querySelectorAll<HTMLButtonElement>('[data-backup-action]'))
@@ -216,16 +231,20 @@ watch(dialog, async (current, previous) => {
   }
   focusCancel()
 })
-function restoreOpener(event: Event) {
+function restoreOpener(event?: Event) {
   const target = opener
   opener = null
   if (!target) return
-  event.preventDefault()
+  event?.preventDefault()
   if (target.isConnected && !target.matches(':disabled')) target.focus({ preventScroll: true })
   else originalsHeading.value?.focus({ preventScroll: true })
 }
 function closeDialog(value = false) {
   if (!value && !busy.value && !ops.submitting && !ops.preflightLoading && !checking.value) {
+    if (!dialog.value) {
+      originalsOpen.value = false
+      return
+    }
     dialog.value = null; phrase.value = ''; dialogError.value = ''
     freeTarget.value = null; dialogReturn.value = false
     targets.value = []
@@ -490,7 +509,6 @@ onMounted(async () => {
   await Promise.all([initializeBackups(), refreshStorage()])
   await nextTick()
   if (position.value && storage.value && !controller.signal.aborted) {
-    if (originalsTable.value) originalsTable.value.scrollTop = position.value.table
     const workspace = document.getElementById('main-workspace')
     if (workspace && !workspace.scrollTop) workspace.scrollTop = position.value.top
   }
@@ -500,7 +518,7 @@ onBeforeUnmount(() => {
   controller.abort()
   if (storage.value) position.value = {
     top: document.getElementById('main-workspace')?.scrollTop ?? 0,
-    table: originalsTable.value?.scrollTop ?? 0,
+    table: originalsTable.value?.scrollTop ?? tableTop,
     ids: selected.value,
   }
 })
@@ -516,10 +534,7 @@ onBeforeUnmount(() => {
     <section class="settings-panel settings-maintenance" aria-labelledby="settings-maintenance-title">
       <header class="settings-panel__heading">
         <h2 id="settings-maintenance-title">数据与备份</h2>
-        <div v-if="storage" class="settings-data-total">
-          <span>业务数据共</span><strong>{{ formatBytes(storage.total_bytes) }}</strong>
-          <AppButton size="small" variant="secondary" :loading="loading" loading-label="正在统计空间" :disabled="busy" @click="refreshStorage">刷新占用</AppButton>
-        </div>
+        <AppIconButton label="刷新空间与备份" :icon="RefreshCw" size="small" :disabled="loading || busy || ops.backupsLoading" @click="filesChanged" />
       </header>
       <div class="settings-maintenance-layout">
         <div class="settings-space">
@@ -529,64 +544,90 @@ onBeforeUnmount(() => {
           <StorageSpacePanel v-if="storage" :storage="storage" :busy="busy || loading" :backup-blocked="ops.hasBlockingOperation || ops.resultUnknown"
             @clean="openCleanup" @manage-backups="openRestorePicker" @go-originals="goOriginals" @clean-legacy="dialog = 'legacy'" @manage-ai="manageAi" />
         </div>
-        <section class="settings-backup" aria-labelledby="settings-backup-title">
-          <h3 id="settings-backup-title">备份</h3>
-          <StatePanel v-if="ops.backupsError" kind="error" compact title="备份清单暂时无法更新" retry-label="刷新清单" @retry="ops.refreshBackups(opsApi)" />
-          <span v-else-if="ops.backupsLoading && !latest" role="status" class="settings-note">正在读取备份清单…</span>
-          <div v-else-if="latest" class="settings-backup-last">
-            <span class="settings-note">{{ backupDownloadAvailable && latest.filename === ops.activeJob?.result.filename ? '备份完成' : '最近备份' }}</span>
-            <div class="settings-backup-file"><span>{{ time(latest?.created_at) }}</span><span v-if="latest" class="settings-note settings-num">{{ formatBytes(latest.size_bytes) }}</span></div>
-          </div>
-          <div v-if="backupRunning && !unknownResultInDialog" class="settings-inline" role="status"><progress class="settings-progress" :value="ops.preflightLoading || ops.submitting ? undefined : ops.activeJob?.progress ?? undefined" max="1" /><span class="settings-note">{{ backupProgress }}</span></div>
-          <div class="settings-backup-actions">
-            <AppButton variant="primary" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
-            <AppButton v-if="backupDownloadAvailable" variant="secondary" @click="downloadResult">下载</AppButton>
-            <AppButton variant="secondary" :disabled="busy || ops.hasBlockingOperation || ops.resultUnknown" @click="openRestorePicker">备份管理与恢复</AppButton>
-          </div>
-          <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog"
-            v-bind="unknownResultNotice" @action="refreshBackupStatus" />
-          <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
-          <div class="settings-backup-policy"><span class="settings-note">手动与自动备份默认共留最新 1 份</span><AppHelpTooltip label="哪些旧备份会保留"><ul>
-            <li>新备份成功后才清理旧备份。</li>
-            <li>待执行操作、原图恢复、其他备份或数据库仍需使用的文件继续保留。</li>
-            <li>数据库压缩快照按库各留最新 1 份。</li>
-          </ul></AppHelpTooltip></div>
-          <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" action-label="刷新状态" @action="refreshBackupStatus" role="alert" tone="error" :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用；请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
-          <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown" role="alert" tone="error">{{ ops.actionError.message }}；{{ ops.actionError.impact }}</FeedbackBanner>
-        </section>
-      </div>
-    </section>
-    <section v-if="storage" class="settings-panel settings-originals">
-      <header class="settings-panel__heading settings-originals-heading" :class="{ 'has-selection': selectedRows.length > 0 || previousSelection !== null }">
-        <h2 ref="originalsHeading" tabindex="-1">学生原卷 · 按考试</h2>
-        <div class="settings-originals-toolbar">
-          <span class="settings-selection-summary" role="status" aria-atomic="true">{{ selectedEstimate }}</span>
-          <div class="settings-selection-actions" :style="{ visibility: selectedRows.length || previousSelection ? 'visible' : 'hidden' }">
-            <AppButton v-if="previousSelection" variant="ghost" size="small" :disabled="busy" @click="undoSelection">撤销勾选更改</AppButton>
-            <AppButton v-else variant="ghost" size="small" :disabled="busy" @click="toggleAll(false)">取消选择</AppButton>
-            <AppButton variant="secondary" :disabled="!canReleaseBatch || busy" @click="beginCleanup('release', selectedRows)">删除扫描 PDF</AppButton>
-            <AppButton variant="danger" class="settings-danger-outline" :disabled="!canClearBatch || busy" @click="beginCleanup('clear', selectedRows)">删除答卷图片</AppButton>
+        <div class="settings-data-lines">
+          <section class="settings-backup" aria-labelledby="settings-backup-title">
+            <div class="settings-data-line">
+              <span class="settings-data-icon"><Archive :size="19" /></span>
+              <div class="settings-line-info">
+                <h3 id="settings-backup-title">
+                  {{ latest ? (backupDownloadAvailable && latest.filename === ops.activeJob?.result.filename ? '备份完成' : '最近备份') : ops.backupsLoading || ops.backupsError ? '数据备份' : '暂无数据备份' }}
+                  <AppHelpTooltip label="哪些旧备份会保留">
+                    <p>手动与自动备份默认共留最新 1 份</p>
+                    <ul>
+                      <li>新备份成功后才清理旧备份。</li>
+                      <li>待执行操作、原图恢复、其他备份或数据库仍需使用的文件继续保留。</li>
+                      <li>数据库压缩快照按库各留最新 1 份。</li>
+                    </ul>
+                  </AppHelpTooltip>
+                </h3>
+                <span v-if="ops.backupsLoading && !latest" role="status" class="settings-note">正在读取备份清单…</span>
+                <span v-else-if="latest" class="settings-note">{{ time(latest.created_at) }} · {{ formatBytes(latest.size_bytes) }}</span>
+                <span v-else-if="!ops.backupsError" class="settings-note">尚未找到可恢复的压缩包</span>
+              </div>
+              <div class="settings-backup-actions">
+                <AppButton variant="ghost" size="small" :disabled="busy || ops.hasBlockingOperation || ops.resultUnknown" title="备份管理与恢复" @click="openRestorePicker">备份管理</AppButton>
+                <AppButton v-if="backupDownloadAvailable" variant="secondary" size="small" @click="downloadResult">下载</AppButton>
+                <AppButton variant="secondary" size="small" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
+              </div>
+            </div>
+            <StatePanel v-if="ops.backupsError" kind="error" compact title="备份清单暂时无法更新" retry-label="刷新清单" @retry="ops.refreshBackups(opsApi)" />
+            <div v-if="backupRunning && !unknownResultInDialog" class="settings-inline" role="status">
+              <progress class="settings-progress" :value="ops.preflightLoading || ops.submitting ? undefined : ops.activeJob?.progress ?? undefined" max="1" />
+              <span class="settings-note">{{ backupProgress }}</span>
+            </div>
+            <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog" v-bind="unknownResultNotice" @action="refreshBackupStatus" />
+            <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
+            <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" action-label="刷新状态" @action="refreshBackupStatus" role="alert" tone="error"
+              :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用，请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
+            <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown" role="alert" tone="error">{{ ops.actionError.message }}　{{ ops.actionError.impact }}</FeedbackBanner>
+          </section>
+          <div class="settings-data-line">
+            <span class="settings-data-icon"><FileStack :size="19" /></span>
+            <div class="settings-line-info">
+              <h3>学生原卷</h3>
+              <span class="settings-note">{{ storage ? storage.sessions.length + ' 场考试 · ' + formatBytes(originalsBytes) : loading ? '正在统计…' : '暂时无法统计' }}</span>
+            </div>
+            <AppButton variant="ghost" size="small" :disabled="!storage || busy" @click="goOriginals">按考试管理<ChevronRight :size="14" /></AppButton>
           </div>
         </div>
-      </header>
-      <FeedbackBanner v-if="originalsError" tone="error" :description="originalsError" action-label="刷新状态" @action="refreshOriginals" />
-      <FeedbackBanner v-if="originalsNotice" tone="success" :description="originalsNotice" dismissible @dismiss="originalsNotice = ''" />
-      <p v-if="progress && !dialog" class="settings-checking" role="status">{{ progress }}</p>
-      <div v-if="storage.sessions.length" ref="originalsTable" class="settings-table-scroll"><table class="app-table app-table--sticky settings-originals-table">
-        <thead><tr><th><TCheckbox aria-label="全选可清理的考试" :checked="selectableRows.length > 0 && selected.length === selectableRows.length" :indeterminate="selected.length > 0 && selected.length < selectableRows.length" :disabled="busy || selectableRows.length === 0" @change="checked => toggleAll(checked)" /></th><th>考试</th><th class="is-num">占用</th><th>现在保存</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="row in storage?.sessions" :key="row.session_id" :class="{ 'is-selected': selected.includes(row.session_id) }">
-          <td><TCheckbox :checked="selected.includes(row.session_id)" @change="checked => toggleRow(row.session_id, checked)" :value="row.session_id" :aria-label="`选择 ${row.name}`" :disabled="busy || !(row.can_release_scans || row.can_clear)" /></td>
-          <td><strong>{{ row.name }}</strong><small>{{ time(row.created_at).slice(0, 10) }} · {{ row.status_label }}</small></td>
-          <td class="settings-num is-num">{{ row.scan_bytes + row.page_bytes ? formatBytes(row.scan_bytes + row.page_bytes) : '—' }}</td>
-          <td><span class="settings-inline">{{ savedContent(row).text }}<AppHelpTooltip v-if="savedContent(row).tip" label="已保存的内容"><p>{{ savedContent(row).tip }}</p></AppHelpTooltip></span></td>
-          <td><div class="settings-row-actions"><AppButton v-if="row.originals_state === 'clearing'" variant="secondary" :disabled="!row.can_clear || busy" @click="beginCleanup('clear', [row])">继续清除</AppButton><AppButton v-else-if="row.originals_state !== 'cleared'" variant="secondary" :disabled="busy" @click="beginFree(row)">腾出空间</AppButton></div><small v-if="row.blocked_reason">{{ row.blocked_reason }}</small></td>
-        </tr></tbody>
-      </table></div>
-      <StatePanel v-if="storage && !storage.sessions.length" kind="empty" compact title="还没有考试原卷" />
+      </div>
     </section>
-    <AppDialog :open="dialog !== null" :title="dialogTitle" class="settings-ops-dialog"
-      :width="dialog === 'restore-pick' || dialog === 'clear' ? 'wide' : 'default'" :dismissible="!dialogLocked"
+    <AppDialog :open="originalsOpen || dialog !== null" :title="dialog ? dialogTitle : '按考试管理学生原卷'"
+      class="settings-ops-dialog" :class="{ 'settings-exam-dialog': originalsOpen && !dialog }"
+      :width="!dialog || dialog === 'restore-pick' || dialog === 'clear' ? 'wide' : 'default'" :dismissible="!dialogLocked"
       @open-auto-focus="focusCancel" @close-auto-focus="restoreOpener" @update:open="closeDialog">
+      <section v-if="storage && originalsOpen" v-show="!dialog" ref="originalsHeading" tabindex="-1" class="settings-data settings-originals">
+        <p v-if="examBytes !== originalsBytes" class="settings-note">
+          表内扫描 PDF 和答卷图片合计 {{ formatBytes(examBytes) }}。原卷总占用 {{ formatBytes(originalsBytes) }} 还统计考试目录中的其他文件和整班样卷源文件。
+        </p>
+        <header class="settings-panel__heading settings-originals-heading" :class="{ 'has-selection': selectedRows.length > 0 || previousSelection !== null }">
+          <div class="settings-originals-toolbar">
+            <span class="settings-selection-summary" role="status" aria-atomic="true">{{ selectedEstimate }}</span>
+            <div class="settings-selection-actions" :style="{ visibility: selectedRows.length || previousSelection ? 'visible' : 'hidden' }">
+              <AppButton v-if="previousSelection" variant="ghost" size="small" :disabled="busy" @click="undoSelection">撤销勾选更改</AppButton>
+              <AppButton v-else variant="ghost" size="small" :disabled="busy" @click="toggleAll(false)">取消选择</AppButton>
+              <AppButton variant="secondary" :disabled="!canReleaseBatch || busy" @click="beginCleanup('release', selectedRows)">删除扫描 PDF</AppButton>
+              <AppButton variant="danger" class="settings-danger-outline" :disabled="!canClearBatch || busy" @click="beginCleanup('clear', selectedRows)">删除答卷图片</AppButton>
+            </div>
+          </div>
+        </header>
+        <FeedbackBanner v-if="originalsError" tone="error" :description="originalsError" action-label="刷新状态" @action="refreshOriginals" />
+        <FeedbackBanner v-if="originalsNotice" tone="success" :description="originalsNotice" dismissible @dismiss="originalsNotice = ''" />
+        <p v-if="progress && !dialog" class="settings-checking" role="status">{{ progress }}</p>
+        <div v-if="storage.sessions.length" ref="originalsTable" class="settings-table-scroll"><table class="app-table app-table--sticky settings-originals-table">
+          <thead><tr><th><TCheckbox aria-label="全选可清理的考试" :checked="selectableRows.length > 0 && selected.length === selectableRows.length" :indeterminate="selected.length > 0 && selected.length < selectableRows.length" :disabled="busy || selectableRows.length === 0" @change="checked => toggleAll(checked)" /></th><th>考试</th><th class="is-num">扫描 PDF</th><th class="is-num">答卷图片</th><th class="is-num">合计</th><th>现在保存</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="row in storage?.sessions" :key="row.session_id" :class="{ 'is-selected': selected.includes(row.session_id) }">
+            <td><TCheckbox :checked="selected.includes(row.session_id)" @change="checked => toggleRow(row.session_id, checked)" :value="row.session_id" :aria-label="`选择 ${row.name}`" :disabled="busy || !(row.can_release_scans || row.can_clear)" /></td>
+            <td><strong>{{ row.name }}</strong><small>{{ time(row.created_at).slice(0, 10) }} · {{ row.status_label }}</small></td>
+            <td class="settings-num is-num">{{ row.scan_bytes ? formatBytes(row.scan_bytes) : '—' }}</td>
+            <td class="settings-num is-num">{{ row.page_bytes ? formatBytes(row.page_bytes) : '—' }}</td>
+            <td class="settings-num is-num">{{ row.scan_bytes + row.page_bytes ? formatBytes(row.scan_bytes + row.page_bytes) : '—' }}</td>
+            <td><span class="settings-inline">{{ savedContent(row).text }}<AppHelpTooltip v-if="savedContent(row).tip" label="已保存的内容"><p>{{ savedContent(row).tip }}</p></AppHelpTooltip></span></td>
+            <td><div class="settings-row-actions"><AppButton v-if="row.originals_state === 'clearing'" variant="secondary" :disabled="!row.can_clear || busy" @click="beginCleanup('clear', [row])">继续清除</AppButton><AppButton v-else-if="row.originals_state !== 'cleared'" variant="secondary" :disabled="busy" @click="beginFree(row)">腾出空间</AppButton></div><small v-if="row.blocked_reason">{{ row.blocked_reason }}</small></td>
+          </tr></tbody>
+        </table></div>
+        <StatePanel v-if="storage && !storage.sessions.length" kind="empty" compact title="还没有考试原卷" />
+      </section>
         <template v-if="dialog === 'free'">
           <p v-if="!freeTarget" class="settings-note">正在读取状态…</p>
           <template v-else>
@@ -664,13 +705,13 @@ onBeforeUnmount(() => {
         <FeedbackBanner v-if="ops.resultUnknown && unknownResultInDialog"
           v-bind="unknownResultNotice" @action="refreshBackupStatus" />
         <label v-if="dialog === 'clear' || dialog === 'restore'" class="settings-confirm-line"><span>输入「{{ dialog === 'clear' ? '确认清除' : '确认恢复' }}」继续</span><input v-model="phrase" class="app-input" data-testid="confirmation-phrase" autocomplete="off" :aria-label="dialog === 'clear' ? '输入确认清除' : '输入确认恢复'" :disabled="dialogLocked" @keydown.enter="confirmWithEnter"></label>
-        <p v-if="busy || checking" class="settings-inline" role="status"><progress class="settings-progress" />{{ progress || (checking ? '正在刷新状态…' : dialog === 'backup-delete' ? '正在删除备份…' : '正在清理…') }}</p>
-        <FeedbackBanner v-if="dialogError" tone="error" :description="dialogError" action-label="刷新状态" @action="refreshCleanup" />
+        <p v-if="dialog && (busy || checking)" class="settings-inline" role="status"><progress class="settings-progress" />{{ progress || (checking ? '正在刷新状态…' : dialog === 'backup-delete' ? '正在删除备份…' : '正在清理…') }}</p>
+        <FeedbackBanner v-if="dialog && dialogError" tone="error" :description="dialogError" action-label="刷新状态" @action="refreshCleanup" />
         <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown && dialog === 'clear'" role="alert" tone="error" :description="ops.actionError.message" />
-        <template #footer>
+        <template v-if="dialog" #footer>
           <AppButton v-if="dialogReturn && (dialog === 'release' || dialog === 'clear')" variant="secondary" :disabled="dialogLocked" @click="backToFree">返回</AppButton>
           <AppButton v-if="dialog === 'restore'" variant="secondary" :disabled="dialogLocked" @click="backToRestorePick">返回列表</AppButton>
-          <AppButton ref="cancelButton" variant="secondary" :disabled="dialogLocked" @click="cancelDialog">{{ dialog === 'free' || dialog === 'restore-pick' ? '关闭' : '取消' }}</AppButton>
+          <AppButton ref="cancelButton" variant="secondary" :disabled="dialogLocked" @click="cancelDialog">{{ originalsOpen && dialog === 'free' ? '返回列表' : dialog === 'restore-pick' ? '关闭' : '取消' }}</AppButton>
           <AppButton v-if="dialog === 'release' || dialog === 'clear' || dialog === 'legacy' || dialog === 'restore' || dialog === 'backup-delete'"
             variant="danger" data-testid="confirm-operation" :disabled="!canSubmitDialog" :loading="busy || ops.submitting" @click="submitDialog">
             {{ dialog === 'release' ? '删除扫描 PDF' : dialog === 'clear' ? '删除答卷图片' : dialog === 'legacy' ? '清理' : dialog === 'backup-delete' ? '删除' : '恢复' }}

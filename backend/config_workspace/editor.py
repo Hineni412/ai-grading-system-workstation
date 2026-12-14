@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from backend.config_generation.normalization import validate_generated_config
+from backend.equation_policy import apply_policy, describe_policy, enumeration_roles, valid_policy
 from backend.config_generation.quality import (
     refresh_generated_config_quality_warnings,
 )
@@ -49,6 +50,7 @@ class ConfigEditorRow:
     answer_kind: Literal["fixed", "conditions"] = "fixed"
     question_max_score: float | None = None
     part_max_score: float | None = None
+    equation_policy: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +68,7 @@ class ConfigEditorEdit:
     deduction_rules: tuple[str, ...] | None = None
     part_deduction_rules: tuple[str, ...] | None = None
     final_answer_rule: str | None = None
+    equation_policy: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +228,11 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
             if "answer_only_max_score" not in part and "answer_only_max_score" not in question:
                 part_answer_only = 1.0 if (part_score or 0) > 0 else 0.0
             part_final_rule = _final_answer_rule(part) or final_rule
+            policy = part.get("equation_policy")
+            if not valid_policy(policy) or part.get("response_mode") != "process_required":
+                policy = None
+            if policy:
+                part_final_rule = describe_policy(policy)
             part_deduction_rules = _deduction_policy_texts(
                 part.get("deduction_policy")
             )
@@ -251,6 +259,7 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                         require_final_answer=part_require_final if question_type in _SOLUTION_TYPES else None,
                         required_elements=_unique_texts(part.get("required_elements")),
                         part_deduction_rules=part_deduction_rules,
+                        equation_policy=policy,
                         final_answer_rule=part_final_rule if question_type in _SOLUTION_TYPES else "",
                     )
                 )
@@ -285,6 +294,7 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                             part_deduction_rules if is_first else ()
                         ),
                         final_answer_rule=(part_final_rule if question_type in _SOLUTION_TYPES else "") if is_first else "",
+                        equation_policy=policy if is_first else None,
                     )
                 )
     return rows
@@ -566,7 +576,16 @@ def _apply_edit(payload: dict[str, Any], row: ConfigEditorRow, edit: ConfigEdito
         answer_node["_manual_accepted_forms"] = True
 
     policy_node = part if part is not None else question
-    if edit.require_final_answer is not None:
+    if edit.equation_policy is not None:
+        if (part is None or row.require_final_answer is None or row.response_mode != "process_required"
+                or row.question_type not in _SOLUTION_TYPES or not valid_policy(edit.equation_policy)):
+            raise ConfigEditorValidationError((_issue("invalid_equation_policy", "equation_policy",
+                "请在过程评分小问的首个评分点设置作答要求。", row_id=row.row_id),))
+        part["response_mode"] = row.response_mode
+        apply_policy(part, dict(edit.equation_policy))
+    elif edit.require_final_answer is not None and valid_policy(policy_node.get("equation_policy")):
+        apply_policy(policy_node, {**policy_node["equation_policy"], "require_conclusion": edit.require_final_answer})
+    elif edit.require_final_answer is not None:
         policy_node["require_final_answer"] = bool(edit.require_final_answer)
     if _answer_only_edit_provided(edit):
         policy_node["answer_only_max_score"] = (
@@ -602,7 +621,7 @@ def _apply_edit(payload: dict[str, Any], row: ConfigEditorRow, edit: ConfigEdito
         policy_target["deduction_policy"] = list(
             _unique_texts(edit.part_deduction_rules)
         )
-    if edit.final_answer_rule is not None:
+    if edit.final_answer_rule is not None and not policy_node.get("equation_policy"):
         _set_final_answer_rule(policy_node, edit.final_answer_rule)
 
 
@@ -1222,6 +1241,12 @@ def _score_policy_warnings(payload: dict[str, Any]) -> list[ConfigEditorIssue]:
         qid = str(question.get("question_id"))
         score = _number(question.get("max_score"), 0.0)
         parts = _dict_list(question.get("parts"))
+        for part in parts:
+            if not part.get("requires_plan_enumeration"):
+                continue
+            roles = enumeration_roles(part)
+            if not roles or _number(part.get("part_score"), 0.0) < len(roles):
+                warn("check_plan_scoring", f'{part["part_id"]} 请核对每种可行方案、列全、比较和最优结果能否分别给分')
         if any(_number(p.get("part_score"), 0) > MAX_QUESTION_SCORE for p in parts):
             warn("manual_question_score", f"{qid} 有单个作答任务超过 {MAX_QUESTION_SCORE} 分，请核对")
         qtype = str(question.get("question_type"))

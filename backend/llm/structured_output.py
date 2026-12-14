@@ -42,7 +42,19 @@ def response_validator(options: Mapping[str, Any]):
         raise ValueError("该任务缺少严格 JSON 返回结构，请求未发送。")
     schema = fmt["schema"]
     _check_closed_objects(schema)
+    if fmt["name"] in {"solution_grading", "assistant_scan_grading"}:
+        # 发给模型的契约仍要求文本。评分落库前独立清洗可选标签，类型异常也不能吞掉有效成绩。
+        schema = _allow_untrusted_mechanism(schema)
     return fastjsonschema.compile(schema, use_default=False)
+
+
+def _allow_untrusted_mechanism(schema):
+    if isinstance(schema, list):
+        return [_allow_untrusted_mechanism(child) for child in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {key: {} if key == "mechanism" else _allow_untrusted_mechanism(value)
+            for key, value in schema.items()}
 
 
 def _check_closed_objects(node: dict) -> None:

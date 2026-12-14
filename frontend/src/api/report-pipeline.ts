@@ -103,21 +103,13 @@ export function reportPipelineOutcome(result: JobResponse['result']): string {
   const failed = Array.isArray(causes.failed_question_ids)
     ? causes.failed_question_ids.filter((id): id is string => typeof id === 'string')
     : []
-  const auxiliary = Array.isArray(causes.auxiliary_failed_question_ids)
-    ? causes.auxiliary_failed_question_ids.filter((id): id is string => typeof id === 'string')
-    : []
-  const themes = isRecord(causes.themes) ? causes.themes : {}
   const notes: string[] = []
   if (saved.length) notes.push(`已保存 ${saved.join('、')} 的错因`)
-  if (causes.status === 'error') notes.push('错因整理中断')
-  if (failed.length) notes.push(`这些题的本次错因整理未完成：${failed.join('、')}`)
+  if (causes.status === 'error') notes.push('单题讲评中断')
+  if (failed.length) notes.push(`这些题的本次单题讲评未完成：${failed.join('、')}`)
   else if (typeof causes.failed_questions === 'number' && causes.failed_questions > 0) {
-    notes.push(`${causes.failed_questions} 道题的错因整理未完成`)
+    notes.push(`${causes.failed_questions} 道题的单题讲评未完成`)
   }
-  if (auxiliary.length) notes.push(`附带资料保存失败：${auxiliary.join('、')}`)
-  if (typeof themes.pending === 'number' && themes.pending > 0) {
-    notes.push(`还有 ${themes.pending} 组教学错因待归类，保留原有结果`)
-  } else if (themes.status === 'failed') notes.push('错法主题归类未完成')
   if (typeof personal.failed === 'number' && personal.failed > 0) {
     notes.push(`${personal.failed} 人的个人报告未完成生成`)
   }

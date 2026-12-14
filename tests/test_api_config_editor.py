@@ -1684,6 +1684,66 @@ def _check_exam_score_allocation_modes():
     allocate_exam_scores(automatic, blocks, request_scores=proposal)
     assert not calls and automatic["rubric"]["total_score"] == 100
     assert step_scores(automatic) == [[5, 5]] * 10
+    # 同一类题的每种方案各给一分，方案数量与题号、变量名、整卷分数无关。
+    from backend.config_generation.normalization import preserve_regenerated_question_scores
+    from backend.config_workspace.editor import _score_policy_warnings
+    from backend.equation_policy import apply_policy
+    from copy import deepcopy
+
+    choice = part(1)
+    choice.update(response_mode="process_required", requires_plan_enumeration=True)
+    apply_policy(choice, dict(kind="plans", require_setup=True, require_conclusion=True,
+                              require_calculation=False, require_selection=False))
+    goals = ["建立方案约束 采购预算", "列出可行方案 甲1乙3", "列出可行方案 甲2乙2",
+             "列出可行方案 甲3乙1", "列全3种方案", "比较各方案总成本", "确定最优结果及最低成本"]
+    choice["steps"] = [dict(step_id=f"S{i}", core_goal=g, step_score=0) for i, g in enumerate(goals, 1)]
+    procurement = {"rubric": {"questions": [question(14, choice)]}}
+    allocate_exam_scores(procurement, [{"question_id": "Q14", "question_text": "（10分）列出所有采购方案，哪种更省钱？"}],
+                         use_printed_scores=True, request_scores=lambda _: pytest.fail("方案题已知小问分值可直接配分"))
+    assert step_scores(procurement) == [[2, 1, 1, 1, 2, 2, 1]]
+    auto_plans = {"rubric": {"questions": [question(n, deepcopy(choice)) for n in range(1, 11)]}}
+    allocate_exam_scores(auto_plans, [dict(question_id=f"Q{n}", question_text="列全方案并择优") for n in range(1, 11)])
+    assert step_scores(auto_plans) == [[2, 1, 1, 1, 2, 2, 1]] * 10
+    from question_bank.solution_evidence.plan_scoring import expand_listed_plans
+    bundled = [choice["steps"][0], dict(step_id="S2", core_goal="列全3种方案：甲1乙3、甲2乙2、甲3乙1",
+               evidence_point_ids=["part-1-step-2"]), *choice["steps"][-2:]]
+    expanded = expand_listed_plans(bundled)
+    assert [s["core_goal"] for s in expanded] == goals and len(bundled) == 4
+    assert all(s["evidence_point_ids"] == ["part-1-step-2"] for s in expanded[1:5])
+    for total in (5, 6, 7):
+        tight = deepcopy(procurement)
+        allocate_exam_scores(tight, [dict(question_id="Q14", question_text=f"（{total}分）列全方案并择优")],
+                             use_printed_scores=True, request_scores=lambda _: pytest.fail("紧分方案在本地配分"))
+        assert step_scores(tight) == [[1] * total]
+        compact = tight["rubric"]["questions"][0]["parts"][0]
+        assert all(g in "；".join(s["core_goal"] for s in compact["steps"]) for g in goals)
+        assert not any(w["code"] == "check_plan_scoring" for w in _score_policy_warnings(tight))
+    from backend.config_generation.integer_budget import goal_scores
+
+    assert goal_scores(["列方程组", "求甲", "求乙"], 5) == [3, 1, 1]
+    assert goal_scores(["建立数量关系", "情况一", "情况二"], 5) == [3, 1, 1]
+    assert goal_scores(["去分母", "解得候选根", "验根"], 6)[-1] == 1
+    parallel = part(1)
+    parallel["steps"] = [dict(step_id=f"S{i}", core_goal=g) for i, g in enumerate(("列方程组", "求甲", "求乙"), 1)]
+    example = {"rubric": {"questions": [question(14, parallel)]}}
+    allocate_exam_scores(example, [dict(question_id="Q14", question_text="（5分）求甲、乙两种票价")],
+                         use_printed_scores=True, request_scores=lambda _: {1: 2, 2: 2, 3: 1})
+    assert step_scores(example) == [[3, 1, 1]]
+    allocate_exam_scores(example, [dict(question_id="Q14", answer_text="（5分）列式……2分\n求甲……4分\n求乙……5分")],
+                         use_printed_scores=True)
+    assert step_scores(example) == [[2, 2, 1]]
+    allocate_exam_scores(example, [dict(question_id="Q14", answer_text="（5分）列式……2分\n求甲……4分\n求乙……5分")])
+    assert step_scores(example) == [[2, 2, 1]] and example["rubric"]["total_score"] == 5
+    original_plan = procurement["rubric"]["questions"][0]
+    revised = deepcopy(original_plan)
+    revised_part = revised["parts"][0]
+    revised_part["steps"].pop(3)
+    revised_part["steps"][3]["core_goal"] = "列全2种方案"
+    preserve_regenerated_question_scores(original_plan, revised)
+    assert [s["step_score"] for s in revised_part["steps"]] == [3, 1, 1, 2, 2, 1]
+    assert revised_part["part_score"] == 10
+    choice["steps"][3]["core_goal"] = choice["steps"][2]["core_goal"]
+    assert any(w["code"] == "check_plan_scoring" for w in _score_policy_warnings(procurement))
     # A section may be read as one parent or as separate exercises.
     section = {"rubric": {"questions": [question(1, *(part(i) for i in range(1, 7))),
                                        *(question(i, part(1)) for i in range(2, 6))]}}
@@ -3432,6 +3492,8 @@ def _check_regrouped_decisions(bank, conclusion):
 
 
 def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(editor_env) -> None:
+    from types import SimpleNamespace
+    from backend.equation_policy import configure_equation_parts
     from tests.test_api_config_editor import config_generation_contract__open_generated_config as _open_generated_config
     from backend.config_generation.normalization import normalize_new_generated_config_payload
 
@@ -3448,7 +3510,7 @@ def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(edito
     payload["rubric"]["questions"].append({
         "question_id": "Q6", "question_type": "calculation", "question_type_confirmed": True,
         "stem_summary": "解方程组", "max_score": 5,
-        "parts": [{"part_id": "Q6", "part_score": 5, "steps": [
+        "parts": [{"part_id": "Q6", "evidence_part_id": "part-1", "part_score": 5, "steps": [
             {"step_id": "S1", "core_goal": "消去 y", "required_elements": ["2x=1"], "step_score": 2},
             {"step_id": "S2", "core_goal": "写出方程组的解",
              "required_elements": ["各变量和值正确"], "step_score": 3,
@@ -3473,12 +3535,60 @@ def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(edito
     assert steps[0]["deduction_rules"] == []
     assert steps[1]["deduction_rules"] == ["用有序数对表示方程组的解"]
     assert steps[1]["equivalent_rules"] == [swapped]
+    source = dict(question_id="Q6", question_text="解方程组。")
+    generated = SimpleNamespace(source_question_ref="Q6", reused_from_question_id=None,
+        solution_evidence=SimpleNamespace(parts=[SimpleNamespace(
+            part_id="part-1", label="", full_answer=reference, evidence_points=[])]),
+        essay_tasks=[], tag_analysis={})
+    configure_equation_parts(payload, [generated], [dict(source, answer_text=reference)], {})
+    system_part = payload["rubric"]["questions"][1]["parts"][0]
+    assert system_part.pop("equation_policy")["require_calculation"]
+    generated.reused_from_question_id = 91
+    from backend.jobs.config_generation import _exam_scoring_items
+    from question_bank.essay_tasks import packed
+    from dataclasses import dataclass
+    import sqlite3
+
+    bank_path = tmp_path / "TEST-old-tasks.db"
+    record = [dict(part_id="part-1", label="整题", tasks=[dict(
+        kind="解方程组", application=False, grid=False, basis="解方程组")])]
+    with sqlite3.connect(bank_path) as conn:
+        conn.execute("CREATE TABLE essay_task_records(question_id,layout,parts,active)")
+        conn.execute("INSERT INTO essay_task_records VALUES (91,?,?,1)",
+                     (packed([("part-1", "整题")]), packed(record)))
+    conn.close()
+    @dataclass(frozen=True)
+    class SavedItem:
+        reused_from_question_id: int
+        essay_tasks: tuple
+        solution_evidence_payload: dict
+
+    frozen = SavedItem(91, (), {"parts": [{"part_id": "part-1"}]})
+    restored, = _exam_scoring_items((frozen,), bank_path)
+    assert restored.essay_tasks == tuple(record) and not frozen.essay_tasks
+    generated.essay_tasks = restored.essay_tasks
+    configure_equation_parts(payload, [generated], [dict(source, answer_semantic_source="images")],
+                             {"Q6": {"answer": ["TEST"]}})
+    assert system_part.pop("equation_policy")["kind"] == "system"
+    configure_equation_parts(payload, [generated], [source], {}, import_mode=True)
+    assert "equation_policy" not in system_part
+    printed = dict(source, answer_text="（5分）消元……3分\n回代……5分")
+    configure_equation_parts(payload, [generated], [printed], {})
+    assert "equation_policy" not in system_part
+    assert generated.solution_evidence.parts[0].full_answer == reference
+    configure_equation_parts(payload, [generated], [source], {})
     session_id = _write_config(tmp_path, db, payload)
     first = client.get(f"/api/sessions/{session_id}/config/editor").json()
     assert first["rows"][0]["answer_kind"] == "conditions"
     assert first["rows"][0]["required_elements"] == ["答案是整数且大于 2"]
+    first_system = next(row for row in first["rows"] if row["question_id"] == "Q6")
+    assert first_system["equation_policy"] == dict(kind="system", require_calculation=True, require_verification=False,
+        require_conclusion=False, require_setup=False, require_selection=False)
+    override = dict(first_system["equation_policy"], require_calculation=False)
     response = client.put(f"/api/sessions/{session_id}/config/editor", json={
-        "revision": first["revision"], "edits": [{"row_id": first["rows"][0]["row_id"], "standard_answer": "100"}], "commands": [],
+        "revision": first["revision"], "edits": [
+            {"row_id": first["rows"][0]["row_id"], "standard_answer": "100"},
+            {"row_id": first_system["row_id"], "equation_policy": override}], "commands": [],
     })
     assert response.status_code == 200
     assert response.json()["rows"][0]["answer_kind"] == "conditions"
@@ -3495,8 +3605,20 @@ def test_open_answer_round_trip_through_config_editor_api_keeps_conditions(edito
     assert "reference_notes" not in reopened[0] and "reviewed_reference_notes" not in reopened[0]
     system_rows = [row for row in reopened if row["question_id"] == "Q6"]
     assert system_rows[0]["standard_answer"] == reference
+    assert system_rows[0]["equation_policy"] == override
+    assert system_rows[1]["equation_policy"] is None
     assert system_rows[0]["accepted_answers"] == [swapped, fraction, swapped_fraction]
     assert any("表达不规范单扣1分" in rule for rule in system_rows[0]["part_deduction_rules"])
+
+    from backend.config_workspace.editor import ConfigEditorEdit, apply_config_editor_changes, project_config_editor
+
+    system_part.pop("equation_policy")
+    payload["rubric"]["questions"][1]["question_type"] = "proof"
+    for enabled in (True, False):
+        row = next(r for r in project_config_editor(payload) if r.question_id == "Q6")
+        manual = dict(override, kind="general", require_setup=enabled, require_verification=enabled)
+        payload = apply_config_editor_changes(payload, edits=(ConfigEditorEdit(row.row_id, equation_policy=manual),), commands=())
+        assert payload["rubric"]["questions"][1]["parts"][0]["equation_policy"] == manual
 
 
 def api_config_generation_jobs__client(
@@ -4073,6 +4195,7 @@ def _check_exam_first_pass_format_and_classification():
     assert len(prompt["solution_chapters"][volume_id]) == 3
     assert any("二元一次方程组" in title for title in prompt["solution_chapters"][volume_id][-1]["章节"])
     assert "必须只使用清单中的章节知识" in prompt["rules"]
+    assert "列出可行方案" in prompt["rules"] and "确定最优结果" in prompt["rules"]
     full_question = replace(questions[1], taxonomy_contract={
         "candidates": {"method": [{"id": "TEST-current-method", "name": "合成方法"}]},
     })
@@ -4831,7 +4954,8 @@ def _check_exam_example_review(tmp_path):
         {"question_id": "Q3", "analysis": "仅有解析"},
         {"question_id": "Q4", "_original_pdf_answer_crop": True},
         {"question_id": "Q5"}, {"question_id": "Q6"},
-    ], {"Q5": {"answer": ["TEST-image"]}}) == {"Q6"}
+        {"question_id": "Q7", "answer_text": "（4分）列式……2分\n求解……4分"},
+    ], {"Q5": {"answer": ["TEST-image"]}}) == {"Q2", "Q3", "Q4", "Q5", "Q6"}
 
     volume = "bnu24-math-g8-upper"
     def point(text):
@@ -4907,7 +5031,7 @@ def _check_exam_example_review(tmp_path):
             preview = client.post(url + "/generation-preview", json=request)
             assert preview.status_code == 200, preview.text
             plan = preview.json()
-            assert plan["example_review_request_limit"] == (6 if offset else 0)
+            assert plan["example_review_request_limit"] == 6
             start = len(calls)
             submit = {**request, "client_request_token": "a" * 32,
                 "example_review_request_limit": plan["example_review_request_limit"],
@@ -4935,6 +5059,10 @@ def _check_exam_example_review(tmp_path):
                 assert str(tmp_path) not in str(exams)
             rows = client.get(url + "/editor").json()["rows"]
             assert len(rows) == (13 if offset == 10 else 12)
+            policies = [row["equation_policy"] for row in rows if row.get("equation_policy")]
+            assert len(policies) == 6
+            assert all(rule["kind"] == "system" and rule["require_calculation"] and not rule["require_conclusion"]
+                       for rule in policies)
             assert all(row["score"] > 0 and float(row["score"]).is_integer() for row in rows)
             assert sum(row["score"] for row in rows) == 100
             assert ("2x=22" in [row["core_goal"] for row in rows]) == (offset == 10)

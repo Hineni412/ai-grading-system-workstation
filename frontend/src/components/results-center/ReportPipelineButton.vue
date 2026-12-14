@@ -28,7 +28,7 @@ const restoredOutcome = ref<JobResponse | null>(null)
 const error = ref('')
 const estimateFailed = ref(false)
 const regenerateExisting = ref(false)
-const selectedScope = ref<'causes' | 'reports' | 'themes'>('causes')
+const selectedScope = ref<'causes' | 'reports'>('causes')
 let controller: AbortController | null = null
 
 const running = computed(() => (
@@ -40,25 +40,14 @@ const pipelineActive = computed(() => (
 const totalCalls = computed(() => (
   (status.value?.causes.call_count ?? 0)
   + (status.value?.personal_reports.call_count ?? 0)
-  + (status.value?.themes.call_count ?? 0)
 ))
 const totalTokens = computed(() => (
   (status.value?.causes.estimated_tokens ?? 0)
   + (status.value?.personal_reports.estimated_tokens ?? 0)
-  + (status.value?.themes.estimated_tokens ?? 0)
 ))
-// 错法主题归类：有未归类错法时写条数，只在本次新整理后顺带归类时写笼统说明。
-const themeText = computed(() => {
-  const themes = status.value?.themes
-  if (!themes || themes.call_count === 0) return ''
-  return themes.pending_patterns > 0
-    ? `待归并 ${themes.pending_patterns} 组，预计调用约 ${themes.call_count} 次。`
-    : `预计分批调用约 ${themes.call_count} 次，实际次数取决于新增错因数量。`
-})
 // 资料齐全的导入考试可免费匹配选择题错因。
 const noModelNeeded = computed(() => props.importSession && totalCalls.value === 0
   && Boolean(status.value?.causes.pending_questions))
-const sendsPersonalImages = computed(() => (status.value?.personal_reports.call_count ?? 0) > 0)
 const lastOutcome = computed(() => {
   const job = props.activeJob ?? restoredOutcome.value
   if (!job || !TERMINAL_JOB_STATUSES.has(job.status)) return ''
@@ -69,7 +58,7 @@ const lastOutcome = computed(() => {
 const badgeCount = computed(() => {
   const value = status.value
   if (!value || !value.configured || value.complete) return 0
-  return value.causes.call_count + value.personal_reports.call_count + value.themes.call_count
+  return value.causes.call_count + value.personal_reports.call_count
 })
 
 function showStatus(value: ReportPipelineStatus) {
@@ -259,22 +248,20 @@ defineExpose({ openDialog })
         <div class="report-ai-focus">
           <nav aria-label="本次整理内容">
             <span>查看明细</span>
-            <button type="button" :class="{ 'is-active': selectedScope === 'causes' }" :aria-pressed="selectedScope === 'causes'" @click="selectedScope = 'causes'"><span>错因整理</span><small>{{ status.causes.pending_questions }} 题</small></button>
+            <button type="button" :class="{ 'is-active': selectedScope === 'causes' }" :aria-pressed="selectedScope === 'causes'" @click="selectedScope = 'causes'"><span>单题讲评</span><small>{{ status.causes.pending_questions }} 题</small></button>
             <button v-if="!importSession" type="button" :class="{ 'is-active': selectedScope === 'reports' }" :aria-pressed="selectedScope === 'reports'" @click="selectedScope = 'reports'"><span>个人报告</span><small>{{ status.personal_reports.pending }} 人</small></button>
-            <button type="button" :class="{ 'is-active': selectedScope === 'themes' }" :aria-pressed="selectedScope === 'themes'" @click="selectedScope = 'themes'"><span>教学错因</span><small>{{ status.themes.pending_patterns }} 组</small></button>
           </nav>
           <section aria-live="polite">
             <template v-if="selectedScope === 'causes'">
-              <h3>整理学生为什么做错</h3>
-              <p>{{ importSession ? '按作答选项整理已关联题库的选择题错因。' : '结合本场题目和作答证据整理错因。' }}</p>
+              <h3>单题讲评</h3>
+              <p>{{ importSession ? '按作答选项整理已关联题库的选择题错因。' : '每道有独立失分证据的解答题调用一次。选择、填空和跨考统计均在本地完成。' }}</p>
               <p v-if="status.causes.pending_question_ids.length" data-testid="pipeline-cause-questions">
                 本次题目 {{ status.causes.pending_question_ids.join('、') }}
               </p>
             </template>
-            <template v-else-if="selectedScope === 'reports'"><h3>生成个人报告</h3><p>整理每位学生的本场表现；可复用的报告继续使用。</p></template>
-            <template v-else><h3>分批归并教学错因</h3><p>个人报告生成后，按题型和数学操作分批比较本场与历史错因。发送题型、操作、错因、去重后的具体表现和相关词条，不发送学生名单、成绩或原卷。{{ themeText }}</p></template>
-            <p v-if="importSession" data-testid="pipeline-breakdown">错因整理 {{ status.causes.pending_questions }} 题；导入的考试不生成个人报告。</p>
-            <p v-else data-testid="pipeline-breakdown">错因 {{ status.causes.pending_questions }} 题 · 个人报告 {{ status.personal_reports.pending }} 人，其中 {{ status.personal_reports.cache_hits }} 份复用已生成内容。</p>
+            <template v-else-if="selectedScope === 'reports'"><h3>生成个人报告</h3><p>先生成个人报告。直接使用本地失误机制统计，无需等待讲评。</p></template>
+            <p v-if="importSession" data-testid="pipeline-breakdown">单题讲评 {{ status.causes.pending_questions }} 题；导入的考试不生成个人报告。</p>
+            <p v-else data-testid="pipeline-breakdown">讲评 {{ status.causes.pending_questions }} 题 · 个人报告 {{ status.personal_reports.pending }} 人，其中 {{ status.personal_reports.cache_hits }} 份复用已生成内容。</p>
           </section>
         </div>
         <p class="report-ai-usage" aria-label="整理内容概览" aria-live="polite">
@@ -306,9 +293,7 @@ defineExpose({ openDialog })
           正在整理中，完成后各页面自动更新。
         </p>
         <p v-if="!noModelNeeded" class="excel-settings-dialog__explanation">
-          {{ sendsPersonalImages
-            ? '个人报告会向上述服务发送题目资料与可用的答卷图片。图片用量另计，请使用支持图片的内容生成模型。'
-            : '错因整理和主题归类使用文本资料。' }}
+          个人报告和解答题讲评使用去身份化的文字证据。原卷图片仅供本地查看。
           实际费用取决于服务商定价。
         </p>
         <p v-if="lastOutcome" class="excel-settings-dialog__explanation" data-testid="pipeline-last-outcome">

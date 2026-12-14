@@ -46,7 +46,7 @@ def run_report_pipeline(
     llm_client_factory: Callable[[], Any] | None,
     exporter_factory: Callable[..., Any] | None = None,
 ) -> dict[str, object]:
-    """顺序执行错因整理与个人报告生成；每步只补缺失内容。"""
+    """先生成个人报告，再生成单题讲评；每步只补缺失内容。"""
 
     session_id = int(context.payload["session_id"])
     mode = "auto" if str(context.payload.get("mode") or "") == "auto" else "manual"
@@ -80,29 +80,10 @@ def run_report_pipeline(
     db = open_grading_repositories(Path(db_path))
     try:
         context.raise_if_cancelled()
-        context.report(0.02, "report_pipeline", "正在整理错因")
-        try:
-            causes = run_cause_analysis(
-                context,
-                db=db,
-                data_root=data_root,
-                store=store,
-                llm_client_factory=lambda: client,
-                retry_failed=(mode == "manual"),
-                regenerate_existing=regenerate_existing,
-                progress_band=(0.02, 0.45),
-                progress_stage="report_pipeline",
-                defer_themes=True,
-            )
-        except Exception:
-            context.raise_if_cancelled()
-            LOGGER.warning("report pipeline causes stage failed", exc_info=True)
-            causes = {"kind": "causes", "status": "error"}
-
         context.raise_if_cancelled()
         personal_summary = dict.fromkeys(_PERSONAL_RESULT_COUNTS, 0)
         if not import_option_only:
-            context.report(0.5, "report_pipeline", "正在生成个人报告")
+            context.report(0.02, "report_pipeline", "正在生成个人报告")
             personal_summary = generate_pending_personal_reports(
                 context,
                 db=db,
@@ -112,19 +93,32 @@ def run_report_pipeline(
                 client=client,
                 exporter_factory=exporter_factory,
                 regenerate_existing=regenerate_existing,
-                progress_band=(0.5, 0.93),
+                progress_band=(0.02, 0.74),
                 progress_stage="report_pipeline",
             )
-        if (causes.get("themes") or {}).get("status") == "deferred":
-            from backend.cause_themes import run_teaching_stage
-            context.report(0.94, "report_pipeline", "正在分批归并教学错因")
-            causes["themes"] = run_teaching_stage(context, store, db, session_id, lambda: client)
+        context.report(0.75, "report_pipeline", "正在生成单题讲评")
+        try:
+            causes = run_cause_analysis(
+                context,
+                db=db,
+                data_root=data_root,
+                store=store,
+                llm_client_factory=lambda: client,
+                retry_failed=(mode == "manual"),
+                regenerate_existing=regenerate_existing,
+                progress_band=(0.75, 0.98),
+                progress_stage="report_pipeline",
+            )
+        except Exception:
+            context.raise_if_cancelled()
+            LOGGER.warning("report pipeline causes stage failed", exc_info=True)
+            causes = {"kind": "causes", "status": "error"}
+
     finally:
         db.close()
 
     ready = (
         causes.get("status") == "ready"
-        and (causes.get("themes") or {}).get("status") not in {"failed", "partial"}
         and not any(personal_summary[key] for key in ("failed", "render_failed"))
     )
     context.report(0.99, "report_pipeline", "ready" if ready else "partial")
@@ -431,24 +425,7 @@ def _report_pipeline_plan(
         "cache_hits": 0,
         "estimated_total_tokens": 0,
     }
-    from backend.cause_themes import theme_plan
-
-    themes = theme_plan(
-        state,
-        pending_question_ids=cause_plan["pending_question_ids"],
-        manual=bool(retry_failed),
-        configured=configured,
-        data=cause_data,
-        repositories=repositories,
-        session_id=int(session_id),
-        regenerate_existing=regenerate_existing,
-    )
-    # 手动口径：未归类错法也视为未完成；自动口径不因旧场次主题额外触发。
-    complete = (
-        int(cause_plan["pending_questions"]) == 0
-        and not personal_pending_ids
-        and (not retry_failed or int(themes["pending_patterns"]) == 0)
-    )
+    complete = not cause_plan["pending_questions"] and not personal_pending_ids
     return {
         "auto_generate": bool(state.get("auto_generate", True)),
         "configured": configured,
@@ -461,7 +438,7 @@ def _report_pipeline_plan(
             "call_count": int(cause_plan["call_count"]),
             "estimated_tokens": int(cause_plan["estimated_tokens"]),
         },
-        "themes": themes,
+        "themes": {"pending_patterns": 0, "call_count": 0, "estimated_tokens": 0},
         "personal_reports": {
             "pending": len(personal_pending_ids),
             "total": personal_total,

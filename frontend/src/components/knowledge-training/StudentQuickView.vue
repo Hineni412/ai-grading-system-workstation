@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StudentMechanisms from '../knowledge-overview/StudentMechanisms.vue'
 import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import { ChevronDown, ChevronLeft } from '@lucide/vue'
 
@@ -35,6 +36,7 @@ const curriculum = useCurriculumScopeStore()
 const detail = shallowRef<TrainingDiagnosis | null>(null)
 const readState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const pending = ref(false)
+const showMechanisms = ref(false)
 const retry = ref(0)
 const basis = computed(() => detail.value ?? props.diagnosis)
 const personal = computed(() => detail.value?.students.find(s => s.student_id === props.student?.student_id))
@@ -172,6 +174,11 @@ function returnToRoster(event: Event) {
           <p v-else-if="pending" class="student-overview__note" role="status">正在更新学情，当前为上次发布的记录。</p>
           <StatePanel v-if="!populatedGroups.length && readState === 'loading'" kind="loading" compact title="正在读取学生概况…" />
           <StatePanel v-else-if="!populatedGroups.length && readState === 'ready'" kind="empty" compact title="本册暂无明显薄弱或还不稳的项目" />
+          <details v-if="student && basis?.exam_scope.session_ids.length" :key="student.student_id"
+            class="student-overview__group" @toggle="showMechanisms = ($event.currentTarget as HTMLDetailsElement).open">
+            <summary>学习肖像与历次作答</summary>
+            <StudentMechanisms v-if="showMechanisms" :student="student" :session-ids="basis.exam_scope.session_ids" />
+          </details>
           <section v-for="{ tier, items } in populatedGroups" :key="tier" class="student-overview__group"
             :class="`is-${tier}`" :aria-labelledby="`${listId}-${tier}-title`">
             <header class="student-overview__group-head">

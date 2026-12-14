@@ -1,19 +1,16 @@
 <script setup lang="ts">
-import { vSelectInput } from '../../lib/utils'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronRight, Info, Sparkles } from '@lucide/vue'
-import TSelect from '../design-system/AppSelect.vue'
+import { ChevronRight, Info } from '@lucide/vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { formatClassName as classLabel } from '../../utils/class-label'
 import {
   getCauseOverview,
-  setCauseTheme,
+  type MechanismCross,
   type CauseOverview,
   type CauseTheme,
   type CauseThemeManifestation,
 } from '../../api/cause-overview'
 import AppButton from '../design-system/AppButton.vue'
-import AppDialog from '../design-system/AppDialog.vue'
 import CauseRanking from './CauseRanking.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import StatePanel from '../design-system/StatePanel.vue'
@@ -21,24 +18,9 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.vue'
 
 const props = defineProps<{ sessionId: number | null; revision?: number }>()
-const emit = defineEmits<{ previewPipeline: [] }>()
+defineEmits<{ previewPipeline: [] }>()
 
 const overview = ref<CauseOverview | null>(null)
-const quality = computed(() => overview.value?.quality)
-const previousName = computed(() => overview.value?.earlier_sessions
-  .find((s) => s.id === quality.value?.previous?.session_id)?.name)
-
-function flaggedRate(counts: { groups: number; flagged_groups: number }): string {
-  return counts.groups ? (counts.flagged_groups * 100 / counts.groups).toFixed(1) + '%' : '—'
-}
-
-function issueText(item: { generic_groups: number; weak_detail_groups: number; possible_reserve_groups: number }): string {
-  return [
-    item.generic_groups && `名称笼统 ${item.generic_groups} 组`,
-    item.weak_detail_groups && `表现待补 ${item.weak_detail_groups} 组`,
-    item.possible_reserve_groups && `可能匹配备选 ${item.possible_reserve_groups} 组`,
-  ].filter(Boolean).join(' · ')
-}
 const loading = ref(false)
 const errorText = ref('')
 const scope = ref('')
@@ -51,9 +33,6 @@ const showAllStudents = ref(false)
 const detailTarget = ref<CauseDetailTarget | null>(null)
 const showAllRepeatStudents = ref(false)
 let detailOrigin: HTMLElement | null = null
-const themeEdit = ref<{ reason: string; category: string; original: string; theme: string } | null>(null)
-const themeEditError = ref('')
-const themeEditLoading = ref(false)
 let controller: AbortController | null = null
 
 const themes = computed(() => (overview.value?.categories ?? []).flatMap((c) => c.themes))
@@ -85,11 +64,16 @@ watch(current, theme => {
 })
 watch(question, () => { showAllStudents.value = false })
 
-const themeOptions = computed(() => {
-  const edit = themeEdit.value
-  if (!edit) return []
-  return [...new Set(themes.value.filter((t) => t.category === edit.category).map((t) => t.theme))]
-})
+const axes = { step: '关键步骤', type: '题型', knowledge: '知识点', point: '判定点' }
+const axis = ref<MechanismCross['axis']>('step')
+const available = computed(() => (Object.keys(axes) as MechanismCross['axis'][])
+  .filter(key => overview.value?.crosses?.some(c => c.axis === key)))
+const selected = computed(() => available.value.includes(axis.value) ? axis.value : available.value[0])
+const highFrequency = computed(() => overview.value?.crosses?.filter(c => c.axis === selected.value) ?? [])
+function openCross(cross: MechanismCross, event: Event) {
+  const theme = themes.value.find(t => t.theme === cross.mechanism)
+  if (theme) showReason(theme, { ...cross, reason: cross.label, source: 'fixed' }, event)
+}
 
 async function load(): Promise<void> {
   controller?.abort()
@@ -127,7 +111,6 @@ watch([() => props.sessionId, scope, () => props.revision], ([sessionId, classNa
     topicKey.value = ''
     question.value = ''
     detailTarget.value = null
-    themeEdit.value = null
     detailOrigin = null
     showAllRepeatStudents.value = false
   }
@@ -161,33 +144,6 @@ function showReason(theme: CauseTheme, cause: CauseThemeManifestation, event: Ev
 function restoreDetailFocus(): void {
   detailOrigin?.focus({ preventScroll: true })
 }
-function openThemeEdit(reason: string, current: CauseTheme): void {
-  themeEdit.value = { reason, category: current.category, original: current.theme, theme: '' }
-  themeEditError.value = ''
-}
-async function saveThemeEdit(): Promise<void> {
-  const edit = themeEdit.value
-  if (!edit || props.sessionId === null || themeEditLoading.value) return
-  const theme = edit.theme.trim()
-  if (!theme || theme.length > 20) { themeEditError.value = '主题名需为 1–20 个字'; return }
-  themeEditLoading.value = true
-  themeEditError.value = ''
-  try {
-    await setCauseTheme(props.sessionId, edit.reason, theme)
-    if (themeEdit.value !== edit) return
-    themeEdit.value = null
-    await load()
-    const updated = themes.value.find(t => t.theme === theme && t.category === edit.category)
-    if (updated) {
-      ranking.value?.reveal(updated)
-      inspect(updated)
-    }
-  } catch (err) {
-    if (themeEdit.value === edit) themeEditError.value = err instanceof Error ? err.message : '保存失败'
-  } finally {
-    themeEditLoading.value = false
-  }
-}
 </script>
 
 <template>
@@ -204,10 +160,6 @@ async function saveThemeEdit(): Promise<void> {
         </template>
       </div>
       <div v-if="overview?.categories.length" class="cause-overview__scope">
-        <button v-if="!errorText && !loading && overview.themes_state.unmapped_patterns"
-          type="button" class="pending" data-testid="cause-unmapped" @click="emit('previewPipeline')">
-          {{ overview.themes_state.unmapped_patterns }} 组待整理 <ChevronRight :size="14" aria-hidden="true" />
-        </button>
         <AppButton size="small" @click="panel = 'info'">
           <template #leading><Info :size="16" aria-hidden="true" /></template>数据说明
         </AppButton>
@@ -224,17 +176,29 @@ async function saveThemeEdit(): Promise<void> {
     />
     <StatePanel v-if="loading && !overview" kind="loading" title="正在读取错因分析" />
     <StatePanel v-else-if="overview && !overview.categories.length" kind="empty"
-      :title="errorText || loading ? '上次读取的内容没有错因' : scope ? '本班没有已整理的错因' : '本场还没有整理错因'"
-      :description="errorText || loading ? undefined : '先核对本场整理范围和预计用量，确认后才会开始整理。'">
-      <template v-if="!errorText && !loading" #actions>
-        <AppButton v-if="scope" size="small" @click="scope = ''">查看全部班级</AppButton>
-        <AppButton size="small" @click="emit('previewPipeline')">
-          <template #leading><Sparkles :size="15" aria-hidden="true" /></template>AI 整理
-        </AppButton>
+      :title="scope ? '本班暂无可统计的失分步骤' : '本场暂无可统计的失分步骤'"
+      description="按当前最终分统计。选填题的参考诱因只在作答分布中显示。">
+      <template v-if="scope" #actions>
+        <AppButton size="small" @click="scope = ''">查看全部班级</AppButton>
       </template>
     </StatePanel>
     <template v-else-if="overview">
       <CauseRanking ref="ranking" :categories="overview.categories" @inspect="inspect" />
+      <section v-if="available.length" class="mechanism-cross" aria-label="高频交叉">
+        <div class="cause-overview__toolbar">
+          <h2>高频交叉</h2>
+          <div class="question-filter" role="group" aria-label="选择交叉维度">
+            <button v-for="key in available" :key="key" type="button" class="qchip"
+              :aria-pressed="selected === key" @click="axis = key">{{ axes[key] }} × 机制</button>
+          </div>
+        </div>
+        <div class="mechanism-cross__rows">
+          <button v-for="(row, index) in highFrequency" :key="index" type="button" @click="openCross(row, $event)">
+            <span>{{ row.label }}</span><span>{{ row.mechanism }}</span>
+            <b>{{ row.student_count }} 人</b><ChevronRight :size="16" aria-hidden="true" />
+          </button>
+        </div>
+      </section>
       <Sheet :open="panel !== null" @update:open="value => { if (!value) panel = null }">
         <SheetContent class="cause-panel" :aria-describedby="undefined">
           <SheetHeader>
@@ -243,38 +207,8 @@ async function saveThemeEdit(): Promise<void> {
           <div class="cause-panel__body">
             <template v-if="panel === 'info'">
               <p>人数按每项去重。同一学生在本场至少两道题出现同一错因，或在同册以前的考试也出现过这一错因，就计为反复。两种情况都有只算一人。</p>
-              <p>只统计数学与单位错误、过程与表达缺项。每题人数可能重叠，失分不分摊给错法。</p>
-              <p v-if="overview.themes_state.unmapped_patterns">
-                本场有 {{ overview.themes_state.unmapped_patterns }} 组错因待归类或更新。当前沿用原归类，点「AI 整理」可查看调用预估。
-              </p>
-              <section v-if="quality?.groups" class="cause-quality panel">
-                <div>
-                  <strong>错因质量</strong>
-                  本场 {{ quality.groups }} 组，{{ quality.flagged_groups }} 组描述可改进（{{ flaggedRate(quality) }}）
-                  <span v-if="quality.previous && previousName">
-                    {{ previousName }} {{ quality.previous.flagged_groups }}/{{ quality.previous.groups }} 组（{{ flaggedRate(quality.previous) }}）
-                  </span>
-                </div>
-                <div class="cause-quality__body">
-                  <div class="cause-quality__counts">
-                    <span>名称笼统 <b>{{ quality.generic_groups }} 组</b></span>
-                    <span>具体表现待补 <b>{{ quality.weak_detail_groups }} 组</b></span>
-                    <span>已用标准词 <b>{{ quality.standard_groups }} 组</b></span>
-                    <span>已归入备选 <b>{{ quality.reserve_groups }} 组</b></span>
-                  </div>
-                  <p v-if="quality.graded_summaries">对应的 {{ quality.graded_summaries }} 条批改摘要中，有 {{ quality.generic_summaries }} 条只写了“计算错误”等笼统说法。</p>
-                  <p>同一小问、同一大类下的同名错因计一组。名称笼统，或具体表现缺失、笼统、重复名称时提醒，同组只计一次。提示不影响判分和报告。</p>
-                  <p v-if="quality.previous && previousName">对照同册中当前所选学生最近一次有错因记录的考试。题目和参与学生可能不同。</p>
-                  <ul v-if="quality.questions.length" class="cause-quality__questions">
-                    <li v-for="q in quality.questions" :key="q.question_id">
-                      <button type="button" class="qchip" :aria-label="`查看 ${q.question_id} 的错因与作答`"
-                        @click="showDetail({ kind: 'question', questionId: q.question_id }, $event)">{{ q.question_id }}</button>
-                      {{ issueText(q) }}
-                    </li>
-                  </ul>
-                  <p v-if="quality.questions.some((q) => q.possible_reserve_groups)">可能匹配的备选来自同册以往考试，待核对后才计入备选证据。</p>
-                </div>
-              </section>
+              <p>固定 17 项失误机制，按最终分统计。沿用前错的步骤不重复计算。未作答和原因未明单独显示，不计入四维错因光谱。</p>
+              <p>点击高频交叉中的任意一行可查看涉及学生、具体表现和原卷。选填题的参考诱因仅供讲评。</p>
             </template>
             <template v-else-if="panel === 'students'">
               <p class="cause-overview__warn">含学生姓名，请勿直接外发</p>
@@ -287,7 +221,7 @@ async function saveThemeEdit(): Promise<void> {
                   <span class="cause-learner__meta">
                     <b class="app-action-label">{{ r.student_name }}</b>
                     <span>{{ classLabel(r.class_name) }}</span>
-                    <span class="cause-learner__count">{{ r.repeated.length }} 个主题<template v-if="r.cross_count"> · {{ r.cross_count }} 个跨场</template></span>
+                    <span class="cause-learner__count">{{ r.repeated.length }} 项机制<template v-if="r.cross_count"> · {{ r.cross_count }} 个跨场</template></span>
                   </span>
                   <span v-for="t in r.repeated.slice(0, 2)" :key="t.key" class="cause-learner__theme">
                     <span>{{ t.theme }}<small v-if="t.earlier.length" class="cause-learner__history">以前也错</small></span>
@@ -295,7 +229,7 @@ async function saveThemeEdit(): Promise<void> {
                       {{ t.question_ids.slice(0, 2).join('、') }}<template v-if="t.question_ids.length > 2"> ＋{{ t.question_ids.length - 2 }} 题</template>
                     </span>
                   </span>
-                  <span v-if="r.repeated.length > 2" class="cause-learner__questions">另 {{ r.repeated.length - 2 }} 个主题</span>
+                  <span v-if="r.repeated.length > 2" class="cause-learner__questions">另 {{ r.repeated.length - 2 }} 项机制</span>
                 </button>
               </TransitionGroup>
               <p v-if="!rail.length" class="cause-overview__note">当前范围没有反复犯错的学生。</p>
@@ -324,8 +258,6 @@ async function saveThemeEdit(): Promise<void> {
                   <QuestionHtmlBlock :text="m.reason" inline wrap />
                   <span>{{ m.student_count }} 人</span><ChevronRight :size="14" aria-hidden="true" />
                 </button>
-                <AppButton v-for="name in m.original_reasons ?? [m.reason]" :key="name" variant="ghost"
-                  size="small" @click="openThemeEdit(name, current)">{{ (m.original_reasons?.length ?? 0) > 1 ? '调整「' + name + '」' : '改主题' }}</AppButton>
                 <small v-if="!question">{{ m.questions.map(q => q.question_id).join('、') }}</small>
               </div>
               <h3>涉及学生 · {{ students.length }} 人</h3>
@@ -347,22 +279,6 @@ async function saveThemeEdit(): Promise<void> {
     </template>
     <CauseDetailDrawer v-if="overview" :session-id="overview.session.id" :session-name="overview.session.name" :themes="themes" :target="detailTarget" :class-name="scope" @close="detailTarget = null" @restore-focus="restoreDetailFocus" />
 
-    <AppDialog :open="themeEdit !== null" title="调整错因主题" :dismissible="!themeEditLoading" @update:open="value => { if (!value) themeEdit = null }">
-      <template v-if="themeEdit">
-      <p class="cause-overview__note">当前主题为「{{ themeEdit.original }}」，所属大类为「{{ themeEdit.category }}」。</p>
-      <p class="cause-overview__note">本场原错因「<QuestionHtmlBlock :text="themeEdit.reason" inline wrap />」下的所有表现都会随之调整。</p>
-      <label class="cause-edit-field"><span>已有主题</span><TSelect v-select-input class="app-select"
-        :value="themeOptions.includes(themeEdit.theme) ? themeEdit.theme : ''" :disabled="themeEditLoading"
-        :options="[{ value: '', label: '同类已有主题', title: '选择同一大类的已有主题' }, ...themeOptions.map(t => ({ value: t, label: t }))]"
-        @change="value => { if (themeEdit && typeof value === 'string') themeEdit.theme = value }" /></label>
-      <label class="cause-edit-field"><span>主题名称</span><input v-model="themeEdit.theme" class="app-input" maxlength="20" :disabled="themeEditLoading" placeholder="选择已有主题，或输入新名称（1–20 字）"></label>
-      <p v-if="themeEditError" class="cause-overview__error" role="alert">{{ themeEditError }}</p>
-      </template>
-      <template #footer>
-        <AppButton :disabled="themeEditLoading" @click="themeEdit = null">取消</AppButton>
-        <AppButton variant="primary" :disabled="!themeEdit?.theme.trim()" :loading="themeEditLoading" loading-label="正在保存" @click="saveThemeEdit">保存</AppButton>
-      </template>
-    </AppDialog>
   </div>
 </template>
 

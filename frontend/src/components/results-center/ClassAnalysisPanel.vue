@@ -1,15 +1,12 @@
 <script setup lang="ts">
-import { ArrowLeft, ChevronRight, Pencil } from '@lucide/vue'
-import { vContentChange, vSelectInput } from '../../lib/utils'
+import { ArrowLeft, ChevronRight } from '@lucide/vue'
+import { vContentChange } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import { useRoute, useRouter } from 'vue-router'
-import AppDialog from '../design-system/AppDialog.vue'
 
 import {
   classAnalysisApi,
-  type CauseCategory,
   type ClassAnalysisQuestion,
   type ClassAnalysisResponse,
   type ClassCauseEvidence,
@@ -18,14 +15,12 @@ import {
 import type { ResultsCenterStudent } from '../../api/results-center'
 import type { KeyStepStats } from '../../api/step-diagnosis'
 import { fetchReviewItems, resolveReviewItem, type ResolvedReviewItem, type ReviewRubricSection } from '../../api/review'
-import { ApiError } from '../../api/errors'
 import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import { formatPercent, formatScore } from '../../lib/format'
 import { useJobStore } from '../../stores/jobs'
 import { useResultsCenterStore } from '../../stores/results-center'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
-import AppIconButton from '../design-system/AppIconButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import ReviewAnswerPanel from '../review/ReviewAnswerPanel.vue'
 import { loadReviewRubric } from '../review/review-rubric-cache'
@@ -41,7 +36,6 @@ import {
 } from './results-overview'
 import {
   cachedClassAnalysis,
-  invalidateClassAnalysis,
   rememberClassAnalysis,
 } from './class-analysis-cache'
 import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
@@ -95,21 +89,6 @@ const causePaper = ref<{
   item: ResolvedReviewItem | null
   rubric: ReviewRubricSection | null
 }>({ state: 'idle', item: null, rubric: null })
-const patternEdit = ref<{
-  questionId: string
-  kind: string
-  category: CauseCategory | ''
-  reason: string
-  newReason: string
-} | null>(null)
-const patternEditLoading = ref(false)
-const patternEditError = ref('')
-const EDITABLE_KINDS = new Set(['error', 'process'])
-const KIND_CATEGORIES: Record<string, readonly CauseCategory[]> = {
-  error: ['概念理解', '计算与化简', '审题与条件', '方法与思路'],
-  process: ['过程与依据', '书写与规范'],
-}
-
 const activeJobId = computed(() => analysis.value?.active_job_id ?? null)
 
 const activeJob = computed(() => (
@@ -130,7 +109,7 @@ const causeStatus = computed(() => {
     ? '点页面顶部「AI 整理」。'
     : '复核完成后自动整理，或点页面顶部「AI 整理」。'
   if (!state || state.status === 'not_generated') {
-    return { label: '错因待整理', description: `当前按原始表述合并。${organizeTip}` }
+    return { label: '单题讲评待生成', description: `当前按步骤和失误机制展示。${organizeTip}` }
   }
   const notes: string[] = []
   if (state.failed_update_question_ids.length) {
@@ -138,18 +117,18 @@ const causeStatus = computed(() => {
   }
   const failedWithoutResult = state.failed_question_ids.filter(id => !state.failed_update_question_ids.includes(id))
   if (failedWithoutResult.length) {
-    notes.push(`${failedWithoutResult.join('、')} 整理未完成，仍显示原始理由。点「AI 整理」可重新处理。`)
+    notes.push(`${failedWithoutResult.join('、')} 整理未完成，按步骤和失误机制展示。点「AI 整理」可重新处理。`)
   }
   if (state.question_states.stale) {
     notes.push(`${state.question_states.stale} 道题需要更新，仍显示已保存的错因。`)
   }
   if (notes.length === 0 && state.status === 'partial') {
-    notes.push(`${state.pending_questions} 道题仍显示原始理由。${organizeTip}`)
+    notes.push(`${state.pending_questions} 道题按步骤和失误机制展示。${organizeTip}`)
   }
   if (notes.length === 0) return null
   const label = state.failed_question_ids.length || state.failed_update_question_ids.length
     ? '错因整理未完成'
-    : state.question_states.stale ? '有错因待更新' : '部分错因待整理'
+    : state.question_states.stale ? '有错因待更新' : '部分单题讲评待生成'
   return { label, description: notes.join(' ') }
 })
 const diagnosticQuestions = computed(() => {
@@ -177,7 +156,7 @@ const diagnosticQuestions = computed(() => {
         evidence: question.cause_review.uncertain,
       })
       const kinds = [
-        ['legacy', question.causes_legacy ? '既有归并 · 待升级' : '原始归并'],
+        ['legacy', question.causes_legacy ? '历史讲评' : '逐生表现'],
         ['error', '数学与单位错误'], ['process', '过程与表达缺项'],
         ['response_state', '作答状态'], ['carry_forward', '前问错误延续'], ['review', '需要核对'],
       ] as const
@@ -605,7 +584,6 @@ watch(
       return
     }
     selectedClass.value = props.initialClass ?? ''
-    patternEdit.value = null
     analysis.value = null
     void load()
   },
@@ -736,58 +714,6 @@ function causeEvidenceRows(cause: ClassCause, variant: NonNullable<ClassCause['m
   return [...new Map(rows).values()].filter(row => row.answer || row.stepText || row.comment || row.previousAnswers.length)
 }
 
-function canEditPattern(cause: ClassCause): boolean {
-  return !!cause.kind && EDITABLE_KINDS.has(cause.kind)
-}
-
-function openPatternEdit(question: ClassAnalysisQuestion, cause: ClassCause): void {
-  if (!cause.kind) return
-  const allowed = KIND_CATEGORIES[cause.kind] ?? []
-  patternEdit.value = {
-    questionId: question.question_id,
-    kind: cause.kind,
-    category: cause.category && allowed.includes(cause.category)
-      ? cause.category
-      : (allowed[0] ?? ''),
-    reason: cause.reason,
-    newReason: cause.reason,
-  }
-  patternEditError.value = ''
-}
-
-async function savePatternEdit(): Promise<void> {
-  const sessionId = props.sessionId
-  const draft = patternEdit.value
-  if (sessionId === null || !draft || patternEditLoading.value) return
-  patternEditLoading.value = true
-  patternEditError.value = ''
-  try {
-    await classAnalysisApi.editCausePattern(sessionId, {
-      question_id: draft.questionId,
-      kind: draft.kind,
-      reason: draft.reason,
-      new_reason: draft.newReason.trim(),
-      category: draft.category || null,
-      operation_token: `${sessionId}:${draft.questionId}:${Date.now()}`,
-    })
-    if (props.sessionId !== sessionId || patternEdit.value !== draft) return
-    patternEdit.value = null
-    invalidateClassAnalysis(sessionId)
-    await load()
-  } catch (error) {
-    if (props.sessionId !== sessionId || patternEdit.value !== draft) return
-    patternEditError.value = error instanceof ApiError
-      ? (error.code === 'cause_pattern_not_ready' || error.code === 'cause_pattern_group_missing'
-        ? '错因整理结果已变化，请刷新页面后重试。'
-        : error.code === 'cause_pattern_category_invalid' || error.code === 'cause_pattern_name_blank'
-          ? '错法名称或错误大类无效，请检查后重试。'
-          : '修改失败，请稍后重试。')
-      : '修改失败，请稍后重试。'
-  } finally {
-    patternEditLoading.value = false
-  }
-}
-
 const FILL_QUESTION_TYPES = new Set(['fill_blank', 'fill_in_blank'])
 
 // 作答分布：组内人数占本题失分人数的比例；失分＝有成绩记录人数减答对人数。
@@ -815,10 +741,9 @@ function answerGroupRecords(
 
 function answerDistributionNote(question: ClassAnalysisQuestion): string {
   const fill = FILL_QUESTION_TYPES.has(String(question.question_type ?? ''))
-  const merged = question.answer_distribution?.groups.some((group) => group.merged_by_ai) ?? false
-  return fill && !merged
-    ? '按识别出的作答文字归组，写法相同才合并；运行 AI 整理后可合并同义写法。'
-    : '按识别出的作答文字归组。'
+  return fill
+    ? '按识别出的错答统计，等价数字和记号合并。参考提示来自题库，不计入个人错因。'
+    : '按识别出的选项统计。参考诱因来自题库，不计入个人错因。'
 }
 
 function toggleBand(key: string): void {
@@ -1204,16 +1129,19 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                           @click="toggleBand(`ad:${selectedQuestion.question_id}:${groupIndex}`)"
                         >
                           <span class="class-analysis__score-band-arrow" :class="{ 'is-expanded': expandedBands.has(`ad:${selectedQuestion.question_id}:${groupIndex}`) }" aria-hidden="true">▶</span>
-                          <strong v-if="group.blank">未作答或无法辨认</strong>
+                          <strong v-if="group.blank">未作答或全部作废</strong>
                           <strong v-else><QuestionHtmlBlock :text="group.answer" inline typeset-text /></strong>
                           <span class="class-analysis__score-band-count">{{ group.student_ids.length }} 人 · {{ answerGroupShare(selectedQuestion, group) }}%</span>
                           <span class="class-analysis__score-band-track" aria-hidden="true"><i :style="{ width: `${answerGroupShare(selectedQuestion, group)}%` }"></i></span>
                           <span
-                            v-if="group.matches_answer || group.merged_by_ai || group.variants?.length"
+                            v-if="group.reference_hint || group.matches_answer || group.merged_by_ai || group.variants?.length"
                             class="class-analysis__dist-tags"
                           >
+                            <span v-if="group.reference_hint" class="class-analysis__dist-variants">
+                              {{ FILL_QUESTION_TYPES.has(selectedQuestion.question_type ?? '') ? '参考提示' : '参考诱因' }} · {{ group.reference_hint }}
+                            </span>
                             <span v-if="group.matches_answer" class="class-analysis__dist-tag">与参考答案写法相同</span>
-                            <span v-if="group.merged_by_ai" class="class-analysis__dist-tag" data-testid="dist-merged">AI 合并同义写法</span>
+                            <span v-if="group.merged_by_ai" class="class-analysis__dist-tag" data-testid="dist-merged">历史同义写法</span>
                             <span v-if="group.variants?.length" class="class-analysis__dist-variants">含 {{ group.variants.map(variant => `${variant.answer}（${variant.count}）`).join('、') }}</span>
                           </span>
                         </button>
@@ -1271,8 +1199,9 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     </div>
                     <span v-if="!selectedQuestion.records.length" class="class-analysis__note">无人失分</span>
                   </section>
-                  <section class="class-analysis__outcome-section" aria-label="错因">
-                    <h3>错因</h3>
+                  <section v-if="selectedQuestion.causeSections.length || !selectedQuestion.answer_distribution"
+                    class="class-analysis__outcome-section" aria-label="错因">
+                    <h3>{{ selectedQuestion.summary_local ? '步骤与失误机制' : '单题讲评' }}</h3>
                     <details v-for="section in selectedQuestion.causeSections" :key="section.kind" class="class-analysis__cause-category" :data-kind="section.kind" :open="section.kind === 'error' || section.kind === 'legacy'">
                       <summary>{{ section.label }}<span v-if="section.count !== null"> · {{ section.count }} 人</span><span v-if="section.categoryText" class="class-analysis__cause-categories">（{{ section.count !== null && section.sharedCategory ? section.sharedCategory : section.categoryText }}）</span></summary>
                       <TransitionGroup name="fx-disclosure" tag="ol" class="class-analysis__causes class-analysis__cause-list">
@@ -1296,14 +1225,6 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                             </span>
                             <b>{{ cause.count }} 人</b>
                           </component>
-                          <AppIconButton
-                            v-if="canEditPattern(cause)"
-                            class="class-analysis__cause-confirm"
-                            data-testid="cause-edit"
-                            label="修改错因"
-                            size="compact"
-                            @click="openPatternEdit(selectedQuestion, cause)"
-                          ><Pencil :size="14" aria-hidden="true" /></AppIconButton>
                           <div v-if="activeCause === cause && activeCauseStudents.length" class="class-analysis__score-list class-analysis__cause-roster" role="group" aria-label="该错因的学生">
                             <button v-for="student in activeCauseStudents" :key="student.student_id" type="button" class="class-analysis__score-chip"
                               :aria-pressed="student.student_id === causeStudent?.student_id" @click="selectCauseStudent(student.student_id)">
@@ -1359,24 +1280,4 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
       </template>
     </section>
 
-  <AppDialog :open="patternEdit !== null" :dismissible="!patternEditLoading" :title="patternEdit ? `${patternEdit.questionId} · 修改错法` : '修改错法'" class="class-analysis__preview" data-testid="cause-edit-dialog" @update:open="(value: boolean) => { if (!value) patternEdit = null }">
-        <template v-if="patternEdit">
-          <p class="class-analysis__note">修改名称后，同题考试会沿用新名称。</p>
-          <label class="class-analysis__field">
-            <span>错法名称</span>
-            <input v-model="patternEdit.newReason" class="class-analysis__input app-input" data-testid="cause-edit-reason" maxlength="40" :disabled="patternEditLoading" />
-          </label>
-          <label class="class-analysis__field">
-            <span>错误大类</span>
-            <TSelect v-select-input class="app-select" v-model="patternEdit.category" aria-label="错误大类" data-testid="cause-edit-category" :disabled="patternEditLoading" :options="(KIND_CATEGORIES[patternEdit.kind] ?? []).map(category => ({ value: category, label: category }))" />
-          </label>
-          <p v-if="patternEditError" class="class-analysis__error app-notice" role="alert">{{ patternEditError }}</p>
-        </template>
-        <template v-if="patternEdit" #footer>
-            <AppButton type="button" :disabled="patternEditLoading" variant="ghost" size="small" @click="patternEdit = null">取消</AppButton>
-            <AppButton variant="primary" :loading="patternEditLoading" loading-label="正在保存" :disabled="!patternEdit.newReason.trim()" data-testid="cause-edit-submit" @click="savePatternEdit">
-              保存修改
-            </AppButton>
-        </template>
-  </AppDialog>
 </template>

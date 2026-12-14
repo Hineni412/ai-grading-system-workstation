@@ -1302,7 +1302,7 @@ def _normalize_teacher_steps(
         source = "none" if awarded == maximum else "ai" if ai_score is not None and ai_score < maximum else "teacher"
         record["deduction_source"] = source
         if source == "ai":
-            for field in ("reason", "missing_or_error", "student_evidence"):
+            for field in ("reason", "missing_or_error", "student_evidence", "mechanism"):
                 if ai.get(field) is not None:
                     record[field] = ai[field]
         elif source == "teacher":
@@ -1706,6 +1706,8 @@ def _detail_metadata_for_qid(raw_json: dict[str, Any], question_id: str) -> dict
         for key in (
             "question_id",
             "presentation_deduction",
+            "presentation_deduction_pending_review",
+            "equation_check",
             "final_answer_simplification",
             "need_review",
             "needs_human_review",

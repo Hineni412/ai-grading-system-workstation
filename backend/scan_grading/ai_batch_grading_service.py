@@ -19,6 +19,11 @@ from backend.scan_grading.ai_grader import (
 from backend.scan_grading.answer_normalizer import SCORE_BAIT_REVIEW_REASON, grading_item_bait_status
 from backend.scan_grading.answer_key_utils import answer_forms_for_question, answer_material_without_scores
 from backend.domain_models import ExamPaperGroup, GradingResult, QuestionGradingDetail
+from backend.equation_policy import part_policy
+from backend.scan_grading.equation_checks import (
+    CHECK_INSTRUCTIONS, EQUATION_INSTRUCTIONS, EXAMPLE_CHECK, PLAN_INSTRUCTIONS, assess_writing,
+    VERIFICATION_INSTRUCTIONS, plan_conflicts, policies_for, uses_checks, uses_verification,
+)
 from backend.grading_workflow import NON_SUBJECTIVE_GRADING_TYPES
 from backend.scan_grading.grading_completeness import audit_grading_details, details_require_review
 from backend.scan_grading.objective_batch_recognition_service import (
@@ -43,6 +48,7 @@ from backend.scan_grading.solution_answer_guard import (
     response_mode_requires_process,
     rubric_question_meta,
     rubric_response_mode,
+    rubric_scoring_unit_steps,
     uncertain_step_ids,
     validate_step_assessments,
 )
@@ -808,9 +814,7 @@ def grade_major_question_batch(
         None,
     )
 
-    response_format = major_response_format(with_causes=any(
-        (question_tag_context or {}).get(qid, {}).get("standard_causes")
-        for qid in (spec.detail_question_ids or [spec.question_id])))
+    response_format = major_response_format(with_equations=uses_checks(spec), with_verification=uses_verification(spec))
 
     def _call_model(prompt_text: str) -> dict[str, Any]:
         if should_pause is not None and should_pause():
@@ -992,13 +996,9 @@ def build_ai_major_prompt(
     }
     
     target_qids_note = "该学生实际需要评分的小问以 BATCH_MANIFEST_JSON 中 target_detail_question_ids 为准。"
-    with_causes = any(row.get("standard_causes") for row in payload["question_tags"].values())
-    if with_causes:
-        target_qids_note += (
-            "先按细则独立评分。question_tags 中 standard_causes 只用于失分后的归类，不是评分要求。"
-            "独立失分步骤的笔迹明确符合本小问某条定义、适用步骤和排除条件时，在 step_assessments "
-            "的 standard_cause_id 填该项 id。多个原因、没有匹配、沿用前错、无明确证据或其余步骤填 null。"
-            "仍要写本步具体笔迹和缺漏，不得用编号、通用名称代替证据。")
+    from backend.scan_grading.scoring_prompt_rules import MECHANISM_RULE
+
+    target_qids_note += MECHANISM_RULE
     static_prompt = "\n".join([
         "【批改任务说明】",
         image_instruction,
@@ -1084,8 +1084,18 @@ def build_ai_major_prompt(
         "alternative_solution_summary": None,
         "candidate_scores": [],
     }
-    if with_causes:
-        example_detail["step_assessments"][0]["standard_cause_id"] = None
+    example_detail["step_assessments"][0]["mechanism"] = None
+    instructions = MAJOR_GRADING_RULES
+    if policies_for(spec):
+        instructions += EQUATION_INSTRUCTIONS
+        if any(p.get("requires_plan_enumeration") for p in spec.rubric.get("parts") or []):
+            instructions += PLAN_INSTRUCTIONS
+    if uses_checks(spec):
+        instructions += CHECK_INSTRUCTIONS
+        example_detail["equation_check"] = dict(EXAMPLE_CHECK)
+        if uses_verification(spec):
+            instructions += VERIFICATION_INSTRUCTIONS
+            example_detail["equation_check"].update(verification="not_applicable", verification_evidence="")
     schema = {
         "question_id": spec.question_id,
         "items": [{"paper_key": "示例答卷", "student_id": 1, "grading_details": [example_detail]}],
@@ -1101,7 +1111,7 @@ def build_ai_major_prompt(
         _stable_json(manifest)
     ])
 
-    return MAJOR_GRADING_RULES, static_prompt, dynamic_prompt
+    return instructions, static_prompt, dynamic_prompt
 
 
 def validate_ai_major_response(
@@ -1114,7 +1124,6 @@ def validate_ai_major_response(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     expected = {str(item.get("paper_key")): item for item in manifest.get("items", [])}
     all_detail_qids = list(spec.detail_question_ids or [spec.question_id])
-    all_allowed_qids = set(all_detail_qids)
     all_allowed_normalized_qids = {
         normalize_sub_question_id(qid)
         for qid in all_detail_qids
@@ -1399,15 +1408,14 @@ def _detail_from_ai_item(
             observed_answer=observed_answer,
         )
         if normalized_assessments is not None:
-            from backend.cause_catalog import retain_step_selections
+            from backend.error_causes import retain_mechanisms
 
-            retain_step_selections(
-                normalized_assessments, detail.get("step_assessments") or [],
-                (question_tag_context or {}).get(qid, {}).get("standard_causes", []))
+            retain_mechanisms(normalized_assessments, detail.get("step_assessments") or [])
             _convert_step_evidence_boxes(normalized_assessments, manifest or {})
             detail["step_assessments"] = normalized_assessments
         elif step_assessments_error:
             return None, "score_contract_error:step_assessments", None
+    policy = part_policy(spec.rubric, qid) if spec else None
     presentation_deduction = 0
     format_issue = None
     if (
@@ -1420,6 +1428,10 @@ def _detail_from_ai_item(
             answer_forms=answer_forms_for_question(spec.answer_key, qid),
             assessments=normalized_assessments, observed_answer=observed_answer, score=score,
         )
+        if (format_issue == "missing_braces" and policy and not policy["require_calculation"]
+                and policy["kind"] != "system"):
+            # 非专门解方程组且免写求解过程时，允许直接写“解得”和各变量的值。
+            format_issue = None
         if format_issue == "ordered_pair":
             error_category = error_category or "表达不规范"
             error_summary = error_summary or "方程组的解写成有序数对"
@@ -1474,6 +1486,24 @@ def _detail_from_ai_item(
             note = "最终答案数值等价但未完成化简，扣1分。"
             error_category = error_category or "答案未化简"
         deduction_reason = "；".join(filter(None, (str(deduction_reason or "").strip(), note)))
+    if (policy and not (blank_or_no_work or smudge_conflict or prompt_injection_seen)
+            and answer_only_correct_flag(detail.get("answer_only_correct")) is not True):
+        if policy["kind"] == "plans" and normalized_assessments:
+            scoring_conflicts.extend(plan_conflicts(spec.rubric, qid, normalized_assessments))
+        amount, reasons, concerns = assess_writing(
+            policy, detail, score, rubric_steps=rubric_scoring_unit_steps(spec.rubric, qid),
+        )
+        if amount:
+            score -= amount
+            detail["presentation_deduction"] = presentation_deduction + amount
+            category = "专项" if policy.get("require_verification") else "书写"
+            note = f"{'、'.join(reasons)}，{category}扣{amount}分"
+            deduction_reason = "；".join(filter(None, (str(deduction_reason or "").strip(), note)))
+            error_category = error_category or "表达不规范"
+            error_summary = error_summary or "、".join(reasons)
+        if concerns:
+            detail["presentation_deduction_pending_review"] = True
+            scoring_conflicts.extend(concerns)
     if scoring_conflicts:
         needs_review = True
         detail["scoring_conflicts"] = list(dict.fromkeys(scoring_conflicts))
@@ -1515,6 +1545,8 @@ def _detail_from_ai_item(
             f"{deduction_reason}；{alternative_note}" if deduction_reason else alternative_note
         )
     detail_metadata = _subjective_detail_metadata(detail, qid, observed_answer)
+    if policy and isinstance(detail.get("equation_check"), dict) and "deduction" in detail["equation_check"]:
+        detail_metadata["equation_check"] = detail["equation_check"]
     has_work = not (blank_or_no_work or prompt_injection_seen or _truthy(detail.get("answer_discarded_by_smudge")))
     if has_work:
         answer_box = evidence_box_on_page(detail.get("answer_evidence_box"), manifest or {})
@@ -1529,7 +1561,7 @@ def _detail_from_ai_item(
     if not has_work or clear_errors or detail_metadata["needs_human_review"]:
         for step in detail_metadata["step_assessments"]:
             if isinstance(step, dict):
-                step.pop("standard_cause_id", None)
+                step.pop("mechanism", None)
     return (
         QuestionGradingDetail(
             question_id=qid,

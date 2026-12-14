@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from question_bank.essay_tasks import PARENT
 from question_bank.services.standard_difficulty import feature_raw, formula_score
+from question_bank.solution_evidence.plan_scoring import fit_plan_steps
 
-from .integer_budget import OBJECTIVE_GROUPS, Share, apportion, split_points
+from .integer_budget import OBJECTIVE_GROUPS, Share, apportion, goal_scores, plan_point_scores
 from .score_policy import MAX_QUESTION_SCORE, _normalize_type
 
 
@@ -63,17 +63,11 @@ def _part_work(question: dict, profile: Workload) -> list[Share]:
             weight = 4 + (level >= 4) + (level >= 6) + (level >= 8)
             weight += int(application or kind == "proof" or category == "证明与说理")
             weight += int(len(assigned) > 1 or f.get("cases") == 2)
-        rows.append(Share(weight, len(part["steps"]), MAX_QUESTION_SCORE, routine))
+        minimum = len(part["steps"])
+        if part.get("requires_plan_enumeration"):
+            minimum = min(minimum, 2)
+        rows.append(Share(weight, minimum, MAX_QUESTION_SCORE, routine))
     return rows
-
-
-def _step_weight(point: dict) -> int:
-    goal = point["goal"].strip()
-    if re.search("建模|列出.*方程|建立.*关系|消元|代入求|分类讨论|论证|证明|比较.*方案|最优", goal):
-        return 3
-    if re.search("^(?:设未知数|设变量|作答|写出答句|写出结论|写出结果|补写单位|规范书写)", goal):
-        return 1
-    return 2
 
 
 def _question_weight(rows: list[Share]) -> float:
@@ -120,6 +114,11 @@ def _paper_scores(plans: list[dict], work: list[list[Share]]) -> list[list[int]]
     original = sum(q["fixed_score"] or 0 for q in plans)
     if not math.isfinite(original):
         raise ValueError("请核对原卷总分。")
+    if complete and any(point["fixed_score"] is not None and len(part["points"]) > 1
+                        for q in plans for part in q["parts"] for point in part["points"]):
+        # 有原卷逐步分且全卷标分齐全时，整卷缩放会破坏已校验的步骤分。
+        return [_part_scores(plan, rows, _fixed(plan["fixed_score"], sum(row.minimum for row in rows)))
+                for plan, rows in zip(plans, work, strict=True)]
     keep_totals = complete and original == 100 and all(float(q["fixed_score"]).is_integer() for q in plans)
     # A question with repeated equal exercises participates as a group of
     # those exercises, even if the source was parsed as one parent.
@@ -175,15 +174,18 @@ def integer_exam_steps(questions: list[dict], plans: list[dict],
     work = [_part_work(q, profiles.get(q["question_id"], Workload())) for q in questions]
     budgets = _paper_scores(plans, work)
     proposal = []
-    for plan, scores in zip(plans, budgets, strict=True):
+    for rubric, plan, scores in zip(questions, plans, budgets, strict=True):
         question = []
-        for part, score in zip(plan["parts"], scores, strict=True):
+        for source, part, score in zip(rubric["parts"], plan["parts"], scores, strict=True):
             points = part["points"]
             marks = [p["fixed_score"] for p in points]
             if all(m is not None for m in marks):
                 steps = apportion([Share(m, 1) for m in marks], score, ordered=True)
             else:
-                steps = split_points([_step_weight(p) for p in points], score, [1] * len(points))
+                fitted = fit_plan_steps(source, score)
+                steps = plan_point_scores({**source, "steps": fitted}, score) or goal_scores(
+                    [s.get("core_goal", "") for s in fitted], score,
+                )
             question.append(steps)
         proposal.append(question)
     return proposal

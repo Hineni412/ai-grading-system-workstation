@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+from backend.equation_policy import enumeration_roles, point_role
 
 from .score_policy import OBJECTIVE_TYPES
 
@@ -135,6 +138,39 @@ def apportion(rows: Sequence[Share], total: int, *, ordered: bool = False) -> li
         return apportion([Share(r.weight, r.minimum, r.maximum,
                                 "" if r.group.startswith("routine/") else r.group) for r in rows], total)
     raise ValueError("同类客观题等分、原卷分值顺序和整数总分无法同时满足，请在本场赋分核对。")
+
+
+def plan_point_scores(part: dict, total: float) -> list[int] | None:
+    """每种方案同分，其余分值按建模、完整性、比较和结果的相对权重分配。"""
+    if not part.get("requires_plan_enumeration"):
+        return None
+    roles = enumeration_roles(part)
+    if not roles or not float(total).is_integer() or total < len(roles):
+        return None
+    if len(roles) == total:
+        return [1] * len(roles)
+    weights = {"model": 2, "complete": 2, "compare": 2, "result": 1}
+    others = [role for role in roles if role != "option"]
+    if not others:
+        return None
+    other = split_points([weights[r] for r in others], int(total) - roles.count("option"), [1] * len(others))
+    scores = dict(zip(others, other, strict=True), option=1)
+    return [scores[role] for role in roles]
+
+
+def goal_scores(goals: Sequence[str], total: int) -> list[int]:
+    """同一组待求量或平行分支先尝试等分，余分由建模和关键推理吸收。"""
+    roles = [point_role(goal) for goal in goals]
+    light = {"verify", "judgment", "result"}
+    weights = {"model": 4, "reason": 3, "branch": 3, "value": 2}
+    rows = []
+    for goal, role in zip(goals, roles, strict=True):
+        minor = role in light or re.match(r"设未知数|设变量|作答|写出答句|补写单位|规范书写", goal.strip())
+        group = role if role in {"value", "branch"} else ""
+        rows.append(Share(1 if minor else weights.get(role, 2), 1, 1 if minor else total, group))
+    if all(row.maximum == 1 for row in rows):
+        return split_points([1] * len(rows), total, [1] * len(rows))
+    return apportion(rows, total)
 
 
 def split_points(weights: list[float], total: int, floors: list[int]) -> list[int]:

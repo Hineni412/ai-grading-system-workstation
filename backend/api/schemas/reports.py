@@ -90,7 +90,7 @@ class AnalysisPreflightResponse(BaseModel):
     call_count: int = Field(ge=0)
     estimated_total_tokens: int = Field(ge=0, description="文本输入和输出上限的粗估，不含服务商另计的图片用量")
     cache_hits: int = Field(ge=0)
-    cause_call_count: int = Field(default=0, ge=0, description="前置错因整理预计新增调用次数；失败题不自动重发")
+    cause_call_count: int = Field(default=0, ge=0, description="兼容旧客户端，独立导出为零")
     cause_total_questions: int = Field(default=0, ge=0, description="本场需要错因整理的失分题总数")
     cause_estimated_tokens: int = Field(default=0, ge=0)
 
@@ -112,48 +112,14 @@ class ClassAnalysisResponse(BaseModel):
     cause_analysis: dict[str, Any] | None = None
 
 
-class CausePatternEditRequest(BaseModel):
-    """教师可选地修改一条错法的名称或大类。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    question_id: str = Field(min_length=1, max_length=40)
-    kind: str = Field(min_length=1, max_length=30)
-    reason: str = Field(min_length=1, max_length=80)
-    new_reason: str = Field(min_length=1, max_length=40)
-    category: str | None = Field(default=None, max_length=20)
-    operation_token: str | None = Field(default=None, max_length=80)
-
-
-class CausePatternEditResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    ok: bool
-
-
 class ReportPipelineThemesStatus(BaseModel):
-    """错法主题归类预估（AI 整理管线的一部分）。"""
+    """兼容旧客户端，三个值固定为零。"""
 
     model_config = ConfigDict(extra="forbid")
 
     pending_patterns: int = Field(ge=0)
     call_count: int = Field(ge=0)
     estimated_tokens: int = Field(ge=0)
-
-
-class CauseThemeSetRequest(BaseModel):
-    """教师把一条错法改到指定主题（错因分析页，非必经步骤）。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    reason: str = Field(min_length=1, max_length=80)
-    theme: str = Field(min_length=1, max_length=20)
-
-
-class CauseThemeSetResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    ok: bool
 
 
 class ClassAnalysisSettingsRequest(BaseModel):

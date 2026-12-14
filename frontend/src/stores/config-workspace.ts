@@ -47,11 +47,11 @@ export function duplicateReanalysisNote(ids: string[], attempts: number): string
   return ids.length ? `已确认同题但旧评分资料不可复用，共 ${ids.length} 题（${ids.join('、')}）。这些题将按本卷材料分析，最多 ${ids.length * attempts} 次请求，计入本次首次分析上限。` : ''
 }
 
-export const examScoreNote = '默认在本机配满 100 分，整题、小问和步骤都用整数。原卷标分完整时按比例分配，其余按已标分值和作答任务分配。'
+export const examScoreNote = '默认在本机配满 100 分，整题、小问和步骤都用整数。各题标分完整且含有效步骤分时保留原卷总分和步骤分，其余按卷面分值和作答任务分配。'
 
 export function exampleReviewNote(plan: ExamAnalysisPreview): string {
   const limit = plan.example_review_request_limit
-  return limit ? `无参考答案的解答题会自动附上匹配的题库范例和解答，合批比对，最多增加 ${limit} 次请求。没有范例就跳过，比对失败沿用首轮结果，不重试。` : ''
+  return limit ? `未逐步标分的新解答题（含随卷答案）会自动匹配题库范例合批比对，最多增加 ${limit} 次请求。没有范例就跳过，比对失败沿用首轮结果，不重试。` : ''
 }
 
 export function originalScoreOption(request: ConfigGenerationRequest) {
@@ -362,6 +362,7 @@ const editableIssueFields = new Set([
   'required_elements',
   'deduction_rules',
   'part_deduction_rules',
+  'equation_policy',
   'final_answer_rule',
 ])
 

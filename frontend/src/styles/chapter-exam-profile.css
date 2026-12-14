@@ -1,408 +1,360 @@
-/* 章节考情报告页：期中＝主题色、期末＝暖琥珀；难度档用同色系的浅→深连续色（与琥珀明显区分）。
-   掌握度薄弱仍沿用危险色含义。报告按可用宽度并列，头部和小节索引保持固定。 */
-
-.chapter-exam,
-.cep-tv-dialog {
-  --cep-midterm: var(--color-accent);
-  --cep-final: var(--color-warning);
-  --cep-tier-basic: var(--color-chart-soft);
-  --cep-tier-mid: var(--color-chart-medium);
-  --cep-tier-hard: var(--color-chart-strong);
+/* 章节考情的图表和选择状态只在本页使用，题面和试卷篮沿用题库样式。 */
+.chapter-exam, .cep-tv-dialog {
+  --cep-midterm: #536ce7;
+  --cep-final: #15a895;
+  --cep-tier-basic: #d7dfff;
+  --cep-tier-mid: #7085df;
+  --cep-tier-hard: #364fae;
 }
 
-.chapter-exam.qb-browse-pane {
-  container-type: inline-size;
+.chapter-exam {
+  --ce-ink: #1d2a46;
+  --ce-blue: #3956cd;
+  --ce-green: #087b70;
+  --ce-muted: var(--color-text-muted);
+  --ce-soft: #f5f7fc;
+  --ce-tint: #eef3ff;
+  --ce-line: var(--color-border-subtle);
+  --ce-gap: 12px;
+  --ce-pad: 15px;
+  --ce-row: 38px;
   flex: 1;
-  height: 100%;
-  min-height: 0;
-}
-
-.chapter-exam .cep-head {
-  flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-/* 章节页签：与小节索引同族、大一号，读作章→节两级。 */
-.chapter-exam .cep-chapters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  container-type: inline-size;
+  min-height: 0;
   min-width: 0;
-}
-
-.chapter-exam .cep-chapter-tab .app-button__label {
-  gap: var(--space-2);
-}
-
-.chapter-exam .cep-chapter-tab small {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
+  color: var(--ce-ink);
+  font-size: var(--font-size-dense);
   font-variant-numeric: tabular-nums;
 }
 
-.chapter-exam .cep-chapter-tab.is-selected small {
-  color: inherit;
-}
-
-.chapter-exam .cep-head .knowledge-overview-scope-bar {
-  padding: 0;
-  gap: var(--space-2);
-  font-size: var(--font-size-caption);
-}
-
-.chapter-exam .cep-head .knowledge-overview-scope-bar > span {
-  padding-inline: 0;
-}
-
-/* 小节索引和学情范围共用一行，固定在报告滚动区上方。 */
-.chapter-exam .cep-context {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-4);
-  justify-content: space-between;
-}
-
-.chapter-exam .cep-scope {
-  min-width: 0;
-}
-
-.chapter-exam .cep-index {
-  display: flex;
-  gap: var(--space-1);
-  align-items: center;
-  max-width: 100%;
-  padding: 2px;
-  overflow-x: auto;
-}
-
-.chapter-exam .cep-index-chip {
-  flex: none;
-}
-
-.chapter-exam .cep-index-chip:disabled {
-  color: var(--color-text-muted);
-  cursor: default;
-  opacity: 0.55;
-}
-
-.chapter-exam .cep-scroll {
+.ce-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-right: 3px;
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: var(--space-2) var(--space-3) var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
 }
-
-.chapter-exam .cep-scroll [data-cep-block] {
-  scroll-margin-top: 6px;
-}
-
-.chapter-exam .cep-scroll p {
-  margin: 0;
-}
-
-.chapter-exam .cep-section-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.chapter-exam .cep-section-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-3);
-}
-
-/* 样本与统计口径随标题显示。 */
-.chapter-exam .cep-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-panel);
+.ce-home { display: grid; gap: var(--ce-gap); margin-bottom: var(--ce-gap); grid-template-columns: minmax(0,1fr); }
+.ce-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.08fr); gap: var(--ce-gap); }
+.ce-panel {
   min-width: 0;
   background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: 11px;
+  padding: 12px var(--ce-pad);
 }
-
-.chapter-exam .cep-card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1) var(--space-3);
-}
-
-.chapter-exam .cep-card-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.chapter-exam .cep-card-title .app-help-tooltip {
-  --app-control-height: var(--space-6);
-}
-
-.chapter-exam .cep-block-title {
-  margin: 0;
-  font-size: var(--font-size-dense);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
-  line-height: var(--line-height-tight);
-}
-
-.chapter-exam .cep-card-sub {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-}
-
-.chapter-exam .cep-subchart {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding-top: var(--space-1);
-  border-top: 1px solid var(--color-border-subtle);
-}
-
-.chapter-exam .cep-subchart-title {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-  font-size: var(--font-size-dense);
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-primary);
-  line-height: var(--line-height-tight);
-}
-
-.chapter-exam .cep-subchart-title small {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-regular);
-}
-
-.chapter-exam .cep-info {
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-control);
-  background: var(--color-bg-subtle);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-}
-
-/* 图例条：阶段圆点与难度档色块与图形标记同源。 */
-.chapter-exam .cep-legend {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-}
-
-.chapter-exam .cep-legend > span {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.chapter-exam .cep-legend i {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-}
-
-.chapter-exam .cep-legend i.is-midterm { background: var(--cep-midterm); border-radius: 50%; }
-.chapter-exam .cep-legend i.is-final { background: var(--cep-final); border-radius: 50%; }
-.chapter-exam .cep-legend i.is-basic { background: var(--cep-tier-basic); }
-.chapter-exam .cep-legend i.is-mid { background: var(--cep-tier-mid); }
-.chapter-exam .cep-legend i.is-hard { background: var(--cep-tier-hard); }
-
-.chapter-exam .cep-legend__tail {
-  margin-left: auto;
-  color: var(--color-text-muted);
-}
-
-.chapter-exam .cep-coverage {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: baseline;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-dense);
-}
-
-.chapter-exam .cep-coverage b {
-  color: var(--color-text-primary);
-}
-
-.chapter-exam .cep-note {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-}
-
-.chapter-exam button.cep-row-link {
-  border: 0;
-  background: transparent;
-  font: inherit;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  text-align: left;
-  line-height: var(--line-height-tight);
-}
-
-.chapter-exam button.cep-row-link:hover {
-  color: var(--color-accent);
-}
-
-.chapter-exam .cep-row-static {
-  padding-inline: var(--space-2);
-  text-align: left;
-  color: var(--color-text-muted);
-}
-
-.chapter-exam button.cep-inline-link {
-  border: 0;
-  background: transparent;
+/* 仅清除图表单元格和文字链接的通用按钮边框与最小高度，保留项目按钮本身的样式。 */
+button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
+  .ce-ribbon nav > button, .ce-foot > button, .ce-labels > button,
+  .ce-numbers > button, .ce-segments > button, .ce-insights > button,
+  .ce-jump > button, .ce-rates > button, .ce-catalog button) {
+  min-height: 0;
   padding: 0;
-  font: inherit;
-  color: var(--color-accent);
-  cursor: pointer;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
 }
-
-.chapter-exam button.cep-inline-link:hover:not(:disabled) {
-  text-decoration: underline;
+.chapter-exam :is(button, select):enabled, .ce-catalog button, .ce-guide summary { cursor: pointer; }
+.chapter-exam button:disabled { cursor: default; }
+.chapter-exam :is(.midterm,.basic) { --key: var(--cep-midterm); color: var(--ce-blue); }
+.chapter-exam .final { --key: var(--cep-final); color: var(--ce-green); }
+.chapter-exam .basic { --key: var(--cep-tier-basic); }
+.chapter-exam .mid { --key: var(--cep-tier-mid); }
+.chapter-exam .hard { --key: var(--cep-tier-hard); }
+.ce-spacer { flex: 1; }
+.ce-toolbar, .ce-head, .ce-foot, .ce-legend, .ce-legend > span, .ce-link, .ce-head h2,
+.ce-jump, .ce-weak, .ce-card-name, .ce-source, .ce-card-actions, .ce-prep, .ce-evidence, .ce-rates,
+.ce-skill-note, .ce-mix, .ce-insights, .ce-foot > span, .ce-insights button, .ce-numbers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-
-.chapter-exam button.cep-inline-link:disabled {
+.ce-toolbar {
+  gap: 14px;
+  color: var(--ce-muted);
+  min-height: 34px;
+  padding: 0 3px 9px;
+  font-size: var(--font-size-caption);
+  flex-wrap: wrap;
+}
+.ce-toolbar > strong { font-size: 15px; color: var(--ce-ink); }
+.ce-legend { gap: 12px; }
+.ce-legend > span { gap: 5px; white-space: nowrap; }
+.ce-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: var(--key); }
+.ce-legend i:is(.midterm,.final) { border-radius: 50%; }
+.ce-toolbar > .ce-legend { border-inline: 1px solid var(--color-border-default); padding-inline: 14px; }
+.chapter-exam .ce-link { color: var(--ce-blue); gap: 4px; font-weight: 500; font-size: 13px; white-space: nowrap; }
+.chapter-exam .ce-link:hover { color: var(--color-accent-active); text-decoration: underline; text-underline-offset: 3px; }
+.ce-toolbar .ce-map-link, .ce-toolbar .ce-library-link, .ce-prep {
+  border-radius: 7px;
+  padding: 4px 9px;
+  background: var(--color-bg-surface);
+  border: 1px solid #d5dcf3;
+  min-height: 28px;
+  font-weight: 600;
+}
+.ce-toolbar .ce-map-link:hover, .ce-toolbar .ce-library-link:hover, .ce-prep:hover { background: var(--ce-tint); text-decoration: none; }
+.ce-scope { max-width: 100%; }
+.ce-scope .knowledge-overview-scope-bar { background: none; gap: 5px; padding: 0; border: 0; justify-content: end; }
+.ce-scope .knowledge-overview-scope-bar > strong, .ce-scope .knowledge-overview-scope-bar > span:first-of-type,
+.ce-scope .overview-scope-definition { display: none; }
+.ce-scope [role="status"] { font-size: 13px; }
+.ce-head { justify-content: space-between; flex-wrap: wrap; min-height: 30px; }
+.ce-head > h2 {
+  margin: 0;
+  font-size: var(--font-size-h3);
+  color: var(--ce-ink);
+  font-weight: 650;
+  line-height: 1.4;
+  gap: 7px;
+}
+.ce-head h2 svg { color: var(--ce-blue); }
+.ce-head small, .ce-row small, .ce-source small { font-size: var(--font-size-caption); color: var(--ce-muted); font-weight: 400; }
+.ce-tag { background: var(--ce-tint); font-size: 13px; color: var(--ce-blue); border-radius: 6px; padding: 3px 7px; }
+.chapter-exam .app-segmented { padding: 2px; gap: 1px; }
+.chapter-exam .app-segmented > * { display: flex; align-items: center; gap: 4px; min-height: 23px; padding: 0 9px; font-size: 13px; }
+.chapter-exam .app-segmented > :is([aria-pressed=true],[aria-checked=true]) {
+  color: var(--ce-blue);
+  box-shadow: 0 1px 3px #23326118;
+  font-weight: 600;
+}
+.ce-foot, .ce-skill-note { font-size: 13px; color: var(--ce-muted); justify-content: space-between; flex-wrap: wrap; }
+.ce-foot { margin-top: 7px; padding-top: 8px; border-top: 1px solid var(--ce-line); }
+.ce-foot button:hover, .ce-labels button:hover, .ce-labels [aria-pressed=true] { color: var(--ce-blue); }
+.ce-blank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 128px;
+  text-align: center;
   color: var(--color-text-muted);
-  cursor: default;
 }
-
-/* 并列的图表共用网格行高，图例在卡片底部对齐。 */
-.chapter-exam .cep-ov-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
+.ce-ribbon {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  padding: 8px 10px 8px var(--ce-pad);
 }
-
-.chapter-exam .cep-ov-grid .cep-legend {
-  margin-block-start: auto;
-}
-
-.chapter-exam .cep-ov-grid > :last-child {
-  grid-column: 1 / -1;
-}
-
-.chapter-exam .cep-section-block > .cep-card {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-1) var(--space-4);
-  align-items: start;
-}
-
-.chapter-exam .cep-section-block > .cep-card > .cep-card-head {
-  grid-column: 1 / -1;
-}
-
-.chapter-exam .cep-section-block .cep-subchart {
-  min-width: 0;
-}
-
-@container (max-width: 1000px) {
-  .chapter-exam .cep-ov-grid,
-  .chapter-exam .cep-section-block > .cep-card {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.chapter-exam .cep-skill-title {
-  font-weight: var(--font-weight-medium);
-}
-
-.chapter-exam .cep-skill-definition {
-  display: inline;
-  margin-left: 4px;
-}
-
-.chapter-exam .cep-skill-definition summary {
-  display: inline;
-  cursor: pointer;
-  list-style: none;
-  color: var(--color-accent);
-  font-size: var(--font-size-caption);
-}
-
-.chapter-exam .cep-skill-definition summary::before {
-  content: '定义 ▸';
-}
-
-.chapter-exam .cep-skill-definition[open] summary::before {
-  content: '定义 ▾';
-}
-
-.chapter-exam .cep-skill-definition p {
-  margin: 3px 0 0;
+.ce-ribbon label { align-self: center; display: grid; gap: 5px; font-size: 15px; font-weight: 600; }
+.ce-ribbon select, .ce-jump select, .ce-filters :is(input,select) {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 3px 6px;
+  min-height: 28px;
+  border-radius: 6px;
   color: var(--color-text-secondary);
-  max-width: 40em;
-  white-space: normal;
 }
-
-.chapter-exam .cep-mastery-bar {
-  display: inline-block;
-  width: 34px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 3px;
-  background: var(--color-bg-subtle);
-  vertical-align: middle;
-  overflow: hidden;
-}
-
-.chapter-exam .cep-mastery-bar i {
-  display: block;
-  height: 100%;
-  background: var(--color-danger);
-}
-
-.chapter-exam .cep-badge-warn {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: var(--radius-tag);
-  background: var(--color-warning-subtle);
-  color: var(--color-warning);
-  font-size: var(--font-size-caption);
-  white-space: nowrap;
-}
-
-/* 典型题按小节内联列出，题卡复用共享样式。 */
-.chapter-exam .cep-typical {
+.ce-ribbon nav { position: relative; flex: 1; display: flex; overflow: auto; gap: 4px; scrollbar-width: thin; }
+.ce-ribbon button {
+  min-width: 0;
+  flex: 1 0 128px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 4px 9px 6px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  justify-content: center;
+  gap: 2px;
+  text-align: left;
 }
-
-.chapter-exam h4.cep-typical-title {
-  margin: 0;
-  font-size: var(--font-size-dense);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
+.ce-ribbon strong { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; margin-bottom: 3px; }
+.ce-ribbon small { font-size: 12px; color: var(--ce-muted); margin-right: 7px; }
+.ce-ribbon button:hover { background: var(--ce-soft); }
+.ce-ribbon button[aria-current=true] { color: var(--ce-blue); background: var(--ce-tint); border-color: #a0b2fc; }
+.ce-pair { width: 100%; display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.2; }
+.ce-pair > i, .ce-weak > i { flex: 1; display: block; background: #ebeff6; height: 7px; border-radius: 5px; }
+.ce-pair > i > i, .ce-weak > i > i { display: block; border-radius: inherit; height: 100%; background: var(--key); }
+.ce-pair b { width: 36px; text-align: right; font-weight: 600; }
+.ce-ribbon .ce-pair { font-size: 12px; }
+.ce-ribbon .ce-pair > i { height: 5px; }
+.ce-focus, .ce-priority, .ce-skill, .ce-card { display: flex; flex-direction: column; }
+.ce-labels { font-size: 13px; color: var(--ce-muted); min-height: 31px; margin-top: 5px; }
+.ce-focus-cols, .ce-rank, .ce-skill-row, .ce-heat-row {
+  display: grid;
+  align-items: center;
+  padding: 0 9px;
+  gap: 10px;
+  text-align: right;
+  width: 100%;
 }
+.ce-focus-cols { grid-template-columns: minmax(0,1fr) minmax(0,1.05fr) 88px; }
+.ce-focus-cols.mixed { grid-template-columns: minmax(0,1fr) minmax(0,1.52fr) 49px; }
+.ce-labels > :first-child { text-align: left; }
+.ce-labels small { font-size: 12px; }
+.ce-focus-cols .ce-link, .ce-skill-row .ce-link { justify-self: end; }
+.ce-row { min-height: var(--ce-row); border-top: 1px solid var(--ce-line); font-size: 14px; }
+.ce-row:hover { background: var(--ce-soft); }
+.ce-row.selected {
+  border-color: transparent;
+  background: var(--ce-tint);
+  box-shadow: inset 3px 0 var(--ce-blue);
+  border-radius: 6px;
+}
+.ce-row.selected + .ce-row { border-top-color: transparent; }
+.ce-select, .ce-name {
+  text-align: left;
+  padding-block: 6px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ce-select b { display: inline-block; min-width: 31px; color: var(--ce-muted); margin-right: 5px; font-size: 13px; font-weight: 500; }
+.ce-row.selected :is(.ce-select,.ce-name,.ce-select b), .ce-select:hover, .ce-name:hover { color: var(--ce-blue); font-weight: 600; }
+.ce-focus-rows { position: relative; flex: 1; max-height: 245px; overflow: auto; scrollbar-width: thin; }
+.ce-focus-cols.ce-row { min-height: 48px; padding-block: 4px; }
+.ce-bars, .ce-zero { display: grid; gap: 3px; }
+.ce-delta { font-size: 14px; font-weight: 600; color: var(--ce-muted); }
+.ce-delta.up { color: var(--ce-green); }
+.ce-delta.down { color: #ac5a2d; }
+.ce-zero { margin-top: 6px; }
+.ce-mix { gap: 4px; line-height: 1.25; font-size: 12px; }
+.ce-mix + .ce-mix { margin-top: 3px; }
+.ce-mix > b { min-width: 31px; font-weight: 500; }
+.ce-rank { grid-template-columns: minmax(0,1fr) 44px 42px minmax(165px,.7fr); }
+.ce-rank > button { display: inline-flex; justify-content: end; align-items: center; gap: 2px; white-space: nowrap; }
+.ce-ranks, .ce-skill-list { position: relative; flex: 1 1 auto; height: calc(var(--ce-row) * 4); overflow-y: auto; scrollbar-width: thin; }
+.ce-weak { gap: 6px; }
+.ce-weak > i > i { background: #90a2ce; }
+.ce-weak b { width: 36px; font-weight: 600; }
+.ce-weak small { min-width: 66px; }
+.ce-row.flagged .ce-weak > i > i, .ce-mark { background: #ea9d40; }
+.ce-row.flagged .ce-weak b, .ce-row .flagged { color: #a65a0c; }
 
-.chapter-exam .cep-head .overview-scope-definition {
-  margin-inline-start: 0;
+.ce-skill-note { margin: 7px 0 0; }
+.ce-skill-row { grid-template-columns: minmax(0,1fr) minmax(145px,.9fr) 52px; }
+.ce-skills { flex: 1; display: flex; flex-direction: column; }
+.ce-skill-list { height: 255px; }
+.ce-mark { border-radius: 50%; width: 7px; height: 7px; display: inline-block; vertical-align: middle; }
+.ce-name { width: 100%; }
+.ce-name svg, .ce-foot svg { display: inline-block; vertical-align: middle; color: var(--ce-blue); }
+.ce-name :is(svg,i,small) { margin-left: 4px; }
+.ce-segments { display: flex; align-items: center; flex: 1; min-width: 0; height: 19px; text-align: center; }
+.ce-segments button {
+  height: 100%;
+  border-inline-end: 1px solid white;
+  border-radius: 2px;
+  padding: 0;
+  min-width: 4px;
+  background: var(--key);
+  color: white;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+}
+.ce-segments button.basic { color: var(--ce-ink); }
+.ce-segments button:first-child { border-radius: 4px 2px 2px 4px; }
+.ce-segments button:last-child { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+.ce-segments button:hover { box-shadow: inset 0 0 0 2px var(--ce-ink); }
+.ce-segments span { color: var(--ce-muted); }
+.ce-mix .ce-segments { height: 16px; }
+.numbered .ce-skill-row { grid-template-columns: minmax(0,.85fr) minmax(260px,1.5fr) 43px; gap: 6px; }
+.numbered .ce-row { min-height: 45px; }
+.ce-numbers { display: grid; gap: 1px; grid-template-columns: repeat(20,minmax(0,1fr)); text-align: center; font-size: 11px; }
+.ce-numbers + .ce-numbers { margin-top: 2px; }
+.ce-numbers i, .ce-numbers button {
+  background: var(--ce-soft);
+  padding: 0;
+  height: 17px;
+  border-radius: 3px;
+  line-height: 1;
+}
+.ce-numbers button { background: color-mix(in srgb, var(--key) calc(var(--power) * 100%), white); color: var(--ce-ink); }
+.ce-numbers button:hover { outline: 1px solid currentColor; }
+.ce-card .ce-head { gap: 5px; }
+.ce-card .ce-head > h2 { margin-right: 5px; }
+.ce-peer { margin-right: auto; }
+.ce-prep { background: var(--ce-tint); border-color: #dce3ff; color: var(--ce-blue); margin-left: 4px; font-size: 13px; gap: 3px; }
+.ce-card-name { justify-content: space-between; gap: 14px; margin-top: 8px; }
+.ce-card-name h3 { font-size: 16px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.ce-source { color: var(--ce-muted); margin-top: 4px; font-size: 13px; gap: 8px; }
+.ce-source > span:first-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ce-source > :is(b,small,span:last-of-type) { flex: none; }
+.ce-source small { margin-left: auto; }
+.ce-card-actions { margin: 8px 0; gap: 7px; flex-wrap: wrap; }
+.ce-card-actions > .ce-link { margin-left: auto; }
+.ce-stem {
+  overflow: auto;
+  scrollbar-width: thin;
+  border-top: 1px solid var(--ce-line);
+  max-height: 300px;
+  padding: 10px 0 3px;
+}
+.ce-stem .qb-question-card { margin: 0; background: transparent; box-shadow: none; border: 0; border-radius: 0; }
+.ce-stem .qb-inline-card__body { padding: 0; }
+.ce-rates, .ce-evidence { background: var(--ce-soft); border-radius: 7px; gap: 12px; padding: 9px; margin-top: 10px; flex-wrap: wrap; font-size: 13px; color: var(--ce-muted); }
+.ce-rates { justify-content: space-between; gap: 6px; }
+.ce-rates button, .ce-evidence span { white-space: nowrap; }
+.ce-rates button:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ce-rates b { font-size: 16px; margin-inline: 3px; }
+.ce-evidence span:last-child { margin-left: auto; }
+.ce-jump button { color: var(--ce-blue); border: 1px solid var(--ce-line); border-radius: 6px; display: grid; place-items: center; height: 28px; width: 28px; background: white; }
+.ce-jump button:disabled { opacity: .4; }
+.ce-jump select { font-size: 14px; max-width: 310px; min-width: 220px; font-weight: 600; color: var(--ce-ink); }
+.ce-detail.lesson { grid-template-columns: minmax(335px,30%) minmax(0,1fr); align-items: start; }
+.lesson .ce-card { min-height: 475px; }
+.lesson .ce-skill-row { grid-template-columns: minmax(0,1fr) 36px 56px; }
+.lesson .ce-skill { position: sticky; top: 0; }
+.lesson .ce-skill-list { height: clamp(220px, calc(100vh - 405px), 650px); }
+.lesson .ce-card-name h3 { font-size: 18px; }
+.lesson .ce-stem { max-height: none; padding: 16px 5px; overflow: visible; }
+.ce-shortcuts { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--ce-line); color: var(--ce-muted); font-size: 13px; }
+.ce-atlas-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 26px; margin-top: 4px; }
+.ce-heat-row { grid-template-columns: minmax(0,1fr) 66px 66px 44px 44px 53px 14px; gap: 6px; text-align: center; }
+.ce-heat-row.ce-row { min-height: 28px; font-size: 13px; }
+.ce-heat-row .ce-select { padding-block: 3px; }
+.ce-heat { border-radius: 4px; padding: 2px; font-weight: 600; background: color-mix(in srgb, var(--key) calc(var(--density,0) * 100%), white); }
+.chapter-exam .ce-heat { color: var(--ce-ink); }
+.chapter-exam .ce-heat.dark { color: white; }
+.ce-heat-row.split { margin-top: 5px; border-top-color: var(--color-border-strong); }
+.ce-heat-row > svg { color: var(--ce-muted); }
+.ce-insights { margin-top: 12px; flex-wrap: wrap; }
+.ce-insights button { flex: 1 0 auto; justify-content: start; color: var(--ce-muted); background: var(--ce-soft); padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+.ce-insights button:hover { background: var(--ce-tint); }
+.ce-insights b, .ce-insights svg { color: var(--ce-blue); }
+.ce-guide, .ce-catalog { overflow: auto; max-height: 55vh; }
+.ce-guide p { margin: 0 0 10px; }
+.ce-guide summary { color: var(--color-accent); }
+.ce-filters { display: flex; align-items: center; gap: 8px; padding-bottom: 12px; color: var(--color-text-secondary); }
+.ce-filters > :is(input,select) { min-width: 0; height: 32px; }
+.ce-filters > :first-child { flex: 1; }
+.cep-cell-drawer .ce-filters { margin: 10px 16px 0; }
+.ce-catalog h3 { font-size: 13px; margin: 0; color: var(--color-text-muted); padding: 8px; background: var(--color-bg-subtle); }
+.ce-catalog button { display: flex; align-items: center; text-align: left; width: 100%; padding: 10px; gap: 15px; border-bottom: 1px solid var(--color-border-subtle); }
+.ce-catalog button:hover { background: var(--color-accent-subtle); color: var(--color-accent); }
+.ce-catalog small { font-size: 13px; color: var(--color-text-muted); }
+
+@container (min-width: 1450px) {
+  .ce-scroll { --ce-gap: 16px; --ce-pad: 20px; --ce-row: 43px; }
+  .ce-panel { padding-block: 16px; }
+  .ce-focus-cols.ce-row { min-height: 56px; }
+  .ce-ribbon button { padding: 7px 14px; }
+  .ce-ribbon strong, .ce-row { font-size: 15px; }
+  .ce-rank { grid-template-columns: minmax(0,1fr) 50px 52px minmax(184px,.8fr); }
+  .ce-heat-row.ce-row { min-height: 35px; font-size: 14px; }
+}
+@container (max-width: 1100px) {
+  .ce-scroll { --ce-gap: 9px; --ce-pad: 11px; }
+  .ce-session { display: none; }
+  .ce-rank { grid-template-columns: minmax(0,1fr) 40px 41px 143px; gap: 6px; padding-inline: 6px; }
+  .ce-focus-cols { grid-template-columns: minmax(0,1fr) minmax(144px,1fr) 63px; gap: 5px; }
+  .ce-labels small { display: none; }
+  .ce-heat-row { grid-template-columns: minmax(0,1fr) 51px 51px 38px 40px 44px 14px; gap: 3px; }
+  .ce-card .ce-head { gap: 3px; }
+  .ce-toolbar { gap: 8px; }
+  .ce-legend { gap: 6px; }
+}
+@container (max-width: 925px) {
+  .ce-grid, .ce-grid.lesson, .ce-atlas-grid { grid-template-columns: minmax(0,1fr); }
+  .lesson .ce-skill { position: static; }
+  .ce-skill-list, .lesson .ce-skill-list { height: 235px; }
 }
 
 /* 选中条：抽屉关闭但有勾选时贴在内容底部。 */
@@ -487,546 +439,6 @@
   font-size: var(--font-size-caption);
 }
 
-/* 窄窗口：页面本身滚动，只有落在第几题宽表在卡片内横滚。 */
-@media (max-width: 900px) {
-  .chapter-exam.qb-browse-pane {
-    height: auto;
-    overflow: visible;
-  }
-
-  .chapter-exam .cep-scroll {
-    overflow: visible;
-  }
-}
-
-/* 题卡的档位与同类题说明。 */
-.qb-badge-label {
-  align-self: center;
-  padding: 1px 6px;
-  border-radius: var(--radius-tag);
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-  font-size: var(--font-size-caption);
-  white-space: nowrap;
-}
-
-/* ===== 报告图形：全部图形标记都是可聚焦按钮，悬停/聚焦用 title 提示原始数值。 ===== */
-
-/* 分段条共用：难度档三段浅→深。分段过窄时隐藏数字，数值仍在提示与 aria-label 里。 */
-.chapter-exam button.cep-seg {
-  flex: 0 1 auto;
-  min-width: 2px;
-  min-height: 0;
-  border: 0;
-  padding: 0;
-  font-size: var(--font-size-caption);
-  line-height: 1;
-  color: #fff;
-  cursor: pointer;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-variant-numeric: tabular-nums;
-  container-type: inline-size;
-}
-
-@container (max-width: 18px) {
-  .cep-seg > .cep-seg-n {
-    display: none;
-  }
-}
-
-.chapter-exam .cep-seg.is-basic {
-  background: var(--cep-tier-basic);
-  color: var(--color-text-primary);
-}
-
-.chapter-exam .cep-seg.is-mid {
-  background: var(--cep-tier-mid);
-}
-
-.chapter-exam .cep-seg.is-hard {
-  background: var(--cep-tier-hard);
-}
-
-.chapter-exam button.cep-seg:hover {
-  filter: brightness(1.12);
-}
-
-.chapter-exam button.cep-seg:focus-visible,
-.chapter-exam button.cep-dumb-dot:focus-visible,
-.chapter-exam button.cep-quad-dot:focus-visible,
-.chapter-exam button.cep-pos-dot:focus-visible {
-  outline: 2px solid var(--color-text-primary);
-  outline-offset: 1px;
-}
-
-/* A 出卷率哑铃图：标签 | 轨道 | 差值。 */
-.chapter-exam .cep-dumb {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.chapter-exam .cep-dumb-row {
-  display: grid;
-  grid-template-columns: minmax(130px, 36%) minmax(0, 1fr) 100px;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--space-6);
-}
-
-.chapter-exam .cep-dumb-row.is-empty {
-  opacity: 0.55;
-}
-
-.chapter-exam .cep-dumb-label {
-  min-width: 0;
-  line-height: var(--line-height-tight);
-}
-
-.chapter-exam .cep-dumb-label small {
-  margin-inline-start: var(--space-1);
-  white-space: nowrap;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-}
-
-.chapter-exam .cep-dumb-track {
-  position: relative;
-  height: 20px;
-}
-
-.chapter-exam .cep-dumb-axis {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  background: var(--color-border-subtle);
-}
-
-/* 期中考点 → 期末点的连线变成箭头，头部指向期末点、停在点边缘外。 */
-.chapter-exam .cep-dumb-arrow {
-  position: absolute;
-  top: 50%;
-  height: 2px;
-  transform: translateY(-50%);
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--cep-midterm) 40%, var(--cep-final));
-  pointer-events: none;
-}
-
-.chapter-exam .cep-dumb-arrow::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  right: -1px;
-  width: 7px;
-  height: 7px;
-  border-top: 2px solid color-mix(in srgb, var(--cep-midterm) 40%, var(--cep-final));
-  border-right: 2px solid color-mix(in srgb, var(--cep-midterm) 40%, var(--cep-final));
-  transform: translateY(-50%) rotate(45deg);
-  transform-origin: center;
-}
-
-.chapter-exam .cep-dumb-arrow.is-back::after {
-  right: auto;
-  left: -1px;
-  transform: translateY(-50%) rotate(225deg);
-}
-
-.chapter-exam button.cep-dumb-dot {
-  position: absolute;
-  top: 50%;
-  width: 13px;
-  height: 13px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  cursor: pointer;
-}
-
-.chapter-exam .cep-dumb-dot.is-midterm { background: var(--cep-midterm); }
-.chapter-exam .cep-dumb-dot.is-final { background: var(--cep-final); }
-.chapter-exam .cep-dumb-track.has-close-dots { height: 28px; }
-.chapter-exam .cep-dumb-track.has-close-dots .is-midterm { top: calc(50% - 7px); }
-.chapter-exam .cep-dumb-track.has-close-dots .is-final { top: calc(50% + 7px); }
-
-.chapter-exam .cep-dumb-dot:hover {
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 30%, transparent);
-}
-
-.chapter-exam .cep-dumb-empty {
-  display: block;
-  text-align: center;
-  line-height: 20px;
-  font-size: var(--font-size-caption);
-  color: var(--color-text-muted);
-}
-
-.chapter-exam .cep-dumb-delta {
-  justify-self: end;
-  white-space: nowrap;
-  font-size: var(--font-size-caption);
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.chapter-exam .cep-dumb-delta.is-up {
-  color: var(--cep-midterm);
-  font-weight: var(--font-weight-semibold);
-}
-
-.chapter-exam .cep-dumb-delta.is-down {
-  color: var(--color-warning);
-  font-weight: var(--font-weight-semibold);
-}
-
-/* B 命题结构蝴蝶图：左期中 | 中央小节名 | 右期末。 */
-.chapter-exam .cep-bfly {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.chapter-exam .cep-bfly-axis,
-.chapter-exam .cep-bfly-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(132px, 33%) minmax(0, 1fr);
-  gap: var(--space-2);
-}
-
-.chapter-exam .cep-bfly-axis {
-  font-size: var(--font-size-caption);
-  color: var(--color-text-muted);
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.chapter-exam .cep-bfly-axis .is-midterm { color: var(--cep-midterm); text-align: right; }
-.chapter-exam .cep-bfly-axis .is-final { color: var(--cep-final); text-align: left; }
-.chapter-exam .cep-bfly-axis span:nth-child(2) { text-align: center; }
-
-.chapter-exam .cep-bfly-row {
-  align-items: center;
-  min-height: var(--space-6);
-}
-
-.chapter-exam .cep-bfly-row.is-empty {
-  opacity: 0.55;
-}
-
-.chapter-exam .cep-bfly-half {
-  display: flex;
-  min-width: 0;
-}
-
-.chapter-exam .cep-bfly-half.is-left {
-  justify-content: flex-end;
-}
-
-.chapter-exam .cep-bfly-bar {
-  display: flex;
-  height: 20px;
-  max-width: 100%;
-  border-radius: 4px;
-  overflow: hidden;
-}
-
-.chapter-exam .cep-bfly-half.is-left .cep-bfly-bar {
-  flex-direction: row-reverse;
-}
-
-.chapter-exam .cep-bfly-label,
-.chapter-exam button.cep-bfly-label {
-  text-align: center;
-  line-height: var(--line-height-tight);
-}
-
-/* C 四象限气泡：x＝n，y＝明显薄弱占比。 */
-.chapter-exam .cep-quad-wrap {
-  --cep-quad-axis-inset: 60px;
-}
-
-.chapter-exam .cep-quad-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-1) var(--space-3);
-  margin-block-end: var(--space-4);
-}
-
-.chapter-exam .cep-quad,
-.chapter-exam .cep-quad-ticks,
-.chapter-exam .cep-quad-xlabel {
-  margin-inline: var(--cep-quad-axis-inset) var(--space-6);
-}
-
-.chapter-exam .cep-quad {
-  position: relative;
-  height: 180px;
-  border-left: 1px solid var(--color-border-subtle);
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.chapter-exam .cep-quad-guide.is-v {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-left: 1px dashed var(--color-text-muted);
-  opacity: 0.5;
-}
-
-.chapter-exam .cep-quad-guide.is-h {
-  position: absolute;
-  left: 0;
-  right: 0;
-  border-bottom: 1px dashed var(--color-text-muted);
-  opacity: 0.5;
-}
-
-.chapter-exam .cep-quad-tag {
-  color: var(--color-warning);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
-}
-
-.chapter-exam .cep-quad-ylabel,
-.chapter-exam .cep-quad-xlabel {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-body);
-  font-weight: var(--font-weight-medium);
-}
-
-.chapter-exam .cep-quad-xlabel {
-  margin-block-start: var(--space-1);
-  text-align: end;
-}
-
-.chapter-exam button.cep-quad-dot {
-  position: absolute;
-  transform: translate(-50%, 50%);
-  border: 0;
-  border-radius: 50%;
-  min-height: var(--control-height-small);
-  padding: 0;
-  cursor: pointer;
-  background: color-mix(in srgb, var(--cep-midterm) 68%, transparent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--control-height-small);
-}
-
-.chapter-exam .cep-quad-dot i {
-  font-style: normal;
-  font-size: var(--font-size-caption);
-  color: #fff;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.chapter-exam .cep-quad-dot.is-priority {
-  background: color-mix(in srgb, var(--color-warning) 78%, transparent);
-}
-
-.chapter-exam .cep-quad-dot:hover {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cep-midterm) 25%, transparent);
-}
-
-.chapter-exam .cep-quad-yticks span,
-.chapter-exam .cep-quad-ticks {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-dense);
-  font-variant-numeric: tabular-nums;
-}
-
-.chapter-exam .cep-quad-yticks span {
-  position: absolute;
-  inset-inline-end: calc(100% + var(--space-3));
-  transform: translateY(50%);
-  white-space: nowrap;
-}
-
-.chapter-exam .cep-quad-ticks {
-  display: flex;
-  justify-content: space-between;
-  margin-block-start: var(--space-3);
-}
-
-.chapter-exam .cep-quad-list {
-  margin-top: 4px;
-}
-
-/* D 怎么考：标签 | 堆叠条 | 薄弱占比。 */
-.chapter-exam .cep-how {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.chapter-exam .cep-how-row {
-  display: grid;
-  grid-template-columns: minmax(150px, 220px) 1fr 190px;
-  align-items: center;
-  gap: 10px;
-}
-
-.chapter-exam .cep-how-label {
-  min-width: 0;
-  font-size: var(--font-size-dense);
-  line-height: var(--line-height-tight);
-}
-
-.chapter-exam .cep-how-label small {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-  margin-left: 4px;
-}
-
-.chapter-exam .cep-how-label small:first-of-type {
-  white-space: nowrap;
-}
-
-.chapter-exam .cep-how-track {
-  display: flex;
-  min-width: 0;
-}
-
-.chapter-exam .cep-how-bar {
-  display: flex;
-  height: 20px;
-  max-width: 100%;
-  border-radius: 4px;
-  overflow: hidden;
-}
-
-.chapter-exam .cep-how-weak {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-  white-space: nowrap;
-}
-
-/* E 落在第几题：标签列 + 20 列气泡带，期中贴上半、期末贴下半。 */
-.chapter-exam .cep-pos {
-  overflow-x: auto;
-}
-
-.chapter-exam .cep-pos-bandrow,
-.chapter-exam .cep-pos-axisrow {
-  display: flex;
-  align-items: center;
-}
-
-.chapter-exam .cep-pos-bandcell {
-  flex: 0 0 160px;
-}
-
-.chapter-exam .cep-pos-bandflex {
-  flex: 1;
-  display: flex;
-  min-width: 0;
-}
-
-.chapter-exam .cep-pos-bandlabel {
-  text-align: center;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-  padding-bottom: 3px;
-}
-
-.chapter-exam .cep-pos-row {
-  display: grid;
-  grid-template-columns: 160px 1fr;
-  align-items: center;
-}
-
-.chapter-exam .cep-pos-label {
-  padding-right: 8px;
-  font-size: var(--font-size-dense);
-  color: var(--color-text-primary);
-}
-
-.chapter-exam .cep-pos-track {
-  position: relative;
-  height: 44px;
-  margin-block: 2px;
-}
-
-.chapter-exam .cep-pos-band {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-radius: 4px;
-  background: var(--color-bg-subtle);
-}
-
-.chapter-exam .cep-pos-band:nth-of-type(2) {
-  background: color-mix(in srgb, var(--color-bg-subtle) 55%, var(--color-bg-surface));
-}
-
-.chapter-exam .cep-pos-center {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  background: var(--color-border-subtle);
-}
-
-.chapter-exam button.cep-pos-dot {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  border: 1px solid transparent;
-  min-height: 0;
-  padding: 0;
-  cursor: pointer;
-}
-
-.chapter-exam .cep-pos-dot.is-midterm {
-  top: 25%;
-  background: color-mix(in srgb, var(--cep-midterm) 60%, transparent);
-  border-color: var(--cep-midterm);
-}
-
-.chapter-exam .cep-pos-dot.is-final {
-  top: 75%;
-  background: color-mix(in srgb, var(--cep-final) 60%, transparent);
-  border-color: var(--cep-final);
-}
-
-.chapter-exam .cep-pos-dot:hover {
-  filter: brightness(1.1);
-}
-
-.chapter-exam .cep-pos-axiscell {
-  flex: 1;
-  text-align: center;
-  color: var(--color-text-muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  padding-top: 3px;
-}
-
-/* F 典型题轮播固定卡片高度，题面和详情在卡片内滚动。 */
-.chapter-exam .cep-car-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-}
-
-.chapter-exam .cep-car-count,
 .cep-tv-dialog .cep-tv-progress {
   color: var(--color-text-muted);
   font-size: var(--font-size-caption);
@@ -1060,98 +472,6 @@
   font: inherit;
 }
 
-.chapter-exam .cep-car-head .cep-car-hint {
-  margin-inline-start: auto;
-}
-
-.chapter-exam .cep-car-track {
-  --card-width: min(680px, 62%);
-  position: relative;
-  display: flex;
-  gap: 14px;
-  overflow-x: auto;
-  scroll-snap-type: x mandatory;
-  padding-bottom: var(--space-1);
-}
-
-/* Leave room for the last card to reach the same snap position as the first. */
-.chapter-exam .cep-car-track::after {
-  content: '';
-  flex: 0 0 max(0px, calc(100% - var(--card-width) - 14px));
-}
-
-.chapter-exam .cep-car-track:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-  border-radius: var(--radius-panel);
-}
-
-.chapter-exam .cep-qcard {
-  flex: 0 0 var(--card-width);
-  scroll-snap-align: start;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  height: 460px;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-panel);
-  background: var(--color-bg-surface);
-}
-
-.chapter-exam .cep-qcard-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  padding-bottom: var(--space-1);
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.chapter-exam .cep-qcard-meta,
-.chapter-exam .cep-qcard-title,
-.chapter-exam .cep-qcard-source,
-.chapter-exam .cep-qcard-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.chapter-exam .cep-qcard-meta {
-  flex: 1 1 140px;
-  min-width: 0;
-}
-
-.chapter-exam .cep-qcard-title {
-  min-width: 0;
-}
-
-.chapter-exam .cep-qcard-source {
-  flex: 0 2 auto;
-  min-width: var(--space-5);
-  padding-inline-start: var(--space-2);
-  border-inline-start: 1px solid var(--color-border-subtle);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-  gap: var(--space-1);
-}
-
-.chapter-exam .cep-qcard-name,
-.chapter-exam .cep-qcard-source > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chapter-exam .cep-qcard-actions {
-  flex: none;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  max-inline-size: 100%;
-  margin-inline-start: auto;
-  gap: var(--space-1);
-}
-
 .cep-stage-dots {
   display: inline-flex;
   flex: none;
@@ -1172,15 +492,6 @@
 .cep-stage-dot.is-final {
   border: 1px solid var(--cep-final);
   background: #e7b342;
-}
-
-.chapter-exam .cep-qcard-name {
-  min-width: 0;
-  margin: 0;
-  font-size: var(--font-size-dense);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-tight);
-  color: var(--color-text-primary);
 }
 
 .cep-tier-tabs {
@@ -1214,71 +525,6 @@
 .cep-tier-tabs > button.is-hard[aria-pressed='true'] {
   background: var(--cep-tier-hard);
   color: #fff;
-}
-
-.chapter-exam .cep-qcard-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.chapter-exam .cep-qcard-body .qb-question-card {
-  border: 0;
-  border-radius: 0;
-  padding: 0;
-}
-
-.chapter-exam .cep-car-dots {
-  display: flex;
-  align-items: center;
-}
-
-.chapter-exam .cep-car-dots button {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: var(--space-6);
-  min-height: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.chapter-exam .cep-car-dots button::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--color-border-strong);
-}
-
-.chapter-exam .cep-car-dots button:hover::before,
-.chapter-exam .cep-car-dots button[aria-current]::before {
-  background: var(--color-accent);
-}
-
-.chapter-exam .cep-car-dots button[aria-current]::before {
-  box-shadow: 0 0 0 2px var(--color-bg-surface), 0 0 0 3px var(--color-border-default);
-}
-
-/* 窄屏：哑铃与蝴蝶退化为竖排，题号带保留内部横滚。 */
-@media (max-width: 900px) {
-  .chapter-exam .cep-dumb-row,
-  .chapter-exam .cep-how-row {
-    grid-template-columns: minmax(120px, 160px) 1fr;
-  }
-
-  .chapter-exam .cep-dumb-delta,
-  .chapter-exam .cep-how-weak {
-    grid-column: 2;
-    justify-self: start;
-  }
-
-  .chapter-exam .cep-bfly-axis,
-  .chapter-exam .cep-bfly-row {
-    grid-template-columns: 1fr 120px 1fr;
-  }
 }
 
 /* 典型题放大浏览（对话框 portal 到 body，不用 .chapter-exam 前缀）。 */
@@ -1370,9 +616,4 @@
 
 .cep-tv-dialog .cep-tv-hint {
   grid-column: 1 / -1;
-}
-
-@container (min-width: 1001px) {
-  .chapter-exam .cep-how-row { grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) 145px; gap: var(--space-2); }
-  .chapter-exam .cep-how-weak { flex-wrap: wrap; white-space: normal; }
 }

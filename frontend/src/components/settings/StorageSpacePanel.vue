@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArchiveRestore, BrushCleaning, ChevronDown } from '@lucide/vue'
+import { ArchiveRestore, BrushCleaning, ChevronDown, ChevronRight } from '@lucide/vue'
+import AppDialog from '../design-system/AppDialog.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -55,6 +56,15 @@ const visibleGroups = computed(() => groups
   }))
   .map(group => ({ ...group, bytes: group.items.reduce((sum, item) => sum + item.bytes, 0) }))
   .filter(group => group.items.length > 0))
+const detailsOpen = ref(false)
+const categoryGroup = ref('')
+const shownGroups = computed(() => categoryGroup.value
+  ? visibleGroups.value.filter(group => group.key === categoryGroup.value)
+  : visibleGroups.value)
+function showSpace(key = '') {
+  categoryGroup.value = key
+  detailsOpen.value = true
+}
 function color(key: string): string { return categoryColors[key] ?? 'var(--color-border-strong)' }
 function toggle(key: string) { expanded.value[key] = !expanded.value[key] }
 function action(key: string): 'originals' | 'clean' | 'backups' | null {
@@ -84,6 +94,7 @@ function links(key: string): Array<{ label: string; run: () => void }> {
   return []
 }
 function runAction(key: string, label: string) {
+  detailsOpen.value = false
   const kind = action(key)
   if (kind === 'originals') emit('goOriginals')
   else if (kind === 'backups') emit('manageBackups')
@@ -93,38 +104,66 @@ function runAction(key: string, label: string) {
 
 <template>
   <div class="settings-space-content">
-    <FeedbackBanner v-if="storage.unreadable_count" tone="warning" :description="`有 ${storage.unreadable_count} 处文件暂时无法读取，空间统计未包含这些文件。`" />
-    <StatePanel v-if="!visibleGroups.length && !storage.unreadable_count" kind="empty" compact title="还没有占用空间的业务文件" />
-    <div v-else class="settings-space-groups">
-      <section v-for="group in visibleGroups" :key="group.key" class="settings-space-group">
-        <h3><span>{{ group.label }}</span><span class="settings-space-group__size">{{ formatBytes(group.bytes) }}</span></h3>
-        <div class="settings-space-cards">
-          <article v-for="category in group.items" :key="category.key" class="settings-space-card" :style="{ '--storage-category-color': color(category.key) }">
-            <div class="settings-space-card__row">
-              <button type="button" class="settings-space-card__head app-disclosure app-disclosure--row" :aria-expanded="Boolean(expanded[category.key])" :aria-controls="`storage-category-${category.key}`" @click="toggle(category.key)">
-                <span class="settings-space-card__name">{{ category.label }}</span>
-                <span class="settings-space-card__size">{{ formatBytes(category.bytes) }}</span>
-                <ChevronDown :size="15" :stroke-width="1.8" class="settings-space-card__chevron" :class="{ 'is-open': expanded[category.key] }" aria-hidden="true" />
-              </button>
-              <AppIconButton v-if="action(category.key)" variant="secondary" size="small"
-                :label="actionLabel(category.key, category.label)" :icon="action(category.key) === 'backups' ? ArchiveRestore : BrushCleaning"
-                :disabled="busy || (category.key === 'backups' && backupBlocked)" @click="runAction(category.key, category.label)" />
-            </div>
-            <Transition name="fx-disclosure">
-              <div v-if="expanded[category.key]" :id="`storage-category-${category.key}`" class="settings-space-card__details">
-                <p v-if="categoryDescriptions[category.key]" class="settings-space-card__desc">{{ categoryDescriptions[category.key] }}</p>
-                <div v-if="category.parts.length" class="settings-space-card__parts">
-                  <div v-for="part in category.parts" :key="part.key" class="settings-space-card__part"><span>{{ part.label }}</span><span>{{ formatBytes(part.bytes) }}</span></div>
-                </div>
-                <div v-if="links(category.key).length" class="settings-space-card__links">
-                  <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="link.run">{{ link.label }}</AppButton>
-                </div>
-              </div>
-            </Transition>
-          </article>
-        </div>
-      </section>
+    <div class="settings-data-total">
+      <span>业务数据</span><strong>{{ formatBytes(storage.total_bytes) }}</strong>
+      <AppButton size="small" variant="ghost" @click="showSpace()">空间明细<ChevronRight :size="14" /></AppButton>
     </div>
-    <div v-if="storage.legacy_annotations.bytes" class="settings-inline settings-legacy"><span class="settings-note">旧批注图 {{ formatBytes(storage.legacy_annotations.bytes) }} · 已不再使用，可清理</span><AppButton class="is-danger" variant="ghost" :disabled="busy" @click="emit('cleanLegacy')">清理</AppButton></div>
+    <FeedbackBanner v-if="storage.unreadable_count" tone="warning" :description="'有 ' + storage.unreadable_count + ' 处文件暂时无法读取，空间统计未包含这些文件。'" />
+    <StatePanel v-if="!visibleGroups.length && !storage.unreadable_count" kind="empty" compact title="还没有占用空间的业务文件" />
+    <template v-if="visibleGroups.length">
+      <div class="settings-usage-bar">
+        <button v-for="group in visibleGroups" :key="group.key" type="button" :style="{ flexGrow: group.bytes }"
+          :data-group="group.key" :aria-label="group.label + ' ' + formatBytes(group.bytes)" :title="group.label + ' ' + formatBytes(group.bytes)"
+          @click="showSpace(group.key)" />
+      </div>
+      <div class="settings-usage-legend">
+        <button v-for="group in visibleGroups" :key="group.key" type="button" @click="showSpace(group.key)">
+          <span><i :data-group="group.key" />{{ group.label }}</span><strong>{{ formatBytes(group.bytes) }}</strong>
+        </button>
+      </div>
+    </template>
+    <AppDialog v-model:open="detailsOpen" title="空间明细" width="wide" class="settings-space-dialog">
+      <div class="settings-data settings-space-detail">
+        <div v-if="visibleGroups.length" class="app-segmented" role="group" aria-label="空间分类">
+          <button type="button" class="app-segmented__button" :class="{ 'is-active': !categoryGroup }"
+            :aria-pressed="!categoryGroup" @click="categoryGroup = ''">全部</button>
+          <button v-for="group in visibleGroups" :key="group.key" type="button" class="app-segmented__button"
+            :class="{ 'is-active': group.key === categoryGroup }" :aria-pressed="group.key === categoryGroup"
+            @click="categoryGroup = group.key">{{ group.label }}</button>
+        </div>
+        <StatePanel v-else kind="empty" compact title="还没有占用空间的业务文件" />
+        <div class="settings-space-groups">
+          <section v-for="group in shownGroups" :key="group.key" class="settings-space-group">
+            <h3><span>{{ group.label }}</span><span class="settings-space-group__size">{{ formatBytes(group.bytes) }}</span></h3>
+            <div class="settings-space-cards">
+              <article v-for="category in group.items" :key="category.key" class="settings-space-card" :style="{ '--storage-category-color': color(category.key) }">
+                <div class="settings-space-card__row">
+                  <button type="button" class="settings-space-card__head app-disclosure app-disclosure--row" :aria-expanded="Boolean(expanded[category.key])" :aria-controls="`storage-category-${category.key}`" @click="toggle(category.key)">
+                    <span class="settings-space-card__name">{{ category.label }}</span>
+                    <span class="settings-space-card__size">{{ formatBytes(category.bytes) }}</span>
+                    <ChevronDown :size="15" :stroke-width="1.8" class="settings-space-card__chevron" :class="{ 'is-open': expanded[category.key] }" aria-hidden="true" />
+                  </button>
+                  <AppIconButton v-if="action(category.key)" variant="secondary" size="small"
+                    :label="actionLabel(category.key, category.label)" :icon="action(category.key) === 'backups' ? ArchiveRestore : BrushCleaning"
+                    :disabled="busy || (category.key === 'backups' && backupBlocked)" @click="runAction(category.key, category.label)" />
+                </div>
+                <Transition name="fx-disclosure">
+                  <div v-if="expanded[category.key]" :id="`storage-category-${category.key}`" class="settings-space-card__details">
+                    <p v-if="categoryDescriptions[category.key]" class="settings-space-card__desc">{{ categoryDescriptions[category.key] }}</p>
+                    <div v-if="category.parts.length" class="settings-space-card__parts">
+                      <div v-for="part in category.parts" :key="part.key" class="settings-space-card__part"><span>{{ part.label }}</span><span>{{ formatBytes(part.bytes) }}</span></div>
+                    </div>
+                    <div v-if="links(category.key).length" class="settings-space-card__links">
+                      <AppButton v-for="link in links(category.key)" :key="link.label" variant="ghost" size="small" @click="detailsOpen = false; link.run()">{{ link.label }}</AppButton>
+                    </div>
+                  </div>
+                </Transition>
+              </article>
+            </div>
+          </section>
+        </div>
+        <div v-if="storage.legacy_annotations.bytes" class="settings-inline settings-legacy"><span class="settings-note">旧批注图 {{ formatBytes(storage.legacy_annotations.bytes) }} · 已不再使用，可清理</span><AppButton class="is-danger" variant="ghost" :disabled="busy" @click="detailsOpen = false; emit('cleanLegacy')">清理</AppButton></div>
+      </div>
+    </AppDialog>
   </div>
 </template>

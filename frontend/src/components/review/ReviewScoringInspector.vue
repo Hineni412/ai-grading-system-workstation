@@ -139,6 +139,27 @@ const disabledReason = computed(() => {
   return ''
 })
 const evidenceSteps = computed(() => stringList(item.value?.metadata.evidence_steps))
+const writingReview = computed(() => {
+  const meta = item.value?.metadata
+  const check = meta?.equation_check
+  if (!check || typeof check !== 'object') return []
+  const values = check as Record<string, unknown>
+  const notes: string[] = []
+  const deduction = Number(meta?.presentation_deduction)
+  const category = 'verification' in values ? '专项分' : '书写分'
+  if (deduction > 0) notes.push(`AI 另扣${category} ${deduction} 分，数学步骤分保留。复核时请确认扣分后的总分。`)
+  for (const [key, name] of [['setup', '设元'], ['conclusion', '答句'], ['verification', '验根']] as const) {
+    if (!(key in values)) continue
+    if (key === 'conclusion' && values[key] === 'not_applicable') {
+      notes.push('结果未得分，不扣答句分')
+      continue
+    }
+    const verdict = ({ present: '已写', missing: '缺失', invalid: '未排除不合要求的根', reversed: '对象写反', not_applicable: '无需填写' } as Record<string, string>)[String(values[key])] ?? '待核对'
+    const excerpt = values[key + '_evidence']
+    notes.push(`${name}${verdict}${excerpt ? ' · ' + excerpt : ''}`)
+  }
+  return notes
+})
 const missingSteps = computed(() => stringList(item.value?.metadata.missing_steps))
 const stepAssessments = computed(() => {
   const raw = item.value?.metadata.step_assessments
@@ -506,6 +527,7 @@ onBeforeUnmount(() => {
 
         <section class="review-scoring-section" aria-labelledby="review-rubric-title">
           <h3 id="review-rubric-title">评分步骤</h3>
+          <p v-for="note in writingReview" :key="note" class="review-scoring-section__muted">{{ note }}</p>
           <p v-if="rubricState === 'loading'" class="review-scoring-section__muted">正在读取当前题评分标准…</p>
           <p v-else-if="rubricState === 'error'" class="review-scoring-section__warning">
             评分标准暂时无法读取，不影响查看和编辑当前分数。

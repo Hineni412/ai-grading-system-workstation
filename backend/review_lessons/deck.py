@@ -12,13 +12,12 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from backend.cause_themes import teaching_mapping
 from backend.class_analysis import (
     ClassAnalysisStateStore, apply_answer_distribution, apply_cause_results,
-    build_cause_inputs, known_cause_patterns,
+    build_cause_inputs,
 )
 from backend.config_generation.contract import iter_effective_rubric_item_refs
-from backend.error_patterns import extract_canonical_option, normalize_option_answer, normalize_wrong_answer
+from backend.error_patterns import extract_canonical_option, normalize_option_answer
 from backend.reporting.analysis_report_exporter import (
     _report_inline_math, _report_linear_tex, _report_stem_html,
     build_class_page_data,
@@ -39,7 +38,7 @@ from backend.question_id_contract import question_id_coordinates
 
 from . import solution
 from .classroom_results import opening_results
-from .errors import REAL_CAUSE_KINDS, attach_classroom_evidence, attach_error_cards, classroom_wrong_answers, item_tier
+from .errors import attach_classroom_evidence, attach_error_cards, classroom_wrong_answers, item_tier
 from .source import source_version
 from .store import LessonError
 from .variants import attach_variants
@@ -165,11 +164,10 @@ def _parts_for_item(qid, steps):
 def _result_pages(data, reports_dir, data_root, bank_path, session_id):
     state_store = ClassAnalysisStateStore(Path(reports_dir))
     saved = state_store.load(session_id)
-    inputs = build_cause_inputs(
-        data, known_patterns=known_cause_patterns(state_store, bank_path, session_id))
+    inputs = build_cause_inputs(data)
     page = build_class_page_data(data)
     apply_cause_results(page, data, inputs, saved, session_id=session_id,
-                        question_bank_path=bank_path,
+                        question_bank_path=bank_path, include_mechanism_members=True,
                         option_only=is_import_session_data_root(data_root, session_id))
     apply_answer_distribution(page, data, saved)
     return {q["question_id"]: q for q in page["questions"]}, saved or {}
@@ -228,7 +226,6 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
     records_by_question = _records_by_question(db, session_id, data.students)
     results = dict(pages=pages, records_by_question=records_by_question, labels=labels,
                    diagnosis=diagnosis, option_state=state.get("option_analysis") or {},
-                   themes=teaching_mapping(state),
                    answers={q.question_id: q.canonical_answer for q in data.questions})
     opening = opening_results(db, data, full, data_root, records_by_question)
     meta = {"session_id": session_id, "class_name": class_name, "class_names": class_names,
@@ -242,10 +239,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             resolver = None
     if saved_deck is not None:
         saved_deck["classroom"] = opening
-        bank_ids = {item["bank_id"] for card in saved_deck["cards"].values()
-                    for item in card["items"] if item.get("bank_id")}
-        _, patterns = _bank_materials(bank_path, bank_ids, bank_connection)
-        _sync_deck_results(saved_deck, saved_plan, data, results, patterns)
+        _sync_deck_results(saved_deck, saved_plan, data, results)
         attach_variants(saved_deck["cards"], bank_path, data_root, resolver)
         previews = {}
         if not saved_deck.get("has_bank_previews"):
@@ -285,7 +279,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
     infos = {q.question_id: q for q in data_copy.questions}
 
     bank_ids = {x.bank_question_id for x in refs.values() if x.bank_question_id}
-    bank_rows, patterns = _bank_materials(bank_path, bank_ids, bank_connection)
+    bank_rows = _bank_materials(bank_path, bank_ids, bank_connection)
 
     rubric_items = {qid: item for qid, _p, _q, item
                     in iter_effective_rubric_item_refs(data.rubric)}
@@ -319,8 +313,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             "distribution": None, "blank_line": {"blank": 0, "review": 0},
             "crop_pool": [],
         }
-        _set_item_results(item, results, bank_patterns=patterns.get(item["bank_id"] or -1, ()),
-                          evidence_points=ref.evidence_points if ref else {})
+        _set_item_results(item, results)
         # 题库解析内容：分析→思路(客观题 hint)、解答→分组讲解、点评→方法要点。
         bid = item.get("bank_id")
         row = bank_rows.get(int(bid)) if bid else None
@@ -408,7 +401,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
 
 def _bank_materials(bank_path, bank_ids, connection):
     if not bank_ids or (connection is None and not Path(bank_path).is_file()):
-        return {}, {}
+        return {}
     own = connection is None
     if own:
         connection = sqlite3.connect(Path(bank_path).resolve().as_uri() + "?mode=ro", uri=True)
@@ -418,14 +411,7 @@ def _bank_materials(bank_path, bank_ids, connection):
     try:
         rows = {int(row["id"]): dict(row) for row in connection.execute(
             f"SELECT id, reason, difficulty, question_text, answer_text FROM questions WHERE id IN ({marks})", ids)}
-        patterns = {}
-        for row in connection.execute(
-                "SELECT id, question_id, category, pattern, explanation, trigger_kind, "
-                "trigger_value, status, occurrences_json FROM question_error_patterns "
-                f"WHERE question_id IN ({marks}) AND status IN ('candidate','confirmed') "
-                "ORDER BY question_id, CASE status WHEN 'confirmed' THEN 0 ELSE 1 END, id", ids):
-            patterns.setdefault(int(row["question_id"]), []).append(dict(row))
-        return rows, patterns
+        return rows
     finally:
         if own:
             connection.close()
@@ -444,60 +430,9 @@ def _rate(possible, lost_points):
     return 1 - lost_points / possible if possible else None
 
 
-def _cause_notes(page):
-    notes = []
-    for cause in page.get("causes", ()):
-        if cause.get("kind") not in REAL_CAUSE_KINDS:
-            continue
-        members = {sid for evidence in cause.get("evidence") or () for sid in evidence.get("student_ids") or ()}
-        if members:
-            details = [(str(entry.get("description") or ""), set(entry.get("student_ids") or ()))
-                       for entry in cause.get("manifestations") or ()]
-            notes.append((members, cause, details))
-    return notes
-
-
-def _answer_pattern_key(value, *, choice):
-    if choice:
-        return normalize_option_answer(value)
-    return normalize_wrong_answer(str(value or "").replace("－", "-").replace("−", "-"))
-
-
-def _group_note(group, notes, options, bank_patterns, old_notes, *, choice):
-    if group["blank"]:
-        return None
-    students = set(group["student_ids"])
-    matches = [(len(students & members), cause, details) for members, cause, details in notes
-               if not students.isdisjoint(members)]
-    if matches:
-        _, cause, details = max(matches, key=lambda match: (bool(match[1].get("reason")), match[0]))
-        example = max((entry for entry in details if entry[0]),
-                      key=lambda entry: len(students & entry[1]), default=("", set()))[0]
-        if cause.get("reason"):
-            return dict(category=cause.get("category"), pattern=cause["reason"],
-                        explanation=example or cause.get("explanation"))
-    answer = _answer_pattern_key(group["answer"], choice=choice)
-    values = {answer, *(_answer_pattern_key(v["answer"], choice=choice) for v in group.get("variants", ()))}
-    values.discard("")
-    bank_kind = "option" if choice else "wrong_answer"
-    bank = next((row for row in bank_patterns if row.get("trigger_kind") == bank_kind
-                 and _answer_pattern_key(row.get("trigger_value"), choice=choice) in values), None)
-    saved = options.get(answer) if choice else None
-    original = old_notes.get(group["answer"])
-    category = matches[0][1].get("category") if matches else None
-    available = [note for note in (saved, bank, original, {"category": category}) if isinstance(note, dict)]
-    best = next((note for note in available if note.get("pattern") or note.get("reason")), None)
-    best = best or next((note for note in available if note.get("category")), None)
-    if best:
-        return dict(category=best.get("category"), pattern=best.get("pattern") or best.get("reason"),
-                    explanation=best.get("explanation"))
-    return None
-
-
-def _objective_distribution(item, page, records, options, bank_patterns, canonical, *, choice):
+def _objective_distribution(item, page, records, canonical, *, choice):
     dist = page.get("answer_distribution") or {}
     correct = dist.get("correct") if dist else sum(not record["lost"] for record in records.values()) if records else None
-    notes = _cause_notes(page)
     old_notes = {row["answer"]: row.get("note") for row in (item.get("distribution") or {}).get("groups", ())}
     groups = []
     for group in dist.get("groups", ()):
@@ -505,13 +440,14 @@ def _objective_distribution(item, page, records, options, bank_patterns, canonic
         groups.append(dict(answer=answer, answer_html=_report_inline_math(answer or "（空白）"),
                            count=len(group.get("student_ids") or ()), blank=bool(group.get("blank")),
                            matches_answer=bool(group.get("matches_answer")),
-                           note=_group_note(group, notes, options, bank_patterns, old_notes, choice=choice)))
+                           note=({"pattern": "参考诱因", "explanation": group["reference_hint"]}
+                                 if group.get("reference_hint") else old_notes.get(answer))))
     option = (normalize_option_answer(canonical) or extract_canonical_option(canonical)) if choice else ""
     return dict(correct=correct, total=dist.get("total") or len(records), groups=groups,
                 answer_html=_report_inline_math(option) if option else item["answer_html"])
 
 
-def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, preferred_keys=None):
+def _set_item_results(item, results, *, preferred_keys=None):
     qid = item["id"]
     records = results["records_by_question"].get(qid, {})
     item["rate"] = _rate(*_totals(records.values()))
@@ -520,8 +456,6 @@ def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, 
     item["_tier"] = item_tier(item["rate"])
     qpage = results["pages"].get(qid, {})
     diagnosis = results["diagnosis"]
-    state = results["option_state"]
-    options = (state.get(parent_question_id(qid)) or state.get(qid) or {}).get("analysis") or {}
     is_choice = item["kind"] in CHOICE_KINDS
     is_objective = is_choice or item["kind"] in FILL_KINDS
     canonical = results["answers"].get(qid, "") or ""
@@ -529,22 +463,19 @@ def _set_item_results(item, results, *, bank_patterns=(), evidence_points=None, 
         qpage, records, results["labels"].__getitem__, choice=is_choice,
         objective=is_objective, canonical=canonical,
     )
-    item["distribution"] = (_objective_distribution(item, qpage, records, options, bank_patterns, canonical,
+    item["distribution"] = (_objective_distribution(item, qpage, records, canonical,
                                                     choice=is_choice) if is_objective else None)
     attach_error_cards(item, {
         "qpage": qpage, "records": records, "label_of": lambda sid: results["labels"][sid],
-        "diag_students": diagnosis.students if diagnosis else {},
-        "bank_patterns": bank_patterns, "evidence_points": evidence_points or {},
-        "is_choice": is_choice, "has_distribution": bool((item["distribution"] or {}).get("groups")),
-        "option_analysis": options,
+        "objective": is_objective,
         "preferred_keys": preferred_keys or ()})
     attach_classroom_evidence(item, page=qpage, records=records,
                               diagnosis=diagnosis.students if diagnosis else {},
-                              themes=results["themes"], label_of=results["labels"].__getitem__,
+                              label_of=results["labels"].__getitem__,
                               preferred_keys=preferred_keys or ())
 
 
-def _sync_deck_results(deck, plan, data, results, patterns):
+def _sync_deck_results(deck, plan, data, results):
     diagnosis = results["diagnosis"]
     for cid, card in deck["cards"].items():
         card_plan = plan["cards"][cid]
@@ -566,7 +497,7 @@ def _sync_deck_results(deck, plan, data, results, patterns):
                 step["counts"] = _count_payload(by_step.get(step["id"]))
                 step["keys"] = (by_step.get(step["id"]) or {}).get("key_steps") or step["keys"]
                 step["errors"] = []
-            _set_item_results(item, results, bank_patterns=patterns.get(item.get("bank_id"), ()), preferred_keys=preferred)
+            _set_item_results(item, results, preferred_keys=preferred)
             for step, kept in zip(steps, predictions):
                 step["errors"].extend(kept)
             present = {error["id"] for error in item["errors_unplaced"]}

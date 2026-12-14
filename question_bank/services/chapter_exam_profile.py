@@ -18,6 +18,7 @@ import sqlite3
 import statistics
 import threading
 from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Iterable
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -717,6 +718,41 @@ def _prepare(
         "unit": unit,
         "section_label": section_label,
     }
+
+
+def include_chapter_group_counts(profile: dict[str, Any], records: Iterable[dict[str, Any]]) -> None:
+    """补齐章节页的卷组并集和完整题单。即使缺少难度或题号，主考题也能从题单打开。"""
+    chapters: dict[tuple[str, str], set[int]] = {}
+    targets: dict[tuple[str, str], set[int]] = {}
+    by_section: dict[tuple[str, str, str], dict[int, int]] = {}
+    for rec in records:
+        chapter, stage, key = rec["chapter"], rec["stage"], rec["skill_key"]
+        if not chapter:
+            continue
+        group = rec["group"]
+        chapters.setdefault((chapter, stage), set()).add(group)
+        targets.setdefault((chapter, key), set()).add(group)
+        by_section.setdefault((rec["section"], key, stage), {})[rec["id"]] = group
+
+    for chapter in profile["chapters"]:
+        cid = chapter["id"]
+        chapter["stage_groups"] = {
+            stage: len(chapters.get((cid, stage), ())) for stage, _ in STAGES
+        }
+        for section in chapter["sections"]:
+            sid = cid if section["synthesis"] else section["id"]
+            for row in section["skills"]:
+                key = row["key"] or UNLINKED
+                group_by_id = {
+                    stage: by_section.get((sid, key, stage), {}) for stage, _ in STAGES
+                }
+                row["chapter_group_count"] = len(targets.get((cid, key), ()))
+                row["stage_groups"] = {
+                    stage: len(set(ids.values())) for stage, ids in group_by_id.items()
+                }
+                row["stage_question_ids"] = {
+                    stage: list(ids) for stage, ids in group_by_id.items()
+                }
 
 
 def review_coverage_skills(section):

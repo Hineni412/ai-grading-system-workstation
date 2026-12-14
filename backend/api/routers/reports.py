@@ -26,10 +26,6 @@ from backend.api.routers.sessions import _require_session
 from backend.api.schemas.jobs import JobResponse
 from backend.api.schemas.reports import (
     AnalysisPreflightResponse,
-    CausePatternEditRequest,
-    CausePatternEditResponse,
-    CauseThemeSetRequest,
-    CauseThemeSetResponse,
     ClassAnalysisResponse,
     PaperReviewResponse,
     ClassAnalysisSettingsRequest,
@@ -366,25 +362,12 @@ def get_class_analysis(
             qid for qid, qtype in question_types.items()
             if qtype in CHOICE_TYPES and (question_id is None or qid == question_id)
         )
-    elif view == "overview":
-        saved_questions = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
-        # 已存成员直接按编号展示；旧输入仍补读本题及前问的作答证据。
-        evidence_question_ids = tuple(sorted(
-            qid for qid, saved in saved_questions.items()
-            if (question_id is None or qid == question_id)
-            and isinstance((saved or {}).get("result"), dict)
-            and (
-                not isinstance(source := (saved or {}).get("input"), dict)
-                or not source.get("evidence")
-                or not isinstance(source.get("evidence_students"), dict)
-            )
-        )) or None
 
     def build_page():
         # 页面数据按当前成绩实时装配；无成绩数据时整体降级为 no_data。
         data = assemble_session_analysis(
             db, int(session_id), page_only=True,
-            include_answer_evidence=not overview or bool(evidence_question_ids),
+            include_answer_evidence=not results_overview or bool(evidence_question_ids),
             evidence_question_ids=evidence_question_ids,
         )
         cause_inputs = [] if results_overview else display_cause_inputs(
@@ -491,40 +474,16 @@ def get_class_analysis(
     )
 
 
-@router.post(
-    "/sessions/{session_id}/class-analysis/causes/edit",
-    response_model=CausePatternEditResponse,
-)
-def edit_cause_pattern(
-    session_id: int,
-    request: CausePatternEditRequest,
+@router.get("/students/{student_id}/mechanisms")
+def student_mechanisms(
+    student_id: int, session_ids: list[int] = Query(...),
     db: GradingRepositoryAccess = Depends(get_grading_db),
     reports_dir: Path = Depends(get_reports_dir),
-) -> CausePatternEditResponse:
-    """教师可选修改错法名称/大类：已关联题库时同步改写题库行，未关联只改本场。"""
-    from backend.class_analysis import (
-        CausePatternEditError,
-    )
-    from backend.class_analysis import (
-        edit_cause_pattern as apply_cause_edit,
-    )
-    from backend.error_patterns import session_bank_context
-    from backend.session_analysis import question_bank_db_path
+) -> dict[str, object]:
+    from backend.cause_themes import student_profile
+    from backend.session_analysis import infer_data_root
 
-    _require_session(db.sessions, session_id)
-    question_bank_path = question_bank_db_path(Path(db.db_path))
-    try:
-        apply_cause_edit(
-            ClassAnalysisStateStore(reports_dir), session_id,
-            question_id=str(request.question_id), kind=str(request.kind),
-            reason=str(request.reason), new_reason=str(request.new_reason),
-            category=request.category,
-            question_bank_path=question_bank_path,
-            bank_context=session_bank_context(question_bank_path, int(session_id)),
-        )
-    except CausePatternEditError as exc:
-        raise ApiError(exc.status, exc.code, str(exc)) from exc
-    return CausePatternEditResponse(ok=True)
+    return student_profile(db, reports_dir, session_ids, student_id, data_root=infer_data_root(Path(db.db_path)))
 
 
 @router.get("/sessions/{session_id}/class-analysis/cause-overview")
@@ -544,31 +503,6 @@ def get_cause_overview(
         class_name if class_name else None,
         data_root=infer_data_root(Path(db.db_path)),
     )
-
-
-@router.put(
-    "/sessions/{session_id}/class-analysis/themes",
-    response_model=CauseThemeSetResponse,
-)
-def put_cause_theme(
-    session_id: int,
-    request: CauseThemeSetRequest,
-    db: GradingRepositoryAccess = Depends(get_grading_db),
-    reports_dir: Path = Depends(get_reports_dir),
-) -> CauseThemeSetResponse:
-    """教师把一条错法改到指定主题；只改本场归类，不动题库。"""
-    from backend.cause_themes import set_cause_theme
-    from backend.class_analysis import CausePatternEditError
-
-    _require_session(db.sessions, session_id)
-    try:
-        set_cause_theme(
-            ClassAnalysisStateStore(reports_dir), int(session_id),
-            str(request.reason), str(request.theme),
-        )
-    except CausePatternEditError as exc:
-        raise ApiError(exc.status, exc.code, str(exc)) from exc
-    return CauseThemeSetResponse(ok=True)
 
 
 @router.get("/sessions/{session_id}/class-analysis/questions/{question_id}/preview")

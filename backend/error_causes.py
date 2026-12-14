@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from types import MappingProxyType
 from typing import Any
 
 CAUSE_CATEGORIES: tuple[str, ...] = (
@@ -23,6 +24,66 @@ CAUSE_CATEGORIES: tuple[str, ...] = (
     "未作答",
 )
 CAUSE_CATEGORY_SET = frozenset(CAUSE_CATEGORIES)
+
+# 教师端展示顺序、家长上卷、干预维度。诚实状态不进入光谱分母。
+BLANK = "未作答/全部作废"
+UNKNOWN = "仅有错答，过程原因未明"
+MECHANISMS = MappingProxyType({
+    "概念/定理混淆或误用": ("概念理解", "概念与思路"),
+    "公式/运算法则错用": ("概念理解", "概念与思路"),
+    "思路/建模/辅助线受阻": ("方法与思路", "概念与思路"),
+    "漏分类讨论/漏解": ("方法与思路", "概念与思路"),
+    "审题偏差/抄录错漏": ("审题与条件", "审题与条件"),
+    "图形/图象信息误读": ("审题与条件", "审题与条件"),
+    "漏判限制条件/未验根取舍": ("审题与条件", "审题与条件"),
+    "符号与变向失误": ("计算与化简", "运算与执行"),
+    "漏项/漏乘/系数失误": ("计算与化简", "运算与执行"),
+    "代入/回代失误": ("计算与化简", "运算与执行"),
+    "常规计算/化简失误": ("计算与化简", "运算与执行"),
+    "跳步/省略关键过程": ("过程与依据", "过程与规范"),
+    "缺少推理依据或前提": ("过程与依据", "过程与规范"),
+    "做了一半没做完": ("过程与依据", "过程与规范"),
+    "书写/作图不规范": ("书写与规范", "过程与规范"),
+    BLANK: ("未作答", None),
+    UNKNOWN: ("过程与依据", None),
+})
+DIMENSIONS = tuple(dict.fromkeys(d for _, d in MECHANISMS.values() if d))
+
+# 与旧光谱共用机制词表，两个作答状态不代表过程能力。
+PORTRAIT_DIMENSIONS = MappingProxyType({
+    "概念辨析": ("概念/定理混淆或误用", "公式/运算法则错用"),
+    "审题与识图": ("审题偏差/抄录错漏", "图形/图象信息误读", "漏判限制条件/未验根取舍"),
+    "方法与建模": ("思路/建模/辅助线受阻", "漏分类讨论/漏解"),
+    "运算与化简": ("符号与变向失误", "漏项/漏乘/系数失误", "代入/回代失误", "常规计算/化简失误"),
+    "推理与依据": ("缺少推理依据或前提", "做了一半没做完"),
+    "过程与规范": ("跳步/省略关键过程", "书写/作图不规范"),
+})
+
+# 漏写的步骤可能没有可照录的笔迹，具体缺项本身即可作为证据。
+_OMISSION_MECHANISMS = frozenset({
+    "跳步/省略关键过程", "缺少推理依据或前提", "做了一半没做完",
+    "书写/作图不规范", "漏分类讨论/漏解", "漏判限制条件/未验根取舍",
+})
+
+
+def mechanism_of(value: Any) -> str:
+    return value if isinstance(value, str) and value in MECHANISMS else UNKNOWN
+
+
+def retain_mechanisms(steps: list[dict], raw: list[dict]) -> None:
+    """在评分契约校验后附加，不参与计分、锁分和复核判定。"""
+    for step, original in zip(steps, raw):
+        if step.get("achievement") != "none" or step.get("carried_error_from"):
+            continue
+        label = mechanism_of(original.get("mechanism"))
+        if label == BLANK or not str(step.get("missing_or_error") or "").strip():
+            label = UNKNOWN
+        elif label not in _OMISSION_MECHANISMS and (
+            step.get("learning_impact") == "unknown" or not str(step.get("student_evidence") or "").strip()
+        ):
+            label = UNKNOWN
+        step["mechanism"] = label
+
 
 # 归并 kind → 允许的大类。carry_forward / review 是结构性标记，
 # 不面向家长展示，不允许挂大类。

@@ -31,6 +31,9 @@ from backend.config_generation.score_policy import (
     three_point_objectives_fit,
 )
 
+from question_bank.solution_evidence.plan_scoring import fit_plan_steps
+
+from .integer_budget import goal_scores, plan_point_scores
 from .contract import (
     attach_structure_repairs,
     canonicalize_new_generated_structure_ids,
@@ -538,8 +541,10 @@ def force_payload_total_score(payload: dict[str, Any], target_total: float = 100
     remaining_score = target_total
     for question in questions:
         if isinstance(question, dict):
-            _seed_question_scores_from_steps(question)
             score = printed.get(question.get("question_id"))
+            if score:
+                _fit_question_plans(question, score)
+            _seed_question_scores_from_steps(question)
             if score is None:
                 remaining_questions.append(question)
             else:
@@ -563,9 +568,35 @@ def force_payload_total_score(payload: dict[str, Any], target_total: float = 100
         target_total = round(target_total - remaining_score, 2)
     for question in questions:
         if isinstance(question, dict):
+            _allocate_task_points(question)
             _ensure_solution_hard_rules(question)
     rubric["total_score"] = target_total
     payload.setdefault("meta", {}).setdefault("warnings", [])
+
+
+def _fit_question_plans(question, total):
+    parts = question.get("parts") or []
+    flexible = [part for part in parts if part.get("requires_plan_enumeration")]
+    if not flexible:
+        return
+    available = int(total) - sum(len(p.get("steps") or []) for p in parts if not p.get("requires_plan_enumeration"))
+    for index, part in enumerate(sorted(flexible, key=lambda p: len(p["steps"]))):
+        limit = max(1, available // (len(flexible) - index))
+        part["steps"] = fit_plan_steps(part, limit)
+        available -= len(part["steps"])
+
+
+def _allocate_task_points(question):
+    for part in question.get("parts") or []:
+        total = _safe_float(part.get("part_score"), 0)
+        if not part.get("equation_policy") or not total or not float(total).is_integer():
+            continue
+        scores = plan_point_scores(part, total)
+        if not scores and part.get("steps") and len(part["steps"]) <= total:
+            scores = goal_scores([step.get("core_goal", "") for step in part["steps"]], int(total))
+        if scores:
+            for step, score in zip(part["steps"], scores, strict=True):
+                step["step_score"] = score
 
 
 def _apply_printed_score(question: dict[str, Any], score: float) -> None:
@@ -678,6 +709,8 @@ def preserve_regenerated_question_scores(
                     f"{label} 的小问 {part_id} 缺少可保留的分值。"
                 )
             part["part_score"] = old_part["part_score"]
+            if part.get("requires_plan_enumeration"):
+                part["steps"] = fit_plan_steps(part, part_total)
             _inherit_optional_score_field(
                 old_part,
                 part,
@@ -707,6 +740,7 @@ def preserve_regenerated_question_scores(
                     )
                 _force_step_total(part)
     else:
+        _fit_question_plans(regenerated_question, old_total)
         _seed_question_scores_from_steps(regenerated_question)
         if float(old_total).is_integer():
             apply_integer_question_score(regenerated_question, int(old_total))
@@ -721,6 +755,7 @@ def preserve_regenerated_question_scores(
         )
     if float(old_total).is_integer():
         _integerize_deductions(regenerated_question, int(old_total))
+    _allocate_task_points(regenerated_question)
 
 def _scale_question_to_score(question: dict[str, Any], new_score: float) -> None:
     old_score = _safe_float(question.get("max_score"), 0.0)
@@ -1773,7 +1808,7 @@ def _ensure_solution_hard_rules(question: dict[str, Any]) -> None:
                     1,
                     max(0, int(round(part_score))),
                 )
-                if part["require_final_answer"]:
+                if part["require_final_answer"] and not part.get("equation_policy"):
                     rules.append(
                         {
                             "rule_id": "final_answer_required",

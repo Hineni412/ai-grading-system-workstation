@@ -5,7 +5,7 @@
 ## 准备条件
 
 - Windows 64 位和 PowerShell 7。
-- 安装完整的 Python 3.12，包含 Tcl/Tk；用 `py -3.12` 调用。现有便携构建函数需要从这个 Python 安装中复制本地文件选择窗口的组件。
+- 安装完整的 64 位 Python 3.12.10，包含 Tcl/Tk。用 `py -3.12 -V` 核对版本。便携环境使用[准备脚本](../../tools/prepare_runtime.py)指定的嵌入式 Python，并从完整安装中复制本地文件选择窗口的组件。
 - 安装符合 [前端依赖声明](../../frontend/package.json) 的 Node.js，并使用 npm 11.8.0。
 - 首次准备需要网络连接，以下载 Python、Python 依赖和前端依赖。
 
@@ -20,7 +20,7 @@ cd ai-grading-system-workstation
 
 ## 2. 准备启动脚本使用的 Python
 
-启动脚本寻找的是项目内的 `runtime/python/python.exe`。只安装系统 Python 还不能满足这个路径要求。
+启动脚本使用项目内的 `runtime/python/python.exe`。准备完成后，用 `& .\runtime\python\python.exe -V` 核对项目实际使用的版本。单独更新系统 Python 不会更新这个目录。
 
 在新的源码目录执行以下命令。命令使用独立的源码运行时准备工具，只准备运行时，不调用完整私有打包流程，也不复制业务数据。日常打包只复制已准备的运行环境，不下载依赖。`PIP_CONSTRAINT` 让子进程安装依赖时使用仓库的版本约束。
 

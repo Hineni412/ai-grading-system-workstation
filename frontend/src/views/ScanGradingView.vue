@@ -125,7 +125,7 @@ const stageSteps = computed<StepProgressStep[]>(() => {
     : preparing || Boolean(store.preflight)
       ? 'in_progress' : 'todo'
   const gradeStatus = store.gradingPresentation.finished ? 'done'
-    : store.gradingState || gradingStarting.value ? 'in_progress' : 'todo'
+    : store.gradingState || store.savedGradingState || gradingStarting.value ? 'in_progress' : 'todo'
   const reviewStatus = interventionState.value !== 'ready' ? 'todo'
     : interventionPending.value > 0 ? 'in_progress'
       : interventionSummary.value.total > 0 ? 'done' : 'todo'
@@ -167,6 +167,10 @@ function selectStage(id: string): void {
 async function loadInterventionSummary(id: number): Promise<void> {
   if (restoringSession === id || isImportSession.value) return
   const request = ++summaryRequest
+  // 助手提交没有应用内任务通知，重进页面或预检变化时同步核对本场进度。
+  if (store.matchReady && !store.gradingState) {
+    void sessionStore.refreshGradingState(id).catch(() => {})
+  }
   summaryStale.value = false
   if (interventionState.value !== 'ready') interventionState.value = 'loading'
   try {

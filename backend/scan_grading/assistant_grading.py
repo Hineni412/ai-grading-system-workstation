@@ -29,6 +29,7 @@ from backend.scan_grading.ai_batch_grading_service import (
     build_ai_major_prompt, build_major_question_specs, validate_ai_major_response,
 )
 from backend.scan_grading.answer_normalizer import match_fill_blank_answer, numeric_variable_assignment
+from backend.scan_grading.equation_checks import uses_checks, uses_verification
 from backend.scan_grading.grading_service import _attach_enhanced_paths, apply_scan_manual_decisions
 from backend.scan_grading.objective_batch_recognition_service import (
     OBJECTIVE_AUTO_SCORE_MIN_CONFIDENCE, ObjectivePaperAtlasBuilder, ObjectivePaperEntry,
@@ -39,7 +40,7 @@ from backend.scan_grading.paper_assignment import corrected_scan_decisions, grad
 from backend.scan_grading.scanner import ScanAnalysis
 from backend.scan_grading.scoring_prompt_rules import (
     CHOICE_READING_RULES, DISCARDED_WORK_RULES, FILL_UNDERLINE_READING_RULES, OBJECTIVE_CAUSE_RULE,
-    major_response_format, objective_response_format,
+    MECHANISM_RULE, major_response_format, objective_response_format,
 )
 from backend.scan_grading.solution_answer_guard import integer_business_score, rubric_scoring_unit_steps
 from integration.question_tag_projection_service import QuestionTagProjectionService
@@ -66,13 +67,15 @@ def _observation_schema(specs):
     return object_schema(**fields)
 
 
-def _result_format(specs, *, with_causes=False):
+def _result_format(specs, *, with_equations=False, with_verification=False):
     return strict_format(
         "assistant_scan_grading",
         paper_key=STRING,
         student_id=INTEGER,
         objective=array_of(_observation_schema(specs)),
-        subjective=array_of(major_response_format(with_causes=with_causes)["schema"]),
+        subjective=array_of(major_response_format(
+            with_equations=with_equations, with_verification=with_verification,
+        )["schema"]),
     )
 
 
@@ -289,13 +292,12 @@ def prepare_assistant_grading(db, workspace, session_id, *, limit=None, confirm_
             task = {
                 "session_id": session_id, "session_name": session["session_name"], "task_id": task_id,
                 "source": binding, "confirm_pending_issues": confirm_pending_issues, "papers": papers,
-                "issued_cause_ids": {qid: [item["id"] for item in row["standard_causes"]]
-                                     for qid, row in tags.items() if row.get("standard_causes")},
                 "instructions": (
                     "每份答卷交一个 JSON，照抄 paper_key、student_id 和各题号。\n"
                     f"{DISCARDED_WORK_RULES}\n"
                     f"{CHOICE_READING_RULES}\n"
                     f"{FILL_UNDERLINE_READING_RULES}\n"
+                    f"{MECHANISM_RULE}\n"
                     f"{OBJECTIVE_CAUSE_RULE}\n"
                     "选择题把笔迹的直接读法照录到 answer_evidence。填空题逐字照录有效作答，勿补写变量。"
                     "额外写了且未作废的填空答案也照录。"
@@ -306,11 +308,14 @@ def prepare_assistant_grading(db, workspace, session_id, *, limit=None, confirm_
                     "所有客观题和解答小问都要返回 answer_regions，"
                     "有效笔迹标 work，空答位标 slot，无固定答位时返回精确小问题面位置 question。"
                     "解答题有评分步骤时，逐项照抄 part_id 和 step_id 并填写结果。"
+                    "返回格式中若有 equation_check，按小问作答要求填写，未要求检查设元、答句或验根的小问填 null。仅求对且结果步骤得分时检查答句。"
                     "引用笔迹的步骤须附作答证据，坐标以各题最后一张图为准。"
                     "没有本步骤笔迹时，student_evidence 留空，evidence_box 填 null，并在 reason 交代原因。"
                 ),
                 "result_schema": _result_format(
-                    specs, with_causes=any(row.get("standard_causes") for row in tags.values()))["schema"],
+                    specs,
+                    with_equations=any(uses_checks(major) for major in majors),
+                    with_verification=any(uses_verification(major) for major in majors))["schema"],
             }
             write_json_atomic(staging / "task.json", task)
             os.replace(staging, target)
@@ -614,10 +619,6 @@ def submit_assistant_grading(db, workspace, session_id, task_id, text, model):
         bank_path = root / "databases" / "question_bank.db"
         tags = (QuestionTagProjectionService(bank_path).project_session(grading_session_id=session_id, rubric=config["rubric"])
                 .context_by_item() if bank_path.is_file() else {})
-        for qid, row in tags.items():
-            if row.get("standard_causes"):
-                issued = (task.get("issued_cause_ids") or {}).get(qid, [])
-                row["standard_causes"] = [item for item in row["standard_causes"] if item["id"] in issued]
         result = _grading_result(data, paper, config, specs, tags)
         result.raw_json.update(assistant_task_id=task_id, assistant_scan_batch_id=binding["scan_batch_id"],
                                executor_model=model)

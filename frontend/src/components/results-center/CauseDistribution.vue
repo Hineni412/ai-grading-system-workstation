@@ -39,7 +39,7 @@ function questionLabel(id: string, full = false) {
       <div class="legend">
         <div><i />只错一次 <span><b>{{ theme.student_count - theme.repeat_count }}</b> 人</span></div>
         <div><i class="repeat" />反复出错 <span><b>{{ theme.repeat_count }}</b> 人</span></div>
-        <small v-if="theme.earlier_count">其中 {{ theme.earlier_count }} 人跨场再错</small>
+        <small>跨题 {{ theme.within_count }} 人 · 跨考 {{ theme.earlier_count }} 人</small>
       </div>
     </div>
 
@@ -56,7 +56,7 @@ function questionLabel(id: string, full = false) {
       <div v-else-if="theme.questions.length" class="columns" role="group" aria-label="各题出错人数">
         <button v-for="q in theme.questions" :key="q.question_id" type="button"
           :class="{ peak: q.count === peak }" :title="q.question_id"
-          :aria-label="`${questionLabel(q.question_id, true)}，${q.count} 人，查看具体错法`"
+          :aria-label="`${questionLabel(q.question_id, true)}，${q.count} 人，查看具体表现`"
           @click="emit('inspect', q.question_id)">
           <span class="plot">
             <b>{{ q.count }}</b>
@@ -68,7 +68,7 @@ function questionLabel(id: string, full = false) {
       <p v-else>暂无题目分布</p>
     </div>
     <AppButton variant="primary" block @click="emit('inspect')">
-      {{ theme.manifestations.length ? `查看 ${theme.manifestations.length} 种具体错法` : '查看涉及学生' }}
+      {{ theme.manifestations.length ? `查看 ${theme.manifestations.length} 处失分表现` : '查看涉及学生' }}
       <ArrowRight :size="16" aria-hidden="true" />
     </AppButton>
   </section>

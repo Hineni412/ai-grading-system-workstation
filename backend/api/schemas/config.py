@@ -415,6 +415,17 @@ class ConfigGenerationRetryRequest(BaseModel):
         return normalized
 
 
+class EquationPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["application", "values", "plans", "system", "general"]
+    require_setup: bool
+    require_conclusion: bool
+    require_calculation: bool
+    require_selection: bool
+    require_verification: bool = False
+
+
 class ConfigEditorEditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -426,6 +437,7 @@ class ConfigEditorEditRequest(BaseModel):
     accepted_answers: list[str] | None = Field(default=None, max_length=200)
     answer_only_max_score: float | None = Field(default=None, allow_inf_nan=False)
     require_final_answer: bool | None = None
+    equation_policy: EquationPolicy | None = None
     required_elements: list[str] | None = Field(default=None, max_length=200)
     deduction_rules: list[str] | None = Field(default=None, max_length=200)
     part_deduction_rules: list[str] | None = Field(default=None, max_length=200)
@@ -604,6 +616,7 @@ class ConfigEditorRowResponse(BaseModel):
     match_rule: str
     answer_only_max_score: float | None
     require_final_answer: bool | None
+    equation_policy: EquationPolicy | None = None
     required_elements: list[str]
     deduction_rules: list[str]
     part_deduction_rules: list[str]

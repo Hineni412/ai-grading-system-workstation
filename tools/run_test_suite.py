@@ -571,6 +571,10 @@ def _summary_lines(output: str, *, failure: bool) -> list[str]:
             if (
                 re.match(r"^(?:FAILED|FAIL|ERROR)(?:\s|$)", stripped)
                 or re.match(r"^E\s+", stripped)
+                # Playwright reports the test, waiting locator and failing
+                # click site on separate lines from the timeout itself.
+                or re.match(r"^(?:\d+\) \[|at ).*\.spec\.ts:\d+:\d+", stripped)
+                or stripped.startswith("- waiting for ")
                 or re.search(
                     r"\b(?:Error|AssertionError|[A-Za-z_][\w.]*Error|"
                     r"[A-Za-z_][\w.]*Exception)(?::|$)",

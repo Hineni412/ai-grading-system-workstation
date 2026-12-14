@@ -22,7 +22,7 @@ const route = useRoute()
 const router = useRouter()
 const modelView = ref<(ComponentPublicInstance & { hasUnsavedChanges: boolean }) | null>(null)
 // 仅在本次设置页内记住筛选和位置，不保留调用正文、表单或操作确认。
-const logPosition = ref<{ kind: string; outcome: '' | AiDiagnosticOutcome; top: number }>()
+const logPosition = ref<{ kind: string; outcome: '' | AiDiagnosticOutcome; top: number; query: string; selectedId: string }>()
 const rosterPosition = ref<{ top: number; active?: number }>()
 const dataPosition = ref<{ top: number; table: number; ids: number[] }>()
 function valid(value: unknown): value is Section { return sections.some(s => s.key === value) }

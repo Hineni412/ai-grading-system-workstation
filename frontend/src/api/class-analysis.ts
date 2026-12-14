@@ -118,6 +118,7 @@ export interface ClassAnswerDistributionGroup {
   /** 组内不同作答原文多于 1 种时的明细（按人数降序）。 */
   variants?: ClassAnswerDistributionVariant[]
   /** true=该组由 AI 整理的同义写法归并而来（≥2 个归组键）。 */
+  reference_hint?: string | null
   merged_by_ai: boolean
   /** true=归组键与参考答案的规范化写法相同。 */
   matches_answer: boolean
@@ -155,6 +156,7 @@ export interface ClassAnalysisQuestion {
   state?: CauseResultState
   /** false=按步骤拆分前的兼容结果，证据不按扣分步骤分组。 */
   causes_by_step?: boolean
+  summary_local?: boolean
   /** 已关联题库的题目 id；未关联为 null/缺省。 */
   bank_question_id?: number | null
   /** 该题各错误大类涉及的去重学生数，按人数降序。 */
@@ -336,6 +338,7 @@ function decodeAnswerDistribution(value: unknown): ClassAnswerDistribution {
       && (item.variants === undefined || (Array.isArray(item.variants) && item.variants.every((variant) => (
         isRecord(variant) && typeof variant.answer === 'string' && isNonnegativeInteger(variant.count)
       ))))
+      && (item.reference_hint === undefined || isNullableString(item.reference_hint))
       && typeof item.merged_by_ai === 'boolean'
       && typeof item.matches_answer === 'boolean'
     ))) {
@@ -440,6 +443,7 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     ...(typeof value.causes_grouped === 'boolean' ? { causes_grouped: value.causes_grouped } : {}),
     ...(typeof value.causes_legacy === 'boolean' ? { causes_legacy: value.causes_legacy } : {}),
     ...(value.state === undefined ? {} : { state: decodeCauseState(value.state) }),
+    ...(typeof value.summary_local === 'boolean' ? { summary_local: value.summary_local } : {}),
     ...(typeof value.causes_by_step === 'boolean' ? { causes_by_step: value.causes_by_step } : {}),
     ...(value.bank_question_id === undefined ? {} : { bank_question_id: value.bank_question_id }),
     cause_category_counts: Array.isArray(value.cause_category_counts)
@@ -668,30 +672,4 @@ export const classAnalysisApi = {
     })
   },
 
-  /** 教师可选修改一条错法的名称/大类；修改不是必经步骤。 */
-  async editCausePattern(
-    sessionId: number,
-    payload: {
-      question_id: string
-      kind: string
-      reason: string
-      new_reason: string
-      category?: string | null
-      operation_token?: string
-    },
-    signal?: AbortSignal,
-  ): Promise<{ ok: boolean }> {
-    const id = requireSessionId(sessionId)
-    return apiClient.request(`/api/sessions/${id}/class-analysis/causes/edit`, {
-      method: 'POST',
-      body: payload,
-      signal,
-      decode(value) {
-        if (!isRecord(value) || value.ok !== true) {
-          throw new Error('Invalid cause pattern edit response')
-        }
-        return { ok: true }
-      },
-    })
-  },
 }

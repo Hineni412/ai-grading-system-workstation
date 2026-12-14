@@ -199,7 +199,17 @@ export interface ConfigGenerationRetryRequest {
   link_authorization?: KnowledgeLinkAuthorization
 }
 
+export interface EquationPolicy {
+  kind: 'application' | 'values' | 'plans' | 'system' | 'general'
+  require_setup: boolean
+  require_conclusion: boolean
+  require_calculation: boolean
+  require_selection: boolean
+  require_verification?: boolean
+}
+
 export interface ConfigEditorRow {
+  equation_policy?: EquationPolicy | null
   row_id: string
   question_id: string
   part_id: string
@@ -252,6 +262,7 @@ export interface ConfigEditorResponse {
 }
 
 export interface ConfigEditorEdit {
+  equation_policy?: EquationPolicy
   row_id: string
   score?: number | null
   core_goal?: string | null
@@ -430,13 +441,22 @@ function decodeConfigSource(value: unknown): ConfigSource {
   return value as unknown as ConfigSource
 }
 
+function isEquationPolicy(value: unknown): value is EquationPolicy {
+  const flags = ['require_setup', 'require_conclusion', 'require_calculation', 'require_selection']
+  if (!isRecord(value)) return false
+  if ('require_verification' in value) flags.push('require_verification')
+  return hasExactKeys(value, ['kind', ...flags])
+    && ['application', 'values', 'plans', 'system', 'general'].includes(String(value.kind))
+    && flags.every(key => typeof value[key] === 'boolean')
+}
+
 function isEditorRow(value: unknown): value is ConfigEditorRow {
   if (!isRecord(value) || !hasExactKeys(value, [
     'row_id', 'question_id', 'part_id', 'step_id', 'part_label', 'question_type', 'core_goal',
     'score', 'standard_answer', 'accepted_answers', 'match_rule',
     'answer_only_max_score', 'require_final_answer', 'required_elements', 'deduction_rules',
     'part_deduction_rules', 'final_answer_rule',
-    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind', 'question_max_score', 'part_max_score', 'evidence'].filter((key) => key in value),
+    ...['response_mode', 'allow_alternative_methods', 'equivalent_rules', 'answer_kind', 'question_max_score', 'part_max_score', 'evidence', 'equation_policy'].filter((key) => key in value),
   ])) return false
   return ['row_id', 'question_id', 'part_id', 'step_id', 'part_label', 'question_type',
     'core_goal', 'standard_answer', 'match_rule', 'final_answer_rule']
@@ -447,6 +467,7 @@ function isEditorRow(value: unknown): value is ConfigEditorRow {
     && (value.answer_kind === undefined || value.answer_kind === 'fixed' || value.answer_kind === 'conditions')
     && (value.answer_only_max_score === null || isFiniteNumber(value.answer_only_max_score))
     && (value.require_final_answer === null || typeof value.require_final_answer === 'boolean')
+    && (value.equation_policy == null || isEquationPolicy(value.equation_policy))
     && isStringArray(value.accepted_answers) && isStringArray(value.required_elements)
     && isStringArray(value.deduction_rules)
     && isStringArray(value.part_deduction_rules)

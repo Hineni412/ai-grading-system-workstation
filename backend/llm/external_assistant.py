@@ -67,14 +67,17 @@ def _request_fingerprint(protocol: str, payload: dict) -> str:
 
 
 def _decoded_image_chunks(value: str, start: int) -> Iterator[bytes]:
-    for offset in range(start, len(value), _CHUNK_CHARS):
-        stop = offset + _CHUNK_CHARS
-        encoded = value[offset:stop]
-        if stop < len(value) and ("=" in encoded or value[stop] == "="):
-            # Let the standard decoder validate a legacy noncanonical padding suffix as a unit.
-            yield base64.b64decode(value[offset:], validate=True)
-            return
-        yield base64.b64decode(encoded, validate=True)
+    end = len(value)
+    padding = value.find("=", start)
+    if padding != -1:
+        # Python 3.12 patch releases disagree on redundant trailing '=' after
+        # complete quartets. Preserve legacy images, never discard payload data.
+        if value.count("=", padding) != end - padding:
+            raise ValueError("Data after base64 padding")
+        if padding > start and (padding - start) % 4 == 0:
+            end = padding
+    for offset in range(start, end, _CHUNK_CHARS):
+        yield base64.b64decode(value[offset:min(offset + _CHUNK_CHARS, end)], validate=True)
 
 
 class AssistantTasks:

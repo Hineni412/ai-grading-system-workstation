@@ -6,7 +6,7 @@ import AppButton from '../design-system/AppButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 
-import type { ConfigEditorCommand, ConfigEditorEdit, ConfigEditorIssue, ConfigEditorRow } from '../../api/config-workspace'
+import type { ConfigEditorCommand, ConfigEditorEdit, ConfigEditorIssue, ConfigEditorRow, EquationPolicy } from '../../api/config-workspace'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 
 const props = withDefaults(defineProps<{
@@ -392,7 +392,7 @@ const detailRules = computed(() => {
       { label: detailUsesConditions.value ? '参考解答与示例答案' : '参考解答', items: [common.standard_answer ?? ''] },
       { label: '等价答案', items: distinctAcceptedAnswers(common.accepted_answers, common.standard_answer) },
       { label: '小问统一扣分规则', items: common.part_deduction_rules },
-      { label: '最终答案规则', items: common.require_final_answer ? [common.final_answer_rule ?? ''] : [] },
+      { label: '最终答案规则', items: !common.equation_policy && common.require_final_answer ? [common.final_answer_rule ?? ''] : [] },
     )
   }
   if (row) {
@@ -604,6 +604,49 @@ function policyNumberEdit(row: ConfigEditorRow, event: Event): void {
   delete scoreErrors.value[`${row.row_id}:policy`]
   emit('validity', Object.keys(scoreErrors.value).length === 0)
   emit('edit', { row_id: row.row_id, answer_only_max_score: value })
+}
+
+const equationKinds = {
+  general: '过程评分',
+  application: '实际应用题',
+  values: '只求变量值',
+  plans: '整数方案与最优化',
+  system: '解方程组计算题',
+}
+
+const equationOptions = [
+  { key: 'require_setup', label: '说明自设未知数的含义', hint: '题面已给或跨问沿用免重设。未说明扣 1 分。' },
+  { key: 'require_conclusion', label: '写出实际结论', hint: '只在结果算对后检查。缺答或对象写反扣 1 分，写反时提示复核。' },
+  { key: 'require_calculation', label: '展示关键求解过程', hint: '不勾选时，常规联立求解可直接写“解得”。' },
+  { key: 'require_selection', label: '说明整数解筛选依据', hint: '不勾选时，列全即可。要求择优时仍须比较。' },
+  { key: 'require_verification', label: '验根或检验实际意义', hint: '漏验、未排增根或未舍去不合题意的解扣 1 分，已有独立评分点时不重复扣。' },
+] as const
+
+// 历史小问只在首次操作时写入策略，打开编辑页不会改变原卷规则。
+const editablePolicy = computed<EquationPolicy | null>(() => {
+  const row = commonDetailRow.value
+  if (!row || row.response_mode !== 'process_required' || !requiresProcess(row)) return null
+  return row.equation_policy ?? {
+    kind: 'general', require_setup: false, require_conclusion: row.require_final_answer === true,
+    require_calculation: true, require_selection: false, require_verification: false,
+  }
+})
+const equationSummary = computed(() => {
+  const rule = commonDetailRow.value?.equation_policy
+  if (!rule) return []
+  const lines = [
+    rule.require_setup ? '自设变量须说明含义，缺少扣 1 分。' : '不单独检查设元。',
+    rule.require_conclusion ? '仅算对结果后检查实际结论，缺答或对象写反扣 1 分。' : '无需另写答句。',
+    rule.require_calculation ? '须展示关键求解过程。' : '常规联立求解可直接写“解得”。',
+  ]
+  if (rule.require_verification) lines.push('须验根或检验实际意义，漏验扣 1 分，已扣步骤分时不重复扣。')
+  if (rule.kind === 'plans' || rule.require_selection) lines.push(rule.require_selection ? '须说明整数方案的筛选依据。' : '列全即可省略筛选过程。要求择优时仍须比较。')
+  return lines
+})
+
+function editEquation(row: ConfigEditorRow, key: Exclude<keyof EquationPolicy, 'kind'>, checked: boolean): void {
+  const policy = editablePolicy.value
+  if (policy) emit('edit', { row_id: row.row_id, equation_policy: { ...policy, [key]: checked } })
 }
 
 function policyRequiredEdit(row: ConfigEditorRow, checked: boolean): void {
@@ -987,7 +1030,7 @@ function focusSelectedWarning(): void {
           <h3>{{ group.title }}</h3>
           <span>{{ groupHeaderMeta(group) }}</span>
           <span v-if="!group.objective && !groupLocked(group)" class="rubric-part__mode">
-            {{ requiresProcess(group.reference) ? '按完成程度给分' : group.reference.response_mode === 'visual_construction' ? '按作图成果给分' : '按项给分' }}
+            {{ group.reference.equation_policy ? equationKinds[group.reference.equation_policy.kind] : requiresProcess(group.reference) ? '按完成程度给分' : group.reference.response_mode === 'visual_construction' ? '按作图成果给分' : '按项给分' }}
           </span>
           <AppButton
             v-if="structureEditable && solutionQuestionTypes.has(group.reference.question_type)"
@@ -1224,7 +1267,20 @@ function focusSelectedWarning(): void {
                   <span>{{ isObjective(commonDetailRow) ? '客观判定 · 答案正确得满分' : requiresProcess(commonDetailRow) ? '过程评分 · 按目标给整数部分分' : '成果评分 · 按实际完成情况给分' }}</span>
                   <span v-if="commonDetailRow.match_rule">{{ commonDetailRow.match_rule }}</span>
                 </div>
-                <TCheckbox
+                <template v-if="editablePolicy">
+                  <strong>作答要求 · {{ equationKinds[editablePolicy.kind] }}</strong>
+                  <div v-for="field in equationOptions" :key="field.key" class="rubric-ledger__policy-heading">
+                    <TCheckbox
+                      class="rubric-ledger__policy-check"
+                      :checked="editablePolicy[field.key] === true"
+                      :data-edit-field="field.key"
+                      :disabled="disabled"
+                      @change="checked => editEquation(commonDetailRow!, field.key, checked)"
+                    >{{ field.label }}</TCheckbox>
+                    <span>{{ field.hint }}</span>
+                  </div>
+                </template>
+                <TCheckbox v-else
                   class="rubric-ledger__policy-check"
                   data-edit-field="require_final_answer"
                   :aria-label="`${commonDetailRow.question_id} ${commonDetailRow.part_id} 要求最终答案`"
@@ -1246,7 +1302,7 @@ function focusSelectedWarning(): void {
                     {{ scoreErrors[`${commonDetailRow.row_id}:policy`] }}
                   </small>
                 </label>
-                <label>
+                <label v-if="!editablePolicy">
                   <span>最终答案规则</span>
                   <textarea class="app-input" rows="2"
                     data-edit-field="final_answer_rule"
@@ -1274,6 +1330,10 @@ function focusSelectedWarning(): void {
               </div>
             </dl>
             <div v-if="!detail.row && !groupLocked(detail.group)" class="rubric-detail__policy-summary">
+              <template v-if="commonDetailRow?.equation_policy">
+                <strong>作答要求 · {{ equationKinds[commonDetailRow.equation_policy.kind] }}</strong>
+                <p v-for="line in equationSummary" :key="line">{{ line }}</p>
+              </template>
               <template v-if="requiresProcess(detail.group.reference)">
                 <strong>按完成程度给整数分</strong>
                 <p>完整或等价完成得本块满分。部分完成保留有效成果，同一错误不重复扣分。</p>

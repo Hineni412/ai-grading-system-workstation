@@ -7,6 +7,7 @@ import { formatClassName } from '../../utils/class-label'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
+import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 
 const props = withDefaults(defineProps<{
@@ -27,6 +28,8 @@ const jobs = useJobStore()
 const currentStudentId = ref(props.studentId)
 const reportSession = ref(props.reportSessionId ?? props.sessionId)
 const exams = ref<PersonalReportExam[]>([])
+const paper = ref<CauseDetailTarget | null>(null)
+const paperExam = ref<PersonalReportExam | null>(null)
 const loading = ref(false)
 const error = ref('')
 const message = ref('')
@@ -72,6 +75,7 @@ watch([reportSession, exams], () => {
   examNav.value?.querySelector('.active')?.scrollIntoView({block: 'nearest', inline: 'nearest'})
 }, { flush: 'post' })
 watch([src, retry], () => {
+  paper.value = null
   ready.value = false
   bodyError.value = false
   hasHtml.value = false
@@ -94,13 +98,24 @@ function handleKey(key: string, editing = false): boolean {
   return false
 }
 function keydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (paper.value || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const target = event.target as Element | null
   const editing = typeof target?.closest === 'function' && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
   if (handleKey(event.key, editing)) { event.preventDefault(); event.stopImmediatePropagation() }
 }
 function receive(event: MessageEvent) {
   if (event.origin !== location.origin || event.source !== iframe.value?.contentWindow) return
+  if (event.data?.type === 'personal-report:evidence') {
+    const chosen = exams.value.find(e => e.session_id === event.data.sessionId)
+    const learner = student.value
+    if (!learner || !chosen || typeof event.data.questionId !== 'string' || typeof event.data.label !== 'string') return
+    paperExam.value = chosen
+    paper.value = {
+      kind: 'roster', title: chosen.session_name, reason: event.data.label, initialId: learner.student_id,
+      questionId: event.data.questionId, students: [learner],
+    }
+    return
+  }
   if (event.data?.type === 'personal-report:key') {
     if (['Escape', 'ArrowLeft', 'ArrowRight'].includes(event.data.key)) handleKey(event.data.key)
     return
@@ -198,6 +213,8 @@ onBeforeUnmount(() => {
       </StatePanel>
     </section>
   </AppDialog>
+  <CauseDetailDrawer v-if="paperExam && student" :session-id="paperExam.session_id" :session-name="paperExam.session_name"
+    :themes="[]" :target="paper" :class-name="student.class_name ?? ''" @close="paper = null" />
 </template>
 
 <style scoped>

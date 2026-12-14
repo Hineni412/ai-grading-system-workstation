@@ -977,6 +977,8 @@ def _student_answer_map(raw_json: Any) -> dict[str, str]:
 _STEP_UNIT_FIELDS = (
     "step_id",
     "standard_cause_id",
+    "mechanism",
+    "deduction_source",
     "part_id",
     "achievement",
     "score_awarded",
@@ -1004,6 +1006,7 @@ def _independently_failed_steps(assessments: Any) -> list[dict[str, Any]]:
                 continue
             item = {**item, "reason": note}
             item.pop("standard_cause_id", None)
+            item.pop("mechanism", None)
         entry = {
             key: value
             for key in _STEP_UNIT_FIELDS
@@ -1299,7 +1302,8 @@ def _merge_student_records(
                 missing_steps=_evidence_texts(evidence.get("missing_steps")),
                 failed_steps=_independently_failed_steps(scoring_steps),
                 scoring_steps=scoring_steps,
-                answer_state=str(evidence.get("answer_state") or (
+                answer_state=str("discarded_only" if evidence.get("answer_discarded_by_smudge") is True else
+                                 evidence.get("answer_state") or (
                     "blank_or_no_valid_work" if evidence.get("answer_is_blank_or_no_valid_work") is True else ""
                 )),
                 teacher_step_reviewed=bool(teacher_steps) and all(

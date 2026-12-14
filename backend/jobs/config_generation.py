@@ -31,7 +31,7 @@ from backend.config_generation.quality import (
     collect_generated_config_quality_issues,
     refresh_generated_config_quality_warnings,
 )
-from backend.config_generation.reference_context import build_reference_context
+from backend.config_generation.reference_context import build_reference_context, exam_marking_context
 from backend.config_generation.status_projection import project_question_states, resolved_config_question_type
 from backend.config_generation.targeted import (
     merge_targeted_failure_draft,
@@ -972,7 +972,7 @@ def _run_config_generation_job_impl(
             return scores
 
         return allocate_exam_scores(
-            rubric_payload, scoring_blocks, profiles=exam_workloads(compose_bundle.items),
+            rubric_payload, scoring_blocks, profiles=exam_workloads(scoring_items),
             reuse_receipt=bool(score_receipt),
             use_printed_scores=inputs.get("use_printed_scores") is True, request_scores=request_scores,
         )
@@ -1104,6 +1104,11 @@ def _run_config_generation_job_impl(
             model_name=str(tagging_service.model),
             deferred_links=True,
             response_archive=archive,
+            import_mode=import_mode,
+            exam_marking=None if import_mode else {
+                source.question.question_id: exam_marking_context(block)
+                for source, block in zip(sources, confirmed_blocks, strict=True)
+            },
             retry_timeouts_twice=(context.payload.get("retry_analysis_timeouts") is True
                                   or context.payload.get("retry_analysis_transient_errors") is True),
             retry_server_errors=context.payload.get("retry_analysis_transient_errors") is True,
@@ -1435,6 +1440,13 @@ def _run_config_generation_job_impl(
                 for item in compose_bundle.items
             ]
         normalize_new_generated_config_payload(structure)
+        from backend.equation_policy import configure_equation_parts
+
+        scoring_items = compose_bundle.items if import_mode else _exam_scoring_items(
+            compose_bundle.items, question_bank_db_path,
+        )
+        configure_equation_parts(structure, scoring_items, confirmed_blocks, question_images or {},
+                                 import_mode=import_mode)
         refresh_generated_config_quality_warnings(structure)
         blocked_ids = blocking_quality_question_ids(structure)
         if blocked_ids:
@@ -2705,6 +2717,38 @@ def _same_intake_obligations(source: Mapping[str, Any], stored: Mapping[str, Any
         ]
 
     return without_links(source) == without_links(stored)
+
+
+def _exam_scoring_items(items, bank_path):
+    """补齐旧题已确认的作答任务，仅用于本次组装和赋分，不写入入库对象。"""
+    reused = {item.reused_from_question_id for item in items
+              if item.reused_from_question_id is not None and not item.essay_tasks}
+    if not reused or not bank_path or not Path(bank_path).is_file():
+        return items
+    import sqlite3
+    from contextlib import closing
+
+    from question_bank.essay_tasks import packed, part_layout
+
+    with closing(sqlite3.connect(Path(bank_path).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='essay_task_records'").fetchone():
+            return items
+        rows = {
+            (qid, layout): tuple(json.loads(parts))
+            for qid, layout, parts in conn.execute(
+                "SELECT question_id, layout, parts FROM essay_task_records WHERE active=1 "
+                "AND question_id IN (SELECT value FROM json_each(?))", (packed(sorted(reused)),)
+            )
+        }
+    result = []
+    for item in items:
+        if item.reused_from_question_id in reused and not item.essay_tasks:
+            layout = packed(part_layout(item.solution_evidence_payload))
+            tasks = rows.get((item.reused_from_question_id, layout))
+            if tasks:
+                item = replace(item, essay_tasks=tasks)
+        result.append(item)
+    return tuple(result)
 
 
 def _reused_analysis_items(

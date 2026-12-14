@@ -284,12 +284,24 @@ def build_personal_payload(
                 "difference_from_avg": round(student.student_score - comparison["avg"], 2),
                 "difference_from_median": round(student.student_score - comparison["median"], 2),
             }
-    return {
+    from backend.question_summary import text_cleaner
+
+    clean = text_cleaner(data)
+
+    def redacted(value):
+        if isinstance(value, dict):
+            return {(key if key == "question_id" else clean(key)):
+                    (item if key == "question_id" else redacted(item)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [redacted(item) for item in value]
+        return clean(value) if isinstance(value, str) else value
+
+    return redacted({
         "exam": {"title": data.session_name, "subject": data.subject, "full_score": data.full_score},
         "student": {"alias": PERSONAL_STUDENT_ALIAS, "total_score": student.student_score},
         "score_profile": profile,
         "questions": questions,
-    }
+    })
 
 
 def _validate_personal_question_ids(narrative: dict[str, Any], lost_ids: set[str]) -> None:
@@ -1548,7 +1560,6 @@ def _knowledge_view_html(view: dict[str, Any]) -> str:
                 f'<span class="kn-node-meta">{esc(node["section"])}<span>{detail}</span></span>'
                 f'</button>')
 
-    type_mode = view.get('target_kind') == 'type'
     for chapter, nodes in chapters.items():
         columns = []
         chapter_kinds = {node.get('target_kind') or view.get('target_kind') or 'skill' for node in nodes}
@@ -2850,7 +2861,7 @@ def _load_student_histories(
         candidate_ids = [
             int(row["id"])
             for row in repositories.sessions.list_grading_sessions()
-            if str(row.get("curriculum_volume_id") or "").strip() == volume
+            if str(row.get("curriculum_volume_id") or "").strip() == volume and not row.get("is_deleted")
         ]
         students = [student for student in data.students if student_ids is None or student.student_id in student_ids]
         assembled: list[tuple[int, SessionAnalysisData, dict[int, tuple]]] = []
@@ -2870,7 +2881,8 @@ def _load_student_histories(
                 and (
                     not session_data.students
                     or session_data.full_score <= 0
-                    or (data.graded_at and session_data.graded_at and session_data.graded_at > data.graded_at)
+                    or not session_data.graded_at or not data.graded_at
+                    or (session_data.graded_at, sid) > (data.graded_at, data.session_id)
                 )
             ):
                 continue
@@ -2946,45 +2958,45 @@ def _follow_up_action_html(suggestion: dict[str, Any] | None) -> str:
     return "".join(parts)
 
 
-def _load_personal_error_histories(
-    repositories: GradingRepositoryAccess,
-    histories: dict[int, list[dict[str, Any]]],
-    session_id: int,
-    reports_dir: Path,
-    data_root: Path | None,
-    *,
-    student_ids: set[int] | None = None,
-    pattern_names: set[str] | None = None,
-) -> dict[int, dict[str, dict[str, list[dict[str, str]]]]]:
-    """复用有效错因记录，一次读取每场历史，保留报告所需的题号和错法。"""
-    if pattern_names is not None and not pattern_names:
-        return {}
-    from backend.class_analysis import session_error_records
+def local_error_state(index):
+    """为班内同错人数与共性卡点生成只读投影，永不写回旧报告。"""
+    return {"error_records": {qid: {"records": [row for rows in students.values() for row in rows]}
+                              for qid, students in index.items()}}
 
-    session_names = {
-        int(entry["session_id"]): str(entry.get("name") or "")
-        for entries in histories.values() for entry in entries
-        if entry.get("session_id") != session_id
-    }
-    index: dict[int, dict[str, dict[str, list[dict[str, str]]]]] = {}
-    for sid, name in sorted(session_names.items()):
-        for student_id, questions in session_error_records(
-            repositories, sid, reports_dir, data_root=data_root,
-            student_ids=student_ids, include_skills=False, pattern_names=pattern_names,
-        ).items():
-            bucket = index.setdefault(student_id, {"categories": {}, "patterns": {}})
-            for qid, records in questions.items():
-                for row in records:
-                    evidence = {"session_name": name, "question_id": qid,
-                                "session_id": sid,
-                                "category": str(row.get("category") or ""),
-                                "pattern": str(row.get("pattern") or "")}
-                    for key, value in (("categories", evidence["category"]), ("patterns", evidence["pattern"])):
-                        if value and not (key == "patterns" and value == evidence["category"]):
-                            entries = bucket[key].setdefault(value, [])
-                            if evidence not in entries:
-                                entries.append(evidence)
-    return index
+
+def _load_personal_error_histories(
+    repositories: GradingRepositoryAccess, histories: dict[int, list[dict[str, Any]]],
+    data: SessionAnalysisData, reports_dir: Path | None, data_root: Path | None,
+    *, student_ids: set[int], index: dict, mechanism_history: dict | None = None, current_exams=None,
+) -> dict[int, dict[str, Any]]:
+    """沿用成绩走势的时间截断，只投影一次本场和每场历史，供整批报告复用。"""
+    from backend.learning_portrait import ExamReader, load_exams, profile, project_exam
+
+    sessions = {entry["session_id"]: entry["name"] for uid in student_ids
+                for entry in histories.get(uid, ()) if entry["session_id"] != data.session_id}
+    previous = load_exams(repositories, reports_dir, sessions, student_ids, data_root=data_root)
+    if current_exams is None:
+        reader = ExamReader(repositories, reports_dir, data_root)
+        with reader.stack:
+            current_exams = project_exam(repositories, data, index, student_ids, data.session_id, data.session_name,
+                                         history=mechanism_history, features=reader.features(data))
+    result = {}
+    for uid in student_ids & current_exams.keys():
+        exam = current_exams[uid]
+        prior = previous[uid]
+        patterns = {}
+        for old in prior:
+            for row in old.rows:
+                evidence = {"session_name": old.session_name, "question_id": row["question_id"],
+                            "session_id": old.session_id, "category": row["category"], "pattern": row["pattern"]}
+                entries = patterns.setdefault(row["pattern"], [])
+                if evidence not in entries:
+                    entries.append(evidence)
+        single = profile(uid, [exam], previous=prior)
+        result[uid] = {"patterns": patterns, "portrait": {
+            "semester": profile(uid, [*prior, exam]) if prior else single, "current": single,
+        }}
+    return result
 
 
 def _render_personal_html(
@@ -2994,7 +3006,7 @@ def _render_personal_html(
     shots: dict[str, dict[str, Any]],
     history: list[dict[str, Any]] | None = None,
     error_map: dict[str, list[dict[str, Any]]] | None = None,
-    error_history: dict[str, dict[str, list[Any]]] | None = None,
+    error_history: dict[str, Any] | None = None,
     *, online: bool = False, review_links: bool = False, originals_released: bool = False,
     ai_placeholder: bool | None = None,
     narrative_saved_at: str | None = None,
@@ -3238,7 +3250,7 @@ def _personal_report_details(
     shots: dict[str, dict[str, Any]],
     history: list[dict[str, Any]] | None = None,
     error_map: dict[str, list[dict[str, Any]]] | None = None,
-    error_history: dict[str, dict[str, list[Any]]] | None = None,
+    error_history: dict[str, Any] | None = None,
     *, online: bool = False, review_links: bool = False, originals_released: bool = False,
     ai_placeholder: bool | None = None,
     narrative_saved_at: str | None = None,
@@ -3374,15 +3386,7 @@ def _personal_report_details(
         for problem, suggestion, qids in problem_pairs:
             covered_qids.update(qids)
             lost_sum = sum(r.lost_points for r in scored_records if r.question_id in qids)
-            recurrence_rows: list[Any] = []
-            _, error_recur = error_recurrence(qids)
-            for q in qids:
-                for p in points_by_qid.get(q, []):
-                    for row in p["recur"]:
-                        if row not in recurrence_rows:
-                            recurrence_rows.append(row)
-            if error_recur:
-                recurrence_rows = error_recur
+            _, recurrence_rows = error_recurrence(qids)
             badge = '<span class="pmissed">以前也错过</span>' if recurrence_rows else ""
             fact = _narrative_text(problem.get("parent_summary")) or _narrative_text(problem.get("detail"))
             action = (
@@ -3474,6 +3478,10 @@ def _personal_report_details(
             "optional operation unavailable: long_term_weakness (%s)", type(exc).__name__)
         card_weakness = ""
 
+    from backend.reporting.personal_portrait import learning_portrait_html
+
+    card_portrait = learning_portrait_html(error_history.get("portrait"), data.session_id, online=online)
+
     # ---- 第4屏：重点题型共性卡点 ----
     try:
         card_bottlenecks = common_bottlenecks_card_html(
@@ -3496,6 +3504,15 @@ def _personal_report_details(
 
     released_note = '<div class="card">原卷已释放，无法显示作答图；分数与批语不受影响</div>' if originals_released else ""
     review_script = _PERSONAL_REVIEW_JS if review_links else ""
+    if online:
+        review_script += """
+document.addEventListener('click', function(event) {
+  const button = event.target.closest('.mechanism-evidence');
+  if (!button) return;
+  window.parent.postMessage({type: 'personal-report:evidence', sessionId: Number(button.dataset.sid),
+    questionId: button.dataset.questionId, label: button.dataset.label}, location.origin);
+});
+"""
     keyboard_script = _PERSONAL_KEYBOARD_JS if online and not streaming else ""
     time_label = 'AI 分析保存时间' if narrative is not None else '页面生成时间'
     generated_at = (str(narrative_saved_at or '未记录').replace('T', ' ')[:16]
@@ -3507,6 +3524,7 @@ def _personal_report_details(
     return f"""{_report_math_assets() if streaming else ''}{pending_sort_note}<div class="v2-list">{''.join(mcards)}</div>{fold_html}{''.join(templates)}
 </div>
 {released_note}
+{card_portrait}
 {card_weakness}
 {card_bottlenecks}
 {card_f}
@@ -3634,7 +3652,6 @@ class AnalysisReportGenerator:
         *,
         prompt: str,
         max_output_tokens: int,
-        image_blobs: list[bytes] | None = None,
     ) -> dict[str, Any] | None:
         """恰好调用 1 次模型；写回 PersonalReportStore 由调用方在主线程完成。"""
         client = self._client()
@@ -3642,14 +3659,7 @@ class AnalysisReportGenerator:
             return None
         try:
             options = {"max_output_tokens": max_output_tokens}
-            if image_blobs:
-                narrative = client.json_from_images_once(
-                    prompt, image_blobs,
-                    use_config_client=True,
-                    extra_kwargs=options, response_format=PERSONAL_RESPONSE_FORMAT,
-                )
-            else:
-                narrative = client.json_from_text(prompt, extra_kwargs=options, response_format=PERSONAL_RESPONSE_FORMAT)
+            narrative = client.json_from_text(prompt, extra_kwargs=options, response_format=PERSONAL_RESPONSE_FORMAT)
         except Exception as exc:
             logging.getLogger(__name__).warning(
                 "optional operation unavailable: _narrative (%s)", type(exc).__name__,
@@ -3825,26 +3835,26 @@ class AnalysisReportGenerator:
         histories = _load_student_histories(
             self.repositories, session_data, self.data_root
         )
-        # 错因整理产物：本场学生×题记录 + 历次同类/同错法场次索引。
-        # 未整理的题不返回记录，报告相应位置不显示错误类型。
+        # 直接投影当前最终分，并按固定机制查找此前考试。
         error_state: dict[str, Any] = {}
         error_sources: list[dict[str, Any]] = []
         history_error_index: dict[int, Any] = {}
-        if self.reports_dir is not None:
+        if scoped_students:
             from backend.class_analysis import (
                 ClassAnalysisStateStore,
                 _index_saved_error_records,
-                build_cause_inputs,
                 student_error_map,
             )
 
-            store = ClassAnalysisStateStore(self.reports_dir)
-            error_state = store.load(data.session_id) or {}
-            error_sources = build_cause_inputs(data)
+            if self.reports_dir is not None:
+                error_state = ClassAnalysisStateStore(self.reports_dir).load(data.session_id) or {}
+            error_index = _index_saved_error_records(error_state, data, error_sources)
             history_error_index = _load_personal_error_histories(
-                self.repositories, histories, data.session_id, self.reports_dir, self.data_root,
+                self.repositories, histories, session_data, self.reports_dir, self.data_root,
+                student_ids={s.student_id for _, s in scoped_students}, index=error_index,
+                mechanism_history=error_state.get("mechanism_history"),
             )
-            error_index = _index_saved_error_records(error_state, data, error_sources) if scoped_students else {}
+            error_state = local_error_state(error_index)
             error_maps = {
                 student.student_id: student_error_map(error_state, student, error_sources, data, _prepared=error_index)
                 for _group, student in scoped_students
@@ -3864,19 +3874,15 @@ class AnalysisReportGenerator:
             )
             cached = None if regenerate_existing else previous_by_student.get(student.student_id, {}).get("narrative")
             if cached is None:
-                images, image_map = _personal_image_inputs(data, student, shots, paper_context, self.data_root)
                 payload = build_personal_payload(
                     data, student,
                     class_comparison=class_comparisons[student.class_name],
                     error_map=error_maps.get(student.student_id),
                 )
-                payload["image_map"] = image_map
-                payload["material_notes"] = student.material_notes
                 future = executor.submit(
                     self._narrative,
                     prompt=build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload),
                     max_output_tokens=personal_output_token_limit(),
-                    image_blobs=images,
                 )
             else:
                 future = executor.submit(lambda value=cached: value)
@@ -4041,138 +4047,19 @@ def plan_cause_calls(
     prepared_data: SessionAnalysisData | None = None,
     prepare_data: Callable[[], SessionAnalysisData] | None = None,
 ) -> dict[str, Any]:
-    """错因整理的工作量预估，与 run_cause_analysis 同口径的跳题/重试规则。
+    """与执行共用题型、独立失分证据和重试判定。"""
+    from backend.class_analysis import ClassAnalysisStateStore, assemble_cause_data, cause_question_needs_attempt, summary_sources
+    from backend.question_summary import summary_prompt
 
-    retry_failed=False 对应导出前置阶段与自动管线：失败题不重发；
-    已保存的整理结果照常复用，不按输入内容或分析方法变化重做。
-    统一错法名的小调用只在存在模型调用时出现（fresh 只来自模型结果）；
-    只要有一题需要发模型就按 +1 计入 call_count。
-    prepare_data 可延迟补齐模型输入所需的题面与作答，只在有待整理题目时调用。
-    """
-    from backend.class_analysis import (
-        CAUSE_NAME_MERGE_PROMPT,
-        ClassAnalysisStateStore,
-        assemble_cause_data,
-        build_cause_inputs,
-        cause_analysis_prompt,
-        cause_question_needs_attempt,
-        known_cause_patterns,
-        plan_cause_question,
-    )
-    from backend.error_patterns import (
-        CHOICE_TYPES,
-        OPTION_ANALYSIS_PROMPT,
-        bank_confirmed_triggers,
-        build_option_analysis_input,
-        session_bank_context,
-    )
-
-    repositories = as_grading_repositories(db)
-    store = ClassAnalysisStateStore(Path(reports_dir))
-    state = store.load(int(session_id)) or {}
+    state = ClassAnalysisStateStore(Path(reports_dir)).load(int(session_id)) or {}
     stored = (state.get("cause_analysis") or {}).get("questions") or {}
-    if cause_data is None:
-        cause_data = prepared_data or assemble_session_analysis(repositories, int(session_id), page_only=True)
-    from backend.score_import.context import is_import_session_data_root
-
-    data_root = infer_data_root(repositories.db_path)
-    option_only = is_import_session_data_root(data_root, session_id)
-    qb_path = question_bank_db_path(repositories.db_path)
-    bank_context = session_bank_context(qb_path, int(session_id)) if option_only else {}
-    qtypes = {info.question_id: str(info.question_type or "") for info in cause_data.questions
-              if not option_only or (info.question_type in CHOICE_TYPES
-                                     and parent_question_id(info.question_id) in bank_context)}
-    eligible = {
-        record.question_id for student in cause_data.students for record in student.records
-        if record.lost and not (record.teacher_step_reviewed and not record.failed_steps)
-    } & qtypes.keys()
-    pending = {
-        qid for qid in eligible
-        if cause_question_needs_attempt(stored.get(qid) or {}, retry_failed=retry_failed,
-                                        regenerate_existing=regenerate_existing)
-    }
-    if not pending:
-        return {"total_questions": len(eligible), "pending_questions": 0, "pending_question_ids": [],
-                "call_count": 0, "estimated_tokens": 0}
-    # 只有可能进入整理的题目才准备题面与模型输入；已存成功结果只读状态。
-    if not option_only:
-        bank_context = session_bank_context(qb_path, int(session_id))
-    if prepared_data is None:
-        prepared_data = (
-            prepare_data() if prepare_data is not None
-            else assemble_cause_data(repositories, int(session_id), include_markup=False)
-        )
-    confirmed_by_bank = bank_confirmed_triggers(
-        qb_path,
-        sorted({bid for ctx in bank_context.values() for bid in ctx["bank_ids"]}),
-    )
-    sources = build_cause_inputs(
-        prepared_data,
-        question_ids=pending,
-        known_patterns=known_cause_patterns(
-            store, qb_path, int(session_id), state=state,
-            rubric=getattr(prepared_data, "rubric", None),
-            bank_context=bank_context, confirmed_by_bank=confirmed_by_bank,
-        ),
-    )
-    pending_question_ids = []
-    call_count = 0
-    fresh_name_call_possible = False
-    merge_terms = {}
-    estimated_tokens = 0
-    for source in sources:
-        plan = plan_cause_question(
-            store, int(session_id), source,
-            qtype=qtypes.get(source["question_id"], ""),
-            ctx=bank_context.get(parent_question_id(source["question_id"])) or {},
-            confirmed_by_bank=confirmed_by_bank,
-            question_bank_path=qb_path,
-            retry_failed=retry_failed,
-            regenerate_existing=regenerate_existing,
-            option_only=option_only,
-        )
-        if plan["path"] == "skip":
-            continue
-        pending_question_ids.append(source["question_id"])
-        if not plan["needs_call"]:
-            continue
-        call_count += 1
-        # 名称归并调用只发生在产生新错法名称的 v3/fill_v3 路径之后；
-        # 选项路径不产生新名称，不触发归并调用。
-        if plan["path"] in {"v3", "fill_v3"}:
-            fresh_name_call_possible = True
-            for field in ("known_patterns", "standard_causes", "reserve_causes"):
-                for term in source.get(field) or []:
-                    merge_terms[field, term.get("name") or term.get("reason")] = term
-        if plan["path"] == "option":
-            option = plan["option"]
-            estimated_tokens += (
-                estimate_prompt_tokens(
-                    OPTION_ANALYSIS_PROMPT + "\n" + json.dumps(
-                        build_option_analysis_input(
-                            option["text"], option["correct"],
-                            str(source.get("reference_analysis") or "")),
-                        ensure_ascii=False)
-                ) + 8000
-            )
-        else:
-            estimated_tokens += (
-                estimate_prompt_tokens(
-                    cause_analysis_prompt(plan.get("pending_source", source), qtypes.get(source["question_id"], ""))
-                ) + 12000
-            )
-    if fresh_name_call_possible:
-        # 新名称和具体表现要等逐题回执才能确定，先计入已知词条、提示词和回复预留。
-        estimated_tokens += estimate_prompt_tokens(
-            CAUSE_NAME_MERGE_PROMPT + json.dumps(list(merge_terms.values()), ensure_ascii=False)
-        ) + 2000
-    return {
-        "total_questions": len(eligible),
-        "pending_questions": len(pending_question_ids),
-        "pending_question_ids": pending_question_ids,
-        "call_count": call_count + (1 if fresh_name_call_possible else 0),
-        "estimated_tokens": estimated_tokens,
-    }
+    data = prepared_data or (prepare_data() if prepare_data else assemble_cause_data(db, session_id, include_markup=False))
+    eligible = summary_sources(data)
+    pending = [src for src in eligible if cause_question_needs_attempt(
+        stored.get(src["question_id"]) or {}, retry_failed=retry_failed, regenerate_existing=regenerate_existing)]
+    return {"total_questions": len(eligible), "pending_questions": len(pending),
+            "pending_question_ids": [src["question_id"] for src in pending], "call_count": len(pending),
+            "estimated_tokens": sum(estimate_prompt_tokens(summary_prompt(src, data)) + 1200 for src in pending)}
 
 
 def build_analysis_preflight(
@@ -4186,11 +4073,7 @@ def build_analysis_preflight(
     regenerate_existing: bool = False,
     prepared_data: SessionAnalysisData | None = None,
 ) -> dict[str, Any]:
-    """生成前的费用与调用预估：错因整理与报告叙述分开计数；只给 token 粗估。
-
-    include_causes=False 时跳过错因整理预估（调用方已单独计算），
-    cause_* 字段按 0 返回。cache_hits 统计已保存结果；明确选择重新生成时不复用。
-    """
+    """个人报告独立预估。兼容字段 cause_* 固定为零。"""
     if report_type not in ANALYSIS_REPORT_TYPES:
         raise ValueError(f"不支持的分析报告类型: {report_type}")
     from backend.report_results import PersonalReportStore
@@ -4241,26 +4124,10 @@ def build_analysis_preflight(
                 )
                 estimated_tokens += estimate_prompt_tokens(build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload)) + max_tokens
 
-    # 错因整理的工作量与实际任务同口径（见 plan_cause_calls）；报告导出自身
-    # 不再执行整理，这里只展示手动补齐所需的预估。
+    # 独立导出个人报告不会发起单题总结。
     cause_call_count = 0
     cause_total_questions = 0
     cause_estimated_tokens = 0
-    if include_causes and report_type == PERSONAL_ANALYSIS_REPORT_TYPE:
-        # 调用方提供的数据可能只包含部分学生，错因仍按全场预估。
-        cause_plan = plan_cause_calls(
-            repositories,
-            int(session_id),
-            reports_dir=Path(reports_dir),
-            retry_failed=False,
-            regenerate_existing=regenerate_existing,
-            cause_data=data if prepared_data is None else None,
-            prepare_data=report_data_for_prompts if prepared_data is None else None,
-        )
-        cause_call_count = cause_plan["call_count"]
-        cause_total_questions = cause_plan["total_questions"]
-        cause_estimated_tokens = cause_plan["estimated_tokens"]
-
     configured = resolve_content_generation_settings() is not None
     service_name, model_name = content_generation_public_info()
     return {

@@ -89,17 +89,8 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     if (!TERMINAL_JOB_STATUSES.has(summary.status)) return summary.cancel_requested ? 'cancel_requested' : 'starting'
     return summary.status
   })
-  const gradingPresentation = computed(() => {
-    const state = gradingState.value
-    const exam = useSessionStore().currentSession
-    if ((state === 'partial' || state === 'review_required') && exam?.id === sessionId.value
-      && (exam.grading_state === 'completed' || exam.grading_state === 'review_required')) {
-      return gradingRunState(exam.grading_state)
-    }
-    return gradingRunState(state)
-  })
   watch(gradingState, (state) => {
-    if (sessionId.value && workspace.value) {
+    if (state && sessionId.value && workspace.value) {
       const sessions = useSessionStore()
       if (gradingRunState(state).finished) {
         void sessions.refreshGradingState(sessionId.value).catch(() => {})
@@ -121,6 +112,25 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
     && !replacementBatch.value && !replacementRecovery.value))
   const matchReady = computed(() => canEditDecisions.value && !preflight.value?.input_changed
     && !preflight.value?.grading_blockers.length)
+  const examGradingState = computed(() => useSessionStore().sessions
+    .find(exam => exam.id === sessionId.value)?.grading_state)
+  // 外部助手只保存成绩，不建立应用内批改任务。考试状态已按本批原卷和学生核对。
+  const savedGradingState = computed(() => {
+    if (gradingState.value || !matchReady.value || busyAction.value === 'grading') return ''
+    const state = examGradingState.value
+    return state === 'completed' || state === 'review_required' || state === 'partial' ? state : ''
+  })
+  const gradingPresentation = computed(() => {
+    const state = gradingState.value
+    const exam = examGradingState.value
+    if ((state === 'partial' || state === 'review_required')
+      && (exam === 'completed' || exam === 'review_required')) {
+      return gradingRunState(exam)
+    }
+    // 只交回部分答卷时仍可继续批改，不能当作已结束的运行。
+    if (savedGradingState.value === 'partial') return { ...gradingRunState('partial'), finished: false }
+    return gradingRunState(state || savedGradingState.value)
+  })
   const canSupplement = computed(() => matchReady.value && !busyAction.value && !activeJobId.value
     && (gradingRun.value?.allowed_actions.includes('supplement_new_matches') ?? false))
   const planRevisionMarker = computed(() => [
@@ -752,7 +762,7 @@ export const useScanGradingStore = defineStore('scan-grading', () => {
 
   return { sessionId, workspace, preflight, students, loadState, busyAction, errorMessage, decisionConflicts,
     activeJobId, preflightJobId, selectedMode, gradingPlan, planState, planErrorMessage, preflightRefreshFailed,
-    uploadBatch, replacementBatch, gradingRun, gradingState, gradingPresentation, preflightJob, gradingJob,
+    uploadBatch, replacementBatch, gradingRun, gradingState, savedGradingState, gradingPresentation, preflightJob, gradingJob,
     replacementRecovery, uploadBlocker, draftUploadAction, canUploadAction, canRemoveAppended,
     canEditDecisions, matchReady, canSupplement,
     enhanceImages, canChooseEnhancement, imageSourceLabel,

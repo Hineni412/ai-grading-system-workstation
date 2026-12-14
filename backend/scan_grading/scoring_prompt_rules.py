@@ -1,5 +1,6 @@
 """考试阅卷发给模型的评分要求，题目资料和返回模板由各入口附上。"""
 
+from backend.error_causes import MECHANISMS
 from backend.llm.structured_output import (
     BOOLEAN, INTEGER, NULLABLE_STRING, NUMBER, STRING, STRINGS, array_of, object_schema, strict_format,
 )
@@ -29,16 +30,23 @@ def objective_response_format(question_types):
                          answers=array_of(object_schema(**answer)))
 
 
-def major_response_format(*, with_causes=False):
+MECHANISM_RULE = (
+    "独立失分步骤逐步照录原卷笔迹到 student_evidence，无笔迹留空。missing_or_error 用一句话写具体偏差。"
+    "判分后为每个独立失分步骤的 mechanism 从以下固定项照抄一项，不增词。仅有错答或证据不足用"
+    "「仅有错答，过程原因未明」，整问空白或全部作废用「未作答/全部作废」。"
+    "得分步骤及 carried_error_from 沿用前错的步骤填 null。可选项为 " + "、".join(MECHANISMS)
+)
+
+
+def major_response_format(*, with_equations=False, with_verification=False):
     step = object_schema(
         part_id=STRING, step_id=STRING, achievement={"type": "string", "enum": ["full", "equivalent", "none", "uncertain"]},
         score_awarded=NUMBER, student_evidence=STRING, missing_or_error=STRING, reason=STRING,
         evidence_box=_EVIDENCE_BOX, brief=STRING,
         carried_error_from=NULLABLE_STRING, learning_impact={"enum": ["local", "method", "unknown", None], "type": ["string", "null"]},
     )
-    if with_causes:
-        # 旧格式同样完整有效。漏选错因编号不能让一次合规评分失败。
-        step = {"anyOf": [object_schema(**step["properties"], standard_cause_id=NULLABLE_STRING), step]}
+    # 兼容旧返回。未知文本标签在判分成功后本地兜底。
+    step = {"anyOf": [object_schema(**step["properties"], mechanism=NULLABLE_STRING), step]}
     simplification = object_schema(required=BOOLEAN, equivalent=BOOLEAN, simplified=BOOLEAN,
                                    student_evidence=STRING, requirement_evidence=STRING)
     detail = object_schema(
@@ -54,6 +62,10 @@ def major_response_format(*, with_causes=False):
         candidate_scores=array_of(object_schema(score=NUMBER, confidence=NUMBER, reason=STRING)),
         final_answer_simplification={"anyOf": [simplification, {"type": "null"}]},
     )
+    if with_equations:
+        from backend.scan_grading.equation_checks import check_schema
+
+        detail = object_schema(**detail["properties"], equation_check=check_schema(with_verification=with_verification))
     return strict_format("solution_grading", question_id=STRING, items=array_of(object_schema(
         paper_key=STRING, student_id={"type": ["integer", "null"]}, grading_details=array_of(detail))))
 
@@ -77,13 +89,14 @@ MAJOR_GRADING_RULES = f"""批改本批清单中这名学生的目标题。rubric
 
 判分
 - 每小问独立采用它自己的 response_mode。结果点全对得该点满分，否则 0。fixed 只接受固定结果的数学等价形式，选择题固定。conditions 核查本点全部条件，参考例不是白名单。旧资料缺 answer_kind 时以题面明确的开放要求或固定结果为准。条件不足或冲突时转复核。独立填空的一空须写全。解答题的结果项按 rubric 分配到各点，分别认定完整、正确的项，等价写法只计一次，漏项 none。题面要求整组全对时按整组判。结果题无额外过程要求。
-- visual_construction 按 visual_requirements 和参考图判作图结果，只有独立的过程要求才查书面证明。
+- 逐问叠加 task_requirements 的全部任务，按本场作答开关核查。化简求值直接代入算对只给求值结果点。判断与说理、各合法分支独立认定。概率列表和树状图等价，核对等可能性、样本空间及目标概率。
+- visual_construction 按 visual_requirements 和参考图判作图结果，核对指定工具痕迹、关键点、端点空实心及题面要求的作图结论，函数列表不逐格扣分，只有独立的过程要求才查书面证明。
 - process_required 先沿学生笔迹读出实际解法，再逐个核对 rubric 的评分点。对每个点，先找到学生实际写出的式子、文字或图记，再判断它是否完成该点的数学要求。允许的另解即使用了不同中间量或顺序，也按已完成的数学目标逐点给分，并记录 alternative_solution_detected 与摘要。allow_alternative_methods=false 时仍接受同法等价表达。一处笔迹能核实多个点时各点计分一次。各点只给满分或 0 分。
 - 对单独列点的定理前提、分支或验根要求，依据学生写出的关系或说明判定。看清作答确实缺少该项时，该点记 none 并给 0 分，其余独立达成的点照常给分。后续答案正确也不能倒推出学生写过必要依据。已从学生的推导核实范围或分支时，无需事后重复验证。只有笔迹看不清、证据有歧义或细则无法判断另解是否完成该点时，标 uncertain 并转复核。
 - 例如解 √(x+2)=x，评分点要求排除增根。若学生求得候选根 2 和 -1，写明 x≥0 并据此排除 -1，则检验点达成。若学生求出两个候选根后只写“所以 x=2”，检验点未达成。平方和求候选根的分按已写过程给。
 - 一步错误只记该处，使用错误结果的后续点也记 none 和 0。后续方法和运算本身正确时写 carried_error_from 指向原错点，其余独立正确点保留。仅抄题或打勾无过程分。process_required 仅写正确结论且无任何已达成的有效步骤或独立求值目标时置 answer_only_correct=true，小问给 1 分，各步为 none。仅写错误结论给 0。只有正确结论仍属于有效作答文字，勿标空白。
 - 最终结果数学等价但题面或教师明确要求化简且仍可化简时，返回 final_answer_simplification 对象，字段为 required=true、equivalent=true、simplified=false、student_evidence 和 requirement_evidence。步骤照数学达成判，score_awarded 保持步分和，由程序单扣 1 分。中间算式、同值合法表示及项序变化不套用此规则。错误、缺失或看不清的结果不报此标记。
-- 方程组的解用大括号联立。大括号内变量换序、等值分数与小数互换算达成。只漏写大括号且各变量和值正确时，结果点照数学达成给分，score_awarded 保持步分和，由程序按表达不规范扣 1 分。最终结果化简和表达合计最多扣 1 分。有序数对（如 (1,2) 或 (x,y)=(1,2)）不算该结果点达成，独立正确的过程照给。observed_answer 和该点 student_evidence 如实照录最终写法，保留实际的括号或它的缺失。题面要求的坐标按坐标判分。
+- 专门要求写出方程组的解时用大括号联立。应用建模或代点求参数的中间值如解得 k=…，b=… 不受此格式限制。大括号内变量换序、等值分数与小数互换算达成。只漏写大括号且各变量和值正确时，结果点照数学达成给分，score_awarded 保持步分和，由程序按表达不规范扣 1 分。最终结果化简和表达合计最多扣 1 分。有序数对（如 (1,2) 或 (x,y)=(1,2)）不算该结果点达成，独立正确的过程照给。observed_answer 和该点 student_evidence 如实照录最终写法，保留实际的括号或它的缺失。题面要求的坐标按坐标判分。
 
 失分诊断
 - 先按细则独立判分，再写错因。error_category 选大类，error_summary 用“操作或条件＋具体偏差”写最早有证据的独立错误，省去题号、具体数字和人名。其他独立问题放 secondary_errors，沿用前错不重复诊断。

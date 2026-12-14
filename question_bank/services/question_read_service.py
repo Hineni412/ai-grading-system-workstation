@@ -1366,6 +1366,15 @@ class QuestionBankReadService:
             raise ValueError("请选择有效的教学学期")
         with _read_connection(self.db_path) as conn:
             profile = volume_exam_profile(conn, self.db_path, self.data_root, curriculum_volume_id)
+            # 仅整册章节考情需要跨节去重。试卷评价按小节读取，保持原来的返回结构。
+            if section_ids is None:
+                from question_bank.services.chapter_exam_profile import include_chapter_group_counts
+                inputs = conn.execute(
+                    "SELECT json_extract(payload, '$.recs') FROM proj.volume_exam_inputs WHERE volume_id=?",
+                    (curriculum_volume_id,),
+                ).fetchone()
+                if inputs and inputs[0]:
+                    include_chapter_group_counts(profile, json.loads(inputs[0]).values())
         if section_ids is None:
             return profile
         selected = frozenset(section_ids)

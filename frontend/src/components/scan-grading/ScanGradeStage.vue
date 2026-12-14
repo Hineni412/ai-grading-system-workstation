@@ -395,7 +395,7 @@ watch(
       <div v-if="store.gradingRun" role="status">
         <StatusBadge :tone="runStatusTone" :label="store.gradingPresentation.label" />
       </div>
-      <strong v-else-if="store.gradingState">{{ store.gradingPresentation.label }}</strong>
+      <strong v-else-if="store.gradingState || store.savedGradingState">{{ store.gradingPresentation.label }}</strong>
     </div>
     <div v-if="store.gradingRun" class="run-console">
       <div class="run-progress-board">
@@ -504,6 +504,11 @@ watch(
     <StatePanel v-else-if="gradingStarting" data-grading-starting kind="loading"
       :title="store.activeJobId !== null ? '启动请求已接收' : '正在启动批改'"
       description="正在建立本次批改进度，请勿重复提交。" />
+    <div v-else-if="store.savedGradingState && runTerminal" class="scan-start-summary">
+      <strong>本轮已批改 {{ store.preflight?.summary.ready_to_grade }} 份</strong>
+      <AppButton variant="primary" data-action="go-review" @click="selectStage('review')">去复核</AppButton>
+      <AppButton variant="secondary" data-open-grading-results @click="openResults">查看成绩</AppButton>
+    </div>
     <StatePanel v-else-if="store.gradingState && !gradingCanRestart" data-grading-completed-without-run kind="empty" :title="store.gradingPresentation.label" description="本次未生成完整的运行记录，请查看已保存的成绩。">
       <template #actions><AppButton variant="primary" data-open-grading-results @click="openResults">查看成绩</AppButton></template>
     </StatePanel>

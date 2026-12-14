@@ -925,7 +925,6 @@ def _build_paper_review(db, session_id, reports_dir):
     from backend.error_patterns import session_bank_map
     from backend.repositories.access import as_grading_repositories
     from backend.session_analysis import (
-        assemble_session_analysis, enrich_personal_questions,
         parent_question_id, question_bank_db_path, infer_data_root, student_cell_status,
     )
     from question_bank.services.question_read_service import QuestionBankReadService
@@ -933,14 +932,7 @@ def _build_paper_review(db, session_id, reports_dir):
 
     store = ClassAnalysisStateStore(reports_dir)
     state = store.load(session_id)
-    saved_causes = ((state or {}).get("cause_analysis") or {}).get("questions") or {}
-    has_saved_causes = any(isinstance((saved or {}).get("result"), dict) for saved in saved_causes.values())
-    if has_saved_causes:
-        data = assemble_cause_data(db, session_id, include_markup=False)
-    else:
-        data = assemble_session_analysis(db, session_id, page_only=True)
-        enrich_personal_questions(as_grading_repositories(db), data, None,
-                                  include_images=False, include_markup=False)
+    data = assemble_cause_data(db, session_id, include_markup=False)
     questions = [q for q in data.questions if q.attempts and q.max_score > 0]
     result = {"status": "no_data", "session_id": session_id, "title": data.session_name,
         "graded_at": data.graded_at or None, "full_score": sum(q.max_score for q in questions),
@@ -954,14 +946,11 @@ def _build_paper_review(db, session_id, reports_dir):
     bank_map = session_bank_map(bank_path, session_id)
     from backend.score_import.context import is_import_session_data_root
     option_only = is_import_session_data_root(infer_data_root(db.db_path), session_id)
-    causes = {}
-    if has_saved_causes:
-        sources = display_cause_inputs(data, state)
-        page = {'questions': [{'question_id': question.question_id} for question in data.questions]}
-        apply_cause_results(page, data, sources, state, session_id=session_id,
-                            question_bank_path=bank_path, option_only=option_only,
-                            include_evidence_details=False)
-        causes = {q["question_id"]: q.get("causes") or [] for q in page["questions"]}
+    sources = display_cause_inputs(data, state)
+    page = {"questions": [{"question_id": question.question_id} for question in data.questions]}
+    apply_cause_results(page, data, sources, state, session_id=session_id,
+                        question_bank_path=bank_path, option_only=option_only, include_evidence_details=False)
+    causes = {q["question_id"]: q.get("causes") or [] for q in page["questions"]}
     materials = _bank_materials(bank_path, bank_map.values())
     data_root = infer_data_root(db.db_path)
     snapshot = load_snapshot(data_root / "config" / "uploaded", session_id) if data_root else None
@@ -984,7 +973,7 @@ def _build_paper_review(db, session_id, reports_dir):
         bank_id = bank_map.get(parent)
         pred, pred_source = _predicted(iid, materials.get(bank_id), evidence_parts.get(iid))
         errors = sorted(({"reason": c["reason"], "category": c.get("category"), "count": int(c.get("count") or 0)}
-                         for c in causes.get(iid, []) if c.get("kind") == "error"), key=lambda c: -c["count"])[:5]
+                         for c in causes.get(iid, []) if c.get("kind") in {"error", "process"}), key=lambda c: -c["count"])[:5]
         lost = sum(score < q.max_score - 1e-9 for score in awarded)
         typical = errors[0] if errors and errors[0]["count"] >= 5 and errors[0]["count"] >= .3 * lost else None
         rate = round(sum(awarded) / (len(ids) * q.max_score), 4)

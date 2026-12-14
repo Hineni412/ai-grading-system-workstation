@@ -4,6 +4,8 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick } from 'vue';
 
+import type { ConfigEditorEdit, ConfigEditorRow } from '../api/config-workspace'
+import RubricEditorTable from '../components/config/RubricEditorTable.vue'
 import type { ResultsCenterItem, ResultsCenterResponse, ResultsCenterStudent } from '../api/results-center';
 import type { ReviewConfirmResponse, ReviewItem, ReviewRubricSection } from '../api/review';
 import { confirmReviewItem, fetchReviewItems, fetchReviewRubric } from '../api/review';
@@ -443,6 +445,53 @@ describe('review scoring inspector', () => {
     expect(host.querySelector('.review-rubric-point__state')?.textContent).toContain('待评分')
     expect(host.querySelector<HTMLButtonElement>('[data-testid="scoring-footer"] button')!.disabled).toBe(true)
     app.unmount()
+
+    const written = await mountInspector([{ ...item, review_item_id: 'batch:2:Q1', score_awarded: 3,
+      metadata: { step_assessments: [{ part_id: 'Q1', step_id: 'S1', score_awarded: 5 }],
+        presentation_deduction: 2, equation_check: { setup: 'missing', setup_evidence: 'x+y=13',
+          conclusion: 'missing', conclusion_evidence: 'x=8, y=5', deduction: 2 } } }])
+    expect(written.host.textContent).toContain('另扣书写分 2 分')
+    expect(written.host.textContent).toContain('设元缺失 · x+y=13')
+    expect(written.host.textContent).toContain('答句缺失 · x=8, y=5')
+    expect(written.host.textContent).not.toContain('AI 步骤分与总分不一致')
+    expect(scoreInput(written.host).value).toBe('3')
+    written.app.unmount()
+
+    const checked = await mountInspector([{ ...item, review_item_id: 'batch:3:Q1', score_awarded: 4,
+      metadata: { step_assessments: [{ part_id: 'Q1', step_id: 'S1', score_awarded: 5 }],
+        presentation_deduction: 1, equation_check: { conclusion: 'not_applicable',
+          verification: 'missing', verification_evidence: 'x=2', deduction: 1 } } }])
+    expect(checked.host.textContent).toContain('结果未得分，不扣答句分')
+    expect(checked.host.textContent).toContain('验根缺失 · x=2')
+    expect(checked.host.textContent).toContain('另扣专项分 1 分')
+    checked.app.unmount()
+
+    const row: ConfigEditorRow = {
+      row_id: 'Q6-S1', question_id: 'Q6', part_id: 'Q6', part_label: '整题', step_id: 'S1',
+      question_type: 'proof', response_mode: 'process_required', score: 5, core_goal: '证明全等',
+      standard_answer: '由三边相等得全等', accepted_answers: [], match_rule: '', answer_only_max_score: 1,
+      require_final_answer: false, required_elements: [], deduction_rules: [], part_deduction_rules: [],
+      final_answer_rule: '', equation_policy: null,
+    }
+    const edits: ConfigEditorEdit[] = []
+    const table = createApp(RubricEditorTable, { rows: [row], totalScore: 5,
+      onEdit: (edit: ConfigEditorEdit) => edits.push(edit) })
+    const root = document.createElement('div')
+    document.body.append(root)
+    table.mount(root)
+    root.querySelector<HTMLButtonElement>('.rubric-part__reference')!.click()
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[aria-label="编辑参考解答与小问规则"]')!.click()
+    await nextTick()
+    expect(root.textContent).toContain('只在结果算对后检查')
+    expect(edits).toHaveLength(0)
+    root.querySelector<HTMLInputElement>('[data-edit-field="require_setup"] input')!.click()
+    await nextTick()
+    expect(edits[edits.length - 1]).toMatchObject({ row_id: row.row_id, equation_policy: {
+      kind: 'general', require_setup: true, require_conclusion: false, require_verification: false,
+    } })
+    table.unmount()
+    root.remove()
   })
 
   beforeEach(() => {
@@ -533,6 +582,28 @@ describe('review scoring inspector', () => {
     drafts.updateStep(reopened.key, 1, { scoreText: '0' })
     expect(reopened.stepScores?.[1]?.learningImpact).toBeUndefined()
     checkClassroomPresentation()
+    // 从机制排行打开对应题目，跨题和跨考人数有重叠时保持去重总数。
+    const { default: CauseRanking } = await import('../components/results-center/CauseRanking.vue')
+    const inspect = vi.fn()
+    const el = document.createElement('div')
+    const theme = {
+      key: '计算与化简|符号与变向失误', category: '计算与化简', theme: '符号与变向失误',
+      student_count: 2, repeat_count: 1, within_count: 1, earlier_count: 1, earlier_only_count: 0,
+      questions: [{ question_id: 'Q2', count: 2 }], manifestations: [], students: [],
+    }
+    const ranking = createApp(CauseRanking, {
+      categories: [{ category: theme.category, student_count: 2, themes: [theme] }],
+      onInspect: inspect,
+    })
+    ranking.mount(el)
+    try {
+      expect(el.querySelector('.entry')?.textContent).toContain('跨题 1 人 · 跨考 1 人')
+      expect(el.querySelector('.entry .repeated')?.textContent).toBe('1')
+      el.querySelector<HTMLButtonElement>('.distribution .single')!.click()
+      expect(inspect).toHaveBeenCalledWith(theme, 'Q2')
+    } finally {
+      ranking.unmount()
+    }
   })
 
   it('keeps the selected student and preserves newer edits during confirmation', async () => {

@@ -2,6 +2,7 @@
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { formatClassName } from '../../utils/class-label'
 import { vContentChange } from '../../lib/utils'
+import StudentMechanisms from './StudentMechanisms.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import type { TrainingOverviewNode, TrainingOverviewStanding, TrainingOverviewStudent } from '../../api/training'
@@ -27,15 +28,16 @@ const emit = defineEmits<{
   stuck: []
 }>()
 
-type Panel = 'overview' | 'targets' | 'exams'
+type Panel = 'overview' | 'targets' | 'exams' | 'mechanisms'
 type TargetFilter = 'concern' | 'stable' | 'insufficient' | 'all'
 const tiers: MasteryTier[] = ['weak', 'unsteady', 'stable', 'insufficient']
 const panel = ref<Panel>('overview')
 const filter = ref<TargetFilter>('concern')
 const sessionId = ref<number | null>(null)
+const mechanismSessions = computed(() => props.student.exam_positions.map(point => point.session_id))
 const body = useTemplateRef<HTMLElement>('body')
 const panels = computed<{ key: Panel; label: string }[]>(() => [
-  { key: 'overview', label: '概览' }, { key: 'targets', label: `全部${props.targetLabel}` }, { key: 'exams', label: '各场位置' },
+  { key: 'overview', label: '概览' }, { key: 'targets', label: `全部${props.targetLabel}` }, { key: 'exams', label: '各场位置' }, { key: 'mechanisms', label: '学习肖像' },
 ])
 const classLabel = computed(() => formatClassName(props.student.class_id))
 const tierLabel = computed(() => props.standing?.tier ? STANDING_TIER_META[props.standing.tier].label : '场次不足')
@@ -110,7 +112,9 @@ watch([panel, filter, () => props.student.student_id], () => {
     </div>
 
     <div ref="body" v-content-change="student.student_id + ':' + panel + ':' + filter" class="standing-inspector-body">
-      <section v-if="panel !== 'exams'" :aria-label="`本册${targetLabel}`">
+      <StudentMechanisms v-if="panel === 'overview' || panel === 'mechanisms'" :key="student.student_id"
+        :student="student" :session-ids="mechanismSessions" :compact="panel === 'overview'" @expand="panel = 'mechanisms'" />
+      <section v-if="panel === 'overview' || panel === 'targets'" :aria-label="`本册${targetLabel}`">
         <div v-if="panel === 'overview'" class="standing-inspector-section-head">
           <h4>本册{{ targetLabel }}</h4>
           <small v-if="targets.items.length">有作答 {{ targets.items.length }} 项</small>
@@ -162,7 +166,7 @@ watch([panel, filter, () => props.student.student_id], () => {
         </template>
       </section>
 
-      <section v-if="panel !== 'targets'" class="standing-inspector-exams" aria-label="各场位置">
+      <section v-if="panel === 'overview' || panel === 'exams'" class="standing-inspector-exams" aria-label="各场位置">
         <div class="standing-inspector-section-head"><h4>各场位置</h4><small>同场位次百分位</small></div>
         <template v-if="currentPoint">
           <div class="standing-attendance">

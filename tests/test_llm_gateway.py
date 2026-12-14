@@ -431,7 +431,14 @@ def _verify_assistant_image_maintenance(tmp_path):
     assert list(shared[0].parent.iterdir()) == [shared[0]]
 
     boundary_bytes = b"test" * (_CHUNK_CHARS * 3 // 16)
-    padded = base64.b64encode(boundary_bytes).decode("ascii") + "===="
+    encoded = base64.b64encode(boundary_bytes).decode("ascii")
+    padded = encoded + "===="
+    # Only redundant padding after complete quartets is compatible. Invalid
+    # tails must not publish even the first chunk or leave a pending task.
+    for malformed in (padded + "AAAA", encoded + "YQ===", encoded[:-1] + "!===="):
+        with pytest.raises(AssistantTaskError, match="图片数据无效"):
+            tasks.prepare("responses", {"input": "data:image/png;base64," + malformed}, "TEST-padded-image")
+    assert list(shared[0].parent.iterdir()) == [shared[0]]
     padded_task = tasks.prepare("responses", {"input": "data:image/png;base64," + padded}, "TEST-padded-image")
     saved_prompt = Path(tasks.read(padded_task)["prompt_file"])
     saved_image = json.loads(saved_prompt.read_bytes())["input"]["local_image"]

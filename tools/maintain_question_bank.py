@@ -1,6 +1,5 @@
 """题库维护：只读预演，备份后执行，再核对。不调用模型。
 
-errors --sessions 3 4 5：把仍匹配当前答卷的既有整理成果回挂题库。
 standard --release PATH [--links PATH]：沿用未变化关联；变化部分须提供已整理的关联。
 essay-tasks --input PATH --batch NAME：预演采用逐问解答任务，同批 --rollback 可撤回。
 source-scores：只读预览题干分值的显示差异，不支持 --apply。
@@ -45,45 +44,6 @@ def verify_database(path: Path) -> dict[str, bool]:
     if not all(result.values()):
         raise ValueError("数据库完整性或引用检查未通过，停止本次维护")
     return result
-
-
-def pattern_snapshot(path: Path) -> dict[int, tuple]:
-    with closing(readonly(path)) as conn:
-        return {int(row[0]): tuple(row) for row in conn.execute("SELECT * FROM question_error_patterns")}
-
-
-def reconcile_errors(bank: Path, grading: Path, data_root: Path, sessions: list[int]) -> dict:
-    from backend.repositories.db_manager import DBManager
-    from backend.class_analysis import (
-        ClassAnalysisStateStore, assemble_cause_data, build_cause_inputs,
-        cause_source_state, CAUSE_ANALYSIS_VERSION, CAUSE_PRE_STEP_VERSION,
-    )
-    from backend.error_patterns import session_bank_context, sync_session_patterns_to_bank
-
-    before = pattern_snapshot(bank)
-    store = ClassAnalysisStateStore(data_root / "reports")
-    totals = []
-    with closing(readonly(grading)) as conn:
-        db = DBManager(grading, external_connection=conn)
-        for sid in sessions:
-            state = store.load(sid) or {}
-            saved = ((state.get("cause_analysis") or {}).get("questions")) or {}
-            data = assemble_cause_data(db, sid, data_root=data_root)
-            sources = build_cause_inputs(data)
-            valid = [source for source in sources if
-                     (((saved.get(source["question_id"]) or {}).get("version") == CAUSE_ANALYSIS_VERSION
-                       and cause_source_state(saved.get(source["question_id"]) or {}, source) == "fresh")
-                      or ((saved.get(source["question_id"]) or {}).get("version") == CAUSE_PRE_STEP_VERSION
-                          and cause_source_state(saved.get(source["question_id"]) or {}, source) in ("fresh", "pre_step")))]
-            context = session_bank_context(bank, sid)
-            written = sync_session_patterns_to_bank(store, sid, bank, context, current_sources=valid)
-            totals.append({"session_id": sid, "saved_questions": len(saved),
-                           "valid_questions": len(valid), "skipped_questions": len(saved) - len(valid),
-                           "linked_parent_questions": len(context), "inserted_patterns": written})
-    after = pattern_snapshot(bank)
-    return {"sessions": totals, "inserted_patterns": len(after.keys() - before.keys()),
-            "updated_patterns": sum(before[key] != after[key] for key in before.keys() & after.keys()),
-            "model_calls": 0}
 
 
 def standard_plan(bank: Path, release, *, data_root: Path | None = None) -> dict:
@@ -477,9 +437,8 @@ def standard_storage_report(bank: Path, data_root: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("errors", "standard", "source-scores", "compress-rich-content", "standard-storage", "essay-tasks"))
+    parser.add_argument("operation", choices=("standard", "source-scores", "compress-rich-content", "standard-storage", "essay-tasks"))
     parser.add_argument("--data-root", type=Path, default=ROOT / "user_data")
-    parser.add_argument("--sessions", type=int, nargs="+", default=[])
     parser.add_argument("--release", type=Path)
     parser.add_argument("--links", type=Path)
     parser.add_argument("--input", type=Path)
@@ -488,7 +447,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     root = args.data_root.resolve()
-    bank, grading = root / "databases/question_bank.db", root / "databases/grading_system.db"
+    bank = root / "databases/question_bank.db"
     if args.operation == "essay-tasks":
         if not args.batch or bool(args.input) == args.rollback:
             parser.error("essay-tasks 需要 --batch，并选择 --input 或 --rollback")
@@ -508,8 +467,6 @@ def main() -> int:
             parser.error("source-scores 只提供只读预览，不支持 --apply")
         print(json.dumps(preview_source_scores(bank, root), ensure_ascii=False, indent=2))
         return 0
-    if args.operation == "errors" and not args.sessions:
-        parser.error("errors 必须指定 --sessions")
     if args.operation == "standard" and not args.release:
         parser.error("standard 必须指定 --release")
     release, replacements = None, []
@@ -521,17 +478,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="qb-maintenance-") as directory:
         copy = Path(directory) / "question_bank.db"
         snapshot(bank, copy)
-        if args.operation == "errors":
-            report = reconcile_errors(copy, grading, root, sorted(set(args.sessions)))
+        report = standard_plan(copy, release, data_root=root)
+        if (report["preview"]["can_activate"]
+                and not set(report["unavailable_question_ids"]).intersection(report["affected_question_ids"])
+                and (args.links or not report["affected_question_ids"])):
+            install_standard(copy, release, report, replacements)
+            report["rehearsal_passed"] = True
         else:
-            report = standard_plan(copy, release, data_root=root)
-            if (report["preview"]["can_activate"]
-                    and not set(report["unavailable_question_ids"]).intersection(report["affected_question_ids"])
-                    and (args.links or not report["affected_question_ids"])):
-                install_standard(copy, release, report, replacements)
-                report["rehearsal_passed"] = True
-            else:
-                report["rehearsal_passed"] = False
+            report["rehearsal_passed"] = False
         report.update(verify_database(copy))
         if args.apply:
             if args.operation == "standard" and not report.get("rehearsal_passed"):
@@ -542,14 +496,11 @@ def main() -> int:
             raw_backup = backup_dir / ("question_bank_before_maintenance_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".db")
             snapshot(bank, raw_backup)
             backup = compress_database_snapshot(raw_backup)
-            if args.operation == "errors":
-                report = reconcile_errors(bank, grading, root, sorted(set(args.sessions)))
-            else:
-                current = standard_plan(bank, release, data_root=root)
-                if current != {key: value for key, value in report.items()
-                               if key not in {"rehearsal_passed", "integrity_ok", "foreign_keys_ok"}}:
-                    raise ValueError("数据已变化，请重新预演")
-                install_standard(bank, release, current, replacements)
+            current = standard_plan(bank, release, data_root=root)
+            if current != {key: value for key, value in report.items()
+                           if key not in {"rehearsal_passed", "integrity_ok", "foreign_keys_ok"}}:
+                raise ValueError("数据已变化，请重新预演")
+            install_standard(bank, release, current, replacements)
             report["backup"] = backup.name
             report["applied"] = True
         if args.apply:

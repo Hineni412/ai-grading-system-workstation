@@ -19,6 +19,8 @@ from backend.llm.errors import LLMRequestDeferred
 from backend.llm.json_repair import parse_json_object_locally
 from backend.llm.policy import policy_from_profile
 from question_bank.database.schema import connect
+from question_bank.essay_tasks import EXAM_TASK_RULES
+from question_bank.solution_evidence.plan_scoring import PLAN_GENERATION
 from question_bank.question_types import is_type_key, type_candidate_fingerprint
 from question_bank.models.question import DERIVED_PENDING_STATUS, analysis_ownership_satisfied
 from question_bank.models.tag_schema import (
@@ -477,7 +479,11 @@ class OpenAICombinedAnalysisGateway:
         deferred_links: bool = False,
         repair_budget: int = 0,
         criterion_revisions: Mapping[int, int] | None = None,
+        exam_marking: Mapping[int, dict] | None = None,
+        import_mode: bool = False,
     ) -> None:
+        self.exam_marking = exam_marking
+        self.import_mode = import_mode
         self.protocol_adapter = protocol_adapter
         self.model_name = str(model_name or "").strip()
         if not self.model_name:
@@ -563,6 +569,7 @@ class OpenAICombinedAnalysisGateway:
             "text": {"format": output_format},
             "input": _combined_prompt(
                 batch, request_projection, output_format["schema"], deferred_links=self.deferred_links,
+                exam_marking=self.exam_marking, import_mode=self.import_mode,
             ),
         }
         backfill_receipt = archive is not None and self.criterion_revisions is not None
@@ -1489,6 +1496,8 @@ def _combined_prompt(
     projection: AnalysisProjection,
     output_schema: Mapping[str, Any],
     *, deferred_links: bool = False,
+    exam_marking: Mapping[int, dict] | None = None,
+    import_mode: bool = False,
 ) -> list[dict[str, Any]]:
     variants = _result_properties(output_schema)
     report_beyond_volume = any(BEYOND_VOLUME_FIELD in fields for fields in variants)
@@ -1636,7 +1645,7 @@ def _combined_prompt(
             "解答题已给出解答过程时，full_answer 沿用原方法，逐步保留原解的内容和顺序。不得借纠错增删、拆并、调换推导步骤或换用另一种解法。"
             "例如原解用代入法写出 x=2×2=5，后文用 x=4 验算，只将 5 改为 4，仍保留代入法。"
             "原解省略的推导保持省略，无法确定的疑似笔误保留原文。"
-            "此时判定点按原解的推导顺序提取数学目标。学生的等价写法和其他解法仍按题目要求判定。"
+            "原解的篇幅不决定判定点数。学生的等价写法和其他解法仍按题目要求判定。"
             "最终答案有实质矛盾才填 conflict，依据不足以判断时填 insufficient。"
             "conflict 只是教师警告，不得作为省略可用评分结构的理由。"
         )
@@ -1689,8 +1698,16 @@ def _combined_prompt(
                 "整道选择题返回一个 exact_objective 放完整选项答案。填空只判结果，"
                 "独立填空题一空内的多个值按完整答案判定。解答题可同时含结果、过程和作图小问，"
                 "其中可分别给分的多个最终答案即使填在同一空，也各建一个结果点。"
-                "参考评分标准明确列出步骤给分时，各个独立给分的数学成果逐项设点，按原顺序保留，不输出分值。"
             )
+            if import_mode:
+                instructions += "成绩导入模式，保留原解的步骤拆点和顺序，不重新分组。"
+            else:
+                instructions += (
+                    "exam_marking 按原小问号提供分值约束。仅 step_count>0 时逐项保留原卷计分步骤、数量和顺序。"
+                    "未列出或 step_count=0 时，即使有参考答案、解析、答案图或总分，也按实际成果拆点。"
+                    "full_answer 保留原解法、推导和结论，判定点不照抄冗长消元过程。仅对考试解答题执行以下规则。"
+                    + EXAM_TASK_RULES + PLAN_GENERATION
+                )
         if include_links:
             from question_bank.services.intake_classification import POINT_KNOWLEDGE_RULES
 
@@ -1777,6 +1794,8 @@ def _combined_prompt(
             if solution_volume in solution_chapters:
                 question_payload["solution_scope"] = solution_volume
             question_payload["exam_source"] = True
+            if exam_marking and item.question_id in exam_marking:
+                question_payload["exam_marking"] = exam_marking[item.question_id]
         else:
             labels = list(item.explicit_part_labels)
             question_payload.update(

@@ -48,25 +48,12 @@ export interface CauseOverviewCategory {
   themes: CauseTheme[]
 }
 
-interface QualityCounts {
-  groups: number
-  generic_groups: number
-  weak_detail_groups: number
-  flagged_groups: number
-}
-
-interface CauseQuality extends QualityCounts {
-  graded_summaries: number
-  generic_summaries: number
-  standard_groups: number
-  reserve_groups: number
-  previous: (QualityCounts & { session_id: number }) | null
-  questions: {
-    question_id: string
-    generic_groups: number
-    weak_detail_groups: number
-    possible_reserve_groups: number
-  }[]
+export interface MechanismCross {
+  axis: 'step' | 'type' | 'point' | 'knowledge'
+  label: string
+  mechanism: string
+  student_count: number
+  questions: CauseThemeManifestation['questions']
 }
 
 export interface CauseOverview {
@@ -75,7 +62,7 @@ export interface CauseOverview {
   class_names: string[]
   earlier_sessions: { id: number; name: string }[]
   themes_state: { unmapped_patterns: number; total_patterns: number }
-  quality?: CauseQuality
+  crosses?: MechanismCross[]
   students_with_errors: number
   categories: CauseOverviewCategory[]
   highlights: { most_common: string | null; most_repeated: string | null; cross_exam: string | null }
@@ -136,23 +123,13 @@ function decodeTheme(v: unknown): v is CauseTheme {
     && Array.isArray(v.students) && v.students.every(decodeStudent)
 }
 
-function decodeQualityCounts(v: unknown): boolean {
-  return isRecord(v) && isNonnegInt(v.groups) && isNonnegInt(v.flagged_groups)
-    && isNonnegInt(v.generic_groups) && isNonnegInt(v.weak_detail_groups)
-    && v.flagged_groups <= v.groups && v.generic_groups <= v.flagged_groups
-    && v.weak_detail_groups <= v.flagged_groups
-}
-
-function decodeQuality(v: unknown): boolean {
-  return isRecord(v) && decodeQualityCounts(v)
-    && isNonnegInt(v.graded_summaries) && isNonnegInt(v.generic_summaries)
-    && v.generic_summaries <= v.graded_summaries
-    && isNonnegInt(v.standard_groups) && isNonnegInt(v.reserve_groups)
-    && (v.previous === null || (isRecord(v.previous) && isNonnegInt(v.previous.session_id)
-      && decodeQualityCounts(v.previous)))
-    && Array.isArray(v.questions) && v.questions.every((q) => (
-      isRecord(q) && isString(q.question_id) && isNonnegInt(q.generic_groups)
-      && isNonnegInt(q.weak_detail_groups) && isNonnegInt(q.possible_reserve_groups)))
+function decodeCross(v: unknown): v is MechanismCross {
+  return isRecord(v) && isString(v.axis) && ['type', 'step', 'point', 'knowledge'].includes(v.axis)
+    && isString(v.label) && isString(v.mechanism) && isNonnegInt(v.student_count)
+    && Array.isArray(v.questions) && v.questions.every(q => isRecord(q) && isString(q.question_id)
+      && isNonnegInt(q.count) && Array.isArray(q.student_ids) && q.student_ids.every(isNonnegInt)
+      && Array.isArray(q.examples) && q.examples.every(e => isRecord(e)
+        && isString(e.description) && Array.isArray(e.student_ids) && e.student_ids.every(isNonnegInt)))
 }
 
 function decodeOverview(v: unknown): CauseOverview {
@@ -180,11 +157,8 @@ function decodeOverview(v: unknown): CauseOverview {
         && Array.isArray(t.earlier) && t.earlier.every(decodeEarlier)))))) {
     throw new Error('Invalid cause overview response')
   }
-  // 质量提示独立校验，旧场次缺少统计或统计异常时仍可查看原有错因。
-  if ('quality' in v && !decodeQuality(v.quality)) {
-    const original = { ...v }
-    delete original.quality
-    return original as unknown as CauseOverview
+  if (v.crosses !== undefined && !(Array.isArray(v.crosses) && v.crosses.every(decodeCross))) {
+    throw new Error('无法读取失误机制和题目对应关系')
   }
   return v as unknown as CauseOverview
 }
@@ -200,15 +174,101 @@ export function getCauseOverview(
     { decode: decodeOverview, signal })
 }
 
-export function setCauseTheme(
-  sessionId: number, reason: string, theme: string,
-): Promise<{ ok: boolean }> {
-  return apiClient.request(`/api/sessions/${sessionId}/class-analysis/themes`, {
-    method: 'PUT',
-    body: { reason, theme },
-    decode: (payload) => {
-      if (!isRecord(payload) || payload.ok !== true) throw new Error('Invalid cause theme response')
-      return { ok: true }
+export interface PortraitDimension {
+  dimension: string
+  mechanisms: string[]
+  score: number | null
+  class_score: number | null
+  delta: number | null
+  sufficient: boolean
+  class_sufficient: boolean
+  opportunity_count: number
+  error_count: number
+  error_share: number
+}
+
+interface PortraitSession { session_id: number; session_name: string }
+function isPortraitSession(v: unknown): v is PortraitSession {
+  return isRecord(v) && isNonnegInt(v.session_id) && isString(v.session_name)
+}
+function percent(v: unknown): v is number {
+  return typeof v === 'number' && v >= 0 && v <= 100
+}
+function isDimension(d: unknown): d is PortraitDimension {
+  return isRecord(d) && isString(d.dimension) && Array.isArray(d.mechanisms) && d.mechanisms.every(isString)
+    && isNonnegInt(d.opportunity_count) && isNonnegInt(d.error_count)
+    && (d.delta === null || (typeof d.delta === 'number' && Math.abs(d.delta) <= 100))
+    && percent(d.error_share) && d.sufficient === (d.opportunity_count >= 3)
+    && (percent(d.score) || (!d.sufficient && d.score === null))
+    && typeof d.class_sufficient === 'boolean'
+    && (percent(d.class_score) || (!d.class_sufficient && d.class_score === null))
+}
+
+export interface RelatedLoss extends PortraitSession {
+  question_id: string
+  kind: 'objective' | 'blank'
+  score: number
+  max_score: number
+  dimensions: string[]
+}
+
+export interface PortraitView {
+  session_count: number
+  summary: string
+  scale_start: 0 | 20 | 50
+  focus_index: number
+  related_losses: RelatedLoss[]
+  dimensions: PortraitDimension[]
+  honest_states: { blank_count: number; unknown_count: number; unlabeled_sessions: PortraitSession[] }
+  objective_summary?: { score_rate: number; class_score_rate: number }
+}
+
+export interface MechanismProfile extends PortraitView {
+  student_id: number
+  sessions: PortraitSession[]
+  session_views: Record<string, PortraitView>
+  spectrum: { dimension: string; count: number; percent: number }[]
+  timelines: { mechanism: string; events: {
+    session_id: number; session_name: string; question_id: string; class_count: number; previous: boolean
+    details: { step_id: string | null; text: string }[]
+  }[] }[]
+}
+
+function isPortraitView(v: unknown): v is PortraitView {
+  if (!isRecord(v) || !isString(v.summary) || !isNonnegInt(v.session_count)
+    || !isNonnegInt(v.focus_index) || v.focus_index >= 6
+    || (v.scale_start !== 0 && v.scale_start !== 20 && v.scale_start !== 50)
+    || !Array.isArray(v.dimensions) || v.dimensions.length !== 6 || !v.dimensions.every(isDimension)
+    || !isRecord(v.honest_states) || !isNonnegInt(v.honest_states.blank_count)
+    || !isNonnegInt(v.honest_states.unknown_count) || !Array.isArray(v.honest_states.unlabeled_sessions)
+    || !v.honest_states.unlabeled_sessions.every(isPortraitSession)
+    || (v.objective_summary !== undefined && (!isRecord(v.objective_summary)
+      || !percent(v.objective_summary.score_rate) || !percent(v.objective_summary.class_score_rate)))) return false
+  return Array.isArray(v.related_losses) && v.related_losses.every(r => isRecord(r)
+    && isNonnegInt(r.session_id) && isString(r.session_name) && isString(r.question_id)
+    && (r.kind === 'blank' || r.kind === 'objective') && typeof r.score === 'number'
+    && typeof r.max_score === 'number' && Array.isArray(r.dimensions) && r.dimensions.every(isString))
+}
+
+export function getMechanismProfile(studentId: number, ids: number[], signal: AbortSignal): Promise<MechanismProfile> {
+  const params = new URLSearchParams()
+  for (const id of ids) params.append('session_ids', String(id))
+  return apiClient.request('/api/students/' + studentId + '/mechanisms?' + params, {
+    signal,
+    decode(v) {
+      if (!isRecord(v) || v.student_id !== studentId || !Array.isArray(v.spectrum)
+        || !isPortraitView(v) || !isRecord(v.session_views) || !Object.values(v.session_views).every(isPortraitView)
+        || !Array.isArray(v.sessions) || !v.sessions.every(isPortraitSession)
+        || !v.spectrum.every(d => isRecord(d) && isString(d.dimension) && isNonnegInt(d.count)
+          && typeof d.percent === 'number' && d.percent >= 0 && d.percent <= 100)
+        || !Array.isArray(v.timelines) || !v.timelines.every(t => isRecord(t) && isString(t.mechanism)
+          && Array.isArray(t.events) && t.events.every(e => isRecord(e) && isNonnegInt(e.session_id)
+            && isString(e.session_name) && isString(e.question_id) && isNonnegInt(e.class_count)
+            && typeof e.previous === 'boolean' && Array.isArray(e.details)
+            && e.details.every(r => isRecord(r) && isString(r.text) && (r.step_id === null || isString(r.step_id)))))) {
+        throw new Error('无法读取数学学习肖像')
+      }
+      return v as unknown as MechanismProfile
     },
   })
 }

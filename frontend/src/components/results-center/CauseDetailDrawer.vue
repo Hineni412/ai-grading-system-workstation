@@ -541,7 +541,7 @@ function togglePreview(event: Event): void {
       </aside>
       <aside v-else-if="target?.kind === 'student'" class="cause-drawer__archive" aria-labelledby="cause-archive-topics-title">
         <header class="cause-drawer__archive-head">
-          <h3 id="cause-archive-topics-title">错因主题</h3>
+          <h3 id="cause-archive-topics-title">失误机制</h3>
           <span>{{ studentThemes.length }} 个<template v-if="repeatedStudentThemes"> · {{ repeatedStudentThemes }} 个反复</template></span>
         </header>
         <div ref="archiveTopics" class="cause-drawer__archive-topics">
@@ -598,7 +598,7 @@ function togglePreview(event: Event): void {
               </div>
             </template>
             <StatePanel v-else compact kind="empty" title="没有找到该生本题的作答记录"
-              :description="manifestation?.questionId ? undefined : '该主题的历史关联仍保留，当前无法展示对应作答。'" />
+              :description="manifestation?.questionId ? undefined : '该机制的历史关联仍保留，当前无法展示对应作答。'" />
           </section>
           <details class="cause-drawer__preview" @toggle="togglePreview">
             <summary>查看这道题的题面与评分依据</summary>
@@ -608,7 +608,7 @@ function togglePreview(event: Event): void {
           </details>
         </template>
         <template v-else-if="questionId">
-          <p class="cause-drawer__summary">{{ questionStudents.length }} 名学生涉及本题已归类错因 · {{ questionThemes.length }} 个主题</p>
+          <p class="cause-drawer__summary">{{ questionStudents.length }} 名学生涉及本题失误机制 · {{ questionThemes.length }} 项机制</p>
           <details class="cause-drawer__preview" open>
             <summary>原题与评分依据</summary>
             <ReviewAnswerPanel :key="`${sessionId}:${questionId}`" :session-id="sessionId" :question-id="questionId" embedded />

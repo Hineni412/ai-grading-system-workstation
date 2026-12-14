@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime
-import os
 import pickle
 import sqlite3
 import threading
@@ -1868,6 +1867,9 @@ class DiagnosisProfileService:
         for session_id in session_ids:
             sid = int(session_id)
             state = store.load(sid) or {}
+            for questions in self._session_error_records(sid, self.data_root / "reports").values():
+                for qid in questions:
+                    index[(sid, str(qid))] = {"status": "current", "reasons_by_student": {}}
             saved_questions = (state.get("cause_analysis") or {}).get("questions") or {}
             if not saved_questions:
                 continue
@@ -1877,6 +1879,8 @@ class DiagnosisProfileService:
                     continue
                 status = resolve_result_state(saved, "causes")["status"]
                 reasons: dict[int, str] = {}
+                if (sid, str(qid)) in index:
+                    continue
                 index[(sid, str(qid))] = {"status": status, "reasons_by_student": reasons}
                 source = saved.get("input")
                 if not isinstance(source, dict) or not isinstance(source.get("evidence"), list):
@@ -1914,8 +1918,6 @@ class DiagnosisProfileService:
         与报告共用已存记录读取；已有归类继续参与统计。
         """
         reports_dir = self.data_root / "reports"
-        if not reports_dir.is_dir():
-            return {}
         index: dict[tuple[int, int, str], list[dict[str, Any]]] = {}
         for session_id in session_ids:
             students = self._session_error_records(
@@ -1950,14 +1952,6 @@ class DiagnosisProfileService:
         reports_dir: Path,
     ) -> dict:
         """按场次复用已存归类；相关数据库提交或保存文件修改后刷新。"""
-        # No saved cause analysis means no error records. Check again on every
-        # read so the first save is visible without a database commit.
-        try:
-            (reports_dir / ".class_analysis" / f"{int(session_id)}.json").stat()
-        except FileNotFoundError:
-            return {}
-        except OSError:
-            pass  # Let the normal reader handle inaccessible or damaged files.
         changes = self._session_error_change_stamp(session_id)
         if changes is None:
             from backend.class_analysis import diagnosis_session_error_records
@@ -1975,7 +1969,7 @@ class DiagnosisProfileService:
             max_bytes=_SESSION_ERROR_MAX_BYTES,
             compact=True,
         )
-        pkey = ("session-error-records", session_id)
+        pkey = ("session-mechanisms-v1", session_id)
         records = store.get(pkey, changes)
         if not isinstance(records, dict):
             from backend.class_analysis import diagnosis_session_error_records

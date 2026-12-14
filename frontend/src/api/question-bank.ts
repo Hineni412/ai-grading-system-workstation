@@ -2244,6 +2244,9 @@ export interface ChapterExamTypicalPick {
 }
 
 export interface ChapterExamSkillRow {
+  stage_groups?: Record<ChapterExamStage, number>
+  stage_question_ids?: Record<ChapterExamStage, number[]>
+  chapter_group_count?: number
   target_kind?: 'type' | 'skill'
   key: string | null
   name: string
@@ -2268,6 +2271,7 @@ export interface ChapterExamSection {
 }
 
 export interface ChapterExamChapter {
+  stage_groups?: Record<ChapterExamStage, number>
   id: string
   label: string
   totals: Record<ChapterExamStage, { main: number; cross: number }>
@@ -2304,6 +2308,9 @@ export function decodeChapterExamProfile(value: unknown): ChapterExamProfile {
   }
   function skill(row: unknown): boolean {
     return isRecord(row) && (row.key === null || typeof row.key === 'string')
+      && (row.stage_groups === undefined || stageMap(row.stage_groups, isNonnegativeInteger))
+      && (row.stage_question_ids === undefined || stageMap(row.stage_question_ids, idList))
+      && (row.chapter_group_count === undefined || isNonnegativeInteger(row.chapter_group_count))
       && typeof row.name === 'string' && typeof row.unlinked === 'boolean'
       && typeof row.home_section_label === 'string' && typeof row.definition === 'string'
       && isNonnegativeInteger(row.total) && isNonnegativeInteger(row.group_count)
@@ -2326,6 +2333,7 @@ export function decodeChapterExamProfile(value: unknown): ChapterExamProfile {
   }
   function chapter(row: unknown): boolean {
     return isRecord(row) && typeof row.id === 'string' && typeof row.label === 'string'
+      && (row.stage_groups === undefined || stageMap(row.stage_groups, isNonnegativeInteger))
       && stageMap(row.totals, (cell) => isRecord(cell) && isNonnegativeInteger(cell.main) && isNonnegativeInteger(cell.cross))
       && stageMap(row.difficulty, (cell) => isRecord(cell)
         && ['total', 'basic', 'mid', 'hard', 'choice', 'fill', 'written']

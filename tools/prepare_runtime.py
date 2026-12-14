@@ -6,7 +6,7 @@ import subprocess
 import sys
 import urllib.request
 import zipfile
-PYTHON_VERSION = "3.12.1"
+PYTHON_VERSION = "3.12.10"
 PYTHON_EMBED_ZIP = f"python-{PYTHON_VERSION}-embed-amd64.zip"
 PYTHON_EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/{PYTHON_EMBED_ZIP}"
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"

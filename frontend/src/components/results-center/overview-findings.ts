@@ -90,7 +90,9 @@ export function questionCauses(themes: CauseTheme[], qid: string, students: Resu
       return student ? [student] : []
     })
     if (!members.length) return []
-    return [{ key: `${theme.key}:${m.reason}`, reason: m.reason, members }]
+    // 固定机制下的 reason 是题号和评分步骤，同一步骤可以发生不同的失误。
+    const reason = m.source === 'fixed' ? `${theme.theme} · ${m.reason}` : m.reason
+    return [{ key: `${theme.key}:${m.reason}`, reason, members }]
   })).sort((a, b) => b.members.length - a.members.length).slice(0, 3)
 }
 

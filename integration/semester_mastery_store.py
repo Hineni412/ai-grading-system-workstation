@@ -22,7 +22,7 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 _VALUE_PREFIX = b"SMV1\0"
 _KEY_STEP_EVIDENCE = "key-step-evidence-v3:"
 # Bump when the published projections change. Fitting uses the model's formula version.
-_PUBLICATION_VERSION = "semester-mastery-v9"
+_PUBLICATION_VERSION = "semester-mastery-v10"
 _PAGE_PREFIX = b"SMP1\0"
 _SCOPE_FIELD = b'"scope_revision":'
 

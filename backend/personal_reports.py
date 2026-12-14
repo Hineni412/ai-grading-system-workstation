@@ -6,7 +6,6 @@ import threading
 from collections import OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from pathlib import Path
 
 from backend.report_results import (
@@ -14,7 +13,9 @@ from backend.report_results import (
     resolve_result_state,
 )
 from backend.session_analysis import assemble_session_analysis, infer_data_root, split_session_analysis_by_class
+from integration.result_cache import ResultCache, get_or_compute_versioned
 
+_class_knowledge = ResultCache(8, max_bytes=32 * 1024 * 1024)
 _context_lock = threading.RLock()
 _semester_summaries: OrderedDict = OrderedDict()
 _status_inputs: OrderedDict = OrderedDict()
@@ -293,8 +294,13 @@ def personal_report_html_parts(repositories, session_id: int, student_id: int, r
             raise ValueError('personal_report_read_error')
         raise ValueError('personal_report_missing')
     narrative = personal_report_narrative(narrative) if narrative_mode == 'auto' else None
-    context = personal_render_context(repositories, session_id, student_id=student_id)
-    data = context["data"]
+    from backend.learning_portrait import report_exam
+    from backend.reporting.analysis_report_exporter import load_session_regions
+
+    root = infer_data_root(repositories.db_path)
+    exams, index, data = report_exam(repositories, reports_dir, session_id, root)
+    context = dict(data=data, root=root, index=index, exams=exams,
+                   regions=load_session_regions(repositories, session_id, data_root=root))
     student = next((row for row in data.students if row.student_id == student_id), None)
     if student is None:
         if isinstance(narrative, dict) and narrative_mode == 'auto':
@@ -335,7 +341,9 @@ def _prepare_personal_knowledge(repositories, session_id, group, student_id, roo
     from backend.reporting.personal_portrait import read_student_key_steps
     from backend.repositories.reporting import load_session_report_knowledge
     from backend.session_analysis import enrich_personal_knowledge, question_bank_db_path
-    from backend.step_diagnosis import build_session_step_diagnosis
+    from path_manager import get_path_manager
+    from backend.step_diagnosis import build_session_step_diagnosis, session_step_diagnosis_token
+    from integration.data_generation import file_state
     from integration.question_tag_projection_service import QuestionTagProjectionService
     from question_bank.solution_evidence.part_assessments import reading
 
@@ -343,23 +351,39 @@ def _prepare_personal_knowledge(repositories, session_id, group, student_id, roo
     class_step_diagnosis = None
     student_key_steps: dict = {}
     if bank_path is not None:
-        with reading(bank_path) as connection:
-            projection = QuestionTagProjectionService(bank_path, external_connection=connection).project_session(
-                grading_session_id=session_id, rubric=group.rubric,
+        members = tuple(s.student_id for s in group.students)
+
+        def version():
+            token = session_step_diagnosis_token(repositories, session_id, bank_path)
+            if token is None:
+                return None
+            return token, file_state(bank_path.parent.parent / "templates" / f"session_{session_id}" / "import_context.json")
+
+        def prepare():
+            with reading(bank_path) as connection:
+                projection = QuestionTagProjectionService(bank_path, external_connection=connection).project_session(
+                    grading_session_id=session_id, rubric=group.rubric,
+                )
+            backfill, assessments = load_session_report_knowledge(
+                bank_path, session_id, group.rubric, projection=projection,
             )
-        group.knowledge_backfill, group.question_assessments = load_session_report_knowledge(
-            bank_path, session_id, group.rubric, projection=projection,
-        )
-        class_step_diagnosis = build_session_step_diagnosis(
-            repositories, session_id,
-            student_ids=[s.student_id for s in group.students],
-            question_bank_path=bank_path,
+            diagnosis = build_session_step_diagnosis(
+                repositories, session_id, student_ids=list(members), question_bank_path=bank_path,
+                question_projection=projection,
+            )
+            return backfill, assessments, diagnosis
+
+        group.knowledge_backfill, group.question_assessments, class_step_diagnosis = get_or_compute_versioned(
+            _class_knowledge, (str(repositories.db_path), str(bank_path), session_id, members), version, prepare,
         )
         session_row = repositories.sessions.get_grading_session(int(session_id)) or {}
         volume = str(session_row.get("curriculum_volume_id") or "").strip()
         if volume:
             student_key_steps = read_student_key_steps(bank_path, volume, student_id)
-    enrich_personal_knowledge(repositories, group, root, student_ids={student_id})
+    # 正式发布模式只读本人。未发布的本地计算沿用批量导出的班级范围，
+    # 让学情服务自身按同一版本复用学期诊断，不在报告层缓存掌握度或正文。
+    published = getattr(get_path_manager(), "materialized_mastery", False)
+    enrich_personal_knowledge(repositories, group, root, student_ids={student_id} if published else None)
     return class_step_diagnosis, student_key_steps
 
 
@@ -367,7 +391,7 @@ def _render_current_personal_report(
     repositories, session_id, reports_dir, context, group, student, narrative, histories,
     *, narrative_saved_at, online, review_links, streaming,
 ) -> str:
-    from backend.class_analysis import ClassAnalysisStateStore, student_error_map
+    from backend.class_analysis import student_error_map
     from backend.files.session_originals import originals_state
     from backend.reporting.analysis_report_exporter import (
         _load_personal_error_histories, _personal_report_details, _render_personal_html,
@@ -401,30 +425,15 @@ def _render_current_personal_report(
         page_assets = {}
         shots = capture_lost_question_shots(repositories, group, student,
                                             page_assets=page_assets, **kwargs)
-    error_state = ClassAnalysisStateStore(reports_dir).load(session_id) or {}
-    data = context["data"]
-    records = error_state.get("error_records") or {}
-    previous_inputs = (error_state.get("cause_analysis") or {}).get("questions") or {}
-    if any(
-        isinstance((entry or {}).get("result"), dict)
-        and not isinstance((entry or {}).get("input"), dict)
-        and not isinstance((records.get(qid) or {}).get("records"), list)
-        for qid, entry in previous_inputs.items()
-    ):
-        # Very old records can require re-linking group evidence from the whole exam.
-        data = assemble_session_analysis(
-            repositories, session_id, data_root=root, page_only=True, include_answer_evidence=True,
-        )
-    data = replace(data, questions=group.questions)
-    error_map = student_error_map(error_state, student, None, data)
-    patterns = {
-        str(pattern) for rows in error_map.values() for row in rows
-        if (pattern := row.get("pattern")) and pattern != row.get("category")
-    }
+    from backend.reporting.analysis_report_exporter import local_error_state
+
+    data, index = context["data"], context["index"]
+    error_map = student_error_map({}, student, None, data, _prepared=index)
     error_history = _load_personal_error_histories(
-        repositories, histories, session_id, reports_dir, root,
-        student_ids={student_id}, pattern_names=patterns,
+        repositories, histories, data, reports_dir, root, student_ids={student_id}, index=index,
+        current_exams=context["exams"],
     ).get(student_id)
+    error_state = local_error_state(index)
     render_options = dict(
         history=histories.get(student_id, []), error_map=error_map, error_history=error_history,
         online=online, review_links=review_links, originals_released=released,

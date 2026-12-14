@@ -7,7 +7,6 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from hashlib import sha256
 
-from backend.cause_themes import _theme_for
 from backend.error_patterns import is_blank_answer, normalize_option_answer, normalize_wrong_answer
 from backend.reporting.analysis_report_exporter import _report_inline_math
 
@@ -129,7 +128,7 @@ def classroom_wrong_answers(page, records, label_of, *, choice, objective, canon
     return {"frequent": frequent, "other": other}
 
 
-def attach_classroom_evidence(item, *, page, records, diagnosis, themes, label_of, preferred_keys):
+def attach_classroom_evidence(item, *, page, records, diagnosis, label_of, preferred_keys):
     """Read current final-score evidence for the diagnosis and anonymous sample picker."""
     steps = [step for part in item["parts"] for step in part["steps"]]
     by_step = {step["id"]: (index, step) for index, step in enumerate(steps, 1)}
@@ -152,29 +151,21 @@ def attach_classroom_evidence(item, *, page, records, diagnosis, themes, label_o
     for step_id, (_, step) in by_step.items():
         step["first_loss_students"] = first[step_id]
 
+    # 单题讲评标题只描述本题。跨题分组与通病名单共用固定机制。
     topics = {}
-    relevant = set()
-    for cause in page.get("causes", ()):
-        if cause.get("kind") not in {"error", "process"} or not cause.get("reason"):
-            continue
-        members = {sid for entry in cause.get("evidence") or () for sid in entry.get("student_ids") or ()
-                   if sid in records and records[sid]["lost"]}
-        if not members:
-            continue
-        relevant.update(members)
-        title, category, _ = _theme_for(themes, cause["reason"], str(cause.get("category") or ""),
-                                        item.get("id"))
-        key = "cause-" + sha256(f"{category}|{title}".encode()).hexdigest()[:20]
-        topics.setdefault(key, {"key": key, "kind": "cause", "title": title, "members": set()})
-        topics[key]["members"].update(members)
+    for title, members in page.get("mechanism_members", {}).items():
+        key = "cause-" + sha256(title.encode()).hexdigest()[:20]
+        topics[key] = dict(key=key, kind="cause", title=title, student_ids=members)
     for step in steps:
         for target in step.get("keys") or ():
             key = "step-" + sha256(target["key"].encode()).hexdigest()[:20]
-            topics.setdefault(key, {"key": key, "kind": "step", "title": target["name"], "members": set()})
-    item["topics"] = [dict(key=t["key"], kind=t["kind"], title=t["title"], student_ids=sorted(t["members"]))
-                      for t in topics.values()]
+            topics.setdefault(key, dict(key=key, kind="step", title=target["name"], student_ids=[]))
+    item["topics"] = list(topics.values())
 
     preferred = set(preferred_keys)
+    relevant = {sid for cause in page.get("causes", ())
+                if item.get("distribution") is None and cause.get("kind") in {"error", "process"} and cause.get("reason")
+                for entry in cause.get("evidence") or () for sid in entry.get("student_ids") or ()}
     frequent = {sid for group in item["wrong_answers"]["frequent"] for sid in group["student_ids"]}
     wrong, comparison = [], []
     for sid, record in records.items():
@@ -247,7 +238,7 @@ def attach_error_cards(item, ctx):
         if kind == "review":
             blank_line["review"] += int(cause.get("count") or 0)
             continue
-        if kind not in REAL_CAUSE_KINDS:
+        if ctx["objective"] or kind not in REAL_CAUSE_KINDS:
             continue
         sids = {sid for e in cause.get("evidence") or () for sid in e.get("student_ids") or ()}
         target = next((s for s in (cause.get("step_ids") or ()) if str(s) in step_ids), None)
@@ -279,88 +270,8 @@ def attach_error_cards(item, ctx):
         else:
             item["errors_unplaced"].append(card)
 
-    # 2) 批改记录：逐步诊断中独立失分且写明原因的步骤。
-    for step in steps:
-        if step["errors"]:
-            continue
-        independent = [sid for sid, cell in ctx["diag_students"].items()
-                       if sid in records and records[sid]["lost"]
-                       for se in (cell.get(item["id"]) or {}).get("steps") or ()
-                       if str(se.get("step_id")) == step["id"]
-                       and se.get("state") == "independent"
-                       and str(se.get("reason") or "").strip()]
-        if not independent:
-            continue
-        reasons = list(dict.fromkeys(
-            str(se.get("reason")).strip()
-            for sid in independent
-            for se in (ctx["diag_students"][sid].get(item["id"]) or {}).get("steps") or ()
-            if str(se.get("step_id")) == step["id"] and str(se.get("reason") or "").strip()))
-        card = _card(
-            f"{item['id']}::{step['id']}::record",
-            source="批改记录", predicted=False, title="这一步独立失分",
-            count=len(set(independent)),
-            denominator=denominator, details=reasons[:3],
-            samples=_samples(sorted(set(independent)), records, ctx["label_of"], preferred))
-        step["errors"].append(card)
-
-    # 3) 预测卡：题库往届/候选步骤错法 + 判定点反例（每步至多 2 张）。
-    bank_patterns = ctx["bank_patterns"]
-    for step in steps:
-        if step["errors"]:
-            continue
-        eps = {str(p) for p in step.get("evidence_point_ids") or ()}
-        predicted = []
-        for row in bank_patterns:
-            if row.get("trigger_kind") != "step" or str(row.get("trigger_value")) not in eps:
-                continue
-            predicted.append(_card(
-                f"{item['id']}::{step['id']}::bank{row['id']}",
-                source="题库往届" if row.get("status") == "confirmed" else "题库候选",
-                predicted=True, title=str(row.get("pattern") or ""),
-                category=str(row.get("category") or ""), denominator=denominator,
-                details=[str(row.get("explanation") or "")]))
-            if len(predicted) >= 2:
-                break
-        for pid in step.get("evidence_point_ids") or ():
-            if len(predicted) >= 2:
-                break
-            for text in (ctx["evidence_points"].get(str(pid)) or {}).get("counterexamples") or ():
-                if len(predicted) >= 2:
-                    break
-                predicted.append(_card(
-                    f"{item['id']}::{step['id']}::cex{len(predicted)}",
-                    source="判定反例", predicted=True, title=str(text),
-                    denominator=denominator))
-        step["errors"].extend(predicted)
-
-    # 4) 选择题没有选项分布时：题库选项错法与已存选项诊断 → 预测卡。
-    if ctx["is_choice"] and not ctx["has_distribution"]:
-        letters = {}
-        for row in bank_patterns:
-            if row.get("trigger_kind") == "option" and str(row.get("trigger_value") or "").strip():
-                letters.setdefault(str(row["trigger_value"]).strip(), []).append(row)
-        for letter, rows in sorted(letters.items()):
-            row = rows[0]
-            item["errors_unplaced"].append(_card(
-                f"{item['id']}::opt::{letter}",
-                source="题库往届" if row.get("status") == "confirmed" else "题库候选",
-                predicted=True, title=f"选 {letter} 的可能原因",
-                category=str(row.get("category") or ""), denominator=denominator,
-                details=[str(row.get("pattern") or ""),
-                         str(row.get("explanation") or "")]))
-        for letter, note in sorted((ctx["option_analysis"] or {}).items()):
-            if letter in letters or not isinstance(note, dict):
-                continue
-            detail = "；".join(filter(None, [str(note.get("pattern") or ""),
-                                             str(note.get("explanation") or "")]))
-            item["errors_unplaced"].append(_card(
-                f"{item['id']}::opta::{letter}",
-                source="选项分析", predicted=True, title=f"选 {letter} 的可能原因",
-                category=str(note.get("category") or ""), denominator=denominator,
-                details=[detail] if detail else []))
-
-    # 5) 原卷素材池：失分且有截图，按 0 分 / 部分得分分档。
+    # 解答题统一消费单题结果或本地降级结果，不另外追加预测卡。
+    # 2) 原卷素材池：失分且有截图，按 0 分 / 部分得分分档。
     pool = [rec for rec in
             (dict(records[sid], label=ctx["label_of"](sid)) for sid in records)
             if rec["lost"] and rec["crop"] and rec["key"]]
@@ -372,7 +283,7 @@ def attach_error_cards(item, ctx):
                                                -float(r["score"] or 0)))]
     item["blank_line"] = blank_line
 
-    # 6) 默认选中按小问分档：精讲取真实卡前 2（第二张需够人数）否则 1 张预测卡；
+    # 3) 默认选中按小问分档：精讲取真实卡前 2（第二张需够人数）否则 1 张预测卡；
     #    略讲取真实卡前 1；不讲不选。
     tier = item_tier(item.get("rate"))
     all_errs = [e for p in item["parts"] for s in p["steps"] for e in s["errors"]] \

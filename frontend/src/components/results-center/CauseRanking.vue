@@ -10,7 +10,7 @@ import CauseDistribution from './CauseDistribution.vue'
 
 const props = defineProps<{ categories: CauseOverviewCategory[] }>()
 const emit = defineEmits<{ inspect: [theme: CauseTheme, questionId?: string] }>()
-const pageSize = 7
+const pageSize = 17
 const category = ref('')
 const search = ref('')
 const searching = ref(false)
@@ -86,21 +86,21 @@ defineExpose({ reveal })
   <div class="chart-layout">
     <section class="ranking" aria-label="错因排行">
       <header>
-        <h2>错因排行</h2>
+        <h2>失误机制排行</h2>
         <div class="tools">
           <AppSelect v-select-input class="category" :value="category" :options="options"
             aria-label="筛选错因类别" @change="v => { if (typeof v === 'string') category = v }" />
           <template v-if="searching">
-            <input ref="input" v-model="search" class="app-input" type="search" aria-label="搜索错因或错法"
-              placeholder="搜索错因或错法" @keydown.esc.stop="toggleSearch">
+            <input ref="input" v-model="search" class="app-input" type="search" aria-label="搜索机制或步骤"
+              placeholder="搜索机制或步骤" @keydown.esc.stop="toggleSearch">
             <AppIconButton label="关闭搜索" :icon="X" @click="toggleSearch" />
           </template>
-          <AppIconButton v-else ref="searchButton" label="搜索错因或错法" variant="secondary" :icon="Search" @click="toggleSearch" />
+          <AppIconButton v-else ref="searchButton" label="搜索机制或步骤" variant="secondary" :icon="Search" @click="toggleSearch" />
         </div>
       </header>
 
       <div class="grid-row headings">
-        <span class="label">教学错因</span>
+        <span class="label">失误机制</span>
         <span class="legend">
           <span v-if="order === 'student_count'"><i />只错一次</span>
           <span><i class="repeat" />反复出错</span>
@@ -117,7 +117,7 @@ defineExpose({ reveal })
           :aria-pressed="t === current" :aria-label="`${t.theme}，涉及 ${t.student_count} 人，反复 ${t.repeat_count} 人`"
           @click="select(t)">
           <span class="index">{{ String(start + i + 1).padStart(2, '0') }}</span>
-          <span class="name">{{ t.theme }}</span>
+          <span class="name">{{ t.theme }}<small>跨题 {{ t.within_count }} 人 · 跨考 {{ t.earlier_count }} 人</small></span>
           <span aria-hidden="true" class="bar" :style="{ width: t[order] * 100 / max + '%' }">
             <i v-if="order === 'student_count'" :style="{ width: (t.student_count - t.repeat_count) * 100 / (t.student_count || 1) + '%' }" />
           </span>
@@ -192,11 +192,11 @@ button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2
 .headings button:hover, .headings button[aria-pressed=true] { color: var(--color-accent); font-weight: var(--font-weight-semibold); }
 .rows { flex: 1; display: flex; flex-direction: column; gap: var(--space-1); }
 .entry {
-  margin: 0 -10px;
+  margin: 0;
   padding: var(--space-1) 10px;
   flex: 1;
   min-height: 43px;
-  max-height: 80px;
+  max-height: none;
   color: var(--color-text-primary);
   font-size: var(--font-size-body);
 }
@@ -225,4 +225,7 @@ footer span { margin-right: auto; }
   .bar { grid-row: 2; grid-column: 2; height: 7px; }
   .entry { max-height: none; }
 }
+.name small { display: block; font-size: var(--font-size-dense); color: var(--color-text-secondary); font-weight: 400; }
+.rows { max-height: 38rem; overflow: auto; }
+.entry { flex-shrink: 0; min-height: 60px; }
 </style>
