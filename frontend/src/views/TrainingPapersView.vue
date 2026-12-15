@@ -155,9 +155,10 @@ onBeforeUnmount(() => { listRequest.abort(); detailRequest?.abort() })
       <template v-if="!emptyList" #actions>
         <AppButton @click="newPaper">新建训练卷</AppButton>
       </template>
+      <template #feedback>
+        <FeedbackBanner v-if="dismissError" tone="error" :description="dismissError" />
+      </template>
     </PageHeader>
-
-    <FeedbackBanner v-if="dismissError" tone="error" :description="dismissError" />
     <StatePanel v-if="loading" kind="loading" title="正在读取训练卷列表…" />
     <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="loadList" />
     <StatePanel v-else-if="emptyList" kind="empty" title="还没有训练卷" description="选好学生和训练范围后，可以在这里查看出卷和回收进度。">

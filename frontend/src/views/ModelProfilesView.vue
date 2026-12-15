@@ -677,9 +677,9 @@ onBeforeUnmount(() => {
         <header class="model-section-heading">
           <h2 id="model-accounts-title" tabindex="-1">服务账号<span>{{ profilesStore.profiles.length }}</span></h2>
           <AppButton variant="secondary" size="small" :disabled="isBusy" @click="beginNewProfile"><Plus :size="15" />添加服务</AppButton>
+          <FeedbackBanner v-if="profilesStore.errorMessage && !drawerOpen" tone="error" :description="profilesStore.errorMessage" action-label="重新加载" @action="reloadProfiles" />
+          <FeedbackBanner v-if="accountNotice && !drawerOpen" tone="success" :description="accountNotice" dismissible @dismiss="accountNotice = ''" />
         </header>
-        <FeedbackBanner v-if="profilesStore.errorMessage && !drawerOpen" tone="error" :description="profilesStore.errorMessage" action-label="重新加载" @action="reloadProfiles" />
-        <FeedbackBanner v-if="accountNotice && !drawerOpen" tone="success" :description="accountNotice" dismissible @dismiss="accountNotice = ''" />
         <StatePanel v-if="!profilesStore.profiles.length" kind="empty" compact title="还没有服务账号" description="添加第一个服务后，它会成为默认服务。之后可为两组任务分别选择模型。" />
         <div v-else class="model-accounts">
           <div v-for="(profile, index) in profilesStore.profiles" :key="profile.name"
@@ -717,8 +717,8 @@ onBeforeUnmount(() => {
             <AppButton variant="primary" size="small" title="保存任务模型（Ctrl+S）" :loading="taskSavePending" loading-label="正在保存任务模型"
               :disabled="isBusy || !bindingsDirty" @click="saveTaskBindings"><Check :size="15" />保存修改</AppButton>
           </div>
+          <FeedbackBanner v-if="taskError" tone="error" :description="taskError" action-label="重新加载" @action="reloadProfiles" />
         </header>
-        <FeedbackBanner v-if="taskError" tone="error" :description="taskError" action-label="重新加载" @action="reloadProfiles" />
         <template v-if="viewedProfile">
           <div class="model-account-info">
             <div>

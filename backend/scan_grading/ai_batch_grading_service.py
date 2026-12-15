@@ -18,6 +18,7 @@ from backend.scan_grading.ai_grader import (
 )
 from backend.scan_grading.answer_normalizer import SCORE_BAIT_REVIEW_REASON, grading_item_bait_status
 from backend.scan_grading.answer_key_utils import answer_forms_for_question, answer_material_without_scores
+from backend.scan_grading.compact_grading_prompt import CompactPlan, compact_material, compact_plan, retain_operations
 from backend.domain_models import ExamPaperGroup, GradingResult, QuestionGradingDetail
 from backend.equation_policy import part_policy
 from backend.scan_grading.equation_checks import (
@@ -751,6 +752,7 @@ def grade_major_question_batch(
     ] | None = None,
     validation_retry_limit: int = 1,
     should_pause: Callable[[], bool] | None = None,
+    compact_prompt: bool = False,
 ) -> dict[str, Any]:
     atlas_builder = builder or FullPageEvidenceBuilder()
     atlas = atlas_builder.build(
@@ -771,12 +773,15 @@ def grade_major_question_batch(
         spec.rubric.get("question_image_base64"), rubric_images_dir, f"{spec.question_id}_stem",
     )
 
+    plan = compact_plan(spec, question_tag_context) if compact_prompt else None
+    operation_keys = plan.operations if plan else ()
     system_prompt, static_prompt, dynamic_prompt = build_ai_major_prompt(
         spec,
         atlas["manifest"],
         has_rubric_image=bool(rubric_image_bytes),
         has_stem_image=bool(question_stem_image_bytes),
         question_tag_context=question_tag_context,
+        plan=plan,
     )
     usage_attempts: list[dict[str, Any]] = []
 
@@ -814,7 +819,10 @@ def grade_major_question_batch(
         None,
     )
 
-    response_format = major_response_format(with_equations=uses_checks(spec), with_verification=uses_verification(spec))
+    response_format = major_response_format(
+        with_equations=uses_checks(spec), with_verification=uses_verification(spec),
+        compact=compact_prompt, with_ops=bool(operation_keys),
+    )
 
     def _call_model(prompt_text: str) -> dict[str, Any]:
         if should_pause is not None and should_pause():
@@ -864,6 +872,7 @@ def grade_major_question_batch(
         spec,
         min_confidence=min_confidence,
         question_tag_context=question_tag_context,
+        operation_keys=operation_keys,
     )
     # 成绩契约错误保留为失败，由教师决定后续操作，不能自动追加模型费用。
     if failed and validation_retry_limit > 0 and not any(
@@ -881,6 +890,7 @@ def grade_major_question_batch(
                 spec,
                 min_confidence=min_confidence,
                 question_tag_context=question_tag_context,
+                operation_keys=operation_keys,
             )
             accepted, failed = _merge_validation_attempts(
                 (accepted, failed),
@@ -962,6 +972,8 @@ def build_ai_major_prompt(
     has_rubric_image: bool = False,
     has_stem_image: bool = False,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    *,
+    plan: CompactPlan | None = None,
 ) -> tuple[str, str, str]:
     detail_ids = spec.detail_question_ids if spec.detail_question_ids else [spec.question_id]
     
@@ -995,6 +1007,27 @@ def build_ai_major_prompt(
         },
     }
     
+    instructions = plan.instructions if plan else MAJOR_GRADING_RULES
+    if policies_for(spec):
+        instructions += EQUATION_INSTRUCTIONS
+        if any(p.get("requires_plan_enumeration") for p in spec.rubric.get("parts") or []):
+            instructions += PLAN_INSTRUCTIONS
+    if uses_checks(spec):
+        instructions += CHECK_INSTRUCTIONS
+        if uses_verification(spec):
+            instructions += VERIFICATION_INSTRUCTIONS
+    if plan:
+        # 结构已经由严格 JSON 契约给出，清单已带每小问的页码和位置。
+        static = "\n".join((image_instruction, plan.guidance, "QUESTION_PAYLOAD_JSON:",
+                            _stable_json(compact_material(payload))))
+        dynamic = "\n".join((
+            "按 sub_items 的 page 和 bbox 在整页定位，无坐标时核对题号。"
+            "只返回 target_detail_question_ids 内的小问，其余仅作上下文。"
+            "按约定的 JSON 结构返回，空列表填 []，无可选值填 null。",
+            "【本批次清单 (BATCH_MANIFEST_JSON)】：", _stable_json(manifest),
+        ))
+        return instructions, static, dynamic
+
     target_qids_note = "该学生实际需要评分的小问以 BATCH_MANIFEST_JSON 中 target_detail_question_ids 为准。"
     from backend.scan_grading.scoring_prompt_rules import MECHANISM_RULE
 
@@ -1085,16 +1118,9 @@ def build_ai_major_prompt(
         "candidate_scores": [],
     }
     example_detail["step_assessments"][0]["mechanism"] = None
-    instructions = MAJOR_GRADING_RULES
-    if policies_for(spec):
-        instructions += EQUATION_INSTRUCTIONS
-        if any(p.get("requires_plan_enumeration") for p in spec.rubric.get("parts") or []):
-            instructions += PLAN_INSTRUCTIONS
     if uses_checks(spec):
-        instructions += CHECK_INSTRUCTIONS
         example_detail["equation_check"] = dict(EXAMPLE_CHECK)
         if uses_verification(spec):
-            instructions += VERIFICATION_INSTRUCTIONS
             example_detail["equation_check"].update(verification="not_applicable", verification_evidence="")
     schema = {
         "question_id": spec.question_id,
@@ -1121,6 +1147,7 @@ def validate_ai_major_response(
     *,
     min_confidence: float = 80.0,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    operation_keys: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     expected = {str(item.get("paper_key")): item for item in manifest.get("items", [])}
     all_detail_qids = list(spec.detail_question_ids or [spec.question_id])
@@ -1227,6 +1254,7 @@ def validate_ai_major_response(
                 spec=spec,
                 manifest=manifest,
                 question_tag_context=question_tag_context,
+                operation_keys=operation_keys,
             )
             if reason:
                 if not item_failed_reason:
@@ -1287,6 +1315,7 @@ def _detail_from_ai_item(
     spec: MajorQuestionSpec | None = None,
     manifest: dict[str, Any] | None = None,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    operation_keys: tuple[str, ...] = (),
 ) -> tuple[QuestionGradingDetail | None, str, dict[str, Any] | None]:
     if not isinstance(detail, dict):
         return None, "invalid_detail", None
@@ -1398,6 +1427,7 @@ def _detail_from_ai_item(
     )
     step_assessments_error: str | None = None
     normalized_assessments: list[dict[str, Any]] | None = None
+    original_steps = detail.get("step_assessments") or []
     if spec is not None:
         normalized_assessments, step_assessments_error = validate_step_assessments(
             detail.get("step_assessments"),
@@ -1410,7 +1440,7 @@ def _detail_from_ai_item(
         if normalized_assessments is not None:
             from backend.error_causes import retain_mechanisms
 
-            retain_mechanisms(normalized_assessments, detail.get("step_assessments") or [])
+            retain_mechanisms(normalized_assessments, original_steps)
             _convert_step_evidence_boxes(normalized_assessments, manifest or {})
             detail["step_assessments"] = normalized_assessments
         elif step_assessments_error:
@@ -1558,6 +1588,9 @@ def _detail_from_ai_item(
         has_ink_box="answer_evidence_box" in detail_metadata,
     ))
     detail_metadata["needs_human_review"] = bool(needs_review or step_assessments_error or detail.get("score_contract_error"))
+    if (operation_keys and normalized_assessments and has_work and not detail_metadata["needs_human_review"]
+            and not detail_metadata["answer_only_correct"]):
+        retain_operations(normalized_assessments, original_steps, operation_keys)
     if not has_work or clear_errors or detail_metadata["needs_human_review"]:
         for step in detail_metadata["step_assessments"]:
             if isinstance(step, dict):

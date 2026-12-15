@@ -1079,7 +1079,6 @@ async function confirmPermanentDelete(): Promise<void> {
 
 <template>
   <section ref="libraryElement" class="paper-library" aria-labelledby="paper-library-title">
-    <FeedbackBanner v-if="referenceError" tone="warning" role="alert" :description="referenceError" />
     <header class="paper-library__header" :class="{ 'is-relocated': headerTarget }">
       <div class="paper-library__stats" aria-label="试卷库概况">
         <span><strong>{{ store.papers.length }}</strong> 份试卷</span>
@@ -1104,13 +1103,13 @@ async function confirmPermanentDelete(): Promise<void> {
       </div>
     </header>
 
-    <FeedbackBanner v-if="analysisMessage && !pendingAnswerDraft" tone="info" :description="analysisMessage" dismissible @dismiss="analysisMessage = ''" />
-    <FeedbackBanner v-if="deleteNotice" role="status" tone="info" :description="deleteNotice" />
-
     <div class="paper-library__tools">
       <div class="paper-library__heading">
         <h2 id="paper-library-title">试卷目录</h2>
         <AppButton v-if="filtering" variant="ghost" size="small" @click="resetFilters">清空筛选</AppButton>
+        <FeedbackBanner v-if="referenceError" tone="warning" role="alert" :description="referenceError" />
+        <FeedbackBanner v-if="analysisMessage && !pendingAnswerDraft" tone="info" :description="analysisMessage" dismissible @dismiss="analysisMessage = ''" />
+        <FeedbackBanner v-if="deleteNotice" role="status" tone="info" :description="deleteNotice" />
         <small v-if="store.papersState === 'ready' && !analysisReadError && (!(onlyIssues || progressStatus) || analysisComplete)" role="status">{{ filteredPapers.length }} 份</small>
       </div>
       <label class="paper-search">
@@ -2442,9 +2441,9 @@ async function confirmPermanentDelete(): Promise<void> {
 <style scoped>
 .paper-library { display: flex; flex-direction: column; gap: 0; height: 100%; min-height: 0; }
 .paper-library__tools { display: grid; flex: none; gap: var(--space-2); padding: 13px 14px 8px; border-bottom: 1px solid var(--color-border-subtle); }
-.paper-library__heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); }
+.paper-library__heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .paper-library__heading h2 { font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
-.paper-library__heading small { color: var(--color-text-muted); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.paper-library__heading small { margin-inline-start: auto; color: var(--color-text-muted); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .paper-search { position: relative; display: block; min-width: 0; }
 .paper-search > svg { position: absolute; inset-inline-start: 10px; top: 50%; transform: translateY(-50%); color: var(--color-text-muted); pointer-events: none; }
 .paper-search .app-input[type='search'] { width: 100%; padding-inline-start: 32px; --app-control-height: var(--control-height-default); font-size: var(--font-size-caption); }

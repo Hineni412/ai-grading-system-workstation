@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, useTemplateRef, watchEffect } from 'vue'
+import { computed, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronRight } from '@lucide/vue'
+import { Check, ChevronRight, CircleAlert, Columns2, Search } from '@lucide/vue'
 
 import type { ResultsCenterQuestion } from '../../api/results-center'
 import type { ReviewQuestionSummary } from '../../api/review'
@@ -9,8 +9,10 @@ import AppButton from '../design-system/AppButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { useResultsCenterStore } from '../../stores/results-center'
-import { isSpotCheckScope, reviewSpotChecks, type SpotCheckScope } from '../review/spot-check'
-import type { InterventionState, InterventionSummary, ReviewOverviewPosition, ScanStageId } from './scan-stage'
+import { isSpotCheckScope, reviewSpotChecks, type SpotCheck, type SpotCheckScope } from '../review/spot-check'
+import { pendingCount as questionPending } from '../review/review-status'
+import ScanAnswerComparison from './ScanAnswerComparison.vue'
+import type { InterventionState, InterventionSummary, OverviewFilter, ReviewOverviewPosition, ScanStageId } from './scan-stage'
 
 const props = defineProps<{
   sessionId: number
@@ -33,11 +35,9 @@ const interventionPending = computed(() => (
   props.summary.ungraded + props.summary.failed + props.summary.review
 ))
 
-function questionPending(question: ReviewQuestionSummary): number {
-  return (question.ungraded_count ?? 0) + (question.failed_count ?? 0) + question.needs_review_count
-}
+const pendingQuestions = computed(() => props.questions.filter(question => questionPending(question) > 0))
 const firstPendingQuestionId = computed(() => (
-  props.questions.find((question) => questionPending(question) > 0)?.question_id ?? null
+  pendingQuestions.value[0]?.question_id ?? null
 ))
 
 const OBJECTIVE_QUESTION_TYPES = new Set(['choice', 'single_choice', 'multi_choice', 'fill_blank'])
@@ -62,7 +62,7 @@ watchEffect(() => {
   const entry = position.questionId === null
     ? '[data-pending-review]'
     : `[data-question-tile="${CSS.escape(position.questionId)}"]`
-  const spotCheck = position.spotCheck && position.questionId !== null
+  const spotCheck = position.spotCheck && !position.comparing && position.questionId !== null
     ? element.querySelector<HTMLElement>(`[data-spot-check="${CSS.escape(position.questionId)}"]`)
     : null
   const target = spotCheck ?? element.querySelector<HTMLElement>(entry)
@@ -74,6 +74,7 @@ watchEffect(() => {
 
 interface ReviewTile {
   question: ReviewQuestionSummary
+  spot?: SpotCheck
   pending: number
   status: string
   rate: number | null
@@ -86,50 +87,65 @@ function reviewTile(question: ReviewQuestionSummary): ReviewTile {
     : null
   const pending = questionPending(question)
   const confirmed = question.teacher_confirmed_count ?? 0
+  const spot = spotChecks.value.find(row => row.questionId === question.question_id)
   return {
     question,
+    spot,
     pending,
-    status: pending > 0 ? `待处理 ${pending} 份` : confirmed > 0 ? `教师已确认 ${confirmed} 份` : '',
+    status: pending > 0 ? `待处理 ${pending} 份` : spot ? '建议抽查'
+      : confirmed > 0 ? `已确认 ${confirmed} 份` : question.ai_ready_count ? 'AI 已完成' : '',
     rate,
     average: results?.average_score ?? null,
   }
 }
+const filter = ref<OverviewFilter>('all')
+const comparing = ref(false)
+const selectedQuestion = ref<string | null>(null)
+watch(() => props.sessionId, () => {
+  comparing.value = false
+  filter.value = 'all'
+  selectedQuestion.value = null
+})
+watch(() => props.returnPosition, position => {
+  if (!position) return
+  filter.value = position.filter
+  comparing.value = position.comparing
+  selectedQuestion.value = position.questionId
+}, { immediate: true })
+const filters = computed(() => [
+  { key: 'all', label: '全部', count: props.questions.length },
+  { key: 'pending', label: '待处理', count: pendingQuestions.value.length },
+  { key: 'spot', label: '建议抽查', count: spotChecks.value.length },
+] as const)
+const activeFilter = computed(() => filters.value.find(option => option.key === filter.value && option.count)?.key ?? 'all')
+const visibleTiles = computed(() => props.questions.map(reviewTile).filter(tile => {
+  if (activeFilter.value === 'pending') return tile.pending > 0
+  if (activeFilter.value === 'spot') return Boolean(tile.spot)
+  return true
+}))
 const reviewRateGroups = computed(() => [
-  {
-    label: '客观题',
-    tiles: props.questions
-      .filter((question) => OBJECTIVE_QUESTION_TYPES.has(question.question_type ?? ''))
-      .map(reviewTile),
-  },
-  {
-    label: '解答题',
-    tiles: props.questions
-      .filter((question) => !OBJECTIVE_QUESTION_TYPES.has(question.question_type ?? ''))
-      .map(reviewTile),
-  },
-].filter((group) => group.tiles.length))
+  { label: '客观题', tiles: visibleTiles.value.filter(tile => OBJECTIVE_QUESTION_TYPES.has(tile.question.question_type ?? '')) },
+  { label: '解答题', tiles: visibleTiles.value.filter(tile => !OBJECTIVE_QUESTION_TYPES.has(tile.question.question_type ?? '')) },
+].filter(group => group.tiles.length))
+const comparison = computed(() => {
+  if (!comparing.value) return null
+  const tiles = visibleTiles.value
+  return tiles.find(tile => tile.question.question_id === selectedQuestion.value)
+    ?? tiles.find(tile => tile.pending) ?? tiles.find(tile => tile.spot) ?? tiles[0]
+})
+function scopeFor(tile: ReviewTile): 'all' | 'teacher_pending' | SpotCheckScope {
+  if (activeFilter.value === 'spot' && tile.spot) return tile.spot.scope
+  if (activeFilter.value === 'pending') return 'teacher_pending'
+  return 'all'
+}
 function tileAriaLabel(tile: ReviewTile): string {
   const rateText = tile.rate === null ? '暂无得分率' : `得分率 ${tile.rate}%`
-  return [tile.question.question_id, rateText, tile.status, '查看本题答卷'].filter(Boolean).join('，')
+  return [tile.question.question_id, rateText, tile.status, comparing.value ? '并排看卷' : '查看本题答卷'].filter(Boolean).join('，')
 }
-function tileRateColor(rate: number | null): string | undefined {
-  if (rate === null) return undefined
-  if (rate <= 50) return `color-mix(in srgb, var(--review-rate-low), var(--review-rate-mid) ${rate * 2}%)`
-  return `color-mix(in srgb, var(--review-rate-mid), var(--review-rate-high) ${(rate - 50) * 2}%)`
+function selectTile(tile: ReviewTile) {
+  selectedQuestion.value = tile.question.question_id
+  if (!comparing.value) openReview(scopeFor(tile), selectedQuestion.value)
 }
-const reviewStatusSegments = computed(() => [
-  { label: '教师已确认', count: props.summary.teacher, color: 'var(--color-accent)' },
-  { label: 'AI 已完成', count: props.summary.aiReady, color: 'var(--chart-2)' },
-  { label: 'AI 待复核', count: props.summary.review, color: 'var(--color-warning)' },
-  { label: '处理失败', count: props.summary.failed, color: 'var(--color-danger)' },
-  { label: '未评分', count: props.summary.ungraded, color: 'var(--color-border-strong)' },
-].filter((segment) => segment.count > 0)
-  .map((segment) => ({
-    ...segment,
-    percent: props.summary.total > 0
-      ? (segment.count / props.summary.total) * 100
-      : 0,
-  })))
 
 const scoreDistribution = computed(() => {
   const bins = Array.from({ length: 10 }, () => 0)
@@ -160,14 +176,15 @@ function retryResults(): void {
   if (props.sessionId > 0) void resultsStore.load(props.sessionId)
 }
 
-function openReview(scope: 'all' | 'teacher_pending' | SpotCheckScope, questionId: string | null): void {
+function openReview(scope: 'all' | 'teacher_pending' | SpotCheckScope, questionId: string | null, fromSummary = false): void {
   const history = router.options.history
-  // 位置存在总览的历史条目上，浏览器后退也能恢复。
   history.replace(history.location, {
     scanReviewSession: props.sessionId,
-    scanReviewScrollTop: overview.value?.closest('.main-workspace')?.scrollTop ?? 0,
-    scanReviewQuestion: scope === 'teacher_pending' ? null : questionId,
+    scanReviewScrollTop: overview.value?.closest<HTMLElement>('.main-workspace')?.scrollTop ?? 0,
+    scanReviewQuestion: fromSummary ? null : questionId,
     scanReviewSpotCheck: isSpotCheckScope(scope),
+    scanReviewFilter: activeFilter.value,
+    scanReviewComparing: comparing.value && !fromSummary,
   })
   void router.push({
     path: '/grading',
@@ -202,6 +219,9 @@ function selectStage(id: ScanStageId): void {
     </StatePanel>
     <template v-else-if="state === 'ready' && summary.total > 0">
       <div class="review-status" data-review-status>
+        <span class="review-status__icon" :class="{ 'is-pending': interventionPending }" aria-hidden="true">
+          <CircleAlert v-if="interventionPending" /><Check v-else />
+        </span>
         <div class="review-status__main">
           <h2
             class="review-status__headline"
@@ -220,30 +240,29 @@ function selectStage(id: ScanStageId): void {
             </template>
             <span>共 {{ summary.total }} 项评分</span>
           </p>
-          <div class="review-status__bar" role="img" :aria-label="reviewStatusSegments.map((segment) => `${segment.label} ${segment.count} 项`).join('，')">
-            <i
-              v-for="segment in reviewStatusSegments" :key="segment.label"
-              :style="{ width: `${segment.percent}%`, background: segment.color }"
-              :title="`${segment.label} ${segment.count} 项`"
-            />
-          </div>
         </div>
-        <AppButton
-          v-if="interventionPending > 0" variant="primary" data-pending-review
-          @click="openReview('teacher_pending', firstPendingQuestionId)"
-        >处理待复核 {{ interventionPending }} 项</AppButton>
-        <AppButton v-else variant="primary" @click="openResults">查看成绩明细</AppButton>
+        <FeedbackBanner v-if="examResults && resultsStore.state === 'stale-error'" tone="warning"
+          description="成绩刷新失败，得分率和分布仍为上一次的结果。" action-label="重试" @action="retryResults" />
+        <AppButton :variant="interventionPending ? 'secondary' : 'primary'" @click="openResults">查看成绩明细</AppButton>
+        <AppButton v-if="interventionPending" variant="primary" data-pending-review
+          @click="openReview('teacher_pending', firstPendingQuestionId, true)">
+          去处理 {{ interventionPending }} 项 <ChevronRight :size="16" aria-hidden="true" />
+        </AppButton>
       </div>
-      <FeedbackBanner v-if="examResults && resultsStore.state === 'stale-error'" tone="warning"
-        description="成绩刷新失败，得分率和分布仍为上一次的结果。" action-label="重试" @action="retryResults" />
-      <div class="review-main">
+      <div class="review-main" :class="{ 'is-comparing': comparison }">
         <section class="review-rates" aria-label="各题得分率">
           <div class="review-rates__head">
             <h2>各题得分率</h2>
-            <span class="review-rates__hint">均分 / 满分 · 选题查看答卷</span>
-            <div class="review-rate-legend" role="img" aria-label="得分率颜色从 0% 的红色，经 50% 的黄色，到 100% 的绿色">
-              <span>0%</span><span class="review-rate-legend__scale" /><span>100%</span>
+            <div class="app-segmented" role="group" aria-label="按题筛选">
+              <template v-for="option in filters" :key="option.key">
+                <button v-if="option.count" type="button" :aria-pressed="activeFilter === option.key"
+                  @click="filter = option.key">{{ option.label }} {{ option.count }} 题</button>
+              </template>
             </div>
+            <AppButton size="small" :variant="comparing ? 'primary' : 'secondary'" :aria-pressed="comparing"
+              @click="comparing = !comparing">
+              <Columns2 :size="15" aria-hidden="true" />{{ comparing ? '返回总览' : '并排看卷' }}
+            </AppButton>
           </div>
           <div v-for="group in reviewRateGroups" :key="group.label" class="review-rate-group">
             <h3>{{ group.label }}</h3>
@@ -252,11 +271,12 @@ function selectStage(id: ScanStageId): void {
                 v-for="tile in group.tiles" :key="tile.question.question_id"
                 type="button"
                 class="review-rate-tile fx-lift"
-                :class="{ 'has-pending': tile.pending > 0 }"
-                :style="{ backgroundColor: tileRateColor(tile.rate) }"
+                :class="{ 'has-pending': tile.pending > 0, 'has-spot': tile.spot && !tile.pending }"
                 :data-question-tile="tile.question.question_id"
+                :title="tile.question.teacher_confirmed_count ? '教师已确认 ' + tile.question.teacher_confirmed_count + ' 份' : undefined"
+                :aria-pressed="comparing ? comparison === tile : undefined"
                 :aria-label="tileAriaLabel(tile)"
-                @click="openReview('all', tile.question.question_id)"
+                @click="selectTile(tile)"
               >
                 <strong class="review-rate-tile__question" :title="tile.question.question_id">{{ tile.question.question_id }}</strong>
                 <span class="review-rate-tile__rate">
@@ -266,18 +286,63 @@ function selectStage(id: ScanStageId): void {
                     <small
                       v-if="tile.rate !== null"
                       :title="`均分 ${formatScore(tile.average)}/${tile.question.max_score}`"
-                    >{{ formatScore(tile.average) }}/{{ tile.question.max_score }}</small>
+                    >{{ formatScore(tile.average) }} / {{ tile.question.max_score }} 分</small>
                   </template>
                 </span>
-                <small v-if="tile.status" class="review-rate-tile__meta">{{ tile.status }}</small>
+                <span class="review-rate-tile__meter" aria-hidden="true">
+                  <i v-if="tile.rate !== null" :style="{ width: tile.rate + '%' }" />
+                </span>
+                <small class="review-rate-tile__meta">{{ tile.status }}</small>
               </button>
             </div>
           </div>
+          <p class="review-rates__hint">均分 / 满分　·　{{ comparing ? '点题卡切换对照' : '点题卡查看答卷，蓝条表示得分率' }}</p>
         </section>
-        <div class="review-sidebar">
+        <ScanAnswerComparison v-if="comparison" :session-id="sessionId" :question-id="comparison.question.question_id"
+          :scope="scopeFor(comparison)" :max-score="comparison.question.max_score"
+          :reason="activeFilter === 'spot' ? comparison.spot?.reason : undefined"
+          @open="openReview(scopeFor(comparison), comparison.question.question_id)" />
+        <div v-else class="review-sidebar">
+          <section v-if="pendingQuestions.length" class="review-pending" aria-label="待处理明细">
+            <div class="review-rates__head">
+              <h2>需要老师处理</h2><small>按题查看待处理答卷</small>
+            </div>
+            <div class="review-pending__list">
+              <div class="review-pending__row" aria-hidden="true">
+                <span>题号</span><span>未评分</span><span>失败</span><span>待复核</span><span>合计</span>
+              </div>
+              <button v-for="question in pendingQuestions" :key="question.question_id" type="button"
+                class="review-pending__row"
+                :aria-label="[question.question_id, '未评分 ' + (question.ungraded_count ?? 0),
+                  '处理失败 ' + (question.failed_count ?? 0), 'AI 待复核 ' + question.needs_review_count, '看答卷'].join('，')"
+                @click="openReview('teacher_pending', question.question_id)">
+                <b>{{ question.question_id }}</b>
+                <span>{{ question.ungraded_count || '—' }}</span>
+                <span :class="{ 'is-failed': question.failed_count }">{{ question.failed_count || '—' }}</span>
+                <span>{{ question.needs_review_count || '—' }}</span>
+                <strong>{{ questionPending(question) }} 份 <ChevronRight :size="14" aria-hidden="true" /></strong>
+              </button>
+            </div>
+          </section>
+          <section v-if="spotChecks.length" class="review-spot-checks" aria-label="建议抽查">
+            <div class="review-rates__head">
+              <Search :size="16" aria-hidden="true" /><h2>建议抽查</h2>
+              <small>可选，不计入待处理数</small>
+            </div>
+            <button v-for="row in spotChecks" :key="row.questionId" type="button"
+              class="review-spot-check" :data-spot-check="row.questionId" @click="openReview(row.scope, row.questionId)">
+              <strong>{{ row.questionId }}<template v-if="row.change">　{{ row.change.count }} 份改分</template></strong>
+              <span v-if="row.change" class="review-spot-check__change">{{ row.change.from }} 分 → {{ row.change.to }} 分</span>
+              <span class="review-spot-check__reason">{{ row.change
+                ? `另有 ${row.sampleCount} 份 AI 给 ${row.change.from} 分，教师尚未确认`
+                : row.reason }}</span>
+              <span class="review-spot-check__action">抽看这 {{ row.sampleCount }} 份<ChevronRight aria-hidden="true" :size="14" /></span>
+            </button>
+          </section>
           <aside class="review-distribution" aria-label="成绩分布">
             <div class="review-rates__head">
-              <h2>成绩分布</h2><span class="review-rates__hint">按总分得分率统计人数</span>
+              <h2>成绩分布</h2>
+              <small v-if="resultsSummary?.average_sample_count">各题都有分数 {{ resultsSummary.average_sample_count }} 人</small>
             </div>
             <template v-if="resultsLoading">
               <i class="review-skeleton review-skeleton--line" aria-hidden="true" />
@@ -289,14 +354,17 @@ function selectStage(id: ScanStageId): void {
               <StatePanel compact kind="error" title="成绩暂时无法读取" retry-label="重试" @retry="retryResults" />
             </template>
             <template v-else-if="resultsSummary">
-              <p v-if="resultsSummary.average_sample_count" class="review-distribution__summary">
-                各题都有分数 {{ resultsSummary.average_sample_count }} 人 · 均分 {{ formatScore(resultsSummary.average_score) }} · 最高 {{ formatScore(resultsSummary.highest_score) }} · 最低 {{ formatScore(resultsSummary.lowest_score) }}
-              </p>
+              <dl v-if="resultsSummary.average_sample_count" class="review-distribution__summary">
+                <div><dt>均分</dt><dd>{{ formatScore(resultsSummary.average_score) }}</dd></div>
+                <div><dt>最高</dt><dd>{{ formatScore(resultsSummary.highest_score) }}</dd></div>
+                <div><dt>最低</dt><dd>{{ formatScore(resultsSummary.lowest_score) }}</dd></div>
+              </dl>
               <template v-if="scoreDistribution.complete">
               <div class="review-distribution__chart" role="img" :aria-label="scoreDistributionLabel">
                 <i
                   v-for="(count, index) in scoreDistribution.bins" :key="index"
                   :data-score-bin="index"
+                  :class="{ 'is-peak': count === scoreDistribution.max }"
                   :style="{ height: scoreDistribution.max > 0 ? `${(count / scoreDistribution.max) * 100}%` : '0%' }"
                   :title="`${index * 10}–${index * 10 + 10}%：${count} 人`"
                 ><b v-if="count">{{ count }}</b></i>
@@ -304,23 +372,14 @@ function selectStage(id: ScanStageId): void {
               <ol class="review-distribution__scale" aria-hidden="true">
                 <li v-for="index in 11" :key="index">{{ (index - 1) * 10 }}%</li>
               </ol>
+              <p class="review-distribution__note">总分得分率 · 柱顶为人数</p>
               </template>
               <p v-else class="review-distribution__note">还没有完成全部评分的学生。</p>
               <p v-if="scoreDistribution.incomplete" class="review-distribution__note">
                 {{ scoreDistribution.incomplete }} 人仍有待处理评分项，未计入柱图。
               </p>
-              <AppButton v-if="interventionPending" variant="ghost" @click="openResults">在成绩中心查看明细</AppButton>
             </template>
           </aside>
-          <section v-if="spotChecks.length" class="review-spot-checks" aria-label="建议抽查">
-            <div class="review-rates__head"><h2>建议抽查</h2></div>
-            <button v-for="row in spotChecks" :key="row.questionId" type="button"
-              class="review-spot-check" :data-spot-check="row.questionId" @click="openReview(row.scope, row.questionId)">
-              <strong>{{ row.questionId }}</strong>
-              <span class="review-spot-check__action">看答卷<ChevronRight aria-hidden="true" :size="14" /></span>
-              <span class="review-spot-check__reason">{{ row.reason }}</span>
-            </button>
-          </section>
         </div>
       </div>
     </template>

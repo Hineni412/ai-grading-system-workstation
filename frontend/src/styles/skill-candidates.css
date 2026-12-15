@@ -37,6 +37,7 @@
 
 .sc-review { max-width: 960px; }
 .sc-review__tabs {
+  align-items: center;
   position: sticky;
   top: 0;
   z-index: 1;

@@ -23,8 +23,6 @@ import {
   answerSpaceLines,
   canonicalTypeGroup,
   extractPrintedAnswer,
-  stripLeadingPrint,
-  stripStemBlocks,
   useSheetSections,
   type SheetSection,
 } from './assembly-sheet'
@@ -368,8 +366,8 @@ async function reloadQuestions() {
             <span class="aps-q__num">{{ displayIndexById.get(question.id) }}.</span>
             <div class="aps-q__stem">
               <QuestionContentRenderer
-                :blocks="stripStemBlocks(question.rich_content?.question_blocks)"
-                :fallback="stripLeadingPrint(question.question_text ?? '')"
+                :blocks="question.rich_content?.question_blocks"
+                :fallback="question.question_text"
                 image-alt="试卷题目配图"
                 paper-media-flow
                 :compact-media-with-text="answerSpaceLines(question.question_type) === 0"

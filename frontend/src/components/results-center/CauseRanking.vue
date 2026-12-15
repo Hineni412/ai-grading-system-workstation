@@ -7,30 +7,41 @@ import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import CauseDistribution from './CauseDistribution.vue'
+import { splitCategories } from './mechanisms'
 
-const props = defineProps<{ categories: CauseOverviewCategory[] }>()
-const emit = defineEmits<{ inspect: [theme: CauseTheme, questionId?: string] }>()
+const props = defineProps<{ categories: CauseOverviewCategory[]; mechanism?: string }>()
+const emit = defineEmits<{
+  inspect: [theme: CauseTheme, questionId?: string]
+  state: [theme: CauseTheme, event: MouseEvent]
+  select: [theme: string]
+  question: [id: string]
+}>()
+const groups = computed(() => splitCategories(props.categories))
 const pageSize = 17
 const category = ref('')
 const search = ref('')
 const searching = ref(false)
 const input = ref<HTMLInputElement>()
 const searchButton = ref<InstanceType<typeof AppIconButton>>()
-const order = ref<'student_count' | 'repeat_count'>('student_count')
+const fields = {
+  student_count: { label: '涉及人数', short: '涉及' },
+  within_count: { label: '本场跨题', short: '跨题' },
+  repeat_count: { label: '反复出错', short: '反复' },
+}
+const order = ref<keyof typeof fields>('student_count')
 const page = ref(0)
 const key = ref('')
 const distribution = ref<HTMLElement>()
 
 const options = computed(() => [
   { value: '', label: '全部类别' },
-  ...props.categories.map(c => ({ value: c.category, label: `${c.category} · ${c.student_count} 人` })),
+  ...groups.value.ranked.map(c => ({ value: c.category, label: `${c.category} · ${c.student_count} 人` })),
 ])
 const rows = computed(() => {
   const term = search.value.trim().toLowerCase()
-  return props.categories
+  return groups.value.ranked
     .filter(c => !category.value || c.category === category.value)
     .flatMap(c => c.themes)
-    .filter(t => order.value === 'student_count' || t.repeat_count > 0)
     .filter(t => !term || t.theme.toLowerCase().includes(term)
       || t.manifestations.some(m => m.reason.toLowerCase().includes(term)))
     .sort((a, b) => b[order.value] - a[order.value] || b.student_count - a.student_count)
@@ -39,7 +50,7 @@ const pages = computed(() => Math.ceil(rows.value.length / pageSize))
 const start = computed(() => page.value * pageSize)
 const visible = computed(() => rows.value.slice(start.value, start.value + pageSize))
 const current = computed(() => visible.value.find(t => t.key === key.value) ?? visible.value[0])
-const max = computed(() => rows.value[0]?.[order.value] || 1)
+const max = computed(() => Math.max(1, ...rows.value.map(t => t.student_count)))
 
 watch([category, search, order], () => {
   page.value = 0
@@ -66,6 +77,7 @@ async function toggleSearch() {
 
 function select(theme: CauseTheme) {
   key.value = theme.key
+  emit('select', theme.theme)
   const area = distribution.value
   if (area && area.getBoundingClientRect().top > window.innerHeight * 0.55) {
     area.scrollIntoView({ block: 'nearest' })
@@ -80,6 +92,13 @@ function reveal(theme: CauseTheme) {
   key.value = theme.key
 }
 defineExpose({ reveal })
+watch([() => props.mechanism, groups], ([name]) => {
+  const theme = groups.value.ranked.flatMap(c => c.themes).find(t => t.key === name || t.theme === name)
+  if (!theme) return
+  if (key.value !== theme.key || !visible.value.includes(theme)) reveal(theme)
+  void nextTick(() => distribution.value?.parentElement?.querySelector('.entry[aria-pressed=true]')
+    ?.scrollIntoView?.({ block: 'nearest' }))
+}, { immediate: true })
 </script>
 
 <template>
@@ -102,13 +121,13 @@ defineExpose({ reveal })
       <div class="grid-row headings">
         <span class="label">失误机制</span>
         <span class="legend">
-          <span v-if="order === 'student_count'"><i />只错一次</span>
+          <span><i />只错一次</span>
           <span><i class="repeat" />反复出错</span>
         </span>
-        <button v-for="field in (['student_count', 'repeat_count'] as const)" :key="field" type="button"
-          :aria-pressed="order === field" :aria-label="field === 'student_count' ? '按涉及人数排序' : '只看有反复的错因，按反复人数排序'"
+        <button v-for="({ label, short }, field) in fields" :key="field" type="button"
+          :aria-pressed="order === field" :aria-label="'按' + label + '排序'"
           @click="order = field">
-          {{ field === 'student_count' ? '涉及' : '反复' }}
+          {{ short }}
           <component :is="order === field ? ArrowDown : ChevronsUpDown" :size="14" aria-hidden="true" />
         </button>
       </div>
@@ -118,10 +137,11 @@ defineExpose({ reveal })
           @click="select(t)">
           <span class="index">{{ String(start + i + 1).padStart(2, '0') }}</span>
           <span class="name">{{ t.theme }}<small>跨题 {{ t.within_count }} 人 · 跨考 {{ t.earlier_count }} 人</small></span>
-          <span aria-hidden="true" class="bar" :style="{ width: t[order] * 100 / max + '%' }">
-            <i v-if="order === 'student_count'" :style="{ width: (t.student_count - t.repeat_count) * 100 / (t.student_count || 1) + '%' }" />
+          <span aria-hidden="true" class="bar" :style="{ width: t.student_count * 100 / max + '%' }">
+            <i :style="{ width: (t.student_count - t.repeat_count) * 100 / (t.student_count || 1) + '%' }" />
           </span>
           <b>{{ t.student_count }}</b>
+          <b>{{ t.within_count }}</b>
           <b :class="t.repeat_count ? 'repeated' : 'none'">{{ t.repeat_count || '—' }}</b>
           <ChevronRight :size="16" aria-hidden="true" />
         </button>
@@ -138,9 +158,16 @@ defineExpose({ reveal })
           <AppIconButton variant="secondary" size="small" label="下一页" :icon="ChevronRight" :disabled="page + 1 >= pages" @click="page++" />
         </template>
       </footer>
+      <details v-if="groups.states.length" class="answer-states">
+        <summary>作答状态（不计入明确错因排行）</summary>
+        <button v-for="t in groups.states" :key="t.key" @click="emit('state', t, $event)">
+          {{ t.theme }} · {{ t.student_count }} 人 <ChevronRight :size="14" />
+        </button>
+      </details>
     </section>
     <div v-if="current" ref="distribution" class="selected">
-      <CauseDistribution :theme="current" @inspect="qid => current && emit('inspect', current, qid)" />
+      <CauseDistribution :theme="current" @inspect="qid => current && emit('inspect', current, qid)"
+        @question="emit('question', $event)" />
     </div>
   </div>
 </template>
@@ -177,7 +204,7 @@ h2 { margin: 0 auto 0 0; color: var(--color-text-primary); font-size: var(--font
 .tools input { width: 155px; }
 .grid-row {
   display: grid;
-  grid-template-columns: 28px minmax(120px, 29%) minmax(0, 1fr) repeat(2, 52px) 16px;
+  grid-template-columns: 24px minmax(125px, 30%) minmax(0, 1fr) repeat(3, 48px) 16px;
   gap: var(--space-2);
   align-items: center;
 }
@@ -219,7 +246,7 @@ footer span { margin-right: auto; }
   .selected { min-height: 450px; }
 }
 @container cause (max-width: 560px) {
-  .grid-row { grid-template-columns: 24px 1fr 47px 47px 14px; }
+  .grid-row { grid-template-columns: 24px 1fr repeat(3, 44px) 14px; }
   .label { display: none; }
   .legend { grid-column: 1 / 3; }
   .bar { grid-row: 2; grid-column: 2; height: 7px; }
@@ -228,4 +255,7 @@ footer span { margin-right: auto; }
 .name small { display: block; font-size: var(--font-size-dense); color: var(--color-text-secondary); font-weight: 400; }
 .rows { max-height: 38rem; overflow: auto; }
 .entry { flex-shrink: 0; min-height: 60px; }
+.answer-states { padding-top: var(--space-2); border-top: 1px solid var(--color-border-subtle); }
+.answer-states summary { cursor: pointer; color: var(--color-text-secondary); }
+.answer-states button { display: block; padding: var(--space-2); color: var(--color-accent); }
 </style>

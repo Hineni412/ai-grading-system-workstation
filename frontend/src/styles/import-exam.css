@@ -166,7 +166,6 @@
 .import-scope-row__reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
 /* 导入成绩页 */
 .import-scores .import-panel { margin-block-start: var(--page-inset-top); padding: var(--space-1) 0 0; border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); }
-.import-scores .import-panel > .feedback-banner { margin: var(--space-4) var(--space-6); }
 .import-scores .import-sec { padding: var(--space-5) var(--space-6); }
 .import-scores .import-sec + .import-sec { border-block-start: var(--border-width) solid var(--color-border-subtle); }
 .import-scores .import-sec__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-block-end: var(--space-3); }

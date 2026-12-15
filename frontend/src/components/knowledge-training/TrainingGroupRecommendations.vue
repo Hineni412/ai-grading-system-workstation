@@ -334,12 +334,12 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; if (timer) clearTime
   <section class="training-groups" aria-label="跨班训练小组">
     <header class="training-groups__heading">
       <div><h2>{{ chapterName }}</h2><span>{{ effectiveDiagnosis.students.length }} 人<span v-if="result"> · {{ result.groups.length }} 个候选小组</span></span></div>
+      <FeedbackBanner v-if="message" role="alert" tone="warning" :description="message" />
+      <FeedbackBanner v-else-if="publicationPending" tone="info"
+        description="当前显示上次结果。发布后会更新，也可以手动刷新建议。" />
       <AppButton :disabled="disabled" :loading="busy" loading-label="正在核对小组建议" @click="refresh(true)">刷新建议</AppButton>
     </header>
     <p v-if="scope.score_rate_min != null || scope.score_rate_max != null" class="training-groups__note">已启用辅助条件：在得分率 {{ Math.round((scope.score_rate_min ?? 0) * 100) }}%–{{ Math.round((scope.score_rate_max ?? 1) * 100) }}% 范围内推荐。</p>
-    <FeedbackBanner v-if="message" role="alert" tone="warning" :description="message" />
-    <FeedbackBanner v-else-if="publicationPending" tone="info"
-      description="当前显示上次结果。发布后会更新，也可以手动刷新建议。" />
     <StatePanel v-if="!result && busy" kind="loading" title="正在生成小组建议…"
       :description="`已用 ${busySeconds} 秒，人数越多用时越长`" />
     <template v-if="!editing">
@@ -405,10 +405,12 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; if (timer) clearTime
       <Transition name="fx-disclosure">
         <div v-if="showAdd" class="training-groups__add"><input class="app-input" v-model="search" type="search" placeholder="搜索姓名、班级或学号" aria-label="搜索可添加成员"><TCheckbox v-for="student in otherMembers" :key="student.student_id" :aria-label="`添加 ${classLabel(student.class_id)} ${student.student_name} ${student.student_code}`" @change="toggleMember(student.student_id)">{{ student.student_name }} · {{ classLabel(student.class_id) }} · {{ student.student_code }}</TCheckbox></div>
       </Transition>
-      <FeedbackBanner v-if="memberIds.length < 2" tone="warning" description="请至少保留两名成员。" />
-      <FeedbackBanner v-if="!targetKeys.length" tone="warning" description="请至少保留一个训练目标。" />
-      <FeedbackBanner v-for="issue in checked?.issues ?? []" :key="issue" tone="warning" :description="issue" />
-      <p v-for="warning in checked?.warnings ?? []" :key="warning" class="training-groups__note">{{ warning }}</p>
+      <div class="app-notice-group">
+        <FeedbackBanner v-if="memberIds.length < 2" tone="warning" description="请至少保留两名成员。" />
+        <FeedbackBanner v-if="!targetKeys.length" tone="warning" description="请至少保留一个训练目标。" />
+        <FeedbackBanner v-for="issue in checked?.issues ?? []" :key="issue" tone="warning" :description="issue" />
+        <p v-for="warning in checked?.warnings ?? []" :key="warning" class="training-groups__note">{{ warning }}</p>
+      </div>
       <FeedbackBanner v-if="overlaps.length" tone="warning" description="与本页此前生成草稿的小组有成员及目标重合。请调整名单或目标；确需重复训练时，请先核对安排。"><TCheckbox v-model="overlapConfirmed">已核对重合，仍采用本组</TCheckbox></FeedbackBanner>
       <footer><span>{{ memberIds.length }} 人 · {{ targetKeys.length }} 个训练目标</span><AppButton variant="primary" :disabled="!ready" :title="publicationPending ? '请先刷新建议' : undefined" @click="adopt">采用小组并核对出卷设置</AppButton></footer>
     </section>
@@ -426,6 +428,7 @@ onBeforeUnmount(() => { controller?.abort(); revision += 1; if (timer) clearTime
 .training-groups__heading,.training-groups__editor>header,.training-groups__editor>footer{display:flex;align-items:center;justify-content:space-between;gap:1rem}
 .training-groups h2,.training-groups h3,.training-groups h4,.training-groups p,.training-groups dl,.training-groups dd{margin:0}
 .training-groups h2{font-size:var(--font-size-h2)}.training-groups h3{font-size:var(--font-size-body);line-height:1.6}.training-groups h4{font-size:var(--font-size-body)}
+.training-groups__heading{flex-wrap:wrap}
 .training-groups__heading>div{display:grid;gap:.3rem}
 .training-groups__heading span,.training-groups__note{color:var(--color-text-secondary);font-size:var(--font-size-caption);line-height:1.6}
 .training-groups__grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:1rem;align-items:stretch}

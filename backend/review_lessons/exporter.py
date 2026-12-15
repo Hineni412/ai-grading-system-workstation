@@ -5,6 +5,7 @@ import json
 from html import escape
 from pathlib import Path
 
+from backend.step_annotations import ANNOTATION_CSS
 from backend.reporting.analysis_report_exporter import _report_math_assets
 from question_bank.services.calculation_layout import CALCULATION_CSS
 
@@ -19,7 +20,7 @@ _OFFLINE_CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsa
 
 def render_deck(deck):
     assets = Path(__file__).parent / "assets"
-    css = (assets / "player.css").read_text(encoding="utf-8") + CALCULATION_CSS
+    css = (assets / "player.css").read_text(encoding="utf-8") + CALCULATION_CSS + ANNOTATION_CSS
     dom_js = (assets / "player_dom.js").read_text(encoding="utf-8")
     player_js = (assets / "player.js").read_text(encoding="utf-8")
     payload = json.dumps(deck, ensure_ascii=False)

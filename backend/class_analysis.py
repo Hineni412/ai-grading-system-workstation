@@ -958,6 +958,7 @@ def class_question_preview(
 ) -> dict[str, Any]:
     """按需读取考试绑定的原题，复用配置页图文投影及图片读取入口。"""
     from backend.config_workspace.sources import _project_config_rich_blocks
+    from question_bank.services.stem_printing import clean_stem_text
     from backend.question_id_contract import canonical_part_id, question_id_coordinates
     from backend.review.question_preview import (
         printed_part_number,
@@ -1008,7 +1009,7 @@ def class_question_preview(
         text += "\n" + "\n".join(f"{label}. {value}" for label, value in options.items())
     elif isinstance(options, list):
         text += "\n" + "\n".join(str(value) for value in options)
-    text = review_display_text(text)
+    text = clean_stem_text(review_display_text(text))
     blocks = _project_config_rich_blocks(text, calculation_stem=True)
     notice = ("原文件预览不可用，显示考试配置中的题目文字。" if full_text else
               "未找到可预览的完整原题，以下仅为已保存的题干摘要。")
@@ -1029,6 +1030,7 @@ def class_question_preview(
         else:
             fields = ("question_html", "question_text", "text", "stem", "stem_summary")
             part_text = next((review_display_text(str(part[field])) for field in fields if part.get(field)), "")
+            part_text = clean_stem_text(part_text)
             text = part_text if part_text != text else ""
             blocks = _project_config_rich_blocks(text)
             notice = ("显示考试配置中保存的小问内容。" if blocks else

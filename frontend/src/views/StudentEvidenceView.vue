@@ -69,13 +69,15 @@ const groupTitle = computed(() => knowledgeLeafLabel(knowledgeLabel.value)
   .replace(/^(?:题型|技能)[·：:]\s*/, '').trim() || '群体错题')
 const groupLocation = computed(() => knowledgeLabel.value.split(/[|｜/]/)
   .slice(0, -1).map(part => part.trim()).filter(Boolean).join(' · '))
-const backTarget = computed(() => ({
-  name: 'knowledge-overview',
-  ...(route.query.from === 'overview' && knowledgeKey.value
-    ? { query: { view: 'types', focus: knowledgeKey.value } }
-    : {}),
-}))
-const backDestination = '学情'
+const backDestination = computed(() => route.query.from === 'assembly' ? '班级组卷'
+  : route.query.from === 'chapter-exam' ? '章节考情' : '学情')
+const backTarget = computed(() => {
+  const path = route.query.returnTo
+  if (typeof path === 'string' && /^\/(?!\/)/.test(path) && !/[\\\r\n]/.test(path)) return path
+  if (route.query.from === 'assembly') return '/question-assembly'
+  if (route.query.from === 'chapter-exam') return '/question-bank?tab=exam'
+  return { name: 'knowledge-overview', query: { view: 'students' } }
+})
 
 const loadState = ref<'loading' | 'ready' | 'error'>('loading')
 const publicationPending = ref(false)
@@ -297,18 +299,19 @@ onBeforeUnmount(() => {
     <PageHeader title="错题作答证据" title-id="student-evidence-title">
       <template #back><BackButton :to="backTarget" :label="backDestination" /></template>
       <template #meta><span class="page-header__text" :title="evidenceSummary">{{ evidenceSummary }}</span></template>
+      <template #feedback>
+        <FeedbackBanner v-if="publicationPending" :tone="loadState === 'error' ? 'warning' : 'info'"
+          :description="loadState === 'error' ? '更新作答证据暂时失败，当前显示上次结果。' : loadState === 'loading' ? '正在读取作答证据，当前显示上次结果。' : '当前显示上次作答证据。发布后会更新，也可以手动更新。'"
+          :action-label="loadState === 'loading' ? undefined : '更新作答证据'" @action="retry" />
+      </template>
     </PageHeader>
-
-    <FeedbackBanner v-if="publicationPending" :tone="loadState === 'error' ? 'warning' : 'info'"
-      :description="loadState === 'error' ? '更新作答证据暂时失败，当前显示上次结果。' : loadState === 'loading' ? '正在读取作答证据，当前显示上次结果。' : '当前显示上次作答证据。发布后会更新，也可以手动更新。'"
-      :action-label="loadState === 'loading' ? undefined : '更新作答证据'" @action="retry" />
     <SemesterPrompt v-if="!curriculumScope.selectedVolumeId" />
     <StatePanel v-else-if="loadState === 'loading' && !publicationPending" kind="loading" title="正在读取学生的作答证据…" />
     <StatePanel v-else-if="loadState === 'error' && !publicationPending" kind="error"
       title="作答证据暂时无法读取。请检查服务后重试。" retry-label="重新加载" @retry="retry" />
     <StatePanel v-else-if="!selectedQuestion || !selectedRow" kind="empty"
       :title="groupMode ? '当前群体在该范围内没有答错记录。' : '该学生在该范围内没有答错记录。'">
-      <template #actions><AppButton variant="secondary" @click="router.push(backTarget)">返回学情</AppButton></template>
+      <template #actions><AppButton variant="secondary" @click="router.push(backTarget)">返回{{ backDestination }}</AppButton></template>
     </StatePanel>
     <div v-else class="student-evidence__workspace">
       <nav class="student-evidence__column" aria-label="考试与题号">

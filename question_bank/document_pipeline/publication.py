@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 
 from question_bank.database.schema import connect
+from question_bank.services.stem_printing import prepare_stem_for_import
 
 from .contracts import (
     DocumentSnapshot,
@@ -133,6 +134,7 @@ class QuestionBankPublicationAdapter:
                 published: list[PublishedQuestion] = []
                 item_rows: list[tuple[QuestionDraft, int, str]] = []
                 for question in questions:
+                    stem, stem_source = prepare_stem_for_import(question.question_text)
                     question_cursor = conn.execute(
                         """
                         INSERT INTO questions (
@@ -144,7 +146,7 @@ class QuestionBankPublicationAdapter:
                         (
                             paper_id,
                             question.question_number,
-                            question.question_text,
+                            stem,
                             (
                                 question.answer.text
                                 if question.answer.status == ReviewState.TEACHER_VERIFIED
@@ -161,7 +163,7 @@ class QuestionBankPublicationAdapter:
                     staged_sidecar = staging_root / f"sidecar-{bank_id}.json"
                     self._write_owned_sidecar(
                         staged_sidecar,
-                        self._sidecar_payload(snapshot, question, bank_id, page_assets),
+                        {**self._sidecar_payload(snapshot, question, bank_id, page_assets), **stem_source},
                         operation_id=snapshot.operation_id,
                     )
                     staged_files.append(

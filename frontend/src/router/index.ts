@@ -166,7 +166,7 @@ const routes: RouteRecordRaw[] = [
     path: knowledgeGraphRouteDefinition.path,
     name: knowledgeGraphRouteDefinition.id,
     redirect: to => ({ name: knowledgeOverviewRouteDefinition.id,
-      query: { ...to.query, view: 'chapters' }, hash: to.hash }),
+      query: { ...to.query, view: 'students' }, hash: to.hash }),
     meta: {
       title: knowledgeGraphRouteDefinition.title,
       description: knowledgeGraphRouteDefinition.description,

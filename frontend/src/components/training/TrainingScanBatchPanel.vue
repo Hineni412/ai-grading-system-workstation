@@ -192,9 +192,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
 </script>
 <template>
   <section ref="root" class="training-scan-panel" aria-label="答卷回收与批改">
-    <TrainingReturnSummary v-if="batch" :batch="batch" :batches="batches" :rows="rows" :busy="busy" :bulk="bulk" :filter="countFilter" :supplement="supplement" :single-ready="selected?.stage === 'update'" @batch="controller.openBatch" @refresh="controller.openBatch(batch.batch_id)" @filter="filterCount" @supplement="supplement = !supplement" @assess="askAssessment(true)" @publish="publishBatch" @issue="selectRow(rows.find(r => r.stage === 'issue')?.id ?? '')" @stop="controller.stopRemaining" />
-    <div v-else-if="batches.length" class="return-history"><TSelect v-select-input class="app-select" aria-label="扫描批次" value="" :disabled="busy" @change="controller.openBatch($event as string)"><TOption value="" label="新建批次" /><TOption v-for="b in batches" :key="b.batch_id" :value="b.batch_id" :label="(batchLabel(b))" /></TSelect></div>
-    <FeedbackBanner v-if="message" role="status" tone="info" :description="message" /><FeedbackBanner v-if="errorMessage" role="alert" tone="error" :description="errorMessage" />
+    <div class="app-notice-group">
+      <TrainingReturnSummary v-if="batch" :batch="batch" :batches="batches" :rows="rows" :busy="busy" :bulk="bulk" :filter="countFilter" :supplement="supplement" :single-ready="selected?.stage === 'update'" @batch="controller.openBatch" @refresh="controller.openBatch(batch.batch_id)" @filter="filterCount" @supplement="supplement = !supplement" @assess="askAssessment(true)" @publish="publishBatch" @issue="selectRow(rows.find(r => r.stage === 'issue')?.id ?? '')" @stop="controller.stopRemaining" />
+      <div v-else-if="batches.length" class="return-history"><TSelect v-select-input class="app-select" aria-label="扫描批次" value="" :disabled="busy" @change="controller.openBatch($event as string)"><TOption value="" label="新建批次" /><TOption v-for="b in batches" :key="b.batch_id" :value="b.batch_id" :label="(batchLabel(b))" /></TSelect></div>
+      <FeedbackBanner v-if="message" role="status" tone="info" :description="message" />
+      <FeedbackBanner v-if="errorMessage" role="alert" tone="error" :description="errorMessage" />
+    </div>
     <StatePanel v-if="!historyLoaded && busy" kind="loading" title="正在恢复扫描批次" compact />
     <AppButton v-else-if="!historyLoaded" variant="secondary" @click="controller.restoreBatches">重新读取批次</AppButton>
     <TrainingReturnStart v-else-if="!batch" :instances="instances" :busy="busy" @import="controller.importFiles" />
@@ -232,6 +235,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
 <style scoped>
 .training-scan-panel{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
 .return-workspace{display:grid;grid-template-columns:clamp(176px,15vw,224px) minmax(0,1fr) minmax(0,42%);gap:var(--space-3);height:max(460px,calc(100dvh - 220px));min-height:0}
+.training-scan-panel :deep(.return-summary), .return-history { flex: 1 1 auto; min-width: 0; }
 .return-history .app-select{max-width:420px;width:100%}
 .return-workspace>.state-panel{grid-column:2/-1;align-self:center}
 @media(min-width:1024px) and (max-width:1119px){.return-workspace{grid-template-columns:180px minmax(0,1fr);grid-template-rows:minmax(0,45%) minmax(0,55%);height:max(660px,calc(100dvh - 230px))}.return-workspace>:first-child{grid-row:1/3}.return-workspace>:nth-child(2){max-height:55vh}.return-workspace>:nth-child(3){grid-column:2}}

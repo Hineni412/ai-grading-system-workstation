@@ -14,7 +14,7 @@ import {
   type ReviewTarget, stepNeedsReview, stepNumber,
 } from '../../stores/review-drafts'
 import { useReviewQueueStore } from '../../stores/review-queue'
-import { displayErrorCategory, displayStepEvidence, isRubricOnlyDeduction, translateGradingReason } from '../../utils/grading-reasons'
+import { displayErrorCategory, displayStepEvidence, isRubricOnlyDeduction, stepExplanation, translateGradingReason } from '../../utils/grading-reasons'
 import { formatPercent, formatScore } from '../../lib/format'
 import { invalidateSessionResults } from '../results-center/session-results-cache'
 import {
@@ -173,9 +173,9 @@ const stepAssessments = computed(() => {
       ? record.score_awarded
       : null
     const achievement = typeof record.achievement === 'string' ? record.achievement.trim() : ''
-    const reason = displayStepEvidence(record.reason) || displayStepEvidence(record.brief)
+    const reason = stepExplanation(record.reason, record.brief)
     const studentEvidence = displayStepEvidence(record.student_evidence)
-    const missingOrError = displayStepEvidence(record.missing_or_error)
+    const missingOrError = stepExplanation(record.missing_or_error)
     const partId = typeof record.part_id === 'string' ? record.part_id.trim() : ''
     return [{ stepId, partId, score, achievement, reason: reason === missingOrError ? '' : reason, studentEvidence, missingOrError }]
   })
@@ -279,13 +279,13 @@ const riskText = computed(() => {
   // teacher_score_locked）与最终分锁互相矛盾，不再并列显示。
   if (current.score_status === 'teacher_final') {
     const reason = current.deduction_reason?.trim()
-    if (reason) parts.push(translateGradingReason(reason).trim())
+    if (reason) parts.push(stepExplanation(translateGradingReason(reason)))
   } else {
     if (current.score_status === 'ungraded') parts.push('当前记录尚未评分')
     else if (current.score_status === 'failed') parts.push('自动处理失败，请教师直接评分')
     for (const value of [current.deduction_reason, displayErrorCategory(current.error_category), current.error_summary]) {
       if (rubric.value?.points.length && isRubricOnlyDeduction(value)) continue
-      const text = typeof value === 'string' ? translateGradingReason(value).trim() : ''
+      const text = typeof value === 'string' ? stepExplanation(translateGradingReason(value)) : ''
       if (text && text !== '需复核') parts.push(text)
     }
     if (current.score_status === 'ai_review' && !parts.length) parts.push('AI 结果需要教师复核')
@@ -564,11 +564,11 @@ onBeforeUnmount(() => {
                     :title="point.core_goal || point.part_label"
                   >
                     <span
-                      v-if="stepMarkFor(point)"
+                      v-if="stepMarkFor(point) && stepMarkFor(point)?.tone !== 'success'"
                       class="step-mark-badge"
                       :class="`is-${stepMarkFor(point)!.tone}`"
-                    >{{ stepMarkFor(point)!.index }}</span>
-                    <template v-if="!stepMarkFor(point)">{{ stepNumber(pointIndex) }} </template><QuestionHtmlBlock :text="point.core_goal || point.part_label" inline typeset-text />
+                    >{{ stepNumber(pointIndex) }}</span>
+                    <template v-else>{{ stepNumber(pointIndex) }} </template><QuestionHtmlBlock :text="point.core_goal || point.part_label" inline typeset-text />
                     <i v-if="stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).red" class="review-red-tag">{{ stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).label }}</i>
                   </span>
                   <span

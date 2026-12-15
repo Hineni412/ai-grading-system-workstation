@@ -9,9 +9,9 @@ import {
 } from '../../api/students'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
-import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import StatePanel from '../design-system/StatePanel.vue'
-import StuckChainGraph, { type StuckChainGraphNode } from '../knowledge-overview/StuckChainGraph.vue'
+import StepTraceGraph from '../knowledge-overview/StepTraceGraph.vue'
+import { rate } from '../knowledge-overview/step-trace'
 import BankQuestionSheet from './BankQuestionSheet.vue'
 import EvidencePreviewDialog from './EvidencePreviewDialog.vue'
 import StuckChainEvidenceBlock from './StuckChainEvidenceBlock.vue'
@@ -34,7 +34,9 @@ const open = computed(() => target.value !== null)
 const data = ref<StudentKeyStepRepeats | null>(null)
 const loadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const singlesOpen = ref(false)
-const selection = ref<{ kind: 'chain'; id: number } | { kind: 'single'; key: string } | null>(null)
+const volumeId = computed(() => target.value?.volumeId || curriculumScope.selectedVolumeId)
+const root = ref('')
+const picked = ref('')
 const directory = ref<HTMLElement | null>(null)
 const evidenceList = ref<HTMLElement | null>(null)
 const singlesId = useId()
@@ -45,67 +47,41 @@ let controller: AbortController | null = null
 const student = computed(() => data.value?.student ?? null)
 const singleRows = computed(() => [...(data.value?.singles ?? [])]
   .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')))
-const chains = computed(() => data.value?.chains ?? null)
-const nodes = computed(() => chains.value?.nodes ?? [])
-const selectedId = computed(() => selection.value?.kind === 'chain' ? selection.value.id : null)
-const selectedSingleKey = computed(() => selection.value?.kind === 'single' ? selection.value.key : '')
-const selected = computed(() => nodes.value.find(node => node.id === selectedId.value)
-  ?? singleRows.value.find(entry => entry.key === selectedSingleKey.value))
-const graphNodes = computed<StuckChainGraphNode[]>(() => nodes.value.map((node) => ({
-  id: node.id,
-  key: node.key,
-  name: node.name,
-  parent: node.parent,
-  col: node.col,
-  row: node.row,
-  tone: node.fails >= 2 ? 'red' : 'orange',
-  edgeTone: (node.n ?? 0) >= 2 ? 'red' : 'orange',
-  badge: `×${node.fails}`,
-  title: `${node.name} · 独立失分 ${node.fails} 次`,
-})))
+const repeated = computed(() => data.value?.repeated ?? [])
+const trace = computed(() => data.value?.trace)
+const selected = computed(() => {
+  const saved = [...repeated.value, ...singleRows.value].find(entry => entry.key === picked.value)
+  const node = trace.value?.nodes[picked.value]
+  if (!node) return saved
+  return { ...node, fails: node.independent, mets: node.met, items: saved?.items ?? data.value?.completed?.[node.key] ?? [] }
+})
 
 function itemKey(item: KeyStepRepeatItem): string {
   return `${item.session_id}|${item.question_id}|${item.step_id}`
 }
 
+function selectRoot(key: string) {
+  root.value = picked.value = key
+}
 function applyTargetKey(): void {
-  const key = keyStep.value
-  if (loadState.value !== 'ready' || !data.value) return
-  const single = singleRows.value.find(entry => entry.key === key)
-  const name = data.value.repeated.find(entry => entry.key === key)?.name ?? single?.name
-  const node = nodes.value.find(entry => entry.key === key)
-    ?? nodes.value.find(entry => entry.name === name)
-    ?? (single ? undefined : nodes.value[0])
-  if (node) {
-    selectChain(node.id)
-  } else {
-    const entry = single ?? singleRows.value[0]
-    if (entry) {
-      singlesOpen.value = true
-      selectSingle(entry.key)
-    }
-  }
-  if (key) void nextTick(() => {
-    directory.value?.querySelector('button[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  })
-}
-
-function selectChain(id: number | null): void {
-  if (id !== null) selection.value = { kind: 'chain', id }
-}
-
-function selectSingle(key: string): void {
-  if (key !== selectedSingleKey.value) selection.value = { kind: 'single', key }
+  if (!data.value) return
+  const entries = [...repeated.value, ...singleRows.value]
+  const entry = entries.find(row => row.key === keyStep.value) ?? entries[0]
+  if (!entry) return
+  selectRoot(entry.key)
+  singlesOpen.value = entry.fails === 1
+  void nextTick(() => directory.value?.querySelector('button[aria-pressed="true"]')
+    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
 }
 
 async function load(): Promise<void> {
   controller?.abort()
   data.value = null
-  selection.value = null
+  selectRoot('')
   singlesOpen.value = false
   preview.value = null
   questionId.value = null
-  if (!studentId.value || !curriculumScope.selectedVolumeId) {
+  if (!studentId.value || !volumeId.value) {
     loadState.value = 'idle'
     return
   }
@@ -115,7 +91,7 @@ async function load(): Promise<void> {
   try {
     const response = await fetchStudentKeyStepRepeats(
       studentId.value,
-      curriculumScope.selectedVolumeId,
+      volumeId.value,
       active.signal,
     )
     if (active.signal.aborted) return
@@ -138,7 +114,7 @@ function openWrongBook(): void {
   void router.push({ name: 'training', query: { mode: 'setup' } })
 }
 
-watch([studentId, () => curriculumScope.selectedVolumeId], load)
+watch([studentId, volumeId], load, { immediate: true })
 watch(keyStep, applyTargetKey)
 watch(selected, () => { if (evidenceList.value) evidenceList.value.scrollTop = 0 }, { flush: 'post' })
 watch(() => route.fullPath, () => {
@@ -150,7 +126,7 @@ onBeforeUnmount(() => controller?.abort())
 <template>
   <AppDialog
     :open="open"
-    :title="student ? `${student.name} · 卡点链路` : '卡点链路'"
+    :title="student ? `${student.name} · 卡点溯源` : '卡点溯源'"
     class="student-stuck-chain-dialog"
     @update:open="(value: boolean) => { if (!value) target = null }"
   >
@@ -158,71 +134,70 @@ onBeforeUnmount(() => controller?.abort())
       <span v-if="student" class="student-stuck-chain__who">{{ formatClassName(student.class_name) }} · 学号 {{ student.student_code }}</span>
     </template>
     <StatePanel
-      v-if="!curriculumScope.selectedVolumeId"
+      v-if="!volumeId"
       kind="empty"
       title="请先在左侧选择教学学期"
     />
     <StatePanel
       v-else-if="loadState === 'loading'"
       kind="loading"
-      title="正在读取卡点链路…"
+      title="正在读取卡点溯源…"
     />
     <StatePanel
       v-else-if="loadState === 'error'"
       kind="error"
-      title="卡点链路暂时无法读取。请检查服务后重试。"
+      title="卡点溯源暂时无法读取。请检查服务后重试。"
       retry-label="重新加载"
       @retry="load"
     />
-    <StatePanel v-else-if="data && !selected" kind="empty" compact title="本学期暂无独立失分的关键步骤或知识点" />
+    <StatePanel v-else-if="data && !selected" kind="empty" compact title="本学期暂无独立失分的关键步骤" />
     <section v-else-if="selected" class="student-stuck-chain" data-testid="student-stuck-chain-dialog">
       <div class="student-stuck-chain__navigation">
         <header class="student-stuck-chain__head">
-          <div class="student-stuck-chain__heading">
-            <h3>反复卡点</h3>
-            <AppHelpTooltip v-if="nodes.length" label="连线说明">
-              <p>每个节点是一个关键步骤或知识点。箭头从先学的内容指向和它在同一步里一起失分的后学内容，线上的次数按小问计。</p>
-              <p>连线表示共同失分。点击节点可对照阅卷说明判断原因。被多条链路共用的内容会分别画在每条链路中。</p>
-            </AppHelpTooltip>
-          </div>
-          <p>{{ nodes.length ? '同一项在本学期至少 2 道小问独立失分' : '本学期暂无反复卡点' }}</p>
+          <h3>反复卡点 · {{ repeated.length }} 项</h3>
+          <p>同一关键步骤在至少 2 道小问独立失分</p>
         </header>
         <div ref="directory" class="student-stuck-chain__scroll">
-          <template v-if="nodes.length">
-            <div class="student-stuck-chain__legend">
-              <span><i class="is-red" aria-hidden="true" />反复失分</span>
-              <span><i aria-hidden="true" />失分 1 次</span>
-            </div>
-            <StuckChainGraph
-              :nodes="graphNodes"
-              :cols="chains?.cols ?? 0"
-              :earlier-cols="chains?.earlier_cols ?? 0"
-              :selected-id="selectedId"
-              @select="selectChain"
-            />
-          </template>
-          <div v-if="singleRows.length" class="student-stuck-chain__singles" :class="{ 'has-chain': nodes.length }">
+          <ul @keydown="moveInList($event, '.student-stuck-chain__single')">
+            <li v-for="entry in repeated" :key="entry.key">
+              <button type="button" class="student-stuck-chain__single" :aria-pressed="root === entry.key"
+                @click="selectRoot(entry.key)">
+                {{ entry.name }}
+                <small>失分 {{ entry.fails }} 次 · 做到 {{ entry.mets }} 次</small>
+              </button>
+            </li>
+          </ul>
+          <div v-if="singleRows.length" class="student-stuck-chain__singles">
             <button type="button" class="student-stuck-chain__toggle app-disclosure app-disclosure--caret"
               :aria-expanded="singlesOpen" :aria-controls="singlesId" @click="singlesOpen = !singlesOpen">
-              只失分 1 次的关键步骤 <span>{{ singleRows.length }} 项</span>
+              偶发 · 单次失分 <span>{{ singleRows.length }} 项</span>
             </button>
             <ul v-show="singlesOpen" :id="singlesId" @keydown="moveInList($event, '.student-stuck-chain__single')">
               <li v-for="entry in singleRows" :key="entry.key">
-                <button type="button" class="student-stuck-chain__single" :aria-pressed="selectedSingleKey === entry.key"
-                  @click="selectSingle(entry.key)">{{ entry.name }}</button>
+                <button type="button" class="student-stuck-chain__single" :aria-pressed="root === entry.key"
+                  @click="selectRoot(entry.key)">{{ entry.name }}</button>
               </li>
             </ul>
           </div>
         </div>
       </div>
-      <section class="student-stuck-chain__detail" aria-label="失分作答">
+      <StepTraceGraph v-if="trace?.paths[root]" :trace="trace" :root="root" :selected="picked" personal @select="picked = $event" />
+      <StatePanel v-else kind="empty" title="暂无先修记录" />
+      <section class="student-stuck-chain__detail" aria-label="作答证据">
         <header class="student-stuck-chain__head" aria-live="polite" data-testid="key-step-chain-detail">
-          <p>失分作答</p>
+          <p>{{ selected.fails ? '失分作答' : selected.mets ? '已完成 · 作答证据' : '先修步骤' }}</p>
           <h3>{{ selected.name }}</h3>
-          <p class="student-stuck-chain__counts">独立失分 <b>{{ selected.fails }}</b> 次 <span>做到 <b>{{ selected.mets }}</b> 次</span></p>
+          <p v-if="selected.fails + selected.mets" class="student-stuck-chain__counts">
+            失分 <b>{{ selected.fails }}</b> 次 · 做到 <b>{{ selected.mets }}</b> 次 ·
+            失分率 <b>{{ rate({ independent: selected.fails, observed: selected.fails + selected.mets }) }}%</b>
+          </p>
+          <p v-else>本学期缺少做对或独立失分的明确记录，建议排查。</p>
+          <p v-if="trace?.nodes[picked] && (selected.carried || selected.blank || trace.nodes[picked]?.uncertain)">
+            受前一步影响 {{ selected.carried }} 次 · 整题未作答 {{ selected.blank }} 次 · AI 判不准 {{ trace.nodes[picked]?.uncertain }} 次
+          </p>
         </header>
         <div ref="evidenceList" v-content-change="selected.key" class="student-stuck-chain__scroll">
-          <StatePanel v-if="!selected.items.length" compact kind="empty" title="这一项暂无可查看的作答" />
+          <StatePanel v-if="!selected.items.length" compact kind="empty" :title="selected.mets ? '基础过关，未发现独立失分' : '暂无独立作答证据'" />
           <div class="student-stuck-chain__evidence">
             <StuckChainEvidenceBlock
               v-for="item in selected.items"
@@ -237,7 +212,7 @@ onBeforeUnmount(() => controller?.abort())
       </section>
     </section>
     <template v-if="route.name !== 'training'" #footer>
-      <AppButton :disabled="!student || !curriculumScope.selectedVolumeId" @click="openWrongBook">去出错题本</AppButton>
+      <AppButton :disabled="!student || !volumeId" @click="openWrongBook">去出错题本</AppButton>
     </template>
   </AppDialog>
   <EvidencePreviewDialog :preview="preview" @close="preview = null" />
@@ -248,7 +223,7 @@ onBeforeUnmount(() => controller?.abort())
 
 <style>
 .app-dialog.student-stuck-chain-dialog:has(.student-stuck-chain) {
-  width: min(1240px, calc(100vw - 2 * var(--space-5)));
+  width: min(1420px, calc(100vw - 2 * var(--space-5)));
   height: min(780px, calc(100dvh - 2 * var(--space-7)));
 }
 .student-stuck-chain-dialog:has(.student-stuck-chain) > .app-dialog__body { overflow: hidden; padding: 0; }

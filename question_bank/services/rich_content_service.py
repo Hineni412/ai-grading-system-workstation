@@ -152,7 +152,7 @@ def strip_leading_question_number(
     cleaned = [dict(block) for block in blocks]
     if not num:
         return cleaned
-    pattern = re.compile(rf"^\s*{re.escape(num)}\s*[.。、．]\s*")
+    pattern = re.compile(rf"^\s*{re.escape(num)}\s*[.。、．](?!\d)\s*")
     for block in cleaned:
         text = str(block.get("text") or "")
         xml = str(block.get("xml") or "")
@@ -382,9 +382,11 @@ def save_question_rich_content(
     *,
     question_blocks: list[dict[str, object]] | None = None,
     answer_blocks: list[dict[str, object]] | None = None,
+    source_points: float | None = None,
+    source_question_text: str | None = None,
     root: str | Path | None = None,
 ) -> Path | None:
-    if not question_blocks and not answer_blocks:
+    if not question_blocks and not answer_blocks and source_points is None and not source_question_text:
         return None
     from question_bank.atomic_files import write_bytes_atomic
 
@@ -395,6 +397,10 @@ def save_question_rich_content(
         "question_blocks": clean_question_blocks(question_blocks),
         "answer_blocks": answer_blocks or [],
     }
+    if source_points is not None:
+        payload["source_points"] = source_points
+    if source_question_text is not None:
+        payload["source_question_text"] = source_question_text
     text = json.dumps(payload, ensure_ascii=False, indent=2)
     compressed = gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)
     write_bytes_atomic(output_path, compressed)

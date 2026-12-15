@@ -16,7 +16,7 @@ import ReviewEvidenceViewer from '../review/ReviewEvidenceViewer.vue'
 import { loadReviewRubric } from '../review/review-rubric-cache'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import { subQuestionOf } from './results-overview'
-import { buildStepMarks, hasStepMarks, teacherStepsFor, type StepMark } from './step-marks'
+import { buildStepMarks, teacherStepsFor, type StepMark } from './step-marks'
 
 export type RosterStudent = Pick<ResultsCenterStudent, 'student_id' | 'student_name' | 'class_name'> & {
   student_code?: string | null
@@ -314,7 +314,7 @@ function stepStudent(offset: number): void {
 }
 async function loadEvidenceRow(item: ResolvedReviewItem, withMarks: boolean, signal: AbortSignal): Promise<EvidenceRow> {
   const layoutUrl = item.media.crop_layout_url
-  if (!withMarks || !hasStepMarks(item)) return { item, steps: [], cropLayout: null }
+  if (!withMarks || !Array.isArray(item.metadata.step_assessments)) return { item, steps: [], cropLayout: null }
   const [rubric, cropLayout] = await Promise.all([
     loadReviewRubric(item.session_id, item.question_id).catch(() => null),
     layoutUrl ? fetchCropLayout(layoutUrl, signal).catch(() => null) : Promise.resolve(null),

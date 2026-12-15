@@ -1,0 +1,60 @@
+/* 原卷、复核、学生报告和课堂讲评共用。文字说明排在图外。 */
+.grading-mark, .grading-note {
+  --mark-ink: #bb3523;
+}
+.grading-mark[data-tone="warning"], .grading-note[data-tone="warning"] {
+  --mark-ink: #945600;
+}
+.grading-mark {
+  position: absolute;
+  box-sizing: border-box;
+  display: block;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border: 1.5px solid var(--mark-ink);
+  border-radius: 4px;
+  background: transparent;
+  pointer-events: none;
+  print-color-adjust: exact;
+}
+.grading-mark[data-tone="warning"] { border-style: dashed; }
+.grading-mark > .grading-mark__id {
+  position: absolute;
+  left: -1px;
+  bottom: calc(100% + 2px);
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #fff;
+  color: var(--mark-ink);
+  font: 600 14px/1.25 system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: inherit;
+}
+.grading-mark.is-below > .grading-mark__id { bottom: auto; top: calc(100% + 2px); }
+.grading-mark.is-right > .grading-mark__id { left: auto; right: -1px; }
+.grading-notes {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  text-align: start;
+}
+.grading-note {
+  display: flex;
+  align-items: baseline;
+  gap: .45em;
+  min-width: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.grading-note > strong {
+  flex: none;
+  font-weight: 600;
+  color: var(--mark-ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.grading-note > span { min-width: 0; }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from html import unescape
 
+from backend.step_annotations import group_annotations, step_number
 from .presentation_assets import PresentationAssets
 from .samples import sample_image, sample_marks
 from .topics import included_items, ordered_cards, recurring_topics
@@ -207,8 +208,16 @@ def _item(item, part, kind, images, assets, samples):
                      analysis_html=[assets.fragment(step["hint_html"], images) for step in steps
                                     if kind in {"choice", "fill"} and step.get("hint_html")])
     if samples is not None:
-        placement["samples"] = _part_samples(samples, item, steps) if combined else samples
+        selected = _part_samples(samples, item, steps) if combined else samples
+        placement["samples"] = {kind: [_annotated_sample(sample) for sample in pool]
+                                for kind, pool in selected.items()}
     return placement
+
+
+def _annotated_sample(sample):
+    # 合并给分题要先按小问筛选、重编号，再合并同处的笔迹框。
+    notes = [dict(mark, label=step_number(mark["step"])) for mark in sample["marks"]]
+    return dict(sample, marks=notes, frames=group_annotations(notes))
 
 
 def _part_samples(samples, item, steps):

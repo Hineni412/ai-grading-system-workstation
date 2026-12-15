@@ -1180,10 +1180,10 @@ def abandon_config_generation_request(
     return {"status": "abandoned"}
 
 
-def _prepare_analysis_request(request, record, source_service, *, material_previews=None):
+def _prepare_analysis_request(request, record, source_service):
     from backend.jobs.config_generation import config_analysis_source_questions
     from question_bank.training_criteria.adapters import model_question_material
-    if material_previews is None and not request.curriculum_volume_id:
+    if not request.curriculum_volume_id:
         raise ApiError(422, "config_curriculum_volume_required", "请先选择所属教学学期，再预估费用或开始分析并入库。")
     record.require_analysis_layout()
     record.require_question_count(request.expected_question_count)
@@ -1205,8 +1205,8 @@ def _prepare_analysis_request(request, record, source_service, *, material_previ
         if prepared.question_images.get(qid, {}).get("question"):
             continue
         for reference in block.get("word_material_refs", ()):
-            missing.append(f"{qid} 的题面引用了配图，待发材料缺题图。" if reference == "figure"
-                           else f"{qid} 的题面引用了表格，待发材料缺表格。")
+            missing.append(f"{qid} 的题面引用了配图，当前缺题图。" if reference == "figure"
+                           else f"{qid} 的题面引用了表格，当前缺表格。")
     if missing:
         raise ConfigSourceParseError("material_unconfirmed", " ".join(missing))
     try:
@@ -1223,13 +1223,9 @@ def _prepare_analysis_request(request, record, source_service, *, material_previ
         roles = {image.role for image in q.images}
         if not q.has_required_images or ("question" not in roles
                 and any(word in material["question_text"] for word in ("如图", "见下图", "下图所示"))):
-            raise ConfigSourceParseError("material_unconfirmed", f"{qid} 的题面引用了配图，待发材料缺题图。")
+            raise ConfigSourceParseError("material_unconfirmed", f"{qid} 的题面引用了配图，当前缺题图。")
         if record.answer_safe_filename and not material["answer_text"].strip() and "answer" not in roles:
             raise ConfigSourceParseError("material_unconfirmed", f"{qid} 未配到所传答案中的内容。")
-        if material_previews is not None:
-            ids = prepared.image_asset_ids.get(qid, {})
-            material_previews[qid] = {"question_text": material["question_text"], "answer_text": material["answer_text"],
-                                      "question_assets": ids.get("question", []), "answer_assets": ids.get("answer", [])}
     return prepared
 
 
@@ -1269,16 +1265,9 @@ def preview_session_config_generation(session_id: int, request: ConfigSourceGene
     db: GradingRepositoryAccess = Depends(get_grading_db),
     source_service: ConfigSourceService = Depends(get_config_source_service),
     question_bank_db_path: Path = Depends(get_question_bank_db_path),
-    data_root: Path = Depends(get_data_root),
-    include_material: bool = False) -> dict[str, Any]:
+    data_root: Path = Depends(get_data_root)) -> dict[str, Any]:
     _require_active_session(db, session_id)
     try:
-        if include_material:
-            record = source_service.load_for_generation(session_id=session_id,
-                source_id=request.source_id, source_revision=request.source_revision)
-            previews = {}
-            _prepare_analysis_request(request, record, source_service, material_previews=previews)
-            return {"materials": previews}
         return _config_type_plan(request=request, session_id=session_id,
             source_service=source_service, db_path=question_bank_db_path, data_root=data_root)
     except ConfigSourceError as exc:

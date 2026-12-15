@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { FileText, Upload } from '@lucide/vue'
+import { FileText, TriangleAlert, Upload } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -286,10 +286,20 @@ function updateReadCount(event: Event): void {
         <label for="config-expected-question-count">原卷总题数</label>
         <input id="config-expected-question-count" class="app-input"
           type="number" min="1" max="500" step="1" :value="configStore.expectedQuestionCount"
-          aria-describedby="config-expected-question-count-help"
+          aria-required="true" aria-describedby="config-expected-question-count-help"
+          :aria-invalid="configStore.expectedQuestionCount !== undefined && configStore.expectedQuestionCount !== source.questions.length"
           @input="configStore.setExpectedQuestionCount(($event.target as HTMLInputElement).valueAsNumber)" />
-        <span id="config-expected-question-count-help">按原卷或答题卡填写</span>
+        <span id="config-expected-question-count-help" role="status">
+          <template v-if="configStore.expectedQuestionCount === undefined">
+            <TriangleAlert :size="15" aria-hidden="true" />请按原卷或答题卡填写总题数
+          </template>
+          <template v-else-if="configStore.expectedQuestionCount !== source.questions.length">
+            <TriangleAlert :size="15" aria-hidden="true" />与拆出的 {{ source.questions.length }} 题不符，请核对
+          </template>
+        </span>
       </div>
+      <FeedbackBanner v-if="wordNumberingReminder" tone="warning"
+        title="核对 Word 题数与题号" :description="wordNumberingReminder" />
     </div>
 
     <form v-else @submit.prevent="submit('local')">
@@ -355,7 +365,5 @@ function updateReadCount(event: Event): void {
         </div>
       </div>
     </form>
-    <FeedbackBanner v-if="!replacing && wordNumberingReminder" class="mt-2" tone="warning"
-      title="核对 Word 题数与题号" :description="wordNumberingReminder" />
   </section>
 </template>

@@ -526,14 +526,14 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="settings-data" aria-label="数据部分">
-    <div v-if="outcome || error || (notice && !dialog)" class="settings-data-feedback">
-      <div v-if="outcome" class="settings-outcome app-notice" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
-      <FeedbackBanner v-if="error" tone="error" :description="error" dismissible @dismiss="error = ''" />
-      <FeedbackBanner v-if="notice && !dialog" tone="success" :description="notice" dismissible @dismiss="notice = ''" />
-    </div>
     <section class="settings-panel settings-maintenance" aria-labelledby="settings-maintenance-title">
       <header class="settings-panel__heading">
         <h2 id="settings-maintenance-title">数据与备份</h2>
+        <div v-if="outcome || error || (notice && !dialog)" class="app-notice-group">
+          <div v-if="outcome" class="settings-outcome app-notice" role="status"><span>{{ outcome }}</span><AppButton v-if="ops.operationState && ['prepared', 'restart_required'].includes(ops.operationState.status)" variant="secondary" :disabled="ops.operationLoading" @click="ops.cancelCurrent(opsApi)">撤销</AppButton></div>
+          <FeedbackBanner v-if="error" tone="error" :description="error" dismissible @dismiss="error = ''" />
+          <FeedbackBanner v-if="notice && !dialog" tone="success" :description="notice" dismissible @dismiss="notice = ''" />
+        </div>
         <AppIconButton label="刷新空间与备份" :icon="RefreshCw" size="small" :disabled="loading || busy || ops.backupsLoading" @click="filesChanged" />
       </header>
       <div class="settings-maintenance-layout">
@@ -570,16 +570,18 @@ onBeforeUnmount(() => {
                 <AppButton variant="secondary" size="small" :disabled="ops.hasBlockingOperation || busy || ops.resultUnknown" @click="backup()">立即备份</AppButton>
               </div>
             </div>
-            <StatePanel v-if="ops.backupsError" kind="error" compact title="备份清单暂时无法更新" retry-label="刷新清单" @retry="ops.refreshBackups(opsApi)" />
-            <div v-if="backupRunning && !unknownResultInDialog" class="settings-inline" role="status">
-              <progress class="settings-progress" :value="ops.preflightLoading || ops.submitting ? undefined : ops.activeJob?.progress ?? undefined" max="1" />
-              <span class="settings-note">{{ backupProgress }}</span>
+            <div class="app-notice-group">
+              <StatePanel v-if="ops.backupsError" kind="error" compact title="备份清单暂时无法更新" retry-label="刷新清单" @retry="ops.refreshBackups(opsApi)" />
+              <div v-if="backupRunning && !unknownResultInDialog" class="settings-inline" role="status">
+                <progress class="settings-progress" :value="ops.preflightLoading || ops.submitting ? undefined : ops.activeJob?.progress ?? undefined" max="1" />
+                <span class="settings-note">{{ backupProgress }}</span>
+              </div>
+              <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog" v-bind="unknownResultNotice" @action="refreshBackupStatus" />
+              <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
+              <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" action-label="刷新状态" @action="refreshBackupStatus" role="alert" tone="error"
+                :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用，请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
+              <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown" role="alert" tone="error">{{ ops.actionError.message }}　{{ ops.actionError.impact }}</FeedbackBanner>
             </div>
-            <FeedbackBanner v-if="ops.resultUnknown && !unknownResultInDialog" v-bind="unknownResultNotice" @action="refreshBackupStatus" />
-            <p v-if="backupSucceeded && !backupDownloadAvailable" class="settings-note">该次备份文件当前不可用，现存备份可在备份管理中查看。</p>
-            <FeedbackBanner v-if="ops.activeJob?.status === 'failed'" action-label="刷新状态" @action="refreshBackupStatus" role="alert" tone="error"
-              :description="ops.activeJob.job_type.endsWith('_prepare') ? '恢复准备失败，业务数据尚未应用，请刷新备份清单后重新预检。' : '备份失败，没有生成可下载结果，请刷新状态后重试。'" />
-            <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown" role="alert" tone="error">{{ ops.actionError.message }}　{{ ops.actionError.impact }}</FeedbackBanner>
           </section>
           <div class="settings-data-line">
             <span class="settings-data-icon"><FileStack :size="19" /></span>
@@ -601,6 +603,9 @@ onBeforeUnmount(() => {
           表内扫描 PDF 和答卷图片合计 {{ formatBytes(examBytes) }}。原卷总占用 {{ formatBytes(originalsBytes) }} 还统计考试目录中的其他文件和整班样卷源文件。
         </p>
         <header class="settings-panel__heading settings-originals-heading" :class="{ 'has-selection': selectedRows.length > 0 || previousSelection !== null }">
+          <FeedbackBanner v-if="originalsError" tone="error" :description="originalsError" action-label="刷新状态" @action="refreshOriginals" />
+          <FeedbackBanner v-if="originalsNotice" tone="success" :description="originalsNotice" dismissible @dismiss="originalsNotice = ''" />
+          <p v-if="progress && !dialog" class="settings-checking" role="status">{{ progress }}</p>
           <div class="settings-originals-toolbar">
             <span class="settings-selection-summary" role="status" aria-atomic="true">{{ selectedEstimate }}</span>
             <div class="settings-selection-actions" :style="{ visibility: selectedRows.length || previousSelection ? 'visible' : 'hidden' }">
@@ -611,9 +616,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </header>
-        <FeedbackBanner v-if="originalsError" tone="error" :description="originalsError" action-label="刷新状态" @action="refreshOriginals" />
-        <FeedbackBanner v-if="originalsNotice" tone="success" :description="originalsNotice" dismissible @dismiss="originalsNotice = ''" />
-        <p v-if="progress && !dialog" class="settings-checking" role="status">{{ progress }}</p>
         <div v-if="storage.sessions.length" ref="originalsTable" class="settings-table-scroll"><table class="app-table app-table--sticky settings-originals-table">
           <thead><tr><th><TCheckbox aria-label="全选可清理的考试" :checked="selectableRows.length > 0 && selected.length === selectableRows.length" :indeterminate="selected.length > 0 && selected.length < selectableRows.length" :disabled="busy || selectableRows.length === 0" @change="checked => toggleAll(checked)" /></th><th>考试</th><th class="is-num">扫描 PDF</th><th class="is-num">答卷图片</th><th class="is-num">合计</th><th>现在保存</th><th>操作</th></tr></thead>
           <tbody><tr v-for="row in storage?.sessions" :key="row.session_id" :class="{ 'is-selected': selected.includes(row.session_id) }">
@@ -706,8 +708,10 @@ onBeforeUnmount(() => {
           v-bind="unknownResultNotice" @action="refreshBackupStatus" />
         <label v-if="dialog === 'clear' || dialog === 'restore'" class="settings-confirm-line"><span>输入「{{ dialog === 'clear' ? '确认清除' : '确认恢复' }}」继续</span><input v-model="phrase" class="app-input" data-testid="confirmation-phrase" autocomplete="off" :aria-label="dialog === 'clear' ? '输入确认清除' : '输入确认恢复'" :disabled="dialogLocked" @keydown.enter="confirmWithEnter"></label>
         <p v-if="dialog && (busy || checking)" class="settings-inline" role="status"><progress class="settings-progress" />{{ progress || (checking ? '正在刷新状态…' : dialog === 'backup-delete' ? '正在删除备份…' : '正在清理…') }}</p>
-        <FeedbackBanner v-if="dialog && dialogError" tone="error" :description="dialogError" action-label="刷新状态" @action="refreshCleanup" />
-        <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown && dialog === 'clear'" role="alert" tone="error" :description="ops.actionError.message" />
+        <div class="app-notice-group">
+          <FeedbackBanner v-if="dialog && dialogError" tone="error" :description="dialogError" action-label="刷新状态" @action="refreshCleanup" />
+          <FeedbackBanner v-if="ops.actionError && !ops.resultUnknown && dialog === 'clear'" role="alert" tone="error" :description="ops.actionError.message" />
+        </div>
         <template v-if="dialog" #footer>
           <AppButton v-if="dialogReturn && (dialog === 'release' || dialog === 'clear')" variant="secondary" :disabled="dialogLocked" @click="backToFree">返回</AppButton>
           <AppButton v-if="dialog === 'restore'" variant="secondary" :disabled="dialogLocked" @click="backToRestorePick">返回列表</AppButton>

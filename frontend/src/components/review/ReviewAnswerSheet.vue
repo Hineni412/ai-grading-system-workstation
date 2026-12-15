@@ -20,8 +20,9 @@ import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
+import StepNotes from '../results-center/StepNotes.vue'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
-import { answerMarksFor, buildStepMarks, hasAnswerLocation, pageBoxToCropRect, reviewAnswerText, teacherStepsFor } from '../results-center/step-marks'
+import { answerMarksFor, buildStepMarks, extraExplanation, hasAnswerLocation, pageBoxToCropRect, reviewAnswerText, teacherStepsFor } from '../results-center/step-marks'
 import ReviewImageDialog from './ReviewImageDialog.vue'
 import ReviewStepRecord from './ReviewStepRecord.vue'
 import { reviewStatus } from './review-status'
@@ -66,7 +67,6 @@ const stepsToCheck = computed(() => {
   return buildStepMarks(item, props.rubric, teacherStepsFor(item))
     .filter(mark => mark.tone !== 'success')
 })
-const unlocatedCount = computed(() => stepsToCheck.value.filter(mark => !mark.box).length)
 const cropLayout = shallowRef<CropLayoutSegment[] | null>(null)
 const cropLayoutUrl = computed(() => cropUrl.value
   && (stepsToCheck.value.some(mark => mark.box) || hasAnswerLocation(reviewItem.value, props.rubric))
@@ -130,7 +130,9 @@ const aiScore = computed(() => typeof reviewItem.value.metadata.ai_score_awarded
   ? reviewItem.value.metadata.ai_score_awarded : reviewItem.value.score_source === 'ai' ? reviewItem.value.score_awarded : null)
 const aiReason = computed(() => {
   const item = reviewItem.value
-  const reasons = [deductionReason.value, riskReason.value].filter(Boolean)
+  const reasons = [deductionReason.value, riskReason.value]
+    .map(reason => extraExplanation(reason, stepsToCheck.value))
+    .filter(Boolean)
   if (!item.teacher_locked && draft.value.stepScores?.length && props.rubric?.points.length) {
     const specific = reasons.filter(reason => !isRubricOnlyDeduction(reason))
     if (specific.length !== reasons.length) {
@@ -266,13 +268,13 @@ watch(
       </div>
     </div>
 
-    <ReviewImageDialog v-if="imageExpanded" :item="item" hide-crop-outline @close="imageExpanded = false" />
+    <ReviewImageDialog v-if="imageExpanded" :item="item" @close="imageExpanded = false" />
 
     <div class="review-answer-sheet__ai">
       <span v-if="aiScore !== null">AI <b>{{ formatScore(aiScore) }}/{{ formatScore(reviewItem.max_score) }}</b> · {{ formatConfidence(reviewItem.confidence_score) }}</span>
+      <StepNotes :marks="stepsToCheck" />
       <p v-if="aiReason" :title="aiReason"><QuestionHtmlBlock :text="aiReason" inline wrap /></p>
       <span v-if="reviewItem.metadata.answer_location_pending === true">作答位置待核对</span>
-      <span v-if="unlocatedCount">{{ unlocatedCount }} 个失分或待核步骤未定位笔迹</span>
     </div>
     <p v-if="draft.stepNotice" class="review-field-error">{{ draft.stepNotice }}</p>
     <div class="review-answer-sheet__decision" :class="{ 'review-answer-sheet__decision--steps': draft.stepScores }">

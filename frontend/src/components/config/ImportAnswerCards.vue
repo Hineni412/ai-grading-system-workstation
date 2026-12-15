@@ -471,6 +471,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
                 <span v-if="activeGroup.className" class="import-cards-state">{{ formatClassName(activeGroup.className) }}</span>
                 <span v-if="attention(activeGroup)" class="import-cards-state is-pending">{{ attention(activeGroup) }}</span>
               </div>
+              <FeedbackBanner v-if="pageNotices.has(viewedPage.id)" tone="warning" :description="pageNotices.get(viewedPage.id)" />
               <AppButton ref="editButton" size="small" :disabled="busy" @click="edit(viewedPage)">{{ localDrafts.has(viewedPage.id) ? '继续调整' : '调整对应' }}</AppButton>
             </div>
             <div class="import-card-sides app-segmented" role="group" aria-label="答题卡页面" @keydown="navigateGroup">
@@ -490,7 +491,6 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
             <div v-if="questionPieces.length > 1" class="import-card-pieces app-segmented" role="group" aria-label="此题的多个题框" @keydown="navigateGroup">
               <button v-for="(piece, index) in questionPieces" :key="index" type="button" :aria-pressed="pieceIndex === index" @click="pieceIndex = index">{{ cardSideLabel(piece.page) }} · 题框 {{ index + 1 }}</button>
             </div>
-            <FeedbackBanner v-if="pageNotices.has(viewedPage.id)" tone="warning" :description="pageNotices.get(viewedPage.id)" />
             <div ref="viewport" class="import-card-viewport" :aria-busy="imageLoading">
               <StatePanel v-if="imageError" compact kind="error" title="答题卡图片读取失败" retry-label="重新读取图片" @retry="imageAttempt++" />
               <p v-if="imageLoading" role="status" class="import-cards-hint">正在读取答题卡图片…</p>
@@ -514,9 +514,9 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
         <AppButton ref="returnButton" variant="ghost" size="small" :disabled="busy" @click="closeEditor">返回查看</AppButton>
         <div><strong>调整{{ cardSideLabel(selected) }}对应</strong><span>{{ selected.filename }}</span></div>
         <span class="import-cards-state">返回时暂存本页，离开页面前请保存调整。</span>
+        <FeedbackBanner v-if="rosterStatus === 'error'" tone="error" description="学生名册读取失败。"
+          action-label="重读名册" @action="$emit('retry-roster')" />
       </div>
-      <FeedbackBanner v-if="rosterStatus === 'error'" tone="error" description="学生名册读取失败。"
-        action-label="重读名册" @action="$emit('retry-roster')" />
       <fieldset class="import-card-owner" :disabled="busy">
         <legend>这张图片的学生</legend>
         <StudentMatchSelect :disabled="busy || rosterStatus !== 'ready'" :model-value="selected.student_id ?? undefined" :students="roster" aria-label="这张图片的学生"

@@ -1469,7 +1469,7 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__failure-category[data-severity=review],
 .config-generation__job .config-generation__uncertain > p:first-child { color: var(--color-warning); }
 .config-generation__warning,
-.config-generation__error { margin: var(--space-3) 0 0; padding: var(--space-3) var(--space-4); }
+.config-generation__error { margin: var(--space-3) 0 0; padding: var(--space-1) var(--space-2); font-size: var(--font-size-dense); }
 .config-generation__warning { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); border-radius: var(--radius-control); background: var(--color-warning-subtle); }
 .config-generation__alerts { margin-block-start: var(--space-3); }
 .config-generation__alerts > .app-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }

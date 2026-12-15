@@ -17,7 +17,11 @@ import AppButton from '../components/design-system/AppButton.vue'
 import StatePanel from '../components/design-system/StatePanel.vue'
 import WorkbenchTodoList from '../components/workbench/WorkbenchTodoList.vue'
 import WorkbenchCurrentExam from '../components/workbench/WorkbenchCurrentExam.vue'
-import WorkbenchSemesterInsight from '../components/workbench/WorkbenchSemesterInsight.vue'
+import WorkbenchBanner from '../components/workbench/WorkbenchBanner.vue'
+import WorkbenchCauses from '../components/workbench/WorkbenchCauses.vue'
+import WorkbenchFollowUp from '../components/workbench/WorkbenchFollowUp.vue'
+import { useWorkbenchReport } from '../components/workbench/useWorkbenchReport'
+import type { Cause } from '../components/workbench/workbench-report'
 import WorkbenchRecentExams from '../components/workbench/WorkbenchRecentExams.vue'
 import { activeJobs, buildTodoRows, buildExamSteps, overviewReadIssue, setupPath, type TodoReadIssue } from '../components/workbench/workbench-home'
 import { taskSessionId } from '../components/shell/task-center-format'
@@ -29,7 +33,6 @@ import { examPickerKey, useSessionSwitch } from '../composables/useSessionSwitch
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useSessionStore } from '../stores/session'
 import { useWorkbenchStore } from '../stores/workbench'
-import { useMasteryOverviewStore } from '../stores/mastery-overview'
 import { useJobStore } from '../stores/jobs'
 import '../styles/workbench.css'
 
@@ -37,7 +40,6 @@ const router = useRouter()
 const sessionStore = useSessionStore()
 const curriculumScope = useCurriculumScopeStore()
 const workbenchStore = useWorkbenchStore()
-const mastery = useMasteryOverviewStore()
 const jobStore = useJobStore()
 const { switchSession, startNewSession } = useSessionSwitch()
 const examPicker = inject(examPickerKey, ref(false))
@@ -64,7 +66,6 @@ let disposed = false
 const todayLabel = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date())
 const hour = new Date().getHours()
 const greeting = hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好'
-const currentTermLabel = computed(() => curriculumScope.selectedVolume?.label ?? '未限定教学学期')
 const jobs = computed(() => activeJobs(Object.values(jobStore.jobs)))
 const inputs = computed(() => ({ sessionId: sessionStore.selectedSessionId, overview: workbenchStore.overview,
   readiness: readiness.value, analysis: analysis.value, jobs: jobs.value, training: training.value }))
@@ -80,6 +81,27 @@ const cardSuggestions = computed(() => (isLatest.value ? suggestions.value : [])
 const currentAction = computed(() => need.value.find(row => ['setup', 'upload', 'import'].includes(row.id)))
 const steps = computed(() => buildExamSteps(inputs.value))
 const currentStep = computed(() => steps.value.find(step => step.status !== 'done')?.id ?? 'results')
+const fresh = computed(() => workbenchStore.overviewState === 'ready' && sessionStore.loadState !== 'error')
+const { finished, previous, busy, currentReport, currentCauses, causes, follow, pending, pendingIssue,
+  loading: reportLoading, issue: reportIssue } = useWorkbenchReport(inputs, fresh)
+const hero = computed(() => fresh.value && workbenchStore.overview?.current_session ? workbenchStore.overview : null)
+const mainTask = computed(() => hero.value && !finished.value
+  ? need.value.find(row => row.group === 'exam' && row.id !== 'bank' && !(busy.value && row.id === 'review')) : undefined)
+const remaining = computed(() => need.value.filter(row => row !== mainTask.value))
+const chosen = shallowRef<Cause[]>([])
+const dialog = ref<'people' | 'spread' | 'lesson' | 'rules' | null>(null)
+const followOpen = ref(false)
+const lessonTarget = ref<HTMLElement>()
+const showFollow = computed(() => previous.value && causes.value?.follow)
+watch(causes, data => {
+  chosen.value = data?.picks ?? []
+  dialog.value = null
+  followOpen.value = false
+})
+function openLesson() {
+  if (chosen.value.length) dialog.value = 'lesson'
+  else openPath('/results?tab=lesson')
+}
 const failures = computed(() => {
   const issues: TodoReadIssue[] = []
   const overviewIssue = overviewReadIssue(workbenchStore.overviewState, '考试待办')
@@ -95,8 +117,8 @@ const todoLoading = computed(() => workbenchStore.overviewState === 'loading'
   || trainingState.value === 'loading' || readinessState.value === 'loading' || analysisState.value === 'loading')
 const emptyExamScope = computed(() => sessionStore.loadState === 'ready' && sessionStore.selectedSessionId === null
   && workbenchStore.overviewState === 'empty' && workbenchStore.overview?.recent_sessions.length === 0)
-const showAgenda = computed(() => sessionStore.selectedSessionId !== null || trainingState.value === 'loading' || failures.value.length > 0
-  || jobs.value.length > 0 || need.value.length > 0 || waiting.value.length > 0)
+const showAgenda = computed(() => todoLoading.value || failures.value.length > 0
+  || jobs.value.length > 0 || remaining.value.length > 0 || waiting.value.length > 0)
 
 async function loadTraining() {
   trainingController?.abort()
@@ -192,12 +214,7 @@ watch([() => sessionStore.selectedSessionId, () => curriculumScope.selectedVolum
   workbenchStore.resetForSession(id)
   loadExam()
 }, { immediate: true })
-// 下一次 DOM 渲染后读取学情，首页其他内容不等待这项汇总。
-watch(() => curriculumScope.selectedVolumeId, async volumeId => {
-  await nextTick()
-  if (!disposed && curriculumScope.selectedVolumeId === volumeId) void mastery.peek(volumeId, false, 'summary')
-}, { immediate: true, flush: 'post' })
-onBeforeUnmount(() => { disposed = true; readinessController?.abort(); analysisController?.abort(); trainingController?.abort(); mastery.stopReading() })
+onBeforeUnmount(() => { disposed = true; readinessController?.abort(); analysisController?.abort(); trainingController?.abort() })
 
 onBeforeRouteLeave(() => {
   const button = document.activeElement
@@ -208,7 +225,7 @@ onBeforeRouteLeave(() => {
     buttonId: button.id, step: button.dataset.stepId,
   } : undefined
 })
-// 如果上方待办增多，只在键盘焦点被挤出可见区域时跟随它滚动。
+// 切换考试后上方内容可能增减，只在考试名称被挤出可见区域时跟随焦点滚动。
 watch(todoLoading, loading => {
   const active = document.activeElement
   if (!loading && active instanceof HTMLButtonElement && active.matches('.workbench-exams-name button')) {
@@ -220,8 +237,7 @@ lastVisit = undefined
 if (returning && returning.sessionId === sessionStore.selectedSessionId && returning.volumeId === curriculumScope.selectedVolumeId) {
   expanded.value = returning.expanded
   showWaiting.value = returning.showWaiting
-  const stop = watch(() => !todoLoading.value && (!returning.buttonId.startsWith('workbench-target-')
-    || !['idle', 'loading'].includes(mastery.loadState)), async ready => {
+  const stop = watch(() => !todoLoading.value, async ready => {
     if (!ready) return
     stop()
     await nextTick()
@@ -289,13 +305,18 @@ async function retryRecent() {
     </PageHeader>
     <div class="workbench-content">
       <div class="workbench-grid">
-        <div class="workbench-stream">
-          <WorkbenchTodoList v-if="showAgenda" v-model:show-waiting="showWaiting" :need="need" :waiting="waiting" :overflow="overflow"
-            :exam-name="workbenchStore.overview?.current_session?.name ?? ''"
-            :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
+        <div class="workbench-primary">
+          <WorkbenchBanner v-if="hero" :key="hero.current_session!.id" :overview="hero" :action="mainTask"
+            :step="steps.find(step => step.id === currentStep)" :busy="busy" :finished="finished" :pending="pending"
+            :report="currentReport" :picks="finished ? chosen : []" :candidate="currentCauses?.candidate"
+            :small-group="currentCauses?.small"
+            :blocked="examPicker || !!dialog || followOpen"
+            :issue="reportIssue" @choose="examPicker = true" @select="selectStep" @open="openPath"
+            @lesson="openLesson" @retry="loadOverview" />
+          <div ref="lessonTarget" class="workbench-lesson-slot" />
           <StatePanel v-if="sessionStore.loadState === 'error'" kind="error" title="考试列表暂时无法读取"
             description="已保存的选择没有丢失。" retry-label="重新读取考试列表" @retry="sessionStore.initialize()" />
-          <StatePanel v-else-if="emptyExamScope" kind="empty" class="workbench-start"
+          <StatePanel v-else-if="emptyExamScope" kind="empty" class="workbench-start" compact
             :title="curriculumScope.selectedVolumeId ? '本学期还没有考试' : '还没有考试'"
             description="新建考试可批改扫描答卷，已有智学网成绩表可导入分析。">
             <template #actions>
@@ -310,18 +331,35 @@ async function retryRecent() {
             @select="selectExam" @retry="retryRecent" @choose="examPicker = true"
             @undo="previousSelection !== undefined && selectExam(previousSelection, undefined, true)" />
         </div>
-        <aside class="workbench-sidebar">
+        <div class="workbench-secondary">
+          <WorkbenchCauses v-if="currentCauses && hero" v-model:chosen="chosen" v-model:dialog="dialog"
+            :lesson-target="lessonTarget" :data="currentCauses" :session="hero.current_session!.id" @open="openPath" />
+          <WorkbenchFollowUp v-else-if="showFollow && previous && causes" v-model:open="followOpen"
+            :name="previous.name" :data="causes" :checks="follow" @open="openPath" />
+          <aside v-else-if="hero && finished" class="workbench-panel workbench-side">
+            <header class="workbench-panel-heading"><h2>{{ hero.current_session?.kind === 'zhixue_import' ? '本场学情' : '本场错因' }}</h2></header>
+            <StatePanel v-if="reportLoading" kind="loading" title="正在读取本场学情" compact />
+            <StatePanel v-else-if="reportIssue" kind="error" :title="reportIssue" compact retry-label="重新读取" @retry="loadOverview" />
+            <StatePanel v-else kind="empty" :title="'已导入 ' + hero.progress?.matched_papers + ' 人的成绩'" compact
+              description="成绩表没有解题步骤，无法确定共同错法。可先查看各题得分率和选项分布。">
+              <template #actions><AppButton size="small" @click="openPath('/results?tab=analysis')">查看逐题分析</AppButton></template>
+            </StatePanel>
+          </aside>
+          <WorkbenchTodoList v-if="showAgenda"
+            v-model:show-waiting="showWaiting"
+            :secondary="!!hero" :need="remaining" :waiting="waiting" :overflow="overflow"
+            :exam-name="workbenchStore.overview?.current_session?.name ?? ''"
+            :jobs="jobs" :loading="todoLoading" :failures="failures" @open="openPath" @retry="retry" />
+          <StatePanel v-if="!finished && (pendingIssue || reportIssue)" kind="error" compact
+            :title="pendingIssue ? '按题复核数量有变化或暂时无法读取' : reportIssue"
+            retry-label="重新读取" @retry="loadOverview" />
           <WorkbenchCurrentExam v-if="!emptyExamScope && sessionStore.loadState !== 'error'" v-model:expanded="expanded"
+            :compact="!!hero && !!(finished || showFollow)"
             :overview="workbenchStore.overview" :state="workbenchStore.overviewState"
             :session-id="sessionStore.selectedSessionId" :steps="steps" :current="currentStep" :suggestions="cardSuggestions"
             :reports="reports" :readiness-failed="readinessState === 'error'" :readiness-loading="readinessState === 'loading'"
             @open="openPath" @choose="examPicker = true" @select="selectStep" @retry="loadOverview" @retry-readiness="retry('readiness')" />
-          <WorkbenchSemesterInsight :overview="mastery.overview" :state="mastery.loadState"
-            :volume-id="curriculumScope.selectedVolumeId" :term-label="currentTermLabel" :scope="mastery.scopeSelection"
-            :publication-pending="mastery.publicationPending" :term-failed="curriculumScope.loadState === 'error'"
-            @open="openPath" @choose-term="examPicker = true" @retry-term="curriculumScope.initialize()"
-            @retry="mastery.load(curriculumScope.selectedVolumeId, true, false, 'summary')" />
-        </aside>
+        </div>
       </div>
     </div>
   </section>

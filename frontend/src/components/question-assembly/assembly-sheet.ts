@@ -1,56 +1,7 @@
 import { computed } from 'vue'
 
-import type { QuestionBankRichBlock } from '../../api/question-bank'
 import type { AssemblyQuestion } from '../../api/assembly'
 import { useAssemblyStore } from '../../stores/assembly'
-
-// 卷面展示清理，与导出端一致（只影响显示，不改数据）：
-// - 题号前缀：paper_docx_exporter.py:56 LEADING_QUESTION_NUMBER_PATTERN
-// - 印刷分值：rich_content_service.py _source_score_span（题号可选 + （N分））
-const LEADING_PRINT_NUMBER = /^\s*(?:第\s*)?\d{1,3}\s*(?:[.．、]|题)[ \t]*/
-const LEADING_PRINT_SCORE = /^\s*(?:(?:第\s*)?\d+\s*(?:[.．、]|题)\s*)?[（(][ \t ]*\d+(?:\.\d+)?[ \t ]*分[ \t ]*[）)][ \t ]*/
-// 与 _STEM_DISPLAY_MARKUP 同义：匹配时跳过图片标记与内联标签。
-const DISPLAY_MARKUP = /\[\[IMAGE:[^\]]*\]\]|<[^>]+>/g
-
-function visibleChars(text: string): { visible: string; offsets: number[] } {
-  const offsets: number[] = []
-  const parts: string[] = []
-  let cursor = 0
-  for (const match of text.matchAll(DISPLAY_MARKUP)) {
-    parts.push(text.slice(cursor, match.index))
-    for (let index = cursor; index < match.index; index += 1) offsets.push(index)
-    cursor = match.index + match[0].length
-  }
-  parts.push(text.slice(cursor))
-  for (let index = cursor; index < text.length; index += 1) offsets.push(index)
-  return { visible: parts.join(''), offsets }
-}
-
-export function stripLeadingPrint(text: string): string {
-  const { visible, offsets } = visibleChars(text)
-  const match = LEADING_PRINT_SCORE.exec(visible) ?? LEADING_PRINT_NUMBER.exec(visible)
-  if (!match) return text
-  const removed = new Set(offsets.slice(match.index, match.index + match[0].length))
-  return [...text].filter((_, index) => !removed.has(index)).join('')
-}
-
-// 与 strip_question_source_score_blocks 一致：只处理第一块有可见文字的题干块。
-export function stripStemBlocks(
-  blocks: QuestionBankRichBlock[] | undefined,
-): QuestionBankRichBlock[] | undefined {
-  if (!blocks?.length) return blocks
-  let stripped = false
-  return blocks.map((block) => {
-    if (stripped) return block
-    if (!visibleChars(block.text || block.html || '').visible.trim()) return block
-    stripped = true
-    return {
-      ...block,
-      text: stripLeadingPrint(block.text),
-      html: block.html ? stripLeadingPrint(block.html) : block.html,
-    }
-  })
-}
 
 const ANSWER_REVEAL = /故\s*(?:答案为|选)\s*[:：]/g
 

@@ -5,6 +5,7 @@ import math
 import re
 import secrets
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
@@ -1375,6 +1376,16 @@ def _is_written_question(candidate: Mapping[str, Any]) -> bool:
     kind = str(candidate.get("question_type") or "")
     return any(word in kind.casefold() for word in ("解答", "简答", "证明", "计算", "作图", "画图", "主观", "综合", "essay", "proof", "construction", "calculation")) or (
         not kind and any("process_required" in modes for modes in candidate.get("response_modes_by_key", {}).values()))
+
+
+def _class_fit_weight(plan, difficulty, direction):
+    """Continuous outside the personal window. Paper limits remain hard."""
+    below = plan["minimum"] - difficulty
+    above = difficulty - plan["maximum"]
+    distance = max(0., below, above)
+    width = 1.5 if (direction == "easier" and below > 0 or direction == "harder" and above > 0) else .5
+    fraction = min(1., distance / width)
+    return (1 - fraction) ** 2 * (1 + 2 * fraction)
 
 
 def _difficulty_band(entry: Mapping[str, Any]) -> str:
@@ -2885,12 +2896,15 @@ class PersonalizedRecommendationModule:
 
         excluded = set()
         student_ids = tuple(str(item["student_id"]) for item in normalized_diagnosis["students"])
-        recent = self._recent_question_ids(
-            student_ids,
+        recent_options = dict(
             diagnosis=normalized_diagnosis, graded_activities=graded_activities,
             recent_activity_count=config.recent_activity_count, purpose=config.purpose,
             completed_paper_instance_id=completed_paper_instance_id,
         )
+        if assembly_snapshot is not None:
+            recent, _ = self.assembly_recent(student_ids, **recent_options)
+        else:
+            recent = self._recent_question_ids(student_ids, **recent_options)
         recent_handout = (self._recent_handout_question_ids(student_ids, recent_handout_exports)
                           if config.recent_handout_days else {})
         recent_sources = {sid: ids | recent_handout.get(sid, set()) for sid, ids in recent.items()}
@@ -3398,6 +3412,7 @@ class PersonalizedRecommendationModule:
         _borrow_inputs: bool = False,
         direct_only: bool = False,
         core_only: bool = False,
+        assembly_window: str | None = None,
         step_facts: Mapping[int, tuple] | None = None,
         review_target_status: dict[str, dict[str, Any]] | None = None,
         gap_rejections: dict[tuple[str, int], str] | None = None,
@@ -3446,7 +3461,7 @@ class PersonalizedRecommendationModule:
             cache_key = ((id(candidates), id(metadata), profile_key,
                           target_identities[position] if target_identities is not None else id(target),
                           config.difficulty_max, config.loss_step_matching, tuple(supplement_keys), direct_only, core_only,
-                          adapt_new_difficulty, high_consolidation)
+                          adapt_new_difficulty, high_consolidation, assembly_window)
                          if target_evaluation_cache is not None and gap_rejections is None
                          and not target.get("loss_step_keys") else None)
             cached = target_evaluation_cache.get(cache_key) if target_evaluation_cache is not None else None
@@ -3496,7 +3511,7 @@ class PersonalizedRecommendationModule:
             if type_reference is not None:
                 reference_plans = _type_reference_plans(type_reference, enriched, config.difficulty_max, profile)
                 plan = reference_plans[2]
-                if plan is None and lost_steps:
+                if plan is None and (lost_steps or assembly_window is not None):
                     plan = _difficulty_plan({}, profile.get("score_rate"), config.difficulty_max, enriched, profile)
                     reference_plans = {1: plan, 2: plan}
                 if plan is None:
@@ -3723,7 +3738,9 @@ class PersonalizedRecommendationModule:
                         if match is None:
                             continue
                     else:
-                        direct = key in candidate["stable_keys"] and not frozen_source
+                        # Class browsing may retain a same-target reference when
+                        # an older snapshot lacks its frozen part. No step credit.
+                        direct = key in candidate["stable_keys"] and (not frozen_source or assembly_window is not None)
                         if not direct and not supplement_scope.intersection(candidate["stable_keys"]):
                             continue
                         match = {"match_level": (1 if layered_target else 2) if direct else 4,
@@ -3737,7 +3754,7 @@ class PersonalizedRecommendationModule:
             else:
                 candidate_row_key = ("candidate_rows", id(candidates), source_match_key,
                                      frozen_source, ordered_supplement_scope,
-                                     type_reference is not None, direct_only)
+                                     type_reference is not None, direct_only, assembly_window is not None)
                 retained_rows = target_match_cache.get(candidate_row_key)
                 if retained_rows is not None and eligible_ids <= retained_rows[0]:
                     fixed_rows = retained_rows[1]
@@ -3796,7 +3813,13 @@ class PersonalizedRecommendationModule:
                 difficulty = candidate["difficulty"]
                 lower_new = eligible_new and difficulty < plan["minimum"]
                 same_type = direct and key in candidate["stable_keys"] and match["match_level"] == 1
-                if not lower_new and not candidate_plan["minimum"] <= difficulty <= candidate_plan["maximum"]:
+                if assembly_window is not None:
+                    fit_weight = _class_fit_weight(candidate_plan, difficulty, assembly_window)
+                    if not fit_weight:
+                        if gap_rejections is not None:
+                            gap_rejections[key, candidate["question_id"]] = "difficulty"
+                        continue
+                elif not lower_new and not candidate_plan["minimum"] <= difficulty <= candidate_plan["maximum"]:
                     if (easier_plan is not None and direct and key in candidate["stable_keys"]
                             and (not layered_target or match["match_level"] == 1)
                             and easier_plan["minimum"] <= difficulty <= easier_plan["maximum"]):
@@ -3841,7 +3864,7 @@ class PersonalizedRecommendationModule:
                         elif match.get("step_tag_names"):
                             role = "type_practice"
                         elif any(task["code"] != "diagnostic_check" for task in tasks) and not any(_practice_part_fits(part, tasks) for part in parts):
-                            if not (allow_type_practice and match["match_level"] == 1 and key in candidate["stable_keys"]):
+                            if assembly_window is None and not (allow_type_practice and match["match_level"] == 1 and key in candidate["stable_keys"]):
                                 continue
                             role = "type_practice"
                         elif task_level != "target_only":
@@ -3876,6 +3899,7 @@ class PersonalizedRecommendationModule:
                 else:
                     destination = lower_new_entries if lower_new else easier_entries if candidate_plan is easier_plan else entries
                 destination.append({"candidate": candidate, "key": key, **match,
+                    **({"fit_weight": fit_weight} if assembly_window is not None else {}),
                     "local_practice": selected_local, "prefer_type_match": allow_type_practice, "written_source": written_source,
                     **({"reference_radius": radius, "reference_stem_similarity": similarity}
                        if direct and type_reference is not None else {}),
@@ -3948,6 +3972,7 @@ class PersonalizedRecommendationModule:
                             student_ids: frozenset[str] | None = None,
                             _borrow_inputs: bool = False,
                             _saved_step_needs: Mapping[str, Mapping[str, set[str]]] | None = None,
+                            _assembly_window: str | None = None,
                             _explain_gaps: bool = False) -> dict[str, Any]:
         """One public read-only matching operation for all three selection flows."""
         config = resolve_practice_scope(config, diagnosis, self.current_knowledge)
@@ -4120,7 +4145,7 @@ class PersonalizedRecommendationModule:
                 fixed_candidate_inputs=fixed_candidate_inputs,
                 _borrow_inputs=_borrow_inputs,
                 recent=recent.get(sid, set()), excluded=excluded, direct_only=direct_only, core_only=core_only,
-                step_facts=step_facts, review_target_status=target_status,
+                assembly_window=_assembly_window, step_facts=step_facts, review_target_status=target_status,
                 gap_rejections=gap_rejections.setdefault(sid, {}) if _explain_gaps else None)
             for target in targets:
                 target.update(target_status.get(target["stable_key"], {}))
@@ -5130,7 +5155,8 @@ class PersonalizedRecommendationModule:
                              diagnosis: Mapping[str, Any] | None = None,
                              graded_activities: Sequence[Mapping[str, Any]] | None = None,
                              completed_paper_instance_id: str | None = None,
-                             exclude_draft_id: str | None = None) -> dict[str, set[int]]:
+                             exclude_draft_id: str | None = None,
+                             _class_exam_ids: set[int] | None = None) -> dict[str, set[int]]:
         """Training merges graded exams/practices; handouts count graded exams only."""
         if not student_ids:
             return {}
@@ -5176,7 +5202,7 @@ class PersonalizedRecommendationModule:
                                     diagnosis.get("_mastery_session_times", {}).get(session, ref.get("occurred_at")),
                                     {*exam_links.get(session, ()), int(ref.get("bank_question_id") or 0)})
             paper_events = {}
-            if purpose == "training":
+            if purpose == "training" or _class_exam_ids is not None:
                 rows = conn.execute(f"""SELECT e.student_id,
                     COALESCE((SELECT MIN(s.created_at) FROM training_submissions s
                               WHERE s.paper_instance_id=i.paper_instance_id AND s.student_id=e.student_id
@@ -5224,9 +5250,26 @@ class PersonalizedRecommendationModule:
                     'training:'+str(completed_paper_instance_id),
                 ) if purpose == "training" and completed_paper_instance_id else None
                 events = sorted(((key, value) for key, value in activities.items() if key[0] == sid),
-                                key=lambda pair: (pair[0][1] == completed_identity, pair[1]['time'], pair[0][1]), reverse=True)[:recent_activity_count]
-                result[sid] = {qid for _, event in events for qid in event['ids']}
+                                key=lambda pair: (pair[0][1] == completed_identity, pair[1]['time'], pair[0][1]), reverse=True)
+                result[sid] = {qid for _, event in events[:recent_activity_count] for qid in event['ids']}
+                if _class_exam_ids is not None:
+                    # Personal practice must never push a formal exam out of
+                    # the class exclusion window, including for handouts.
+                    exams = [event for (_, identity), event in events if identity.startswith("exam:")]
+                    for event in exams[:recent_activity_count]:
+                        _class_exam_ids.update(event["ids"])
+                        result[sid].update(event["ids"])
+            if _class_exam_ids:
+                _class_exam_ids.update(self._expand_originals(conn, {"exam": _class_exam_ids})["exam"])
             return self._expand_originals(conn, result)
+
+    def assembly_recent(self, student_ids, **options):
+        """Keep formal exams hard, count distinct learners after expanding reprints."""
+        exam_ids: set[int] = set()
+        recent = self._recent_question_ids(student_ids, _class_exam_ids=exam_ids, **options)
+        counts = Counter(qid for ids in recent.values() for qid in ids)
+        excluded = exam_ids | {qid for qid, count in counts.items() if 10 * count >= len(recent)}
+        return {sid: ids & excluded for sid, ids in recent.items()}, counts
 
     def current_exam_question_ids(self, diagnosis: Mapping[str, Any], *,
                                   graded_activities: Sequence[Mapping[str, Any]] | None = None,

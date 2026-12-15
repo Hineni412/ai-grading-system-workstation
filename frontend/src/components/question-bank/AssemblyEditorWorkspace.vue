@@ -308,9 +308,6 @@ async function deleteRecord(record: AssemblyRecord): Promise<void> {
 <template>
   <Sheet v-model:open="recordsOpen">
   <div class="assembly-editor">
-    <FeedbackBanner v-if="assembly.message && !recordsOpen && (assembly.saveState !== 'idle' || assembly.recordsState !== 'error')"
-      tone="error" :description="assembly.message" />
-
     <div class="assembly-editor__workspace">
       <aside class="assembly-editor-panel assembly-editor-panel--settings" @keydown.enter="commitOnEnter" aria-labelledby="assembly-settings-title">
         <header class="assembly-panel-heading">
@@ -437,6 +434,8 @@ async function deleteRecord(record: AssemblyRecord): Promise<void> {
               {{ assembly.selectedQuestionCount }} 题<template v-if="!isTraining"> · {{ assembly.draft.include_answer ? '导出含答案' : '导出不含答案' }}</template>
             </span>
           </div>
+          <FeedbackBanner v-if="assembly.message && !recordsOpen && (assembly.saveState !== 'idle' || assembly.recordsState !== 'error')"
+            tone="error" :description="assembly.message" />
           <div class="assembly-paper__actions">
             <template v-if="isTraining">
               <AppButton
@@ -541,9 +540,9 @@ async function deleteRecord(record: AssemblyRecord): Promise<void> {
           :disabled="Boolean(recordAction)" loading-label="正在刷新" @click="refreshRecords">
           <template #leading><RotateCw :size="15" aria-hidden="true" /></template>刷新
         </AppButton>
+        <FeedbackBanner v-if="assembly.message && assembly.recordsState !== 'error'" tone="error" :description="assembly.message" />
+        <FeedbackBanner v-else-if="recordNotice" tone="success" :description="recordNotice" />
       </header>
-      <FeedbackBanner v-if="assembly.message && assembly.recordsState !== 'error'" tone="error" :description="assembly.message" />
-      <FeedbackBanner v-else-if="recordNotice" tone="success" :description="recordNotice" />
       <StatePanel v-if="assembly.recordsState === 'loading'" kind="loading" title="正在读取导出记录…" compact />
       <StatePanel v-else-if="assembly.recordsState === 'error'" kind="error" title="导出记录暂时无法读取。" compact retry-label="重新读取" @retry="refreshRecords" />
       <ul v-else-if="filteredRecords.length" class="assembly-records">

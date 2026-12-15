@@ -140,6 +140,17 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     assert '.lp .lp-switch' in offline_html and '@media print' in offline_html
     response = client.get(f'/api/students/{present_id}/mechanisms', params={'session_ids': sid})
     assert response.status_code == 200 and len(response.json()['dimensions']) == 6
+    findings_url = f'/api/sessions/{sid}/class-analysis/overview-findings'
+    overview = client.get(findings_url)
+    assert overview.status_code == 200 and set(overview.json()) == {"facts", "statuses", "history"}
+    assert all(row["student_id"] != student_id for rows in overview.json().values() for row in rows)
+    # 首页跟进不返回其他场次的作答，名单也不能混入缺考学生。
+    home = client.get(f'/api/sessions/{sid}/workbench-findings', params={"follow_up": True})
+    assert home.status_code == 200 and home.headers['cache-control'] == 'no-store'
+    assert home.json() == {**overview.json(), "history": [], "follow_up": []}
+    assert client.get(findings_url, params={"class_name": "TEST-无此班级"}).json() == {
+        "facts": [], "statuses": [], "history": []}
+    assert before == {path: path.read_bytes() for path in reports.rglob('*.json')}
     assert store.load(sid, student_id)['narrative'] == PERSONAL_NARRATIVE
     assert '<use href="#ap-' in offline_html
     assert 'data:image' in offline_html  # 自包含单 HTML 仍内嵌唯一页面
@@ -780,6 +791,72 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
                               session_id=2, session_name="TEST-本场", graded_at="2026-02",
                               question_assessments={"Q2": {"computation": 1, "reasoning": 1, "solo": 3},
                                                     "Q3": {"computation": 0}})
+            # 成绩总览只能返回当前班级、当前最终分对应的证据，不能把历史作答泄露给其他班。
+            from backend.overview_findings import build_overview_findings, project_findings
+
+            rubric = {"questions": [{"question_id": "Q2", "source_evidence_version_id": "TEST-v1",
+                      "parts": [{"part_id": "Q2", "steps": [{"step_id": arithmetic["step_id"],
+                                 "core_goal": "TEST-代入", "evidence_point_ids": ["P"]}]}]}]}
+            frozen = {"source_evidence_version_id": "TEST-v1", "links": {"P": [
+                {"role": "direct", "stable_key": "sk_test", "resolution_status": "resolved"}]},
+                "evidence": {"parts": [{"evidence_points": [
+                    {"evidence_point_id": "P", "answer_anchor": "TEST-参考"}]}]}}
+            snapshot = {"questions": {"Q2": frozen}}
+            resolver = SimpleNamespace(node=lambda _: SimpleNamespace(display_name="技能·TEST-代入"))
+            missed = {**arithmetic, "mechanism": "做了一半没做完"}
+            unclassified = replace(peer, student_id=503, records=[
+                replace(work, failed_steps=[missed]), replace(union, failed_steps=[unknown])])
+            scoped_data = replace(current, rubric=rubric, students=[mine, peer, unclassified])
+            finding = project_findings(scoped_data, {}, snapshot, resolver)
+            assert [(r["student_id"], r["question_id"]) for r in finding["facts"]] == [
+                (mine.student_id, "Q2"), (mine.student_id, "Q3")]
+            assert {s["state"] for s in finding["statuses"]} == {"blank", "unfinished", "unknown"}
+            assert finding["facts"][0]["refs"] == ["TEST-参考"]
+            assert finding["facts"][0]["skill"] == {"key": "sk_test", "label": "TEST-代入"}
+            assert not finding["facts"][1]["skill"]
+            # 其他学生、其他步骤、考试前的证据和相互冲突的最新判定不能改写跟进名单。
+            from datetime import datetime as dt, timezone as tz
+            from backend.workbench.follow_up import training_follow_up
+            from question_bank.mastery.current import TrainingEvidence
+
+            follow_exam = {"id": 2, "created_at": "2026-02-02T00:00:00+08:00", "curriculum_volume_id": "TEST-volume"}
+
+            def training_check(day, met):
+                return TrainingEvidence("TEST", "sk_test", dt(2026, 2, day, tzinfo=tz.utc), met, 1)
+
+            with monkeypatch.context() as check:
+                observations = {(str(mine.student_id), "sk_test"): [training_check(1, 1)],
+                                (str(mine.student_id), "sk_other"): [training_check(3, 1)],
+                                ("502", "sk_test"): [training_check(3, 1)]}
+
+                def read_checks(self, **kw):
+                    assert kw["curriculum_volume_id"] == "TEST-volume"
+                    assert kw["allowed_student_ids"] == {str(mine.student_id)}
+                    return observations
+
+                check.setattr("backend.workbench.follow_up.CurrentMasteryCalculator.training_observations", read_checks)
+                args = (follow_exam, finding["facts"], tmp_path / "TEST.db", resolver)
+                assert training_follow_up(*args) == []
+                current_checks = observations[str(mine.student_id), "sk_test"]
+                current_checks.extend([training_check(3, 0), training_check(4, 1)])
+                assert training_follow_up(*args) == [{"student_id": mine.student_id, "skill": "sk_test",
+                                                     "met": True, "date": "2026-02-04"}]
+                current_checks.append(training_check(4, 0))
+                assert training_follow_up(*args) == []
+            changed = replace(scoped_data, students=[replace(mine, records=[replace(work, teacher_score_changed=True)])])
+            assert not project_findings(changed, {}, snapshot, resolver)["facts"][0]["refs"]
+            stale = {"questions": {"Q2": {**frozen, "source_evidence_version_id": "TEST-old"}}}
+            mismatch = project_findings(scoped_data, {}, stale, resolver)["facts"][0]
+            assert not mismatch["refs"] and not mismatch["skill"]
+            with monkeypatch.context() as scope:
+                foreign = replace(mine, class_name="TEST-other", student_id=502)
+                view_data = replace(scoped_data, students=[replace(mine, class_name="TEST-class"), foreign, peer])
+                scope.setattr("backend.overview_findings.assemble_session_analysis", lambda *a, **kw: view_data)
+                selected = build_overview_findings(db, 2, reports, "TEST-class", data_root=tmp_path)
+                assert selected["history"] and all(row["student_id"] == mine.student_id
+                    for rows in selected.values() for row in rows)
+                assert all(row["session_id"] == 1 and "ink" not in row for row in selected["history"])
+                assert not any(build_overview_findings(db, 2, reports, "TEST-empty", data_root=tmp_path).values())
             old = replace(current, session_id=1, session_name="TEST-旧场", graded_at="2026-01", students=[
                 replace(mine, records=[replace(work, failed_steps=[{"step_id": "old"}],
                                                scoring_steps=full + [{"step_id": "old", "achievement": "none"}])])])
@@ -807,6 +884,33 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             assert profile["honest_states"] == {"blank_count": 2, "unknown_count": 2,
                                                 "unlabeled_sessions": [{"session_id": 1, "session_name": "TEST-旧场"}]}
             assert "均未补标" in student_profile(db, reports, [1], mine.student_id)["summary"]
+            # 名单视图沿用本人的逐步记录，不向同水平对照借用其他学生或其他场次的失分内容。
+            from backend.student_insights import compare_dimensions, comparisons, practice_items
+            inspector = student_profile(db, reports, [2, 1], mine.student_id, inspector=True)
+            assert inspector["practice"] == [] and "practice" not in profile
+            assert inspector["timelines"] == profile["timelines"]
+            assert all(d["comparison"]["status"] == "limited" for d in inspector["dimensions"])
+            assert all("comparison" not in d for d in profile["dimensions"])
+            mine_outcomes = {(str(i), dim): v for i in range(4)
+                             for dim, v in (("运算与化简", 0), ("概念辨析", 1))}
+            group = {i: SimpleNamespace(classroom="甲", level=.7, outcomes={k: .5 for k in mine_outcomes})
+                     for i in range(6)}
+            group[0].outcomes = mine_outcomes
+            group[6] = SimpleNamespace(classroom="乙", level=.7, outcomes=mine_outcomes)
+            group[7] = SimpleNamespace(classroom="甲", level=.95, outcomes=mine_outcomes)
+            match = comparisons(group, 0)
+            compare_dimensions(inspector, [match, match])
+            assert inspector["dimensions"][3]["comparison"] == {
+                "count": 8, "exams": 2, "own": 0, "expected": 50, "gap": -50, "status": "weak"}
+            assert inspector["dimensions"][0]["comparison"]["status"] == "strong"
+            assert not comparisons({i: x for i, x in group.items() if i != 1}, 0)
+            def event(n, lost):
+                return ("sk_test", "整理方程", {"session_id": n, "question_id": "Q1", "lost": lost,
+                                             "causes": ["移项未变号"] if lost else []})
+            errors = [event(1, True), event(2, True)]
+            assert practice_items(errors[:1])[0]["status"] == "retest"
+            assert practice_items(errors + [event(2, False)])[0]["status"] == "priority"
+            assert practice_items(errors + [event(3, False)])[0]["status"] == "improved"
             from backend.learning_portrait import project_exam
             old_index = mechanism_index(old)
             saved_unknown = {"Q2": {"records": old_index["Q2"][mine.student_id]}}

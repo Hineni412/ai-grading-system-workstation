@@ -67,6 +67,7 @@ from question_bank.services.similarity_service import (
     question_text_profile,
 )
 from question_bank.services.source_paper_archive_service import archive_source_paper
+from question_bank.services.stem_printing import clean_stem_blocks, prepare_stem_for_import
 
 if TYPE_CHECKING:
     from question_bank.document_pipeline.pipeline import QuestionDocumentPipeline
@@ -760,7 +761,15 @@ def _import_scanned_paper(
     }
     questions = []
     answer_match_count = 0
+    stem_sources = {}
     for item in parsed.questions:
+        # The parser still sees the original numbering and points. Compare and
+        # persist the same cleaned material, including the Word representation.
+        number = item.question_number
+        blocks = rich_content["question"].get(number, [])
+        stem, stem_sources[number] = prepare_stem_for_import(item.question_text, blocks)
+        if blocks:
+            rich_content["question"][number] = clean_stem_blocks(blocks)
         companion = answers.get(item.question_number)
         answer_text = companion.get("answer_text", item.answer_text) if companion else item.answer_text
         answer_present = _has_import_answer_material(
@@ -768,7 +777,8 @@ def _import_scanned_paper(
         )
         answer_match_count += answer_present
         questions.append(replace(
-            item, answer_text=answer_text if answer_present else None,
+            item, question_text=stem,
+            answer_text=answer_text if answer_present else None,
             needs_review=(not answer_present or item.review_without_missing_answer
                           or needs_ocr_review or item.question_number in warned_numbers),
         ))
@@ -795,7 +805,7 @@ def _import_scanned_paper(
             if item.question_number not in duplicate_decisions and same_questions.match(key) is None
         ], projected=projected)
     import_status = "needs_review" if questions_requiring_review or parsed.review_reasons else "imported"
-    pending_rich_content: list[tuple[int, list[dict[str, object]], list[dict[str, object]]]] = []
+    pending_rich_content: list[tuple[int, str]] = []
     pending_analysis_reuse: list[tuple[int, str]] = []
 
     from question_bank.services.question_projection import read_model_write_batch
@@ -958,22 +968,20 @@ def _import_scanned_paper(
                     # batches match it without recomputing image content.
                     upsert_content_index(conn, question_id=question_id, key=key)
                     same_questions.register(key, question_id)
-                question_blocks = rich_content["question"].get(item.question_number, [])
-                answer_blocks = rich_content["answer"].get(item.question_number, [])
-                if question_blocks or answer_blocks:
-                    pending_rich_content.append((question_id, question_blocks, answer_blocks))
+                pending_rich_content.append((question_id, item.question_number))
             if import_status == "imported" and questions_requiring_review:
                 import_status = "needs_review"
                 conn.execute("UPDATE papers SET import_status=? WHERE id=?", (import_status, paper_id))
             conn.commit()
 
-        for question_id, question_blocks, answer_blocks in pending_rich_content:
+        for question_id, number in pending_rich_content:
             try:
                 save_question_rich_content(
                     question_id,
-                    question_blocks=question_blocks,
-                    answer_blocks=answer_blocks,
+                    question_blocks=rich_content["question"].get(number, []),
+                    answer_blocks=rich_content["answer"].get(number, []),
                     root=rich_content_root or _rich_content_root_for_database(db_path),
+                    **stem_sources[number],
                 )
             except OSError:
                 LOGGER.exception("Failed to save rich question content for question %s", question_id)

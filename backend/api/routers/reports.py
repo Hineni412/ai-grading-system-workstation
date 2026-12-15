@@ -449,6 +449,14 @@ def get_class_analysis(
             page_data, step_diagnosis,
             student_names={student.student_id: student.student_name for student in data.students},
         )
+        if view == "overview" and step_diagnosis.summary["hotspots"]:
+            from backend.step_trace import exam_trace
+            page_data["step_diagnosis"] = {
+                **page_data["step_diagnosis"],
+                "volume_id": session.get("curriculum_volume_id"),
+                "trace": exam_trace(db, bank_path, session.get("curriculum_volume_id"), step_diagnosis,
+                                    {s.student_id: s.student_name for s in data.students}),
+            }
         if data.session_kind == "zhixue_import" and question_id is not None:
             from backend.step_diagnosis import restore_imported_step_labels
 
@@ -477,13 +485,31 @@ def get_class_analysis(
 @router.get("/students/{student_id}/mechanisms")
 def student_mechanisms(
     student_id: int, session_ids: list[int] = Query(...),
+    inspector: bool = False,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     reports_dir: Path = Depends(get_reports_dir),
 ) -> dict[str, object]:
     from backend.cause_themes import student_profile
     from backend.session_analysis import infer_data_root
 
-    return student_profile(db, reports_dir, session_ids, student_id, data_root=infer_data_root(Path(db.db_path)))
+    return student_profile(db, reports_dir, session_ids, student_id,
+                           data_root=infer_data_root(Path(db.db_path)), inspector=inspector)
+
+
+@router.get("/sessions/{session_id}/class-analysis/overview-findings")
+def get_overview_findings(
+    session_id: int,
+    class_name: str | None = Query(default=None),
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    reports_dir: Path = Depends(get_reports_dir),
+) -> dict[str, object]:
+    """成绩总览专用，空字符串只选未填写班级的学生。"""
+    from backend.overview_findings import build_overview_findings
+    from backend.session_analysis import infer_data_root
+
+    _require_session(db.sessions, session_id)
+    return build_overview_findings(db, session_id, reports_dir, class_name,
+                                   data_root=infer_data_root(Path(db.db_path)))
 
 
 @router.get("/sessions/{session_id}/class-analysis/cause-overview")

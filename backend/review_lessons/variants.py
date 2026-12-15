@@ -10,6 +10,7 @@ from pathlib import Path
 from question_bank.recommendation.target_matching import load_question_facets
 from question_bank.services.question_projection import same_type_question_ids
 from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+from question_bank.services.stem_printing import clean_stem_text
 
 from . import solution
 from .topics import ordered_cards
@@ -81,7 +82,7 @@ def _candidate(row, same_type, same_step, difficulty):
     except (TypeError, ValueError):
         gap = float("inf")
     return dict(id=row["id"], label=label or f"题库题 {row['id']}",
-                preview=" ".join(solution.IMAGE_MARK.sub("", row["question_text"]).split())[:100],
+                preview=" ".join(solution.IMAGE_MARK.sub("", clean_stem_text(row["question_text"])).split())[:100],
                 match="同主题型、同关键步骤" if same_type and same_step else "同主题型" if same_type else "同关键步骤",
                 _sort=(not (same_type and same_step), not same_type, gap, row["id"]))
 
@@ -112,7 +113,7 @@ def selected_variant_content(deck, bank_path, data_root, *, cards=None):
         stem = solution.stem_preview(qid, bank_path, data_root, bank_entry=entry)
         answer = solution.section_html(entry, entry["解答"] or entry["pre"])
         output[str(qid)] = {
-            "stem_html": stem["stem_html"] or solution.inline_math_html(row["question_text"]),
+            "stem_html": stem["stem_html"] or solution.inline_math_html(clean_stem_text(row["question_text"])),
             "answer_html": answer or solution.inline_math_html(row["answer_text"]),
             "assets": {**stem["assets"], **entry["assets"]},
         }

@@ -6,7 +6,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import { computed } from 'vue'
 import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
 import { aiStepFor, previousFailedSteps, stepNumber, useReviewDraftStore, type ReviewDraft } from '../../stores/review-drafts'
-import { displayStepEvidence } from '../../utils/grading-reasons'
+import { stepExplanation } from '../../utils/grading-reasons'
 
 const props = defineProps<{ item: ReviewItemLike; draft: ReviewDraft; index: number; disabled: boolean; impactOnly?: boolean; processRequired: boolean }>()
 const store = useReviewDraftStore()
@@ -29,8 +29,7 @@ const record = computed(() => {
   if (step.value.carriedFrom) return `沿用${stepNumber(sourceIndex.value)}的错误 · 不单独记错 · 方法按正确计`
   if (Number(step.value.scoreText) === step.value.maxScore) return aiFailed.value ? '改为达成 · 不计错因' : '达成 · 不计错因'
   if (!aiFailed.value) return ''
-  const reason = [saved.value?.missing_or_error, saved.value?.reason, ai.value?.missing_or_error, ai.value?.reason]
-    .map(displayStepEvidence).find(Boolean)
+  const reason = stepExplanation(saved.value?.missing_or_error, ai.value?.missing_or_error, saved.value?.reason, ai.value?.reason, ai.value?.brief)
   return reason ? `错因沿用 AI：${reason}` : ''
 })
 function toggleCarry(checked: boolean): void {

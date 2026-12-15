@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { PanelRight } from '@lucide/vue'
 import { Checkbox as TCheckbox, type SelectValue } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
@@ -23,6 +22,7 @@ import {
 } from './model'
 import { isItem } from './metrics'
 import { standingSparkline, type StandingChartPoint } from './standing-chart'
+import { provideStudentPortraits } from './student-portraits'
 import { summarizeStandingRoster } from './standing-roster-summary'
 import { saveEvidenceScope, semesterEvidenceQuery } from '../../features/evidence-scope/session'
 import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
@@ -49,6 +49,7 @@ const route = useRoute()
 const router = useRouter()
 const curriculum = useCurriculumScopeStore()
 const store = useMasteryOverviewStore()
+provideStudentPortraits(() => props.overview)
 
 const win = ref<'semester' | 'recent'>('semester')
 const tierFilter = ref(new Set<string>())
@@ -204,8 +205,8 @@ function sortOrder(key: 'avg' | 'trend' | 'weak' | 'stuck') {
 
 const rowItems = computed(() => {
   const items: Array<
-    { type: 'divider'; label: string }
-    | { type: 'student'; student: TrainingOverviewStudent; standing: ReturnType<typeof standingOf>; targets: StudentStandingTargets; stuck: number | null }
+    { type: 'divider'; key: string; label: string }
+    | { type: 'student'; key: string; student: TrainingOverviewStudent; standing: ReturnType<typeof standingOf>; targets: StudentStandingTargets; stuck: number | null }
   > = []
   let lastTier: string | null = null
   for (const student of rows.value) {
@@ -214,10 +215,10 @@ const rowItems = computed(() => {
       const tier = standing?.tier ?? '__none__'
       if (tier !== lastTier) {
         lastTier = tier
-        items.push({ type: 'divider', label: tier === '__none__' ? '场次不足' : TIER_META[tier].label })
+        items.push({ type: 'divider', key: 'tier-' + tier, label: tier === '__none__' ? '场次不足' : TIER_META[tier].label })
       }
     }
-    items.push({ type: 'student', student, standing, targets: targetsOf(student), stuck: stuckCountOf(student) })
+    items.push({ type: 'student', key: student.student_id, student, standing, targets: targetsOf(student), stuck: stuckCountOf(student) })
   }
   return items
 })
@@ -259,7 +260,9 @@ async function toggleStudent(id: string) {
   selectedId.value = selectedId.value === id ? null : id
   if (!selectedId.value) return
   await nextTick()
-  stackedInspector()?.scrollIntoView({ block: 'start' })
+  const stacked = stackedInspector()
+  if (stacked) stacked.scrollIntoView({ block: 'start' })
+  else studentButton(id)?.focus({ preventScroll: true })
 }
 
 async function closeStudent() {
@@ -286,9 +289,12 @@ function stuckCountOf(student: TrainingOverviewStudent): number | null {
 function openStuckChain(student: TrainingOverviewStudent) {
   openStudentStuckChain(student.student_id)
 }
+function inspectTarget(key: string) {
+  void router.replace({ query: { ...route.query, view: 'students', focus: key }, hash: route.hash })
+}
 function openTarget(student: TrainingOverviewStudent, node: TrainingOverviewNode) {
   if (node.kind !== 'type') {
-    void router.push({ name: 'knowledge-overview', query: { view: 'types', focus: node.knowledge_key } })
+    inspectTarget(node.knowledge_key)
     return
   }
   detailStudent.value = student
@@ -332,8 +338,8 @@ watch(() => route.query.student, (id) => {
   <div class="standing-view">
     <div class="card standing-filters" role="group" aria-label="学生筛选">
       <div v-if="sessions.length > 3" class="standing-filter-field">
-        <span class="standing-filter-label">考试范围</span>
-        <TSelect v-select-input :value="win" class="app-select standing-window-select" aria-label="考试范围" placeholder="考试范围"
+        <span class="standing-filter-label">位次范围</span>
+        <TSelect v-select-input :value="win" class="app-select standing-window-select" aria-label="位次范围" placeholder="位次范围"
           :options="[{ value: 'semester', label: `本学期全部（${sessions.length} 场）` }, { value: 'recent', label: '最近 3 场' }]"
           @change="value => { if (value === 'semester' || value === 'recent') win = value }" />
       </div>
@@ -374,7 +380,7 @@ watch(() => route.query.student, (id) => {
                 <AppButton variant="ghost" size="small" :aria-label="`按${weakTargetLabel}数量排序`" :title="`按${weakTargetLabel}数量排序`" @click="toggleSort('weak')">学情关注<span v-if="sortKey === 'weak'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
               </th>
               <th class="is-sortable" :aria-sort="sortOrder('stuck')">
-                <AppButton variant="ghost" size="small" title="本学期同一关键步骤或知识点在至少 2 道小问独立失分的个数，点数字看卡点链路" aria-label="按反复卡点数量排序" @click="toggleSort('stuck')">反复卡点<span v-if="sortKey === 'stuck'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
+                <AppButton variant="ghost" size="small" title="本学期至少在 2 道小问独立失分的关键步骤数，点数字查看卡点溯源" aria-label="按反复卡点数量排序" @click="toggleSort('stuck')">反复卡点<span v-if="sortKey === 'stuck'" aria-hidden="true">{{ sortDir === 1 ? ' ▲' : ' ▼' }}</span><span v-else aria-hidden="true"> ↕</span></AppButton>
               </th>
             </tr></thead>
             <tbody>
@@ -385,10 +391,11 @@ watch(() => route.query.student, (id) => {
                   </template>
                 </StatePanel>
               </td></tr>
-              <template v-for="item in rowItems" :key="item.type === 'divider' ? 'd-' + item.label : item.student.student_id">
-                <tr v-if="item.type === 'divider'" class="standing-divider"><td colspan="9">{{ item.label }}</td></tr>
-                <tr v-else class="standing-row" :class="{ 'is-open': selectedId === item.student.student_id, 'is-checked': checked.has(item.student.student_id) }"
-                  @click="toggleStudent(item.student.student_id)">
+              <tr v-for="item in rowItems" :key="item.key" v-memo="[item, selectedId === item.key, checked.has(item.key)]"
+                :class="item.type === 'divider' ? 'standing-divider' : { 'standing-row': true, 'is-open': selectedId === item.key, 'is-checked': checked.has(item.key) }"
+                @click="item.type === 'student' && toggleStudent(item.key)">
+                <td v-if="item.type === 'divider'" colspan="9">{{ item.label }}</td>
+                <template v-else>
                   <td @click.stop><TCheckbox :checked="checked.has(item.student.student_id)" :aria-label="`选择 ${item.student.student_name}`" @change="toggleStudentCheck(item.student.student_id)" /></td>
                   <td class="standing-name">
                     <AppButton variant="ghost" size="small" class="standing-student-toggle"
@@ -398,7 +405,6 @@ watch(() => route.query.student, (id) => {
                       :aria-expanded="selectedId === item.student.student_id"
                       :aria-controls="selectedId === item.student.student_id ? 'standing-student-inspector' : undefined"
                       @click.stop="toggleStudent(item.student.student_id)">
-                      <template #leading><PanelRight :size="15" /></template>
                       <span class="standing-student-identity"><strong>{{ item.student.student_name }}</strong><small>{{ item.student.student_code }}</small></span>
                     </AppButton>
                   </td>
@@ -429,13 +435,12 @@ watch(() => route.query.student, (id) => {
                     </template>
                     <span v-else class="standing-muted">暂无{{ targetLabel }}作答</span>
                   </td>
-                  <td><button type="button" class="standing-stuck app-text-action" :aria-label="`查看 ${item.student.student_name} 的卡点链路`" @click.stop="openStuckChain(item.student)">
+                  <td><button type="button" class="standing-stuck app-text-action" :aria-label="`查看 ${item.student.student_name} 的卡点溯源`" @click.stop="openStuckChain(item.student)">
                       <template v-if="item.stuck === null">—</template>
                       <b v-else class="weaknum" :class="{ zero: !item.stuck }">{{ item.stuck }}</b>
                     </button></td>
-                </tr>
-              </template>
-
+                </template>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -456,12 +461,13 @@ watch(() => route.query.student, (id) => {
         :points="pointsOf(selectedStudent)"
         :index="selectedIndex"
         :total="rows.length"
+        :stuck-count="stuckCountOf(selectedStudent)"
         @close="closeStudent"
         @move="moveStudent"
         @target="node => selectedStudent && openTarget(selectedStudent, node)"
         @stuck="selectedStudent && openStuckChain(selectedStudent)"
       />
-      <StudentStandingSummary v-else :summary="rosterSummary" :target-label="targetLabel" :exam-scope="examWindowLabel" />
+      <StudentStandingSummary v-else @open-target="inspectTarget" :summary="rosterSummary" :target-label="targetLabel" :exam-scope="examWindowLabel" />
     </div>
 
     <StudentQuickView v-model:open="detailOpen" :student="detailStudent" :initial-target="detailTarget" :initial-label="detailTargetLabel" />

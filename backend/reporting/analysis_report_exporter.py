@@ -34,6 +34,7 @@ from backend.answer_regions.answer_region_geometry import (
     scaled_region_bbox,
 )
 from backend.error_causes import display_error_category
+from backend.step_annotations import ANNOTATION_CSS, ISSUE_STATES, group_annotations, step_note, step_number
 from backend.files.storage_ledger import track_storage_paths
 from backend.model_profiles.content_generation import (
     content_generation_public_info,
@@ -1046,22 +1047,13 @@ border-radius:8px;padding:5px 14px;min-height:44px;font-size:14px;cursor:pointer
 .shot svg{height:auto}
 .shot .cap{font-size:11.5px;color:var(--muted);margin-top:5px;text-align:center}
 .shot-frame{position:relative;display:inline-block;max-width:100%;line-height:0}
-.step-box{position:absolute;border:2px solid;border-radius:4px;pointer-events:none}
-.step-box b{position:absolute;left:-2px;top:-1.55em;max-width:170px;overflow:hidden;
-text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;font-weight:700;line-height:1.4;
-padding:0 5px;border-radius:4px 4px 4px 0;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.15)}
-.step-box.pos-below b{top:calc(100% + 2px);border-radius:0 4px 4px 4px}
-.step-box.pos-right b{left:auto;right:-2px;border-radius:4px 4px 0 4px}
-.step-box.pos-below.pos-right b{border-radius:4px 0 4px 4px}
-.step-box.tone-red{border-color:#dc2626;background:rgba(220,38,38,.06)} .step-box.tone-red b{background:#dc2626}
-.step-box.tone-orange{border-color:var(--warn);border-style:dashed;background:rgba(183,121,31,.05)} .step-box.tone-orange b{background:var(--warn)}
-.steplist{display:flex;flex-direction:column;gap:3px;font-size:12.5px;margin-top:2px}
-.steplist .stp{line-height:1.6}
-.steplist .stp .mark{font-weight:700}
-.steplist .stp.met .mark{color:var(--good)}
-.steplist .stp:not(.met) .mark{color:var(--bad)}
-.steplist .stp .score{color:var(--muted);white-space:nowrap}
-.steplist .stp .note{display:block;color:var(--muted);font-size:12px;padding-left:1.5em}
+.shot .grading-notes,.shot-viewer .grading-notes{margin-top:6px;font-size:13px}
+.shot-viewer .shot-frame{max-width:none}
+.steplist{display:flex;gap:4px 12px;flex-wrap:wrap;font-size:13px}
+.steplist .met{color:var(--muted)}
+.steplist .lost{color:var(--bad)}
+.steplist .pending{color:var(--warn)}
+.steplist + .grading-notes{margin-top:4px}
 .question-stem>summary{cursor:pointer;font-size:13px;color:var(--accent)}
 .shot-reference{font-size:12.5px;margin-top:8px}
 .shot-reference a,.review-link{color:var(--accent)}
@@ -1072,7 +1064,9 @@ padding:0 5px;border-radius:4px 4px 4px 0;color:#fff;box-shadow:0 1px 2px rgba(0
 .shot-enlarge{display:block;max-width:100%;margin:auto;border:0;padding:0;background:none;cursor:zoom-in}
 .shot-enlarge:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 .report-print-only{display:none}
-.shot-viewer{max-width:96vw;max-height:96vh;padding:10px;border:1px solid var(--line);border-radius:8px}
+.shot-viewer{margin:auto;max-width:96vw;max-height:96vh;padding:10px;border:1px solid var(--line);border-radius:8px}
+.shot-viewer[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.shot-viewer>.grading-notes{max-height:24vh;overflow:auto}
 .shot-viewer::backdrop{background:rgba(0,0,0,.65)}
 .shot-viewer-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;font-size:13px}
 .shot-viewer-head button{font:inherit;padding:6px 12px;min-height:40px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
@@ -1183,7 +1177,13 @@ _PERSONAL_GRID_JS = """
       var frame = shot.querySelector('.shot-frame');
       var target = frame || shot.querySelector('img,svg');
       var enlarged = target.cloneNode(true);
-      viewer.querySelector('.shot-viewer-scroll').replaceChildren(enlarged);
+      var notes = shot.parentElement.querySelector('.grading-notes');
+      var scroll = viewer.querySelector('.shot-viewer-scroll');
+      scroll.replaceChildren(enlarged);
+      var previous = viewer.querySelector('.grading-notes');
+      if(previous) previous.remove();
+      if(notes) viewer.append(notes.cloneNode(true));
+      scroll.scrollTo(0, 0);
       viewer.showModal();
     }
     if(e.target.closest('[data-close-shot]') && viewer) viewer.close();
@@ -1779,7 +1779,9 @@ def _question_analysis_html(item: dict[str, Any] | None, *, include_feedback: bo
 def _report_stem_html(info: QuestionInfo | None, fallback: str) -> str:
     """Render source table cells as cells, instead of model-input pipe text."""
     from question_bank.services.calculation_layout import calculation_html, reflow_calculation_markup
+    from question_bank.services.stem_printing import clean_stem_text
 
+    fallback = clean_stem_text(fallback)
     if info is None or not info.question_markup:
         text = fallback.replace("[图片]", "")
         return calculation_html(({"text": text},), render_text=_report_inline_math) or _report_paragraphs(text)
@@ -1819,7 +1821,7 @@ def _report_stem_html(info: QuestionInfo | None, fallback: str) -> str:
                 self.parts.append(esc(value) if any(self.math_stack) else _report_inline_math(value))
 
     parser = StemMarkup()
-    parser.feed(INLINE_IMAGE_MARKER.sub("", info.question_markup))
+    parser.feed(INLINE_IMAGE_MARKER.sub("", clean_stem_text(info.question_markup)))
     rendered = "".join(parser.parts)
     arranged = reflow_calculation_markup(rendered)
     if arranged == rendered and "<table" not in rendered and "data-latex" not in info.question_markup:
@@ -2292,66 +2294,8 @@ def _page_asset_defs(page_assets: dict[str, dict[str, Any]] | None) -> str:
             f'<defs>{images}</defs></svg>')
 
 
-def _rect_iou(
-    a: tuple[float, float, float, float],
-    b: tuple[float, float, float, float],
-) -> float:
-    ax, ay, aw, ah = a
-    bx, by, bw, bh = b
-    ix = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
-    iy = max(0.0, min(ay + ah, by + bh) - max(ay, by))
-    intersection = ix * iy
-    if intersection <= 0:
-        return 0.0
-    union = aw * ah + bw * bh - intersection
-    return intersection / union if union > 0 else 0.0
-
-
-def _merge_step_rects(
-    candidates: list[tuple[str, str, tuple[float, float, float, float]]],
-) -> list[tuple[list[str], list[str], tuple[float, float, float, float]]]:
-    """IoU>0.8 的失分笔迹框合并为一个覆盖矩形；返回 (states, briefs, union_rect)。"""
-    clusters: list[dict[str, Any]] = []
-    for state, brief, (x, y, w, h) in candidates:
-        target = None
-        for cluster in clusters:
-            if _rect_iou((x, y, w, h), cluster["rect"]) > 0.8:
-                target = cluster
-                break
-        if target is None:
-            clusters.append({"states": [state], "briefs": [brief] if brief else [], "rect": (x, y, w, h)})
-        else:
-            target["states"].append(state)
-            if brief and brief not in target["briefs"]:
-                target["briefs"].append(brief)
-            ox, oy, ow, oh = target["rect"]
-            left, top = min(ox, x), min(oy, y)
-            target["rect"] = (
-                left, top,
-                max(ox + ow, x + w) - left,
-                max(oy + oh, y + h) - top,
-            )
-    return [(c["states"], c["briefs"], c["rect"]) for c in clusters]
-
-
-def _step_overlay_brief(step: dict[str, Any], state: str) -> str:
-    brief = _personal_report_text(str(step.get("brief") or "")).strip()
-    if not brief:
-        reason = _personal_report_text(str(step.get("reason") or "")).strip()
-        if reason and not _STEP_REASON_BOILERPLATE_RE.match(reason):
-            brief = re.sub(r"^卷面依据未达到本步要求[：:]\s*", "", reason).strip()
-    if not brief:
-        brief = "待核对" if state == "uncertain" else "此步失分"
-    return (brief[:15] + "…") if len(brief) > 16 else brief
-
-
-def _step_overlay_rects(
-    shot: dict[str, Any],
-    parents: list[str],
-    student: StudentReportData,
-    step_diagnoses: dict[str, dict[str, Any]] | None,
-) -> list[dict[str, Any]]:
-    """只为做错/受前错影响/存疑的笔迹生成定位框与错因角标；正确步骤与无框步骤不绘制。"""
+def _shot_step_notes(shot, parents, student, step_diagnoses):
+    """Map a page box to this image only, clipping it to the visible portion of the crop."""
     crop = shot.get("crop_box")
     if not isinstance(crop, dict):
         return []
@@ -2361,72 +2305,58 @@ def _step_overlay_rects(
         return []
     if cw <= 0 or ch <= 0:
         return []
-    page = str(shot.get("page") or "front")
-    records_by_parent: dict[str, list[StudentQuestionRecord]] = {}
+    page = shot.get("page") or "front"
+    notes = []
     for record in student.records:
-        records_by_parent.setdefault(parent_question_id(record.question_id), []).append(record)
-    overlays: list[dict[str, Any]] = []
-    for parent in parents or []:
-        for record in records_by_parent.get(parent, []):
-            diagnosis = (step_diagnoses or {}).get(record.question_id)
-            if not isinstance(diagnosis, dict) or diagnosis.get("availability") != "available":
+        qid = record.question_id
+        if parent_question_id(qid) not in parents:
+            continue
+        diagnosis = step_diagnoses.get(qid) or {}
+        if diagnosis.get("availability") != "available":
+            continue
+        coordinates = question_id_coordinates(qid)
+        prefix = _question_display_label(qid) if len(parents) > 1 else (
+            f"（{coordinates[1]}）" if coordinates and coordinates[1] is not None else "")
+        for index, step in enumerate(diagnosis.get("steps") or [], 1):
+            state = step.get("state")
+            box = step.get("box")
+            if state not in ISSUE_STATES or not isinstance(box, dict) or box.get("page") != page:
                 continue
-            candidates = []
-            for step in diagnosis.get("steps") or []:
-                state = str(step.get("state") or "")
-                if state not in {"independent", "carried", "uncertain"}:
-                    continue
-                box = step.get("box")
-                if not isinstance(box, dict) or str(box.get("page") or "") != page:
-                    continue
-                try:
-                    rect = tuple(float(box[key]) for key in ("x", "y", "w", "h"))
-                except (KeyError, TypeError, ValueError):
-                    continue
-                x, y, w, h = rect
-                if w <= 0 or h <= 0:
-                    continue
-                if not (cx <= x + w / 2 <= cx + cw and cy <= y + h / 2 <= cy + ch):
-                    continue
-                candidates.append((state, _step_overlay_brief(step, state), rect))
-            for states, briefs, rect in _merge_step_rects(candidates):
-                has_err = any(s in {"independent", "carried"} for s in states)
-                tone = "red" if has_err else "orange"
-                mark = "✗ " if has_err else "? "
-                text = briefs[0] if briefs else ("此步失分" if has_err else "待核对")
-                overlays.append({"rect": rect, "tone": tone, "label": mark + text})
-    return overlays
-
-
-def _step_overlay_style(
-    rect: tuple[float, float, float, float],
-    crop: dict[str, Any],
-) -> tuple[str, float, float]:
-    """页内比例矩形 → 截图窗口内的百分比定位（钳制在 0–100）。"""
-    cx, cy, cw, ch = (float(crop[key]) for key in ("x", "y", "w", "h"))
-    x, y, w, h = rect
-    left = min(98.0, max(0.0, (x - cx) / cw * 100))
-    top = min(98.0, max(0.0, (y - cy) / ch * 100))
-    width = min(100.0 - left, max(1.0, w / cw * 100))
-    height = min(100.0 - top, max(1.0, h / ch * 100))
-    return (f"left:{left:.2f}%;top:{top:.2f}%;"
-            f"width:{width:.2f}%;height:{height:.2f}%;"), left, top
+            try:
+                x, y, w, h = (float(box[key]) for key in ("x", "y", "w", "h"))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if w <= 0 or h <= 0 or not (cx <= x + w / 2 <= cx + cw and cy <= y + h / 2 <= cy + ch):
+                continue
+            left, top = max(cx, x), max(cy, y)
+            rect = ((left - cx) / cw, (top - cy) / ch,
+                    (min(x + w, cx + cw) - left) / cw, (min(y + h, cy + ch) - top) / ch)
+            notes.append(dict(label=prefix + step_number(index), boxes=[rect], qid=qid, index=index,
+                              tone="warning" if state == "uncertain" else "danger", text=step_note(step)))
+    return notes
 
 
 def _shot_overlay_marks(shot: dict[str, Any]) -> str:
-    overlays = shot.get("step_overlays") or []
-    crop = shot.get("crop_box")
-    if not overlays or not isinstance(crop, dict):
-        return ""
     marks = []
-    for overlay in overlays:
-        style, left, top = _step_overlay_style(overlay["rect"], crop)
-        pos_cls = (" pos-below" if top < 20.0 else "") + (" pos-right" if left > 52.0 else "")
+    for group in group_annotations(shot.get("step_notes") or []):
+        x, y, w, h = group["rect"]
+        style = f"left:{x:.3%};top:{y:.3%};width:{w:.3%};height:{h:.3%}"
+        position = (" is-below" if y < .12 and y + h < .88 else "") + (" is-right" if x > .55 else "")
         marks.append(
-            f'<span class="step-box tone-{overlay["tone"]}{pos_cls}" style="{style}">'
-            f'<b>{esc(overlay["label"])}</b></span>'
+            f'<span class="grading-mark{position}" data-tone="{group["tone"]}" style="{style}">'
+            f'<span class="grading-mark__id">{esc(group["label"])}</span></span>'
         )
     return "".join(marks)
+
+
+def _step_notes_html(notes: list[dict]) -> str:
+    rows = []
+    for note in notes:
+        pending = " 待核" if note["tone"] == "warning" else ""
+        rows.append(f'<li class="grading-note" data-tone="{note["tone"]}">'
+                    f'<strong>{esc(note["label"])}{pending}</strong>'
+                    f'<span>{_report_inline_math(_personal_report_text(note["text"]))}</span></li>')
+    return '<ul class="grading-notes">' + "".join(rows) + "</ul>" if rows else ""
 
 
 def _shot_sources_html(shots: dict[str, dict[str, Any]], *, hidden: bool = True) -> str:
@@ -2452,7 +2382,8 @@ def _shot_sources_html(shots: dict[str, dict[str, Any]], *, hidden: bool = True)
         images = "".join(
             f'<div class="shot"><button type="button" class="shot-enlarge" aria-label="放大{esc(label)}作答截图">'
             f'{_shot_visual(shot)}</button>'
-            f'<div class="cap">{esc("红框标出失分步骤位置 · 点击截图可放大" if shot.get("step_overlays") else (shot.get("caption") or "学生作答（原卷截图）"))}</div></div>'
+            f'{_step_notes_html(shot.get("step_notes") or [])}'
+            f'<div class="cap">{esc(shot.get("caption") or "学生作答（原卷截图）")}</div></div>'
             for shot in group["items"]
         )
         note = '<div class="note">区域只部分重叠，保留各张截图，避免遗漏边缘作答。</div>' if group["objective"] and len(group["items"]) > 1 else ""
@@ -2575,7 +2506,6 @@ def _wrong_way_text(row: dict[str, Any]) -> str:
     return _personal_report_text(str(row.get("pattern") or row.get("category") or "")).strip()
 
 
-_STEP_REASON_BOILERPLATE_RE = re.compile(r"^按.{0,8}(?:有效)?步骤给分[。.]?$")
 _STEM_STRIP_RE = re.compile(r"[\s\^_(){}\（\）．.,、，:：；;　\$\\]")
 
 
@@ -2659,7 +2589,7 @@ def _question_detail_template(
     comment = _real_teacher_comment(record)
     if comment:
         kv.append(f'<dt>老师批语</dt><dd>{_report_inline_math(comment)}</dd>')
-    step_row = _step_list_html(step_diagnosis, _personal_cell_status(record))
+    step_row = _step_list_html(step_diagnosis, record, shots)
     if step_row:
         kv.append(step_row)
     if kv:
@@ -2675,55 +2605,35 @@ def _question_detail_template(
     return "".join(body)
 
 
-_STEP_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩"
-
-
-def _step_list_html(
-    diagnosis: dict[str, Any] | None,
-    record_status: str = "",
-) -> str:
-    """逐步得分列表：每步一行，含目标、分值、达成标记与失分说明。"""
-    if not diagnosis or record_status == "blank":
-        return ""
-    if diagnosis.get("availability") != "available":
+def _step_list_html(diagnosis, record, shots) -> str:
+    """Keep a compact score line. Notes rendered with the image need not be repeated."""
+    if not diagnosis or diagnosis.get("availability") != "available" or _personal_cell_status(record) == "blank":
         return ""
     from backend.step_diagnosis import STEP_SOURCE_LABELS
-    steps = [step for step in (diagnosis.get("steps") or []) if isinstance(step, dict)]
-    if not steps:
-        return ""
     source = STEP_SOURCE_LABELS.get(str(diagnosis.get("source") or ""), "")
     title = f"各步得分（{source}）" if source else "各步得分"
-    rows = []
-    for index, step in enumerate(steps):
-        state = str(step.get("state") or "")
-        met = state == "met"
-        if state == "uncertain":
+    shown = {note["index"] for _, group in _shots_for_parent(shots, parent_question_id(record.question_id))
+             for shot in group["items"] for note in shot.get("step_notes", [])
+             if note["qid"] == record.question_id}
+    scores, notes = [], []
+    for index, step in enumerate(diagnosis.get("steps") or [], 1):
+        state = step.get("state")
+        if state != "met" and state not in ISSUE_STATES:
             continue
-        goal = _report_inline_math(str(step.get("goal") or ""))
-        max_score = step.get("max_score")
-        score_text = f"（{fmt_num(max_score)}分）" if max_score is not None else ""
-        note = ""
-        if not met:
-            parts = []
-            brief = _personal_report_text(str(step.get("brief") or "")).strip()
-            reason = _personal_report_text(str(step.get("reason") or "")).strip()
-            if brief:
-                parts.append(brief)
-            elif reason and not _STEP_REASON_BOILERPLATE_RE.match(reason):
-                parts.append(reason)
-            if state == "carried":
-                parts.append("受前一步影响")
-            if not step.get("box"):
-                parts.append("（卷面未找到这一步）")
-            note = "；".join(part for part in parts if part)
-        number = _STEP_CIRCLED[index] if index < len(_STEP_CIRCLED) else f"({index + 1})"
-        note_html = f'<div class="note">{_report_inline_math(note)}</div>' if note else ""
-        rows.append(
-            f'<div class="stp{" met" if met else ""}"><b class="mark">{"✓" if met else "✗"}</b> '
-            f'{number} <span class="goal">{goal}</span> <span class="score">{esc(score_text)}</span>'
-            f'{note_html}</div>'
-        )
-    return f'<dt>{esc(title)}</dt><dd><div class="steplist">{"".join(rows)}</div></dd>' if rows else ""
+        pending = state == "uncertain"
+        number = step_number(index)
+        tone = "pending" if pending else "met" if state == "met" else "lost"
+        value = "待核" if pending else "✓" if state == "met" else "失分"
+        if not pending and step.get("score_awarded") is not None and step.get("max_score"):
+            value = f'{fmt_num(step["score_awarded"])} / {fmt_num(step["max_score"])}'
+        scores.append(f'<span class="{tone}">{number} {esc(value)}</span>')
+        if state != "met" and index not in shown:
+            text = step_note(step) + ("（未定位笔迹）" if not step.get("box") else "")
+            notes.append(dict(label=number, tone="warning" if pending else "danger", text=text))
+    if not scores:
+        return ""
+    return (f'<dt>{esc(title)}</dt><dd><div class="steplist">{"".join(scores)}</div>'
+            f'{_step_notes_html(notes)}</dd>')
 
 
 def _lost_appendix_html(
@@ -2780,7 +2690,7 @@ def _lost_appendix_html(
                 analysis = {**analysis, "solution_source": "ai"}
             step_row = _step_list_html(
                 (step_diagnoses or {}).get(record.question_id),
-                _personal_cell_status(record),
+                record, shots,
             )
             kv = [step_row] if step_row else []
             if objective or not group_has_shots:
@@ -3232,7 +3142,7 @@ def _personal_report_opening(
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{esc(student.student_name)} · 家长报告 · {esc(data.session_name)}</title>
-<style>{_PERSONAL_CSS}{PORTRAIT_CSS}</style>
+<style>{_PERSONAL_CSS}{PORTRAIT_CSS}{ANNOTATION_CSS}</style>
 {'' if streaming else _report_math_assets()}
 </head>
 <body>
@@ -3271,7 +3181,7 @@ def _personal_report_details(
     if step_diagnoses:
         for shot_group in shots.values():
             for shot in shot_group["items"]:
-                shot["step_overlays"] = _step_overlay_rects(
+                shot["step_notes"] = _shot_step_notes(
                     shot, shot_group["parents"], student, step_diagnoses)
     analysis_by_qid = _narrative_analysis_index(narrative, info_by_qid)
     history = clean_student_history(history)

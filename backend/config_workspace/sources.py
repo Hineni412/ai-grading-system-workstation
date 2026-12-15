@@ -39,10 +39,8 @@ from backend.document_parsing import (
     extract_pdf_text,  # noqa: F401  (kept: tests monkeypatch this seam)
     parse_docx_question_blocks,
 )
-from backend.document_parsing.question_blocks import (
-    _strip_leading_question_number,
-    flag_question_number_gaps,
-)
+from backend.document_parsing.question_blocks import flag_question_number_gaps
+from question_bank.services.stem_printing import clean_stem_blocks, clean_stem_text
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_DOCX_MEMBER_BYTES = 256 * 1024 * 1024
@@ -88,6 +86,16 @@ _RICH_TABLE_CELL_PATTERN = re.compile(
 _RICH_INLINE_TOKEN_PATTERN = re.compile(
     r"<br\b[^>]*>|</?(?:sup|sub|u)>",
     re.IGNORECASE,
+)
+# Read complete formulas before looking for paragraph boundaries. A comparison
+# like "0<p<1, q>2" must never be consumed as a tag, even outside TeX.
+_PREVIEW_TOKEN = re.compile(
+    r"(?P<math>\$\$.*?\$\$|\$[^$\n]+\$|\\\(.*?\\\)|\\\[.*?\\\]"
+    r"|\\begin\{(?P<env>cases|aligned|array)\}.*?\\end\{(?P=env)\})"
+    r"|</?(?P<tag>p|div|span|b|strong|i|em|br|u|sup|sub|table|thead|tbody|tfoot|tr|td|th|img)"
+    r"""(?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"']+))*\s*/?>"""
+    r"|&lt;/?(?P<escaped>p|div|br)\s*/?&gt;",
+    re.IGNORECASE | re.DOTALL,
 )
 _ALLOWED_QUESTION_TYPES = {
     "choice",
@@ -454,7 +462,6 @@ class PreparedGenerationInput:
     document_text: str
     question_images: dict[str, dict[str, str | list[str] | None]]
     whole_page_images: tuple[bytes, ...]
-    image_asset_ids: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
 def decode_upload_filename(value: str | None) -> str:
@@ -1424,10 +1431,7 @@ class ConfigSourceService:
             for question_id in known
         }
 
-        image_asset_ids: dict[str, dict[str, list[str]]] = {}
-
-        def append_image(question_id: str, asset_kind: str, encoded: str, asset_id: str) -> None:
-            image_asset_ids.setdefault(question_id, {}).setdefault(asset_kind, []).append(asset_id)
+        def append_image(question_id: str, asset_kind: str, encoded: str) -> None:
             target = question_images.setdefault(
                 question_id, {"question": None, "answer": None}
             )
@@ -1459,7 +1463,7 @@ class ConfigSourceService:
                 if decision is not None
                 else str(automatic["asset_kind"])
             )
-            append_image(target_question_id, target_kind, str(automatic["encoded"]), asset_id)
+            append_image(target_question_id, target_kind, str(automatic["encoded"]))
 
         current_metadata: _ConfigSourceMetadata | None = None
         if any(
@@ -1493,7 +1497,7 @@ class ConfigSourceService:
             _image_type(content)
             encoded = base64.b64encode(content).decode("ascii")
             assert decision.asset_kind is not None
-            append_image(str(decision.question_id), decision.asset_kind, encoded, candidate_id)
+            append_image(str(decision.question_id), decision.asset_kind, encoded)
 
         confirmed: list[dict[str, Any]] = []
         included_ids: set[str] = set()
@@ -1535,7 +1539,6 @@ class ConfigSourceService:
                 and any(images.get(kind) is not None for kind in ("question", "answer"))
             },
             whole_page_images=record.private_whole_page_images,
-            image_asset_ids=image_asset_ids,
         )
 
     def resolve_asset_decision_overrides(
@@ -3139,9 +3142,7 @@ def _public_questions_with_rich_content(
             )
             payload.update(
                 {
-                    "question_preview": _public_preview(_strip_leading_question_number(
-                        question.question_id.removeprefix("Q"), str(question_value),
-                    )),
+                    "question_preview": _public_preview(clean_stem_text(str(question_value))),
                     "answer_preview": _answer_summary(block),
                 }
             )
@@ -3197,13 +3198,7 @@ def _config_rich_content(
         answer_blocks: list[dict[str, Any]] = []
     else:
         question_blocks = _project_config_rich_blocks(
-            _strip_leading_question_number(
-                question_id.removeprefix("Q"),
-                block.get("question_html")
-                or block.get("question_text")
-                or block.get("text")
-                or ""
-            ),
+            block.get("question_html") or block.get("question_text") or block.get("text") or "",
             formula_index=formula_index,
             calculation_stem=True,
         )
@@ -3297,13 +3292,39 @@ def _append_config_asset_block(
     return result
 
 
+def _preview_text(text: str, *, summary: bool = False) -> str:
+    """Interpret source formatting only on the copy used for display."""
+    closed = {tag.lower() for tag in re.findall(r"</([pbi])\s*>", text, re.I)}
+
+    def replace(match: re.Match[str]) -> str:
+        if match["math"]:
+            return re.sub(r"[\r\n]+", " ", match[0])
+        tag = (match["tag"] or match["escaped"]).lower()
+        # An unpaired single letter between comparisons may be the variable in a<b>c.
+        if (tag not in closed and match[0].lower() in ("<p>", "<b>", "<i>")
+                and match.start() and text[match.start() - 1].isascii()
+                and text[match.start() - 1].isalnum()):
+            return match[0]
+        if summary and tag in ("sup", "sub"):
+            if match[0].startswith("</"):
+                return "}"
+            return "^{" if tag == "sup" else "_{"
+        if tag in ("p", "div") or match["escaped"]:
+            return "\n"
+        if tag in ("span", "b", "strong", "i", "em"):
+            return ""
+        return " " if summary else match[0]
+
+    return _PREVIEW_TOKEN.sub(replace, text)
+
+
 def _project_config_rich_blocks(
     value: Any,
     *,
     formula_index: Mapping[str, str] | None = None,
     calculation_stem: bool = False,
 ) -> list[dict[str, Any]]:
-    source = _IMAGE_PATH_MARKER.sub("", str(value or ""))
+    source = _preview_text(_IMAGE_PATH_MARKER.sub("", str(value or "")))
     if not source.strip():
         return []
     chunks: list[str] = []
@@ -3320,11 +3341,14 @@ def _project_config_rich_blocks(
     if not chunks and source.strip():
         chunks.append(source)
 
+    # Match the original Word paragraph before removing its printed prefix.
+    paragraphs = [{"text": chunk.strip(), "html": preview_html_for_text(formula_index, chunk.strip())}
+                  for chunk in chunks if chunk.strip()]
+    if calculation_stem:
+        paragraphs = clean_stem_blocks(paragraphs)
     result: list[dict[str, Any]] = []
-    for raw_chunk in chunks:
-        chunk = str(raw_chunk or "").strip()
-        if not chunk:
-            continue
+    for paragraph in paragraphs:
+        chunk = paragraph["text"]
         structured = _structured_config_rich_text(chunk)
         result.append(
             {
@@ -3332,7 +3356,7 @@ def _project_config_rich_blocks(
                 "text": chunk,
                 "segments": structured["segments"],
                 "rows": structured["rows"],
-                "html": preview_html_for_text(formula_index, chunk),
+                "html": paragraph["html"],
                 "asset_indexes": [],
                 "asset_urls": [],
             }
@@ -3496,9 +3520,7 @@ def _question_previews(
 
 def _public_preview(value: Any) -> str:
     text = _IMAGE_MARKER.sub(" ", str(value or ""))
-    text = _HTML_TAG.sub(" ", text)
-    text = html.unescape(text)
-    text = re.sub(r"<(b|strong|span|i|em|u)\b[^>]*>(.*?)</\1>", r"\2", text, flags=re.IGNORECASE | re.DOTALL)
+    text = _preview_text(html.unescape(text), summary=True)
     text = " ".join(text.split())
     return text[:PUBLIC_PREVIEW_CHARACTERS]
 

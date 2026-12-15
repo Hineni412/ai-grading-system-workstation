@@ -875,8 +875,9 @@ class PaperLatexLayout:
                 render_paragraph=lambda paragraph: run_segments(paragraph, {}, data_root=data_root),
             )
             if calculation_rows is not None:
-                return [("text", row, {"first": index == 0})
-                        for index, row in enumerate(calculation_rows)]
+                # The paired expressions share one TeX group and a pending
+                # box. A separate LayoutKeep per row would close it mid-pair.
+                return [("text", "".join(calculation_rows), {"first": True})]
         entries = []
         numbered = False
         for b in blocks:
@@ -901,7 +902,9 @@ class PaperLatexLayout:
                 continue
             el = ET.fromstring(xml)
             rels = b.get("image_relationships") or {}
-            if not numbered and tag(el) == "p":
+            # Stems were cleaned across all runs. Reading only the first run
+            # could mistake the first half of a split decimal for a number.
+            if self.mode == "answer" and not numbered and tag(el) == "p":
                 for node in el.findall(".//{" + W + "}t"):
                     if node.text and node.text.strip():
                         node.text = lr._LEADING_NUMBER.sub("", node.text, count=1)
@@ -967,7 +970,8 @@ class PaperLatexLayout:
             if text.strip():
                 first = not numbered
                 if first:
-                    text = lr._LEADING_NUMBER.sub("", text, count=1)
+                    if self.mode == "answer":
+                        text = lr._LEADING_NUMBER.sub("", text, count=1)
                     text = rf"\textbf{{{number}.}} " + text
                     numbered = True
                 if sum(visible.count(symbol) for symbol in '=+<>−') >= 2 and el.find('.//{' + lr._M + '}oMath') is None:

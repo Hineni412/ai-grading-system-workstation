@@ -11,7 +11,7 @@ from hashlib import blake2b
 from itertools import chain
 from pathlib import Path
 
-from integration.data_generation import source_file_write_state
+from integration.data_generation import read_live_row, source_file_write_state
 from question_bank.mastery.current import (
     CURRENT_MASTERY_PARAMETERS, CurrentMastery, CurrentMasteryCalculator, mastery_fit_basis, training_scope,
 )
@@ -20,9 +20,9 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 
 
 _VALUE_PREFIX = b"SMV1\0"
-_KEY_STEP_EVIDENCE = "key-step-evidence-v3:"
+_KEY_STEP_EVIDENCE = "key-step-evidence-v5:"
 # Bump when the published projections change. Fitting uses the model's formula version.
-_PUBLICATION_VERSION = "semester-mastery-v10"
+_PUBLICATION_VERSION = "semester-mastery-v12"
 _PAGE_PREFIX = b"SMP1\0"
 _SCOPE_FIELD = b'"scope_revision":'
 
@@ -102,7 +102,10 @@ def _key_step_responses(profile, key_step_data, *, header_only=False):
               "students": [{field: student[field] for field in fields}
                            for student in key_step_data["students"]],
               "score_profiles": profile["scope"].get("student_score_profiles") or {}}
-    rows = () if header_only else key_step_data["rows"].items()
+    traces = key_step_data.get("traces") or {}
+    rows = () if header_only else (
+        (sid, (key_step_data["rows"].get(sid, []), traces.get(sid, [])))
+        for sid in key_step_data["rows"].keys() | traces.keys())
     for student, value in chain((("", header),), rows):
         yield (_KEY_STEP_EVIDENCE + str(student), "key-step-evidence",
                pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
@@ -553,6 +556,10 @@ class SemesterMasteryStore:
         if reused_from is None:
             return source, None
         with self._read_transaction() as connection:
+            if not connection.execute(
+                    "SELECT 1 FROM semester_mastery_responses WHERE volume_id=? AND request_key=?",
+                    (volume_id, _KEY_STEP_EVIDENCE)).fetchone():
+                return source, None
             row = connection.execute(
                 "SELECT source_revision,natural_week,parameter_version,published_at,student_source,scope_revision "
                 "FROM semester_mastery_publications WHERE volume_id=?", (volume_id,)).fetchone()
@@ -671,13 +678,29 @@ class SemesterMasteryStore:
             selected = set(select_students(metadata))
             metadata["students"] = [student for student in metadata["students"]
                                     if str(student["student_id"]) in selected]
-            metadata["rows"] = {
+            packed = {
                 str(key)[len(_KEY_STEP_EVIDENCE):]: pickle.loads(stored_blob(blob))
                 for key, blob in connection.execute(
                     "SELECT request_key,content FROM semester_mastery_responses "
                     "WHERE volume_id=? AND request_key IN (SELECT value FROM json_each(?))",
                     (volume_id, json.dumps([_KEY_STEP_EVIDENCE + student for student in sorted(selected)])))}
+            metadata["rows"] = {key: value[0] for key, value in packed.items()}
+            metadata["traces"] = {key: value[1] for key, value in packed.items()}
             return metadata, stale
+
+    def read_display_response(self, volume_id, request_key):
+        """Keep the display body, its input versions and refresh state in one snapshot."""
+        row = read_live_row(self.db_path,
+            "SELECT p.source_revision,p.natural_week,p.parameter_version,p.published_at,"
+            "p.scope_revision,u.source_revision,r.content,r.validity "
+            "FROM semester_mastery_publications p JOIN semester_mastery_updates u USING(volume_id) "
+            "JOIN semester_mastery_responses r USING(volume_id) "
+            "WHERE p.volume_id=? AND r.request_key=?",
+            (volume_id, request_key))
+        if row is None:
+            return None
+        stale = not _matches_target(row, row[5], CURRENT_MASTERY_PARAMETERS.version)
+        return _response_body(row[6], row[4]), row[3], stale, row[7]
 
     def read_response(self, volume_id, request_key, revision, *, allow_stale=True, validity=None):
         """((content, validity), stale) like read/read_profile, or None."""

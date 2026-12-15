@@ -301,7 +301,7 @@ def get_student_key_step_repeats(
         )
     if saved is not None:
         detail = pickle.loads(saved[0])
-    else:
+    if saved is None or "trace" not in detail:
         db = service.db
         student = next((row for row in db.students.list_students() if row["id"] == student_id), None)
         if student is None:

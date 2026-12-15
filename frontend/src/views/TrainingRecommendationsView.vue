@@ -203,6 +203,10 @@ function changeStudents(ids: string[]) {
   selectedStudentIds.value = ids
 }
 function undoStudents() {
+  if (previousStudents.value && previousRange.value?.students === previousStudents.value) {
+    undoRange()
+    return
+  }
   if (previousStudents.value) selectedStudentIds.value = previousStudents.value
   previousStudents.value = null
 }
@@ -525,12 +529,33 @@ watch(() => training.diagnosis, (diagnosis) => {
   }
 }, { immediate: true })
 
-const previousRange = ref<{ keys: string[]; targets: string[] } | null>(null)
+const previousRange = ref<{ keys: string[]; targets: string[]; students?: string[] } | null>(null)
+function focusType({ key, sectionKey, studentIds }: { key: string; sectionKey: string; studentIds: string[] }) {
+  if (purpose.value === 'wrong_book' || !studentIds.length) return
+  if (selectedTargetKeys.value.length === 1 && selectedTargetKeys.value[0] === key
+    && selectedStudentIds.value.length === studentIds.length && studentIds.every(id => selectedStudentIds.value.includes(id))) return
+  previousStudents.value = [...selectedStudentIds.value]
+  previousRange.value = {
+    keys: [...selectedRangeKeys.value], targets: [...selectedTargetKeys.value], students: previousStudents.value,
+  }
+  adoptedGroup.value = null
+  groupEditor.value = null
+  selectedStudentIds.value = [...studentIds]
+  selectedRangeKeys.value = [sectionKey]
+  selectedTargetKeys.value = [key]
+  rangeInitialized.value = true
+  scopeMode.value = 'focused'
+}
+
 watch([() => curriculumScope.selectedVolumeId, () => training.diagnosis, trainingMode, purpose, teachingProgressChapterId], () => {
   previousRange.value = null
 })
 function undoRange() {
   if (!previousRange.value) return
+  if (previousRange.value.students && previousRange.value.students === previousStudents.value) {
+    selectedStudentIds.value = previousRange.value.students
+    previousStudents.value = null
+  }
   selectedRangeKeys.value = previousRange.value.keys
   selectedTargetKeys.value = previousRange.value.targets
   previousRange.value = null
@@ -699,18 +724,19 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
       </template>
       <template v-if="!draftOpen" #navigation><KnowledgeTrainingTabs /></template>
       <template v-if="draftOpen && draftWorkspace" #actions><StepProgress :steps="draftWorkspace.steps" :current="draftWorkspace.current" aria-label="草稿步骤" @select="paperDraft?.selectWorkspaceStep($event)" /></template>
+      <template #feedback>
+        <FeedbackBanner
+          v-if="referenceState === 'error' && trainingMode === 'paper'"
+          tone="error"
+          title="学生名单读取失败，已保留筛选条件。" action-label="重新读取名单" @action="loadStudents"
+        />
+        <FeedbackBanner v-if="training.errorMessage" tone="error" :title="training.errorMessage" action-label="重试诊断" @action="analyze" />
+        <FeedbackBanner v-if="groupMessage" tone="info" :title="groupMessage" />
+        <FeedbackBanner v-if="publicationPending && !training.errorMessage" tone="info"
+          :description="sourceReading ? '正在读取学情，当前显示上次结果。' : '当前显示上次结果。发布后会更新，也可以手动更新。'"
+          :action-label="sourceReading ? undefined : '更新学情'" @action="refreshTrainingData" />
+      </template>
     </PageHeader>
-
-    <FeedbackBanner
-      v-if="referenceState === 'error' && trainingMode === 'paper'"
-      tone="error"
-      title="学生名单读取失败，已保留筛选条件。" action-label="重新读取名单" @action="loadStudents"
-    />
-    <FeedbackBanner v-if="training.errorMessage" tone="error" :title="training.errorMessage" action-label="重试诊断" @action="analyze" />
-    <FeedbackBanner v-if="groupMessage" tone="info" :title="groupMessage" />
-    <FeedbackBanner v-if="publicationPending && !training.errorMessage" tone="info"
-      :description="sourceReading ? '正在读取学情，当前显示上次结果。' : '当前显示上次结果。发布后会更新，也可以手动更新。'"
-      :action-label="sourceReading ? undefined : '更新学情'" @action="refreshTrainingData" />
 
     <section v-if="trainingMode !== 'paper'" class="practice-workspace">
       <SemesterPrompt v-if="!curriculumScope.selectedVolumeId" />
@@ -745,6 +771,7 @@ onBeforeUnmount(() => { studentsController?.abort(); paperSourceController?.abor
             <KnowledgeRangeList v-if="training.diagnosis" :volume="curriculumScope.selectedVolume" :diagnosis="training.diagnosis"
               :student-ids="rangeBasisIds" :basis-selected="rangeBasisSelected" :purpose="purpose" :progress-id="learnedScope.progressId" :learned-keys="learnedScope.keys"
               :target-names="targetNames" :target-label="targetLabel" :range-keys="selectedRangeKeys" :can-undo="!!previousRange"
+              :locked-target-key="selectedTargetKeys.length === 1 ? selectedTargetKeys[0] : ''" @focus-type="focusType"
               @update:range-keys="setTrainingRanges" @clear-target="setTrainingRanges(selectedRangeKeys)" @undo="undoRange" />
             <StatePanel v-else-if="training.analysisState === 'error'" compact kind="error" title="训练范围暂时无法读取" retry-label="重试诊断" @retry="analyze" />
             <StatePanel v-else compact kind="loading" title="正在汇总学生与知识点…" />

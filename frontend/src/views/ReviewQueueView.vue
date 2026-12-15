@@ -414,18 +414,18 @@ const examPicker = inject(examPickerKey, ref(false))
           考试批改
         </AppButton>
       </template>
+      <template #feedback>
+        <FeedbackBanner
+          v-if="deepSaveRefresh?.state === 'failed' || hasRetainedContentError || batchRefreshRequired"
+          tone="warning"
+          :title="deepSaveRefresh?.state === 'failed' ? '此份评分已保存。页面暂时无法刷新。'
+            : batchRefreshRequired ? '本题评分已保存，重新加载后可继续编辑。' : '评分内容刷新失败'"
+          :description="reviewStore.errorMessage"
+          :action-label="reviewStore.itemLoadState === 'loading' ? undefined : '重新加载'"
+          @action="retry"
+        />
+      </template>
     </PageHeader>
-
-
-    <FeedbackBanner
-      v-if="deepSaveRefresh?.state === 'failed' || hasRetainedContentError || batchRefreshRequired"
-      tone="warning"
-      :title="deepSaveRefresh?.state === 'failed' ? '此份评分已保存。页面暂时无法刷新。'
-        : batchRefreshRequired ? '本题评分已保存，重新加载后可继续编辑。' : '评分内容刷新失败'"
-      :description="reviewStore.errorMessage"
-      :action-label="reviewStore.itemLoadState === 'loading' ? undefined : '重新加载'"
-      @action="retry"
-    />
 
     <StatePanel v-if="sessionStore.selectedSessionId === null && sessionStore.loadState === 'loading'" kind="loading" title="正在读取考试列表" />
     <StatePanel v-else-if="sessionStore.selectedSessionId === null && sessionStore.loadState === 'error'" kind="error"

@@ -22,7 +22,7 @@
 }
 
 
-.review-page > .feedback-banner, .review-page > .state-panel { margin: var(--page-inset-top) var(--page-inset-x) 0; }
+.review-page > .state-panel { margin: var(--page-inset-top) var(--page-inset-x) 0; }
 .review-page > .state-panel:last-child { margin-block-end: var(--page-inset-bottom); }
 .review-page:has(> .review-batch-workspace), .review-batch-workspace {
   display: flex;
@@ -123,7 +123,6 @@
 .review-step-cell > input { grid-column: 1; grid-row: 2; width: 56px; min-height: var(--control-height-small); padding: 0 6px; border: 1px solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-surface); text-align: center; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
 .review-step-cell > .review-step-record { grid-column: 1 / -1; }
 .review-field-error { margin: 0; font-size: var(--font-size-caption); color: var(--color-danger); }
-.review-batch-rubric-notice { margin: var(--space-2) var(--page-inset-x) 0; }
 .review-batch-actions { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-1) var(--page-inset-x); padding: var(--space-2) var(--page-inset-x); min-height: 4rem; border-top: var(--border-width) solid var(--color-border-default); background: var(--color-bg-surface); }
 .review-batch-actions > div:first-child { display: grid; gap: 1px; }
 .review-batch-confirm { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-2); grid-column: -2; }

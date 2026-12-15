@@ -1446,17 +1446,22 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
         f"question_{other_question_id}.json.gz"
     )
     other_sidecar_json.write_text('{"type":"doc"}', encoding="utf-8")
-    other_sidecar_gz.write_bytes(
-        gzip.compress(
-            (
-                f'{{"version":3,"question_id":{other_question_id},'
-                '"question_blocks":[{"text":"第二题富文本"}],"answer_blocks":[]}'
-            ).encode(),
-            mtime=0,
-        )
-    )
+    from docx import Document
+    original = Document()
+    saved_source = gzip.compress(json.dumps({
+        "version": 3, "question_id": other_question_id,
+        "question_blocks": [
+            {"text": line, "xml": original.add_paragraph(line)._p.xml}
+            for line in ("6. （2分）第二题富文本", "（1）", "（1）1.5 分钟", "（2）（4分）", "（2）投中一次得2分")
+        ],
+        "answer_blocks": [{"text": "1. （2分）评分说明"}],
+    }, ensure_ascii=False).encode(), mtime=0)
+    other_sidecar_gz.write_bytes(saved_source)
     gz_item = _reader.get_question(other_question_id)
-    assert gz_item["rich_content"]["question_blocks"][0]["text"] == "第二题富文本"
+    assert [block["text"] for block in gz_item["rich_content"]["question_blocks"]] == [
+        "第二题富文本", "（1）1.5 分钟", "（2）投中一次得2分"]
+    assert gz_item["rich_content"]["answer_blocks"][0]["text"] == "1. （2分）评分说明"
+    assert other_sidecar_gz.read_bytes() == saved_source
     publication_asset_path = rich_content_path.with_suffix(".png")
     publication_asset_path.write_bytes(b"published-asset")
     unshared_asset_path = writer.data_root / "question_bank" / "extracted_images" / publication_asset_path.name
@@ -1958,7 +1963,11 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
                 '</w:object>'
             ))
 
-        document.add_paragraph(f"1. {question_import_duplicates_QUESTION_TEXT}")
+        header = document.add_paragraph("1. ")
+        if inline:
+            header.add_run("（3.")
+            header.add_run("5 分）")
+        header.add_run(question_import_duplicates_QUESTION_TEXT)
         formula_paragraph = document.add_paragraph()
         add_formula(formula_paragraph, "102.56")
         formula_paragraph.add_run().add_picture(BytesIO(drawing.getvalue()))
@@ -2034,7 +2043,9 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
         new_id, root=question_import_duplicates_bank["data_root"] / "question_bank" / "rich_content",
     )
     assert len(rich["question_blocks"]) == 2
-    assert rich["question_blocks"][0]["text"] == "1. " + question_import_duplicates_QUESTION_TEXT
+    assert rich["source_points"] == 3.5
+    assert rich["question_blocks"][0]["text"] == question_import_duplicates_QUESTION_TEXT
+    assert parse_xml(rich["question_blocks"][0]["xml"]).text == question_import_duplicates_QUESTION_TEXT
     assert rich["question_blocks"][1]["text"].startswith("102.56[[IMAGE:")
     assert len(parse_xml(rich["question_blocks"][1]["xml"]).xpath('.//*[local-name()="blip"]')) == 1
     assert not parse_xml(rich["answer_blocks"][0]["xml"]).xpath('.//*[local-name()="blip"]')
@@ -2054,6 +2065,8 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
         revisions = question_revisions(conn, [source_id, new_id])
         original_rows = {row['id']: dict(row) for row in conn.execute(
             'SELECT * FROM questions WHERE id IN (?,?)', (source_id, new_id))}
+        assert original_rows[new_id]["question_text"].startswith(question_import_duplicates_QUESTION_TEXT)
+        assert "3.5 分" not in original_rows[new_id]["question_text"]
         attach_projection(conn, question_import_duplicates_bank['db'], question_import_duplicates_bank['data_root'])
         print_versions = dict(conn.execute('SELECT question_id,version FROM proj.question_print_version'))
         assert source_id in print_versions and new_id in print_versions
@@ -2107,6 +2120,8 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
         strip_answer_echo=True, prepared_questions=[question], prepared_metadata={new_id: metadata},
     )
     printed = [paragraph.text for paragraph in Document(handout).paragraphs]
+    assert "3.5 分" not in "\n".join(printed)
+    assert sum(line.count("1. ") for line in printed if question_import_duplicates_QUESTION_TEXT in line) == 1
     answers = '\n'.join(printed[printed.index('答案') + 1:])
     assert corrected_answer in answers
     assert question_import_duplicates_QUESTION_TEXT not in answers

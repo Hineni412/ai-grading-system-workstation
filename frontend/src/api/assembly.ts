@@ -124,6 +124,10 @@ export interface AssemblyAssistantRequest {
   teaching_progress_chapter_id?: string
   target_keys: string[] | null
   source_exam_item?: AssemblyExamItemRef | null
+  relative_difficulty?: '' | 'easier' | 'similar' | 'harder'
+  single_only?: boolean
+  shenzhen_only?: boolean
+  entrance_only?: boolean
   question_type: '' | '选择题' | '多选题' | '填空题' | '解答题'
   difficulty_min: number
   difficulty_max: number
@@ -140,6 +144,8 @@ export interface AssemblyExamQuestion {
   key: string; session_id: number; question_id: string; question_type: string; full_score: number
   class_rate: number | null; student_count: number; bank_question_id: number | null; difficulty: number | null
   attempted_loss_student_count?: number
+  avoidable_loss_count?: number
+  low_confidence_count?: number
   class_rates: Array<{ class_id: string; student_count: number; class_rate: number | null }>
   cause_category_counts: Array<{ category: string; count: number }> | null
   cause_unclassified_count: number
@@ -155,7 +161,14 @@ export interface AssemblyExam {
   session_id: number; title: string; date: string; class_ids: string[]; student_count: number
   average_score: number; questions: AssemblyExamQuestion[]
 }
-export interface AssemblyExamResult { student_count: number; exams: AssemblyExam[]; target_kind?: 'skill' | 'type' | 'knowledge' | 'mixed' }
+export interface AssemblyExamResult {
+  student_count: number
+  exams: AssemblyExam[]
+  target_kind?: 'skill' | 'type' | 'knowledge' | 'mixed'
+  weaknesses?: AssemblyWeakness[]
+  default_loss_counts?: Record<string, AssemblyLossCounts>
+  default_target_metrics?: Record<string, AssemblyTargetMetrics>
+}
 export interface AssemblyExamBatch extends AssemblyExamResult {
   publication?: string | null
   class_views?: Record<string, AssemblyExamResult>
@@ -183,6 +196,8 @@ function isExamQuestion(v: unknown): v is AssemblyExamQuestion {
     && typeof v.question_type === 'string' && typeof v.question_text === 'string' && typeof v.full_score === 'number' && v.full_score > 0
     && isRate(v.class_rate) && isCount(v.student_count) && (v.bank_question_id === null || isPositiveInteger(v.bank_question_id))
     && (v.attempted_loss_student_count === undefined || (isCount(v.attempted_loss_student_count) && v.attempted_loss_student_count <= v.student_count))
+    && (v.avoidable_loss_count === undefined || (isCount(v.avoidable_loss_count) && v.avoidable_loss_count <= v.student_count))
+    && (v.low_confidence_count === undefined || (isCount(v.low_confidence_count) && v.low_confidence_count <= v.student_count))
     && (v.difficulty === null || (typeof v.difficulty === 'number' && v.difficulty >= 1 && v.difficulty <= 10))
     && isStrings(v.skill_keys) && Array.isArray(v.skills) && v.skills.every(s => isRecord(s) && typeof s.key === 'string' && typeof s.label === 'string' && typeof s.in_volume === 'boolean')
     && Array.isArray(v.class_rates) && v.class_rates.every(c => isRecord(c) && typeof c.class_id === 'string' && isCount(c.student_count) && isRate(c.class_rate))
@@ -192,6 +207,10 @@ function isExamQuestion(v: unknown): v is AssemblyExamQuestion {
 }
 function isAssemblyExamResult(value: unknown): value is AssemblyExamResult {
   return isRecord(value) && isCount(value.student_count) && Array.isArray(value.exams)
+    && (value.weaknesses === undefined || isWeaknessList(value.weaknesses))
+    && (value.default_loss_counts === undefined || (isRecord(value.default_loss_counts)
+      && Object.values(value.default_loss_counts).every(isLossCounts)))
+    && (value.default_target_metrics === undefined || isTargetMetrics(value.default_target_metrics))
     && (value.target_kind === undefined || ['skill', 'type', 'knowledge', 'mixed'].includes(String(value.target_kind)))
     && value.exams.every(e => isRecord(e) && isPositiveInteger(e.session_id) && typeof e.title === 'string' && typeof e.date === 'string'
       && isStrings(e.class_ids) && isCount(e.student_count) && typeof e.average_score === 'number' && Number.isFinite(e.average_score)
@@ -222,6 +241,11 @@ export interface AssemblyWeakness {
   mastery: number | null
   weak_student_count: number
   weak_tier_student_count?: number
+  priority_weak?: number | null
+  priority_unsteady?: number | null
+  reference_difficulty?: number | null
+  exam_session_count?: number | null
+  mean_mastery?: number | null
   tier?: 'stable' | 'unsteady' | 'weak' | 'insufficient'
   evidence_student_count: number
   exam_score_rate: number | null
@@ -230,10 +254,43 @@ export interface AssemblyWeakness {
   target_difficulty?: number | null
 }
 
+export interface AssemblyCandidate {
+  question_id: number
+  target_keys: string[]
+  practice_kind?: 'focus' | 'foundation'
+  selection_kind?: 'direct' | 'task_matched' | 'supplement' | null
+  match_level?: number | null
+  match_label?: string
+  difficulty?: number | null
+  difficulty_band?: 'suitable' | 'lower' | 'higher' | 'unknown'
+  similar_question_ids?: number[]
+  direct_target_keys?: string[]
+  suitable_student_count?: number
+  core_count?: number
+  buffer_count?: number
+  extended_count?: number
+  remediation_student_count?: number
+  consolidation_student_count?: number
+  new_practice_student_count?: number
+  uncertain_student_count?: number
+  difficulty_basis?: string
+  task_labels?: string[]
+  match_tier?: 1 | 2 | 3 | null
+  match_reason?: string
+  recent_student_count?: number
+  coverage_by_tier?: Record<string, number>
+  differentiated?: boolean
+  shenzhen?: boolean
+  entrance?: boolean
+  teacher_checked?: boolean
+  exam_frequency?: number | null
+}
+
 export interface AssemblyAssistantResult {
   selection_summary?: {
     scope_candidate_count: number; reference_reserved_count: number; student_fit_count: number
     form_and_level_count: number; similar_folded_count: number; preferred_count: number
+    gap_breakdown?: Record<string, number>
   }
   student_count: number
   evidence_student_count: number
@@ -247,8 +304,17 @@ export interface AssemblyAssistantResult {
     | { kind: 'question'; fallback_reason?: null }
     | { kind: 'target_reference'; fallback_reason?: 'no_matching_candidate' | null }
   )) | null
-  candidates: Array<{ question_id: number; target_keys: string[]; practice_kind?: 'focus' | 'foundation'; selection_kind?: 'direct' | 'task_matched' | 'supplement' | null; match_level?: number | null; match_label?: string; difficulty?: number | null; difficulty_band?: 'suitable' | 'lower' | 'higher' | 'unknown'; similar_question_ids?: number[]; direct_target_keys?: string[]; suitable_student_count?: number; remediation_student_count?: number; consolidation_student_count?: number; new_practice_student_count?: number; uncertain_student_count?: number; difficulty_basis?: string; task_labels?: string[] }>
+  candidates: AssemblyCandidate[]
+  variants?: AssemblyCandidate[]
   target_kind?: 'skill' | 'type' | 'knowledge' | 'mixed'
+}
+
+function isWeaknessList(value: unknown): value is AssemblyWeakness[] {
+  return Array.isArray(value) && value.every(item => isRecord(item)
+    && typeof item.knowledge_key === 'string' && typeof item.knowledge_point === 'string'
+    && isRate(item.mastery) && isRate(item.exam_score_rate)
+    && isCount(item.weak_student_count) && isCount(item.evidence_student_count) && isCount(item.evidence_count)
+    && (item.candidate_count === null || isCount(item.candidate_count)))
 }
 
 export function decodeAssemblyAssistant(value: unknown): AssemblyAssistantResult {
@@ -259,14 +325,18 @@ export function decodeAssemblyAssistant(value: unknown): AssemblyAssistantResult
   const source = isRecord(value) ? value.source_match : undefined
   if (!isRecord(value) || !count(value.student_count) || !count(value.evidence_student_count) || !count(value.exam_student_count)
     || !rate(value.exam_score_rate) || !count(value.exam_count) || !count(value.candidate_total)
-    || !strings(value.selected_target_keys) || !Array.isArray(value.weaknesses)
-    || !value.weaknesses.every(item => isRecord(item)
-      && typeof item.knowledge_key === 'string' && typeof item.knowledge_point === 'string'
-      && (item.mastery === null || typeof item.mastery === 'number') && rate(item.mastery) && rate(item.exam_score_rate)
-      && count(item.weak_student_count) && count(item.evidence_student_count) && count(item.evidence_count)
-      && (item.candidate_count === null || count(item.candidate_count)))
+    || !strings(value.selected_target_keys) || !isWeaknessList(value.weaknesses)
     || !Array.isArray(value.candidates)
-    || !value.candidates.every(item => isRecord(item) && isPositiveInteger(item.question_id) && strings(item.target_keys)
+    || (value.variants !== undefined && !Array.isArray(value.variants))
+    || ![...value.candidates, ...(value.variants ?? [])].every(item =>
+      isRecord(item) && isPositiveInteger(item.question_id) && strings(item.target_keys)
+      && (item.match_tier == null || item.match_tier === 1 || item.match_tier === 2 || item.match_tier === 3)
+      && (item.match_reason === undefined || typeof item.match_reason === 'string')
+      && (item.exam_frequency === undefined || rate(item.exam_frequency))
+      && ['differentiated', 'shenzhen', 'entrance', 'teacher_checked'].every(k => item[k] === undefined || typeof item[k] === 'boolean')
+      && (item.recent_student_count === undefined || count(item.recent_student_count))
+      && ['core_count', 'buffer_count', 'extended_count'].every(k => item[k] === undefined || count(item[k]))
+      && (item.coverage_by_tier === undefined || (isRecord(item.coverage_by_tier) && Object.values(item.coverage_by_tier).every(count)))
       && (item.practice_kind === undefined || item.practice_kind === 'focus' || item.practice_kind === 'foundation')
       && (item.difficulty_band === undefined || item.difficulty_band === 'suitable'
         || item.difficulty_band === 'lower' || item.difficulty_band === 'higher' || item.difficulty_band === 'unknown')
@@ -278,7 +348,9 @@ export function decodeAssemblyAssistant(value: unknown): AssemblyAssistantResult
       || (source.kind !== 'question' && source.kind !== 'target_reference')
       || (source.fallback_reason != null && !(source.kind === 'target_reference' && source.fallback_reason === 'no_matching_candidate'))
       || (source.difficulty !== null && !(typeof source.difficulty === 'number' && source.difficulty >= 1 && source.difficulty <= 10))))
-    || (summary !== undefined && (!isRecord(summary) || ['scope_candidate_count', 'reference_reserved_count',
+    || (summary !== undefined && (!isRecord(summary)
+      || (summary.gap_breakdown !== undefined && (!isRecord(summary.gap_breakdown) || !Object.values(summary.gap_breakdown).every(count)))
+      || ['scope_candidate_count', 'reference_reserved_count',
       'student_fit_count', 'form_and_level_count', 'similar_folded_count', 'preferred_count'].some(key => !count(summary[key]))))) {
     throw new Error('Invalid class assembly candidates')
   }
@@ -542,9 +614,56 @@ function publicDraftPayload(draft: AssemblyDraft) {
   return payload
 }
 
-export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & { question_ids: number[]; rules: PaperRules; score_rate_range: AssemblyScoreRange; sort: 'attempted_loss' }, signal?: AbortSignal): Promise<{ question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> }> {
+export type AssemblyDraftMode = 'consolidate' | 'reduce_loss' | 'stretch'
+export interface AssemblyLossCounts {
+  attempted_loss_student_count: number
+  avoidable_loss_count: number
+}
+export interface AssemblyTargetMetrics extends AssemblyLossCounts {
+  max_fit_count: number
+}
+function isLossCounts(value: unknown): value is AssemblyLossCounts {
+  return isRecord(value) && isCount(value.attempted_loss_student_count) && isCount(value.avoidable_loss_count)
+}
+function isTargetMetrics(value: unknown): value is Record<string, AssemblyTargetMetrics> {
+  return isRecord(value) && Object.values(value).every(m => isRecord(m)
+    && isLossCounts(m) && isCount(m.max_fit_count))
+}
+export interface AssemblyDraftCoverage {
+  covered_count: number
+  avoidable_loss_count: number
+  step_count: number
+  core_count: number
+  buffer_count: number
+}
+export interface AssemblyQuickResult {
+  question_ids: number[]
+  additions: Array<{ question_id: number; source: AssemblyExamQuestion; marginal_count?: number }>
+  skipped: Record<string, number>
+  target_metrics?: Record<string, AssemblyTargetMetrics>
+  draft_limit?: number
+  coverage?: AssemblyDraftCoverage
+}
+export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & {
+  question_ids: number[]; rules: PaperRules; score_rate_range: AssemblyScoreRange
+  roster_class_ids?: string[]
+  sort: 'attempted_loss' | 'weak' | 'rate' | 'priority'; ordered_target_keys?: string[]
+  mode?: AssemblyDraftMode; use_global_limit?: boolean; coverage_only?: boolean
+}, signal?: AbortSignal): Promise<AssemblyQuickResult> {
   return apiClient.request('/api/question-assembly/assistant/quick-draft', { method: 'POST', readOnly: true, body, signal, timeoutMs: 120_000,
-    decode: value => { if (!isRecord(value) || !Array.isArray(value.additions) || !value.additions.every(a=>isRecord(a)&&isPositiveInteger(a.question_id)&&isExamQuestion(a.source)) || !isQuestionIdList(value.question_ids) || !isRecord(value.skipped) || !Object.values(value.skipped).every(isCount)) throw new Error('Invalid quick draft'); return value as unknown as { question_ids: number[]; additions: Array<{ question_id: number; source: AssemblyExamQuestion }>; skipped: Record<string, number> } },
+    decode: value => {
+      if (!isRecord(value) || !Array.isArray(value.additions)
+        || !value.additions.every(a => isRecord(a) && isPositiveInteger(a.question_id) && isExamQuestion(a.source)
+          && (a.marginal_count === undefined || isCount(a.marginal_count)))
+        || !isQuestionIdList(value.question_ids) || !isRecord(value.skipped) || !Object.values(value.skipped).every(isCount)
+        || (value.target_metrics !== undefined && !isTargetMetrics(value.target_metrics))
+        || (value.coverage !== undefined && (!isRecord(value.coverage)
+          || !isCount(value.coverage.covered_count) || !isCount(value.coverage.avoidable_loss_count)
+          || !isCount(value.coverage.step_count) || !isCount(value.coverage.core_count) || !isCount(value.coverage.buffer_count)))) {
+        throw new Error('Invalid quick draft')
+      }
+      return value as unknown as AssemblyQuickResult
+    },
   })
 }
 

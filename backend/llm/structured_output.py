@@ -44,17 +44,24 @@ def response_validator(options: Mapping[str, Any]):
     _check_closed_objects(schema)
     if fmt["name"] in {"solution_grading", "assistant_scan_grading"}:
         # 发给模型的契约仍要求文本。评分落库前独立清洗可选标签，类型异常也不能吞掉有效成绩。
-        schema = _allow_untrusted_mechanism(schema)
+        schema = _allow_untrusted_diagnostics(schema)
     return fastjsonschema.compile(schema, use_default=False)
 
 
-def _allow_untrusted_mechanism(schema):
+def _allow_untrusted_diagnostics(schema):
     if isinstance(schema, list):
-        return [_allow_untrusted_mechanism(child) for child in schema]
+        return [_allow_untrusted_diagnostics(child) for child in schema]
     if not isinstance(schema, dict):
         return schema
-    return {key: {} if key == "mechanism" else _allow_untrusted_mechanism(value)
-            for key, value in schema.items()}
+    checked = {key: {} if key == "mechanism" else _allow_untrusted_diagnostics(value)
+               for key, value in schema.items()}
+    fields = checked.get("properties", {})
+    if {"mechanism", "achievement", "step_id", "score_awarded"} <= fields.keys():
+        # 只有步骤的辅助诊断允许缺失或格式异常，分数和证据仍按原契约校验。
+        if "ops" in fields:
+            fields["ops"] = {}
+        checked["required"] = [k for k in checked["required"] if k not in {"ops", "mechanism"}]
+    return checked
 
 
 def _check_closed_objects(node: dict) -> None:

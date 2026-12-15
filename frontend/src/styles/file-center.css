@@ -9,14 +9,6 @@
   width: 100%;
 }
 
-.file-section__heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-
 .file-section h2,
 .file-section h3 {
   margin: 0;
@@ -311,7 +303,8 @@
 .file-center__error,
 .file-center__warning {
   margin: 0;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--font-size-dense);
   border-radius: var(--radius-control);
 }
 
@@ -337,11 +330,6 @@
 @media (max-width: 900px) {
   .file-center {
     padding: var(--space-4);
-  }
-
-  .file-section__heading {
-    align-items: flex-start;
-    flex-direction: column;
   }
 
   .excel-settings-preview,

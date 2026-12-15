@@ -41,11 +41,7 @@ from question_bank.document_pipeline import (
 )
 from question_bank.document_pipeline.contracts import math_expression_from_payload
 from question_bank.document_pipeline.word_renderer import reflow_word_calculation
-from question_bank.services.rich_content_service import (
-    strip_leading_question_number,
-    strip_question_source_score,
-    strip_question_source_score_blocks,
-)
+from question_bank.services.stem_printing import clean_stem_blocks, clean_stem_text
 
 LAYOUT_VERSION = "personalized-paper-school-a4-v4"
 PAGE_IDENTITY_VERSION = "P4P2"
@@ -279,14 +275,7 @@ def render_review_docx(
         question_text = str(context.get("question_text") or "")
         rich_result = renderer.add_rich_blocks(
             document,
-            strip_question_source_score_blocks(
-                strip_leading_question_number(
-                    snapshot_records(question.get("rich_question_blocks")),
-                    str(context.get("question_number") or ""),
-                ),
-                question_number=str(context.get("question_number") or ""),
-            ),
-            strip_leading_number=True,
+            clean_stem_blocks(snapshot_records(question.get("rich_question_blocks"))),
             inline_prefix=inline_prefix,
             compact_standalone_images_with_text=(
                 answer_space_lines(question_type, question_text) == 0
@@ -329,15 +318,7 @@ def render_review_docx(
                 asdict(fallback)
                 for fallback in renderer.add_to_paragraph(
                     body,
-                    strip_question_source_score(
-                        str(
-                            strip_leading_question_number(
-                                [{"text": str(context.get("question_text") or "")}],
-                                str(context.get("question_number") or ""),
-                            )[0].get("text")
-                        ),
-                        question_number=str(context.get("question_number") or ""),
-                    ),
+                    clean_stem_text(question_text),
                     question_id=str(
                         question.get("question_id")
                         or item.get("question_id")
@@ -680,28 +661,11 @@ def inspect_docx(
     question_texts = []
     for question in question_snapshots:
         context = _mapping(question.get("tagging_context"))
-        rich_text = rich_block_text(
-            strip_question_source_score_blocks(
-                strip_leading_question_number(
-                    snapshot_records(question.get("rich_question_blocks")),
-                    str(context.get("question_number") or ""),
-                ),
-                question_number=str(context.get("question_number") or ""),
-            ),
-            strip_leading_number=True,
-        )
+        rich_text = rich_block_text(clean_stem_blocks(snapshot_records(question.get("rich_question_blocks"))))
         question_texts.append(
             rich_text
             if rich_text is not None
-            else strip_question_source_score(
-                str(
-                    strip_leading_question_number(
-                        [{"text": str(context.get("question_text") or "")}],
-                        str(context.get("question_number") or ""),
-                    )[0].get("text")
-                ),
-                question_number=str(context.get("question_number") or ""),
-            )
+            else clean_stem_text(str(context.get("question_text") or ""))
         )
     _assert_ordered_text(normalized, question_texts)
 

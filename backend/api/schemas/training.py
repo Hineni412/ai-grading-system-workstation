@@ -976,6 +976,7 @@ class KeyStepTypeChains(_TrainingModel):
 
 
 class TrainingKeyStepTypeStatsResponse(_TrainingModel):
+    trace: dict = Field(default_factory=dict)
     types: dict[str, list[KeyStepTypeStat]] = Field(default_factory=dict)
     chains: dict[str, KeyStepTypeChains] = Field(default_factory=dict)
     student_stuck_counts: dict[str, int] = Field(default_factory=dict)

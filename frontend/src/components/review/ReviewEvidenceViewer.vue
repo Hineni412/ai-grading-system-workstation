@@ -20,6 +20,7 @@ import {
   type ViewerPoint,
 } from '../../composables/use-evidence-viewer'
 import PaperMarksLayer from '../results-center/PaperMarksLayer.vue'
+import StepNotes from '../results-center/StepNotes.vue'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
 import {
   answerMarksFor,
@@ -43,7 +44,6 @@ const props = withDefaults(defineProps<{
   nextItem: ReviewItemLike | null
   source: EvidenceSource
   expandable?: boolean
-  hideCropOutline?: boolean
   marksVersion?: number
   annotations?: { steps: StepMark[]; cropLayout: CropLayoutSegment[] | null }
   wasdShortcuts?: boolean
@@ -111,7 +111,7 @@ const stepMarks = computed<StepMark[]>(() => {
     teacherStepsFor(item) ?? draftStepsToScoreMap(draft?.stepScores ?? []),
   )
 })
-const unlocatedSteps = computed(() => stepMarks.value.filter(mark => !mark.box && mark.tone !== 'success'))
+const issues = computed(() => stepMarks.value.filter(mark => mark.tone !== 'success'))
 const cropStepMarks = computed<StepMark[]>(() => {
   const layout = props.annotations ? props.annotations.cropLayout : stepCropLayout.value
   if (!layout?.length) return []
@@ -146,12 +146,8 @@ function onStepSelect(key: string): void {
 const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => {
   const item = reviewItem.value
   const media = item.media
-  const annotated = props.annotations ? cropStepMarks.value.length > 0
-    : media.crop_layout_url && (hasStepMarks(item) || hasAnswerLocation(item, stepRubric.value))
   return {
-    crop: props.hideCropOutline || annotated
-      ? cropUrlWithoutOutline(media.crop_url)
-      : media.crop_url,
+    crop: cropUrlWithoutOutline(media.crop_url),
     original_front: media.original_front_url,
     original_back: media.original_back_url,
   }
@@ -428,7 +424,7 @@ onBeforeUnmount(() => {
         @click="emit('expand')"
       />
       <button
-        v-if="isOriginalSource || cropStepMarks.length"
+        v-if="isOriginalSource || issues.length || answerMarks.some(mark => mark.tone === 'danger' || mark.tone === 'warning')"
         type="button"
         :aria-pressed="marksVisible"
         :aria-keyshortcuts="wasdShortcuts ? 'M' : undefined"
@@ -485,10 +481,9 @@ onBeforeUnmount(() => {
           </Transition>
           <Transition name="fx-disclosure-popover">
             <StepMarksLayer
-              v-if="marksVisible && viewer.loadState.value === 'ready' && (pageStepMarks.length || answerMarks.length || unlocatedSteps.length)"
+              v-if="marksVisible && viewer.loadState.value === 'ready' && (pageStepMarks.length || answerMarks.length)"
               :marks="pageStepMarks"
               :answers="answerMarks"
-              :unlocated="unlocatedSteps"
               :active-key="stepActiveKey"
               :interactive="!annotations"
               @hover="onStepHover"
@@ -515,10 +510,9 @@ onBeforeUnmount(() => {
         >
         <Transition name="fx-disclosure-popover">
           <StepMarksLayer
-            v-if="marksVisible && viewer.loadState.value === 'ready' && (cropStepMarks.length || answerMarks.length || unlocatedSteps.length)"
+            v-if="marksVisible && viewer.loadState.value === 'ready' && (cropStepMarks.length || answerMarks.length)"
             :marks="cropStepMarks"
             :answers="answerMarks"
-            :unlocated="unlocatedSteps"
             :active-key="stepActiveKey"
             :interactive="!annotations"
             @hover="onStepHover"
@@ -536,9 +530,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <StepNotes v-if="marksVisible && issues.length" class="viewer-notes" :marks="issues" />
   </section>
 </template>
 
 <style scoped>
+.viewer-notes {
+  grid-row: 3;
+  max-height: 24vh;
+  overflow: auto;
+  background: var(--card);
+  padding: var(--space-2) var(--space-3);
+}
+
 .review-evidence-cleared { display: grid; place-items: center; min-height: 260px; margin: 0; padding: 20px; color: var(--color-text-muted); background: var(--color-bg-subtle); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-panel); text-align: center; }
 </style>

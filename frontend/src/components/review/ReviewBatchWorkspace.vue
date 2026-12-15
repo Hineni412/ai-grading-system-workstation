@@ -336,10 +336,9 @@ watch([() => props.sessionId, () => props.selectedQuestionId], readRubric, { imm
         </AppButton>
         <ReviewShortcutGuide mode="batch" />
       </div>
+      <FeedbackBanner v-if="rubricState === 'error'" tone="warning"
+        description="评分标准暂时无法读取，仍可查看和编辑当前分数。" action-label="重试" @action="readRubric" />
     </div>
-
-    <FeedbackBanner v-if="rubricState === 'error'" tone="warning" class="review-batch-rubric-notice"
-      description="评分标准暂时无法读取，仍可查看和编辑当前分数。" action-label="重试" @action="readRubric" />
     <div ref="scroller" class="review-batch-body">
     <div v-content-change="page" class="review-batch-grid-wrap">
     <StatePanel

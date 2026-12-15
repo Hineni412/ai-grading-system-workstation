@@ -97,6 +97,13 @@ def mechanism_index(data: Any, *, history=None, question_ids=None) -> dict:
     return out
 
 
+def confirmed_steps(record, rows):
+    """只保留已按当前分数校验过且无需复核的步骤。"""
+    pending = {(s.get("part_id"), s.get("step_id")) for s in record.scoring_steps + record.failed_steps
+               if s.get("achievement") == "uncertain"}
+    return [row for row in rows if (row.get("part_id"), row.get("step_id")) not in pending]
+
+
 def spectrum(rows) -> list[dict]:
     counts = Counter(MECHANISMS[row["pattern"]][1] for row in rows if row.get("pattern") in MECHANISMS)
     total = sum(counts[d] for d in DIMENSIONS)

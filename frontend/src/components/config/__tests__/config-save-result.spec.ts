@@ -120,8 +120,25 @@ describe('ConfigSaveResult', () => {
     const duplicate = system.replace(/=/g, '＝')
     initial.rows[0]!.accepted_answers = [system, duplicate, initial.rows[0]!.standard_answer!]
     const mounted = await mountView({ saver, loader, initialEditor: initial })
-    mounted.workspace.updateEditor({ row_id: 'row-q12-p1-s1', score: 101 })
+    const score = mounted.host.querySelector<HTMLInputElement>('.rubric-unit-card__score')!
+    expect(score.type).toBe('text')
+    expect(score.inputMode).toBe('decimal')
+    score.focus()
+    expect(score.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }))).toBe(true)
+    expect(mounted.workspace.editorEdits).toEqual([])
+    score.value = '10x'
+    score.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
+    expect(score.getAttribute('aria-invalid')).toBe('true')
+    expect(mounted.workspace.effectiveTotalScore).toBe(100)
+    score.value = '100.5'
+    score.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(mounted.workspace.effectiveTotalScore).toBe(100.5)
+    score.value = '101'
+    score.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(mounted.workspace.effectiveQuestionScores.get('Q12')).toBe(101)
     mounted.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.click()
     await settle()
     mounted.host.querySelector<HTMLButtonElement>('button[name="重新加载最新版本"]')!.click()

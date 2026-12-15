@@ -50,7 +50,13 @@ export function filterSpotCheck<T extends ScoreItem>(items: T[], questionId: str
 }
 
 interface Adjustment { from: number; to: number; count: number }
-interface SpotCheck { questionId: string; scope: SpotCheckScope; reason: string }
+export interface SpotCheck {
+  questionId: string
+  scope: SpotCheckScope
+  reason: string
+  sampleCount: number
+  change?: Adjustment
+}
 
 export function reviewSpotChecks(questions: ReviewQuestionSummary[], students: ResultsCenterStudent[]): SpotCheck[] {
   const byQuestion = new Map(questions.map(question => [question.question_id, {
@@ -77,23 +83,29 @@ export function reviewSpotChecks(questions: ReviewQuestionSummary[], students: R
     }
   }
 
-  const repeated: (SpotCheck & { count: number })[] = []
+  const repeated: (SpotCheck & { change: Adjustment })[] = []
   let fallback: SpotCheck | null = null
   let bestBandCount = 0
   for (const [questionId, { available, bands, changes }] of byQuestion) {
     if (bands.size > bestBandCount) {
       bestBandCount = bands.size
       const labels = bandLabels.filter(band => bands.has(band)).join('、')
-      fallback = { questionId, scope: 'score-bands', reason: `按分档抽看 · ${labels}${bands.size > 1 ? '各' : ''} 1 份` }
+      fallback = {
+        questionId, scope: 'score-bands', sampleCount: bands.size,
+        reason: `按分档抽看 · ${labels}${bands.size > 1 ? '各' : ''} 1 份`,
+      }
     }
     const change = [...changes.values()]
       .filter(entry => entry.count >= 2 && available.has(entry.from))
       .sort((a, b) => b.count - a.count || a.from - b.from || a.to - b.to)[0]
-    if (change) repeated.push({
-      questionId, scope: `ai-score-${change.from}`, count: change.count,
-      reason: `${change.count} 份从 ${change.from} 分改为 ${change.to} 分，另有 ${available.get(change.from)} 份 AI 给 ${change.from} 分`,
-    })
+    if (change) {
+      const sampleCount = available.get(change.from)!
+      repeated.push({
+        questionId, scope: `ai-score-${change.from}`, change, sampleCount,
+        reason: `${change.count} 份从 ${change.from} 分改为 ${change.to} 分，另有 ${sampleCount} 份 AI 给 ${change.from} 分，教师尚未确认。`,
+      })
+    }
   }
-  if (repeated.length) return repeated.sort((a, b) => b.count - a.count).slice(0, 3)
+  if (repeated.length) return repeated.sort((a, b) => b.change.count - a.change.count).slice(0, 3)
   return fallback ? [fallback] : []
 }

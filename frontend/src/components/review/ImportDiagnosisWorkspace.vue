@@ -225,11 +225,11 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
       <h2>作答诊断复核</h2>
       <TCheckbox v-model="onlyPending" :disabled="busy || savedAwaitingReload">只看待处理</TCheckbox>
       <AppButton variant="secondary" :disabled="busy" @click="run(load)">刷新结果</AppButton>
+      <FeedbackBanner v-if="error && data.total" tone="error" :description="error" />
+      <FeedbackBanner v-if="notice" tone="info" :description="notice" dismissible @dismiss="notice = ''" />
       <RouterLink :to="`/sessions/${sessionId}/import`">查看或校正答题卡</RouterLink>
     </div>
     <p>填空按题或题组合计核对，解答题只核对判定点。确认诊断保留原成绩，不发送模型请求。</p>
-    <FeedbackBanner v-if="error && data.total" tone="error" :description="error" />
-    <FeedbackBanner v-if="notice" tone="info" :description="notice" dismissible @dismiss="notice = ''" />
     <StatePanel v-if="busy && !data.total" kind="loading" title="正在读取作答诊断" />
     <StatePanel v-else-if="error && !data.total" kind="error" title="作答诊断读取失败" :description="error"
       retry-label="重新加载" @retry="run(load)" />
@@ -310,7 +310,6 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
 <style scoped>
 .import-diagnosis { margin: var(--page-inset-top) var(--page-inset-x) var(--page-inset-bottom); overflow-wrap: anywhere; }
 .import-diagnosis > p { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-dense); }
-.import-diagnosis > .feedback-banner { margin-top: var(--space-2); }
 .diagnosis-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin-block: var(--space-2); }
 .diagnosis-toolbar h2, .diagnosis-content h3 { margin: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
 .diagnosis-toolbar a { margin-inline-start: auto; color: var(--color-accent); }

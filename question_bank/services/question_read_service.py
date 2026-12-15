@@ -48,11 +48,7 @@ from question_bank.services.question_revision import (
     question_revision,
     question_revisions,
 )
-from question_bank.services.rich_content_service import (
-    clean_question_blocks,
-    strip_question_source_score,
-    strip_question_source_score_blocks,
-)
+from question_bank.services.stem_printing import clean_stem_blocks, clean_stem_text, printed_stem_points
 from question_bank.services.similar_question_ranker import rank_stored
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_chapter_exam_scope_values,
@@ -2654,7 +2650,6 @@ class QuestionBankReadService:
 
     def entrance_profile(self, curriculum_volume_id: str) -> dict:
         """中考考情 report: used reference set, structure, positions, types."""
-        import re
         from collections import defaultdict
         from question_bank.services.exam_reference import YEAR_DECAY, build_tier_data
         from question_bank.services.question_projection import attach_projection
@@ -2701,8 +2696,11 @@ class QuestionBankReadService:
 
         def points_of(qid) -> float | None:
             text = str((refs.rows.get(qid) or {}).get("question_text") or "")
-            hit = re.match(r"^\s*（\s*(\d+(?:\.\d+)?)\s*分\s*）", text)
-            return float(hit.group(1)) if hit else None
+            legacy_points = printed_stem_points(text)
+            if legacy_points is not None:
+                return legacy_points
+            saved = (self._load_rich_content(qid) or {}).get("source_points")
+            return float(saved) if isinstance(saved, (int, float)) else None
 
         def type_of(qid):
             key = str(snapshot["primary_types"].get(qid) or "")
@@ -3395,7 +3393,7 @@ class QuestionBankReadService:
                 )
                 item.update(
                     {
-                        "question_text": raw_question_text,
+                        "question_text": clean_stem_text(raw_question_text),
                         "answer_text": raw_answer_text,
                         "source_file": row["_source_file"],
                         "page_range": row["page_range"],
@@ -3426,15 +3424,12 @@ class QuestionBankReadService:
             asset_paths=asset_paths,
             revision=revision,
         )
-        item["question_text"] = strip_question_source_score(
-            item["question_text"], question_number=str(row["question_number"] or ""),
-        )
+        item["question_text"] = clean_stem_text(item["question_text"])
         item["rich_content"] = _public_rich_content(
             question_id,
             rich_payload is not None,
             rich_blocks,
             asset_paths,
-            question_number=str(row["question_number"] or ""),
         )
         if include_duplicate_info:
             item["duplicate_of_question_id"] = None
@@ -4635,7 +4630,7 @@ def _rich_blocks(
             public_blocks.append(
                 {
                     "text": _strip_image_markers(text),
-                    "_xml": str(block.get("xml") or ""),
+                    "xml": str(block.get("xml") or ""),
                     "_rels": {
                         str(rel_id): path.strip()
                         for rel_id, path in block.get("image_relationships", {}).items()
@@ -4655,8 +4650,6 @@ def _public_rich_content(
     available: bool,
     rich_blocks: list[tuple[str, list[dict[str, Any]]]],
     asset_paths: list[str],
-    *,
-    question_number: str | None = None,
 ) -> dict[str, Any]:
     asset_indexes = {path: index for index, path in enumerate(asset_paths)}
     public: dict[str, Any] = {
@@ -4668,10 +4661,7 @@ def _public_rich_content(
     }
     for key, blocks in rich_blocks:
         if key == "question_blocks":
-            blocks = strip_question_source_score_blocks(
-                [{**block, "xml": block.get("_xml") or ""} for block in blocks],
-                question_number=question_number,
-            )
+            blocks = clean_stem_blocks(blocks)
         projected_blocks = []
         for block in blocks:
             indexes = [
@@ -4686,7 +4676,7 @@ def _public_rich_content(
                 if path in asset_indexes
             }
             preview_html = block_preview_html(
-                str(block.get("xml") or block.get("_xml") or ""),
+                block["xml"],
                 rel_urls,
                 expected_text=block["text"],
                 allow_text_without_formulas=key == "answer_blocks",

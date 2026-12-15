@@ -5,7 +5,7 @@ import type {
   ReviewRubricSection,
 } from '../../api/review'
 import { isFiniteNumber, isRecord } from '../../api/validation'
-import { displayStepEvidence } from '../../utils/grading-reasons'
+import { displayStepEvidence, stepExplanation } from '../../utils/grading-reasons'
 
 export interface StepEvidenceBox {
   page: 'front' | 'back'
@@ -56,6 +56,27 @@ export interface StepMark {
 
 const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩'
 export const circledStep = (n: number) => CIRCLED[n - 1] ?? String(n)
+
+export function stepLabel(mark: StepMark): string {
+  return (mark.labelPrefix ?? '') + circledStep(mark.index)
+}
+
+export function stepNote(mark: StepMark): string {
+  const note = mark.fullText || mark.brief
+  if (mark.carriedFrom !== null) {
+    return [`沿用${circledStep(mark.carriedFrom)}的错误`, note].filter(Boolean).join('，')
+  }
+  return note || (mark.goal ? `核对「${mark.goal}」` : '未记录具体原因')
+}
+
+/** 去掉与逐步说明重复的整题评语，保留书写扣分等额外信息。 */
+export function extraExplanation(value: string | null, marks: StepMark[]): string {
+  const text = stepExplanation(value)
+  if (!text || text === '无扣分说明' || text === '高置信 AI 结果') return ''
+  const notes = marks.map(stepNote)
+  if (notes.includes(text) || text === notes.join('；')) return ''
+  return text.split('；').filter(part => !notes.includes(part.trim())).join('；')
+}
 
 export function reviewAnswerText(item: ResolvedReviewItem | null | undefined): string {
   for (const answer of [item?.metadata.recognized_answer, item?.metadata.observed_answer]) {
@@ -175,7 +196,7 @@ function teacherScoreFor(
   return undefined
 }
 
-/** 步骤在卷面上的显示数据：full/equivalent 绿、none 红、uncertain 橙虚线；教师分覆盖。 */
+/** 保留完整定位信息供原卷滚动，显示层只标失分和待核。 */
 export function buildStepMarks(
   item: ResolvedReviewItem,
   rubric: ReviewRubricSection | null | undefined,
@@ -184,6 +205,11 @@ export function buildStepMarks(
   const raw = item.metadata?.step_assessments
   if (!Array.isArray(raw)) return []
   const steps = raw.filter(isRecord).filter(step => String(step.step_id ?? '').trim())
+  const saved = item.metadata.teacher_review
+  const confirmed = item.teacher_locked && isRecord(saved) && saved.revision === item.revision
+    && Array.isArray(saved.steps) ? saved.steps.filter(isRecord) : []
+  if (item.teacher_locked && !confirmed.length && (item.score_awarded === item.max_score
+    || (typeof item.metadata.ai_score_awarded === 'number' && item.metadata.ai_score_awarded !== item.score_awarded))) return []
   const points: ReviewRubricPoint[] = Array.isArray(rubric?.points) ? rubric.points : []
   // 与评分步骤表 ①②③ 同序：命中评分点时取其在 points 中的序号，否则保持 AI 返回顺序。
   const matchPoint = (step: Record<string, unknown>) => {
@@ -206,30 +232,38 @@ export function buildStepMarks(
     const maxScore = point
       ? Number(point.score) || 0
       : achievement === 'full' || achievement === 'equivalent' ? aiScore : 0
-    const carriedRef = typeof step.carried_error_from === 'string' ? step.carried_error_from.trim() : ''
-    const carriedIdx = carriedRef ? steps.findIndex((s) => String(s.step_id) === carriedRef) : -1
+    const part = point?.part_id || partId
+    const record = confirmed.find(s => s.step_id === stepId && (!part || !s.part_id || s.part_id === part))
+    const carriedRef = String((record ?? step).carried_error_from ?? '').trim()
+    const carriedIdx = carriedRef ? steps.findIndex(s => s.step_id === carriedRef
+      && (!part || !s.part_id || s.part_id === part)) : -1
     const carriedFrom = carriedIdx >= 0 ? pointIndex[carriedIdx]! : null
     const teacherScore = teacherScoreFor(teacherSteps, String(point?.part_id || partId), stepId)
     const teacherOverride = teacherScore !== undefined
       && Number.isFinite(teacherScore)
       && teacherScore !== aiScore
     let tone: StepMark['tone'] = 'success'
-    if (teacherOverride) tone = teacherScore! >= maxScore ? 'success' : 'danger'
-    else if (achievement === 'uncertain') tone = 'warning'
-    else if (achievement === 'none' || carriedFrom !== null) tone = 'danger'
+    if (teacherScore !== undefined && (teacherOverride || record)) {
+      tone = teacherScore >= (Number(record?.max_score) || maxScore) ? 'success' : 'danger'
+    } else if (achievement === 'uncertain') tone = 'warning'
+    else if (achievement === 'none' || achievement === 'partial' || carriedFrom !== null) tone = 'danger'
     const evidence = displayStepEvidence(step.student_evidence)
+    const teacherOnly = record?.deduction_source === 'teacher'
+      || (teacherOverride && aiScore >= (Number(record?.max_score) || maxScore) && tone === 'danger')
+    const brief = teacherOnly ? '' : stepExplanation(step.brief)
+    const detail = teacherOnly ? displayStepEvidence(record?.teacher_note) || '人工复核扣分'
+      : stepExplanation(record?.missing_or_error, step.missing_or_error, record?.reason, step.reason, brief)
     return {
       key: `${String(point?.part_id || partId)}::${stepId}`,
       index: pointIndex[i]!,
       stepId,
       partId: String(point?.part_id || partId),
       goal: String(point?.core_goal ?? ''),
-      maxScore,
+      maxScore: Number(record?.max_score) || maxScore,
       aiScore,
       achievement,
-      brief: displayStepEvidence(step.brief),
-      fullText: displayStepEvidence(step.missing_or_error) || displayStepEvidence(step.reason)
-        || (evidence ? `作答 ${evidence}` : ''),
+      brief,
+      fullText: detail || (evidence ? `作答 ${evidence}` : ''),
       carriedFrom,
       box: asStepBox(step.evidence_box),
       tone,

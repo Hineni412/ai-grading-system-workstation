@@ -1,4 +1,3 @@
-import type { CauseOverview, CauseTheme, CauseThemeStudent } from '../../api/cause-overview'
 import type { ClassAnalysisQuestion } from '../../api/class-analysis'
 import type { ResultsCenterItem, ResultsCenterStudent } from '../../api/results-center'
 import { resolveReviewItem, type ReviewItemLike, type ReviewRubricSection } from '../../api/review'
@@ -27,7 +26,9 @@ export function firstLossSteps(rubric: ReviewRubricSection, items: ReviewItemLik
   for (const raw of items) {
     const item = resolveReviewItem(raw)
     const student = byId.get(item.student_id)
+    const current = student?.items.find(q => q.question_id === item.question_id)
     if (!student || item.question_id !== rubric.question_id || item.score_awarded === null
+      || !current || resolvedItemScore(current) !== item.score_awarded || current.max_score !== item.max_score
       || item.score_awarded <= 0 || item.score_awarded >= item.max_score
       || item.score_status === 'ungraded' || item.score_status === 'failed') continue
     const saved = item.metadata.teacher_review
@@ -44,7 +45,7 @@ export function firstLossSteps(rubric: ReviewRubricSection, items: ReviewItemLik
     })
     if (ordered.some((s, i) => !s || typeof s.score_awarded !== 'number'
       || s.score_awarded < 0 || s.score_awarded > points[i]!.score)
-      || ordered.reduce((sum, s) => sum + s.score_awarded, 0) !== item.score_awarded) continue
+      || Math.abs(ordered.reduce((sum, s) => sum + s.score_awarded, 0) - item.score_awarded) > 1e-6) continue
     for (const [index, s] of ordered.entries()) {
       if (!teacher && !['full', 'equivalent', 'partial', 'none'].includes(s.achievement)) break
       if (s.score_awarded < points[index]!.score) {
@@ -75,50 +76,6 @@ export function wrongChoiceRosters(row: FindingsQuestion, students: ResultsCente
     members: student_ids.flatMap(id => scored.get(id) ?? []),
   }))
   return entries.some(entry => entry.members.length) ? entries : []
-}
-
-export function questionCauses(themes: CauseTheme[], qid: string, students: ResultsCenterStudent[]) {
-  const scored = studentsWithQuestionLoss(qid, students)
-  return themes.flatMap(theme => theme.manifestations.flatMap(m => {
-    const q = m.questions.find(entry => entry.question_id === qid)
-    if (!q) return []
-    // 兼容旧服务：同主题在本题只有这一种表现时，主题成员即为表现成员。
-    const ids = q.student_ids ?? (theme.questions.find(t => t.question_id === qid)?.count === q.count
-      ? theme.students.filter(s => s.question_ids.includes(qid)).map(s => s.student_id) : [])
-    const members = [...new Set(ids)].flatMap(id => {
-      const student = scored.get(id)
-      return student ? [student] : []
-    })
-    if (!members.length) return []
-    // 固定机制下的 reason 是题号和评分步骤，同一步骤可以发生不同的失误。
-    const reason = m.source === 'fixed' ? `${theme.theme} · ${m.reason}` : m.reason
-    return [{ key: `${theme.key}:${m.reason}`, reason, members }]
-  })).sort((a, b) => b.members.length - a.members.length).slice(0, 3)
-}
-
-export function repeatedThemes(overview: CauseOverview | null, ids: Set<number>) {
-  const themes = overview?.categories.flatMap(category => category.themes) ?? []
-  function group(key: 'within' | 'earlier', label: string, matches: (s: CauseThemeStudent) => boolean) {
-    const ranked = themes.map(theme => ({
-      theme, members: theme.students.filter(s => ids.has(s.student_id) && matches(s)),
-    })).filter(entry => entry.members.length)
-      .sort((a, b) => b.members.length - a.members.length)
-    const entries = ranked.slice(0, 3).map(({ theme, members }) => {
-      const questionCounts = new Map<string, number>()
-      for (const student of members) {
-        for (const qid of new Set(student.question_ids)) questionCounts.set(qid, (questionCounts.get(qid) ?? 0) + 1)
-      }
-      const questions = [...questionCounts].sort((a, b) => b[1] - a[1]).map(([qid]) => qid)
-      const examples = questions.slice(0, 2).join('、')
-      const questionLabel = questions.length > 2 ? `${examples} 等 ${questions.length} 项` : examples
-      const sessions = new Map(members.flatMap(s => s.earlier.map(exam => [exam.session_id, exam.session_name] as const)))
-      const history = sessions.size === 1 ? [...sessions.values()][0] : `${sessions.size} 场以往考试`
-      return { theme, members, questionLabel, history: key === 'earlier' ? history : '' }
-    })
-    return { key, label, entries, total: ranked.length }
-  }
-  return [group('within', '本场跨题反复', s => s.question_ids.length >= 2),
-    group('earlier', '跨场反复', s => s.earlier.length > 0)].filter(g => g.total)
 }
 
 export function standoutAnswers(students: ResultsCenterStudent[], questions: FindingsQuestion[], frequent: FindingsQuestion[]) {

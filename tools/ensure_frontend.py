@@ -46,7 +46,8 @@ def frontend_inputs(project: Path) -> dict[str, str]:
         if directory.is_dir():
             paths.extend(directory.rglob("*"))
     # npm refreshes its installed-dependency inventory after install/update/ci.
-    paths.extend([frontend / "node_modules" / ".package-lock.json", Path(__file__)])
+    paths.extend([frontend / "node_modules" / ".package-lock.json", Path(__file__),
+                  project / "backend" / "step-annotations.css"])
     modules = frontend / "node_modules"
     if modules.is_dir():
         paths.extend(modules.glob("*/package.json"))

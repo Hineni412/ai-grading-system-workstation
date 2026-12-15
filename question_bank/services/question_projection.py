@@ -1377,8 +1377,8 @@ def _candidate_source_filters(config) -> tuple[list[str], list[str]]:
 
 
 def training_gap_candidates(bank: sqlite3.Connection, db_path: Path, data_root: Path | None,
-                            type_keys: set[str], config) -> list[dict[str, Any]]:
-    """Read scoped same-type identities, including questions without criteria."""
+                            type_keys: set[str], config, *, include_other_targets=False) -> list[dict[str, Any]]:
+    """Read scoped same-target identities, including questions without criteria."""
     if not type_keys:
         return []
     attach_projection(bank, db_path, data_root)
@@ -1391,12 +1391,20 @@ def training_gap_candidates(bank: sqlite3.Connection, db_path: Path, data_root: 
             AND (p.id = q.paper_id OR EXISTS (
                 SELECT 1 FROM paper_question_occurrences o WHERE o.paper_id = p.id AND o.question_id = q.id
             )) AND """ + " AND ".join(filters) + ")"
-    rows = bank.execute("""
+    targets = "proj.question_projection_type"
+    if include_other_targets:
+        targets = """(
+            SELECT question_id, type_key FROM proj.question_projection_type
+            UNION ALL SELECT question_id, target_key FROM proj.question_candidate_target
+            UNION ALL SELECT question_id, skill_key FROM proj.question_projection_skill
+            UNION ALL SELECT question_id, knowledge_key FROM proj.question_projection_knowledge
+        )"""
+    rows = bank.execute(f"""
         SELECT q.id AS question_id, t.type_key, m.criteria_ready, m.effective_min_volume_order,
                COALESCE(c.required_keys, json_extract(m.payload, '$.knowledge'), '[]') AS required_keys,
                COALESCE(c.difficulty, q.difficulty) AS difficulty,
                NULLIF(i.original_key, '') AS original_key
-        FROM proj.question_projection_type t
+        FROM {targets} t
         JOIN questions q ON q.id = t.question_id
         JOIN papers home ON home.id = q.paper_id
         JOIN proj.question_projection m ON m.question_id = q.id

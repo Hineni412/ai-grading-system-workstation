@@ -13,6 +13,7 @@ import './styles/results-center.css'
 import './styles/ui-effects.css'
 import './styles/tailwind.css'
 import './styles/tdesign-navigation.css'
+import '../../backend/step-annotations.css'
 
 const app = createApp(App)
 const pinia = createPinia()

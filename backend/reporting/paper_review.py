@@ -1,6 +1,8 @@
 """试卷评价的只读汇总与需关注判定。"""
 import statistics as st
 
+from question_bank.services.stem_printing import clean_stem_text
+
 NAMES = {"coverage": "典型题覆盖", "time_fit": "题量与时间", "distribution": "分数分布",
          "basic_hits": "易错暴露", "discrimination": "题目区分", "independence": "题间独立"}
 HARD_TYPE = 7.0         # 题型常见难度（期中期末该题型各题题库难度中位数）≥7 视为偏难，漏选不扣分
@@ -711,7 +713,7 @@ def _coverage_materials(items, materials, read_service):
                 if not ref.get("question_id"):
                     continue
                 if ref["question_id"] in reference_stems:
-                    typical.append({"role": ref.get("role") or "参考典型题", "stem": reference_stems[ref["question_id"]] or "",
+                    typical.append({"role": ref.get("role") or "参考典型题", "stem": clean_stem_text(reference_stems[ref["question_id"]] or ""),
                                     "question_id": ref["question_id"]})
             types.append({"key": skill["key"], "name": skill["name"], "group_count": skill["group_count"],
                 "difficulty": round(st.median(diffs), 1) if diffs else None,
@@ -983,7 +985,7 @@ def _build_paper_review(db, session_id, reports_dir):
             class_ids = [sid for sid in student_ids if iid in scores[sid]]
             class_rates[name] = round(sum(scores[sid][iid] for sid in class_ids) / (len(class_ids) * q.max_score), 4) if class_ids else None
         items.append({"id": iid, "parent_id": parent, "type": q.question_type, "max": q.max_score,
-            "stem": q.question_text or q.stem_summary, "answer": q.canonical_answer,
+            "stem": clean_stem_text(q.question_text or q.stem_summary or ""), "answer": q.canonical_answer,
             "bank_question_id": bank_id, "rate": rate, "class_rates": class_rates, "r_rest": r,
             "predicted_difficulty": pred, "predicted_source": pred_source, "quadrant": quadrant(rate, r),
             "pred_flag": predicted_flag(pred, rate), "lost_students": lost, "errors": errors,

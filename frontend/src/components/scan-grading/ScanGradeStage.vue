@@ -139,7 +139,6 @@ async function onAutoGenerateChange(enabled: boolean): Promise<void> {
 interface GradingModeOption {
   mode: SelectableGradingMode
   label: string
-  title: string
   note: string
 }
 
@@ -147,14 +146,12 @@ const gradingModes: GradingModeOption[] = [
   {
     mode: 'ai',
     label: 'AI 批改',
-    title: '整页答卷，按题批改',
-    note: '会调用 AI · 执行前显示请求估算',
+    note: '按题批改整页答卷，开始前可核对预计请求次数。',
   },
   {
     mode: 'manual',
     label: '人工批改',
-    title: '直接进入按题评分',
-    note: 'AI 请求 0 · 教师分数为最终结果',
+    note: '直接进入按题评分，批改不调用 AI。',
   },
 ]
 
@@ -403,7 +400,9 @@ watch(
           <div class="run-overview__main">
             <div class="run-overview__amount">
               <div>
-                <p>本轮已处理答卷</p>
+                <p>本轮已处理答卷<template v-if="store.gradingPresentation.active && store.gradingRun.counts.total > runProcessed">
+                  · 还剩 {{ store.gradingRun.counts.total - runProcessed }} 份
+                </template></p>
                 <strong>{{ runProcessed }}</strong>
                 <span> / {{ store.gradingRun.counts.total }} 份</span>
               </div>
@@ -424,11 +423,11 @@ watch(
             </div>
           </dl>
         </section>
-        <section v-if="runPhases.length" class="run-phases" aria-labelledby="run-phases-title">
-          <header class="run-phases__heading">
-            <h3 id="run-phases-title">AI 批改流水</h3>
-            <p v-if="store.gradingRun.phase_progress">识别和分批按本次执行统计，已处理包含转复核的项目</p>
-          </header>
+        <details v-if="runPhases.length" class="run-phases">
+          <summary>AI 批改流水
+            <span v-if="currentPhase">{{ runPhases.find(phase => phase.id === currentPhase)?.label }}</span>
+          </summary>
+          <p v-if="store.gradingRun.phase_progress">识别和分批按本次执行统计，已处理包含转复核的项目</p>
           <ol class="run-phases__list" role="list">
             <li v-for="phase in runPhases" :key="phase.id" class="run-phase"
               :data-phase="phase.id" :data-tone="phase.tone"
@@ -453,7 +452,7 @@ watch(
               <p class="run-phase__hint">{{ phase.hint }}</p>
             </li>
           </ol>
-        </section>
+        </details>
       </div>
       <div
         v-if="(store.gradingRun.incomplete_item_count ?? 0) > 0"
@@ -513,135 +512,137 @@ watch(
       <template #actions><AppButton variant="primary" data-open-grading-results @click="openResults">查看成绩</AppButton></template>
     </StatePanel>
     <div v-else class="scan-grade-start">
-    <div class="scan-grade-start__intro">
-    <TCheckbox v-if="pendingCount && store.matchReady" class="scan-confirm" v-model="confirmPending" data-confirm-pending>
-      我已知晓：{{ pendingCount }} 份异常答卷本轮会跳过，之后可继续匹配和补批。
-    </TCheckbox>
-    <div v-if="store.preflight" class="scan-start-summary">
-      <strong>本轮可批改 {{ store.preflight.summary.ready_to_grade ?? 0 }} 份</strong>
-      <span v-if="pendingCount">待处理异常 {{ pendingCount }} 份</span>
-      <span v-if="invalidCount">已标无效 {{ invalidCount }} 份</span>
-      <span v-if="missingBackCount">缺反面或孤页 {{ missingBackCount }} 份</span>
-      <span v-if="store.preflight.summary.absent_candidates">缺考候选 {{ store.preflight.summary.absent_candidates }} 人</span>
-      <AppButton v-if="pendingCount || !store.matchReady" variant="ghost" size="small" @click="selectStage('prepare')">返回预检核对</AppButton>
-    </div>
-    <div class="grading-modes" role="group" aria-label="选择批改方式">
-      <button v-for="option in gradingModes" :key="option.mode" type="button"
-        :data-grading-mode="option.mode" :data-selected="store.selectedMode === option.mode"
-        :aria-controls="store.selectedMode ? 'grading-plan' : undefined"
-        :aria-pressed="store.selectedMode === option.mode" :disabled="!canPreviewPlan"
-        @click="chooseMode(option.mode)">
-        <span>{{ option.label }}</span>
-        <strong>{{ option.title }}</strong>
-        <em>{{ option.note }}</em>
-      </button>
-    </div>
-    </div>
-    <section v-if="store.selectedMode" id="grading-plan" class="grading-plan"
-      :data-status="store.gradingPlan?.status ?? store.planState"
-      aria-labelledby="grading-plan-title" aria-live="polite">
-      <header class="grading-plan__header">
-        <div>
-          <span>执行前确认</span>
-          <h3 id="grading-plan-title">{{ selectedModeOption?.label }}计划</h3>
+      <section class="scan-grade-start__intro" aria-label="批改范围与方式">
+        <h3>选择批改方式</h3>
+        <div v-if="store.preflight" class="scan-start-summary">
+          <strong>本轮可批改 {{ store.preflight.summary.ready_to_grade ?? 0 }} 份</strong>
+          <span v-if="pendingCount">待处理异常 {{ pendingCount }} 份</span>
+          <span v-if="invalidCount">已标无效 {{ invalidCount }} 份</span>
+          <span v-if="missingBackCount">缺反面或孤页 {{ missingBackCount }} 份</span>
+          <span v-if="store.preflight.summary.absent_candidates">缺考候选 {{ store.preflight.summary.absent_candidates }} 人</span>
+          <AppButton v-if="pendingCount || !store.matchReady" variant="ghost" size="small" @click="selectStage('prepare')">返回预检核对</AppButton>
         </div>
-        <strong v-if="store.planState === 'loading'">正在计算</strong>
-        <strong v-else-if="store.gradingPlan?.status === 'ready'">可以执行</strong>
-        <strong v-else-if="store.gradingPlan?.status === 'blocked'">暂不可执行</strong>
-        <strong v-else-if="store.planState === 'error'">读取失败</strong>
-        <strong v-else>需要重新预览</strong>
-      </header>
-
-      <p v-if="store.planState === 'loading'" class="grading-plan__state" role="status">
-        正在核对可处理答卷、教师已完成项目和预计 AI 请求…
-      </p>
-      <div v-else-if="store.planState === 'error'" class="grading-plan__state grading-plan__state--error app-notice">
-        <p>{{ store.planErrorMessage || '计划没有读取成功，请重新预览。' }}</p>
-        <AppButton variant="secondary" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
-      </div>
-      <div v-else-if="store.planState === 'idle'" class="grading-plan__state">
-        <AppButton variant="secondary" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
-      </div>
-
-      <template v-else-if="store.gradingPlan">
-        <div class="grading-plan__metrics">
+        <div class="grading-modes" role="group" aria-label="选择批改方式">
+          <button v-for="option in gradingModes" :key="option.mode" type="button"
+            :data-grading-mode="option.mode" :data-selected="store.selectedMode === option.mode"
+            :aria-controls="store.selectedMode ? 'grading-plan' : undefined"
+            :aria-pressed="store.selectedMode === option.mode" :disabled="!canPreviewPlan"
+            @click="chooseMode(option.mode)">
+            <strong>{{ option.label }}</strong>
+            <em>{{ option.note }}</em>
+          </button>
+        </div>
+        <div v-if="store.gradingPlan && store.planState === 'ready'" class="grading-plan__metrics">
           <div>
             <span>可处理答卷</span>
-            <strong>{{ formatPlanNumber(store.gradingPlan.counts, ['eligible_papers', 'ready_to_grade', 'matched_papers']) }}</strong>
-            <small>份</small>
+            <strong>{{ formatPlanNumber(store.gradingPlan.counts, ['eligible_papers', 'ready_to_grade', 'matched_papers']) }} 份</strong>
           </div>
           <div>
-            <span>教师已完成</span>
-            <strong>{{ formatPlanNumber(store.gradingPlan.counts, ['teacher_locked_items', 'teacher_final_items']) }}</strong>
-            <small>题项，不会覆盖</small>
+            <span>教师已锁分</span>
+            <strong>{{ formatPlanNumber(store.gradingPlan.counts, ['teacher_locked_items', 'teacher_final_items']) }} 项 · 保留最终分</strong>
           </div>
           <div>
             <span>{{ store.selectedMode === 'manual' ? '待人工评分' : '本轮 AI 评分' }}</span>
             <strong>{{ formatPlanNumber(store.gradingPlan.counts,
               store.selectedMode === 'manual'
                 ? ['manual_target_items', 'pending_items', 'total_score_items']
-                : ['ai_target_items', 'pending_items', 'total_score_items']) }}</strong>
-            <small>题项</small>
+                : ['ai_target_items', 'pending_items', 'total_score_items']) }} 项</strong>
           </div>
+        </div>
+      </section>
+      <div v-if="!store.selectedMode" class="grading-plan grading-plan--empty">
+        <h3>执行前确认</h3>
+        <p>选择批改方式后，在这里核对本轮预计请求和报告设置。预览不会调用 AI。</p>
+      </div>
+      <section v-else id="grading-plan" class="grading-plan"
+        :data-status="store.gradingPlan?.status === 'ready' && !canConfirmPlan ? 'waiting' : store.gradingPlan?.status ?? store.planState"
+        aria-labelledby="grading-plan-title" aria-live="polite">
+        <header class="grading-plan__header">
           <div>
-            <span>预计 AI 请求</span>
-            <strong>{{ requestTotal === null ? '—' : requestTotal.toLocaleString('zh-CN') }}</strong>
-            <small>次</small>
+            <span>执行前确认</span>
+            <h3 id="grading-plan-title">{{ selectedModeOption?.label }}计划</h3>
           </div>
+          <strong v-if="store.planState === 'loading'">正在计算</strong>
+          <strong v-else-if="canConfirmPlan">可以执行</strong>
+          <strong v-else-if="store.gradingPlan?.status === 'ready'">
+            {{ gradingStarting ? '正在启动' : pipelineSaving ? '正在保存' : pendingCount && !confirmPending ? '待确认跳过异常卷' : '等待确认' }}
+          </strong>
+          <strong v-else-if="store.gradingPlan?.status === 'blocked'">暂不可执行</strong>
+          <strong v-else-if="store.planState === 'error'">读取失败</strong>
+          <strong v-else>需要重新预览</strong>
+        </header>
+
+        <p v-if="store.planState === 'loading'" class="grading-plan__state" role="status">
+          正在核对可处理答卷、教师已完成项目和预计 AI 请求…
+        </p>
+        <div v-else-if="store.planState === 'error'" class="grading-plan__state grading-plan__state--error app-notice">
+          <p>{{ store.planErrorMessage || '计划没有读取成功，请重新预览。' }}</p>
+          <AppButton variant="secondary" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
+        </div>
+        <div v-else-if="store.planState === 'idle'" class="grading-plan__state">
+          <AppButton variant="secondary" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
         </div>
 
-        <p v-if="store.selectedMode === 'manual'" class="grading-plan__batching">
-          人工模式不会调用模型。进入后按题查看全班答题区域，教师保存的分数作为最终结果。
-        </p>
-        <p v-else class="grading-plan__batching">
-          客观题整区 {{ formatPlanNumber(store.gradingPlan.requests, ['objective_sheet', 'objective_requests']) }} 次 ·
-          解答题 {{ formatPlanNumber(store.gradingPlan.requests, ['subjective_batches', 'subjective_requests']) }} 次
-          （每位考生每道解答题一次，整页答卷。本批使用{{ store.imageSourceLabel }}）。<span data-teacher-score-priority-note>AI 批改已锁分的题目用于对照，教师最终分继续有效。</span>
-        </p>
-
-        <div class="grading-plan__batching pipeline-auto" data-pipeline-auto-plan>
-          <TCheckbox class="pipeline-auto__toggle" data-pipeline-auto-toggle :checked="pipelineStatus?.auto_generate ?? false" :disabled="pipelineToggleDisabled" @change="checked => onAutoGenerateChange(checked)">
-            复核完成后自动整理错因和个人报告
-          </TCheckbox>
-          <p class="pipeline-auto__note">
-            全部复核完成后，用内容生成模型整理错因、生成个人报告：约每名学生 1 次请求<template v-if="pipelineEligibleCount !== null">（本场约 {{ pipelineEligibleCount }} 次）</template>，另加需整理的失分题每题约 1 次；不计入上方批改请求。未配置内容生成模型时不会发起。
+        <template v-else-if="store.gradingPlan">
+          <div class="grading-plan__requests">
+            <strong>本轮批改预计 AI 请求</strong>
+            <b>{{ requestTotal === null ? '—' : requestTotal.toLocaleString('zh-CN') + ' 次' }}</b>
+          </div>
+          <p v-if="store.selectedMode === 'manual'" class="grading-plan__batching">
+            按题查看全班答题区域，教师保存的分数作为最终结果。
           </p>
-          <FeedbackBanner v-if="pipelineWarning" tone="warning" :description="pipelineWarning"
-            action-label="重新读取" @action="retryPipeline" />
-          <p v-else-if="pipelineStatusLoading" role="status" class="pipeline-auto__note">正在读取自动整理设置…</p>
-        </div>
+          <p v-else class="grading-plan__batching">
+            客观题整区 {{ formatPlanNumber(store.gradingPlan.requests, ['objective_sheet', 'objective_requests']) }} 次 ·
+            解答题 {{ formatPlanNumber(store.gradingPlan.requests, ['subjective_batches', 'subjective_requests']) }} 次
+            （每位考生每道解答题一次，整页答卷。本批使用{{ store.imageSourceLabel }}）。<span data-teacher-score-priority-note>AI 批改已锁分的题目用于对照，教师最终分继续有效。</span>
+          </p>
 
-        <ul v-if="store.gradingPlan.warnings.length" class="grading-plan__issues grading-plan__issues--warning app-notice">
-          <li v-for="issue in store.gradingPlan.warnings" :key="`warning:${issue.code}:${issue.message}`">
-            {{ issueText(issue.message, issue.count) }}
-          </li>
-        </ul>
-        <ul v-if="store.gradingPlan.blockers.length" class="grading-plan__issues grading-plan__issues--blocked app-notice">
-          <li v-for="issue in store.gradingPlan.blockers" :key="`blocker:${issue.code}:${issue.message}`">
-            {{ issueText(issue.message, issue.count) }}
-          </li>
-        </ul>
+          <div class="grading-plan__batching pipeline-auto" data-pipeline-auto-plan>
+            <TCheckbox class="pipeline-auto__toggle" data-pipeline-auto-toggle :checked="pipelineStatus?.auto_generate ?? false" :disabled="pipelineToggleDisabled" @change="checked => onAutoGenerateChange(checked)">
+              复核完成后自动整理错因和个人报告
+            </TCheckbox>
+            <p class="pipeline-auto__note">
+              生成个人报告约每名学生 1 次请求<template v-if="pipelineEligibleCount !== null">（本场约 {{ pipelineEligibleCount }} 次）</template>，整理错因每道失分题另需约 1 次。这些请求单独计算，未配置内容生成模型时不会发起。
+            </p>
+            <FeedbackBanner v-if="pipelineWarning" tone="warning" :description="pipelineWarning"
+              action-label="重新读取" @action="retryPipeline" />
+            <p v-else-if="pipelineStatusLoading" role="status" class="pipeline-auto__note">正在读取自动整理设置…</p>
+          </div>
 
-        <div class="grading-plan__confirm">
-          <p v-if="store.gradingPlan.status === 'blocked'">请先处理上方问题，再重新预览计划。</p>
-          <p v-else-if="pipelineSaving">正在保存自动整理设置…</p>
-          <p v-else-if="pendingCount && !confirmPending">请先勾选上方确认，未匹配的异常答卷才会在本轮安全跳过。</p>
-          <p v-else-if="store.selectedMode === 'manual'">确认后只会打开人工评分工作台，不会产生 AI 请求。</p>
-          <p v-else>确认后才会正式创建批改任务，并按上方估算调用 AI。</p>
-          <AppButton v-if="store.gradingPlan.status === 'blocked'" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
-          <AppButton
-            v-else
-            variant="primary"
-            data-confirm-grading-plan
-            :disabled="!canConfirmPlan"
-            ripple
-            @click="confirmPlan"
-          >
-            {{ confirmPlanLabel }}
-          </AppButton>
-        </div>
-      </template>
-    </section>
+          <ul v-if="store.gradingPlan.warnings.length" class="grading-plan__issues grading-plan__issues--warning app-notice">
+            <li v-for="issue in store.gradingPlan.warnings" :key="`warning:${issue.code}:${issue.message}`">
+              {{ issueText(issue.message, issue.count) }}
+            </li>
+          </ul>
+          <ul v-if="store.gradingPlan.blockers.length" class="grading-plan__issues grading-plan__issues--blocked app-notice">
+            <li v-for="issue in store.gradingPlan.blockers" :key="`blocker:${issue.code}:${issue.message}`">
+              {{ issueText(issue.message, issue.count) }}
+            </li>
+          </ul>
+
+          <TCheckbox v-if="pendingCount && store.matchReady" class="scan-confirm" v-model="confirmPending" data-confirm-pending>
+            确认本轮跳过 {{ pendingCount }} 份异常答卷，之后可继续匹配和补批。
+          </TCheckbox>
+          <div class="grading-plan__confirm">
+            <p v-if="store.gradingPlan.status === 'blocked'">请先处理上方问题，再重新预览计划。</p>
+            <p v-else-if="pipelineSaving">正在保存自动整理设置…</p>
+            <p v-else-if="pendingCount && !confirmPending">请先确认跳过异常答卷，或返回预检核对。</p>
+            <p v-else-if="store.selectedMode === 'manual'">人工批改不调用 AI。复核后的自动整理按上方设置执行。</p>
+            <p v-else>确认后开始批改<template v-if="requestTotal !== null">，预计调用 AI {{ requestTotal.toLocaleString('zh-CN') }} 次</template>。</p>
+            <AppButton v-if="store.gradingPlan.status === 'blocked'" :disabled="!canPreviewPlan" @click="retryPlan">重新预览</AppButton>
+            <AppButton
+              v-else
+              variant="primary"
+              data-confirm-grading-plan
+              :disabled="!canConfirmPlan"
+              ripple
+              @click="confirmPlan"
+            >
+              {{ confirmPlanLabel }}
+            </AppButton>
+          </div>
+        </template>
+      </section>
     </div>
   </section>
 </template>

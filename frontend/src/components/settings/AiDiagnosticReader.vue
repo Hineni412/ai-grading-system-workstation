@@ -148,9 +148,9 @@ const vFormula = {
           <button type="button" class="app-segmented__button" :class="{ 'is-active': !raw }" :aria-pressed="!raw" @click="setRaw(false)"><BookOpen />阅读</button>
           <button type="button" class="app-segmented__button" :class="{ 'is-active': raw }" :aria-pressed="raw" @click="setRaw(true)"><Braces />{{ tab === 'response' ? '原文' : 'JSON' }}</button>
         </div>
+        <FeedbackBanner v-if="copied === 'failed'" tone="warning" description="无法访问剪贴板，请选中原文后手动复制。" />
         <AppIconButton :label="copied === 'ok' ? '已复制全文' : '复制全文'" :icon="copied === 'ok' ? Check : Copy" size="small" @click="copy" />
       </div>
-      <FeedbackBanner v-if="copied === 'failed'" tone="warning" description="无法访问剪贴板，请选中原文后手动复制。" />
       <FeedbackBanner v-if="tab === 'parsed' && issues" tone="warning" :description="issues" />
       <template v-if="raw">
         <pre>{{ expanded[tab] ? source : source.slice(0, previewLimit) }}</pre>

@@ -217,7 +217,8 @@ async function loadRoute(): Promise<void> {
   restoringSession = null
   if (store.sessionId !== id || !store.workspace) return
   activeStage.value = defaultStage.value
-  const { scanReviewSession, scanReviewScrollTop: savedTop, scanReviewQuestion, scanReviewSpotCheck } = router.options.history.state
+  const { scanReviewSession, scanReviewScrollTop: savedTop, scanReviewQuestion, scanReviewSpotCheck,
+    scanReviewFilter, scanReviewComparing } = router.options.history.state
   const scanReviewScrollTop = scanReviewSession === id ? savedTop : null
   // 仅在进入时定位工作台点选的步骤，后续仍按教师切换和批改进度显示。
   if (typeof route.query.stage === 'string') {
@@ -235,6 +236,8 @@ async function loadRoute(): Promise<void> {
     scrollTop: scanReviewScrollTop,
     questionId: typeof scanReviewQuestion === 'string' ? scanReviewQuestion : null,
     spotCheck: scanReviewSpotCheck === true,
+    filter: scanReviewFilter === 'pending' || scanReviewFilter === 'spot' ? scanReviewFilter : 'all',
+    comparing: scanReviewComparing === true,
   }
 }
 
@@ -300,6 +303,16 @@ watch(
           @select="selectStage"
         />
       </template>
+      <template v-if="!isImportSession && store.sessionId === sessionId && store.workspace" #feedback>
+        <FeedbackBanner v-if="store.errorMessage || store.preflightRefreshFailed" role="alert" tone="error"
+          :description="store.errorMessage || '预检结果读取失败，请刷新预检结果。'"
+          :action-label="!store.busyAction && !store.replacementBatch && !store.replacementRecovery ? '刷新工作区' : undefined"
+          @action="store.refreshPreflight" />
+        <FeedbackBanner v-if="activeStage !== 'prepare' && localMatches" tone="warning"
+          :description="`还有 ${localMatches} 份答卷的学生选择未保存，批改只使用已保存的归属。`" action-label="返回核对" @action="selectStage('prepare')" />
+        <FeedbackBanner v-if="summaryStale && activeStage === 'review'" tone="warning" description="复核摘要更新失败，仍显示上一次的结果。"
+          action-label="重新读取" @action="loadInterventionSummary(sessionId)" />
+      </template>
     </PageHeader>
 
     <div class="scan-grading__body">
@@ -318,14 +331,6 @@ watch(
       kind="error" title="批改工作区读取失败" :description="store.errorMessage" retry-label="重新加载" @retry="loadRoute" />
     <StatePanel v-else-if="store.sessionId !== sessionId || !store.workspace" kind="loading" title="正在读取批改工作区" />
     <template v-else>
-    <FeedbackBanner v-if="store.errorMessage || store.preflightRefreshFailed" role="alert" tone="error"
-      :description="store.errorMessage || '预检结果读取失败，请刷新预检结果。'"
-      :action-label="!store.busyAction && !store.replacementBatch && !store.replacementRecovery ? '刷新工作区' : undefined"
-      @action="store.refreshPreflight" />
-    <FeedbackBanner v-if="activeStage !== 'prepare' && localMatches" tone="warning"
-      :description="`还有 ${localMatches} 份答卷的学生选择未保存，批改只使用已保存的归属。`" action-label="返回核对" @action="selectStage('prepare')" />
-    <FeedbackBanner v-if="summaryStale && activeStage === 'review'" tone="warning" description="复核摘要更新失败，仍显示上一次的结果。"
-      action-label="重新读取" @action="loadInterventionSummary(sessionId)" />
     <Transition :name="stageTransition">
       <ScanPreflightStage
         v-if="activeStage === 'prepare'" key="prepare"

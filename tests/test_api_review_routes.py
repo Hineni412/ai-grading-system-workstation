@@ -1769,6 +1769,156 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     assert saved_steps[1]["score_awarded"] == 2
     assert "learning_impact" not in saved_steps[1]
 
+    # 同一小问多步仍只计一次。关联前置、教师总分和无法判定均不能生成独立失分。
+    from backend.step_diagnosis import SessionStepDiagnosis, collect_student_key_step_repeats
+    from backend.step_trace import observations, trace
+    import backend.api.app  # 单独运行本用例时也先初始化应用，再加载路由。
+    from backend.api.routers.training import _key_step_type_stats
+    from question_bank.taxonomy.key_step_prerequisites import (
+        catalog, prerequisites, release_prerequisites, validate_prerequisites,
+    )
+
+    names, graph, _ = catalog()
+    validate_prerequisites(graph)
+    root = "sk_bnu24_math_g8_upper_2_3_107"
+    hot, _, good, _ = graph[root]
+    warn = "sk_bnu24_math_g7_upper_2_4_201"
+    support = "sk_bnu24_math_g7_upper_5_2_101"
+    assert prerequisites(root, [support, "kp_bad", root]) == (support, *graph[root])
+    with pytest.raises(ValueError, match="成环"):
+        validate_prerequisites({**graph, root: (root,)})
+    with pytest.raises(ValueError, match="无法追溯"):
+        validate_prerequisites({**graph, root: ()})
+    assert all(prerequisites(k) for k in graph if "_g8_" in k or "_g9_" in k)
+    assert set(names) == set(graph)
+    # 扩展发布版使用合成身份，验证公开词表之外的章节规则也能接入七年级。
+    additions = {f"sk_bnu24_math_g{grade}_{term}_{chapter}_1_9999"
+                 for grade, term, chapters in [(8, "upper", 7), (8, "lower", 6), (9, "upper", 6)]
+                 for chapter in range(1, chapters + 1)}
+    expanded = release_prerequisites(set(names) | additions | {"kp_bad"})
+    assert len(expanded) == 350 and all(expanded[key] for key in additions)
+    validate_prerequisites(expanded)
+    # 扩展词条只在指定小节按名称认领先修。相同词语换到另一节不能套用，也不能覆盖公共身份。
+    extension = "sk_bnu24_math_g8_lower_4_3_9999"
+    product = "sk_bnu24_math_g7_lower_1_2_203"
+    factor = "sk_bnu24_math_g8_lower_4_3_901"
+    extension_name = "用十字相乘分解二次三项式"
+    labeled = release_prerequisites({**names, extension: extension_name, factor: extension_name})
+    assert product in labeled[extension] and labeled[factor] == graph[factor]
+    elsewhere = "sk_bnu24_math_g8_lower_4_2_9999"
+    assert prerequisites(elsewhere, name=extension_name) == prerequisites(elsewhere)
+    exams = []
+    for exam in (1, 2):
+        diagnosis = SessionStepDiagnosis({}, {}, {}, exam, f"合成考试{exam}")
+        diagnosis.supporting["Q1", "s1", root] = ((support, names[support]),)
+        for student in range(1, 7):
+            steps = []
+            for number, (key, state) in enumerate((
+                (root, "independent" if student <= 2 else "met"),
+                (hot, "independent" if student <= 2 else "met"),
+                (good, "met"), (warn, "independent" if student == 1 and exam == 1 else "met"),
+                ("kp_bad", "independent"), (support, "uncertain"), (root, "met"),
+            ), 1):
+                steps.append({"key_steps": [{"key": key, "name": names.get(key, key)}],
+                              "step_id": f"s{number}", "state": state})
+            diagnosis.students[student] = {"Q1": {"steps": steps}}
+        exams.append(diagnosis)
+    rows = {str(s): list(observations(exams, s)) for s in range(1, 7)}
+    personal = trace({"1": rows["1"]}, personal=True)
+    repeats = collect_student_key_step_repeats(exams, 1)
+    assert {r["key"] for r in repeats["repeated"]} == {root, hot}
+    assert repeats["singles"][0]["key"] == warn
+    assert personal["nodes"][root]["observed"] == 2
+    assert personal["nodes"][support]["uncertain"] == 2
+    assert personal["paths"][root][warn]["tone"] == "warn"
+    result = _key_step_type_stats({"students": [{"student_id": s} for s in rows],
+        "traces": rows, "rows": {}, "sessions": [], "stuck_counts": {"1": 2}})
+    assert result.types == {} and result.student_stuck_counts == {"1": 2}
+    path = result.trace["paths"][root]
+    assert [path[k]["tone"] for k in (hot, warn, good, support)] == ["hot", "warn", "ok", "check"]
+    assert path[hot]["shared"] == 2 and result.trace["nodes"][support]["observed"] == 0
+    assert len(result.trace["nodes"][root]["repeated_students"]) == 2
+    assert "kp_bad" not in result.trace["nodes"]
+    exam_path = trace(rows, current_exam=2)["paths"][root]
+    assert exam_path[warn]["tone"] == "warn"
+    assert trace({"1": rows["1"]})["paths"][root][hot]["tone"] == "warn"
+    assert trace({}) == {"nodes": {}, "paths": {}}
+
+    # 跨册过程证据只认独立、明确的错误。同小问直接挂接、批注和多步重复不重复计次。
+    standard = "sk_bnu24_math_g8_upper_5_2_204"
+    move = "sk_bnu24_math_g7_upper_5_2_202"
+    multiply = "sk_bnu24_math_g7_upper_5_2_201"
+    algebra = {"key_steps": [{"key": standard, "name": names[standard]}], "step_id": "a",
+               "state": "independent", "goal": "整理方程", "reason": "去分母时漏乘了整数项"}
+    sign = {**algebra, "step_id": "b", "reason": "左边的 +5 移到右边仍写 +5，应为 -5", "brief": "移项未变号"}
+    first = SessionStepDiagnosis({}, {}, {1: {"Q2": {"steps": [algebra, sign, {**sign, "step_id": "c"}]}}},
+                                 11, "合成甲")
+    second = SessionStepDiagnosis({}, {}, {1: {"Q2": {"steps": [
+        {**algebra, "reason": "去分母时常数项没有乘最小公倍数"},
+        {**sign, "key_steps": [{"key": move, "name": names[move]}]},
+    ]}}}, 12, "合成乙")
+    ignored = [
+        {**sign, "state": state} for state in ("carried", "met", "blank", "uncertain", "unknown")
+    ] + [{**algebra, "reason": reason} for reason in (
+        "移项正确，合并同类项错误", "并非移项未变号", "疑似移项未变号", "去分母时没有漏乘整数项",
+        "去括号时漏乘整数项", "去分母后计算错误", "符号与变向失误", "漏项/漏乘/系数失误",
+    )]
+    ignored.append({**sign, "process_unconfirmed": True})
+    first.students[2] = {"Q3": {"steps": ignored}}
+    process_exams = [first, second]
+    traces = {str(s): list(observations(process_exams, s)) for s in (1, 2)}
+    learned = trace(traces)
+    errors = {r["key"]: r for r in collect_student_key_step_repeats(process_exams, 1)["repeated"]}
+    for key in (move, multiply):
+        assert key in learned["paths"][standard]
+        node = learned["nodes"][key]
+        assert (node["observed"], node["independent"], node["process_count"]) == (1, 1, 1)
+        assert node["repeated_students"] == [{"student_id": "1", "student_name": "1", "fails": 2}]
+        assert trace({"1": traces["1"]}, personal=True)["nodes"][key]["independent"] == 2
+        assert [(i["session_id"], i["question_id"]) for i in errors[key]["items"]] == [(11, "Q2"), (12, "Q2")]
+    assert "移项未变号" in errors[move]["items"][0]["reason"]
+    assert algebra["key_steps"] == [{"key": standard, "name": names[standard]}]
+    assert not any(row[2] in {move, multiply} for row in traces["2"])
+    # 同一整理步骤的错误若证据笼统，仍可排查移项、去分母，但不能把先修记成学生独立失分。
+    indirect = trace({"2": traces["2"]}, personal=True)
+    for key in (move, multiply):
+        assert key in indirect["nodes"][standard]["parents"]
+        assert indirect["nodes"][key]["observed"] == 0
+        assert indirect["paths"][standard][key]["tone"] == "check"
+
+    # 旧版缺少过程来源，发布前不能当成新统计，也不能泄漏未选学生的逐题行。
+    from integration.semester_mastery_store import SemesterMasteryStore, _key_step_responses
+    import sqlite3
+    from contextlib import closing
+
+    store = SemesterMasteryStore(tmp_path / "synthetic-steps.sqlite")
+    traces["1"].append((12, "Q3", extension, extension_name, "independent", (), "", False))
+    evidence = {"students": [{"student_id": s, "student_name": f"学生{s}", "student_code": s,
+                              "class_id": "A"} for s in rows],
+                "sessions": [], "traces": traces, "steps": {(1, "Q1", "s1"): ("type", ((root, names[root]),), ())},
+                "rows": {"1": [(0, 1, "Q1", "s1", "met")]}}
+    with closing(sqlite3.connect(store.db_path)) as connection:
+        connection.executescript("""
+            CREATE TABLE semester_mastery_publications(volume_id,source_revision,natural_week,parameter_version);
+            CREATE TABLE semester_mastery_responses(volume_id,request_key,validity,content);
+            INSERT INTO semester_mastery_publications VALUES ('v','rev',0,'old');
+            INSERT INTO semester_mastery_responses VALUES ('v','key-step-evidence-v3:','','old');
+            INSERT INTO semester_mastery_responses VALUES ('v','key-step-evidence-v4:','','old');
+        """)
+        assert store.read_key_step_evidence("v", "rev", lambda _: ["1"]) is None
+        connection.executemany("INSERT INTO semester_mastery_responses VALUES ('v',?,?,?)",
+                               _key_step_responses({"scope": {}}, evidence))
+        connection.commit()
+    published, stale = store.read_key_step_evidence("v", "rev", lambda _: ["1"])
+    assert stale and published["rows"] == evidence["rows"]
+    assert published["traces"] == {"1": traces["1"]}
+    recovered_trace = _key_step_type_stats(published).trace
+    assert tuple(recovered_trace["nodes"][extension]["parents"]) == labeled[extension]
+    assert recovered_trace["paths"][extension][product]["tone"] == "check"
+    recovered = recovered_trace["nodes"][multiply]
+    assert recovered["process_count"] == 1 and recovered["repeated_students"][0]["fails"] == 2
+    assert "漏乘了整数项" not in str(published["traces"])
+
 
 def test_teacher_steps_survive_full_ai_regrade_and_missing_ai_metadata(tmp_path):
     from backend.domain_models import GradingResult, QuestionGradingDetail

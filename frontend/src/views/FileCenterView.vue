@@ -508,30 +508,31 @@ defineExpose({ dialogOpen })
       description="在左侧栏“当前考试”中选择。"
     />
 
-    <template v-else>
-      <p v-if="actionMessage" class="file-center__notice app-notice" role="status">{{ actionMessage }}</p>
-      <p v-if="actionError" class="file-center__error app-notice" role="alert">{{ actionError }}</p>
-      <div v-if="fileCenter.state === 'stale-error'" class="file-center__warning app-notice" role="alert">
-        <span>当前显示上次成功读取的记录，最新状态暂时无法取得。</span>
-        <AppButton variant="secondary" @click="refresh">重新加载</AppButton>
-      </div>
-      <StatePanel
-        v-else-if="fileCenter.state === 'error'"
-        kind="error"
-        :title="fileCenter.errorMessage || '文件记录暂时无法读取'"
-        retry-label="重新加载"
-        @retry="refresh"
-      />
-
-      <section
-        v-if="fileCenter.state !== 'error'"
-        class="file-section"
-        :aria-labelledby="chromeless ? undefined : 'report-files-title'"
-        :aria-label="chromeless ? '考试文件' : undefined"
-      >
-        <div v-if="!chromeless" class="file-section__heading">
-          <h2 id="report-files-title">考试文件</h2>
+    <section
+      v-else
+      class="file-section"
+      :aria-labelledby="chromeless ? undefined : 'report-files-title'"
+      :aria-label="chromeless ? '考试文件' : undefined"
+    >
+      <div class="file-section__heading app-notice-group">
+        <h2 v-if="!chromeless" id="report-files-title">考试文件</h2>
+        <p v-if="actionMessage" class="file-center__notice app-notice" role="status">{{ actionMessage }}</p>
+        <p v-if="actionError" class="file-center__error app-notice" role="alert">{{ actionError }}</p>
+        <div v-if="fileCenter.state === 'stale-error'" class="file-center__warning app-notice" role="alert">
+          <span>当前显示上次成功读取的记录，最新状态暂时无法取得。</span>
+          <AppButton variant="secondary" @click="refresh">重新加载</AppButton>
         </div>
+        <StatePanel
+          v-else-if="fileCenter.state === 'error'"
+          kind="error"
+          :title="fileCenter.errorMessage || '文件记录暂时无法读取'"
+          retry-label="重新加载"
+          @retry="refresh"
+        />
+        <p v-if="fileCenter.state !== 'error' && fileCenter.reportContext?.has_results === false"
+          class="file-center__warning app-notice" role="status">保存成绩后可生成考试文件。</p>
+      </div>
+      <template v-if="fileCenter.state !== 'error'">
 
         <StatePanel
           v-if="!fileCenter.reportContext"
@@ -574,15 +575,7 @@ defineExpose({ dialogOpen })
           @close="closeExcelSettings"
           @submit="submitConfiguredScoreExcel"
         />
-
-        <p
-          v-if="fileCenter.reportContext?.has_results === false"
-          class="file-center__warning app-notice"
-          role="status"
-        >
-          保存成绩后可生成考试文件。
-        </p>
-      </section>
-    </template>
+      </template>
+    </section>
   </section>
 </template>

@@ -22,6 +22,7 @@ import PaperAssignmentTools from '../components/results-center/PaperAssignmentTo
 import ClassAnalysisPanel from '../components/results-center/ClassAnalysisPanel.vue'
 import CauseAnalysisPanel from '../components/results-center/CauseAnalysisPanel.vue'
 import ResultsOverviewPanel from '../components/results-center/ResultsOverviewPanel.vue'
+import { causeLocation, sharesClass, type CauseLink } from '../components/results-center/results-navigation'
 import StudentPaperPanel from '../components/results-center/StudentPaperPanel.vue'
 import { invalidateStudentPaperData, scoreStatusLabel } from '../components/results-center/student-paper'
 import {
@@ -184,6 +185,7 @@ const lessonClassNames = computed(() => classOptions.value.filter((name) => name
 const lessonFocusQuestion = computed(() => stringQuery(route.query.question))
 // 总览范围与诊断页共用 class 参数：从诊断返回时总览保持同一班级。
 const overviewScope = computed(() => stringQuery(route.query.class))
+const causeLink = computed(() => causeLocation(route.query))
 
 const isImportSession = computed(() => sessionStore.currentSession?.kind === 'zhixue_import')
 const activeFilter = computed<DetailFilter>(() => {
@@ -637,30 +639,24 @@ function selectTab(tab: ResultsTab): void {
     ...selectedSessionQuery(),
   }
   if (activeTab.value === 'details') lastFilter = activeFilter.value
-  if (activeTab.value === 'overview') lastOverviewClass = overviewScope.value
-  if (activeTab.value === 'analysis') {
-    lastAnalysisQuestion = analysisFocusQuestion.value
-    lastOverviewClass = analysisInitialClass.value
-  }
+  if (sharesClass(activeTab.value)) lastOverviewClass = overviewScope.value
+  if (activeTab.value === 'analysis') lastAnalysisQuestion = analysisFocusQuestion.value
   if (tab === 'details' && lastFilter !== 'all') query.filter = lastFilter
-  if (tab === 'overview' && lastOverviewClass) query.class = lastOverviewClass
+  if (sharesClass(tab) && lastOverviewClass) query.class = lastOverviewClass
   if (tab === 'analysis' && activeTab.value !== 'lesson') {
-    if (lastOverviewClass) query.class = lastOverviewClass
     if (lastAnalysisQuestion) query.question = lastAnalysisQuestion
   }
   if (
     (activeTab.value === 'analysis' || activeTab.value === 'lesson')
     && (tab === 'analysis' || tab === 'lesson')
   ) {
-    const className = stringQuery(route.query.class)
     const question = stringQuery(route.query.question)
-    if (className) query.class = className
     if (question) query.question = question
   }
   void router.replace({ path: '/results', query })
 }
 
-function changeLessonClass(className: string): void {
+function changeSharedClass(className: string): void {
   void router.push({ query: { ...route.query, class: className || undefined } })
 }
 
@@ -975,7 +971,7 @@ function openStudentById(studentId: number, itemKey: string | null = null, event
 
 function openQuestionInAnalysis(
   questionId: string,
-  className: string | null,
+  className: string | null = overviewScope.value,
 ): void {
   const query: Record<string, string> = {
     tab: 'analysis',
@@ -983,6 +979,13 @@ function openQuestionInAnalysis(
   }
   if (questionId) query.question = questionId
   if (className) query.class = className
+  void router.replace({ path: '/results', query })
+}
+
+function openCause(link: CauseLink): void {
+  const query = {
+    ...selectedSessionQuery(), tab: 'causes', class: overviewScope.value || undefined, ...link,
+  }
   void router.replace({ path: '/results', query })
 }
 
@@ -1123,12 +1126,19 @@ function restoreDrawerFocus(event: Event) {
       :initial-class="analysisInitialClass"
       :import-session="isImportSession"
       @open-student="openStudentById"
+      @open-cause="openCause"
     />
 
     <CauseAnalysisPanel
       v-else-if="activeTab === 'causes'"
       :session-id="sessionStore.selectedSessionId"
       :revision="resultsStore.analysisRevision"
+      :class-name="overviewScope ?? ''"
+      :location="causeLink"
+      :import-session="isImportSession"
+      @update:class-name="changeSharedClass"
+      @navigate="openCause"
+      @open-question="openQuestionInAnalysis"
       @preview-pipeline="pipelineButton?.openDialog()"
     />
 
@@ -1138,7 +1148,7 @@ function restoreDrawerFocus(event: Event) {
         :class-name="lessonClassName"
         :class-names="lessonClassNames"
         :focus-question="lessonFocusQuestion"
-        @change-class="changeLessonClass"
+        @change-class="changeSharedClass"
       />
     </template>
 
@@ -1194,6 +1204,7 @@ function restoreDrawerFocus(event: Event) {
           :scope="overviewScope"
           @open-student="openStudentById"
           @open-question="openQuestionInAnalysis"
+          @open-cause="openCause"
           @open-review="openReview"
           @update:scope="setOverviewScope"
         />
@@ -1459,6 +1470,11 @@ function restoreDrawerFocus(event: Event) {
               <em v-if="studentRankText(selectedStudent)">{{ studentRankText(selectedStudent) }}</em>
               <em v-if="studentIssueText(selectedStudent)">{{ studentIssueText(selectedStudent) }}</em>
             </div>
+            <FeedbackBanner v-if="paperRefresh === 'failed'" tone="warning"
+              :title="paperSaved ? '此份评分已保存。页面暂时无法刷新。' : '答卷评分暂时无法读取。'"
+              action-label="重新读取" @action="retryStudentPaperRead" />
+            <FeedbackBanner v-else-if="paperSaved" tone="success"
+              :description="paperRefresh === 'loading' ? '此份评分已保存，正在刷新。' : '此份评分已保存。'" />
             <div class="results-drawer__actions">
               <AppButton v-if="!isImportSession && drawerReportAction" size="small" @click="openPersonalReport(selectedStudent)">
                 {{ drawerReportAction }}
@@ -1474,11 +1490,6 @@ function restoreDrawerFocus(event: Event) {
               <AppButton v-if="personalStateError" variant="ghost" size="small" :loading="waitingForReports" @click="refreshPersonalStates()">重试</AppButton>
             </p>
           </SheetHeader>
-          <FeedbackBanner v-if="paperRefresh === 'failed'" tone="warning"
-            :title="paperSaved ? '此份评分已保存。页面暂时无法刷新。' : '答卷评分暂时无法读取。'"
-            action-label="重新读取" @action="retryStudentPaperRead" />
-          <FeedbackBanner v-else-if="paperSaved" tone="success"
-            :description="paperRefresh === 'loading' ? '此份评分已保存，正在刷新。' : '此份评分已保存。'" />
           <StudentPaperPanel
             v-if="results"
             class="results-drawer__paper"

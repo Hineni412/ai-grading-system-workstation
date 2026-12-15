@@ -430,10 +430,12 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
         <AppButton variant="secondary" @click="openRepair('all')"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 整理</AppButton>
         <div id="qb-library-actions" />
       </template>
+      <template #feedback>
+        <FeedbackBanner v-if="questionNotice" tone="warning" :description="questionNotice" dismissible @dismiss="questionNotice = ''" />
+      </template>
     </PageHeader>
     <div class="qb-workspace-wrap">
     <div v-content-change="tab" class="qb-workspace">
-    <FeedbackBanner v-if="questionNotice" tone="warning" :description="questionNotice" dismissible @dismiss="questionNotice = ''" />
     <QuestionTagBrowser v-if="tab === 'tag'" :key="scope.selectedVolumeId ?? ''" ref="tagBrowser" :position="tagPosition" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" @upload="showImport = true" />
     <div v-show="tab === 'paper'" class="qb-paper-layout">
       <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :defer-analysis="tab === 'todo'" :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="openTaxonomyReview" @review-criteria="openCriteriaReview" /></aside>

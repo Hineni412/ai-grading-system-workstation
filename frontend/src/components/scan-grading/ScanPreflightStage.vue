@@ -12,6 +12,7 @@ import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import PaperAssignmentTools from '../results-center/PaperAssignmentTools.vue'
 import ScanPaperImage from './ScanPaperImage.vue'
+import ScanConflictComparison from './ScanConflictComparison.vue'
 import StudentMatchSelect from './StudentMatchSelect.vue'
 import type { ScanStageId } from './scan-stage'
 import {
@@ -53,7 +54,6 @@ const {
   reviewCounts,
   nextNonEmptyFilter,
   selectedConflict,
-  otherConflictTargets,
   assignedLabels,
   selectedRowId,
   selectedMatches,
@@ -132,7 +132,7 @@ const selectedPaperId = computed(() => {
   return typeof id === 'number' ? id : null
 })
 const assignmentDisabled = computed(() => (
-  !store.canEditDecisions || Boolean(store.busyAction) || assignmentTools.value?.busy
+  !store.canEditDecisions || Boolean(store.busyAction) || Boolean(assignmentTools.value?.busy)
 ))
 
 watch(() => store.sessionId, () => { batchOpen.value = false })
@@ -174,11 +174,22 @@ function selectStage(id: ScanStageId): void {
   <section class="scan-stage" aria-labelledby="prepare-title">
     <div class="scan-stage__heading">
       <div>
-        <h2 id="prepare-title">答卷与预检</h2>
+        <h2 id="prepare-title">
+          <template v-if="store.preflight && !store.replacementBatch && !preflightActive && !inputChanged">
+            {{ store.preflight.summary.conflicting_papers ? '先核对答卷归属冲突'
+              : pendingCount ? '还有 ' + pendingCount + ' 份答卷待核对'
+                : store.matchReady ? '答卷已核对' : '答卷与预检' }}
+          </template>
+          <template v-else>答卷与预检</template>
+        </h2>
         <div v-if="store.preflight && !store.replacementBatch" class="scan-stats" data-scan-reconciliation>
           <span>扫描 <strong>{{ store.preflight.summary.total_pages }}</strong> 页</span>
           <span>有效可批改 <strong>{{ store.preflight.summary.ready_to_grade ?? 0 }}</strong> 份</span>
-          <span v-if="reviewCounts.todo" class="scan-stats__warn">需处理 <strong>{{ reviewCounts.todo }}</strong> 项</span>
+          <span v-if="store.preflight.summary.conflicting_papers" class="scan-stats__warn">
+            归属冲突 <strong>{{ store.preflight.summary.conflicting_papers }}</strong> 份
+          </span>
+          <span v-if="pendingCount" class="scan-stats__warn">{{ store.matchReady ? '可稍后处理' : '待核对' }} <strong>{{ pendingCount }}</strong> 份</span>
+          <span v-if="selectedMatches.length">已选未保存 <strong>{{ selectedMatches.length }}</strong> 份</span>
         </div>
       </div>
       <div class="scan-stage__side">
@@ -273,8 +284,8 @@ function selectStage(id: ScanStageId): void {
       >
         <AppButton variant="secondary" size="small" class="justify-self-start" :disabled="!store.canUploadAction('preflight')" @click="store.analyze">重新运行预检</AppButton>
       </FeedbackBanner>
-      <FeedbackBanner v-if="store.preflight.grading_blockers.length && !inputChanged" tone="warning"
-        :description="store.preflight.summary.conflicting_papers ? '请先处理答卷归属冲突。' : store.preflight.grading_blockers[0]?.message" />
+      <FeedbackBanner v-if="store.preflight.grading_blockers.length && !inputChanged && !store.preflight.summary.conflicting_papers"
+        tone="warning" :description="store.preflight.grading_blockers[0]?.message" />
       <PaperAssignmentTools v-if="store.sessionId" ref="assignmentTools" :session-id="store.sessionId" :show-trigger="false"
         @changed="store.refreshPreflight" @refresh="store.refreshPreflight" @disposition-changed="refreshDisposition" />
       <div v-if="reviewRows.length" class="scan-review">
@@ -368,13 +379,11 @@ function selectStage(id: ScanStageId): void {
                   {{ decisionStatus(decisionFor(selectedRow.targetType, String(selectedRow.item.id))) }}
                 </small>
               </div>
-              <div v-if="selectedConflict" class="scan-review-detail__conflict">
-                <AppButton variant="secondary" :disabled="!store.canEditDecisions || Boolean(store.busyAction)"
-                  @click="keepConflictTarget(selectedConflict.card, selectedConflict.target)">保留这份</AppButton>
-                <span v-for="other in otherConflictTargets" :key="`${other.targetType}:${other.targetId}`">
-                  另一份：<button type="button" class="text-button app-text-action" @click="jumpToRow(`${other.targetType}:${other.targetId}`)">{{ other.label }}</button>
-                </span>
-              </div>
+              <ScanConflictComparison v-if="selectedConflict && selectedConflict.card.targets.length > 1 && store.sessionId"
+                :session-id="store.sessionId" :conflict="selectedConflict" :disabled="assignmentDisabled"
+                @jump="jumpToRow"
+                @view="target => target.item && openViewer(target.targetType, target.item, 'front')"
+                @keep="target => selectedConflict && keepConflictTarget(selectedConflict.card, target)" />
               <div v-if="!selectedRow.item.assignment_locked && rowSuggestions(selectedRow).length" class="scan-review-detail__suggest">
                 <span>候选，需看卷确认</span>
                 <button

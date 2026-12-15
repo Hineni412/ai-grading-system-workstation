@@ -13,7 +13,10 @@ export function restoreTableMarkup(html: string): string {
       if (depth === 0) {
         const end = tag.index + tag[0].length
         chunks.push(html.slice(offset, start), html.slice(start, end)
-          .replace(/&lt;(\/?(?:table|thead|tbody|tfoot|tr|th|td)|br\s*\/?)&gt;/gi, '<$1>'))
+          .replace(/&lt;(\/?(?:table|thead|tbody|tfoot|tr|th|td)|br\s*\/?)&gt;/gi, '<$1>')
+          // Cells were escaped when the table was saved and again as fallback text.
+          // Leave one encoding layer for the browser, including for TeX alignment &.
+          .replace(/&amp;(lt|gt|amp);/gi, '&$1;'))
         offset = end
       }
     }

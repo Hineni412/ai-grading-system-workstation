@@ -179,9 +179,9 @@ onBeforeUnmount(() => controller?.abort())
           <button type="button" :class="{ 'is-active': tab === 'pending' }" :aria-pressed="tab === 'pending'" @click="tab = 'pending'">待审核 ({{ pending.length }})</button>
           <button type="button" :class="{ 'is-active': tab === 'approved' }" :aria-pressed="tab === 'approved'" @click="tab = 'approved'">已批准待发布 ({{ unpublished.length }})</button>
           <button type="button" :class="{ 'is-active': tab === 'handled' }" :aria-pressed="tab === 'handled'" @click="tab = 'handled'">已处理</button>
+          <p v-if="globalNotice" role="status" class="sc-review__note app-notice">{{ globalNotice }}</p>
         </nav>
         <StatePanel v-if="loading" compact kind="loading" title="正在读取关键步骤候选…" />
-        <p v-if="globalNotice" role="status" class="sc-review__note app-notice">{{ globalNotice }}</p>
         <StatePanel v-if="error" compact kind="error" :title="error" retry-label="重试" @retry="load" />
         <div v-if="data" class="sc-review__body">
           <template v-if="tab === 'pending'">

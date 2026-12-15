@@ -1,4 +1,5 @@
 import { apiClient, refreshHeaderHandler } from './client'
+import { decodeStepTrace, type StepTrace } from './step-diagnosis'
 import { decodeJobResponse, type JobResponse } from './jobs'
 import { isExamAssessment, type ExamAssessment, type QuestionBankRichBlock } from './question-bank'
 import {
@@ -2021,6 +2022,7 @@ export interface KeyStepTypeChains {
   nodes: KeyStepTypeChainNode[]
 }
 export interface TrainingKeyStepTypeStatsResponse {
+  trace?: StepTrace
   types: Record<string, KeyStepTypeStat[]>
   chains: Record<string, KeyStepTypeChains>
   student_stuck_counts: Record<string, number>
@@ -2099,7 +2101,8 @@ function decodeKeyStepTypeStats(value: unknown): TrainingKeyStepTypeStatsRespons
     || !Object.values(stuckCounts).every(count => isInteger(count, 0))) {
     throw new Error('Invalid key step type stats')
   }
-  return { types: value.types, chains, student_stuck_counts: stuckCounts } as unknown as TrainingKeyStepTypeStatsResponse
+  return { types: value.types, chains, student_stuck_counts: stuckCounts,
+    trace: decodeStepTrace(value.trace) } as unknown as TrainingKeyStepTypeStatsResponse
 }
 
 function isTrainingDraftKeyStepMatch(value: unknown): value is TrainingDraftKeyStepMatch {

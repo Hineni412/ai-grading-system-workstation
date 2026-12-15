@@ -46,6 +46,7 @@ const renderedHtml = computed(() => {
   if (!props.html && !props.inline && /<table>/i.test(props.text)) {
     container.innerHTML = restoreTableMarkup(container.innerHTML)
   }
+  restoreTextBreaks(container)
   if (props.inline) {
     const parts = [...container.querySelectorAll('.calculation-part')]
     if (parts.length > 1) {
@@ -60,6 +61,25 @@ const renderedHtml = computed(() => {
   }
   return container.innerHTML
 })
+
+// Older previews and plain-text answers may still contain literal paragraph
+// markers. Change text nodes only, never interpret a saved string as HTML.
+function restoreTextBreaks(container: HTMLElement): void {
+  const content = container.textContent
+  if (!/<(?:\/(?:p|div)|br\s*\/?)>/i.test(content)) return
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    const node = current as Text
+    if (!node.data.includes('<') || node.parentElement?.closest('.qm')) continue
+    const formulas = [...delimitedFormulas(node.data)]
+    node.data = node.data.replace(/(?:<\/?(?:p|div)>|<br\s*\/?>)+/gi, (tags, index, text) => {
+      if (formulas.some(({ start, end }) => index >= start && index < end)) return tags
+      if (!index && !node.previousSibling) return ''
+      if (index + tags.length === text.length && !node.nextSibling) return ''
+      return '\n'
+    })
+  }
+}
 
 function appendTextWithMathScripts(container: HTMLElement, text: string): void {
   let offset = 0
@@ -154,12 +174,18 @@ const closingDelimiters = {
 } as const
 
 function* delimitedFormulas(text: string) {
-  const openings = /\\\\|\\\$|\$\$?|\\[([]/g
+  const openings = /\\\\|\\\$|\$\$?|\\[([]|\\begin\{(cases|aligned|array)\}[\s\S]*?\\end\{\1\}/g
   for (let opening = openings.exec(text); opening; opening = openings.exec(text)) {
     const start = opening.index
     const marker = opening[0]
     if (marker === '\\\\' || marker === '\\$') continue
-    const body = start + marker.length
+    const body = openings.lastIndex
+    // Standalone systems can arrive without dollar signs. Keep their alignment
+    // markers and row separators together before scanning ordinary expressions.
+    if (opening[1]) {
+      yield { start, end: body, latex: marker, display: false }
+      continue
+    }
     const match = closingDelimiters[marker as keyof typeof closingDelimiters].exec(text.slice(body))
     const latex = match?.[1]
     if (!match || !latex?.trim()) continue

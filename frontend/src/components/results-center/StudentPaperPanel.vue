@@ -34,11 +34,12 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import ReviewStepRecord from '../review/ReviewStepRecord.vue'
 import PaperMarksLayer from './PaperMarksLayer.vue'
 import PaperQuestionFocus from './PaperQuestionFocus.vue'
+import StepNotes from './StepNotes.vue'
 import StepMarksLayer from './StepMarksLayer.vue'
 import {
   answerMarksFor,
   buildStepMarks,
-  circledStep,
+  extraExplanation,
   hasAnswerLocation,
   reviewAnswerText,
   teacherStepsFor,
@@ -275,12 +276,7 @@ const panelStepMarks = computed<StepMark[]>(() => {
   return item ? buildStepMarks(item, reviewContext.value.rubric, teacherStepsFor(item)) : []
 })
 const attentionSteps = computed(() => panelStepMarks.value.filter(mark => mark.tone !== 'success'))
-const unlocatedCount = computed(() => attentionSteps.value.filter(mark => !mark.box).length)
-const attentionDetails = computed(() => attentionSteps.value.flatMap(mark => {
-  const text = mark.fullText || mark.brief
-  const note = text === deductionText.value || text === `作答 ${recognizedAnswer.value}` ? '' : text
-  return mark.box || note || mark.teacherOverride ? [{ mark, note }] : []
-}))
+const summaryReason = computed(() => extraExplanation(deductionText.value, attentionSteps.value))
 const pageStepMarks = computed(() => panelStepMarks.value.filter((mark) => mark.box?.page === page.value))
 const activePageStep = computed(() => pageStepMarks.value.find(mark => mark.key === activeStepKey.value))
 const answerLayout = ref<CropLayoutSegment[] | null>(null)
@@ -783,13 +779,7 @@ watch(pageStepMarks, () => {
           >放大</button>
           <output>{{ Math.round(scale * 100) }}%</output>
         </div>
-        <p v-if="!imported && (showQuestionView ? panelStepMarks.some(mark => mark.box) : pageStepMarks.length)"
-          class="paper-viewer__legend" aria-label="批改标记">
-          <i class="is-full" aria-hidden="true"></i>达成
-          <i class="is-zero" aria-hidden="true"></i>失分
-          <i class="is-step-pending" aria-hidden="true"></i>待核
-        </p>
-        <p v-else-if="showQuestionView || !imported" class="paper-viewer__hint">↑/↓ 切换题目</p>
+        <p v-if="showQuestionView || !imported" class="paper-viewer__hint">↑/↓ 切换题目</p>
         <p v-else class="paper-viewer__legend">
           <i class="is-full"></i>满分
           <i class="is-partial"></i>部分得分
@@ -883,29 +873,19 @@ watch(pageStepMarks, () => {
             v-if="selectedItemKey === item.review_item_id"
             class="paper-list__detail"
           >
-            <p v-if="deductionText">{{ deductionText }}</p>
+            <StepNotes v-if="attentionSteps.length" class="paper-steps" :marks="attentionSteps" scores>
+              <template #default="{ mark }">
+                <button v-if="mark.box && originalPageUrl(mark.box.page)" type="button" class="paper-steps__locate"
+                  :aria-label="`定位第${mark.index}步笔迹`" @click="showStepOnPage(mark)">定位</button>
+                <small v-else-if="mark.box" class="paper-list__muted">原卷不可用</small>
+              </template>
+            </StepNotes>
+            <p v-if="summaryReason"><QuestionHtmlBlock :text="summaryReason" inline wrap typeset-text /></p>
             <p v-if="!imported && recognizedAnswer" class="paper-list__answer">
               <strong>AI 识别作答</strong>
-              <QuestionHtmlBlock :text="recognizedAnswer" inline typeset-text />
+              <QuestionHtmlBlock :text="recognizedAnswer" inline wrap typeset-text />
             </p>
             <p v-if="selectedReviewItem?.metadata.answer_location_pending === true" class="paper-list__muted">作答位置待核对</p>
-            <section v-if="attentionSteps.length" class="paper-steps" aria-label="失分与待核步骤">
-              <h4>失分与待核步骤</h4>
-              <p v-if="unlocatedCount" class="paper-steps__state">{{ unlocatedCount }} 个评分步骤未定位笔迹</p>
-              <ul v-if="attentionDetails.length">
-                <li v-for="{ mark, note } in attentionDetails" :key="mark.key" :data-tone="mark.tone">
-                  <div class="paper-steps__line">
-                    <strong>{{ circledStep(mark.index) }} {{ formatScore(mark.displayScore) }}<template v-if="mark.maxScore > 0"> / {{ formatScore(mark.maxScore) }}</template> 分</strong>
-                    <span v-if="mark.tone === 'warning'" class="paper-steps__state">待核</span>
-                    <span v-if="mark.teacherOverride" class="paper-steps__state">教师给分</span>
-                    <AppButton v-if="mark.box && originalPageUrl(mark.box.page)" variant="ghost" size="small"
-                      :aria-label="`定位第${mark.index}步笔迹`" @click="showStepOnPage(mark)">原卷定位</AppButton>
-                    <span v-else-if="mark.box" class="paper-steps__state">原卷不可用</span>
-                  </div>
-                  <QuestionHtmlBlock v-if="!mark.teacherOverride && note" :text="note" inline typeset-text />
-                </li>
-              </ul>
-            </section>
             <p v-if="reviewContext.state !== 'ready'" class="paper-list__muted">
               正在读取评分标准…
             </p>
@@ -948,7 +928,7 @@ watch(pageStepMarks, () => {
                         {{ stepNumber(entry.index) }}
                         <QuestionHtmlBlock
                           :text="entry.point.core_goal || entry.point.part_label"
-                          inline
+                          inline wrap
                           typeset-text
                         />
                         <i v-if="pointTag(entry.point).red" class="paper-list__red-tag">{{ pointTag(entry.point).label }}</i>
@@ -1197,10 +1177,6 @@ watch(pageStepMarks, () => {
   border: 1.5px dashed var(--muted-foreground);
 }
 
-.paper-viewer__legend i.is-step-pending {
-  border: 1.5px dashed var(--color-warning);
-}
-
 .paper-viewer__scroll {
   flex: 1;
   min-height: 0;
@@ -1348,46 +1324,23 @@ watch(pageStepMarks, () => {
 }
 
 .paper-steps {
-  margin-bottom: var(--space-3);
-  padding-block: var(--space-2);
-  border-block: var(--border-width) solid var(--border);
-  font-size: var(--font-size-dense);
+  margin-bottom: var(--space-2);
 }
 
-.paper-steps h4 {
-  margin: 0 0 var(--space-1);
-  font-size: inherit;
-  font-weight: var(--font-weight-semibold);
-}
-
-.paper-steps ul {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.paper-steps__line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.paper-steps [data-tone='danger'] strong {
-  color: var(--color-danger);
-}
-
-.paper-steps [data-tone='warning'] strong {
-  color: var(--color-warning);
-}
-
-.paper-steps__state {
-  color: var(--muted-foreground);
+.paper-steps__locate {
+  flex: none;
+  margin-left: auto;
+  min-height: 0;
+  padding: 2px var(--space-1);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--primary);
   font-size: var(--font-size-caption);
+  cursor: pointer;
 }
+.paper-steps__locate:hover { text-decoration: underline; }
+.paper-list__answer :deep(.question-html) { min-width: 0; }
 
 .paper-list__muted {
   color: var(--muted-foreground);

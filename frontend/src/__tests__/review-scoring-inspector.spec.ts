@@ -17,6 +17,58 @@ import { resetRegionWorkspaceCache } from '../components/results-center/student-
 import { useReviewDraftStore } from '../stores/review-drafts';
 import { useReviewQueueStore } from '../stores/review-queue';
 
+async function checkResultsGuidance() {
+  const { causeLocation, sharesClass } = await import('../components/results-center/results-navigation')
+  const { guideFor, suggestedQuestions } = await import('../components/results-center/results-guide')
+  const { currentFindings } = await import('../components/results-center/finding-groups')
+  const api = await import('../api/overview-findings')
+  const { default: Guide } = await import('../components/results-center/OverviewFindings.vue')
+  expect(causeLocation({ theme: '机制甲' })).toEqual({ causeView: 'mechanisms', mechanism: '机制甲' })
+  expect(causeLocation({ causeView: 'steps', step: 'step-x', mechanism: '旧值' })).toEqual({ causeView: 'steps', step: 'step-x' })
+  expect(causeLocation({ causeView: 'cross' })).toEqual({ causeView: 'cross' })
+  expect(['overview', 'analysis', 'causes', 'lesson'].every(sharesClass)).toBe(true)
+  expect(suggestedQuestions([{ class_rate: .5999 }, { class_rate: .6 }])).toEqual([{ class_rate: .5999 }])
+  const rows = ['Q1', 'Q2'].map((questionId, i) => ({
+    questionId, rate: i ? .25 : .5, structure: { full: 0, zero: 0, partial: 3, resolved: 3 },
+    primaryType: null, questionType: null, combinedGroup: false,
+  }))
+  const students = [1, 2, 3].map(student_id => ({
+    ...panelStudent, student_id, student_name: '合成样本' + student_id, ungraded_count: 0, failed_count: 0,
+    items: rows.map(({ questionId }) => ({
+      ...panelItem, question_id: questionId, max_score: 4, score_awarded: 2, score_status: 'ai_ready' as const,
+      review_item_id: questionId + '-' + student_id, alternative_solution_detected: student_id === 1,
+    })),
+  }))
+  const fact = { student_id: 1, question_id: 'Q1', score: 2, max_score: 4, kind: '机制甲', step: 0,
+    goal: '', skill: { key: 'step-x', label: '步骤甲' }, group: 0, title: '', ink: '', refs: [], note: '' }
+  const facts = [fact, { ...fact, student_id: 2 }, { ...fact, question_id: 'Q2', kind: '机制乙' }]
+  const source = { facts, statuses: [{ ...fact, student_id: 3, state: 'unfinished' as const }], history: [] }
+  const scoped = currentFindings(source, rows, students)
+  expect(scoped.statuses.get('Q1')?.get('unfinished')?.length).toBe(1)
+  expect(scoped.statuses.get('Q2')?.get('missing')?.length).toBe(2)
+  expect(currentFindings({ ...source, facts: [{ ...fact, score: 1 }] }, rows, students).facts).toHaveLength(0)
+  expect(guideFor([], rows).question?.questionId).toBe('Q2')
+  expect(guideFor(facts.slice(0, 2), rows).link).toEqual({ causeView: 'mechanisms', mechanism: '机制甲' })
+  const read = vi.spyOn(api, 'getOverviewFindings').mockResolvedValue(source)
+  const onOpenCause = vi.fn(), onDiagnose = vi.fn()
+  const root = document.createElement('div')
+  const app = createApp(Guide, { sessionId: 9876, sessionName: '合成考试', scope: null, students, rows, onOpenCause, onDiagnose })
+  try {
+    app.mount(root)
+    await vi.waitFor(() => expect(root.querySelector('.guide__cards')?.textContent).toContain('步骤甲'))
+    const cards = root.querySelectorAll('article')
+    expect(cards).toHaveLength(3)
+    cards[0]!.querySelector('button')!.click()
+    cards[1]!.querySelector('button')!.click()
+    expect(onOpenCause).toHaveBeenCalledWith({ causeView: 'steps', step: 'step-x' })
+    expect(onDiagnose).toHaveBeenCalledWith('Q1')
+    expect(cards[2]!.querySelectorAll('button')).toHaveLength(2)
+  } finally {
+    app.unmount()
+    read.mockRestore()
+  }
+}
+
 function checkClassroomPresentation() {
   const root = document.createElement('div')
   const style = document.createElement('style')
@@ -38,11 +90,13 @@ function checkClassroomPresentation() {
     else new Function('window', 'document', 'ResizeObserver', source)(window, document, Observer)
   }
   const example = { label: '错卷样本', image: 'sample', answer_html: '合成错答',
-    marks: [{ step: 1, brief: '漏写依据', boxes: [[.2, .2, .4, .3]] }] }
+    frames: [{ label: '①②', tone: 'danger', rect: [.2, .2, .4, .3] }],
+    marks: [{ step: 1, label: '①', tone: 'danger', brief: '漏写依据', boxes: [[.2, .2, .4, .3]] },
+      { step: 2, label: '②', tone: 'warning', brief: '分母看不清', boxes: [[.2, .2, .4, .3]] }] }
   const item = { id: 'Q1', label: '1（1）', subquestion: true, distribution: [], wrong_answers: [], diagnosis: [{ label: '第 1 步', met: 2, total: 4, first: 2 }],
     causes: [{ title: '漏写等量条件', count: 2, example: '直接列式' }],
     first_total: 2, samples: { wrong: [example, { ...example, label: '第二份合成错卷' }],
-      comparison: [{ ...example, label: '满分卷', image: '', answer_html: '合成对照卷' }] },
+      comparison: [{ ...example, label: '满分卷', image: '', answer_html: '合成对照卷', frames: [], marks: [] }] },
     answer_html: '参考值甲', solution: [{ label: '第 1 步', html: ['规范步骤甲'] }] }
   const second = { ...item, id: 'Q1(P2)', label: '1（2）', causes: [], answer_html: '参考值乙',
     solution: [{ label: '第 1 步', html: ['规范步骤乙'] }] }
@@ -121,7 +175,10 @@ function checkClassroomPresentation() {
     expect(root.textContent).toContain('合成对照卷')
     click('步骤红框与批注')
     expect(root.textContent).toContain('漏写依据')
-    expect(root.querySelector('.lp-mark')).not.toBeNull()
+    expect(root.querySelectorAll('.lp-mark')).toHaveLength(1)
+    expect(root.querySelector('.lp-mark')?.textContent).toBe('①②')
+    expect(root.textContent).toContain('② 待核')
+    expect(root.textContent).toContain('分母看不清')
     press(' ')
     expect(root.textContent).toContain('落通法 · 明规范')
     expect(root.querySelector('.lp-answer-box')?.textContent).toContain('参考值甲')
@@ -263,7 +320,7 @@ const panelReviewItem: ReviewItem = {
   class_name: '七年级一班',
   score_awarded: 3,
   max_score: 6,
-  deduction_reason: '第二步未达成',
+  deduction_reason: '移项时漏写负号',
   error_category: null,
   error_summary: null,
   confidence_score: null,
@@ -272,8 +329,10 @@ const panelReviewItem: ReviewItem = {
   candidate_scores: [],
   metadata: {
     step_assessments: [
-      { part_id: 'Q2', step_id: 'S1', score_awarded: 3 },
-      { part_id: 'Q2', step_id: 'S2', score_awarded: 0 },
+      { part_id: 'Q2', step_id: 'S1', score_awarded: 3, achievement: 'full' },
+      { part_id: 'Q2', step_id: 'S2', score_awarded: 0, achievement: 'none',
+        brief: '结果未达成', missing_or_error: '移项时漏写负号',
+        evidence_box: { page: 'front', x: .2, y: .4, w: .4, h: .1 } },
     ],
   },
   media,
@@ -516,7 +575,7 @@ describe('review scoring inspector', () => {
     ]
     const confirmedItem: ReviewItem = { ...panelReviewItem, revision: 5, needs_review: false,
       score_status: 'teacher_final', score_awarded: 5, teacher_locked: true,
-      metadata: { teacher_review: { revision: 5, steps: savedSteps } },
+      metadata: { ...panelReviewItem.metadata, teacher_review: { revision: 5, steps: savedSteps } },
     }
     let storedItem = panelReviewItem
     vi.mocked(fetchRegionWorkspace).mockResolvedValue(panelWorkspace)
@@ -534,6 +593,9 @@ describe('review scoring inspector', () => {
       return found
     })
     expect(stepInputs[0]!.value).toBe('3')
+    expect(host.querySelector('.paper-steps')?.textContent).toContain('②')
+    expect(host.querySelector('.paper-steps')?.textContent).toContain('移项时漏写负号')
+    expect(host.textContent).not.toContain('结果未达成')
     stepInputs[1]!.value = '2'
     stepInputs[1]!.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -572,6 +634,8 @@ describe('review scoring inspector', () => {
     await vi.waitFor(() => {
       const reopenedStep = host.querySelectorAll<HTMLInputElement>('.paper-rubric-point__input input')[1]
       expect(reopenedStep?.value).toBe('2')
+      expect(host.querySelector('.paper-steps')?.textContent).toContain('2 / 3')
+      expect(host.querySelector('.paper-steps')?.textContent).toContain('移项时漏写负号')
       expect(drafts.drafts[draft.key]?.baseRevision).toBe(5)
     })
     app.unmount()
@@ -582,6 +646,7 @@ describe('review scoring inspector', () => {
     drafts.updateStep(reopened.key, 1, { scoreText: '0' })
     expect(reopened.stepScores?.[1]?.learningImpact).toBeUndefined()
     checkClassroomPresentation()
+    await checkResultsGuidance()
     // 从机制排行打开对应题目，跨题和跨考人数有重叠时保持去重总数。
     const { default: CauseRanking } = await import('../components/results-center/CauseRanking.vue')
     const inspect = vi.fn()
@@ -592,13 +657,17 @@ describe('review scoring inspector', () => {
       questions: [{ question_id: 'Q2', count: 2 }], manifestations: [], students: [],
     }
     const ranking = createApp(CauseRanking, {
-      categories: [{ category: theme.category, student_count: 2, themes: [theme] }],
+      categories: [{ category: theme.category, student_count: 2, themes: [theme,
+        ...['未作答/全部作废', '做了一半没做完', '仅有错答，过程原因未明'].map(label => ({ ...theme, theme: label, key: label })),
+      ] }],
       onInspect: inspect,
     })
     ranking.mount(el)
     try {
       expect(el.querySelector('.entry')?.textContent).toContain('跨题 1 人 · 跨考 1 人')
       expect(el.querySelector('.entry .repeated')?.textContent).toBe('1')
+      expect(el.querySelectorAll('.entry')).toHaveLength(1)
+      expect(el.querySelectorAll('.answer-states button')).toHaveLength(3)
       el.querySelector<HTMLButtonElement>('.distribution .single')!.click()
       expect(inspect).toHaveBeenCalledWith(theme, 'Q2')
     } finally {

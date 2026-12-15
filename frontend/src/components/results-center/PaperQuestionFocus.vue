@@ -7,6 +7,7 @@ import {
   type ResolvedReviewItem,
   type ReviewRubricSection,
 } from '../../api/review'
+import StepNotes from './StepNotes.vue'
 import StepMarksLayer from './StepMarksLayer.vue'
 import { answerMarksFor, hasAnswerLocation, pageBoxToCropRect, type StepMark } from './step-marks'
 
@@ -59,9 +60,7 @@ const cropMarks = computed<StepMark[]>(() => {
     .filter((mark): mark is StepMark => mark.box !== null)
 })
 
-const cropUrl = computed(() => !props.cause || cropMarks.value.length > 0
-  ? cropUrlWithoutOutline(props.item.media.crop_url)
-  : props.item.media.crop_url)
+const cropUrl = computed(() => cropUrlWithoutOutline(props.item.media.crop_url))
 
 const image = computed(() => {
   const crop = { source: 'crop' as const, url: cropUrl.value }
@@ -116,6 +115,7 @@ function onImageError(event: Event): void {
       >
       <StepMarksLayer v-if="imageMarks.length || answerMarks.length" :marks="imageMarks" :answers="answerMarks" />
     </div>
+    <StepNotes v-if="cause" :marks="stepMarks" />
   </div>
 </template>
 

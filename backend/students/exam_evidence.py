@@ -100,8 +100,28 @@ def student_key_step_pages(service, volume_id, students, assessment_rows, *, pro
     for student in students:
         sid = int(student["id"])
         repeats = collect_student_key_step_repeats(diagnoses, sid)
-        chains = collect_student_stuck_chains(diagnoses, sid, volume_order)
-        detail = {**repeats, "chains": chains}
+        chains = collect_student_stuck_chains(diagnoses, sid, volume_order, repeats=repeats)
+        trace = chains.pop("trace")
+        # 过关的先修也能核对作答。与独立失分明细分开，避免进入错题和报告。
+        passed = {key for key, node in trace["nodes"].items() if node["met"] and not node["independent"]}
+        completed = defaultdict(list)
+        for diagnosis in diagnoses:
+            for qid, item in diagnosis.students.get(sid, {}).items():
+                seen = set()
+                for step in item.get("steps", ()):
+                    if step.get("state") != "met":
+                        continue
+                    for target in step.get("key_steps", ()):
+                        key = target["key"]
+                        if key in passed and key not in seen:
+                            seen.add(key)
+                            completed[key].append({
+                                "session_id": diagnosis.session_id, "session_name": diagnosis.session_name,
+                                "question_id": str(qid), "step_id": step["step_id"],
+                                "goal": step["goal"], "reason": step.get("reason") or "",
+                                "source": item.get("source"),
+                            })
+        detail = {**repeats, "trace": trace, "chains": chains, "completed": dict(completed)}
         for item in _key_step_items(detail):
             exam, qid = item["session_id"], item["question_id"]
             row = evidence.get((sid, exam, qid))
@@ -113,6 +133,8 @@ def student_key_step_pages(service, volume_id, students, assessment_rows, *, pro
 
 
 def _key_step_items(detail):
+    for items in detail.get("completed", {}).values():
+        yield from items
     for group in (detail["repeated"], detail["singles"], detail["chains"]["nodes"]):
         for entry in group:
             yield from entry["items"]

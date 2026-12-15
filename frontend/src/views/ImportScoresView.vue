@@ -935,8 +935,6 @@ watch(sessionId, () => {
 
     <template v-else>
       <div class="import-panel">
-        <FeedbackBanner v-if="stageUnavailable" tone="warning" description="暂时无法读取考试配置进度。"
-          action-label="重新读取" @action="loadStages(sessionId)" />
         <section v-if="confirmResult" class="import-sec" aria-labelledby="import-result-title">
           <header class="import-sec__head import-result-heading">
             <h2 id="import-result-title" tabindex="-1">导入结果</h2>
@@ -951,6 +949,12 @@ watch(sessionId, () => {
           <header class="import-sec__head">
             <h2 id="import-upload-title" tabindex="-1">成绩表</h2>
             <StatusBadge v-if="sheetBadge" :tone="sheetBadge.tone" :label="sheetBadge.label" />
+            <FeedbackBanner v-if="stageUnavailable" tone="warning" description="暂时无法读取考试配置进度。"
+              action-label="重新读取" @action="loadStages(sessionId)" />
+            <FeedbackBanner v-if="rosterStatus === 'error'" id="import-roster-error" tabindex="-1" tone="error" description="学生名册读取失败，班级和学生候选暂不可用。"
+              action-label="重读名册" @action="loadRoster" />
+            <p v-if="uploadProgress" role="status" class="import-note">{{ uploadProgress }}</p>
+            <FeedbackBanner v-if="uploadMessage" tone="error" :description="uploadMessage" dismissible @dismiss="uploadMessage = ''" />
             <div class="import-sec__side">
               <AppButton variant="ghost" size="small" @click="showCards">查看或补传答题卡</AppButton>
               <AppButton v-if="uploads.length" id="import-add-file" size="small" :disabled="filesBusy || !!editingSheet" :loading="uploadBusy" loading-label="正在上传成绩表" @click="fileInput?.click()">
@@ -959,8 +963,6 @@ watch(sessionId, () => {
             </div>
           </header>
           <p v-if="state?.receipt && !confirmResult" class="import-note import-files-note">上次导入 {{ state.receipt.counts.students }} 名学生 · {{ state.receipt.imported_at.replace('T', ' ') }}。补传答题卡无需重新导入成绩。</p>
-          <FeedbackBanner v-if="rosterStatus === 'error'" id="import-roster-error" tabindex="-1" tone="error" description="学生名册读取失败，班级和学生候选暂不可用。"
-            action-label="重读名册" @action="loadRoster" />
           <input
             ref="fileInput"
             type="file"
@@ -983,8 +985,6 @@ watch(sessionId, () => {
               </div>
             </div>
           </div>
-          <p v-if="uploadProgress" role="status" class="import-note">{{ uploadProgress }}</p>
-          <FeedbackBanner v-if="uploadMessage" tone="error" :description="uploadMessage" dismissible @dismiss="uploadMessage = ''" />
           <div v-if="uploads.length" class="import-files" :class="{ 'is-dragging': dragging }"
             @dragover.prevent="dragging = !filesBusy && !editingSheet" @dragleave.self="dragging = false" @drop.prevent="uploadFiles($event.dataTransfer?.files ?? null)">
             <p class="import-note import-files-note">只选年级总表或分班明细中的一套，避免学生重复。勾选后自动预览。</p>

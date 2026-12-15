@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 
 from backend.api.dependencies import (
     get_grading_db,
@@ -11,7 +11,7 @@ from backend.api.dependencies import (
     get_scan_grading_workspace,
     get_workbench_service,
 )
-from backend.api.routers.sessions import _require_session
+from backend.api.routers.sessions import _require_active_session, _require_session
 from backend.api.schemas.workbench import (
     SessionAnomalyListResponse,
     SessionAnomalyResponse,
@@ -22,6 +22,27 @@ from backend.scan_grading.workspace import ScanGradingWorkspace
 from backend.workbench.service import WorkbenchService
 
 router = APIRouter(prefix="/api", tags=["workbench"])
+
+
+@router.get("/sessions/{session_id}/workbench-findings")
+def get_workbench_findings(
+    session_id: int,
+    response: Response,
+    follow_up: bool = False,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    reports_dir: Path = Depends(get_reports_dir),
+) -> dict[str, object]:
+    """首页仅取这一场已保存的失分证据，不逐场展开历史。"""
+    from backend.overview_findings import session_findings
+    from backend.session_analysis import infer_data_root, question_bank_db_path
+    from backend.workbench.follow_up import training_follow_up
+
+    response.headers["Cache-Control"] = "no-store"
+    exam = _require_active_session(db.sessions, session_id)
+    path = Path(db.db_path)
+    result, resolver = session_findings(db, session_id, reports_dir, None, data_root=infer_data_root(path))
+    follow = training_follow_up(exam, result["facts"], question_bank_db_path(path), resolver) if follow_up else []
+    return {**result, "history": [], "follow_up": follow}
 
 
 @router.get("/workbench/overview", response_model=WorkbenchOverviewResponse)

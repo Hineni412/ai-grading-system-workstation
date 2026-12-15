@@ -41,11 +41,14 @@ export function processedGradingPapers(run: GradingRunSummary): number {
 }
 
 export type InterventionState = 'idle' | 'loading' | 'ready' | 'error'
+export type OverviewFilter = 'all' | 'pending' | 'spot'
 
 export interface ReviewOverviewPosition {
   scrollTop: number
   questionId: string | null
   spotCheck: boolean
+  filter: OverviewFilter
+  comparing: boolean
 }
 
 export interface InterventionSummary {

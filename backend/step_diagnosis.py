@@ -8,7 +8,6 @@ from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
-from itertools import combinations
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
@@ -73,9 +72,11 @@ def _release_skill_key_rules(bank) -> tuple[set[str], dict[str, str], str]:
 
 
 def _parse_release_rules(raw: str | bytes) -> tuple[set[str], dict[str, str]]:
+    from question_bank.taxonomy.key_step_prerequisites import release_prerequisites
+
     payload = load_stored_json(raw)
-    active = {
-        str(node["stable_key"])
+    labels = {
+        str(node["stable_key"]): str(node.get("display_name") or "").split("｜")[-1]
         for node in payload.get("core_nodes") or ()
         if node.get("status") == "active"
     }
@@ -83,7 +84,8 @@ def _parse_release_rules(raw: str | bytes) -> tuple[set[str], dict[str, str]]:
         str(item["retired_key"]): str(item["replacement_key"])
         for item in payload.get("replacements") or ()
     }
-    return active, replacements
+    release_prerequisites(labels)
+    return set(labels), replacements
 
 
 def _resolve_snapshot_skill_key(
@@ -177,7 +179,7 @@ def restore_imported_step_labels(
     step_links = {
         step["step_id"]: _resolved_skill_keys(
             [{"stable_key": link.stable_key, "role": link.role, "resolution_status": link.resolution_status}
-             for link in links.get(pid, ())],
+             for link in links.get(pid, ()) if link.role == "direct"],
             active, replacements,
         ) for pid, step in by_point.items()
     }
@@ -198,6 +200,8 @@ class SessionStepDiagnosis:
     session_name: str = ""
     linked_nodes: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
     changed_step_questions: set[str] = field(default_factory=set)
+    supporting: dict[tuple[str, str, str], tuple] = field(default_factory=dict)
+    type_steps: dict[tuple[str, str], list] = field(default_factory=dict)
 
 
 _STEP_DIAGNOSIS_CACHE = ResultCache(24, max_bytes=32 * 1024 * 1024)
@@ -619,11 +623,30 @@ def _build_session_step_diagnosis_uncached(
             frozen = (snapshot.get("questions") or {}).get(item.parent_ref) or {}
             for step in item.steps:
                 sid = str(step["step_id"])
-                keys = []
+                keys, type_keys = [], []
                 for pid in step.get("evidence_point_ids") or []:
-                    for key in _point_keys(frozen, str(pid)):
+                    links = (frozen.get("links") or {}).get(str(pid), ())
+                    direct = [link for link in links if link.get("role") == "direct"]
+                    targets = _point_keys(frozen, str(pid))
+                    for key in targets:
+                        if key not in type_keys:
+                            type_keys.append(key)
+                    # 题型统计沿用原有解析。先修关系单独保存，不据此推定学生作答。
+                    if not _resolved_skill_keys(direct, active_sk, replacements):
+                        continue
+                    parents = _resolved_skill_keys(
+                        [link for link in links if link.get("role") == "supporting_prerequisite"],
+                        active_sk, replacements)
+                    for key in targets:
                         if key not in keys:
                             keys.append(key)
+                        if parents:
+                            ref = (item.item_ref, sid, key)
+                            result.supporting[ref] = tuple(dict.fromkeys((
+                                *result.supporting.get(ref, ()),
+                                *((parent, _key_step_name(parent, knowledge)) for parent in parents))))
+                result.type_steps[item.item_ref, sid] = [
+                    {"key": key, "name": _key_step_name(key, knowledge)} for key in type_keys]
                 names = [{"key": key, "name": _key_step_name(key, knowledge)} for key in keys]
                 linked: dict[str, dict[str, Any]] = {}
                 for pid in step.get("evidence_point_ids") or []:
@@ -634,7 +657,7 @@ def _build_session_step_diagnosis_uncached(
                             continue
                         if key.startswith("sk_") and active_sk:
                             key = _resolve_snapshot_skill_key(key, active_sk, replacements) or key
-                        if key in keys:
+                        if key in type_keys:
                             continue
                         node = linked.setdefault(key, {"key": key, "name": _key_step_name(key, knowledge), "direct": False})
                         node["direct"] = node["direct"] or link.get("role") == "direct"
@@ -754,12 +777,21 @@ def _build_session_step_diagnosis_uncached(
                 brief = ""
                 if source in {"ai", "teacher_confirmed_ai"} and ai_record is not None:
                     brief = str(ai_record.get("brief") or "").strip()
+                record = by_step.get(sid) or {}
                 entries.append({"step_id": display_id, "goal": step_info["goal"], "state": status,
                     "key_steps": step_info["key_steps"],
-                    "reason": "" if status == "blank" else _step_reason(by_step.get(sid) or {}, source),
+                    "mechanism": record.get("mechanism"),
+                    "reason": "" if status == "blank" else _step_reason(record, source),
                     "box": _step_evidence_box(ai_record),
                     "max_score": assessed_scores[sid],
+                    "score_awarded": record.get("score_awarded"),
                     "brief": brief})
+                if status == "independent" and (
+                    record.get("carried_error_from") or record.get("learning_impact") == "unknown"
+                    or (source == "ai" and state.get("need_review"))
+                    or (teacher is None and state.get("answer_discarded_by_smudge"))
+                ):
+                    entries[-1]["process_unconfirmed"] = True
                 for target in step_info["key_steps"]:
                     bucket = buckets[target["key"]]
                     bucket[status].add(student_id)
@@ -853,46 +885,57 @@ def collect_student_key_step_repeats(
     diagnoses: Sequence[SessionStepDiagnosis], student_id: int,
 ) -> dict[str, list[dict[str, Any]]]:
     """Aggregate one student's repeated key-step losses without changing scoring state."""
+    from backend.step_trace import trace_targets
+
     stats: dict[str, dict[str, Any]] = {}
     for diagnosis in diagnoses:
         for question_id, item in (diagnosis.students.get(int(student_id)) or {}).items():
             for step in item.get("steps") or []:
                 state = str(step.get("state") or "")
-                if state not in {"independent", "met", "carried", "blank"}:
+                if state not in {"independent", "met", "carried", "blank", "uncertain"}:
                     continue
-                for target in step.get("key_steps") or []:
+                for target in trace_targets(step):
                     key = str(target.get("key") or "")
-                    if not key:
+                    if not key.startswith("sk_"):
                         continue
                     entry = stats.setdefault(key, {
                         "key": key, "name": str(target.get("name") or key),
                         "fails": 0, "mets": 0, "carried": 0, "blank": 0,
                         "_items": {}, "_met_items": set(), "_carried_items": set(),
-                        "_blank_items": set(),
+                        "_blank_items": set(), "_uncertain_items": set(),
                     })
                     item_key = (diagnosis.session_id, str(question_id))
                     if state == "independent":
+                        reason = str(step.get("reason") or "")
+                        if target.get("from_process"):
+                            brief = str(step.get("brief") or "")
+                            if brief and brief not in reason:
+                                reason = "，".join(filter(None, (brief, reason)))
                         entry["_items"][item_key] = {
                             "session_id": diagnosis.session_id,
                             "session_name": diagnosis.session_name,
                             "question_id": str(question_id),
                             "step_id": str(step.get("step_id") or ""),
                             "goal": str(step.get("goal") or ""),
-                            "reason": str(step.get("reason") or ""),
+                            "reason": reason,
                             "source": item.get("source"),
                         }
                     elif state == "met":
                         entry["_met_items"].add(item_key)
                     elif state == "carried":
                         entry["_carried_items"].add(item_key)
+                    elif state == "uncertain":
+                        entry["_uncertain_items"].add(item_key)
                     else:
                         entry["_blank_items"].add(item_key)
     repeated, singles = [], []
     for entry in stats.values():
         entry["fails"] = len(entry["_items"])
-        entry["mets"] = len(entry["_met_items"])
-        entry["carried"] = len(entry["_carried_items"])
-        entry["blank"] = len(entry["_blank_items"])
+        lost = set(entry["_items"])
+        entry["mets"] = len(entry["_met_items"] - lost)
+        entry["carried"] = len(entry["_carried_items"] - lost)
+        entry["blank"] = len(entry["_blank_items"] - lost - entry["_met_items"])
+        entry["uncertain"] = len(entry.pop("_uncertain_items") - lost)
         entry["items"] = sorted(
             entry.pop("_items").values(),
             key=lambda item: (item["session_id"], item["question_id"], item["step_id"]),
@@ -909,7 +952,7 @@ def collect_student_key_step_repeats(
 
 
 class StuckChainLayout:
-    """卡点链路的节点目录与排版，学生链路和题型链路共用。
+    """题型链路的节点目录与排版。
 
     只作显示。连线来自同一评分步骤的共同关联，不表示失分原因；不改变评分、掌握度或反复卡点口径。
     节点按册、章、节排先后，同一节内关键步骤在知识点之前；可由其他路径代替的直连线不画；
@@ -1017,50 +1060,21 @@ class StuckChainLayout:
 
 def collect_student_stuck_chains(
     diagnoses: Sequence[SessionStepDiagnosis], student_id: int, current_volume_order: int | None,
+    *, repeats=None,
 ) -> dict[str, Any]:
-    """学生卡点链路：在至少 2 道小问独立失分的关键步骤或知识点为起点，连到同一步里一起失分的后学内容。"""
-    catalog = StuckChainLayout(current_volume_order)
-    fails: dict[str, dict[tuple, dict[str, Any]]] = defaultdict(dict)
-    mets: dict[str, set] = defaultdict(set)
-    pairs: dict[tuple[str, str], set] = defaultdict(set)
-    for diagnosis in diagnoses:
-        student_items = diagnosis.students.get(int(student_id)) or {}
-        for question_id, entries in diagnosis.questions.items():
-            item = student_items.get(question_id) or {}
-            if item.get("availability") != "available":
-                continue
-            steps = {str(step.get("step_id")): step for step in item.get("steps") or []}
-            item_key = (diagnosis.session_id, str(question_id))
-            for entry in entries:
-                step = steps.get(str(entry["step_id"]))
-                if step is None or step.get("state") not in {"independent", "met"}:
-                    continue
-                keys = catalog.step_keys(
-                    entry["key_steps"], diagnosis.linked_nodes.get((question_id, str(entry["step_id"])), ()))
-                if step["state"] == "met":
-                    for key in keys:
-                        mets[key].add(item_key)
-                    continue
-                record = {
-                    "session_id": diagnosis.session_id, "session_name": diagnosis.session_name,
-                    "question_id": str(question_id), "step_id": str(entry["step_id"]),
-                    "goal": str(step.get("goal") or ""), "reason": str(step.get("reason") or ""),
-                    "source": item.get("source"),
-                }
-                for key in keys:
-                    fails[key][item_key] = record
-                for pair in combinations(keys, 2):
-                    pairs[pair].add(item_key)
-    chains = catalog.layout(
-        {key for key, items in fails.items() if len(items) >= 2},
-        {pair: len(items) for pair, items in pairs.items()})
-    for node in chains["nodes"]:
-        node["fails"] = len(fails[node["key"]])
-        node["mets"] = len(mets[node["key"]])
-        node["items"] = sorted(
-            fails[node["key"]].values(),
-            key=lambda item: (item["session_id"], item["question_id"], item["step_id"]))
-    return chains
+    """保留旧版重复卡点目录。新版图使用独立的先修边，不再生成知识点共现边。"""
+    from backend.step_trace import observations, trace
+    from question_bank.taxonomy.curriculum_catalog import stable_key_teaching_position
+
+    repeated = (repeats or collect_student_key_step_repeats(diagnoses, student_id))["repeated"]
+    nodes = []
+    for index, entry in enumerate(repeated):
+        position = stable_key_teaching_position(entry["key"])
+        earlier = bool(current_volume_order and position and position[0] < current_volume_order)
+        nodes.append({**entry, "id": index, "parent": None, "n": None,
+                      "col": 0, "row": index, "earlier": earlier})
+    return {"earlier_cols": 0, "cols": int(bool(nodes)), "rows": len(nodes), "nodes": nodes,
+            "trace": trace({str(student_id): list(observations(diagnoses, student_id))}, personal=True)}
 
 
 def apply_step_diagnosis(page_data: dict, diagnosis: SessionStepDiagnosis, *, student_names: Mapping[int, str] | None = None) -> None:

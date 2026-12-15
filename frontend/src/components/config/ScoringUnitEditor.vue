@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ScoreInput from './ScoreInput.vue'
 import { Plus, X } from '@lucide/vue'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppIconButton from '../design-system/AppIconButton.vue'
@@ -328,13 +329,11 @@ watch([() => props.questionId, () => props.rows, () => props.scoreReviewRequired
             </label>
             <label class="scoring-unit-editor__score">
               <span class="sr-only">分值</span>
-              <input class="app-input"
-                v-model.number="step.score"
-                type="number"
-                step="any"
+              <ScoreInput
+                v-model="step.score"
                 :disabled="disabled"
                 :aria-label="`${questionId} 第 ${partIndex + 1} 小问步骤 ${stepIndex + 1} 分值`"
-              >
+              />
               <span>分</span>
             </label>
             <AppIconButton v-if="part.steps.length > 1 && (!bankVersion || !step.source_step_ids.length)" size="compact"

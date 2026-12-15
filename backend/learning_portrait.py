@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from integration.data_generation import file_state
 from integration.result_cache import ResultCache, get_or_compute_versioned
 from backend.error_causes import BLANK, PORTRAIT_DIMENSIONS, UNKNOWN
-from backend.mechanism_analysis import blank, objective, spectrum
+from backend.mechanism_analysis import blank, confirmed_steps, objective, spectrum
 from backend.scan_grading.solution_answer_guard import part_requires_process
 from backend.session_analysis import infer_data_root, parent_question_id, question_bank_db_path, session_analysis_token
 
@@ -100,17 +100,10 @@ class Exam:
     rows: list[dict]
     class_counts: Counter
     related: list[dict]
-
-
-def _step_key(step):
-    return step.get("part_id"), step.get("step_id")
-
-
-def _eligible(record, rows):
-    """沿用已按教师分、补标证据校验过的机制，只去掉待复核步骤。"""
-    pending = {_step_key(s) for s in record.scoring_steps + record.failed_steps
-               if s.get("achievement") == "uncertain"}
-    return [row for row in rows if _step_key(row) not in pending]
+    # 名单页按同班、同场、同一评分项比较。只保留本人的结果，参照学生不进入接口。
+    classroom: str = ""
+    level: float | None = None
+    outcomes: dict = field(default_factory=dict)
 
 
 def _annotated(record, rows, history):
@@ -135,11 +128,14 @@ def _solution(counts, record, rows, dims, process):
         if not process:
             failed.discard(_PROCESS)
         counts.observe(failed, 0)
+        return failed, 0
     elif not any(s.get("carried_error_from") or s.get("achievement") == "uncertain"
                  for s in record.scoring_steps):
         counts.observe(dims, 1)
         if process:
             counts.observe((_PROCESS,), 1)
+        return dims | {_PROCESS} if process else dims, 1
+    return (), 0
 
 
 def project_exam(db, data, index, student_ids, session_id, session_name, *, history=None, features=None):
@@ -154,12 +150,17 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
     objective_totals = defaultdict(Counts)
     occurrences = defaultdict(Counter)
     results = {}
+    levels = {}
     process_counts = {}
     labeled = has_solution = False
     for student in data.students:
         uid, group = student.student_id, student.class_name
         own = Counts()
         solutions = Counts()
+        answers, written = {}, {}
+        maximum = getattr(data, "full_score", 0)
+        grade = getattr(student, "student_score", None)
+        levels[uid] = (grade / maximum if maximum and grade is not None else None)
         evidence, objective_ids, related = [], [], []
         for record in student.records:
             qid = record.question_id
@@ -175,7 +176,7 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
                 continue
             rows = index.get(qid, {}).get(uid, ())
             if rows:
-                rows = _eligible(record, rows)
+                rows = confirmed_steps(record, rows)
             is_blank = record.lost and blank(record)
             if is_objective:
                 rows = [r for r in rows if r["mechanism"] == BLANK]
@@ -184,7 +185,11 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
                     target.score += record.score
                     target.maximum += record.max_score
             if is_objective or is_blank:
-                own.observe(dims, 0 if is_blank else record.score / record.max_score)
+                value = 0 if is_blank else record.score / record.max_score
+                own.observe(dims, value)
+                if not is_blank:
+                    for dim in dims:
+                        answers[qid, dim] = value
                 if record.lost and dims:
                     related.append({"question_id": qid, "kind": "blank" if is_blank else "objective",
                                     "score": record.score, "max_score": record.max_score,
@@ -193,14 +198,16 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
                 has_solution = True
                 labeled = labeled or _annotated(record, rows, history)
                 if group in classrooms:
-                    _solution(solutions, record, rows, dims, process)
+                    observed, value = _solution(solutions, record, rows, dims, process)
+                    for dim in observed:
+                        written[qid, dim] = value
             if rows:
                 evidence.extend(rows)
                 occurrences[group].update({(qid, row["mechanism"]) for row in rows})
         if group in classrooms:
             process_counts[uid] = (group, own, solutions)
             if uid in selected:
-                results[uid] = own, evidence, objective_ids, related
+                results[uid] = own, evidence, objective_ids, related, answers, written
 
     unlabeled = has_solution and not labeled
     for group, own, solutions in process_counts.values():
@@ -208,7 +215,7 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
             own.add(solutions)
         totals[group].add(own)
     exams = {}
-    for uid, (own, evidence, objective_ids, related) in results.items():
+    for uid, (own, evidence, objective_ids, related, answers, written) in results.items():
         group = selected[uid]
         total = totals[group]
         peers = Counts(total.opportunities, total.attained, total.errors)
@@ -216,7 +223,10 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
             item = objective_totals[group, qid]
             peers.score += item.score
             peers.maximum += item.maximum
-        exams[uid] = Exam(session_id, session_name, own, peers, unlabeled, evidence, occurrences[group], related)
+        if not unlabeled:
+            answers.update(written)
+        exams[uid] = Exam(session_id, session_name, own, peers, unlabeled, evidence, occurrences[group],
+                          related, group, levels[uid], answers)
     return exams
 
 

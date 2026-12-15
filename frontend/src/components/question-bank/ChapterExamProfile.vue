@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, ChevronLeft, ChevronRight, Info, LayoutGrid, Library } from '@lucide/vue'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { examPickerKey } from '../../composables/useSessionSwitch'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -43,6 +43,13 @@ import '../../styles/chapter-exam-profile.css'
 
 const route = useRoute()
 const router = useRouter()
+const TypeMasteryDrawer = defineAsyncComponent(() => import('../knowledge-overview/TypeMasteryDrawer.vue'))
+const typeDrawerOpen = ref(false)
+const typeDrawerKey = ref('')
+function inspectType(key: string) {
+  typeDrawerKey.value = key
+  typeDrawerOpen.value = true
+}
 const scope = useCurriculumScopeStore()
 const bank = useQuestionBankStore()
 const assembly = useAssemblyStore()
@@ -455,7 +462,7 @@ function goLesson(index: number) {
         <button type="button" class="ce-link ce-library-link" @click="libraryOpen=true"><Library :size="16" />典型题卡 {{ cardCount }}</button>
       </div>
       <div v-show="view==='home'" class="ce-home">
-        <ChapterExamOverview v-if="currentChapter" :profile="profile" :chapter="currentChapter" :section="currentSection"
+        <ChapterExamOverview v-if="currentChapter" @inspect="inspectType" :profile="profile" :chapter="currentChapter" :section="currentSection"
           :skill="currentSkill" :evidence="evidence" :visible="view==='home'" @chapter="selectChapter"
           @select="selectSection" @cell="openCell" @guide="guideOpen=true">
           <div v-if="view==='home'" class="ce-scope"><OverviewScopeBar :weak-share-note="scopeNote" /></div>
@@ -463,7 +470,7 @@ function goLesson(index: number) {
       </div>
       <ChapterExamAtlas v-show="view==='atlas'" :profile="profile" :selected="currentSection" :evidence="evidence" @select="fromAtlas" />
       <div v-show="view!=='atlas'">
-        <ChapterExamSection v-if="currentSection" :section="currentSection" :skill="currentSkill"
+        <ChapterExamSection v-if="currentSection" @inspect="inspectType" :section="currentSection" :skill="currentSkill"
           :lesson="view==='lesson'" :visible="view!=='atlas'" :evidence="evidence" :items="chapterItems"
           :item-states="itemStates" :card-revision="cardRevision" @cell="openCell"
           @select="selectSection(currentSection!,$event)" @read-card="requestCard" @similar="openSimilar"
@@ -526,6 +533,8 @@ function goLesson(index: number) {
 
   <QuestionSimilarSheet :source="similarSource" @close="closeSimilar" />
 
+  <TypeMasteryDrawer v-if="typeDrawerKey" v-model:open="typeDrawerOpen" :target-key="typeDrawerKey"
+    :volume-id="scope.selectedVolumeId" origin="chapter-exam" :show-typical="false" />
   <ChapterExamTypicalViewer
     v-if="viewerStart"
     :key="cardRevision"

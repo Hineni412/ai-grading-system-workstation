@@ -51,9 +51,8 @@ from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.rich_content_service import (
     clean_question_blocks,
     strip_answer_question_echo,
-    strip_question_source_score,
-    strip_question_source_score_blocks,
 )
+from question_bank.services.stem_printing import clean_stem_blocks, clean_stem_text
 
 LOGGER = logging.getLogger(__name__)
 IMAGE_MARKER_PATTERN = re.compile(
@@ -124,11 +123,7 @@ def _render_question_body(
     rich_content = metadata.rich_content
     appended, embedded_paths = _add_rich_blocks(
         document,
-        strip_question_source_score_blocks(
-            _rich_blocks(rich_content, "question_blocks"),
-            question_number=str(question.get("question_number") or ""),
-        ),
-        strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
+        clean_stem_blocks(_rich_blocks(rich_content, "question_blocks")),
         inline_prefix=inline_prefix,
         config=config,
         compact_standalone_images_with_text=(minimum_lines == 0),
@@ -158,12 +153,8 @@ def _render_question_body(
         ]
         _add_text_and_images(
             document,
-            strip_question_source_score(
-                question.get("question_text") or "",
-                question_number=str(question.get("question_number") or ""),
-            ),
+            clean_stem_text(question.get("question_text") or ""),
             extra_image_paths=question_image_extras,
-            strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
             config=config,
             question_id=f"question-{int(question['id'])}",
             expressions=metadata.expressions,

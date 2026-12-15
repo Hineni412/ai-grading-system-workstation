@@ -34,12 +34,8 @@ from question_bank.personalized_papers.latex_render import (
 from question_bank.personalized_papers.rendering import lone_tail_question
 from question_bank.services.assembly_basket_state import SectionSpec
 from question_bank.services.question_read_service import QuestionBankReadService
-from question_bank.services.rich_content_service import (
-    strip_answer_question_echo,
-    strip_leading_question_number,
-    strip_question_source_score,
-    strip_question_source_score_blocks,
-)
+from question_bank.services.rich_content_service import strip_answer_question_echo
+from question_bank.services.stem_printing import clean_stem_blocks, clean_stem_text
 
 from .latex_layout import (
     MACROS,
@@ -105,15 +101,10 @@ def _blocks(
         else:
             text = _strip_plain_answer_echo(question, metadata.rich_content, text, data_root, removed_images)
     if not answer:
-        blocks = strip_question_source_score_blocks(
-            blocks, question_number=str(question.get("question_number") or ""),
-        )
-        blocks = strip_leading_question_number(blocks, str(question.get('question_number') or ''))
+        blocks = clean_stem_blocks(blocks)
         if blocks and selected_parts:
             blocks[0]["selected_calculation_parts"] = True
-        text = strip_question_source_score(
-            text, question_number=str(question.get("question_number") or ""),
-        )
+        text = clean_stem_text(text)
     image_values = _dedupe_paths(
         [
             *(question.get("answer_image_paths" if answer else "image_paths") or []),

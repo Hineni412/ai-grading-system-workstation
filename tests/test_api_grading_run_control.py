@@ -1532,6 +1532,69 @@ def _check_system_solution_grading():
     assert assess_writing(application, partial, 3, rubric_steps=parallel) == (0, [], [])
 
 
+def _check_compact_solution_prompt(group, regions, rubric, answers):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from backend.llm.structured_output import response_validator, strict_format
+    from backend.scan_grading.ai_batch_grading_service import build_major_question_specs, grade_major_question_batch
+    from backend.scan_grading.compact_grading_prompt import compact_plan
+
+    spec = next(s for s in build_major_question_specs(deepcopy(rubric), deepcopy(answers)) if s.question_id == "Q33")
+    tags = {qid: {"method": ["勾股定理"]} for qid in spec.detail_question_ids}
+    for i, part in enumerate(spec.rubric["parts"]):
+        part.update(presentation_rules={"require_units": True}, visual_requirements={"draw": bool(i)})
+    spec.answer_key["parts"] = [dict(part_id=q, answer="13", analysis="13") for q in spec.detail_question_ids]
+    before = deepcopy(spec)
+    plan = compact_plan(spec, tags)
+    assert 4 <= len(plan.operations) <= 8 and "去分母漏乘" not in plan.guidance
+    assert "缺少的前提" in plan.guidance and "大括号联立" not in plan.instructions
+    assert "大括号联立" in compact_plan(spec, {spec.detail_question_ids[0]: {"method": ["消元"]}}).instructions
+    attempts = []
+
+    def respond(prompt, images, **kwargs):
+        attempts.append(len(images))
+        material = json.loads(prompt.split("QUESTION_PAYLOAD_JSON:\n")[1])
+        assert material["common_question_tags"] == {"method": ["勾股定理"]}
+        assert material["rubric"]["common_part_rules"] == {"presentation_rules": {"require_units": True}}
+        assert [p["visual_requirements"]["draw"] for p in material["rubric"]["parts"]] == [False, True]
+        assert material["answer_key"]["analysis_equals_answer"] and "analysis" not in material["answer_key"]["parts"][0]
+        assert "RESPONSE_SCHEMA_JSON" not in kwargs["dynamic_prompt"] and "sub_items" in kwargs["dynamic_prompt"]
+        fmt = kwargs["response_format"]
+        step = fmt["schema"]["properties"]["items"]["items"]["properties"]["grading_details"]["items"]["properties"]["step_assessments"]["items"]
+        validate = response_validator({"text": {"format": strict_format(fmt["name"], step=step)}})
+        raw = dict(part_id="Q33(P1)", step_id="S1", score_awarded=1, achievement="full",
+                   student_evidence="直角在A", reason="确认直角", missing_or_error="", brief="", mechanism=None,
+                   carried_error_from=None, learning_impact=None, evidence_box=dict(x1=540, y1=600, x2=640, y2=640))
+        for extra in ({}, {"ops": {}}, {"ops": ["2对", "8错"]}):
+            validate({"step": dict(raw, **extra)})
+        assert "ops" in step["required"]
+        with pytest.raises(ValueError):
+            validate({"step": dict(raw, score_awarded="1")})
+        details = []
+        for i, q in enumerate(spec.detail_question_ids):
+            steps = [dict(raw, part_id=q, ops=["2对", "2对", "1错", "9错", "3对", "3错", "未知"]),
+                     dict(raw, part_id=q, step_id="S2", score_awarded=0, achievement="none",
+                          student_evidence="5²+12²=13", missing_or_error="斜边未平方", reason="等式右边未平方",
+                          learning_impact="local", ops=["1错", "2对"])]
+            details.append(dict(question_id=q, score_awarded=1, observed_answer="直角在A，5²+12²=13",
+                                confidence_score=98, needs_human_review=bool(i), step_assessments=steps))
+        return dict(question_id="Q33", items=[dict(paper_key="test", student_id=1, grading_details=details)])
+
+    result = grade_major_question_batch(
+        session_id=1, spec=spec, paper_entries=[PaperEntry("test", 1, "TEST", group)],
+        answer_regions=regions, llm_client=SimpleNamespace(json_from_images_once=respond), grading_model="TEST",
+        batch_index=1, question_tag_context=tags, compact_prompt=True,
+    )
+    assert len(attempts) == 1 and not result["failed"] and before == spec
+    item, = result["accepted"]
+    assert [d.score_awarded for d in item["details"]] == [1, 1]
+    first, reviewed = item["metadata"]
+    a, b = first["step_assessments"]
+    assert a["operation_checks"] == [{"stable_key": plan.operations[1], "state": "met"}]
+    assert [c["state"] for c in b["operation_checks"]] == ["independent", "met"]
+    assert reviewed["needs_human_review"] and all("operation_checks" not in s for s in reviewed["step_assessments"])
+
+
 def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
     _check_model_alternatives_against_canonical_answer()
     _check_system_solution_grading()
@@ -1700,6 +1763,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     package = create_template_mapping_package(image_path, image_path, rubric=grading_rubric,
         answer_key=grading_answers, output_dir=paths.templates_dir / f"session_{session_id}")
     model = SimpleNamespace(json_from_images_once=model_once)
+    _check_compact_solution_prompt(group, regions, grading_rubric, grading_answers)
     from backend.scan_grading.ai_grader import _normalize_question_tag_context
     batch_args = dict(session_id=session_id, paper_groups=[group], answer_regions=regions,
         rubric=grading_rubric, answer_key=grading_answers, llm_client=model,
@@ -1711,6 +1775,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     metadata = result.raw_json["detail_metadata"]
     assert all("从候选读法和给分证据中排除" in prompt for prompt in sent_prompts)
     assert any("移项未变号" in prompt and "过程原因未明" in prompt and "沿用前错不重复诊断" in prompt
+               and "去分母漏乘整数项" in prompt and "两式相减漏变号" in prompt
                for prompt in sent_prompts)
     assert any("客观题错因只说可核实的差异" in prompt for prompt in sent_prompts)
     assert [(d.question_id, d.score_awarded) for d in result.grading_details] == [

@@ -1,16 +1,22 @@
 <script setup lang="ts">
+import { discussionPriority } from '../knowledge-overview/model'
+import type { AssemblyLossCounts } from '../../api/assembly'
+import { draftLimit, draftSummary, peerPriority, targetCounts } from './assembly-coverage'
+import AssemblyDraftMenu from './AssemblyDraftMenu.vue'
+import AssemblyNeedTools from './AssemblyNeedTools.vue'
+import AssemblyCandidateSummary from './AssemblyCandidateSummary.vue'
+import AssemblyPopover from './AssemblyPopover.vue'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import QuestionBasketButton from '../question-bank/QuestionBasketButton.vue'
 import { vContentChange, vSelectInput } from '../../lib/utils'
-import { ChevronDown, CircleAlert, Files } from '@lucide/vue'
+import { ChevronDown, ChevronRight, CircleAlert, Files } from '@lucide/vue'
 import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
 import { formatClassName as classLabel } from '../../utils/class-label'
 import TSelect from '../design-system/AppSelect.vue'
 import ExamReferenceBadge from '../question-bank/ExamReferenceBadge.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
-import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
+import {computed,defineAsyncComponent,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
 import { RouterLink } from 'vue-router'
 import {fetchStudents} from '../../api/students'
 import { ApiError } from '../../api/errors'
@@ -41,23 +47,39 @@ function replacementLabel(id: number) {
   const index = assembly.draft.order_ids.indexOf(id)
   return index >= 0 ? `替换草稿第 ${index + 1} 题` : '换题'
 }
-const previewScoreRange = ref<number[]>([...assistant.scoreRange])
+const activePopover = ref('')
 const pageController=new AbortController()
-const NEED_PAGE_SIZE = 6
 const classes=ref<string[]>([]), rosterReady=ref(false), scopeMessage=ref(''), actionMessage=ref('')
 const needGroup = ref<NeedGroup>('exam')
-const needPage = ref(1)
 const similar=ref(new Map<number,AssemblyQuestion[]>())
 const similarPending = ref(new Set<number>())
 const similarErrors = ref(new Set<number>())
 const rosterError = ref(false)
-const relativeError = ref(false)
+const quickFilters = [
+  ['single_only', '单问精练'], ['shenzhen_only', '深圳考情'], ['entrance_only', '中考真题'],
+] as const
+const relativeLabels = { '': '相对难度 · 全部', easier: '更基础', similar: '相当', harder: '更难' } as const
+const relative = computed({
+  get: () => assistant.filters.relative_difficulty ?? '',
+  set: value => { assistant.filters.relative_difficulty = value },
+})
+const hasCandidateFilters = computed(() => Boolean(relative.value || assistant.filters.question_type
+  || quickFilters.some(([key]) => assistant.filters[key])))
+const gapLabels: Record<string, string> = {
+  recent: '近期原题', beyond_progress: '超进度', difficulty: '超难度范围', missing_criteria: '缺训练资料',
+  form: '题型不符', relative: '相对难度不符', single: '非单问', shenzhen: '未匹配深圳考情', entrance: '非中考真题',
+}
+const gapText = computed(() => {
+  const summary = assistant.result?.selection_summary
+  const gaps = Object.entries(summary?.gap_breakdown ?? {}).filter(([, n]) => n > 0)
+    .map(([key, n]) => (gapLabels[key] ?? key) + ' ' + n + ' 题')
+  if (summary?.reference_reserved_count) gaps.push('保留深圳参照原题 ' + summary.reference_reserved_count + ' 题')
+  if (summary?.similar_folded_count) gaps.push('相似折叠 ' + summary.similar_folded_count + ' 题')
+  return gaps.join('、')
+})
 const actionError = ref(false)
-const moreTrigger = ref<HTMLButtonElement | null>(null)
-const moreList = ref<HTMLElement | null>(null)
 const needChapters=ref<string[]>([]), uncoveredOnly=ref(false), noskillOpen=ref(true), outOpen=ref(false)
-const relMoreOpen=ref(false)
-const relative=ref(''), quickBusy=ref(false), blocked=ref<Record<number,string>>({}), replacingId=ref<number|null>(null)
+const quickBusy=ref(false), blocked=ref<Record<number,string>>({}), replacingId=ref<number|null>(null)
 const original=ref<AssemblyQuestion|null>(null), leftList=ref<HTMLElement|null>(null)
 const originalOpen = ref(false)
 const originalLoadState = ref<'ready' | 'loading' | 'error'>('ready')
@@ -65,12 +87,26 @@ const originalReload = ref(0)
 const matchingBody=ref<HTMLElement|null>(null)
 const activeOriginalKey=ref(''), selectedNoSkillKey=ref(''), selectedOutSkillKey=ref('')
 const selectedId=computed(()=>selectedNoSkillKey.value||selectedOutSkillKey.value||assistant.selectedKey)
-const relativeQuestions=ref<AssemblyQuestion[]>([]), relativeLimit=ref(12), relativeLoading=ref(false)
+const promotedQuestions = ref<AssemblyQuestion[]>([])
 const basketOpen=assemblyBasketOpen
 const rules=computed(()=>typeof assembly.draft.practice_rules==='object' && assembly.draft.practice_rules?assembly.draft.practice_rules:defaultPaperRules())
+const draftCeiling = computed(() => draftLimit(assistant.draftMode, rules.value.difficulty_max, assistant.useGlobalLimit))
+const targetMetrics = shallowRef<Record<string, AssemblyLossCounts & { max_fit_count?: number }>>({})
+const metricState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const hasLossCounts = computed(() => Object.keys(targetMetrics.value).length > 0)
+const missingMetric = computed(() => metricState.value === 'loading' ? '计算中'
+  : assistant.publicationPending ? '更新中' : '—')
+const metricRetry = ref(0)
 // 从题库返回时，缓存的目标清单会立即计算已配题数。
 const sources = computed(() => assembly.draft.assembly_context?.sources ?? {})
 function questionSkills(q: AssemblyQuestion) { return q.skill_keys ?? sources.value[q.id]?.skill_keys ?? [] }
+const TypeMasteryDrawer = defineAsyncComponent(() => import('../knowledge-overview/TypeMasteryDrawer.vue'))
+const typeDrawerOpen = ref(false)
+const typeDrawerKey = ref('')
+function inspectType(key: string) {
+  typeDrawerKey.value = key
+  typeDrawerOpen.value = true
+}
 const selectedClasses=computed(()=>assistant.filters.class_ids??[]), exams=computed(()=>assistant.examResult?.exams??[])
 const allClassesSelected=computed(()=>classes.value.length>0&&classes.value.every(name=>selectedClasses.value.includes(name)))
 const someClassesSelected=computed(()=>!allClassesSelected.value&&classes.value.some(name=>selectedClasses.value.includes(name)))
@@ -80,20 +116,14 @@ const failingQs = computed(() => {
   return examQs.value.filter(q => q.class_rate !== null && q.class_rate >= minimum / 100 && q.class_rate <= maximum / 100)
 })
 
-function commitScoreRange(bounds: number[]) {
-  const [minimum, maximum] = bounds
-  if (minimum === undefined || maximum === undefined) return
-  if (minimum === assistant.scoreRange[0] && maximum === assistant.scoreRange[1]) return
-  assistant.scoreRange = [minimum, maximum]
-}
-
 function attemptedLosses(question?: AssemblyExamQuestion) {
   return question?.attempted_loss_student_count ?? 0
 }
 
+const byNumber = new Intl.Collator('zh-CN', { numeric: true }).compare
 function compareOriginals(left: AssemblyExamQuestion, right: AssemblyExamQuestion) {
   return attemptedLosses(right) - attemptedLosses(left) || right.session_id - left.session_id
-    || left.question_id.localeCompare(right.question_id, 'zh-CN', { numeric: true })
+    || byNumber(left.question_id, right.question_id)
 }
 interface SkillItem{key:string;name:string;section:string;chapter:string;related:AssemblyExamQuestion[];minRate:number|null;weak:number|null;strong:number|null;evidence:number|null;causes:{category:string;count:number}[]|null;reasonCounts:ReasonCount[];covered:number;outOfVolume?:boolean;extra?:boolean}
 type NeedGroup = 'exam' | 'extra'
@@ -117,7 +147,18 @@ function causeAvailabilityMessage(question:AssemblyExamQuestion){
  if(question.cause_unclassified_count&&!question.cause_category_counts?.length&&(!status||status==='missing'))return '暂无可用错因分类'
  return ''
 }
-const weaknessMap=computed(()=>new Map((assistant.result?.weaknesses??[]).map(w=>[w.knowledge_key,w])))
+const semesterScope = computed(() => !assistant.filters.session_ids?.length && !assistant.filters.chapter_id
+  && !assistant.filters.teaching_progress_chapter_id)
+const weaknesses = computed(() => (semesterScope.value ? assistant.examResult?.weaknesses : undefined)
+  ?? assistant.classWeaknesses ?? [])
+const weaknessMap=computed(()=>new Map(weaknesses.value.map(w=>[w.knowledge_key,w])))
+const coveredCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const question of assembly.orderedQuestions) {
+    for (const key of new Set(questionSkills(question))) counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return counts
+})
 // Type-enabled releases return question-type targets; legacy releases return skills.
 const targetKind=computed(()=>assistant.result?.target_kind??assistant.examResult?.target_kind??'skill')
 const targetLabel=computed(()=>targetKind.value==='type'?'题型':targetKind.value==='knowledge'?'知识点':targetKind.value==='mixed'?'训练目标':'关键步骤')
@@ -125,7 +166,11 @@ const TYPE_KEY=/^kp_[a-z0-9_]+_t\d{2}$/
 const isTargetKey=(key:string)=>targetKind.value==='type'?TYPE_KEY.test(key):targetKind.value==='knowledge'?key.startsWith('kp_')&&!TYPE_KEY.test(key):targetKind.value==='mixed'?key.startsWith('kp_')||key.startsWith('sk_'):key.startsWith('sk_')
 const skillItems=computed<SkillItem[]>(()=>{
  const bySkill=new Map<string,AssemblyExamQuestion[]>()
- for(const q of failingQs.value)for(const key of q.skill_keys)bySkill.set(key,[...(bySkill.get(key)??[]),q])
+ for(const q of failingQs.value)for(const key of q.skill_keys){
+  const group=bySkill.get(key)
+  if(group)group.push(q)
+  else bySkill.set(key,[q])
+ }
  return[...bySkill].map(([key,related])=>{
   related.sort(compareOriginals)
   const w=weaknessMap.value.get(key),merged=new Map<string,number>()
@@ -134,13 +179,67 @@ const skillItems=computed<SkillItem[]>(()=>{
   return{key,name:w?leaf(w.knowledge_point):leaf(related[0]!.skills.find(s=>s.key===key)?.label??key),section:w?w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他':'其他',chapter:w?chapterOf(w.knowledge_point):'其他',
    related,minRate:Math.min(...related.map(q=>q.class_rate??1)),weak:w?w.weak_student_count:null,strong:w?.weak_tier_student_count??null,evidence:w?w.evidence_student_count:null,
    causes:organized?[...merged].map(([category,count])=>({category,count})).filter(c=>c.count).sort((a,b)=>b.count-a.count).slice(0,2):null,reasonCounts:reasonCounts(related),
-   covered:assembly.orderedQuestions.filter(q=>questionSkills(q).includes(key)).length,
+   covered:coveredCounts.value.get(key)??0,
    outOfVolume:related.some(q=>q.skills.find(s=>s.key===key)?.in_volume===false)}
  })
 })
 const inSkills=computed(()=>skillItems.value.filter(i=>!i.outOfVolume))
+// Only the original ranges and draft constraints affect these counts.
+const metricScope = computed(() => JSON.stringify([
+  selectedClasses.value, assistant.filters.curriculum_volume_id, assistant.filters.session_ids,
+  assistant.filters.chapter_id, assistant.filters.teaching_progress_chapter_id,
+  assistant.scoreRange, assistant.publication, assistant.examState, assistant.publicationPending,
+  rules.value.purpose, rules.value.recent_activity_count, rules.value.max_written_questions === 0,
+  draftCeiling.value, metricRetry.value,
+]))
+watch([metricScope, () => assistant.examResult], async (_, __, onCleanup) => {
+  targetMetrics.value = {}
+  metricState.value = 'idle'
+  if (assistant.examState !== 'ready' || !selectedClasses.value.length
+    || !inSkills.value.length) return
+  const view = assistant.examResult
+  // The refresh banner identifies the last publication. Keep its counts
+  // visible alongside its exam rows until both are replaced together.
+  if (view && !assistant.filters.session_ids?.length && assistant.scoreRange[0] === 0 && assistant.scoreRange[1] === 70) {
+    const prepared = view.default_target_metrics
+    if (prepared && semesterScope.value && draftCeiling.value === 5 && rules.value.purpose === 'handout'
+      && rules.value.recent_activity_count === 3 && rules.value.max_written_questions > 0) {
+      targetMetrics.value = prepared
+      metricState.value = 'ready'
+      return
+    }
+    // The exam losses don't depend on candidate difficulty, purpose or exclusions.
+    if (prepared) {
+      targetMetrics.value = Object.fromEntries(Object.entries(prepared).map(([key, counts]) => [key, {
+        attempted_loss_student_count: counts.attempted_loss_student_count,
+        avoidable_loss_count: counts.avoidable_loss_count,
+      }]))
+    } else if (view.default_loss_counts) targetMetrics.value = view.default_loss_counts
+  }
+  if (assistant.publicationPending) return
+  metricState.value = 'loading'
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const result = await fetchAssemblyQuickDraft({
+      ...assistant.filters, target_keys: null, source_exam_item: null, publication: assistant.publication,
+      roster_class_ids: [...classes.value],
+      score_rate_range: [...assistant.scoreRange], sort: assistant.sort, question_ids: [], rules: { ...rules.value },
+      mode: assistant.draftMode, use_global_limit: assistant.useGlobalLimit, coverage_only: true,
+    }, controller.signal)
+    if (controller.signal.aborted) return
+    if (!result.target_metrics) throw new Error('Missing coverage counts')
+    targetMetrics.value = result.target_metrics
+    metricState.value = 'ready'
+  } catch (error) {
+    if (controller.signal.aborted) return
+    metricState.value = 'error'
+    if (error instanceof ApiError && error.code === 'assembly_publication_changed') void assistant.loadExams()
+  }
+}, { immediate: true })
 const outSkills=computed(()=>skillItems.value.filter(i=>i.outOfVolume))
-const extraSkillAll=computed<SkillItem[]>(()=>(assistant.result?.weaknesses??[]).filter(w=>isTargetKey(w.knowledge_key)&&w.weak_student_count>0&&!skillItems.value.some(i=>i.key===w.knowledge_key)).map(w=>({key:w.knowledge_key,name:leaf(w.knowledge_point),section:w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他',chapter:chapterOf(w.knowledge_point),related:[],minRate:null,weak:w.weak_student_count,strong:w.weak_tier_student_count??null,evidence:w.evidence_student_count,causes:null,reasonCounts:[],covered:assembly.orderedQuestions.filter(q=>questionSkills(q).includes(w.knowledge_key)).length,extra:true})))
+const skillKeys = computed(() => new Set(skillItems.value.map(item => item.key)))
+const extraSkillAll=computed<SkillItem[]>(()=>weaknesses.value.filter(w=>isTargetKey(w.knowledge_key)&&w.weak_student_count>0&&!skillKeys.value.has(w.knowledge_key)).map(w=>({key:w.knowledge_key,name:leaf(w.knowledge_point),section:w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他',chapter:chapterOf(w.knowledge_point),related:[],minRate:null,weak:w.weak_student_count,strong:w.weak_tier_student_count??null,evidence:w.evidence_student_count,causes:null,reasonCounts:[],covered:coveredCounts.value.get(w.knowledge_key)??0,extra:true})))
 const chapterOptions = computed(() => {
   const normalizeLabel = (label: string) => label.replace(/\s+/g, '')
   const chapterOrder = new Map(curriculum.selectedVolume?.chapters.map(chapter => [normalizeLabel(chapter.label), chapter.order]))
@@ -154,18 +253,35 @@ const chapterOptions = computed(() => {
 // 章节 chips 只看卷内目标与「其他需关注」；未挂/往届组不受章节筛选影响
 const chapterHit=(i:SkillItem)=>!needChapters.value.length||needChapters.value.includes(i.chapter)
 const uncoveredHit=(i:SkillItem)=>!uncoveredOnly.value||!i.covered||i.key===selectedId.value
-const targetSort=(a:SkillItem,b:SkillItem)=>assistant.sort==='rate'
- ?(a.minRate??1)-(b.minRate??1)||a.key.localeCompare(b.key,'zh-CN',{numeric:true})
- :(b.strong??0)-(a.strong??0)||(b.weak??0)-(a.weak??0)||attemptedLosses(b.related[0])-attemptedLosses(a.related[0])||a.key.localeCompare(b.key,'zh-CN',{numeric:true})
+function calculatePriority(item: SkillItem) {
+  const w = weaknessMap.value.get(item.key)
+  const count = w?.priority_weak == null ? (item.strong ?? item.weak ?? 0)
+    : w.priority_weak + .45 * (w.priority_unsteady ?? 0)
+  const levels = item.related.flatMap(q => q.difficulty == null ? [] : [q.difficulty])
+  const difficulty = w?.reference_difficulty ?? (levels.length ? levels.reduce((a, b) => a + b, 0) / levels.length : 4)
+  const base = discussionPriority(count, item.evidence ?? 0, difficulty, w?.mean_mastery ?? w?.mastery ?? null,
+    w?.exam_session_count ?? new Set(item.related.map(q => q.session_id)).size)
+  return peerPriority(base, targetMetrics.value[item.key], assistant.examResult?.student_count ?? 0)
+}
+const priorities = computed(() => new Map([...skillItems.value, ...extraSkillAll.value]
+  .map(item => [item.key, calculatePriority(item)])))
+const priorityScore = (item: SkillItem) => priorities.value.get(item.key) ?? 0
+const targetSort=(a:SkillItem,b:SkillItem)=>assistant.sort==='priority'
+ ?priorityScore(b)-priorityScore(a)||(b.evidence??0)-(a.evidence??0)||a.key.localeCompare(b.key)
+ :assistant.sort==='rate'
+ ?(a.minRate??1)-(b.minRate??1)||byNumber(a.key,b.key)
+ :(b.strong??0)-(a.strong??0)||(b.weak??0)-(a.weak??0)||attemptedLosses(b.related[0])-attemptedLosses(a.related[0])||byNumber(a.key,b.key)
 const visibleInSkills=computed(()=>inSkills.value.filter(i=>chapterHit(i)&&uncoveredHit(i)).sort(targetSort))
-const extraSkills=computed(()=>extraSkillAll.value.filter(i=>chapterHit(i)&&uncoveredHit(i)).sort((a,b)=>(b.strong??0)-(a.strong??0)||(b.weak??0)-(a.weak??0)||a.key.localeCompare(b.key,'zh-CN',{numeric:true})))
-const hasNeedFilters = computed(() => needChapters.value.length > 0 || uncoveredOnly.value
-  || assistant.scoreRange[0] !== 0 || assistant.scoreRange[1] !== 70)
+const extraSkills=computed(()=>extraSkillAll.value.filter(i=>chapterHit(i)&&uncoveredHit(i)).sort(targetSort))
+const needFilterCount = computed(() => [
+  needChapters.value.length > 0, uncoveredOnly.value,
+  assistant.scoreRange[0] !== 0 || assistant.scoreRange[1] !== 70,
+].filter(Boolean).length)
+const hasNeedFilters = computed(() => needFilterCount.value > 0)
 function resetNeeds() {
   needChapters.value = []
   uncoveredOnly.value = false
-  previewScoreRange.value = [0, 70]
-  commitScoreRange(previewScoreRange.value)
+  if (assistant.scoreRange[0] !== 0 || assistant.scoreRange[1] !== 70) assistant.scoreRange = [0, 70]
 }
 const noSkillQuestions=computed(()=>failingQs.value.filter(q=>!q.skill_keys.length).sort(compareOriginals))
 const examNeedSections=computed<NeedSection[]>(()=>{
@@ -179,64 +295,34 @@ const extraNeedSections = computed<NeedSection[]>(() => [
 ])
 const needSections = computed(() => needGroup.value === 'extra' ? extraNeedSections.value : examNeedSections.value)
 const needFlat=computed(()=>needSections.value.flatMap(s=>s.items))
-const needPageCount = computed(() => Math.max(1, Math.ceil(needFlat.value.length / NEED_PAGE_SIZE)))
-const needPageStart = computed(() => (needPage.value - 1) * NEED_PAGE_SIZE)
-
-function needPageOf(index: number) {
-  return Math.floor(Math.max(0, index) / NEED_PAGE_SIZE) + 1
-}
-
-const pagedNeedSections = computed(() => {
-  let start = 0
-  const pageStart = needPageStart.value
-  const pageEnd = pageStart + NEED_PAGE_SIZE
-  return needSections.value.flatMap(section => {
-    const items = section.items.slice(Math.max(0, pageStart - start), Math.max(0, pageEnd - start))
-    // 收起的分组留在清单末尾所在页，展开后在有组内条目的页重复显示入口。
-    const foldOnPage = section.fold && needPageOf(Math.min(start, needFlat.value.length - 1)) === needPage.value
-    start += section.items.length
-    return items.length || foldOnPage ? [{ ...section, items }] : []
-  })
-})
 
 function resetNeedScroll() {
   if (leftList.value) leftList.value.scrollTop = 0
 }
 
-function setNeedGroup(group: NeedGroup) {
-  if (needGroup.value === group) return
-  needGroup.value = group
-  needPage.value = 1
-}
-
 function revealNeedItem(id: string, group: NeedGroup) {
   const sections = group === 'extra' ? extraNeedSections.value : examNeedSections.value
-  const index = sections.flatMap(section => section.items).findIndex(item => itemId(item) === id)
-  if (index < 0) return
+  if (!sections.some(section => section.items.some(item => itemId(item) === id))) return
   needGroup.value = group
-  needPage.value = needPageOf(index)
+  void nextTick(scrollToSelected)
+}
+
+function scrollToSelected() {
+  leftList.value?.querySelector('.ca-need.is-selected')?.scrollIntoView?.({ block: 'nearest' })
 }
 
 function toggleFold(fold: NeedFold) {
   const expanded = fold === 'noskill' ? noskillOpen : outOpen
   expanded.value = !expanded.value
-  const sections = examNeedSections.value
-  const sectionIndex = sections.findIndex(section => section.fold === fold)
-  const beforeFold = sections.slice(0, sectionIndex).reduce((count, section) => count + section.items.length, 0)
-  needPage.value = needPageOf(Math.min(beforeFold, needFlat.value.length - 1))
 }
 
-watch([needGroup, needPage], resetNeedScroll)
+watch(needGroup, resetNeedScroll)
 watch([needChapters, uncoveredOnly, () => assistant.scoreRange, () => assistant.sort], async () => {
-  const index = needFlat.value.findIndex(item => itemId(item) === selectedId.value)
-  needPage.value = needPageOf(index)
   resetNeedScroll()
-  if (index >= 0) {
-    await nextTick()
-    leftList.value?.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' })
-  }
+  await nextTick()
+  scrollToSelected()
 }, { deep: true })
-watch(needPageCount, count => { needPage.value = Math.min(needPage.value, count) })
+
 const selectableOriginals = computed(() => replacingId.value ? examQs.value : failingQs.value)
 const selectedNoSkill=computed(()=>selectableOriginals.value.find(q=>q.key===selectedNoSkillKey.value)??null)
 const currentOriginal=computed(()=>selectableOriginals.value.find(q=>q.key===activeOriginalKey.value)??null)
@@ -274,21 +360,8 @@ const noMatchingNeed = computed(() => assistant.examState === 'ready' && !assist
   && !needFlat.value.length && !replacingId.value && (needGroup.value === 'extra' || hasNeedFilters.value || !!examNeedSections.value.length))
 const remainingOriginals = computed(() => activeItem.value?.related.slice(3) ?? [])
 const selectedInMore = computed(() => remainingOriginals.value.some(q => q.key === activeOriginalKey.value))
-async function toggleMore() {
-  relMoreOpen.value = !relMoreOpen.value
-  if (relMoreOpen.value) {
-    await nextTick()
-    const list = moreList.value
-    const first = list?.querySelector<HTMLButtonElement>('.is-selected') ?? list?.querySelector('button')
-    first?.focus()
-  }
-}
-function closeMore() {
-  relMoreOpen.value = false
-  moreTrigger.value?.focus({ preventScroll: true })
-}
-function onMoreFocusOut(event: FocusEvent) {
-  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) relMoreOpen.value = false
+function closeQuestionPopover() {
+  if (activePopover.value === 'more' || activePopover.value.startsWith('tiers-')) activePopover.value = ''
 }
 let similarGeneration = 0
 function clearSimilar() {
@@ -300,7 +373,7 @@ function clearSimilar() {
 watch([relative, () => assistant.result], clearSimilar)
 watch([selectedId, () => currentOriginal.value?.key],()=>{
  originalOpen.value = false
- relMoreOpen.value = false
+ closeQuestionPopover()
  clearSimilar()
  if(matchingBody.value)matchingBody.value.scrollTop=0
 })
@@ -308,7 +381,7 @@ function itemId(item:NeedItem){return item.kind==='skill'?item.item.key:item.q.k
 async function selectItem(item: NeedItem, original = item.kind === 'skill' ? item.item.related[0] : undefined) {
   relative.value = ''
   replacingId.value = null
-  relMoreOpen.value = false
+  closeQuestionPopover()
   if (item.kind === 'question') {
     noskillOpen.value = true
     selectedNoSkillKey.value = item.q.key
@@ -342,19 +415,16 @@ function selectRelated(question?: AssemblyExamQuestion) {
 function questionLabel(id:string){return id.replace(/^Q/,'').replace(/\(P(\d+)\)/g,'($1)')}
 function examShortTitle(id:number){return examTitle(id).replace(/学情反馈$/,'')}
 function targetTitle(item:SkillItem){return `${item.name}\n${item.section} · ${item.evidence===null?'—':item.evidence} 人有证据`}
-function targetPill(item:SkillItem){
- if(assistant.sort==='rate'&&item.minRate!==null)return{text:percent(item.minRate),cls:item.minRate<0.6?'is-red':'is-amber'}
- return{text:(item.strong===null?'—':item.strong)+' 人',cls:'is-num'}
-}
-function targetSub(item:SkillItem){
- if(item.outOfVolume)return `往届${targetLabel.value} · 失分题 ${item.related.length} 道`
- const weak=item.weak===null?'—':item.weak
- if(item.extra)return `需关注 ${weak} 人`
- const strong=assistant.sort==='rate'?`明显薄弱 ${item.strong===null?'—':item.strong} / `:''
- return `${strong}需关注 ${weak} 人 · 失分题 ${item.related.length} 道`
+function targetPill(item: SkillItem) {
+  if (assistant.sort === 'priority') return { text: item.evidence ? '优先值 ' + priorityScore(item).toFixed(2) : '依据不足', cls: 'is-num' }
+  if (assistant.sort === 'rate') return {
+    text: item.minRate == null ? '—' : percent(item.minRate),
+    cls: item.minRate == null ? '' : item.minRate < .6 ? 'is-red' : 'is-amber',
+  }
+  return { text: '薄弱 ' + (item.strong ?? '—') + ' 人', cls: 'is-num' }
 }
 const title=computed(()=>assembly.draft.title&&!assembly.draft.assembly_context?.title_generated?assembly.draft.title:(curriculum.selectedVolume?.grade??'')+selectedClasses.value.map(n=>n.replace(/班$/,'')).join('、')+'班 '+(selectedClasses.value.length===1?(exams.value[0]?.title.match(/第[一二三四五六七八九十\d]+周/)?.[0]??''):'')+'补偿练习')
-const questionMap=computed(()=>new Map([...assistant.questions,...relativeQuestions.value].map(q=>[q.id,q])))
+const questionMap=computed(()=>new Map([...assistant.questions,...promotedQuestions.value].map(q=>[q.id,q])))
 const sourceMatch = computed(() => {
   const source = assistant.result?.source_match
   const question = currentOriginal.value
@@ -366,54 +436,39 @@ const candidatePool=computed(()=>{
  const result=assistant.result
  if(!result||(assistant.selectedKey&&!result.selected_target_keys.includes(assistant.selectedKey)))return []
  if ((currentOriginal.value || result.source_match) && !sourceMatch.value) return []
- return result.candidates.filter(c=>!relative.value||difficultyRelation(c.difficulty)===relative.value)
+ return result.candidates
 })
-const candidates=computed(()=>candidatePool.value.slice(0,relative.value?relativeLimit.value:assistant.visibleCount).flatMap(c=>{const question=questionMap.value.get(c.question_id);return question?[{...c,question}]:[]}))
-let relativeSerial=0
-async function loadRelative() {
-  const n = ++relativeSerial
-  relativeLoading.value = true
-  relativeError.value = false
-  try {
-    const ids = candidatePool.value.slice(0, relativeLimit.value).map(c => c.question_id)
-    const items = await assistant.previewsFor(ids, pageController.signal)
-    if (n === relativeSerial) {
-      relativeQuestions.value = items
-      relativeError.value = items.length < ids.length
-    }
-  } catch {
-    if (n === relativeSerial) relativeError.value = true
-  } finally {
-    if (n === relativeSerial) relativeLoading.value = false
-  }
-}
-watch([relative,()=>assistant.result,originalDifficulty],()=>{relativeQuestions.value=[];relativeLimit.value=12;if(relative.value)void loadRelative();else{relativeSerial++;relativeLoading.value=false}})
-async function moreCandidates(){if(relative.value){relativeLimit.value+=12;await loadRelative()}else await assistant.loadMore()}
-const hasMore=computed(()=>relative.value?relativeLimit.value<candidatePool.value.length:assistant.hasMore)
-const busy=computed(()=>assistant.state==='loading'||assistant.waiting||assistant.isStale||assistant.examState==='loading'||relativeLoading.value)
+const visibleGroups = computed(() => candidatePool.value.slice(0, assistant.visibleCount))
+const groupDetails = computed(() => new Map([
+  ...candidatePool.value, ...(assistant.result?.variants ?? []),
+].map(item => [item.question_id, item])))
+const hasMore = computed(() => assistant.hasMore)
+const busy = computed(() => assistant.state === 'loading' || assistant.waiting || assistant.isStale || assistant.examState === 'loading')
 const candidateCountReady = computed(() =>
   assistant.examState === 'ready' && assistant.state === 'ready' && assistant.result !== null
   && !busy.value && !assistant.publicationPending && !assistant.readingBasis,
 )
 const candidateEmptyTitle = computed(() => {
-  if (relative.value && assistant.result?.candidate_total) return `「${relative.value}」范围内暂无候选题，可查看全部。`
-  if (sourceMatch.value?.kind === 'question') return '当前条件下没有能练到这小问关键步骤的题，可调整题型或出卷设置。'
+  if (relative.value) return `「${relativeLabels[relative.value]}」范围内暂无候选题，可查看全部。`
+  if (sourceMatch.value?.kind === 'question') return '当前条件下没有合适的同目标题，可调整筛选或出卷设置。'
   if (sourceMatch.value?.fallback_reason === 'no_matching_candidate') return `本问暂无直接匹配，当前条件下也没有合适的同${targetLabel.value}参考。`
   return '当前条件下没有直接考查这个目标的合适题目。可调整题型、出卷设置或所选目标。'
 })
 const canAct=computed(()=>!busy.value&&assistant.state!=='error'&&assistant.examState!=='error'&&rosterReady.value&&assembly.loadState!=='loading'&&assembly.loadState!=='error'&&!quickBusy.value)
 const canQuickDraft=computed(()=>canAct.value&&!assistant.publicationPending&&!assistant.readingBasis
- && !replacingId.value && failingQs.value.length>0&&assembly.selectedQuestionCount<rules.value.question_count)
+ && !replacingId.value && visibleInSkills.value.length>0&&assembly.selectedQuestionCount<rules.value.question_count)
 const quickDraftHint = computed(() => {
   if (assistant.publicationPending) return '请先更新考试依据'
   if (replacingId.value) return '请先完成或取消换题'
   if (!failingQs.value.length) return '当前得分率区间内没有失分题'
   if (assembly.selectedQuestionCount >= rules.value.question_count) return '试卷已满，可在整理与出卷调整题数'
-  return '按所选得分率区间起草，优先补作答失分人数多的原题'
+  if (!visibleInSkills.value.length) return '当前章节没有可配题的失分目标'
+  return `按所选章节和得分率范围起草，新增题不超过 ${draftCeiling.value} 级，已有题目保留`
 })
 function clearCandidateFilters() {
   relative.value = ''
   assistant.filters.question_type = ''
+  for (const [key] of quickFilters) assistant.filters[key] = false
 }
 const coveredSkills=computed(()=>new Set(assembly.orderedQuestions.flatMap(questionSkills)))
 function coverage(q:AssemblyExamQuestion){
@@ -426,7 +481,6 @@ function coverage(q:AssemblyExamQuestion){
 }
 const coveredCount=computed(()=>failingQs.value.filter(q=>Boolean(coverage(q))||q.skill_keys.some(k=>coveredSkills.value.has(k))).length)
 function percent(v:number|null){return v===null?'暂无成绩':Math.round(v*100)+'%'}
-function fitText(c:{suitable_student_count?:number;remediation_student_count?:number;consolidation_student_count?:number;new_practice_student_count?:number}){const categories:[string,number][]=[['补弱',c.remediation_student_count??0],['巩固',c.consolidation_student_count??0],['新练习',c.new_practice_student_count??0]];const shown=categories.filter(([,n])=>n>0);return `适合 ${c.suitable_student_count??0} 人`+(shown.length?`：${shown.map(([name,n])=>`${name} ${n}`).join('、')}`:'')}
 function examTitle(id:number){return exams.value.find(e=>e.session_id===id)?.title??'考试'}
 // 知识点路径首段是分册名（如“八年级上册”），章取“第…章”那一段。
 function chapterOf(point:string){const parts=point.split('｜').map(p=>p.trim()).filter(Boolean);return parts.find(p=>/^第[一二三四五六七八九十百\d]+章/.test(p))??parts[1]??parts[0]??'其他'}
@@ -468,7 +522,7 @@ async function replaceSkill(id:number){const c=candidates.value.find(c=>c.questi
 // 服务端预判：与 PUT /draft 同一套出卷规则，提前置灰而不是保存被 422 弹回
 const addability=ref(new Map<number,AssemblyAddabilityVerdict>())
 const addabilityBase=computed(()=>assembly.draft.order_ids.filter(id=>id!==replacingId.value))
-const addabilityIds=computed(()=>{const ids=new Set<number>(candidates.value.map(c=>c.question_id));for(const list of similar.value.values())for(const q of list)ids.add(q.id);const o=currentOriginal.value?.bank_question_id;if(o)ids.add(o);return[...ids]})
+const addabilityIds=computed(()=>{const ids=new Set<number>(visibleGroups.value.flatMap(c=>[c.question_id,...(c.similar_question_ids??[])]));for(const list of similar.value.values())for(const q of list)ids.add(q.id);const o=currentOriginal.value?.bank_question_id;if(o)ids.add(o);return[...ids]})
 const paperFull=computed(()=>addabilityBase.value.length>=rules.value.question_count)
 const addabilityBasis=computed(()=>JSON.stringify([addabilityBase.value,rules.value,selectedClasses.value,assistant.filters.session_ids??[],assistant.filters.curriculum_volume_id]))
 const addabilityVerdictBasis=ref('')
@@ -477,12 +531,56 @@ watch([() => addabilityIds.value.join(','), addabilityBasis, busy],()=>{const n=
  if(busy.value)return
  addabilityTimer=setTimeout(async()=>{const pending=addabilityIds.value.filter(id=>!addabilityBase.value.includes(id))
   if(!pending.length){if(n===addabilitySerial)addability.value=new Map();return}
-  try{const r=await fetchAssemblyAddability({order_ids:[...addabilityBase.value],candidate_ids:pending,rules:{...rules.value},class_ids:[...selectedClasses.value],session_ids:[...(assistant.filters.session_ids??[])],curriculum_volume_id:assistant.filters.curriculum_volume_id},pageController.signal)
-   if(n!==addabilitySerial)return
-   addability.value = new Map(r.items.map(item => [item.question_id, item]))
+  try {
+   // The addability endpoint accepts at most 200 ids per request, including folded variants.
+   const verdicts = new Map<number, AssemblyAddabilityVerdict>()
+   for (let i = 0; i < pending.length; i += 200) {
+     const r = await fetchAssemblyAddability({
+       order_ids: [...addabilityBase.value], candidate_ids: pending.slice(i, i + 200), rules: { ...rules.value },
+       class_ids: [...selectedClasses.value], session_ids: [...(assistant.filters.session_ids ?? [])],
+       curriculum_volume_id: assistant.filters.curriculum_volume_id,
+     }, pageController.signal)
+     if (n !== addabilitySerial) return
+     for (const item of r.items) verdicts.set(item.question_id, item)
+   }
+   addability.value = verdicts
    addabilityVerdictBasis.value=addabilityBasis.value
   }catch{if(n===addabilitySerial){addability.value=new Map();addabilityVerdictBasis.value=''}}},150)})
 function addabilityOf(id:number){return addabilityVerdictBasis.value===addabilityBasis.value?addability.value.get(id):undefined}
+function canJoin(id: number) {
+  const verdict = addabilityOf(id)
+  return !isInBasket(id) && verdict && !verdict.code
+}
+const representatives = computed(() => visibleGroups.value.map(head => {
+  const ids = head.similar_question_ids ?? []
+  const blocked = isInBasket(head.question_id) || Boolean(addabilityOf(head.question_id)?.code)
+  const next = blocked ? ids.find(canJoin) : undefined
+  return { head, next, available: ids.filter(canJoin).length }
+}))
+watch([() => assistant.result, () => representatives.value.map(group => group.next).join(',')], async (_, __, cleanup) => {
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  promotedQuestions.value = []
+  const ids = representatives.value.flatMap(group => group.next && groupDetails.value.has(group.next) ? [group.next] : [])
+  if (!ids.length) return
+  try {
+    const previews = await assistant.previewsFor(ids, controller.signal)
+    if (!controller.signal.aborted) promotedQuestions.value = previews
+  } catch {
+    // The checked alternatives remain accessible through the disclosure.
+  }
+})
+const candidates = computed(() => representatives.value.flatMap(({ head, next, available }) => {
+  const alternative = next && questionMap.value.has(next) ? groupDetails.value.get(next) : undefined
+  const item = alternative ?? head
+  const question = questionMap.value.get(item.question_id)
+  if (!question) return []
+  const ids = alternative ? [head.question_id, ...(head.similar_question_ids ?? []).filter(id => id !== next)]
+    : head.similar_question_ids
+  const hint = alternative ? '原代表题已入篮或受限，已显示可加入的变式题' : next ? '组内仍有 ' + available + ' 道变式可加入' : ''
+  return [{ ...item, question, similar_question_ids: ids, hint }]
+}))
+watch(() => candidates.value.map(c => c.question_id).join(','), clearSimilar)
 function addabilityStale(id:number){return addabilityVerdictBasis.value!==addabilityBasis.value&&addability.value.has(id)}
 function addShortLabel(v:AssemblyAddabilityVerdict){return {count:`已满 ${addabilityBase.value.length}/${rules.value.question_count}`,written:'解答题已满',skill:`同${targetLabel.value}已满`,similar:'与已选题相似',task:'与已选题重复',difficulty:'难度超限',recent:'近期原题',unavailable:'缺训练资料',paper:'试卷需先处理'}[v.code??'']??v.message??'不可加入'}
 function isInBasket(id: number) {
@@ -521,11 +619,14 @@ async function loadSimilar(questionId: number, similarIds: number[]) {
   }
 }
 async function addByReplacing(candidateId:number,replaceId:number,source?:ReturnType<typeof skillSource>|ReturnType<typeof examSource>){replacingId.value=replaceId;await add(candidateId,source)}
-const needRatioMap=computed(()=>new Map([...skillItems.value,...extraSkillAll.value].map(i=>[i.key,needRatio(i)])))
+const activeRatio = computed(() => {
+  const item = activeItem.value
+  return item && item.strong != null && item.weak != null ? needRatio(item) : null
+})
 function needRatio(item:SkillItem){const evidence=item.evidence??0
  if(evidence<=0)return null
  const weak=Math.max(item.weak??0,0),den=Math.max(evidence,weak),strong=Math.min(Math.max(item.strong??0,0),weak)
- return{red:strong/den*100,amber:(weak-strong)/den*100,title:`明显薄弱 ${strong} 人 · 还不稳 ${weak-strong} 人 · 有证据 ${evidence} 人`}}
+ return{strong,unsteady:weak-strong,evidence,red:strong/den*100,amber:(weak-strong)/den*100,title:`明显薄弱 ${strong} 人 · 还不稳 ${weak-strong} 人 · 有证据 ${evidence} 人`}}
 function changeClasses(ids:string[]){
  if(!ids.length)return
  assistant.selectClasses(ids)
@@ -546,7 +647,7 @@ watch([selectedClasses,()=>assistant.filters.curriculum_volume_id],()=>{
  blocked.value = {}
  selectedNoSkillKey.value='';selectedOutSkillKey.value='';activeOriginalKey.value=''
  replacingId.value=null;relative.value=''
- needGroup.value='exam';needPage.value=1;resetNeedScroll()
+ needGroup.value='exam';resetNeedScroll()
 })
 watch([rosterReady,()=>assistant.examState,()=>assistant.examResult],([roster,state,evidence])=>{
  if(!roster||state!=='ready'||!evidence)return
@@ -576,7 +677,8 @@ watch([
   Object.assign(assistant.filters, { recent_activity_count, difficulty_max, purpose })
   assistant.scheduleSearch()
 }, { immediate: true })
-watch(()=>assistant.filters.question_type,()=>assistant.scheduleSearch())
+watch(() => [assistant.filters.question_type, relative.value, ...quickFilters.map(([key]) => assistant.filters[key])],
+  () => assistant.scheduleSearch(), { flush: 'sync' })
 watch([() => currentOriginal.value?.bank_question_id, () => assistant.publication, originalReload], async ([id], _previous, onCleanup) => {
   original.value = null
   originalLoadState.value = id ? 'loading' : 'ready'
@@ -609,9 +711,11 @@ watch([rosterReady,()=>curriculum.selectedVolumeId],([ready,id])=>{
 async function quickDraft(){
  if(!canQuickDraft.value)return
  actionError.value=false
- quickBusy.value=true;actionMessage.value='正在为还没配题的失分题起草…'
+ quickBusy.value=true;actionMessage.value='正在计算整卷去重覆盖…'
  const signal=pageController.signal, evidence=assistant.examResult
- const scope=()=>JSON.stringify([assistant.filters,rules.value,assistant.scoreRange])
+ const orderedKeys = () => visibleInSkills.value.map(item => item.key)
+ const scope=()=>JSON.stringify([assistant.filters,rules.value,assistant.scoreRange,assistant.sort,needChapters.value,
+   assistant.draftMode,assistant.useGlobalLimit,orderedKeys().sort()])
  const basis=scope()
  const isCurrent=()=>!signal.aborted&&assistant.examState==='ready'&&!assistant.publicationPending&&!assistant.readingBasis
   &&assistant.examResult===evidence&&scope()===basis
@@ -622,8 +726,10 @@ async function quickDraft(){
   }
   if(!isCurrent()){if(!signal.aborted)actionMessage.value='试卷或依据已变化，请重新起草；原草稿保留。';return}
   const revision=assembly.draft.revision
+  const existing=assembly.draft.order_ids.length
   const r=await fetchAssemblyQuickDraft({...assistant.filters,source_exam_item:null,publication:assistant.publication,
-   question_ids:[...assembly.draft.order_ids],rules:{...rules.value},score_rate_range:[...assistant.scoreRange],sort:'attempted_loss'},signal)
+   mode:assistant.draftMode,use_global_limit:assistant.useGlobalLimit,
+   question_ids:[...assembly.draft.order_ids],rules:{...rules.value},score_rate_range:[...assistant.scoreRange],sort:assistant.sort,ordered_target_keys:orderedKeys()},signal)
   if(!isCurrent()||assembly.draft.revision!==revision){if(!signal.aborted)actionMessage.value='试卷或依据已变化，请重新起草；原草稿保留。';return}
   const next=context()
   for(const a of r.additions)next.sources[a.question_id]={key:a.source.key,label:examTitle(a.source.session_id)+'·'+a.source.question_id,skill_keys:a.source.skill_keys}
@@ -632,13 +738,16 @@ async function quickDraft(){
   const labels:Record<string,string>={skill:`同${targetLabel.value}已配`,written:'解答题已满',difficulty:'难度超限',similar:'相似',unavailable:'无可配题'}
   const skipped = Object.entries(r.skipped).filter(([,n])=>n>0).map(([k,n])=>(labels[k] ?? '其他原因')+' '+n).join('、')
   const summary = r.question_ids.length ? `已起草 ${r.question_ids.length} 题，试卷共 ${ids.length} / ${rules.value.question_count} 题。` : '没有可补充的题目，试卷未变。'
-  actionMessage.value = ok && await assembly.whenSaved() ? summary + skipped : ''
+  actionMessage.value = ok && await assembly.whenSaved() ? summary + draftSummary(r, existing) + skipped : ''
  }catch(error){
   actionError.value = true
   if(!signal.aborted){
    if(error instanceof ApiError&&error.code==='assembly_publication_changed'){
     actionMessage.value='考试依据已更新，请重新起草。'
     void assistant.loadExams()
+   }else if(error instanceof ApiError&&error.code==='assembly_source_changed'){
+    void assistant.loadExams()
+    actionMessage.value='题库在起草期间已更新，已有题目保留，请重新起草。'
    }else actionMessage.value='起草暂时失败，原试卷保留，请重试。'
   }
  }finally{quickBusy.value=false}
@@ -676,34 +785,28 @@ function focusOriginalClose(event: Event) {
   event.preventDefault()
   closeButton.focus({ preventScroll: true })
 }
-function onDocPointer(event: Event) {
-  if (event.target instanceof Element && !event.target.closest('.ca-rel-more')) relMoreOpen.value = false
-}
 async function keys(event: KeyboardEvent) {
   const target = event.target instanceof Element ? event.target : null
-  if (props.active === false || originalOpen.value || event.defaultPrevented || event.isComposing) return
+  if (props.active === false || originalOpen.value || activePopover.value || event.defaultPrevented || event.isComposing) return
   if (event.ctrlKey || event.metaKey || event.altKey || target?.closest('input,select,textarea,[contenteditable],[role="slider"],.app-select')) return
   const dialog = target?.closest('[role="dialog"], [role="alertdialog"]')
   if (dialog && !dialog.classList.contains('assembly-basket')) return
   const key = event.key.toLowerCase()
   if (key === 'b' && !event.repeat) {
     event.preventDefault()
-    relMoreOpen.value = false
     basketOpen.value = !basketOpen.value
     return
   }
-  if (basketOpen.value || dialog || relMoreOpen.value) return
+  if (basketOpen.value || dialog) return
   if (key === 'escape' && replacingId.value) { replacingId.value = null; return }
   const focusRow = Boolean(target?.closest('.ca-need'))
   if (key !== 'w' && key !== 's' && !(focusRow && ['arrowup', 'arrowdown', 'home', 'end'].includes(key))) return
   event.preventDefault()
   const list = needFlat.value
   const selected = list.findIndex(item => itemId(item) === selectedId.value)
-  const start = needPageStart.value
-  const end = Math.min(start + NEED_PAGE_SIZE, list.length)
   const direction = key === 'w' || key === 'arrowup' ? -1 : 1
   const index = key === 'home' ? 0 : key === 'end' ? list.length - 1
-    : selected >= start && selected < end ? selected + direction : direction > 0 ? start : end - 1
+    : selected >= 0 ? selected + direction : direction > 0 ? 0 : list.length - 1
   const item = list[Math.max(0, Math.min(list.length - 1, index))]
   if (!item || itemId(item) === selectedId.value) return
   void selectItem(item)
@@ -726,15 +829,14 @@ async function loadRoster() {
  }catch{if(!pageController.signal.aborted)rosterError.value = true}
 }
 watch(() => props.active, active => {
-  if (!active) relMoreOpen.value = false
+  if (!active) activePopover.value = ''
 })
 onMounted(()=>{
  window.addEventListener('keydown',keys)
- window.addEventListener('pointerdown',onDocPointer)
  void curriculum.initialize()
  void loadRoster()
 })
-onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout(addabilityTimer);addabilitySerial++;relativeSerial++;window.removeEventListener('keydown',keys);window.removeEventListener('pointerdown',onDocPointer)})
+onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout(addabilityTimer);addabilitySerial++;window.removeEventListener('keydown',keys)})
 </script>
 
 <template>
@@ -767,78 +869,82 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       <span class="ca-refresh-pill" role="status">{{exams.length || assistant.result ? '当前显示上次依据' : '等待考试依据发布'}}</span>
       <AppButton variant="secondary" size="small" :disabled="assistant.readingBasis" @click="assistant.loadExams()">更新依据</AppButton>
     </template>
+    <FeedbackBanner v-if="assembly.saveState === 'error' || assembly.saveState === 'conflict'" tone="error"
+      :description="assembly.message || '试卷未保存，请重试。'" />
+    <FeedbackBanner v-else-if="actionMessage || scopeMessage" :tone="actionMessage && actionError ? 'error' : 'info'"
+      :description="actionMessage || scopeMessage" :dismissible="!quickBusy" @dismiss="actionMessage = ''; scopeMessage = ''" />
     <AppButton class="ca-scope-link" variant="ghost" size="small" :as="RouterLink" :to="{ name: 'training', query: { mode: 'setup' } }">按学生薄弱点出训练</AppButton>
   </div>
  </div>
- <FeedbackBanner v-if="assembly.saveState === 'error' || assembly.saveState === 'conflict'" tone="error"
-   :description="assembly.message || '试卷未保存，请重试。'" />
- <FeedbackBanner v-else-if="actionMessage || scopeMessage" :tone="actionMessage && actionError ? 'error' : 'info'"
-   :description="actionMessage || scopeMessage" :dismissible="!quickBusy" @dismiss="actionMessage = ''; scopeMessage = ''" />
  <div class="ca-columns">
   <section class="ca-panel ca-needs">
    <header class="ca-head">
      <h2>要补的点</h2>
      <AppHelpTooltip label="清单口径与快捷键">
-       <p>需关注人数为明显薄弱与还不稳的人数之和。得分率包含上下限。</p>
-       <p>“其他需关注”列出本学期在所选得分率范围内没有原题的{{ targetLabel }}，按薄弱人数排序。</p>
-       <p>快速起草按得分率范围补题，优先选作答失分人数多的原题。章节和“只看未配题”仅筛选清单。</p>
-       <p>W / S 切换目标，B 开合试卷篮。聚焦清单后可用 ↑ ↓、Home 和 End。</p>
+       <p>需关注为明显薄弱与还不稳的人数之和。优先值综合薄弱人数、掌握度、考次、难度和可能会做却失分的人数，越高越优先。得分率按最低一题从低到高排，区间包含两端。</p>
+       <p>其他需关注列出本学期在所选得分率范围内没有失分原题的{{ targetLabel }}。新题可补是当前起草难度下单道同型新题最多能补到的人数，包含边界缓冲。</p>
+       <p>各项按所选学生去重。会做失分指作答失分且同场全年级至少 12 名同水平同学中满分比例达 60%。8–11 人的低置信提示单列。</p>
+       <p>全班巩固兼顾覆盖和步骤。减少不必要失分优先照顾可能会做却失分的学生。分层提升优先为中上和培优层选 4.5 级及以上的题。</p>
+       <p>W / S 切换目标，B 开合试卷篮。聚焦目标后用 ↑ / ↓ 移动，Home / End 跳到首项或末项。</p>
      </AppHelpTooltip>
-     <AppButton v-if="hasNeedFilters" size="small" variant="ghost" @click="resetNeeds">重置筛选</AppButton>
-     <AppButton :disabled="!canQuickDraft" :title="quickDraftHint" variant="secondary" size="small"
-        :loading="quickBusy" loading-label="正在起草" @click="quickDraft">快速起草</AppButton>
+     <AssemblyDraftMenu v-model="activePopover" :busy="quickBusy" :can-draft="canQuickDraft" :hint="quickDraftHint"
+       :ceiling="rules.difficulty_max" :remaining="rules.question_count - assembly.selectedQuestionCount"
+       :targets="visibleInSkills.length" @generate="quickDraft" />
    </header>
    <div class="ca-body">
-    <div class="need-filters">
-     <div class="nf-row">
-       <template v-if="chapterOptions.length">
-         <span class="nf-label">章节</span>
-         <TSelect v-select-input v-model="needChapters" multiple clearable :min-collapsed-num="1"
-           aria-label="章节（可多选）" placeholder="全部章节" class="ca-chapters">
-           <TOption v-for="chapter in chapterOptions" :key="chapter" :value="chapter" :label="chapter" />
-         </TSelect>
-       </template>
-       <TCheckbox v-model="uncoveredOnly">只看未配题</TCheckbox>
-     </div>
-     <div class="nf-row"><span class="nf-label">排序</span><div class="app-segmented" role="group" :aria-label="`${targetLabel}排序`"><button type="button" :aria-pressed="assistant.sort==='weak'" @click="assistant.sort='weak'">薄弱人数</button><button type="button" :aria-pressed="assistant.sort==='rate'" @click="assistant.sort='rate'">原题得分率</button></div></div>
-     <div class="nf-row">
-       <span class="nf-label">得分率</span>
-       <div class="ca-score-range" role="group" aria-label="原题得分率区间">
-         <SliderRoot v-model="previewScoreRange" :min="0" :max="100" :step="1" class="ca-score-range__slider" @value-commit="commitScoreRange">
-           <SliderTrack class="ca-score-range__track">
-             <SliderRange class="ca-score-range__selection" />
-           </SliderTrack>
-           <SliderThumb class="ca-score-range__thumb" aria-label="原题得分率下限" :aria-valuetext="`${previewScoreRange[0]}%`" />
-           <SliderThumb class="ca-score-range__thumb" aria-label="原题得分率上限" :aria-valuetext="`${previewScoreRange[1]}%`" />
-         </SliderRoot>
-         <span class="ca-score-range__value">{{ previewScoreRange[0] }}%–{{ previewScoreRange[1] }}%</span>
-       </div>
-     </div>
-     <div class="need-note">
-       <div v-if="extraSkills.length || needGroup === 'extra'" class="app-segmented ca-need-groups" role="group" :aria-label="`${targetLabel}分组`">
-         <button type="button" :aria-pressed="needGroup === 'exam'" @click="setNeedGroup('exam')">有失分题 {{ visibleInSkills.length }}</button>
-         <button type="button" :aria-pressed="needGroup === 'extra'" @click="setNeedGroup('extra')">其他需关注 {{ extraSkills.length }}</button>
-       </div>
-       <span v-else-if="visibleInSkills.length">有失分题的{{ targetLabel }} {{ visibleInSkills.length }} 个</span>
-       <span v-if="needFlat.length" class="ca-muted">W / S 切换</span>
-     </div>
-    </div><div ref="leftList" v-content-change="needPage" class="ca-need-list">
-     <template v-for="section in pagedNeedSections" :key="section.key"><button :aria-expanded="section.fold === 'noskill' ? noskillOpen : outOpen" v-if="section.fold" type="button" class="ca-group-fold app-disclosure app-disclosure--row" :class="{open:(section.fold==='noskill'?noskillOpen:outOpen)}" @click="toggleFold(section.fold)"><ChevronDown :size="14" aria-hidden="true" />{{section.label}}</button><TransitionGroup name="fx-disclosure"><template v-for="item in section.items" :key="itemId(item)">
-      <button v-if="item.kind==='skill'" type="button" class="ca-need" :class="{'is-selected':item.item.key===selectedId}" :aria-pressed="item.item.key===selectedId" :title="targetTitle(item.item)" @click="selectItem(item)"><div class="ca-need-top"><strong>{{item.item.name}}</strong><span class="ca-ratio" :class="{'ca-ratio--empty':!needRatioMap.get(item.item.key)}" :title="needRatioMap.get(item.item.key)?.title"><template v-if="needRatioMap.get(item.item.key)"><i class="is-red" :style="{width:needRatioMap.get(item.item.key)!.red+'%'}"/><i class="is-amber" :style="{width:needRatioMap.get(item.item.key)!.amber+'%'}"/></template></span><span class="ca-pill" :class="targetPill(item.item).cls">{{targetPill(item.item).text}}</span></div><div class="ca-need-sub"><span class="ca-need-sub-t">{{targetSub(item.item)}}</span><span v-if="item.item.covered" class="ca-badge">已配 {{item.item.covered}}</span></div></button>
+    <AssemblyNeedTools v-model="activePopover" v-model:group="needGroup" v-model:chapters="needChapters"
+      v-model:uncovered="uncoveredOnly" :options="chapterOptions" :target-label="targetLabel"
+      :exams="visibleInSkills.length" :extras="extraSkills.length" :filter-count="needFilterCount" @reset="resetNeeds">
+      <div v-if="needGroup === 'exam' && visibleInSkills.length && (metricState === 'loading' || metricState === 'error')"
+        class="ca-metric-state" role="status">
+        <span v-if="metricState === 'loading'">{{ hasLossCounts ? '正在匹配可补的新题…' : '正在计算去重人数…' }}</span>
+        <button v-else type="button" @click="metricRetry++">人数暂不可用，点击重试</button>
+      </div>
+    </AssemblyNeedTools>
+    <div ref="leftList" class="ca-need-list">
+     <template v-for="section in needSections" :key="section.key">
+      <button v-if="section.fold" type="button" class="ca-group-fold app-disclosure app-disclosure--row"
+        :aria-expanded="section.fold === 'noskill' ? noskillOpen : outOpen"
+        :class="{ open: section.fold === 'noskill' ? noskillOpen : outOpen }" @click="toggleFold(section.fold)">
+        <ChevronDown :size="14" aria-hidden="true" />{{ section.label }}
+      </button>
+       <template v-for="item in section.items" :key="itemId(item)">
+        <button v-if="item.kind === 'skill'" type="button" class="ca-need" :class="{ 'is-selected': item.item.key === selectedId }"
+          :aria-pressed="item.item.key === selectedId" :title="targetTitle(item.item)" @click="selectItem(item)">
+          <span class="ca-need-top">
+            <strong :title="item.item.name">{{ item.item.name }}</strong>
+            <span v-if="item.item.covered > 0" class="ca-badge">已配 {{ item.item.covered }}</span>
+            <span v-if="assistant.sort === 'rate' || weaknesses.length || assistant.state !== 'loading'"
+              class="ca-pill" :class="targetPill(item.item).cls">{{ targetPill(item.item).text }}</span>
+          </span>
+          <span class="ca-need-sub">
+            <span v-if="item.item.outOfVolume">往届{{ targetLabel }} · 失分题 {{ item.item.related.length }} 道</span>
+            <template v-else>
+              <span v-if="item.item.extra">需关注 {{ item.item.weak ?? '—' }}</span>
+              <template v-else-if="hasLossCounts || metricState !== 'loading'">
+                <span>失分 {{ targetMetrics[item.item.key]?.attempted_loss_student_count ?? missingMetric }}</span>
+                <span class="ca-peer">会做失分 {{ targetMetrics[item.item.key]?.avoidable_loss_count ?? missingMetric }}</span>
+              </template>
+              <span v-if="metricState !== 'loading'">新题可补 {{ targetMetrics[item.item.key]?.max_fit_count ?? missingMetric }}</span>
+              <small v-if="item.item.related.length">{{ item.item.related.length }} 题</small>
+            </template>
+          </span>
+        </button>
       <button v-else type="button" :aria-pressed="item.q.key===selectedId" :title="examTitle(item.q.session_id)" class="ca-need" :class="{'is-selected':item.q.key===selectedId}" @click="selectItem(item)"><div class="ca-need-top"><strong>{{examShortTitle(item.q.session_id)}} · {{questionLabel(item.q.question_id)}}</strong><span class="ca-pill" :class="(item.q.class_rate??1)<0.6?'is-red':'is-amber'">{{percent(item.q.class_rate)}}</span></div><div class="ca-need-sub"><span class="ca-need-sub-t">{{item.q.question_type}} · 未挂{{targetLabel}}<template v-if="!item.q.bank_question_id"> · 未关联题库 · 不能加入原题</template></span><span v-if="coverage(item.q)" class="ca-badge">{{coverage(item.q)}}</span></div></button>
-     </template></TransitionGroup></template>
+       </template>
+     </template>
     </div>
-    <nav v-if="needPageCount > 1" class="ca-need-pages" aria-label="待补清单分页">
-      <AppButton size="small" :disabled="needPage === 1" @click="needPage--">上一页</AppButton>
-      <span role="status">第 {{ needPage }} / {{ needPageCount }} 页</span>
-      <AppButton size="small" :disabled="needPage === needPageCount" @click="needPage++">下一页</AppButton>
-    </nav>
+    <div v-if="needFlat.length" class="ca-total">共 {{ needFlat.length }} 项</div>
     <StatePanel v-if="assistant.examState === 'ready' && !assistant.publicationPending && !needFlat.length && !examNeedSections.length"
       kind="empty" compact :title="needGroup === 'extra' ? '没有其他需关注的目标' : exams.length ? '当前范围内没有失分题' : '本学期还没有考试依据'" />
   </div></section>
   <section class="ca-panel ca-matching" aria-label="配题">
     <header class="ca-head">
       <h2>配题</h2>
+      <div v-if="activeItem && !noMatchingNeed" class="ca-pt-head">
+        <strong :title="activeItem.name">{{ activeItem.name }}</strong>
+        <span class="ca-muted" :title="activeItem.section">{{ activeItem.section }}</span>
+      </div>
       <template v-if="replacingId">
         <span role="status">{{ replacementLabel(replacingId) }}，请选择新题</span>
         <AppButton variant="ghost" size="small" @click="replacingId = null">取消换题</AppButton>
@@ -852,11 +958,34 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       :description="hasNeedFilters ? '可以重置章节、得分率和配题筛选，已选试题会保留。' : '可切换目标分组或展开清单内的折叠项。'">
       <template #actions>
         <AppButton v-if="hasNeedFilters" size="small" @click="resetNeeds">重置筛选</AppButton>
-        <AppButton v-if="needGroup === 'extra'" size="small" @click="setNeedGroup('exam')">查看失分题</AppButton>
+        <AppButton v-if="needGroup === 'extra'" size="small" @click="needGroup = 'exam'">查看失分题</AppButton>
       </template>
     </StatePanel>
     <template v-else>
-    <template v-if="activeItem"><div class="ca-pt-head"><strong>{{activeItem.name}}</strong><span class="ca-muted">{{activeItem.section}} · {{activeItem.weak===null?'—':activeItem.weak}} 人需关注 / {{activeItem.evidence===null?'—':activeItem.evidence}} 人有证据</span></div>
+    <template v-if="activeItem">
+    <div class="ca-overview">
+      <dl class="ca-metrics">
+        <div v-for="(n, index) in targetCounts(targetMetrics[activeItem.key], missingMetric)" :key="index">
+          <dt>{{ ['作答失分', '可能会做却失分', '同型新题最多可补'][index] }}</dt>
+          <dd>{{ n }}<small v-if="typeof n === 'number'"> 人</small></dd>
+        </div>
+      </dl>
+      <div v-if="activeRatio" class="ca-mastery" :title="activeRatio.title">
+        <div class="ca-mastery-track" aria-hidden="true">
+          <i class="is-red" :style="{ width: activeRatio.red + '%' }" />
+          <i class="is-amber" :style="{ width: activeRatio.amber + '%' }" />
+        </div>
+        <div class="ca-mastery-labels">
+          <span><i class="is-red" />明显薄弱 {{ activeRatio.strong }}</span>
+          <span><i class="is-amber" />还不稳 {{ activeRatio.unsteady }}</span>
+          <span><i />有证据 {{ activeRatio.evidence }}</span>
+        </div>
+      </div>
+      <span v-else class="ca-muted">需关注 {{ activeItem.weak ?? '—' }} 人 · 有证据 {{ activeItem.evidence ?? '—' }} 人</span>
+      <button type="button" class="ca-inspect-type app-text-action"
+        :disabled="!selectedClasses.length || (activeOutOfVolume && !weaknessMap.has(activeItem.key))"
+        @click="inspectType(activeItem.key)">薄弱学生与卡点<ChevronRight :size="15" aria-hidden="true" /></button>
+    </div>
     <div v-if="activeItem.related.length" class="ca-rel-strip">
       <span class="ca-rel-label">相关失分题</span>
       <div class="ca-rel-scroll">
@@ -866,33 +995,29 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
           <span>{{ examShortTitle(q.session_id) }}</span> {{ questionLabel(q.question_id) }} · {{ percent(q.class_rate) }}
         </button>
       </div>
-      <div v-if="remainingOriginals.length" class="ca-rel-more" @focusout="onMoreFocusOut" @keydown.esc.stop.prevent="closeMore">
-        <button ref="moreTrigger" type="button" class="ca-rel-chip ca-rel-chip--more" :class="{ 'is-selected': selectedInMore }"
-          :aria-expanded="relMoreOpen" @click="toggleMore">
-          其他 {{ remainingOriginals.length }} 道 <ChevronDown :size="14" aria-hidden="true" />
-        </button>
-        <Transition name="fx-disclosure-popover">
-          <div v-if="relMoreOpen" ref="moreList" class="ca-pop ca-rel-pop">
-            <button v-for="q in remainingOriginals" :key="q.key" type="button" class="ca-rel-chip"
-              :class="{'is-selected':q.key===activeOriginalKey}" :aria-pressed="q.key===activeOriginalKey"
-              @click="selectRelated(q); closeMore()">
-              {{ examShortTitle(q.session_id) }} {{ questionLabel(q.question_id) }} · {{ percent(q.class_rate) }}
-            </button>
-          </div>
-        </Transition>
-      </div>
+      <AssemblyPopover v-if="remainingOriginals.length" v-model="activePopover" name="more" label="其他相关失分题"
+        :trigger-class="'ca-rel-chip ca-rel-chip--more' + (selectedInMore ? ' is-selected' : '')">
+        <template #trigger>其他 {{ remainingOriginals.length }} 道 <ChevronDown :size="14" aria-hidden="true" /></template>
+        <div class="ca-rel-pop">
+          <button v-for="q in remainingOriginals" :key="q.key" type="button" class="ca-rel-chip"
+            :class="{ 'is-selected': q.key === activeOriginalKey }" :aria-pressed="q.key === activeOriginalKey"
+            :title="examTitle(q.session_id)" @click="selectRelated(q); activePopover = ''">
+            {{ examShortTitle(q.session_id) }} {{ questionLabel(q.question_id) }} · {{ percent(q.class_rate) }}
+          </button>
+        </div>
+      </AssemblyPopover>
     </div>
     <p v-else class="ca-muted">本学期考试中无相关失分题</p></template>
     <article v-if="currentOriginal" class="ca-original">
-      <Sheet v-model:open="originalOpen" @update:open="value => { if (value) relMoreOpen = false }">
+      <Sheet v-model:open="originalOpen" @update:open="value => { if (value) activePopover = '' }">
         <header class="ca-orig-head">
           <div class="ca-orig-id">
-            <strong>{{ originalLabel }}</strong>
-            <span class="ca-muted">
-              {{ currentOriginal.question_type }} · {{ currentOriginal.full_score }} 分
-              <template v-if="originalDifficulty"> · 本问难度 {{ originalDifficulty }} 级</template>
-              <template v-if="currentOriginal.attempted_loss_student_count !== undefined"> · 作答失分 {{ currentOriginal.attempted_loss_student_count }} 人</template>
-            </span>
+            <strong :title="originalLabel">{{ originalLabel }}</strong>
+            <span class="ca-muted">{{ currentOriginal.question_type }} · {{ currentOriginal.full_score }} 分<template v-if="originalDifficulty"> · 难度 {{ originalDifficulty }} 级</template></span>
+            <span v-if="currentOriginal.attempted_loss_student_count != null">失分 {{ currentOriginal.attempted_loss_student_count }} 人</span>
+            <span v-if="currentOriginal.avoidable_loss_count != null" class="ca-peer">会做失分 {{ currentOriginal.avoidable_loss_count }} 人</span>
+            <span v-if="(currentOriginal.low_confidence_count ?? 0) > 0" class="ca-low-confidence"
+              title="仅有 8–11 名同水平同学，未计入会做失分">低置信 {{ currentOriginal.low_confidence_count }} 人</span>
           </div>
           <SheetTrigger as-child>
             <AppButton variant="preview" size="small" class="ca-orig-preview">查看完整原题</AppButton>
@@ -993,34 +1118,43 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         <AppHelpTooltip v-if="candidateCountReady && assistant.result?.selection_summary" label="候选筛选说明">
           <ol>
             <li><b>初筛 {{ assistant.result.selection_summary.scope_candidate_count }} 题</b>　按目标、整题已学范围、有效资料和难度上限筛选。其中 {{ assistant.result.selection_summary.reference_reserved_count }} 道深圳参照原题留作参照，排除在自动候选外。其他地区中考题可入选。</li>
-            <li><b>适合学生 {{ assistant.result.selection_summary.student_fit_count }} 题</b>　核对目标、逐人排除近期原题后，难度至少适合一名所选学生。</li>
+            <li><b>适合学生 {{ assistant.result.selection_summary.student_fit_count }} 题</b>　排除近期正式考试原题和至少 10% 学生近期练过的题。未到 10% 的个人训练题保留并提示人数。</li>
             <li><b>最终 {{ assistant.result.candidate_total }} 题</b>　作答形式与难度筛后有 {{ assistant.result.selection_summary.form_and_level_count }} 题，合并相似题 {{ assistant.result.selection_summary.similar_folded_count }} 道。</li>
           </ol>
           <p>其中 {{ assistant.result.selection_summary.preferred_count }} 题符合深圳考情，补弱覆盖和匹配层次相同时优先。加入试卷时核对总题数、同目标及解答题上限。</p>
         </AppHelpTooltip>
-        <div v-if="originalDifficulty" class="app-segmented" role="group" aria-label="相对原题">
-          <button v-for="label in ['','更基础','相当','更难']" :key="label" type="button" :aria-pressed="relative===label" @click="relative=label">{{label||'全部'}}</button>
+        <span v-if="candidateCountReady && candidatePool.length && sourceMatch?.kind === 'target_reference'" class="ca-focus"
+          :title="sourceMatch.fallback_reason === 'no_matching_candidate' ? '本问暂无直接匹配' : '暂缺可核对的小问考点或作答依据'">
+          同{{ targetLabel }}参考
+        </span>
+        <span v-else-if="sourceMatch?.kind === 'question' && candidates.some(c => c.match_tier === 1)" class="ca-focus">本问直击</span>
+        <div class="ca-cand-controls">
+          <TSelect v-if="originalDifficulty" v-select-input v-model="relative" class="app-select ca-relative" aria-label="相对难度">
+            <TOption v-for="(label, key) in relativeLabels" :key="key" :value="key" :label="label" />
+          </TSelect>
+          <TSelect v-select-input v-model="assistant.filters.question_type" class="app-select ca-kind" aria-label="题型">
+            <TOption value="" label="全部题型" />
+            <TOption v-for="kind in ['选择题','多选题','填空题','解答题']" :key="kind" :value="kind" :label="kind" />
+          </TSelect>
+          <div class="ca-quick-filters" role="group" aria-label="候选快捷筛选">
+            <button v-for="[key, label] in quickFilters" :key="key" type="button"
+              :aria-pressed="!!assistant.filters[key]" @click="assistant.filters[key] = !assistant.filters[key]">{{ label }}</button>
+          </div>
         </div>
-        <TSelect v-select-input v-model="assistant.filters.question_type" class="app-select" aria-label="题型">
-          <TOption value="" label="全部题型" /><TOption value="选择题" label="选择题" /><TOption value="多选题" label="多选题" /><TOption value="填空题" label="填空题" /><TOption value="解答题" label="解答题" />
-        </TSelect>
       </template>
     </div>
     <template v-if="showCandidates">
     <p v-if="busy && assistant.examState === 'ready' && assistant.state !== 'error'" role="status" class="ca-muted">正在按新的选择更新候选题…</p>
-    <p v-if="candidateCountReady && candidatePool.length && sourceMatch?.kind === 'target_reference'" class="ca-muted">
-      <template v-if="sourceMatch.fallback_reason === 'no_matching_candidate'">本问暂无直接匹配，以下是同{{ targetLabel }}参考。</template>
-      <template v-else>同{{ targetLabel }}参考 · 暂缺可核对的小问考点或作答依据。</template>
-    </p>
     <StatePanel v-if="assistant.state === 'error' && assistant.examState === 'ready'" kind="error" compact
       title="候选题暂时无法读取" :description="assistant.message" retry-label="重新匹配" @retry="assistant.search()" />
     <FeedbackBanner v-else-if="assistant.message" tone="warning" :description="assistant.message"
       action-label="更新候选题" @action="assistant.search()" />
-    <StatePanel v-if="relative && relativeError" kind="error" compact title="部分筛选题目暂时无法读取"
-      retry-label="重新读取" @retry="loadRelative" />
+    <p v-if="candidateCountReady && candidatePool.length < 5 && gapText" class="ca-gap-detail" role="status">
+      筛选明细 · {{ gapText }}
+    </p>
     <StatePanel v-if="candidateCountReady && !candidatePool.length" kind="empty" compact :title="candidateEmptyTitle">
       <template #actions>
-        <AppButton v-if="relative || assistant.filters.question_type" size="small" @click="clearCandidateFilters">查看全部候选题</AppButton>
+        <AppButton v-if="hasCandidateFilters" size="small" @click="clearCandidateFilters">查看全部候选题</AppButton>
         <AppButton v-else size="small" :as="RouterLink" :to="{ path: '/question-bank', query: { tab: 'tag' } }">去题库选题</AppButton>
       </template>
     </StatePanel>
@@ -1029,10 +1163,11 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         <div class="ca-cand-title">
           <span v-if="isEntranceQuestion(c.question.exam_reference)" class="entrance-question-source">中考真题</span>
           <strong>候选 {{index+1}} · {{c.question.question_type}} · 难度 {{c.difficulty??c.question.difficulty??'待定'}}<template v-if="originalDifficulty"> · {{difficultyRelation(c.difficulty)}}</template></strong>
+          <p v-if="c.match_reason" class="ca-candidate-task">{{ c.match_reason }}</p>
           <p v-if="c.task_labels?.length" class="ca-candidate-task">练习 {{ c.task_labels.join('、') }}</p>
         </div>
         <div class="ca-cand-actions">
-          <span v-if="c.match_label || c.match_level" class="ca-badge">{{c.match_level?c.match_level+'级 · ':''}}{{c.match_label}}</span>
+          <span v-if="c.match_label || c.match_level" class="ca-badge">{{ c.match_tier ? '第' + c.match_tier + '档 · ' : c.match_level ? c.match_level+'级 · ' : '' }}{{ c.match_label }}</span>
           <span v-if="!isInBasket(c.question_id) && addabilityOf(c.question_id)?.code && !addabilityOf(c.question_id)?.replace_question_id"
             class="ca-block-note" :title="basketTitle(c.question_id)">{{addShortLabel(addabilityOf(c.question_id)!)}}</span>
           <QuestionAnswerPreview :question="c.question" :title="`候选 ${index + 1} · ${c.question.question_type || '题目'}`" />
@@ -1051,15 +1186,14 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       </header>
       <ExamReferenceBadge :assessment="c.question.exam_reference" />
       <QuestionContentRenderer :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
-      <div class="ca-candidate-foot">
-        <span>{{ fitText(c) }}</span>
+      <AssemblyCandidateSummary v-model="activePopover" :candidate="c">
         <div v-if="c.similar_question_ids?.length" class="ca-sim">
           <span>相似 {{ c.similar_question_ids.length }} 题</span>
           <AppIconButton :icon="Files" :label="similar.has(c.question_id) || similarErrors.has(c.question_id) ? '收起相似题' : '查看相似题'"
             :aria-expanded="similar.has(c.question_id) || similarErrors.has(c.question_id) || similarPending.has(c.question_id)"
             :disabled="similarPending.has(c.question_id)" size="small" @click="toggleSimilarQuestions(c.question_id, c.similar_question_ids)" />
         </div>
-      </div>
+      </AssemblyCandidateSummary>
       <Transition name="fx-disclosure">
         <StatePanel v-if="similarPending.has(c.question_id)" kind="loading" compact title="正在读取相似题…" />
         <StatePanel v-else-if="similarErrors.has(c.question_id)" kind="error" compact title="相似题暂时无法读取"
@@ -1071,6 +1205,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
               <strong>相似题 {{ i + 1 }} · {{ q.question_type }} · 难度 {{ q.difficulty ?? '待定' }}</strong>
               <QuestionAnswerPreview :question="q" :title="`相似题 ${i + 1}`" />
             </header>
+            <span v-if="groupDetails.get(q.id)?.recent_student_count" class="ca-recent">近期有 {{ groupDetails.get(q.id)?.recent_student_count }} 人练过</span>
             <QuestionContentRenderer :blocks="q.rich_content?.question_blocks" :fallback="q.question_text" />
             <QuestionBasketButton v-if="assembly.draft.basket_ids.includes(q.id)" label="已加入试卷篮" size="small" disabled variant="secondary" pressed />
             <AppButton v-else-if="addabilityOf(q.id)?.replace_question_id" variant="secondary" :disabled="!canAct" :title="addabilityOf(q.id)!.message??''" @click="addByReplacing(q.id,addabilityOf(q.id)!.replace_question_id!)">{{ replacementLabel(addabilityOf(q.id)!.replace_question_id!) }}</AppButton>
@@ -1083,11 +1218,13 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       <div v-if="blocked[c.question_id]" class="ca-blocked app-notice" role="status">{{blocked[c.question_id]}}<AppButton v-if="blocked[c.question_id]?.includes('同一技能')" variant="ghost" size="small" @click="replaceSkill(c.question_id)">替换</AppButton></div>
     </article>
     <AppButton v-if="hasMore" :disabled="busy" :loading="assistant.loadingMore" loading-label="正在读取更多候选题"
-      variant="secondary" @click="moreCandidates()">显示更多候选题</AppButton></template>
+      variant="secondary" @click="assistant.loadMore()">显示更多候选题</AppButton></template>
     </template>
   </div></section>
  </div>
  </template>
+  <TypeMasteryDrawer v-if="typeDrawerKey" v-model:open="typeDrawerOpen" :target-key="typeDrawerKey"
+    :volume-id="curriculum.selectedVolumeId" :scope-class-ids="allClassesSelected ? null : selectedClasses" origin="assembly" :show-typical="false" />
  <QuestionBasketDrawer v-model:open="basketOpen" context="class" :covered="coveredCount" :total="failingQs.length" @replace="switchSource" @proceed="proceed" />
 </section>
 </template>

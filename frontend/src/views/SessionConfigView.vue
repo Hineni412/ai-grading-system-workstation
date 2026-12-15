@@ -9,6 +9,7 @@ import ConfigGenerationPanel from '../components/config/ConfigGenerationPanel.vu
 import ConfigSaveResult from '../components/config/ConfigSaveResult.vue'
 import QuestionBlockReview from '../components/config/QuestionBlockReview.vue'
 import RubricEditorTable from '../components/config/RubricEditorTable.vue'
+import ConfigQuestionDialog from '../components/config/ConfigQuestionDialog.vue'
 import ScoringUnitEditor from '../components/config/ScoringUnitEditor.vue'
 import SessionDraftPanel from '../components/config/SessionDraftPanel.vue'
 import AppButton from '../components/design-system/AppButton.vue'
@@ -133,10 +134,27 @@ watch([() => route.query.kind, () => sessionStore.selectedSessionId], ([kind, se
 const isImportSession = computed(
   () => (sessionStore.currentSession?.kind ?? draftKind.value) === 'zhixue_import',
 )
-async function reviewImportQuestion(questionId: string): Promise<void> {
+const previewId = ref('')
+const paperInfoOpen = ref(false)
+const compactIntake = computed(() => !isImportSession.value && Boolean(configStore.source?.questions.length))
+const linkedSource = computed(() => {
+  const { editor, source } = configStore
+  return editor?.configured && source && editor.session_id === source.session_id
+    && editor.source?.sha256_prefix === source.sha256_prefix ? source : null
+})
+const modifiedRowIds = computed(() => new Set(configStore.editorEdits.map(edit => edit.row_id)))
+
+async function reviewQuestion(questionId?: string): Promise<void> {
+  previewId.value = ''
   await selectStage('source')
   await nextTick()
-  requestQuestionFocus(questionId)
+  if (questionId) requestQuestionFocus(questionId)
+}
+
+async function inspectScoring(questionId: string): Promise<void> {
+  await selectStage('editor')
+  await nextTick()
+  await rubricTable.value?.focusQuestion(questionId)
 }
 
 const saving = computed(() => configStore.saveStatus === 'saving')
@@ -371,6 +389,7 @@ async function selectStage(stage: StageId): Promise<void> {
   }
   if (configStore.source) void configStore.loadSourceDuplicates()
   transitionName.value = 'fx-stage-back'
+  if (stage === 'draft') paperInfoOpen.value = true
   sourceStage.value = stage
   pendingStageFocus.value = stage
   activePanel.value = 'source'
@@ -408,6 +427,8 @@ async function reviewAsset(): Promise<void> {
 }
 
 const currentSessionId = computed(() => sessionStore.currentSession?.id ?? null)
+watch([currentSessionId, () => configStore.editor?.revision, activePanel], () => { previewId.value = '' })
+watch([currentSessionId, () => configStore.source?.source_id], () => { paperInfoOpen.value = false })
 watch([currentSessionId,
   () => configStore.editor?.revision ?? '',
   templateReadinessTrigger,
@@ -871,8 +892,10 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
         <section v-if="sourceVisited" v-show="activePanel === 'source'" :key="currentSessionId ?? 'draft'" class="config-workspace__panel" aria-label="试卷准备">
           <div id="config-intake-status-slot" class="config-notice-row" />
           <div id="config-source-stage" tabindex="-1">
-            <div class="config-intake-bar" :class="{ 'config-intake-bar--import': isImportSession }">
-              <SessionDraftPanel v-model:kind="draftKind" :import-layout="isImportSession" @continue="selectStage('source')" />
+            <div class="config-intake-bar" :class="{ 'config-intake-bar--import': isImportSession, 'config-intake-bar--compact': compactIntake && !paperInfoOpen }">
+              <AppButton v-if="compactIntake" size="small" variant="disclosure"
+                :aria-expanded="paperInfoOpen" @click="paperInfoOpen = !paperInfoOpen">试卷信息</AppButton>
+              <SessionDraftPanel v-show="!compactIntake || paperInfoOpen" v-model:kind="draftKind" :import-layout="isImportSession" @continue="selectStage('source')" />
               <ConfigSourceUpload
                 v-if="sessionStore.currentSession"
                 :key="sessionStore.currentSession.id"
@@ -889,8 +912,9 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                 ref="questionReview"
                 :source="configStore.source"
                 :decisions="configStore.decisions"
-                :expected-question-count="configStore.expectedQuestionCount"
                 :asset-decisions="configStore.assetDecisions"
+                :question-scores="linkedSource && !isImportSession ? configStore.effectiveQuestionScores : undefined"
+                @score="inspectScoring"
                 :question-states="configStore.questionStates"
                 :duplicates="configStore.sourceDuplicates"
                 :duplicates-unavailable="configStore.duplicatesUnavailable"
@@ -922,7 +946,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
               :editor-refreshing="editorRefreshing"
               :editor-load-error="editorLoadError"
               @continue="selectStage(isImportSession ? 'import' : 'editor')"
-              @review="reviewImportQuestion"
+              @review="reviewQuestion"
               @choose-volume="chooseVolume"
               @review-asset="reviewAsset"
               @reload-editor="loadPublishedEditor"
@@ -956,6 +980,9 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             v-if="configStore.editor?.configured"
             ref="rubricTable"
             :revision="configStore.editor.revision"
+            :can-preview="!isImportSession"
+            :modified-row-ids="modifiedRowIds"
+            @preview="previewId = $event"
             :rows="configStore.effectiveEditorRows"
             :total-score="configStore.effectiveTotalScore"
             :original-scores="isImportSession"
@@ -1014,6 +1041,8 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
               @close="configStore.stopUnconfirmedEvidenceSave"
             />
             <div v-if="configStore.editor?.configured" class="config-editor__save-actions">
+              <AppButton v-if="linkedSource && !isImportSession" class="config-editor__back" size="small" variant="ghost"
+                @click="reviewQuestion(rubricTable?.detailQuestionId)">← 回到拆题</AppButton>
               <a
                 v-if="isImportSession"
                 class="config-editor__next-link"
@@ -1062,6 +1091,9 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
         </section>
       </Transition>
     </template>
+    <ConfigQuestionDialog v-if="previewId && currentSessionId !== null" :session-id="currentSessionId"
+      :question-id="previewId" :source="linkedSource" :decisions="configStore.assetDecisions"
+      @close="previewId = ''" @review="reviewQuestion" />
   </article>
 </template>
 

@@ -219,9 +219,19 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-mix + .ce-mix { margin-top: 3px; }
 .ce-mix > b { min-width: 31px; font-weight: 500; }
 .ce-rank { grid-template-columns: minmax(0,1fr) 44px 42px minmax(165px,.7fr); }
-.ce-rank > button { display: inline-flex; justify-content: end; align-items: center; gap: 2px; white-space: nowrap; }
+.ce-rank.ce-labels > button { display: inline-flex; justify-content: end; align-items: center; gap: 2px; white-space: nowrap; }
 .ce-ranks, .ce-skill-list { position: relative; flex: 1 1 auto; height: calc(var(--ce-row) * 4); overflow-y: auto; scrollbar-width: thin; }
 .ce-weak { gap: 6px; }
+.ce-rank.ce-row { position: relative; }
+.ce-rank.ce-row > .ce-select { text-align: left; }
+.ce-rank.ce-row > .ce-select::after { content: ''; position: absolute; inset: 0; }
+.ce-weak--action {
+  position: relative; border: 0; border-radius: var(--radius-sm); background: transparent;
+  padding: 3px 4px; color: var(--color-accent); font: inherit; cursor: pointer;
+}
+.ce-weak--action:is(:hover, :focus-visible) { background: var(--color-bg-selected); color: var(--color-accent); }
+.ce-card .ce-head:has(.ce-weak--action) { flex-wrap: wrap; }
+
 .ce-weak > i > i { background: #90a2ce; }
 .ce-weak b { width: 36px; font-weight: 600; }
 .ce-weak small { min-width: 66px; }

@@ -13,7 +13,7 @@ import {
   type ClassCause,
 } from '../../api/class-analysis'
 import type { ResultsCenterStudent } from '../../api/results-center'
-import type { KeyStepStats } from '../../api/step-diagnosis'
+import { useEventListener } from '@vueuse/core'
 import { fetchReviewItems, resolveReviewItem, type ResolvedReviewItem, type ReviewRubricSection } from '../../api/review'
 import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../../api/jobs'
 import { formatPercent, formatScore } from '../../lib/format'
@@ -26,7 +26,7 @@ import ReviewAnswerPanel from '../review/ReviewAnswerPanel.vue'
 import { loadReviewRubric } from '../review/review-rubric-cache'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import PaperQuestionFocus from './PaperQuestionFocus.vue'
-import { buildStepMarks, hasStepMarks, teacherStepsFor, type StepMark } from './step-marks'
+import { buildStepMarks, teacherStepsFor, type StepMark } from './step-marks'
 import {
   combinedGroupMembers,
   groupStructureFor,
@@ -38,7 +38,12 @@ import {
   cachedClassAnalysis,
   rememberClassAnalysis,
 } from './class-analysis-cache'
-import { openStudentStuckChain } from '../../features/student-stuck-chain/dialog'
+import { suggestedQuestions } from './results-guide'
+import { isAnswerState } from './mechanisms'
+import type { CauseLink } from './results-navigation'
+import { useFindings, useScoredFindings } from './useFindings'
+import FindingExamples from './FindingExamples.vue'
+import QuestionEvidence from './QuestionEvidence.vue'
 
 const props = defineProps<{
   sessionId: number | null
@@ -50,6 +55,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  openCause: [link: CauseLink]
   openStudent: [studentId: number, itemKey: string, event: MouseEvent]
 }>()
 
@@ -64,8 +70,8 @@ const resultsStore = useResultsCenterStore()
 const analysis = ref<ClassAnalysisResponse | null>(null)
 const selectedClass = ref(props.initialClass ?? '')
 const listRoot = ref<HTMLElement | null>(null)
-const sortMode = ref<'rate' | 'type' | 'step'>('rate')
-const selectedStepKey = ref<string | null>(null)
+const sortMode = ref<'rate' | 'type'>('rate')
+const allQuestions = ref(false)
 const loadState = ref<'idle' | 'loading' | 'refreshing' | 'ready' | 'error'>('idle')
 const errorMessage = ref('')
 const questionDetail = ref<ClassAnalysisQuestion | null>(null)
@@ -150,7 +156,7 @@ const diagnosticQuestions = computed(() => {
       const unscored = records.filter((record) => record.score === null)
       if (unscored.length) bands.push({ key: `${question.question_id}:unscored`, label: '未记分', description: '尚未记录本题得分', records: unscored })
       const structuredCauses = question.causes_legacy === false || question.causes?.some((cause) => cause.kind !== undefined)
-      const groupedCauses: ClassCause[] = [...(question.causes ?? [])]
+      const groupedCauses = (question.causes ?? []).filter(cause => !isAnswerState(cause.reason))
       if (structuredCauses && question.cause_review?.uncertain.length) groupedCauses.push({
         kind: 'review', reason: '错因待明确', count: evidenceStudentCount(question.cause_review.uncertain),
         evidence: question.cause_review.uncertain,
@@ -158,7 +164,7 @@ const diagnosticQuestions = computed(() => {
       const kinds = [
         ['legacy', question.causes_legacy ? '历史讲评' : '逐生表现'],
         ['error', '数学与单位错误'], ['process', '过程与表达缺项'],
-        ['response_state', '作答状态'], ['carry_forward', '前问错误延续'], ['review', '需要核对'],
+        ['carry_forward', '前问错误延续'], ['review', '需要核对'],
       ] as const
       const causeSections = kinds.map(([kind, label]) => {
         const causes = groupedCauses.filter((cause) => (cause.kind ?? 'legacy') === kind).sort((a, b) => b.count - a.count)
@@ -207,9 +213,18 @@ const rateCompare = (
 ) => a.class_rate - b.class_rate
   || naturalQuestionCompare(a, b)
 
-// 按题型分组：组按组内人均丢分之和降序，组内按卷面题序，未关联题型在最后。
+const suggested = computed(() => suggestedQuestions(diagnosticQuestions.value))
+const showingAll = computed(() => allQuestions.value || !suggested.value.length)
+const inRange = computed(() => showingAll.value ? diagnosticQuestions.value : suggested.value)
+function showSuggested() {
+  const first = [...suggested.value].sort(rateCompare)[0]
+  if (first && !suggested.value.some(q => q.question_id === selectedQuestionId.value)) selectQuestion(first.question_id)
+  allQuestions.value = false
+}
+
+// 组按组内人均丢分之和降序，组内按卷面题序，未关联题型在最后。
 const typeGroups = computed(() => {
-  const questions = diagnosticQuestions.value
+  const questions = inRange.value
   if (!questions.some((question) => question.primary_type)) return null
   const groups = new Map<string, { name: string; questions: typeof questions; lossSum: number }>()
   for (const question of questions) {
@@ -229,7 +244,7 @@ const typeGroups = computed(() => {
 })
 
 const sortedQuestions = computed(() => {
-  const questions = diagnosticQuestions.value
+  const questions = inRange.value
   if (sortMode.value === 'type') {
     if (typeGroups.value !== null) {
       return typeGroups.value.flatMap((group) => group.questions)
@@ -252,40 +267,15 @@ const listGroups = computed(() => {
 })
 
 const hotspots = computed(() => data.value?.step_diagnosis?.hotspots ?? [])
-const expandedRepeatedStep = ref<string | null>(null)
-function toggleRepeatedStudents(stepKey: string): void {
-  expandedRepeatedStep.value = expandedRepeatedStep.value === stepKey ? null : stepKey
-}
-function openRepeatedStudent(studentId: string, stepKey: string): void {
-  openStudentStuckChain(studentId, stepKey)
-}
-const selectedHotspot = computed(() => hotspots.value.find((entry) => entry.key === selectedStepKey.value) ?? hotspots.value[0] ?? null)
-const hotspotQuestions = computed(() => {
-  const key = selectedHotspot.value?.key
-  const rows: { questionId: string; step: KeyStepStats }[] = []
-  for (const question of diagnosticQuestions.value) {
-    for (const step of question.key_steps ?? []) {
-      if (Object.values(step.counts).some(Boolean) && step.key_steps.some((target) => target.key === key)) {
-        rows.push({ questionId: question.question_id, step })
-      }
-    }
-  }
-  return rows.sort((a, b) => (b.step.counts.independent ?? 0) - (a.step.counts.independent ?? 0)
-    || a.questionId.localeCompare(b.questionId, 'zh-CN', { numeric: true })
-    || a.step.step_id.localeCompare(b.step.step_id, 'en', { numeric: true }))
-})
-function selectKeyStep(key: string): void {
-  selectedStepKey.value = key
-  sortMode.value = 'step'
-}
-function hotspotRate(independent: number, observed: number): string {
-  return formatPercent(observed ? independent / observed : 0)
-}
-
 const requestedQuestionId = computed(() => {
   const query = route.query.question
   return (typeof query === 'string' && query.length > 0 ? query : null) ?? props.focusQuestion ?? null
 })
+
+watch([requestedQuestionId, diagnosticQuestions], ([requested, questions]) => {
+  if (requested && questions.some(q => q.question_id === requested && q.class_rate >= .6)) allQuestions.value = true
+}, { immediate: true })
+watch([() => props.sessionId, selectedClass], () => { allQuestions.value = false }, { flush: 'sync' })
 
 const selectedQuestionId = computed(() => {
   const list = sortedQuestions.value
@@ -355,7 +345,7 @@ const causeMarks = computed<StepMark[]>(() => {
     const matches = marks.filter(mark => mark.stepId === step.step_id
       && (!step.part_id || !mark.partId || mark.partId === step.part_id))
     const mark = matches[0]
-    if (matches.length !== 1 || !mark?.box) continue
+    if (matches.length !== 1 || !mark) continue
     const lost = teacherSteps
       ? mark.displayScore < mark.maxScore
       : mark.carriedFrom === null && mark.achievement !== 'full' && mark.achievement !== 'equivalent'
@@ -390,7 +380,7 @@ async function returnToQuestion(): Promise<void> {
   causeTrigger?.focus({ preventScroll: true })
 }
 
-watch([() => props.sessionId, selectedClass, selectedQuestionId, () => sortMode.value === 'step'], () => {
+watch([() => props.sessionId, selectedClass, selectedQuestionId], () => {
   causeSelection.value = null
   causeTrigger = null
 })
@@ -410,7 +400,7 @@ watch(
       const entry = sameStudent.find(item => item.question_id === questionId)
         ?? (sameStudent.length === 1 ? sameStudent[0] ?? null : null)
       const item = entry ? resolveReviewItem(entry) : null
-      const rubric = item && hasStepMarks(item) && item.media.originals_available !== false
+      const rubric = item && Array.isArray(item.metadata.step_assessments)
         ? await loadReviewRubric(sessionId, item.question_id).catch(() => null)
         : null
       if (!controller.signal.aborted) causePaper.value = { state: 'ready', item, rubric }
@@ -421,7 +411,6 @@ watch(
 )
 
 function selectQuestion(questionId: string): void {
-  if (sortMode.value === 'step') sortMode.value = 'rate'
   if (questionId === selectedQuestionId.value && route.query.question === questionId) return
   void router.replace({ query: { ...route.query, question: questionId } })
 }
@@ -437,11 +426,9 @@ function listRowFor(questionId: string): HTMLElement | null {
     .find((element) => element.dataset.questionId === questionId) ?? null
 }
 
-watch([selectedQuestionId, sortMode, () => selectedHotspot.value?.key], async ([questionId, mode]) => {
+watch([selectedQuestionId, sortMode, showingAll], async ([questionId]) => {
   await nextTick()
-  const row = mode === 'step'
-    ? listRoot.value?.querySelector<HTMLElement>('[data-step-key][aria-selected=true]')
-    : questionId && listRowFor(questionId)
+  const row = questionId && listRowFor(questionId)
   if (!row) return
   const list = row.closest<HTMLElement>('.class-analysis__list-items')
   if (!list) return
@@ -503,19 +490,6 @@ function onListKeydown(event: KeyboardEvent): void {
     if (event.key === 'End') return count - 1
     return event.key === 'ArrowDown' ? Math.min(index + 1, count - 1) : Math.max(index - 1, 0)
   }
-  if (sortMode.value === 'step') {
-    const list = hotspots.value
-    if (!list.length) return
-    event.preventDefault()
-    const index = list.findIndex((entry) => entry.key === selectedHotspot.value?.key)
-    const target = list[nextIndex(index, list.length)]
-    if (target) {
-      selectKeyStep(target.key)
-      void nextTick(() => [...(listRoot.value?.querySelectorAll<HTMLElement>('[data-step-key]') ?? [])]
-        .find((element) => element.dataset.stepKey === target.key)?.focus())
-    }
-    return
-  }
   const list = sortedQuestions.value
   if (!list.length) return
   event.preventDefault()
@@ -526,9 +500,37 @@ function onListKeydown(event: KeyboardEvent): void {
   void nextTick(() => listRowFor(target.question_id)?.focus())
 }
 
-// 明细成绩（结果中心 store）提供满分/部分/0分结构和逐题深评入口。
-const scopeStudents = computed(() => (resultsStore.results?.students ?? [])
-  .filter((student) => !selectedClass.value || (student.class_name ?? '') === selectedClass.value))
+useEventListener('keydown', (event: KeyboardEvent) => {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return
+  const key = event.key.toLowerCase()
+  if (!['a', 'd'].includes(key) || document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return
+  if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"]')) return
+  const index = sortedQuestions.value.findIndex(q => q.question_id === selectedQuestionId.value)
+  const next = sortedQuestions.value[index + (key === 'a' ? -1 : 1)]
+  if (!next) return
+  event.preventDefault()
+  selectQuestion(next.question_id)
+})
+
+const sessionResults = computed(() => resultsStore.sessionId === props.sessionId ? resultsStore.results : null)
+const { response, failed: findingsFailed, retry: retryFindings } = useFindings(() => props.sessionId,
+  () => selectedClass.value || null, () => props.revision, () => !props.importSession)
+const { data: findings, students: scopeStudents } = useScoredFindings(() => sessionResults.value,
+  () => selectedClass.value, () => response.value)
+const examples = computed(() => {
+  const cause = activeCause.value
+  const question = selectedQuestion.value
+  if (!cause || !question) return []
+  const members = new Set(activeCauseStudents.value.map(s => s.student_id))
+  return (findings.value.byItem.get(question.question_id) ?? []).filter(f => {
+    if (!members.has(f.student_id)) return false
+    if (f.title) return f.title === cause.reason
+    if (f.kind === cause.reason || f.note === cause.reason) return true
+    const step = f.step === null ? undefined : question.key_steps?.[f.step]
+    return !!step && !!cause.evidence?.some(e => e.student_ids.includes(f.student_id)
+      && e.matched_step?.step_id === step.step_id && (!step.part_id || e.matched_step.part_id === step.part_id))
+  })
+})
 
 // 合并给分：组条目替代成员题；成员明细只在满分/零分学生身上，
 // 用成员明细算结构会偏差，结构按组口径（组条目或成员明细之和）统计。
@@ -869,6 +871,10 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               aria-label="题目列表"
               @keydown="onListKeydown"
             >
+              <div class="class-analysis__sort" role="group" aria-label="试题范围">
+                <button :aria-pressed="!showingAll" :disabled="!suggested.length" @click="showSuggested">建议关注 (&lt;60%)</button>
+                <button :aria-pressed="showingAll" @click="allQuestions = true">全部试题</button>
+              </div>
               <div class="class-analysis__sort" role="group" aria-label="题目排序">
                 <button
                   type="button"
@@ -882,50 +888,9 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                   data-testid="sort-type"
                   @click="sortQuestions('type')"
                 >{{ typeGroups ? '按题型' : '按题号' }}</button>
-                <button
-                  v-if="data.step_diagnosis"
-                  type="button"
-                  :aria-pressed="sortMode === 'step'"
-                  :disabled="!hotspots.length"
-                  data-testid="sort-step"
-                  :title="hotspots.length ? '按独立失分比例查看关键步骤' : '本场没有可汇总的关键步骤记录'"
-                  @click="sortMode = 'step'"
-                >按关键步骤</button>
               </div>
-              <div v-if="sortMode === 'step'" class="class-analysis__list-items" role="listbox" aria-label="关键步骤">
-                <div v-for="hotspot in hotspots" :key="hotspot.key" class="class-analysis__hotspot-row">
-                  <button type="button" role="option"
-                    class="class-analysis__list-row" :class="{ 'is-selected': hotspot.key === selectedHotspot?.key }"
-                    :aria-selected="hotspot.key === selectedHotspot?.key" :data-step-key="hotspot.key"
-                    :tabindex="hotspot.key === selectedHotspot?.key ? 0 : -1"
-                    @click="selectKeyStep(hotspot.key)">
-                    <span class="class-analysis__list-head"><strong>{{ hotspot.name }}</strong><span class="class-analysis__list-rate">{{ hotspotRate(hotspot.independent, hotspot.observed) }}</span></span>
-                    <span class="class-analysis__ratebar class-analysis__ratebar--low" aria-hidden="true"><i :style="{ width: hotspotRate(hotspot.independent, hotspot.observed) }"></i></span>
-                    <span class="class-analysis__list-meta">独立失分 {{ hotspot.independent }}/{{ hotspot.observed }} 人 · {{ hotspot.questions.length }} 题</span>
-                  </button>
-                  <div class="key-step-repeats" data-testid="key-step-repeats">
-                    <button :aria-expanded="expandedRepeatedStep === hotspot.key"
-                      type="button"
-                      class="key-step-repeats__count app-disclosure app-disclosure--caret"
-                      :class="{ 'is-empty': !hotspot.repeated_students.length }"
-                      :disabled="!hotspot.repeated_students.length"
-                      :title="hotspot.repeated_students.length ? '展开反复卡住的学生名单' : '本关键步骤没有反复卡住的学生'"
-                      @click.stop="toggleRepeatedStudents(hotspot.key)"
-                    >其中反复卡住 {{ hotspot.repeated_students.length }} 人</button>
-                    <Transition name="fx-disclosure">
-                      <ul v-if="expandedRepeatedStep === hotspot.key" class="key-step-repeats__list">
-                        <li v-for="student in hotspot.repeated_students" :key="student.student_id">
-                          <button type="button" class="key-step-repeats__student app-text-action" @click.stop="openRepeatedStudent(student.student_id, hotspot.key)">
-                            {{ student.student_name }}
-                          </button>
-                          <span>{{ student.fails }} 道小问</span>
-                        </li>
-                      </ul>
-                    </Transition>
-                  </div>
-                </div>
-              </div>
-              <div v-else class="class-analysis__list-items" role="listbox" aria-label="题目">
+              <small class="class-analysis__note">A / D 切题</small>
+              <div class="class-analysis__list-items" role="listbox" aria-label="题目">
                 <template v-for="group in listGroups" :key="group.key">
                   <div
                     v-if="group.header"
@@ -975,60 +940,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               </div>
             </aside>
 
-            <div v-if="sortMode === 'step' && selectedHotspot" v-content-change="selectedHotspot.key" class="class-analysis__detail key-step__detail" data-testid="key-step-detail">
-              <header class="class-analysis__detail-header">
-                <strong>{{ selectedHotspot.name }}</strong><span>独立失分 {{ selectedHotspot.independent }} / {{ selectedHotspot.observed }} 人</span>
-                <span v-if="selectedHotspot.confirmed_ai">其中 {{ selectedHotspot.confirmed_ai }} 人为教师确认总分，步骤为 AI 判断</span>
-              </header>
-              <StatePanel v-if="questionDetailState === 'loading'" kind="loading" compact title="正在读取本题诊断…" />
-              <StatePanel v-else-if="questionDetailState === 'error'" kind="error" compact title="本题诊断暂时无法读取"
-                retry-label="重新读取" @retry="retryQuestionDetail" />
-              <div v-else-if="questionDetailState === 'ready'" class="class-analysis__detail-columns">
-                <section class="class-analysis__outcome-section key-step__questions" aria-label="涉及的步骤">
-                  <h3>涉及的步骤</h3>
-                  <button v-for="row in hotspotQuestions" :key="`${row.questionId}:${row.step.step_id}`" type="button"
-                    class="key-step__question" @click="selectQuestion(row.questionId)">
-                    <span><b class="app-action-label">{{ row.questionId }}</b> · {{ row.step.step_id }} <QuestionHtmlBlock :text="row.step.goal" inline typeset-text /></span>
-                    <small>独立失分 {{ row.step.counts.independent ?? 0 }} 人 · 受前一步影响 {{ row.step.counts.carried ?? 0 }} 人 · 整题未作答 {{ row.step.counts.blank ?? 0 }} 人</small>
-                  </button>
-                </section>
-                <div class="class-analysis__outcome">
-                  <section class="class-analysis__outcome-section" aria-label="步骤失分情况">
-                    <h3>失分情况</h3>
-                    <dl class="key-step__counts">
-                      <dt>独立失分</dt><dd>{{ selectedHotspot.independent }} 人</dd>
-                      <dt>受前一步影响</dt><dd>{{ selectedHotspot.carried }} 人</dd>
-                      <dt>整题未作答</dt><dd>{{ selectedHotspot.blank }} 人</dd>
-                      <dt>完成且未独立失分</dt><dd>{{ selectedHotspot.observed - selectedHotspot.independent }} 人</dd>
-                      <dt>AI 判不准</dt><dd>{{ selectedHotspot.uncertain }} 人</dd>
-                    </dl>
-                    <p class="class-analysis__note">按学生计，同一学生在本关键步骤多次独立失分只算 1 人。分母只计独立失分或完成的学生。不同题的状态可能重叠，上述人数不相加。</p>
-                  </section>
-                  <section class="class-analysis__outcome-section" aria-label="关键步骤错因">
-                    <h3>错因</h3>
-                    <p v-if="selectedHotspot.causes_status === 'unclassified'" class="class-analysis__note">本场错因未按步骤归类。</p>
-                    <p v-else-if="selectedHotspot.causes_status === 'partial'" class="class-analysis__note">部分错因未按步骤归类；下列只统计已有步骤归类的错因。</p>
-                    <p v-if="selectedHotspot.causes.length" class="class-analysis__note">按已保存错因与当前独立失分学生合并，同一学生同一错法只计 1 人。</p>
-                    <p v-else-if="selectedHotspot.causes_status !== 'unclassified'" class="class-analysis__note">暂无可关联的已保存错因。</p>
-                    <ol class="class-analysis__causes">
-                      <li v-for="cause in selectedHotspot.causes" :key="cause.reason">
-                        <details class="class-analysis__cause-detail">
-                          <summary><span v-if="cause.category" class="class-analysis__cause-tag">{{ cause.category }}</span><QuestionHtmlBlock :text="cause.reason" inline typeset-text /><b>{{ cause.count }} 人</b></summary>
-                          <p class="class-analysis__note">涉及 {{ cause.questions.join('、') }}</p>
-                          <p v-for="example in cause.examples" :key="example"><strong>阅卷说明：</strong><QuestionHtmlBlock :text="example" inline typeset-text /></p>
-                        </details>
-                      </li>
-                    </ol>
-                    <details class="class-analysis__cause-category">
-                      <summary>题库里这一步的已确认典型错法 · {{ selectedHotspot.patterns.length }} 条</summary>
-                      <ol class="class-analysis__causes"><li v-for="(pattern, index) in selectedHotspot.patterns" :key="index"><QuestionHtmlBlock :text="pattern.pattern" inline typeset-text /><b>{{ pattern.actual ? `实际出现 ${pattern.actual} 次` : '仅预测' }}</b></li></ol>
-                      <p v-if="!selectedHotspot.patterns.length" class="class-analysis__note">暂无。</p>
-                    </details>
-                  </section>
-                </div>
-              </div>
-            </div>
-            <div v-else-if="selectedQuestion" v-content-change="selectedQuestion.question_id" class="class-analysis__detail" :data-question-id="selectedQuestion.question_id">
+            <div v-if="selectedQuestion" v-content-change="selectedQuestion.question_id" class="class-analysis__detail" :data-question-id="selectedQuestion.question_id">
               <div class="class-analysis__detail-columns">
                 <div class="class-analysis__question-main">
                   <header ref="questionHeader" class="class-analysis__detail-header class-analysis__question-header">
@@ -1053,7 +965,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       :import-session="importSession"
                       :step-stats="selectedQuestion.key_steps"
                       :available-step-keys="hotspots.map(hotspot => hotspot.key)"
-                      @select-key-step="selectKeyStep"
+                      @select-key-step="step => emit('openCause', { causeView: 'steps', step })"
                     />
                   </Transition>
                   <section v-if="activeCause" class="class-analysis__cause-paper" aria-label="学生本题作答">
@@ -1101,6 +1013,14 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                       <i class="is-zero" :style="{ width: structureWidth(selectedStructure.zero, selectedStructure.resolved) }" :title="`0 分 ${selectedStructure.zero} 人`"></i>
                     </span>
                   </section>
+                  <QuestionEvidence
+                    v-if="sessionId !== null && sessionResults && !importSession && !panelCombinedGroups.has(selectedQuestion.question_id)"
+                    :session-id="sessionId" :session-name="sessionResults.session_name" :revision="revision"
+                    :class-name="selectedClass" :question-id="selectedQuestion.question_id"
+                    :question-type="selectedQuestion.question_type" :partial="selectedStructure?.partial ?? 0"
+                    :students="scopeStudents" :findings="response ? findings : null" :failed="findingsFailed"
+                    @retry="retryFindings++"
+                  />
                   <StatePanel v-if="questionDetailState === 'loading'" kind="loading" compact title="正在读取失分情况和错因" />
                   <StatePanel v-else-if="questionDetailState === 'error'" kind="error" compact title="本题失分情况和错因暂时无法读取"
                     retry-label="重新读取" @retry="retryQuestionDetail" />
@@ -1225,6 +1145,8 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                             </span>
                             <b>{{ cause.count }} 人</b>
                           </component>
+                          <FindingExamples v-if="activeCause === cause && examples.length" :rows="examples"
+                            :selected="causeStudent?.student_id" @select="selectCauseStudent" />
                           <div v-if="activeCause === cause && activeCauseStudents.length" class="class-analysis__score-list class-analysis__cause-roster" role="group" aria-label="该错因的学生">
                             <button v-for="student in activeCauseStudents" :key="student.student_id" type="button" class="class-analysis__score-chip"
                               :aria-pressed="student.student_id === causeStudent?.student_id" @click="selectCauseStudent(student.student_id)">

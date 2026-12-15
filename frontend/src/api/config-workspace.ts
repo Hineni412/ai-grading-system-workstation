@@ -815,32 +815,6 @@ export async function fetchConfigGenerationPreview(sessionId: number, request: C
   })
 }
 
-export interface ConfigMaterialPreview {
-  question_text: string
-  answer_text: string
-  question_assets: string[]
-  answer_assets: string[]
-}
-
-export function previewConfigMaterials(
-  sessionId: number,
-  request: Pick<ConfigGenerationRequest, 'source_id' | 'source_revision' | 'decisions' | 'asset_decisions' | 'expected_question_count'>,
-): Promise<Record<string, ConfigMaterialPreview>> {
-  return apiClient.request(`/api/sessions/${requireSessionId(sessionId)}/config/generation-preview?include_material=true`, {
-    method: 'POST', readOnly: true, body: request, decode(value) {
-      if (!isRecord(value) || !isRecord(value.materials)) throw new Error('无法读取待发材料')
-      const materials: Record<string, ConfigMaterialPreview> = {}
-      for (const [id, row] of Object.entries(value.materials)) {
-        if (!isRecord(row) || typeof row.question_text !== 'string' || typeof row.answer_text !== 'string'
-          || !isStringArray(row.question_assets) || !isStringArray(row.answer_assets)) throw new Error('无法读取待发题目')
-        materials[id] = { question_text: row.question_text, answer_text: row.answer_text,
-          question_assets: row.question_assets, answer_assets: row.answer_assets }
-      }
-      return materials
-    },
-  })
-}
-
 export async function submitConfigGeneration(
   sessionId: number, request: ConfigGenerationRequest,
 ): Promise<JobResponse> {

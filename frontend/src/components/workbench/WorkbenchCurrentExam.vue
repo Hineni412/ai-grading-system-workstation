@@ -13,7 +13,7 @@ import WorkbenchReadIssue from './WorkbenchReadIssue.vue'
 
 const props = defineProps<{
   overview: WorkbenchOverview | null; state: ResourceState; sessionId: number | null
-  steps: StepProgressStep[]; current: string
+  steps: StepProgressStep[]; current: string; compact?: boolean
   suggestions: TodoRow[]; reports: TodoRow | null; readinessFailed: boolean; readinessLoading: boolean
 }>()
 defineEmits<{ open: [path: string]; choose: []; select: [step: string]; retry: []; retryReadiness: [] }>()
@@ -52,12 +52,16 @@ function closeDetails() {
 </script>
 
 <template>
-  <section class="workbench-panel workbench-current" aria-labelledby="workbench-current-title">
+  <section class="workbench-panel workbench-current" :class="{ 'exam-tools': compact }" aria-labelledby="workbench-current-title">
     <header class="workbench-panel-heading">
       <ClipboardList :size="17" aria-hidden="true" /><h2 id="workbench-current-title">当前考试</h2>
       <span v-if="state === 'loading' && overview" role="status">更新中</span>
-      <div v-if="allDone" class="workbench-heading-actions">
-        <AppButton ref="stepsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'steps'"
+      <span v-if="compact && summary" class="workbench-meta">{{ summary }}</span>
+      <div class="workbench-heading-actions">
+        <AppButton id="workbench-insight" variant="ghost" size="small" @click="$emit('open', '/knowledge-overview')">查看学情</AppButton>
+        <AppButton v-if="compact && allDone" ref="toolsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'tools'"
+          aria-controls="workbench-tools" @keydown.esc="closeDetails" @click="expanded = expanded === 'tools' ? null : 'tools'">更多考试工具</AppButton>
+        <AppButton v-if="allDone || compact" ref="stepsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'steps'"
           aria-controls="workbench-steps" @keydown.esc="closeDetails" @click="expanded = expanded === 'steps' ? null : 'steps'">查看步骤</AppButton>
       </div>
     </header>
@@ -69,17 +73,17 @@ function closeDetails() {
       <template #actions><AppButton size="small" @click="$emit('choose')">选择考试</AppButton></template>
     </StatePanel>
     <template v-else-if="overview?.current_session">
-      <p class="workbench-exam-name" role="status">{{ overview.current_session.name }}</p>
-      <p v-if="summary" class="workbench-meta">{{ summary }}</p>
+      <p v-if="!compact" class="workbench-exam-name" role="status">{{ overview.current_session.name }}</p>
+      <p v-if="summary && !compact" class="workbench-meta">{{ summary }}</p>
       <WorkbenchReadIssue v-if="readinessFailed" message="考试配置状态暂时无法读取"
         retry-label="重试读取考试配置状态" @retry="$emit('retryReadiness')" />
       <template v-if="allDone">
-        <div class="workbench-done-line app-notice" data-tone="success">
+        <div v-if="!compact" class="workbench-done-line app-notice" data-tone="success">
           <Check class="workbench-complete-check" :size="19" aria-hidden="true" />
           <span v-if="imported">{{ overview.progress?.matched_papers }} 名学生成绩已导入</span>
           <span v-else>{{ overview.progress?.graded_papers }} 份已匹配答卷完成批改与复核</span>
         </div>
-        <div class="workbench-card-acts">
+        <div v-if="!compact" class="workbench-card-acts">
           <AppButton id="workbench-results" variant="primary" @click="$emit('open', '/results')">成绩中心</AppButton>
           <AppButton ref="toolsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'tools'"
             aria-controls="workbench-tools" @keydown.esc="closeDetails" @click="expanded = expanded === 'tools' ? null : 'tools'">更多考试工具</AppButton>
@@ -91,8 +95,8 @@ function closeDetails() {
         </div>
       </template>
       <StatePanel v-if="readinessLoading && !allDone" kind="loading" title="正在读取考试配置" compact />
-      <StepProgress v-else v-show="!allDone || expanded === 'steps'" id="workbench-steps"
-        :steps="steps" :current="current" orientation="vertical" @keydown.esc="closeDetails" @select="$emit('select', $event)" />
+      <StepProgress v-else v-show="(!allDone && !compact) || expanded === 'steps'" id="workbench-steps"
+        :steps="steps" :current="current" :orientation="compact ? 'horizontal' : 'vertical'" @keydown.esc="closeDetails" @select="$emit('select', $event)" />
       <div v-if="reports" class="workbench-report-line">
         <span><b>{{ overview.personal_reports?.stale }} 人</b>的个人报告需重新生成</span>
         <AppHelpTooltip v-if="overview.personal_reports" label="个人报告状态">
@@ -106,7 +110,7 @@ function closeDetails() {
       </div>
       <WorkbenchReadIssue v-else-if="!imported && overview.personal_reports === null && state === 'ready'"
         message="个人报告状态暂时无法读取" retry-label="重试读取个人报告状态" @retry="$emit('retry')" />
-      <AppButton v-if="!allDone && canViewResults" variant="ghost" size="small"
+      <AppButton v-if="!compact && !allDone && canViewResults" variant="ghost" size="small"
         id="workbench-results" @click="$emit('open', '/results')">成绩中心<ChevronRight :size="14" aria-hidden="true" /></AppButton>
     </template>
   </section>

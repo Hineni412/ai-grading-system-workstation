@@ -136,7 +136,7 @@ export function buildTodoRows({ sessionId, overview, readiness, analysis, jobs, 
       resumable ? '继续批改' : '去批改', `${gradingPath}?stage=grade`, '批改'))
   }
   if (!isImport && r && r.item_count > 0) {
-    need.push(row('review', `${r.item_count} 项评分待复核`, `涉及 ${r.question_count} 道题`, '开始复核', '/grading', '复核'))
+    need.push(row('review', `${r.item_count} 项评分待复核`, `涉及 ${r.question_count} 道题`, '开始复核', '/grading?scope=ai_review', '复核'))
   }
   if (analysis?.incomplete_question_ids.length) {
     need.push(row('bank', `补齐本场 ${analysis.incomplete_question_ids.length} 道题的题库资料`,

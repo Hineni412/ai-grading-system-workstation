@@ -2,17 +2,13 @@
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { preferredScrollBehavior, vSelectInput } from '../../lib/utils'
 import { Option as TOption } from 'tdesign-vue-next'
-import { ChevronDown } from '@lucide/vue'
-import { onClickOutside } from '@vueuse/core'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
   QUESTION_TYPES,
-  previewConfigMaterials,
   compareWordMaterial,
   type WordMaterialMove,
-  type ConfigMaterialPreview,
   type ConfigQuestionPreview,
   type ConfigAmbiguousAssetDecision,
   type ConfigSource,
@@ -36,7 +32,6 @@ import {
   configQuestionPreviewContent,
   configSourceAssets,
   sourceQuestionAssetUrl,
-  sourceQuestionBlocks,
 } from './config-question-materials'
 import {
   BANK_DUPLICATE_KINDS,
@@ -49,12 +44,12 @@ import {
 
 const props = withDefaults(defineProps<{
   source: ConfigSource
-  expectedQuestionCount?: number
   decisions?: QuestionDecision[]
   assetDecisions?: ConfigAmbiguousAssetDecision[]
   questionStates?: ConfigQuestionGenerationState[]
   duplicates?: ConfigSourceDuplicateItem[]
   duplicatesUnavailable?: boolean
+  questionScores?: ReadonlyMap<string, number | null>
 }>(), {
   decisions: () => [],
   assetDecisions: () => [],
@@ -67,6 +62,7 @@ const emit = defineEmits<{
   'update:decisions': [decisions: QuestionDecision[]]
   'update:asset-decisions': [decisions: ConfigAmbiguousAssetDecision[]]
   'scan-saved': [source: ConfigSource, questionId: string]
+  score: [questionId: string]
 }>()
 const scanQuestion = ref<ConfigQuestionPreview | null>(null)
 const sourceAssets = computed(() => configSourceAssets(props.source))
@@ -253,7 +249,8 @@ function confirmQuestionType(questionId: string, value: unknown): void {
 // 持久化索引恢复的决定本就属于当前 revision，挂载时清空会让决定无法跨刷新保留。
 watch(() => props.source.source_revision, (revision, previous) => {
   lastAssetEdit.value = null
-  activeFilter.value = 'all'
+  clearFilters()
+  expandAnswers.value = false
   compareQuestionId.value = null
   if (previous !== undefined && previous !== revision) emit('update:decisions', [])
 })
@@ -262,6 +259,11 @@ watch(() => props.source.source_revision, (revision, previous) => {
 const { focusedQuestionId, focusRequestToken } = useConfigQuestionFocus()
 const selectedQuestionId = ref('')
 const activeFilter = ref<'all' | 'attention' | 'failed' | 'bank'>('all')
+const search = ref('')
+const onlyPictures = ref(false)
+const showList = ref(false)
+const expandAnswers = ref(false)
+const searchTerm = computed(() => search.value.trim().toLowerCase())
 const listRef = ref<HTMLElement | null>(null)
 const streamRef = ref<HTMLElement | null>(null)
 const compareQuestionId = ref<string | null>(null)
@@ -399,6 +401,14 @@ const bankCount = computed(() =>
   props.source.questions.filter(isBankDuplicate).length)
 
 const visibleQuestions = computed(() => props.source.questions.filter((question) => {
+  const term = searchTerm.value
+  if (term) {
+    if (/^q?\d+$/.test(term)) {
+      if (question.question_id.toLowerCase().replace(/^q/, '') !== term.replace(/^q/, '')) return false
+    } else if (![question.question_id, stemLine(question), question.question_preview, question.answer_preview, questionTypeLabel(question)]
+      .some(text => text?.toLowerCase().includes(term))) return false
+  }
+  if (onlyPictures.value && !countsByQuestion.value.has(question.question_id)) return false
   if (activeFilter.value === 'attention') return needsAttention(question)
   if (activeFilter.value === 'failed') return isFailedState(question)
   if (activeFilter.value === 'bank') return isBankDuplicate(question)
@@ -410,13 +420,20 @@ watch(visibleQuestions, (questions) => {
   selectedQuestionId.value = questions[0]?.question_id ?? ''
 }, { immediate: true })
 
-function showAllQuestions(): void {
+function clearFilters(): void {
   activeFilter.value = 'all'
+  search.value = ''
+  onlyPictures.value = false
+  showList.value = false
+}
+
+function showAllQuestions(): void {
+  clearFilters()
   void nextTick(() => focusRow(selectedQuestionId.value))
 }
 
 async function focusUnassignedAsset(): Promise<void> {
-  activeFilter.value = 'all'
+  clearFilters()
   await nextTick()
   const target = streamRef.value?.querySelector<HTMLButtonElement>('.question-review__asset-between--stream button')
   if (!target) return
@@ -468,7 +485,7 @@ function scrollCardIntoView(questionId: string, smooth = true): void {
   }
 }
 
-watch(activeFilter, async () => {
+watch([activeFilter, search, onlyPictures, showList, expandAnswers], async () => {
   await nextTick()
   scrollRowIntoView(selectedQuestionId.value)
   scrollCardIntoView(selectedQuestionId.value, false)
@@ -478,14 +495,17 @@ function selectQuestion(questionId: string, { scroll = true } = {}): void {
   selectedQuestionId.value = questionId
   trackStream = false
   scrollRowIntoView(questionId)
-  if (scroll) scrollCardIntoView(questionId)
+  if (scroll) {
+    showList.value = false
+    void nextTick(() => scrollCardIntoView(questionId))
+  }
 }
 
 watch([focusRequestToken], async () => {
   const target = focusedQuestionId.value
   if (!target) return
   if (!props.source.questions.some((question) => question.question_id === target)) return
-  activeFilter.value = 'all'
+  clearFilters()
   selectedQuestionId.value = target
   await nextTick()
   streamRef.value?.closest('.question-review')?.scrollIntoView({ block: 'start' })
@@ -596,7 +616,6 @@ watch(() => props.source.source_revision, resetComparison)
 onBeforeUnmount(resetComparison)
 
 async function toggleComparison() {
-  closeMoreActions(true)
   comparisonOpen.value = !comparisonOpen.value
   if (!comparisonOpen.value || comparison.value) return
   comparisonRequest = new AbortController()
@@ -643,69 +662,9 @@ function placementFlags(question: ConfigQuestionPreview): ConfigQuestionFlag[] {
 }
 
 async function showComparedQuestion(qid: string) {
-  activeFilter.value = 'all'
+  clearFilters()
   await nextTick()
   selectQuestion(qid)
-}
-
-const materialRoles = ['question', 'answer'] as const
-const materials = ref<Record<string, ConfigMaterialPreview> | null>(null)
-const materialError = ref('')
-const materialBusy = ref(false)
-const moreActions = ref<HTMLDetailsElement | null>(null)
-
-function closeMoreActions(restoreFocus = false): void {
-  const menu = moreActions.value
-  if (!menu?.open) return
-  menu.open = false
-  if (restoreFocus) menu.querySelector('summary')?.focus()
-}
-
-onClickOutside(moreActions, () => closeMoreActions())
-
-let materialRevision = 0
-watch(() => [props.source.source_revision, props.expectedQuestionCount, props.decisions, props.assetDecisions], () => {
-  materialRevision += 1
-  materials.value = null
-  materialError.value = ''
-  materialBusy.value = false
-}, { deep: true })
-async function toggleMaterialPreview(): Promise<void> {
-  closeMoreActions(true)
-  if (materials.value) {
-    materials.value = null
-    return
-  }
-  const revision = ++materialRevision
-  materialBusy.value = true
-  materialError.value = ''
-  try {
-    const result = await previewConfigMaterials(props.source.session_id, {
-      source_id: props.source.source_id, source_revision: props.source.source_revision,
-      decisions: [...props.decisions],
-      asset_decisions: [...props.assetDecisions], expected_question_count: props.expectedQuestionCount,
-    })
-    if (revision === materialRevision) materials.value = result
-  } catch (error) {
-    if (revision === materialRevision) materialError.value = error instanceof Error ? error.message : '无法读取待发材料'
-  } finally {
-    if (revision === materialRevision) materialBusy.value = false
-  }
-}
-function originalPdf(question: ConfigQuestionPreview, role: 'question' | 'answer'): boolean {
-  return role === 'question' ? props.source.suffix === '.pdf' && question.has_question_asset
-    : (props.source.answer_filename ?? props.source.safe_filename).toLowerCase().endsWith('.pdf') && question.has_answer_asset
-}
-const originalAssets = computed(() => new Map(sourceAssets.value.map(asset => [asset.asset_id, asset.asset_url])))
-function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
-  const sent = materials.value?.[questionId]
-  const assetIds = kind === 'question' ? sent?.question_assets : sent?.answer_assets
-  return {
-    fallback: kind === 'question' ? sent?.question_text : sent?.answer_text,
-    imageAlt: kind === 'question' ? '题图' : '答案图',
-    supplementalImageUrls: (assetIds ?? []).map((id) => originalAssets.value.get(id))
-      .filter((url): url is string => url !== undefined),
-  }
 }
 </script>
 
@@ -714,26 +673,26 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
     <header class="question-review__bar">
       <h2 id="question-review-title" tabindex="-1">拆题结果</h2>
       <span v-if="source.questions.length" class="question-review__count">
-        {{ source.questions.length }} 题
+        <template v-if="visibleQuestions.length !== source.questions.length">{{ visibleQuestions.length }} / </template>{{ source.questions.length }} 题
       </span>
+      <template v-if="source.questions.length">
+        <AppButton class="question-review__list-toggle" size="small" variant="secondary"
+          :aria-pressed="showList" @click="showList = !showList">{{ showList ? '看原题' : '目录' }}</AppButton>
+        <input v-model="search" type="search" class="question-review__search app-input" placeholder="题号、题干或答案" aria-label="搜索试题"
+          @keydown.esc.stop="search = ''" @keydown.enter.prevent="visibleQuestions[0] && selectQuestion(visibleQuestions[0].question_id)">
+        <label v-if="countsByQuestion.size || onlyPictures" class="question-review__toggle">
+          <input v-model="onlyPictures" type="checkbox">有图 {{ countsByQuestion.size }}
+        </label>
+        <label class="question-review__toggle"><input v-model="expandAnswers" type="checkbox">展开答案</label>
+      </template>
 
       <AppButton v-if="source.questions.length && source.suffix === '.docx' && source.read_method !== 'whole_paper'"
         variant="disclosure" size="small" :loading="comparing" loading-label="正在对照原卷"
         :aria-expanded="comparisonOpen" @click="toggleComparison">
         {{ comparisonOpen && !comparing ? '收起归属对照' : '用原卷核对图表归属' }}
       </AppButton>
-      <details v-if="source.questions.length" ref="moreActions" class="question-review__more fx-disclosure-popover"
-        @keydown.esc="closeMoreActions(true)">
-        <summary>
-          {{ materialBusy ? '正在读取材料…' : '更多操作' }}
-          <ChevronDown :size="14" aria-hidden="true" />
-        </summary>
-        <div class="question-review__more-options">
-          <AppButton variant="ghost" :disabled="materialBusy" :aria-expanded="!!materials" @click="toggleMaterialPreview">
-            {{ materials ? '收起待发材料' : '查看待发材料' }}
-          </AppButton>
-        </div>
-      </details>
+      <FeedbackBanner v-if="lastAssetEdit" tone="info" :description="lastAssetEdit.label" action-label="撤销"
+        dismissible @action="undoAssetEdit" @dismiss="lastAssetEdit = null" />
       <div v-if="attentionCount || failedCount || bankCount || activeFilter !== 'all'"
         class="question-review__filters" role="group" aria-label="按问题筛选">
         <button
@@ -777,32 +736,6 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
           @click="ignoredExpanded = !ignoredExpanded"
         >已忽略 {{ ignoredAssets.length }} 张</button>
       </div>
-    </header>
-    <Transition name="fx-disclosure">
-      <ul
-        v-if="ignoredAssets.length && ignoredExpanded"
-        class="question-review__ignored-list"
-      >
-        <li
-          v-for="asset in ignoredAssets"
-          :key="asset.asset_id"
-          class="question-review__ignored-item"
-        >
-          <img :src="asset.asset_url" :alt="`${asset.asset_id} 已忽略图片`">
-          <div><strong>疑难图片 · {{ asset.candidate_question_ids.join(' / ') }}</strong><small>已忽略，不会发送给AI</small></div>
-          <AppButton
-            variant="secondary"
-            class="question-review__restore-button"
-            :aria-label="`恢复疑难图片 ${asset.candidate_question_ids.join(' / ')} 到待归属提醒区`"
-            @click="restoreAsset(asset.asset_id)"
-          >恢复</AppButton>
-        </li>
-      </ul>
-    </Transition>
-
-    <div class="question-review__notices config-notice-row">
-      <FeedbackBanner v-if="lastAssetEdit" tone="info" :description="lastAssetEdit.label" action-label="撤销"
-        dismissible @action="undoAssetEdit" @dismiss="lastAssetEdit = null" />
       <Transition name="fx-disclosure">
         <section
           v-if="comparisonOpen"
@@ -829,15 +762,34 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
           <span v-if="comparing" role="status">正在本机重新拆题并比较归属…</span>
         </section>
       </Transition>
-      <StatePanel v-if="materialError" compact kind="error" :title="materialError" retry-label="重新读取待发材料" @retry="toggleMaterialPreview" />
-      <AppButton v-if="materials" variant="disclosure" size="small" :aria-expanded="true" @click="toggleMaterialPreview">收起待发材料</AppButton>
-    </div>
+    </header>
+    <Transition name="fx-disclosure">
+      <ul
+        v-if="ignoredAssets.length && ignoredExpanded"
+        class="question-review__ignored-list"
+      >
+        <li
+          v-for="asset in ignoredAssets"
+          :key="asset.asset_id"
+          class="question-review__ignored-item"
+        >
+          <img :src="asset.asset_url" :alt="`${asset.asset_id} 已忽略图片`">
+          <div><strong>疑难图片 · {{ asset.candidate_question_ids.join(' / ') }}</strong><small>已忽略，不会发送给AI</small></div>
+          <AppButton
+            variant="secondary"
+            class="question-review__restore-button"
+            :aria-label="`恢复疑难图片 ${asset.candidate_question_ids.join(' / ')} 到待归属提醒区`"
+            @click="restoreAsset(asset.asset_id)"
+          >恢复</AppButton>
+        </li>
+      </ul>
+    </Transition>
     <StatePanel v-if="!source.questions.length" compact kind="empty" title="没有识别到题目"
       description="当前文件已接收。请核对试卷和答案后，点击「更换文件」重新拆题。" />
     <StatePanel v-else-if="!visibleQuestions.length" compact kind="empty" title="当前筛选下没有题目">
       <template #actions><AppButton size="small" @click="showAllQuestions">查看全部题目</AppButton></template>
     </StatePanel>
-    <div v-else class="question-review__split">
+    <div v-else class="question-review__split" :class="{ 'question-review__split--list': showList }">
       <ol
         ref="listRef"
         class="question-review__list"
@@ -883,10 +835,12 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 ? 'is-review' : `is-${stateOf(question.question_id) || 'idle'}`" aria-hidden="true">●</span>
               <strong class="question-review__id">{{ question.question_id }}</strong>
               <span class="question-review__type-chip">{{ questionTypeLabel(question) }}</span>
-              <QuestionHtmlBlock class="question-review__stem" :title="stemLine(question)"
-                :html="stemHtmlById.get(question.question_id)" :text="stemLine(question)" inline typeset-text />
-              <QuestionHtmlBlock class="question-review__answer-mini" :title="question.answer_preview"
-                :text="question.answer_preview" inline />
+              <span class="question-review__stem" :title="stemLine(question)">
+                <QuestionHtmlBlock :html="stemHtmlById.get(question.question_id)" :text="stemLine(question)" inline typeset-text />
+              </span>
+              <span class="question-review__answer-mini" :title="question.answer_preview">
+                <QuestionHtmlBlock :text="question.answer_preview" inline />
+              </span>
               <span
                 v-for="flag in questionTags(question).slice(0, 1)"
                 :key="flag.label"
@@ -966,6 +920,11 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 class="question-review__flag-more"
                 :title="cardFlags(question).slice(1).map((flag) => `${flag.label}：${flag.title}`).join('\n')"
               >+{{ cardFlags(question).length - 1 }}</span>
+              <AppButton v-if="questionScores?.has(question.question_id)" class="question-review__score"
+                variant="ghost" size="small" :aria-label="`查看 ${question.question_id} 赋分`"
+                @click="emit('score', question.question_id)">
+                {{ questionScores.get(question.question_id) ?? '待定' }} 分 · 看赋分
+              </AppButton>
               <p v-if="generationStateOf(question.question_id)?.reason === 'classification_pending'" class="app-notice" role="status">
                 本题评分步骤已就绪，知识点或关键步骤关联待补。
               </p>
@@ -1007,31 +966,14 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
               @click="applyDuplicateDecision({ question_id: question.question_id, excluded: decisionFor(question.question_id)?.excluded ?? false, bank_match: 'reanalyze' })"
             >按本卷材料重新分析这道题</AppButton>
 
-            <template v-if="materials?.[question.question_id] && question.question_id === selectedQuestionId">
-              <div v-for="role in materialRoles" :key="role" class="question-review__pair question-review__material">
-                <section class="question-review__paper-panel">
-                  <header><strong>{{ source.read_method === 'whole_paper'
-                    ? (originalPdf(question, role) ? (role === 'question' ? '原卷页' : '原参考答案页') : '整卷识读稿')
-                    : (role === 'question' ? '原题面' : '原参考答案') }}</strong></header>
-                  <img v-if="originalPdf(question, role)" :src="assetUrl(question.question_id, role)" :alt="role === 'question' ? '原卷题区' : '原答案题区'">
-                  <QuestionContentRenderer v-else :blocks="sourceQuestionBlocks(question, role)"
-                    :fallback="role === 'question' ? question.question_preview : question.answer_preview" />
-                </section>
-                <section class="question-review__paper-panel">
-                  <header><strong>{{ role === 'question' ? '待发题面' : '待发参考答案' }}</strong></header>
-                  <QuestionContentRenderer v-bind="sentMaterialProps(question.question_id, role)" />
-                </section>
-              </div>
-            </template>
-            <div v-else class="question-review__pair">
+            <div class="question-review__pair">
               <section
                 class="question-review__paper-panel"
                 :data-question-panel="question.question_id"
                 @dragover.prevent
                 @drop.prevent="dropCandidate(question.question_id, 'question', $event)"
               >
-                <header>
-                  <strong>题目</strong>
+                <header v-if="question.scan_review || (question.question_id === selectedQuestionId && source.suffix === '.docx' && placedAssets(question.question_id, 'question').length)">
                   <AppButton
                     v-if="question.scan_review"
                     variant="secondary"
@@ -1086,9 +1028,9 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                 @dragover.prevent
                 @drop.prevent="dropCandidate(question.question_id, 'answer', $event)"
               >
-                <header><strong>答案</strong><span class="question-review__answer-status">{{ answerStatus(question) }}</span></header>
+                <header v-if="!question.local_answer_trusted"><span class="question-review__answer-status">{{ answerStatus(question) }}</span></header>
                 <div
-                  class="question-review__answer-flow is-clamped"
+                  class="question-review__answer-flow" :class="{ 'is-clamped': !expandAnswers }"
                   :data-answer-content="question.question_id"
                 >
                   <QuestionContentRenderer
@@ -1099,7 +1041,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
                   />
                 </div>
                 <div class="question-review__answer-actions">
-                  <QuestionAnswerPreview :title="`本卷 · ${question.question_id}`">
+                  <QuestionAnswerPreview :title="`本卷 · ${question.question_id}`" size="compact">
                     <QuestionContentRenderer v-bind="previewProps(question, 'answer')" empty-label="答案内容暂未识别。" />
                     <template #stem>
                       <QuestionContentRenderer v-bind="previewProps(question, 'question')" />
@@ -1164,14 +1106,18 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 <style scoped>
 .question-review { scroll-margin-top: var(--config-page-header-height); }
 .question-review__key-hint { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.question-review__search { width: min(100%, 13rem); }
+.question-review__bar .question-review__list-toggle { display: none; }
+.question-review__score { margin-inline-start: auto; }
+.question-review__toggle { display: inline-flex; align-items: center; gap: var(--space-1); cursor: pointer; }
+.question-review__toggle input { accent-color: var(--color-accent); }
 .question-review__row-button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
-.question-review__material img { max-width: 100%; height: auto; }
 .question-review__bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-block-end: var(--border-width) solid var(--color-border-default);
 }
 
@@ -1179,33 +1125,6 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   margin: 0;
   font-size: var(--font-size-h3);
   line-height: var(--line-height-tight);
-}
-
-.question-review__more { position: relative; }
-.question-review__more > summary {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: var(--control-height-default);
-  padding-inline: var(--space-2);
-  border-radius: var(--radius-control);
-  color: var(--color-text-secondary);
-  list-style: none;
-}
-.question-review__more > summary::-webkit-details-marker { display: none; }
-.question-review__more > summary:hover,
-.question-review__more[open] > summary { background: var(--color-bg-subtle); }
-.question-review__more-options {
-  position: absolute;
-  z-index: 8;
-  inset-block-start: calc(100% + var(--space-1));
-  inset-inline-start: 0;
-  inline-size: max-content;
-  padding: var(--space-1);
-  border: var(--border-width) solid var(--color-border-default);
-  border-radius: var(--radius-panel);
-  background: var(--color-bg-surface);
-  box-shadow: var(--shadow-overlay);
 }
 
 .question-review__filters {
@@ -1284,7 +1203,8 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 .question-review__restore-button:focus-visible { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 8%, transparent); }
 .question-review__split {
   display: grid;
-  grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
+  grid-template-columns: clamp(280px, 27vw, 390px) minmax(0, 1fr);
+  --review-height: max(300px, calc(100dvh - var(--config-page-header-height) - 145px));
   align-items: start;
   min-height: 0;
 }
@@ -1295,7 +1215,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   display: grid;
   align-content: start;
   gap: 0;
-  max-height: max(300px, calc(100dvh - var(--config-page-header-height) - 185px));
+  max-height: var(--review-height);
   margin: 0;
   padding: 0;
   overflow: auto;
@@ -1310,10 +1230,6 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   border-block-end: var(--border-width) solid var(--color-border-subtle);
 }
 
-.question-review__notices {
-  padding: var(--space-2) var(--space-4);
-  border-block-end: var(--border-width) solid var(--color-border-default);
-}
 .question-review__comparison > p[role="alert"] { margin: 0; }
 .question-review__comparison--details { flex-basis: 100%; }
 .question-review__comparison > span { margin-inline-start: var(--space-2); }
@@ -1332,7 +1248,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 .question-review__row-button {
   display: grid;
   width: 100%;
-  min-height: 40px;
+  min-height: 36px;
   align-items: center;
   grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
   gap: var(--space-2);
@@ -1463,40 +1379,40 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   position: sticky;
   top: 0;
   min-width: 0;
-  max-height: max(300px, calc(100dvh - var(--config-page-header-height) - 185px));
+  max-height: var(--review-height);
   overflow: auto;
-  padding: var(--space-3) var(--space-4);
+  padding: 0;
+  overflow-anchor: none;
   scroll-padding-top: var(--space-3);
 }
 
 .question-review__card {
   min-width: 0;
-  padding: var(--space-3);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-control);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-block-end: 1px solid var(--color-border-default);
   background: var(--color-bg-surface);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
-.question-review__card + .question-review__card,
 .question-review__card + .question-review__asset-between--stream,
 .question-review__asset-between--stream + .question-review__card {
-  margin-block-start: var(--space-3);
+  margin-block-start: var(--space-2);
 }
 .question-review__card.is-focused {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-accent);
+  box-shadow: inset 3px 0 var(--color-accent);
 }
+.question-review__card.is-focused .question-review__id { color: var(--color-accent); }
 
 .question-review__detail-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-block-end: var(--space-2);
+  min-height: 26px;
+  margin-block-end: var(--space-1);
 }
 
 .question-review__detail-head .question-review__id {
-  font-size: var(--font-size-h3);
+  font-size: var(--font-size-question);
 }
 
 .question-review__asset-between { position: relative; display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: var(--space-2); padding: var(--space-2) 44px var(--space-2) var(--space-2); border-block-end: 1px solid var(--color-warning); background: var(--color-warning-subtle); }
@@ -1526,22 +1442,18 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 .question-review__type-check strong { color: var(--color-warning); }
 .question-review__pair {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
   align-items: stretch;
   gap: var(--space-3);
   min-width: 0;
 }
 
 .question-review__paper-panel {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   align-content: start;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-width: 0;
-  overflow: visible;
-  padding: var(--space-3);
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-control);
   background: var(--color-bg-surface);
 }
 
@@ -1550,7 +1462,14 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   max-width: 100%;
 }
 
-.question-review__paper-panel--answer { background: var(--secondary); }
+.question-review__paper-panel--answer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
+  border-inline-start: 1px solid var(--color-border-default);
+  padding-inline-start: var(--space-3);
+}
+.question-review__paper-panel--answer > :is(header, .question-review__image-well) { grid-column: 1 / -1; }
 
 .question-review__answer-flow {
   position: relative;
@@ -1567,9 +1486,9 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 .question-review__answer-flow.is-clamped::after {
   position: absolute;
   inset-inline: 0;
-  inset-block-end: 0;
+  inset-block-start: 8.8em;
   height: 2.4em;
-  background: linear-gradient(to bottom, transparent, var(--secondary));
+  background: linear-gradient(to bottom, transparent, var(--color-bg-surface));
   content: '';
   pointer-events: none;
 }
@@ -1583,8 +1502,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   display: flex;
   justify-content: space-between;
   gap: var(--space-2);
-  padding-bottom: var(--space-2);
-  border-bottom: 1px solid var(--color-border);
+  align-items: center;
 }
 
 .question-review__paper-panel > header span {
@@ -1617,7 +1535,7 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   position: relative;
   display: grid;
   gap: var(--space-1);
-  width: min(100%, 240px);
+  width: min(100%, 180px);
   padding: var(--space-1);
 }
 
@@ -1628,8 +1546,8 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
 }
 
 .question-review__placed-asset > img {
-  max-width: min(100%, 240px);
-  max-height: 180px;
+  max-width: 100%;
+  max-height: 120px;
   object-fit: contain;
   cursor: grab;
 }
@@ -1699,21 +1617,28 @@ function sentMaterialProps(questionId: string, kind: 'question' | 'answer') {
   font-size: var(--font-size-caption);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 720px) {
   .question-review__pair { grid-template-columns: minmax(0, 1fr); }
+  .question-review__paper-panel--answer {
+    padding: var(--space-2);
+    border: 0;
+    background: var(--color-bg-subtle);
+  }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 950px) {
+  .question-review__bar .question-review__list-toggle { display: inline-flex; }
+  .question-review__key-hint,
+  .question-review__split:not(.question-review__split--list) .question-review__list,
+  .question-review__split--list .question-review__stream { display: none; }
   .question-review__split { grid-template-columns: minmax(0, 1fr); }
   .question-review__list {
     position: static;
-    max-height: 320px;
     border-inline-end: 0;
     border-block-end: var(--border-width) solid var(--color-border-default);
   }
   .question-review__stream {
     position: static;
-    max-height: 60vh;
   }
 }
 

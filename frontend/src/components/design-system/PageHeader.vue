@@ -51,6 +51,7 @@ onBeforeUnmount(() => {
       <h1 :id="titleId" class="page-header__title" tabindex="-1">{{ title }}</h1>
       <div v-if="$slots.meta" class="page-header__meta"><slot name="meta" /></div>
     </div>
+    <div v-if="$slots.feedback" class="app-notice-group"><slot name="feedback" /></div>
     <div v-if="$slots.navigation" class="page-header__navigation"
       @keydown="moveNavigationFocus($event, ':is(.page-tabs, .results-rail) > :is(button, a[href]), .qb-view-tab')">
       <slot name="navigation" />
@@ -83,6 +84,20 @@ onBeforeUnmount(() => {
   transition:
     border-color var(--duration-base) ease,
     box-shadow var(--duration-base) ease;
+}
+
+.page-header:has(> .app-notice-group:not(:empty)) {
+  height: auto;
+  min-height: var(--page-header-height);
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}
+
+.page-header > .app-notice-group {
+  max-width: 100%;
+  max-height: 28dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .page-header--scrolled {

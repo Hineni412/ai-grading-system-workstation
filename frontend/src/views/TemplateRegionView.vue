@@ -246,6 +246,51 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
       <div class="template-regions-view__ruler" :data-state="store.templateReady && store.readOnly ? 'confirmed' : 'draft'">
         <strong>{{ store.snapshotPending ? '正式题框 · 待完成确认' : !store.editorReady ? '待处理草稿' : store.readOnly ? '正式版本 · 只读' : '草稿标定中' }}</strong>
         <span v-if="store.editorReady && !store.readOnly" role="status">{{ draftSaveLabel }}</span>
+        <div class="template-regions-view__messages app-notice-group">
+          <FeedbackBanner v-if="resetError" tone="error" description="旧草稿处理结果暂时无法确认，请重新读取样卷工作区核对。"
+            action-label="重新读取" @action="loadRoute" />
+          <FeedbackBanner v-if="store.hasBindingIssues && store.editorReady && !store.readOnly" tone="warning"
+            description="题框与本场题号不一致。打开「题框列表」，核对标为异常的映射后再完成标定。" />
+          <FeedbackBanner v-if="store.saveState === 'error'" tone="error"
+            :title="store.errorMessage || '草稿尚未保存'" description="请保留当前页面，重试保存草稿。"
+            action-label="重试保存草稿" @action="store.flushDraft" />
+          <FeedbackBanner v-if="showAutoFeedback" :tone="autoFeedbackTone" class="template-regions-view__auto">
+            <div class="template-regions-view__auto-line">
+              <template v-if="autoProcessing">
+                <LoaderCircle class="template-regions-view__spinner animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <strong>正在自动框题</strong>
+                <span class="template-regions-view__auto-detail">识别两面的题号和姓名区</span>
+                <AppButton type="button" variant="ghost" size="small" aria-label="取消自动框题"
+                  @click="store.cancelAutoProposal">取消</AppButton>
+              </template>
+              <template v-else>
+                <strong>{{ store.autoProposalMessage || '题框待补齐' }}</strong>
+                <AppButton type="button" variant="secondary" size="small" :disabled="!store.canAutoPropose"
+                  @click="regenerate">重新自动框题</AppButton>
+              </template>
+            </div>
+            <p v-if="!autoProcessing && missingLabels" class="template-regions-view__auto-detail">未框 {{ missingLabels }}。请补框，未框题目不会被批改。</p>
+          </FeedbackBanner>
+          <FeedbackBanner v-if="store.errorMessage && !['error', 'conflict'].includes(store.saveState)" role="alert" tone="error" :description="store.errorMessage" />
+          <FeedbackBanner v-if="store.draftSyncPending" role="alert" tone="warning"
+            :description="store.workspace.draft.reason ?? '样卷正反面已交换，请继续同步草稿。'" />
+          <FeedbackBanner v-if="store.saveState === 'conflict'" role="alert" tone="error" :title="store.errorMessage" description="自动保存已暂停，当前画框仍保留在本页；读取服务器草稿前会再次确认。" action-label="读取服务器草稿" @action="reloadServerDraft" />
+          <FeedbackBanner v-if="store.draftChoiceRequired && !store.assignmentBusy" role="status" tone="info"
+            title="发现上次未完成的草稿" :description="store.workspace.draft.needs_template_check
+              ? '请先继续草稿，核对题框在当前样卷上的位置，再标定或交换正反面。' : '可继续上次保存的题框。'">
+            <div class="template-regions-view__choice-actions">
+              <AppButton type="button" variant="primary" :disabled="resettingDraft || resetError" @click="store.continueDraft">继续上次草稿</AppButton>
+              <AppButton type="button" :disabled="resetError" :loading="resettingDraft" @click="resetDraft(true)">从已确认题框重新开始</AppButton>
+              <span>重新开始会丢弃上次草稿。</span>
+            </div>
+          </FeedbackBanner>
+          <FeedbackBanner v-if="store.workspace.draft.status === 'incompatible' || store.workspace.draft.status === 'corrupt'"
+            role="alert" tone="error" :description="store.workspace.draft.reason ?? '草稿暂时无法读取，原文件已保留。'"
+          >
+            <AppButton class="is-danger justify-self-start" variant="ghost" size="small" :loading="resettingDraft"
+              :disabled="resetError || store.assignmentBusy || store.snapshotPending" @click="resetDraft(false)">丢弃旧草稿</AppButton>
+          </FeedbackBanner>
+        </div>
         <ul v-if="store.editorReady" class="template-regions-view__faces" aria-label="正反面题框状态">
           <li v-for="(counts, page) in pageCounts" :key="page">
             {{ page === 'front' ? '正面' : '反面' }} {{ counts.total }} 框
@@ -253,51 +298,6 @@ watch(focusLayout, syncFocusLayout, { flush: 'post' })
             <span v-if="counts.issues"> · 异常 {{ counts.issues }}</span>
           </li>
         </ul>
-      </div>
-      <div class="template-regions-view__messages">
-        <FeedbackBanner v-if="resetError" tone="error" description="旧草稿处理结果暂时无法确认，请重新读取样卷工作区核对。"
-          action-label="重新读取" @action="loadRoute" />
-        <FeedbackBanner v-if="store.hasBindingIssues && store.editorReady && !store.readOnly" tone="warning"
-          description="题框与本场题号不一致。打开「题框列表」，核对标为异常的映射后再完成标定。" />
-        <FeedbackBanner v-if="store.saveState === 'error'" class="justify-self-end" tone="error"
-          :title="store.errorMessage || '草稿尚未保存'" description="请保留当前页面，重试保存草稿。"
-          action-label="重试保存草稿" @action="store.flushDraft" />
-        <FeedbackBanner v-if="showAutoFeedback" :tone="autoFeedbackTone" class="template-regions-view__auto">
-          <div class="template-regions-view__auto-line">
-            <template v-if="autoProcessing">
-              <LoaderCircle class="template-regions-view__spinner animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              <strong>正在自动框题</strong>
-              <span class="template-regions-view__auto-detail">识别两面的题号和姓名区</span>
-              <AppButton type="button" variant="ghost" size="small" aria-label="取消自动框题"
-                @click="store.cancelAutoProposal">取消</AppButton>
-            </template>
-            <template v-else>
-              <strong>{{ store.autoProposalMessage || '题框待补齐' }}</strong>
-              <AppButton type="button" variant="secondary" size="small" :disabled="!store.canAutoPropose"
-                @click="regenerate">重新自动框题</AppButton>
-            </template>
-          </div>
-          <p v-if="!autoProcessing && missingLabels" class="template-regions-view__auto-detail">未框 {{ missingLabels }}。请补框，未框题目不会被批改。</p>
-        </FeedbackBanner>
-        <FeedbackBanner v-if="store.errorMessage && !['error', 'conflict'].includes(store.saveState)" role="alert" tone="error" :description="store.errorMessage" />
-        <FeedbackBanner v-if="store.draftSyncPending" role="alert" tone="warning"
-          :description="store.workspace.draft.reason ?? '样卷正反面已交换，请继续同步草稿。'" />
-        <FeedbackBanner v-if="store.saveState === 'conflict'" role="alert" tone="error" :title="store.errorMessage" description="自动保存已暂停，当前画框仍保留在本页；读取服务器草稿前会再次确认。" action-label="读取服务器草稿" @action="reloadServerDraft" />
-        <FeedbackBanner v-if="store.draftChoiceRequired && !store.assignmentBusy" role="status" tone="info"
-          title="发现上次未完成的草稿" :description="store.workspace.draft.needs_template_check
-            ? '请先继续草稿，核对题框在当前样卷上的位置，再标定或交换正反面。' : '可继续上次保存的题框。'">
-          <div class="template-regions-view__choice-actions">
-            <AppButton type="button" variant="primary" :disabled="resettingDraft || resetError" @click="store.continueDraft">继续上次草稿</AppButton>
-            <AppButton type="button" :disabled="resetError" :loading="resettingDraft" @click="resetDraft(true)">从已确认题框重新开始</AppButton>
-            <span>重新开始会丢弃上次草稿。</span>
-          </div>
-        </FeedbackBanner>
-        <FeedbackBanner v-if="store.workspace.draft.status === 'incompatible' || store.workspace.draft.status === 'corrupt'"
-          role="alert" tone="error" :description="store.workspace.draft.reason ?? '草稿暂时无法读取，原文件已保留。'"
-        >
-          <AppButton class="is-danger justify-self-start" variant="ghost" size="small" :loading="resettingDraft"
-            :disabled="resetError || store.assignmentBusy || store.snapshotPending" @click="resetDraft(false)">丢弃旧草稿</AppButton>
-        </FeedbackBanner>
       </div>
       <TemplateUploadPanel
         :template="store.workspace.template"

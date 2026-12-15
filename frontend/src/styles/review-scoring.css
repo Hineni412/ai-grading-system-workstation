@@ -510,21 +510,13 @@
 .review-step-record__carry input { margin: 0; }
 .review-step-record__carry .app-select { width: 80px; --app-control-height: var(--control-height-small); --app-control-font-size: var(--font-size-caption); }
 
-/* 步骤框联动：与卷面步骤徽标同色的编号圆点与高亮行 */
+/* 步骤框联动 */
 .step-mark-badge {
-  display: inline-grid;
-  width: 18px;
-  height: 18px;
-  place-items: center;
   margin-inline-end: 4px;
-  border-radius: 50%;
-  color: var(--card);
-  font-size: var(--font-size-caption);
   font-weight: var(--font-weight-semibold);
 }
-.step-mark-badge.is-success { background: var(--color-success); }
-.step-mark-badge.is-danger { background: var(--color-danger); }
-.step-mark-badge.is-warning { background: var(--color-warning); }
+.step-mark-badge.is-danger { color: var(--color-danger); }
+.step-mark-badge.is-warning { color: var(--color-warning); }
 .review-rubric-point--linked {
   outline: 2px solid var(--primary);
   outline-offset: -2px;

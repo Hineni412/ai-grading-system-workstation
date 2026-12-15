@@ -9,6 +9,7 @@ import { JS_CHUNK_FILE_NAME_PATTERN } from './vite.adblock-filenames'
 export const allowedDevRoots = [
   fileURLToPath(new URL('.', import.meta.url)),
   fileURLToPath(new URL('../components/answer_region_editor', import.meta.url)),
+  fileURLToPath(new URL('../backend/step-annotations.css', import.meta.url)),
 ]
 
 export const serverConfig = {

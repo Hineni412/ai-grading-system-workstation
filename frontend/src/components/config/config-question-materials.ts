@@ -2,7 +2,7 @@ import type { ConfigAmbiguousAssetDecision, ConfigQuestionPreview, ConfigSource,
 
 type AssetKind = ConfigSourceAsset['asset_kind']
 
-export function sourceQuestionBlocks(question: ConfigQuestionPreview, kind: AssetKind) {
+function sourceQuestionBlocks(question: ConfigQuestionPreview, kind: AssetKind) {
   const content = question.rich_content
   return (kind === 'question' ? content?.question_blocks : content?.answer_blocks) ?? []
 }

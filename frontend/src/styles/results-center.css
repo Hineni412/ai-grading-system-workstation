@@ -1669,6 +1669,7 @@
 }
 
 .class-analysis__list-items {
+  min-height: 0;
   display: flex;
   min-height: 0;
   flex-direction: column;
@@ -2301,6 +2302,19 @@ button.class-analysis__score-chip:focus-visible {
 .class-analysis__cause-list {
   gap: 0;
 }
+
+.class-analysis__outcome-section[aria-label="作答状态"] .class-analysis__score-list,
+.class-analysis__outcome-section[aria-label="首次失分步骤"] .class-analysis__score-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.class-analysis__outcome-section .class-analysis__score-chip:disabled {
+  color: var(--color-text-muted);
+  background: var(--color-bg-app);
+  cursor: default;
+}
+.class-analysis__cause-row .examples { overflow-wrap: anywhere; }
 
 .class-analysis__causes > .class-analysis__cause-row {
   display: block;

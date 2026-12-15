@@ -22,9 +22,8 @@ from question_bank.document_pipeline.legacy_exports import (
     data_root_for_database, published_math_metadata)
 from question_bank.services.calculation_layout import reflow_calculation_markup
 from question_bank.services.preview_html import block_preview_html
-from question_bank.services.rich_content_service import (
-    load_question_rich_content, strip_answer_question_echo, strip_question_source_score_blocks,
-)
+from question_bank.services.rich_content_service import load_question_rich_content, strip_answer_question_echo
+from question_bank.services.stem_printing import clean_stem_blocks
 
 SECTION_MARK = re.compile(r"^\s*【(分析|解答|详解|解析|答案|点评|点睛)】")
 IMAGE_MARK = re.compile(r"\[\[IMAGE:([^\]]+)\]\]", re.IGNORECASE | re.DOTALL)
@@ -73,7 +72,7 @@ def stem_preview(bid, bank_path, data_root, *, bank_entry=None):
         blocks = rich.get("question_blocks") or []
     entry = {"bid": bid, "data_root": data_root, "asset_prefix": "bank-stem", "is_stem": True,
              "img": {}, "img_paths": [], "assets": {}}
-    markup = section_html(entry, strip_question_source_score_blocks(blocks))
+    markup = section_html(entry, clean_stem_blocks(blocks))
     keys = set(ASSET_KEY.findall(markup))
     assets = {key: entry["assets"][key] for key in keys if entry["assets"].get(key)}
     # A draft may still have the frozen exam images when a bank asset is missing.

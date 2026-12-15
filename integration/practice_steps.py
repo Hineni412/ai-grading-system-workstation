@@ -69,7 +69,8 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
                         steps[uid] = (
                             type_key,
                             tuple((str(target["key"]), str(target.get("name") or target["key"]))
-                                  for target in step.get("key_steps") or [] if target.get("key")),
+                                  for target in diagnosis.type_steps.get((qid, step_id), step.get("key_steps") or [])
+                                  if target.get("key")),
                             tuple((str(node["key"]), str(node["name"]), bool(node["direct"]))
                                   for node in diagnosis.linked_nodes.get((qid, step_id), ())))
                     if steps[uid][1] or steps[uid][2]:
@@ -77,16 +78,16 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
                         order += 1
     if not include_chains:
         return {"steps": steps, "rows": rows}
-    from backend.step_diagnosis import collect_student_stuck_chains
-    from question_bank.taxonomy.curriculum_catalog import curriculum_volume
-    volume = curriculum_volume(volume_id=volume_id) if volume_id else None
-    stuck_order = int(volume["order"]) if volume else None
+    from backend.step_trace import observations
+    traces = {str(student): list(observations(diagnoses, student)) for student in student_ids}
     stuck_counts = {}
-    for student_id in student_ids:
-        chains = collect_student_stuck_chains(diagnoses, student_id, stuck_order)
-        stuck_counts[str(student_id)] = len({
-            node["key"] for node in chains["nodes"] if node["fails"] >= 2})
-    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows,
+    for student, entries in traces.items():
+        lost = defaultdict(set)
+        for exam, qid, key, _, state, *_ in entries:
+            if state == "independent":
+                lost[key].add((exam, qid))
+        stuck_counts[student] = sum(len(items) >= 2 for items in lost.values())
+    return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows, "traces": traces,
             "steps": steps, "stuck_counts": stuck_counts}
 
 

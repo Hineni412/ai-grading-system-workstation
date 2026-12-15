@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import { vContentChange } from '../../lib/utils'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Pencil } from '@lucide/vue'
@@ -203,9 +204,11 @@ function highlightParts(text: string): Array<{ value: string; hit: boolean }> {
         all-value="" aria-label="筛选班级" @update:model-value="roster.className = $event ?? ''" />
       <span v-if="roster.workspace && roster.loadState !== 'error'" role="status" class="settings-note">{{ updating ? '正在更新…' : `共 ${roster.workspace.total} 名` }}</span>
       <AppButton v-if="filtered || previousFilters" variant="ghost" size="small" @click="toggleFilters">{{ previousFilters ? '恢复筛选' : '清除筛选' }}</AppButton>
+      <FeedbackBanner v-if="roster.errorMessage && roster.loadState !== 'error' && !roster.selectedStudent && roster.importState === 'idle'" role="alert" tone="error" :description="roster.errorMessage" />
+      <FeedbackBanner v-if="roster.noticeMessage" role="status" tone="success" dismissible @dismiss="roster.noticeMessage = ''" :description="roster.noticeMessage" />
+      <StatePanel v-if="optionsFailed" compact kind="error" title="候选名单读取失败" description="仍可按姓名、学号或班级检索。" retry-label="重新读取候选" @retry="optionsRetry++" />
       <StudentImportDesk />
     </div>
-    <StatePanel v-if="optionsFailed" compact kind="error" title="候选名单读取失败" description="仍可按姓名、学号或班级检索。" retry-label="重新读取候选" @retry="optionsRetry++" />
     <StatePanel v-if="roster.loadState === 'loading' && !roster.workspace" kind="loading" title="正在读取学生名单…" />
     <StatePanel v-else-if="roster.loadState === 'error'" kind="error" title="学生名单暂时无法读取" :description="roster.errorMessage" retry-label="重新加载" @retry="roster.load()" />
     <StatePanel v-else-if="roster.workspace?.total === 0" kind="empty"

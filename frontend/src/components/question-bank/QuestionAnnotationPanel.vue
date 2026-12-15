@@ -477,6 +477,8 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                 <div>
                   <h3 id="qb-patterns-title">本题典型错法</h3>
                 </div>
+                <FeedbackBanner v-if="patternError" role="alert" tone="error" :description="patternError" />
+                <FeedbackBanner v-if="patternMessage" role="status" tone="info" :description="patternMessage" />
               </header>
               <p v-if="patternEdit" class="qb-help">修改不会改写已有考试成绩与报告。</p>
               <div v-if="wrongOptionRows.length" class="qb-patterns__group">
@@ -530,8 +532,6 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                     :loading="patternSaving" loading-label="正在保存错法" @click="changePattern(patternEdit, 'edit')">保存错法</AppButton>
                 </div>
               </div>
-              <FeedbackBanner v-if="patternError" role="alert" tone="error" :description="patternError" />
-              <FeedbackBanner v-if="patternMessage" role="status" tone="info" :description="patternMessage" />
             </section>
           </div>
         </div>

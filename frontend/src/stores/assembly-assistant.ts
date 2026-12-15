@@ -2,6 +2,7 @@ import { computed, reactive, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamBatch, type AssemblyExamItemRef, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion, type AssemblyScoreRange } from '../api/assembly'
 import { ApiError } from '../api/errors'
+import type { AssemblyDraftMode } from '../api/assembly'
 import { useSemesterPublication } from '../features/evidence-scope/use-semester-publication'
 
 const INITIAL_PAGE_SIZE = 4
@@ -14,9 +15,11 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     session_ids: [],
     curriculum_volume_id: '', chapter_id: '', teaching_progress_chapter_id: '', target_keys: null, source_exam_item: null,
     question_type: '', difficulty_min: 1, difficulty_max: 8,
+    relative_difficulty: '', single_only: false, shenzhen_only: false, entrance_only: false,
     exclude_exam_originals: true, exclude_recent: true,
   })
   const result = shallowRef<AssemblyAssistantResult | null>(null)
+  const classWeaknesses = shallowRef<AssemblyAssistantResult['weaknesses'] | null>(null)
   const roster = shallowRef<string[]>([])
   const examBatch = shallowRef<AssemblyExamBatch | null>(null)
   const batchState = ref<ExamState>('idle')
@@ -49,7 +52,9 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const examUsable = computed(() => examState.value === 'ready'
     && (!examPublicationPending.value || Boolean(examResult.value?.exams.length)))
   const scoreRange = ref<AssemblyScoreRange>([0, 70])
-  const sort = ref<'weak' | 'rate'>('weak')
+  const draftMode = ref<AssemblyDraftMode>('consolidate')
+  const useGlobalLimit = ref(false)
+  const sort = ref<'weak' | 'rate' | 'priority'>('priority')
   let examController: AbortController | null = null
   let examSerial = 0
   const questions = shallowRef<AssemblyQuestion[]>([])
@@ -108,6 +113,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     cancelCandidateRead()
     candidatePublicationPending.value = false
     result.value = null
+    classWeaknesses.value = null
     questions.value = []
     appliedKey.value = ''
     state.value = 'idle'
@@ -124,6 +130,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     resultCache.clear()
     filters.target_keys = null
     filters.source_exam_item = null
+    filters.relative_difficulty = ''
     clearCandidates()
   }
 
@@ -150,6 +157,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     filters.class_id = classes[0] ?? ''
     filters.target_keys = null
     filters.source_exam_item = null
+    filters.relative_difficulty = ''
     if (examBatch.value && !includedView.value) void loadSubset()
   }
 
@@ -158,6 +166,8 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       class_id: body.class_id, class_ids: body.class_ids, session_ids: body.session_ids, curriculum_volume_id: body.curriculum_volume_id,
       publication: body.publication ?? publication.value,
       source_exam_item: body.source_exam_item ?? null,
+      relative_difficulty: body.relative_difficulty, single_only: body.single_only,
+      shenzhen_only: body.shenzhen_only, entrance_only: body.entrance_only,
       chapter_id: body.chapter_id, question_type: body.question_type,
       teaching_progress_chapter_id: body.teaching_progress_chapter_id,
       difficulty_min: body.difficulty_min, difficulty_max: body.difficulty_max,
@@ -230,6 +240,9 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       let pending = false
       const value = cached ?? await fetchAssemblyCandidates(body, signal, marked => { pending = marked })
       if (obsolete()) return
+      // Older exam batches lack the class summary. It is usable before
+      // downloading and rendering the individual question previews.
+      classWeaknesses.value = value.weaknesses
       const count = appliedKey.value === key ? visibleCount.value : INITIAL_PAGE_SIZE
       const ids = value.candidates.slice(0, count).map(item => item.question_id)
       const resolved = await previewsFor(ids, signal)
@@ -326,6 +339,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
       if ((examBatch.value && value.publication !== examBatch.value.publication)
         || (!pending && candidatePublicationPending.value)) {
         cancelCandidateRead()
+        classWeaknesses.value = null
         candidatePublicationPending.value = false
         appliedKey.value = ''
         state.value = result.value ? 'ready' : 'idle'
@@ -351,5 +365,6 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   )
 
   return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, setRoster, selectClasses, setVolume, selectSkill, scheduleSearch, search, loadMore, previewsFor,
-    examResult, examState, publication, scoreRange, sort, loadExams, publicationPending, readingBasis, stopReading }
+    examResult, examState, publication, classWeaknesses, scoreRange, sort, draftMode, useGlobalLimit,
+    loadExams, publicationPending, readingBasis, stopReading }
 })

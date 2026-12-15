@@ -1,25 +1,43 @@
 from __future__ import annotations
+
 import hashlib
 import json
 import pickle
 import re
 import sqlite3
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+
 import pytest
+
 from question_bank.database.schema import connect
-from question_bank.knowledge_graph_release import bootstrap_release, load_release_for_taxonomy_revision
+from question_bank.knowledge_graph_release import (
+    bootstrap_release,
+    load_release_for_taxonomy_revision,
+)
 from question_bank.knowledge_graph_release.contracts import KnowledgeGraphRelease
 from question_bank.recommendation.personalized import (
-    PersonalizedRecommendationConfig, PersonalizedRecommendationModule, RecommendationEditCommand,
-    RecommendationEditInvalid, RecommendationRevisionConflict, _choose_practice_entries, _difficulty_plan, _draft_item,
-    _estimated_minutes, _estimated_success, _gap_breakdown, _loss_refs, _personal_step_needs, _scaffold_rank, _type_reference_loss,
+    PersonalizedRecommendationConfig,
+    PersonalizedRecommendationModule,
+    RecommendationEditCommand,
+    RecommendationEditInvalid,
+    RecommendationRevisionConflict,
+    _choose_practice_entries,
+    _difficulty_plan,
+    _draft_item,
+    _estimated_minutes,
+    _estimated_success,
+    _gap_breakdown,
+    _loss_refs,
+    _personal_step_needs,
+    _scaffold_rank,
+    _type_reference_loss,
 )
 from question_bank.stored_json import encode_stored_json, load_stored_json
 from question_bank.training_criteria import QuestionAnalysisInputLoader
-
 
 NOW = datetime(2026, 7, 30, 8, 0, tzinfo=UTC)
 
@@ -778,8 +796,16 @@ def _check_recent_result_and_difficulty():
 
 def _check_mastery_reference_and_evidence():
     from integration.semester_mastery_store import _VALUE_PREFIX, _read_value
-    from question_bank.mastery.current import CurrentMasteryCalculator, mastery_fit_basis, representative_difficulties
-    from question_bank.mastery.model import MasteryParameters, classify_evidence, week_of
+    from question_bank.mastery.current import (
+        CurrentMasteryCalculator,
+        mastery_fit_basis,
+        representative_difficulties,
+    )
+    from question_bank.mastery.model import (
+        MasteryParameters,
+        classify_evidence,
+        week_of,
+    )
 
     def row(student, key, activity, item, level, score, **extra):
         occurred = NOW + timedelta(days=activity)
@@ -867,6 +893,7 @@ def _check_mastery_reference_and_evidence():
 
 def _check_phase_two_evidence(module, monkeypatch):
     from types import SimpleNamespace
+
     from question_bank.training_criteria import TrainingCriterionModule
 
     for count in (4, 12):
@@ -1146,7 +1173,9 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatc
         direct_module.edit(draft["draft_id"], command("replace", "c", 2))
     with pytest.raises(RecommendationEditInvalid):
         direct_module.edit(draft["draft_id"], command("exclude", "c", 2))
-    from question_bank.services.question_read_service import QuestionBankSnapshotUnavailable
+    from question_bank.services.question_read_service import (
+        QuestionBankSnapshotUnavailable,
+    )
 
     def unavailable(*args, **kwargs):
         raise QuestionBankSnapshotUnavailable("TEST candidate index unavailable")
@@ -1292,8 +1321,8 @@ def test_saved_lock_replace_exclude_and_revision_guard(direct_module, monkeypatc
 
 
 def _printed_original_variants(data_root):
-    from PIL import Image, ImageChops, ImageDraw
     import numpy as np
+    from PIL import Image, ImageChops, ImageDraw
 
     folder = data_root / "question_bank" / "extracted_images"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1438,8 +1467,15 @@ def _seed_handout_pool(module, count=120):
 def _check_teaching_progress(module, diagnosis, config, client, read_service, rules):
     import sqlite3
     from contextlib import closing
-    from question_bank.services.question_projection import projection_path, upgrade_read_models
-    from question_bank.services.question_read_service import QuestionBankReadService, QuestionReadFilters
+
+    from question_bank.services.question_projection import (
+        projection_path,
+        upgrade_read_models,
+    )
+    from question_bank.services.question_read_service import (
+        QuestionBankReadService,
+        QuestionReadFilters,
+    )
 
     stems = {
         1100: "过动点作平行线并计算阴影面积",
@@ -1514,6 +1550,7 @@ def _check_teaching_progress(module, diagnosis, config, client, read_service, ru
     quick = client.post("/api/question-assembly/assistant/quick-draft", json={**class_scope, "rules": rules})
     assert quick.status_code == 200, quick.text
     assert quick.json()["question_ids"] and not above.intersection(quick.json()["question_ids"])
+    _check_class_matching(module, client, class_scope, rules, diagnosis)
 
     url = "/api/question-bank/questions/1100"
     detail = client.get(url).json()
@@ -1549,6 +1586,347 @@ def _check_teaching_progress(module, diagnosis, config, client, read_service, ru
     assert restored.json()["teaching_progress"] == detail["teaching_progress"]
     assert 1100 not in candidates(config)
     assert {item["id"] for item in read_service.list_questions(strict).items} == {1103, 1105, 1106}
+
+
+def _check_class_matching(module, client, scope, rules, diagnosis):
+    from backend.api.routers import assembly
+    from question_bank.recommendation.personalized import _class_fit_weight
+    from question_bank.services.assembly_assistant import compose_class_paper
+    from question_bank.services.assembly_ranking import (
+        filter_reason,
+        fold_similar,
+        rank_candidate,
+        source_signals,
+    )
+
+    _check_peer_comparisons()
+    _check_assembly_optimizer(module)
+    _check_class_draft_api(module, scope, rules, diagnosis)
+
+    plan = {"minimum": 4., "maximum": 6.}
+    weights = [_class_fit_weight(plan, level, "") for level in (6., 6.1, 6.25, 6.4, 6.5)]
+    assert weights == sorted(weights, reverse=True)
+    assert weights[0] == 1 and weights[1] > .8 and weights[2] == .5 and weights[-1] == 0
+    assert _class_fit_weight(plan, 3., "easier") > 0 == _class_fit_weight(plan, 3., "harder")
+    assert _class_fit_weight(plan, 7., "harder") > 0 == _class_fit_weight(plan, 7., "")
+    # A correct step in the same part must never become a direct hit.
+    frozen = {"frozen_step_keys": {"failed": [BNU_TARGET], "correct": [BNU_PREREQ_NEAR]}}
+    ref = {"task_evidence_version_matches": True, "causes": [{"category": "审题与条件"}],
+           "assessment": {"point_observations": [{"point_id": "failed", "achieved": 0},
+                                                   {"point_id": "correct", "achieved": 1}]},
+           "practice_observations_by_key": {BNU_TARGET: [{"response_mode": "process_required",
+               "evidence_points": [{"evidence_point_id": pid} for pid in ("failed", "correct")]}]}}
+    steps, causes, written = source_signals({("A", BNU_TARGET): {"source_question_refs": [ref]}}, frozen)
+    assert written and steps[BNU_TARGET] == {BNU_TARGET}
+    ranked = []
+    for qid in (1, 2, 3, 4, 5):
+        terms = [BNU_TARGET] if qid == 1 else [BNU_PREREQ_NEAR]
+        candidate = {"question_id": qid, "difficulty": 4, "question_type": "解答题",
+                     "practice_observations_by_key": {BNU_TARGET: [{"evidence_points": [{"task_terms": terms}]}]},
+                     "exam_reference": {"status": "matched" if qid == 4 else "ordinary"},
+                     "error_patterns": [{"category": "审题与条件"}] if qid == 5 else []}
+        entry = {"candidate": candidate, "fit_weight": 1., "distance": .2, "preference": .5,
+                 "practice_purpose": "remediation"}
+        item = {"question_id": qid, "target_keys": [BNU_TARGET], "task_labels": []}
+        order = rank_candidate(item, {"A": entry}, steps=steps, causes=causes, written=written, focused=True,
+                               similarity={"method": 1.} if qid == 2 else {}, frequency=.7 if qid == 4 else None,
+                               checked=False, resolver=module.current_knowledge, class_size=1)
+        ranked.append((order, item["match_tier"], qid))
+    assert [(tier, qid) for _, tier, qid in sorted(ranked)] == [(1, 1), (2, 2), (3, 4), (3, 5), (3, 3)]
+    assert filter_reason(candidate, relative="easier", source_level=None, single=False,
+                         shenzhen=False, entrance=True) == "entrance"
+    assert filter_reason({**candidate, "target_facets": [{}, {}]}, relative="", source_level=None,
+                         single=True, shenzhen=False, entrance=False) == "single"
+
+    rows, _, _ = module._source_snapshot(question_ids=[100, 101, 200, 300, 301, 1000])
+    by_id = {row["question_id"]: row for row in rows}
+    heads, variants = fold_similar(
+        [{"question_id": qid, "teacher_checked": qid == 101, "exam_frequency": None} for qid in (100, 101)],
+        by_id, {qid: (1, False, False, False, qid) for qid in (100, 101)})
+    assert [q["question_id"] for q in heads] == [101] and variants[0]["question_id"] == 100
+    # With a single written slot the first target must use its objective alternative.
+    pools = {BNU_TARGET: {qid: ((1, n, False), {"key": "first"}) for n, qid in enumerate((1000, 300, 301))},
+             BNU_PREREQ_NEAR: {200: ((1, 0, False), {"key": "scarce"})}}
+    limits = {**rules, "purpose": "handout", "max_written_questions": 1, "max_questions_per_skill": 2,
+              "question_count": 3}
+    additions = compose_class_paper(module, [], limits, list(pools), pools, Counter())
+    assert [a["question_id"] for a in additions] == [200, 300, 301]
+    assert [a["question_id"] for a in compose_class_paper(module, [300], limits, list(pools), pools, Counter())] == [200, 301]
+
+    path = "/api/question-assembly/assistant/"
+    body = {**scope, "target_keys": [BNU_TARGET], "source_exam_item": {"session_id": 1, "question_id": "Q900"}}
+    fallback = client.post(path + "candidates", json={**body, "relative_difficulty": "easier"}).json()
+    assert fallback["source_match"]["kind"] == "target_reference" and fallback["candidates"]
+    assert all(sum(q["coverage_by_tier"].values()) == q["suitable_student_count"] for q in fallback["candidates"])
+    assert all(q["core_count"] + q["buffer_count"] + q["extended_count"] == q["suitable_student_count"]
+               for q in fallback["candidates"])
+    # No keyword family is needed. One direct hit must leave other variants
+    # visible, and each candidate uses the selected roster's semester standing.
+    with pytest.MonkeyPatch.context() as patch:
+        source = diagnosis["students"][0]["weak_points"][0]["source_question_refs"][0]
+        patch.setitem(source, "assessment", {**source["assessment"], "part_difficulty": 7.,
+            "evidence_version_id": "frozen", "evidence_part_id": "part1",
+            "point_observations": [{"point_id": "geometry", "achieved": 0}]})
+        patch.setitem(diagnosis, "_exam_standing_tiers", {"A": "lower"})
+        patch.setitem(diagnosis, "_exam_source_metadata", {"1": {"Q900": {
+            "bank_question_id": 900, "evidence_version_id": "frozen", "evidence_part_id": "part1",
+            "frozen_step_keys": {"geometry": [BNU_PREREQ_NEAR]},
+            "direct_keys": [BNU_TARGET], "target_facets": by_id[300]["target_facets"],
+            "practice_observations_by_key": {BNU_TARGET: [{"part_id": "part1", "response_mode": "process_required",
+                "evidence_points": [{"evidence_point_id": "geometry", "target": "合成几何判定"}]}]}}}})
+        direct = {**by_id[300], "practice_observations_by_key": {BNU_TARGET: [
+            {"part_id": "part1", "response_mode": "exact_objective", "evidence_points": [
+                {"evidence_point_id": "different-id", "task_terms": [BNU_PREREQ_NEAR]}]}]}}
+        patch.setattr(module, "_source_snapshot", lambda **kw: ([by_id[301], direct], [], ""))
+        result = client.post(path + "candidates", json=body).json()
+        assert result["source_match"]["kind"] == "question" and result["source_match"]["difficulty"] == 7
+        assert [c["question_id"] for c in result["candidates"]] == [300, 301]
+        first, other = result["candidates"]
+        assert first["match_tier"] == 1 and other["match_tier"] in (2, 3)
+        assert first["coverage_by_tier"] == {"lower": 1}
+        assert not client.post(path + "candidates", json={**body, "relative_difficulty": "harder"}).json()["candidates"]
+    gaps = client.post(path + "candidates", json={**body, "shenzhen_only": True}).json()
+    assert not gaps["candidates"] and gaps["selection_summary"]["gap_breakdown"]["shenzhen"] > 0
+    assert gaps["selection_summary"]["gap_breakdown"]["beyond_progress"] > 0
+    assert client.post(path + "quick-draft", json={**scope, "rules": rules, "ordered_target_keys": []}).json()["question_ids"] == []
+    with pytest.MonkeyPatch.context() as patch:
+        calls = []
+        def candidates(**kwargs):
+            calls.append(kwargs)
+            return {"candidates": []}
+        patch.setattr(assembly, "compute_assistant_candidates", candidates)
+        generations = iter([1, 2])
+        patch.setattr(assembly, "commit_generation", lambda _: next(generations))
+        draft = client.post(path + "quick-draft", json={**scope, "rules": rules, "use_global_limit": True,
+            "chapter_id": "bnu24-math-g7-lower-c04", "sort": "priority", "ordered_target_keys": [BNU_TARGET]})
+        assert draft.status_code == 409
+        assert calls[0]["source_exam_item"] == (1, "Q900") and calls[0]["difficulty_max"] == rules["difficulty_max"]
+        assert calls[0]["chapter_id"] == "bnu24-math-g7-lower-c04"
+
+
+def _check_peer_comparisons():
+    from question_bank.services.assembly_peer import compare_exams
+
+    # All 25 historical scores tie. Retaining the boundary tie makes 15/25 exactly 60%.
+    roster = [str(i) for i in range(26)]
+    scores = {(1, str(i)): {s: (1, 2) for s in roster} for i in range(8)}
+    scores.update({(2, str(i)): {s: (int(s != "0"), 1) for s in roster} for i in range(8)})
+    answers = {s: int(s) > 10 for s in roster}
+    attempts = {(i, "a"): answers for i in (1, 2, 3, 4)}
+    for n in (7, 8, 11, 12):
+        attempts[2, str(n)] = {str(j): bool(j) for j in range(n + 1)}
+    dates = {4: "2026-03-04", 2: "2026-03-02", 3: "2026-03-02", 1: "2026-03-01"}
+    result = compare_exams(dates, scores, attempts)
+    assert not result[1, "a"].avoidable
+    assert result[2, "a"].selected({"0"}).avoidable == {"0"}
+    assert result[2, "a"] == result[3, "a"] and "0" not in result[4, "a"].avoidable
+    assert not result[2, "7"].low_confidence
+    for n in ("8", "11"):
+        assert result[2, n].low_confidence == {"0"} and not result[2, n].avoidable
+    assert result[2, "12"].avoidable == {"0"} and not result[2, "12"].low_confidence
+    assert not compare_exams(dates, {k: v for k, v in scores.items() if k[1] != "7"}, attempts)[2, "a"].avoidable
+    # Altering the current and all later scores cannot change either simultaneous exam.
+    assert compare_exams(dates, {k: v for k, v in scores.items() if k[0] == 1}, attempts)[2, "a"] == result[2, "a"]
+    # Keeping all four gives a .25 gap. The last three give a 1/6 gap.
+    history = {(n, str(i)): {s: (int(n > 2 or s != "0"), 1) for s in roster}
+               for n in range(1, 5) for i in range(8)}
+    recent = compare_exams({n: f"2026-04-{n:02d}" for n in range(1, 6)}, history, {(5, "a"): answers})
+    assert "0" in recent[5, "a"].avoidable
+
+
+def _check_assembly_optimizer(module):
+    from random import Random
+
+    from question_bank.recommendation.personalized import (
+        _candidate_training_keys,
+        paper_similarity_allowed,
+        paper_task_duplicates,
+    )
+    from question_bank.services.assembly_optimizer import (
+        Coverage,
+        _conflicts,
+        _prepare,
+        optimize_paper,
+    )
+
+    questions = {i: {"question_id": i, "stable_keys": [str(i)], "training_target_keys": [str(i)],
+                     "difficulty": float(i), "question_type": "填空题", "question_text": text}
+                 for i, text in enumerate(("求直角边", "比较根式", "分解因式", "计算体积", "求函数值"), 1)}
+    rules = {"question_count": 1, "max_written_questions": 1, "max_questions_per_skill": 1}
+    options = {1: Coverage(31, 1, 3, 15), 2: Coverage(15, 7, 3, 7), 3: Coverage(7, 7, 7, 7),
+               4: Coverage(15, 15, 1, 15), 5: Coverage(3, 0, 0, 3, 3)}
+
+    def choose(mode, pool=options):
+        return optimize_paper(pool, questions, [], rules, mode)[0][0]["question_id"]
+
+    assert choose("consolidate") == 2  # M-1 gains V, preserves H.
+    assert choose("consolidate", {1: options[1], 4: options[4]}) == 1
+    assert choose("consolidate", {1: options[1], 2: Coverage(15, 1, 3, 7, 0, 999)}) == 1
+    assert choose("reduce_loss") == 4 and choose("stretch") == 5
+    rules["question_count"] = 2
+    pool = {1: Coverage(7, 3, 1, 1), 2: Coverage(14, 6, 2, 6), 3: Coverage(3, 1, 0, 3)}
+    for quota in (1, 2):
+        rules["max_questions_per_skill"] = quota
+        rows, summary = optimize_paper(pool, questions, [], rules, "consolidate")
+        assert [r["marginal_count"] for r in rows] == [3, 1]
+        assert summary == {"covered_count": 4, "avoidable_loss_count": 3, "core_count": 3,
+                           "buffer_count": 1, "step_count": 2}
+        assert optimize_paper(pool, questions, [1], rules, "consolidate")[0] == rows[1:]
+    questions[2]["training_target_keys"] = questions[1]["training_target_keys"]
+    rules["max_questions_per_skill"] = 1
+    assert not optimize_paper({2: pool[2]}, questions, [1], rules, "consolidate")[0]
+    questions[3]["question_type"] = "解答题"
+    rules["max_written_questions"] = 0
+    assert not optimize_paper({3: pool[3]}, questions, [], rules, "consolidate")[0]
+
+    # A stronger equivalent cannot replace a backup when it conflicts with
+    # the only feasible partner. A truly dominated third option can go.
+    rules.update(max_written_questions=1)
+    questions[1]["practice_identity"] = questions[3]["practice_identity"] = "same"
+    questions[4]["training_target_keys"] = questions[1]["training_target_keys"]
+    variants = {1: Coverage(7, 1, 2, 7, 0, 10), 2: Coverage(7, 1, 2, 7, 0, 8),
+                3: Coverage(8, 8, 8, 8), 4: Coverage(1, 0, 0, 1)}
+    prepared = _prepare(variants, questions, [], rules, "consolidate")
+    assert set(prepared.ids) == {1, 2, 3}
+    rows, summary = optimize_paper(variants, questions, [], rules, "consolidate")
+    assert [a["question_id"] for a in rows] == [2, 3] and summary["covered_count"] == 4
+    assert not module.paper_rule_violations([2, 3], rules, _candidate_cache=questions)
+    rules["max_questions_per_skill"] = 2
+    relaxed = _prepare(variants, questions, [], rules, "consolidate")
+    assert {qid for i, qid in enumerate(relaxed.ids) if not relaxed.single_excluded & (1 << i)} == set(prepared.ids)
+    assert len(optimize_paper({1: variants[1], 2: variants[2]}, questions, [], rules, "consolidate")[0]) == 2
+
+    examples = list(questions.values()) + [
+        {**questions[2], "question_id": i, "question_text": f"求边长为{i}的正方形的面积"}
+        for i in (6, 7)]
+    examples.extend({**questions[i], "question_id": i + 8,
+                     "question_text": "合成重复试题的完整文字" * 4, "solution_observable": "合成完整解题过程" * 4}
+                    for i in (2, 5))
+    masks = _conflicts(examples, [_candidate_training_keys(q) for q in examples])
+    for i, left in enumerate(examples):
+        for j, right in enumerate(examples[:i]):
+            conflict = any(not paper_similarity_allowed(a, [b]) or paper_task_duplicates(a, [b])
+                           for a, b in ((left, right), (right, left)))
+            assert bool(masks[i] & (1 << j)) == bool(masks[j] & (1 << i)) == conflict
+
+    # The reference run exercises two roster words and the full 48-way pair neighbourhood.
+    rng = Random(41)
+    def draw(n):
+        return sum(1 << j for j in rng.sample(range(91), n))
+    bank, large = {}, {}
+    for i in range(450):
+        fit = draw(rng.randint(5, 32))
+        large[i] = Coverage(fit, fit & draw(30), fit & draw(20), fit & draw(80), 0, i)
+        bank[i] = {"question_id": i, "stable_keys": [str(i % 38)], "training_target_keys": [str(i % 38)],
+                   "question_text": "合成" + chr(0x5000 + i) * 15, "question_type": "解答题" if i % 3 == 0 else "选择题",
+                   "difficulty": 2 + i % 4}
+    rules.update(question_count=10, max_written_questions=2, max_questions_per_skill=1)
+    rows, summary = optimize_paper(large, bank, [], rules, "consolidate")
+    ids = [a["question_id"] for a in rows]
+    assert ids == [152, 272, 173, 281, 42, 70, 35, 259, 343, 359]
+    assert not module.paper_rule_violations(ids, rules, _candidate_cache=bank)
+    assert (summary["covered_count"], summary["avoidable_loss_count"], summary["step_count"],
+            sum(large[i].quality for i in ids)) == (90, 63, 71, 1986)
+    assert sum(a["marginal_count"] for a in rows) == 90
+
+
+def _check_class_draft_api(module, scope, rules, diagnosis):
+    from types import SimpleNamespace
+
+    from backend.api.routers import assembly
+    from backend.api.schemas.assembly import AssemblyQuickDraftRequest
+    from integration.diagnosis_profile_service import DiagnosisProfileService
+    from question_bank.services import assembly_ranking
+    from question_bank.services.assembly_peer import ItemLoss
+
+    q = {"key": "1:Q900", "session_id": 1, "question_id": "Q900", "class_rate": .6,
+         "bank_question_id": 900, "skill_keys": [BNU_TARGET]}
+    basis = SimpleNamespace(view=lambda _: {"exams": [{"session_id": 1, "questions": [q]}]},
+                            selected_losses=lambda _: {(1, "Q900"): ItemLoss(frozenset({"A"}), frozenset({"A"}))})
+    service = object.__new__(DiagnosisProfileService)
+    service.cache_identity = None
+    source = {"bank_question_id": 900, "evidence_version_id": "v1", "evidence_part_id": "part"}
+    old = {"_exam_source_metadata": {"1": {"Q900": source}}}
+    projected = {**source, "frozen_step_keys": {"point": ["sk_synthetic"]}}
+    service._tag_projections = lambda _: {1: SimpleNamespace(items=[
+        SimpleNamespace(item_ref="Q900", source_practice_metadata=projected)])}
+    recovered = service.with_assembly_draft_steps(old, {BNU_TARGET: [q]})
+    assert recovered["_exam_source_metadata"]["1"]["Q900"]["frozen_step_keys"] == projected["frozen_step_keys"]
+    projected["evidence_version_id"] = "v2"
+    assert service.with_assembly_draft_steps(old, {BNU_TARGET: [q]}) == old and "frozen_step_keys" not in source
+    service.build_assembly_profiles = lambda **_: diagnosis
+    service.published_mastery_for = lambda _: None
+    service.graded_activities = lambda _: []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(assembly, "_assembly_publication", lambda *args: None)
+        patch.setattr(assembly, "_exam_basis", lambda *args: basis)
+        def draft(**kwargs):
+            body = AssemblyQuickDraftRequest(**scope, rules=rules, **kwargs)
+            return assembly.quick_draft(body, service, None, module)
+        assert draft()["draft_limit"] == draft(mode="reduce_loss")["draft_limit"] == 5
+        assert draft(use_global_limit=True)["draft_limit"] == rules["difficulty_max"]
+        with pytest.MonkeyPatch.context() as batch:
+            read = assembly_ranking._read_connection
+            opens = []
+            def counted(path):
+                opens.append(path)
+                return read(path)
+            batch.setattr(assembly_ranking, "_read_connection", counted)
+            second = {**q, "key": "1:Q901", "question_id": "Q901", "bank_question_id": 901}
+            batch.setattr(basis, "view", lambda _: {"exams": [{"session_id": 1, "questions": [q, second]}]})
+            batch.setattr(basis, "selected_losses", lambda _: {
+                (1, name): ItemLoss(frozenset({"A"}), frozenset({"A"})) for name in ("Q900", "Q901")})
+            preview = draft(mode="stretch", coverage_only=True)
+            assert not opens
+            first = assembly._exam_view_with_counts(basis, ["甲"])["default_loss_counts"]
+            assert first == {BNU_TARGET: {"attempted_loss_student_count": 1, "avoidable_loss_count": 1}}
+            assert draft(mode="stretch")["target_metrics"] == preview["target_metrics"]
+            assert len(opens) == 1
+        ids = {300, 301}
+        combined = assembly_ranking.read_ranking_batch(module, scope["curriculum_volume_id"], ids | {200}, {900, 901})
+        for source_id in (900, 901):
+            separate, freq, checked = assembly_ranking.ranking_signals(
+                module, scope["curriculum_volume_id"], ids, source_id)
+            assert combined.similarities(ids, source_id) == separate
+            assert {i: combined.frequencies.get(i) for i in ids} == {i: freq.get(i) for i in ids}
+            assert combined.checked.intersection(ids) == checked.intersection(ids)
+        assert preview["draft_limit"] == rules["difficulty_max"] and not preview["additions"]
+        assert preview["target_metrics"][BNU_TARGET] == {
+            "attempted_loss_student_count": 1, "avoidable_loss_count": 1, "max_fit_count": 1}
+        result = draft(mode="stretch")
+        assert result["coverage"]["covered_count"] == result["coverage"]["avoidable_loss_count"] == 1
+        assert sum(a["marginal_count"] for a in result["additions"]) == 1
+        assert "student_id" not in str(result)
+        existing = draft(question_ids=result["question_ids"][:1], ordered_target_keys=[], mode="stretch")
+        assert not existing["additions"] and existing["coverage"]["covered_count"] == 1
+        assert draft()["draft_limit"] == 5
+        generations = iter([7, 8])
+        patch.setattr(assembly, "commit_generation", lambda _: next(generations))
+        with pytest.raises(assembly.ApiError) as conflict:
+            draft()
+        assert conflict.value.code == "assembly_source_changed"
+
+    # A request for just one pupil's class still uses the other class's scores.
+    roster = [{"id": i, "class_name": "甲" if i == 1 else "乙"} for i in range(1, 14)]
+    exams = [{"id": i, "created_at": f"2026-02-0{i}", "curriculum_volume_id": scope["curriculum_volume_id"]}
+             for i in (1, 2)]
+    rubric = {"questions": [{"question_id": f"Q{i}", "question_type": "choice", "max_score": 1}
+                            for i in range(8)]}
+    def synthetic_rows(*, student_ids, **_):
+        return [{"session_id": n, "student_id": s, "question_id": f"Q{i}",
+                 "score_awarded": int(n == 1 or s != 1), "teacher_final_max_score": 1}
+                for s in student_ids for n in (1, 2) for i in range(8)]
+    service.materialized_mastery = False
+    service.question_bank_db_path = module.db_path
+    service.db = SimpleNamespace(students=SimpleNamespace(list_students=lambda: roster),
+        sessions=SimpleNamespace(list_grading_sessions=lambda: exams),
+        results=SimpleNamespace(_load_session_rubric=lambda _: rubric, get_active_assessment_rows=synthetic_rows,
+            _load_rubric_maps_for_session=lambda *a, **kw: {"score": {}}, get_session_combined_scores=lambda _: {}))
+    single = service.assembly_exam_basis(class_ids=["甲"], volume_id=scope["curriculum_volume_id"],
+        prepared_causes=({}, {}), prepared_projections={n: SimpleNamespace(items=()) for n in (1, 2)})
+    view = single.view(["甲"])
+    assert view["student_count"] == 1 and view["exams"][0]["questions"][0]["avoidable_loss_count"] == 1
+    assert "student_id" not in str(view) and not single.view(["乙"])["exams"]
 
 
 def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct_module, tmp_path):
@@ -1610,15 +1988,22 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
     assert reused == json.loads(legacy_draft)
     with connect(direct_module.db_path) as conn:
         assert conn.execute("SELECT typeof(request_json) FROM personalized_recommendation_drafts WHERE draft_id=?", (legacy_id,)).fetchone()[0] == 'text'
-    from fastapi.testclient import TestClient
     from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
     from backend.api.app import create_app
     from backend.api.dependencies import (
-        get_assembly_workspace_service, get_personalized_recommendation_module,
-        get_question_bank_read_service, get_question_bank_write_service,
-        get_request_diagnosis_profile_service, get_request_personalized_recommendation_module,
+        get_assembly_workspace_service,
+        get_personalized_recommendation_module,
+        get_question_bank_read_service,
+        get_question_bank_write_service,
+        get_request_diagnosis_profile_service,
+        get_request_personalized_recommendation_module,
     )
-    from question_bank.services.assembly_workspace_service import AssemblyWorkspaceService
+    from question_bank.services.assembly_workspace_service import (
+        AssemblyWorkspaceService,
+    )
     from question_bank.services.question_read_service import QuestionBankReadService
     from question_bank.services.question_write_service import QuestionBankWriteService
     workspace = AssemblyWorkspaceService(direct_module.data_root)
@@ -1656,7 +2041,9 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
     # result must stay equal until graded evidence or links commit.
     from backend.repositories.db_manager import DBManager
     from integration.diagnosis_profile_service import DiagnosisProfileService
-    from question_bank.services.source_question_link_service import SourceQuestionLinkService
+    from question_bank.services.source_question_link_service import (
+        SourceQuestionLinkService,
+    )
     db_dir = tmp_path / "databases"
     db_dir.mkdir()
     grading_db_path = db_dir / "grading.db"
@@ -1709,3 +2096,32 @@ def test_fixed_class_assembly_preserves_all_members_order_and_idempotency(direct
     updated = diagnosis_service.assembly_recent_question_ids(direct_module, context, rules)
     assert first <= updated
     assert 901 in updated
+    # Missing cause analysis does not turn a zero on a graded objective
+    # question into a blank. A confirmed blank remains excluded.
+    rubric_path.write_text(json.dumps({"questions": [
+        {"question_id": "Q1", "question_type": "choice", "max_score": 10}
+    ]}), encoding="utf-8")
+    with grading_db._connect() as conn:
+        conn.execute("UPDATE grading_sessions SET curriculum_volume_id=? WHERE id=7", (config.curriculum_volume_id,))
+        conn.execute("UPDATE session_details SET score_awarded=0 WHERE result_id=7001")
+    basis_args = {"class_ids": ["合成班"], "volume_id": config.curriculum_volume_id,
+                  "prepared_projections": {7: SimpleNamespace(items=())}}
+    def attempted(availability, causes):
+        view = diagnosis_service.assembly_exam_basis(**basis_args, prepared_causes=(availability, causes)).view(["合成班"])
+        return view["exams"][0]["questions"][0]["attempted_loss_student_count"]
+    assert attempted({}, {}) == 1
+    assert attempted({(7, "Q1"): {"status": "current"}}, {(7, 12, "Q1"): [{"category": "未作答"}]}) == 0
+
+    # One exam attendee still blocks the original for twenty pupils. One
+    # practice attendee does not, but two (exactly ten percent) do.
+    ids = tuple(map(str, range(20)))
+    activities = [{"session_id": 7, "student_id": "12", "occurred_at": "2026-04-05"}]
+    recent, _ = direct_module.assembly_recent(ids, graded_activities=activities)
+    assert 900 in recent["12"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(direct_module, "_recent_question_ids", lambda owners, **kw: {
+            sid: ({300, 301} if sid == "1" else {301} if sid == "2" else set()) for sid in owners})
+        recent, counts = direct_module.assembly_recent(ids)
+        assert counts[300] == 1 and recent["1"] == {301}
+        assert direct_module.assembly_recent(ids[:10])[0]["1"] == {300, 301}
+        assert not any(direct_module.assembly_recent(ids[3:])[0].values())

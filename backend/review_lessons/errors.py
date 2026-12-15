@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from hashlib import sha256
 
+from backend.step_annotations import ISSUE_STATES, step_note
 from backend.error_patterns import is_blank_answer, normalize_option_answer, normalize_wrong_answer
 from backend.reporting.analysis_report_exporter import _report_inline_math
 
@@ -176,9 +177,10 @@ def attach_classroom_evidence(item, *, page, records, diagnosis, label_of, prefe
         marks = []
         for step_id, e in evidence[sid].items():
             index, _ = by_step[step_id]
-            brief = str(e.get("brief") or e.get("reason") or "").strip()
-            if brief or e.get("box"):
-                marks.append(dict(step=index, box=e.get("box"), brief=brief))
+            if e.get("state") not in ISSUE_STATES:
+                continue
+            marks.append(dict(step=index, box=e.get("box"), brief=step_note(e),
+                              tone="warning" if e["state"] == "uncertain" else "danger"))
         sample = dict(key=record["key"], label=label_of(sid), score=record["score"], max=record["max"],
                       answer_html=_report_inline_math(answer), marks=marks, alternative=alternative)
         score_key = (not record["teacher"], -record["score"])

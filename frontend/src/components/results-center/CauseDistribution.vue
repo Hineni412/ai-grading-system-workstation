@@ -6,7 +6,7 @@ import AppButton from '../design-system/AppButton.vue'
 import { subQuestionOf } from './results-overview'
 
 const props = defineProps<{ theme: CauseTheme }>()
-const emit = defineEmits<{ inspect: [questionId?: string] }>()
+const emit = defineEmits<{ inspect: [questionId?: string]; question: [id: string] }>()
 const icons = new Map([
   ['概念理解', Lightbulb], ['计算与化简', Calculator], ['审题与条件', ScanText],
   ['方法与思路', Network], ['过程与依据', ListChecks], ['书写与规范', PenLine],
@@ -66,6 +66,9 @@ function questionLabel(id: string, full = false) {
         </button>
       </div>
       <p v-else>暂无题目分布</p>
+      <AppButton v-if="single" size="small" variant="ghost" @click="emit('question', single.question_id)">
+        去试题诊断看这题
+      </AppButton>
     </div>
     <AppButton variant="primary" block @click="emit('inspect')">
       {{ theme.manifestations.length ? `查看 ${theme.manifestations.length} 处失分表现` : '查看涉及学生' }}

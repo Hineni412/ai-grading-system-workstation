@@ -59,12 +59,16 @@ def earlier_sessions(repositories: Any, session_id: int) -> list[dict[str, Any]]
         key=lambda r: (str(r.get("created_at") or ""), int(r["id"])))
 
 
-def student_profile(db, reports_dir, session_ids, student_id, *, data_root=None):
+def student_profile(db, reports_dir, session_ids, student_id, *, data_root=None, inspector=False):
     """按所选考试、同班、同题、同机制去重。只返回当前学生自己的证据定位。"""
     selected = set(session_ids)
     exams = sorted((r for r in _sessions_table(db) if r["id"] in selected and not r["is_deleted"]),
                    key=lambda r: (r["created_at"], r["id"]))
     sessions = {r["id"]: r["session_name"] for r in exams}
+    if inspector:
+        from backend.student_insights import inspector_profile
+
+        return inspector_profile(db, reports_dir, sessions, student_id, data_root)
     results = load_exams(db, reports_dir, sessions, {student_id}, data_root=data_root)
     personal = results[student_id]
     by_id = {exam.session_id: exam for exam in personal}

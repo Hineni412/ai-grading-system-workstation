@@ -1285,11 +1285,10 @@ async function editItem(
               <AppButton variant="ghost" :disabled="discardingDraft" @click="confirmDiscard = false">取消</AppButton>
             </template>
           </template>
+          <FeedbackBanner v-if="actionMessage" role="status" tone="info" :description="actionMessage" />
           <AppButton variant="primary" :disabled="!eligiblePaperCount || Boolean(paperBusy) || discardingDraft"
             @click="viewStep = 'print'">{{ isHandout ? '去导出讲义' : hasPrintablePapers ? '查看打印试卷' : '审核完成，去出卷' }}</AppButton>
         </header>
-
-        <FeedbackBanner v-if="actionMessage" role="status" tone="info" :description="actionMessage" />
         <template v-if="selectedDraftStudent">
           <div class="review-overview">
             <div class="review-summary">

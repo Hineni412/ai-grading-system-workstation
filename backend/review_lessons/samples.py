@@ -62,5 +62,6 @@ def sample_marks(marks, layout, text):
         boxes = [rect for segment in layout if (rect := _in_segment(mark.get("box"), segment))]
         brief = text(mark.get("brief"), student=True)[:96]
         if brief or boxes:
-            output.append(dict(step=mark["step"], brief=brief, boxes=boxes))
+            output.append(dict(step=mark["step"], brief=brief, boxes=boxes,
+                               tone="warning" if mark.get("tone") == "warning" else "danger"))
     return output

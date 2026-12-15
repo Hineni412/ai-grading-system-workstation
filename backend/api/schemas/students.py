@@ -202,6 +202,7 @@ class KeyStepRepeat(BaseModel):
     mets: int = Field(ge=0)
     carried: int = Field(ge=0)
     blank: int = Field(ge=0)
+    uncertain: int = Field(default=0, ge=0)
     items: list[KeyStepRepeatItem]
 
 
@@ -228,6 +229,8 @@ class StuckChains(BaseModel):
 
 class StudentKeyStepRepeatsResponse(BaseModel):
     student: StudentResponse
+    completed: dict[str, list[KeyStepRepeatItem]] = Field(default_factory=dict)
     repeated: list[KeyStepRepeat]
     singles: list[KeyStepRepeat]
     chains: StuckChains
+    trace: dict = Field(default_factory=dict)

@@ -124,6 +124,10 @@ class AssemblyAssistantRequest(_AssemblyModel):
     teaching_progress_chapter_id: str = Field(default="", max_length=100)
     target_keys: list[str] | None = Field(default=None, max_length=100)
     source_exam_item: AssemblyExamItemRef | None = None
+    relative_difficulty: Literal["", "easier", "similar", "harder"] = ""
+    single_only: bool = False
+    shenzhen_only: bool = False
+    entrance_only: bool = False
     question_type: Literal["", "选择题", "多选题", "填空题", "解答题"] = ""
     difficulty_min: float = Field(default=1, ge=1, le=10)
     difficulty_max: float = Field(default=8, ge=1, le=10)
@@ -154,11 +158,22 @@ AssemblyScorePercent = Annotated[int, Field(ge=0, le=100)]
 
 
 class AssemblyQuickDraftRequest(AssemblyAssistantRequest):
+    mode: Literal["consolidate", "reduce_loss", "stretch"] = "consolidate"
+    use_global_limit: bool = False
+    coverage_only: bool = False
+    roster_class_ids: list[str] = Field(default_factory=list, max_length=100)
+
     question_ids: list[int] = Field(default_factory=list, max_length=500)
     rules: RecommendationRulesRequest
     threshold: Literal[60, 70, 80, 100] = 70
     score_rate_range: tuple[AssemblyScorePercent, AssemblyScorePercent] | None = None
-    sort: Literal["loss", "exam", "chapter", "attempted_loss"] = "loss"
+    sort: Literal["loss", "exam", "chapter", "attempted_loss", "weak", "rate", "priority"] = "loss"
+    ordered_target_keys: list[str] | None = Field(default=None, max_length=2000)
+
+    @property
+    def draft_limit(self) -> int:
+        limit = self.rules.difficulty_max
+        return limit if self.use_global_limit or self.mode == "stretch" else min(5, limit)
 
     @model_validator(mode="after")
     def validate_score_rate_range(self):
@@ -188,6 +203,11 @@ class AssemblyAddabilityResponse(_AssemblyModel):
 
 
 class AssemblyWeakness(_AssemblyModel):
+    priority_weak: int | None = None
+    priority_unsteady: int | None = None
+    reference_difficulty: float | None = None
+    exam_session_count: int | None = None
+    mean_mastery: float | None = None
     target_kind: Literal["skill", "type", "knowledge", "mixed"] = "skill"
     knowledge_key: str
     knowledge_point: str
@@ -212,6 +232,9 @@ class AssemblyAssistantCandidate(_AssemblyModel):
     difficulty: float | None = Field(default=None, ge=1, le=10)
     difficulty_band: Literal["suitable", "lower", "higher", "unknown"] = "unknown"
     suitable_student_count: int = 0
+    core_count: int = 0
+    buffer_count: int = 0
+    extended_count: int = 0
     remediation_student_count: int = 0
     consolidation_student_count: int = 0
     new_practice_student_count: int = 0
@@ -220,6 +243,15 @@ class AssemblyAssistantCandidate(_AssemblyModel):
     similar_question_ids: list[int] = Field(default_factory=list)
     direct_target_keys: list[str] = Field(default_factory=list)
     task_labels: list[str] = Field(default_factory=list)
+    match_tier: Literal[1, 2, 3] | None = None
+    match_reason: str = ""
+    recent_student_count: int = 0
+    coverage_by_tier: dict[str, int] = Field(default_factory=dict)
+    differentiated: bool = False
+    shenzhen: bool = False
+    entrance: bool = False
+    teacher_checked: bool = False
+    exam_frequency: float | None = None
 
 
 class AssemblySelectionSummary(_AssemblyModel):
@@ -229,6 +261,7 @@ class AssemblySelectionSummary(_AssemblyModel):
     form_and_level_count: int = Field(ge=0)
     similar_folded_count: int = Field(ge=0)
     preferred_count: int = Field(ge=0)
+    gap_breakdown: dict[str, int] = Field(default_factory=dict)
 
 
 class AssemblySourceMatch(AssemblyExamItemRef):
@@ -247,6 +280,7 @@ class AssemblyAssistantResponse(_AssemblyModel):
     selected_target_keys: list[str]
     candidate_total: int
     candidates: list[AssemblyAssistantCandidate]
+    variants: list[AssemblyAssistantCandidate] = Field(default_factory=list)
     target_kind: Literal["skill", "type", "knowledge", "mixed"] = "skill"
     selection_summary: AssemblySelectionSummary
     source_match: AssemblySourceMatch | None = None

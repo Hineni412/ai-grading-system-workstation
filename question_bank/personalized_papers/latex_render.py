@@ -26,10 +26,7 @@ from typing import Any
 
 from question_bank.personalized_papers.rendering import PaperRenderError, training_answer_lines
 from question_bank.services.calculation_layout import calculation_word_layout
-from question_bank.services.rich_content_service import (
-    strip_leading_question_number,
-    strip_question_source_score_blocks,
-)
+from question_bank.services.stem_printing import clean_stem_blocks
 
 EMU_PER_MM = 36000
 _IMAGE_BLOCK_MAX_WIDTH_MM = 90.0
@@ -729,8 +726,6 @@ def _question_blocks_latex(
             inline_max_height_mm=inline_max_height_mm,
         )
         if not numbered and text.strip():
-            # 去掉题干自带的原卷题号，统一用本卷连续编号。
-            text = _LEADING_NUMBER.sub("", text, count=1)
             text = f"\\textbf{{{number}.}} {text}"
             numbered = True
         text_cache[cache_key] = text
@@ -973,12 +968,8 @@ def render_training_tex(
         lines = training_answer_lines(item, question_type, question_text)
         if lines:
             lines = max(3, lines - answer_line_reduction)
-        question_number = str(context.get("question_number") or "")
         content = _question_blocks_latex(
-            strip_question_source_score_blocks(
-                strip_leading_question_number(blocks, question_number),
-                question_number=question_number,
-            ),
+            clean_stem_blocks(blocks),
             data_root=data_root,
             number=index,
             answer_lines=lines,

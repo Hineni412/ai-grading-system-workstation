@@ -293,16 +293,19 @@ export function useScanPreflight(sessionId: Ref<number>) {
       if (!cardRows.length) continue
       items.push({
         type: 'subheader',
-        key: `conflict:${card.studentId}`,
-        text: `${card.studentLabel} · ${card.targets.length} 份`,
+        key: `conflict:${card.studentId}:${cardRows[0]!.key}`,
+        text: `优先核对 · ${card.studentLabel} · ${cardRows.length} 份`,
       })
       for (const row of cardRows) {
         items.push({ type: 'row', key: row.key, row })
         emitted.add(row.key)
       }
     }
-    for (const row of rows) {
-      if (!emitted.has(row.key)) items.push({ type: 'row', key: row.key, row })
+    const remaining = rows.filter(row => !emitted.has(row.key))
+    if (remaining.length) {
+      const label = store.matchReady ? '可稍后处理' : '待核对'
+      items.push({ type: 'subheader', key: 'unmatched', text: `${label} · ${remaining.length} 份` })
+      for (const row of remaining) items.push({ type: 'row', key: row.key, row })
     }
     return items
   })
@@ -381,14 +384,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     ) ?? null
     return card && target ? { card, target } : null
   })
-  const otherConflictTargets = computed(() => {
-    const conflict = selectedConflict.value
-    const row = selectedRow.value
-    if (!conflict || !row) return []
-    return conflict.card.targets.filter(
-      (target) => `${target.targetType}:${target.targetId}` !== row.key,
-    )
-  })
   function rowDisplayName(row: ReviewRow): string {
     if (typeof row.item.assignment_paper_id === 'number') return `答卷 #${row.item.assignment_paper_id}`
     const decision = decisionMap.value.get(row.key)
@@ -429,6 +424,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     return items?.find((item) => String(item.id ?? '') === targetId)
   }
 
+  // 一份答卷也可能同时有重名或班级疑点。先把同一学生的多份卷放在一起。
   const conflictCards = computed(() => reviewMatchConflicts.value.map((conflict) => {
     const student = store.students.find((item) => item.id === conflict.student_id)
     const targets: ConflictTarget[] = conflict.targets.map((target) => {
@@ -454,9 +450,10 @@ export function useScanPreflight(sessionId: Ref<number>) {
         ? [student.name, student.student_code, formatClassName(student.class_name)].filter(Boolean).join(' · ')
         : `学生 ${conflict.student_id}`,
       message: conflict.message,
+      persisted: matchConflicts.value.includes(conflict),
       targets,
     }
-  }))
+  }).sort((a, b) => b.targets.length - a.targets.length))
 
   watch(() => selectedRow.value?.key, () => {
     detailSide.value = 'front'
@@ -825,7 +822,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     selectedRowId,
     nextNonEmptyFilter,
     selectedConflict,
-    otherConflictTargets,
     conflictCards,
     rowSuggestions,
     selectedMatches,

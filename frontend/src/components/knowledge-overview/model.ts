@@ -142,12 +142,19 @@ export function focusScore(node: TrainingOverviewNode, byTarget?: PriorityCounts
   if (!node.evidence_student_count) return 0
   const focus = priorityFocusCounts(node, byTarget)
   const weightedCount = focus ? focus.weak + .45 * focus.unsteady : node.distribution.weak
-  const difficulty = referenceDifficulty(node)
+  return discussionPriority(weightedCount, node.evidence_student_count, referenceDifficulty(node),
+    nodeMastery(node), examSessionCount(node))
+}
+
+export function discussionPriority(
+  weightedCount: number, evidence: number, difficulty: number, mastery: number | null, sessions: number,
+): number {
+  if (!evidence) return 0
   const expected = Math.min(.85, Math.max(.45, .85 - .12 * (difficulty - 3)))
-  const underperformance = Math.max(0, expected - (nodeMastery(node) ?? expected))
-  const frequency = .65 + .35 * Math.min(examSessionCount(node), 4) / 2
+  const underperformance = Math.max(0, expected - (mastery ?? expected))
+  const frequency = .65 + .35 * Math.min(sessions, 4) / 2
   const difficultyWeight = Math.max(.35, 1 - .45 * Math.max(0, difficulty - 4.6))
-  return weightedCount / node.evidence_student_count * (1 + 2 * underperformance) * frequency * difficultyWeight
+  return weightedCount / evidence * (1 + 2 * underperformance) * frequency * difficultyWeight
 }
 
 export function compareFocusNodes(left: TrainingOverviewNode, right: TrainingOverviewNode, byTarget?: PriorityCountsByTarget): number {

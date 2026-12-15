@@ -40,6 +40,7 @@ from question_bank.services.asset_path_service import (
 )
 from question_bank.services.file_cache import batch_file_reads, cached_file_bytes, file_is_file
 from question_bank.services.question_write_service import QuestionBankWriteService
+from question_bank.services.stem_printing import clean_stem_text
 from question_bank.services.rich_content_service import (
     RichContentReadError,
     load_question_rich_content,
@@ -991,10 +992,16 @@ class QuestionAnalysisInputLoader:
             # This flag is the question-side requirement. Answer illustrations
             # keep their original role and cannot satisfy a missing stem image.
             has_images = bool(row["has_images"]) or bool(question_paths)
+            # Analysis must still see the original marks. Never restore an
+            # outdated source after the teacher has changed the bank stem.
+            question_text = str(row["question_text"] or "")
+            original = rich.get("source_question_text")
+            if isinstance(original, str) and clean_stem_text(original) == question_text:
+                question_text = original
             return QuestionAnalysisInput(
                 question_id=question_id,
                 tagging_context=TaggingContext(
-                    question_text=str(row["question_text"] or ""),
+                    question_text=question_text,
                     answer_text=str(row["answer_text"] or ""),
                     question_number=str(
                         row["question_number"] or ""

@@ -512,6 +512,8 @@ def _grouping_module(body: TrainingDiagnosisRequest) -> Callable[[], Personalize
 
 def _page_request_key(kind, scope_dump, exam_scope_dump, grouping=None, **request):
     from integration.diagnosis_profile_service import _normalized_profile_scope
+    if kind == "key-step-type-stats":
+        request["evidence_version"] = 4
     request["grouping"] = grouping.model_dump() if grouping else None
     return json.dumps([kind, _normalized_profile_scope(scope_dump, exam_scope_dump),
                        exam_scope_dump, request],
@@ -878,8 +880,11 @@ def _key_step_type_stats(evidence, volume_id=None):
         str(student_id): int(count)
         for student_id, count in (evidence.get("stuck_counts") or {}).items()
         if str(student_id) in student_ids}
+    from backend.step_trace import trace
+    traces = {sid: items for sid, items in evidence.get("traces", {}).items() if sid in student_ids}
     return TrainingKeyStepTypeStatsResponse(
-        types=result, chains=chains, student_stuck_counts=stuck_counts)
+        types=result, chains=chains, student_stuck_counts=stuck_counts,
+        trace=trace(traces, student_names))
 
 
 def _published_key_step_type_stats(service, scope, exam_scope):
@@ -1558,17 +1563,12 @@ def _project_snapshot_blocks(paper_instance_id: str, item_order: int,
     from question_bank.services.preview_html import block_preview_html
     from question_bank.services.question_read_service import (
         _question_asset_paths, _strip_image_markers, _structured_rich_text)
-    from question_bank.services.rich_content_service import (
-        strip_leading_question_number,
-        strip_question_source_score_blocks,
-    )
+    from question_bank.services.rich_content_service import strip_leading_question_number
+    from question_bank.services.stem_printing import clean_stem_blocks
     prefix = f"/api/training/paper-instances/{paper_instance_id}/items/{item_order}/assets"
     if question:
-        blocks = strip_question_source_score_blocks(
-            [{**block, "xml": block.get("xml") or ""} for block in blocks],
-            question_number=question_number,
-        )
-    if question_number:
+        blocks = clean_stem_blocks(blocks)
+    elif question_number:
         blocks = strip_leading_question_number(blocks, question_number)
     projected = []
     for position, block in enumerate(blocks):
@@ -2725,9 +2725,9 @@ def _raise_assessment_api_error(exc: Exception) -> NoReturn:
 
 
 def _public_training_mapping(value: dict[str, object], *, reject_nonfinite=False) -> dict[str, object]:
-    from question_bank.services.rich_content_service import strip_question_source_score
+    from question_bank.services.stem_printing import clean_stem_text
 
-    score_texts: dict[tuple[str, str], str] = {}
+    stems: dict[str, str] = {}
     subtrees: dict[int, Any] = {}
     isfinite = math.isfinite
     scalar_types = (int, float, bool)
@@ -2746,10 +2746,9 @@ def _public_training_mapping(value: dict[str, object], *, reject_nonfinite=False
             for key, child in item.items():
                 name = str(key)
                 if name == "question_text" and isinstance(child, str):
-                    score_key = (str(item.get("question_number") or ""), child)
-                    if score_key not in score_texts:
-                        score_texts[score_key] = strip_question_source_score(child, question_number=score_key[0])
-                    child = score_texts[score_key]
+                    if child not in stems:
+                        stems[child] = clean_stem_text(child)
+                    child = stems[child]
                 if child is None or type(child) in scalar_types:
                     if reject_nonfinite and type(child) is float and not isfinite(child):
                         raise ValueError('non-finite diagnosis number')

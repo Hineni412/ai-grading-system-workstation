@@ -459,19 +459,25 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       ) } : row
     })
   })
-  const effectiveTotalScore = computed(() => {
+  const effectiveQuestionScores = computed(() => {
     const questions = new Map<string, ConfigEditorRow[]>()
     for (const row of effectiveEditorRows.value) questions.set(row.question_id, [...(questions.get(row.question_id) ?? []), row])
-    const maxima = [...questions.entries()].map(([questionId, rows]) => {
+    const scores = new Map<string, number | null>()
+    for (const [questionId, rows] of questions) {
       const command = editorCommands.value.find(item => item.kind === 'replace_question_structure'
         && item.question_id === questionId)
       if (command?.kind === 'replace_question_structure') {
-        return command.parts.reduce((total, part) => total
-          + part.steps.reduce((subtotal, step) => subtotal + step.score, 0), 0)
+        scores.set(questionId, command.parts.reduce((total, part) => total
+          + part.steps.reduce((subtotal, step) => subtotal + step.score, 0), 0))
+      } else {
+        scores.set(questionId, rows.some(row => row.score === null)
+          ? rows[0]?.question_max_score ?? null : rows.reduce((sum, row) => sum + (row.score ?? 0), 0))
       }
-      return rows.some(row => row.score === null)
-        ? rows[0]?.question_max_score ?? null : rows.reduce((sum, row) => sum + (row.score ?? 0), 0)
-    })
+    }
+    return scores
+  })
+  const effectiveTotalScore = computed(() => {
+    const maxima = [...effectiveQuestionScores.value.values()]
     return maxima.some(value => value === null) ? null : maxima.reduce<number>((sum, value) => sum + (value ?? 0), 0)
   })
   function canGenerateQuestions(targets?: readonly string[]): boolean {
@@ -1562,7 +1568,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     sourceDuplicates, duplicatesUnavailable, loadSourceDuplicates,
     saveStatus, saveFailureReason, bankSaved, reconciledSave, mappingStatus, evidenceReceiptMissing, savedStructureQuestionIds,
     hasDirtyEditor, hasPendingSubmission, hasPendingEditorSave,
-    effectiveEditorRows, effectiveTotalScore,
+    effectiveEditorRows, effectiveQuestionScores, effectiveTotalScore,
     canGenerate, canGenerateQuestions, hydrateSafeIndex, persistSafeIndex, clearWorkspace,
     selectSession, selectSource, discardEditorDraft, setSource, acceptUploadedSource, acceptScanRevision,
     updateDecisions, updateAssetDecisions, loadSource,

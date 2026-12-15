@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import { decodeOverviewFindings } from './overview-findings'
 import { JOB_STATUSES, type JobStatus } from './jobs'
 import { isSessionSummary, type SessionSummary } from './sessions'
 import {
@@ -42,6 +43,28 @@ export interface JobSummary {
 export interface WorkbenchReviewSummary {
   question_count: number
   item_count: number
+}
+
+export interface TrainingCheck {
+  student_id: number
+  skill: string
+  met: boolean
+  date: string
+}
+
+export function fetchWorkbenchFindings(id: number, follow: boolean, signal: AbortSignal) {
+  const suffix = follow ? '?follow_up=true' : ''
+  return apiClient.request('/api/sessions/' + requireSessionId(id) + '/workbench-findings' + suffix, {
+    signal,
+    decode(value) {
+      if (!isRecord(value) || !Array.isArray(value.follow_up)
+        || !value.follow_up.every(v => isRecord(v) && isPositiveInteger(v.student_id)
+          && typeof v.skill === 'string' && typeof v.met === 'boolean' && typeof v.date === 'string')) {
+        throw new Error('无法读取讲评跟进记录')
+      }
+      return { ...decodeOverviewFindings(value), follow: value.follow_up as TrainingCheck[] }
+    },
+  })
 }
 
 export interface RecentSessionSummary {

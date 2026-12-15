@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { preferredScrollBehavior, vSelectInput } from '../../lib/utils'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { vSelectInput } from '../../lib/utils'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import StudentSearchInput from '../students/StudentSearchInput.vue'
@@ -25,6 +25,7 @@ import {
 } from './class-analysis-cache'
 import { comparisonResultsRevision, loadComparisonResults } from './comparison-results-cache'
 import OverviewFindings from './OverviewFindings.vue'
+import type { CauseLink } from './results-navigation'
 import type { FindingsQuestion } from './overview-findings'
 import {
   OVERVIEW_BANDS,
@@ -69,6 +70,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'open-student': [studentId: number, itemKey?: string, event?: MouseEvent]
   'open-question': [questionId: string, className: string | null]
+  'open-cause': [link: CauseLink]
   'open-review': [scope: 'teacher_pending' | 'all']
   'update:scope': [scope: string | null]
 }>()
@@ -822,15 +824,6 @@ const isImportSession = computed(() => sessionStore.currentSession?.kind === 'zh
 const rateList = ref<HTMLOListElement | null>(null)
 const rateDisclosure = ref<HTMLElement | null>(null)
 const ratesExpanded = ref(true)
-async function locateRate(qid: string): Promise<void> {
-  ratesExpanded.value = true
-  await nextTick()
-  await Promise.allSettled(rateDisclosure.value?.getAnimations().map(animation => animation.finished) ?? [])
-  if (!ratesExpanded.value) return
-  const row = rateList.value?.querySelector<HTMLElement>(`[data-question-id="${CSS.escape(qid)}"]`)
-  row?.focus({ preventScroll: true })
-  row?.scrollIntoView({ block: 'center', behavior: preferredScrollBehavior() })
-}
 </script>
 
 <template>
@@ -1205,10 +1198,11 @@ async function locateRate(qid: string): Promise<void> {
     </div>
 
     <OverviewFindings
-      :key="JSON.stringify([sessionId, scope, revision])"
+      :key="JSON.stringify([sessionId, revision])"
+      :import-session="isImportSession"
       :session-id="sessionId" :scope="scope" :revision="revision"
       :rows="questionsInOrder" :students="studentsInScope" :session-name="results.session_name"
-      @locate="locateRate"
+      @open-cause="emit('open-cause', $event)"
       @diagnose="openQuestion"
     />
 

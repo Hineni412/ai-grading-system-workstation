@@ -527,22 +527,24 @@ function downloadFailures(job: JobResponse): void {
               </div>
             </details>
           </template>
-          <FeedbackBanner v-if="job.payload.recover_of_job_id" tone="info">
-            本地恢复：本次补写结果 {{ safeCount(job.result, 'recovered_count') }} 道，
-            仍无法恢复 {{ Array.isArray(job.result.failed_question_ids) ? job.result.failed_question_ids.length : 0 }} 道；模型请求 0 次。关联是否齐全另见待处理清单。
-          </FeedbackBanner>
-          <FeedbackBanner v-else-if="job.job_type !== 'question_import' && job.result.outcome === 'partial'" tone="warning">
-            部分完成：成功
-            {{ safeCount(job.result, 'tagged_count') || safeCount(job.result, 'question_count') }}，
-            跳过 {{ safeCount(job.result, 'skipped_complete_count') }}，
-            失败 {{ safeCount(job.result, 'failed_count') }}。
-          </FeedbackBanner>
-          <FeedbackBanner v-if="safeCount(job.result, 'criteria_needs_review_count') > 0" tone="warning">
-            待审核判定点 {{ safeCount(job.result, 'criteria_needs_review_count') }} 道；
-            审核通过前不会显示为成功。
-          </FeedbackBanner>
-          <FeedbackBanner v-if="job.job_type === 'question_import' && job.result.restore_required === true" tone="warning" description="这是旧版删除流程留下的任务记录。无需恢复旧试卷；重新上传时会按当前流程全新入库。" />
-          <FeedbackBanner v-if="job.error && !(job.job_type === 'question_import' && job.error === 'question import request is unavailable')" tone="error" :description="job.error" />
+          <div class="app-notice-group">
+            <FeedbackBanner v-if="job.payload.recover_of_job_id" tone="info">
+              本地恢复：本次补写结果 {{ safeCount(job.result, 'recovered_count') }} 道，
+              仍无法恢复 {{ Array.isArray(job.result.failed_question_ids) ? job.result.failed_question_ids.length : 0 }} 道；模型请求 0 次。关联是否齐全另见待处理清单。
+            </FeedbackBanner>
+            <FeedbackBanner v-else-if="job.job_type !== 'question_import' && job.result.outcome === 'partial'" tone="warning">
+              部分完成：成功
+              {{ safeCount(job.result, 'tagged_count') || safeCount(job.result, 'question_count') }}，
+              跳过 {{ safeCount(job.result, 'skipped_complete_count') }}，
+              失败 {{ safeCount(job.result, 'failed_count') }}。
+            </FeedbackBanner>
+            <FeedbackBanner v-if="safeCount(job.result, 'criteria_needs_review_count') > 0" tone="warning">
+              待审核判定点 {{ safeCount(job.result, 'criteria_needs_review_count') }} 道；
+              审核通过前不会显示为成功。
+            </FeedbackBanner>
+            <FeedbackBanner v-if="job.job_type === 'question_import' && job.result.restore_required === true" tone="warning" description="这是旧版删除流程留下的任务记录。无需恢复旧试卷；重新上传时会按当前流程全新入库。" />
+            <FeedbackBanner v-if="job.error && !(job.job_type === 'question_import' && job.error === 'question import request is unavailable')" tone="error" :description="job.error" />
+          </div>
           <details v-if="job.payload.recover_of_job_id && questionJobFailures(job.result).length">
             <summary>尚未恢复的原因</summary>
             <ul><li v-for="failure in questionJobFailures(job.result)" :key="failure.question_id">

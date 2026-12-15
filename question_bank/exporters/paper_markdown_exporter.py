@@ -8,6 +8,7 @@ from pathlib import Path
 from question_bank.services.assembly_basket_state import SectionSpec
 from question_bank.services.calculation_layout import calculation_text_lines
 from question_bank.services.question_read_service import QuestionBankReadService
+from question_bank.services.stem_printing import clean_stem_text
 
 _IMAGE_MARKER = re.compile(
     r"\[\[IMAGE:(?P<path>[^\]|]+?)(?:\|[^\]]*)?\]\]"
@@ -147,7 +148,7 @@ def _question_lines(number: int, question: dict) -> list[str]:
         for value in (question.get("image_paths") or [])
         if str(value).strip()
     ]
-    text = _clean_text(raw_text) or "题干缺失"
+    text = _clean_text(clean_stem_text(raw_text)) or "题干缺失"
     calculation = calculation_text_lines(text) if not (marker_paths or image_paths) else None
     if calculation:
         lines = [f"**{number}.**", "", *(f"{line}  " for line in calculation), ""]

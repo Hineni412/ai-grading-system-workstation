@@ -20,6 +20,7 @@ const props = defineProps<{
   visible: boolean
 }>()
 const emit = defineEmits<{
+  inspect: [key: string]
   chapter: [chapter: Chapter]
   select: [section: Section, skill?: Skill]
   cell: [subset: ExamSubset]
@@ -190,18 +191,20 @@ watchPostEffect(() => {
         <span v-else>期中 / 期末题数</span>
       </div>
       <div v-if="shown.length" ref="list" class="ce-ranks">
-        <button v-for="z in shown" :key="z.key" type="button" class="ce-rank ce-row"
+        <div v-for="z in shown" :key="z.key" class="ce-rank ce-row"
           :class="{selected:z.row.key===skill?.key && z.sections.includes(section!), flagged:z.flagged}"
-          :title="examTargetName(z.row) + (z.sections.length>1?' · 跨节去重，定位到覆盖卷组最多的小节':'')"
-          @click="emit('select',z.section,z.row)">
-          <span class="ce-select"><b>{{ z.sections.map(sectionNumber).join('/') }}</b>{{ examTargetName(z.row) }}</span>
+          :title="examTargetName(z.row) + (z.sections.length>1?' · 跨节去重，定位到覆盖卷组最多的小节':'')">
+          <button type="button" class="ce-select" @click="emit('select',z.section,z.row)">
+            <b>{{ z.sections.map(sectionNumber).join('/') }}</b>{{ examTargetName(z.row) }}
+          </button>
           <span>{{ z.total }}</span><span>{{ z.groups ?? '—' }}</span>
           <span v-if="!hasEvidence"><b class="midterm">{{ stageTotal(z,'midterm') }}</b> / <b class="final">{{ stageTotal(z,'final') }}</b></span>
-          <span v-else-if="z.share !== null && z.share >= 0" class="ce-weak">
+          <button v-else-if="z.share !== null && z.share >= 0 && z.row.key" type="button" class="ce-weak ce-weak--action"
+            title="查看薄弱学生、卡点与错题" @click="emit('inspect', z.row.key)">
             <i><i :style="{width:z.share*100+'%'}" /></i><b>{{ Math.round(z.share*100) }}%</b><small>{{ z.weak }}/{{ z.denominator }} 人</small>
-          </span>
+          </button>
           <small v-else>{{ z.share === null ? '无证据' : '证据不足' }}</small>
-        </button>
+        </div>
       </div>
       <div v-else class="ce-blank">{{ !rows.length ? '本章暂无主考题' : '暂无同时满足两项条件的内容' }}
         <button v-if="rows.length" type="button" class="ce-link" @click="showAll=true">查看全部{{ target }} <ChevronRight :size="14" /></button>

@@ -297,15 +297,18 @@
       });
       frame.append(picture);
       if (marked) {
-        sample.marks.forEach(function (mark) {
-          mark.boxes.forEach(function (box) {
-            var border = el("span", "lp-mark", String(mark.step));
-            border.setAttribute("aria-hidden", "true");
-            ["left", "top", "width", "height"].forEach(function (property, index) {
-              border.style[property] = box[index] * 100 + "%";
-            });
-            frame.append(border);
+        sample.frames.forEach(function (group) {
+          var box = group.rect;
+          var border = el("span", "lp-mark grading-mark");
+          border.classList.toggle("is-below", box[1] < .12 && box[1] + box[3] < .88);
+          border.classList.toggle("is-right", box[0] > .55);
+          border.dataset.tone = group.tone;
+          border.setAttribute("aria-hidden", "true");
+          border.append(el("span", "grading-mark__id", group.label));
+          ["left", "top", "width", "height"].forEach(function (property, index) {
+            border.style[property] = box[index] * 100 + "%";
           });
+          frame.append(border);
         });
       }
       crop.append(frame);
@@ -314,8 +317,14 @@
     if (marked) {
       var notes = sample.marks.filter(function (mark) { return mark.brief; });
       if (notes.length) {
-        var list = el("ul", "lp-mark-notes");
-        notes.forEach(function (mark) { list.append(el("li", "", "第 " + mark.step + " 步 · " + mark.brief)); });
+        var list = el("ul", "grading-notes");
+        notes.forEach(function (mark) {
+          var row = el("li", "grading-note");
+          row.dataset.tone = mark.tone;
+          row.append(el("strong", "", mark.label + (mark.tone === "warning" ? " 待核" : "")),
+                     el("span", "", mark.brief + (mark.boxes.length ? "" : "（未定位笔迹）")));
+          list.append(row);
+        });
         figure.append(list);
       }
     }

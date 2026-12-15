@@ -37,6 +37,8 @@ from question_bank.models.tag_schema import MAX_TAG_LENGTH, TagAnalysis
 from question_bank.parsers.type_detector import ESSAY_SUBTYPE_TAG, ESSAY_SUBTYPES, QUESTION_TYPES
 from question_bank.services.question_progress import PROGRESS_FLOOR_TAG, RELEASED, save_progress_floor_tag, volume_ids
 from question_bank.services.question_revision import question_revision
+from question_bank.services.rich_content_service import save_question_rich_content
+from question_bank.services.stem_printing import prepare_stem_for_import
 from question_bank.solution_evidence.knowledge_links import (
     load_point_links,
     resolve_anchor_keys,
@@ -455,6 +457,7 @@ class QuestionBankWriteService:
         """Insert an imported question through the canonical write boundary."""
 
         _validate_question_create(question)
+        stem, stem_source = prepare_stem_for_import(question.question_text.strip())
         initialize_database(self.db_path, data_root=self.data_root)
         from question_bank.services.duplicate_analysis_copy_service import (
             copy_duplicate_analysis,
@@ -474,7 +477,7 @@ class QuestionBankWriteService:
                     question.paper_id,
                     question.question_number.strip(),
                     _clean_optional(question.question_type),
-                    question.question_text.strip(),
+                    stem,
                     _clean_optional(question.answer_text),
                     _clean_optional(question.source_file),
                     _clean_optional(question.page_range),
@@ -486,6 +489,9 @@ class QuestionBankWriteService:
                 ),
             )
             question_id = int(cursor.lastrowid)
+            save_question_rich_content(
+                question_id, root=self.data_root / "question_bank" / "rich_content", **stem_source,
+            )
             # Explicit input takes precedence over labels inherited from an
             # identical older question. The duplicate helper fills empty types.
             _insert_imported_tags(conn, question_id, question.tags)

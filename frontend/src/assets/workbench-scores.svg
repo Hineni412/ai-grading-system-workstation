@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 284 240" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <linearGradient id="cloth" x1="0" x2=".9" y2=".65">
+      <stop stop-color="#aca5ff"/><stop offset=".58" stop-color="#8074ee"/><stop offset="1" stop-color="#5147bf"/>
+    </linearGradient>
+    <linearGradient id="pages" x1="0" x2=".15" y2="1">
+      <stop stop-color="#c3c2f3"/><stop offset=".28" stop-color="#fff"/><stop offset=".75" stop-color="#f8f6ff"/><stop offset="1" stop-color="#d3d1f4"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x2=".2" y2="1">
+      <stop stop-color="#4348b3"/><stop offset=".58" stop-color="#7574f4"/><stop offset="1" stop-color="#5354d4"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".2" y1=".1" x2=".7" y2="1">
+      <stop stop-color="#fff3b1"/><stop offset=".3" stop-color="#ffdc6a"/><stop offset=".55" stop-color="#ffb23e"/><stop offset=".77" stop-color="#ffdf77"/><stop offset="1" stop-color="#ffa334"/>
+    </linearGradient>
+    <linearGradient id="medal" x1=".15" y1=".1" x2=".85" y2=".85">
+      <stop stop-color="#ffbc43"/><stop offset="1" stop-color="#ef791c"/>
+    </linearGradient>
+    <filter id="shadow" x="-35%" y="-35%" width="180%" height="190%">
+      <feDropShadow dx="1.5" dy="8" stdDeviation="6" flood-color="#332d94" flood-opacity=".22"/>
+    </filter>
+    <path id="spark" d="M0-13Q2.2-2.4 10 0Q2.2 2.4 0 13Q-2.2 2.4-10 0Q-2.2-2.4 0-13"/>
+  </defs>
+  <circle cx="145" cy="126" r="92" fill="#fff" opacity=".27"/>
+  <path d="M13 161C-8 98 83 123 157 71S253 27 262 55Q267 76 239 81Q211 82 225 67" stroke="#817cd9" stroke-width="1.6" stroke-dasharray="4 6"/>
+  <circle cx="54" cy="87" r="5" fill="#aca2ff"/><circle cx="199" cy="34" r="3" fill="white"/>
+  <path d="M245 127l9 5-6 10-9-5Z" fill="#9c92ec"/><path d="m86 51 8-8 6 10" stroke="#fff" stroke-width="3"/>
+  <use href="#spark" x="39" y="63" fill="#ffb737"/><use href="#spark" x="228" y="99" fill="#fff"/>
+  <ellipse cx="139" cy="213" rx="108" ry="10" fill="#5955b2" opacity=".13"/>
+  <g filter="url(#shadow)">
+    <g transform="rotate(6 140 178)">
+      <path d="m35 162 55-27h131q12 1 10 15l-4 26-55 31H43q-16 0-16-22 0-17 8-23" fill="#4b44b8"/>
+      <path d="m44 168 130 1 47-24-2 28-47 28H43q-9-2-9-17t10-16" fill="url(#pages)"/>
+      <path d="m171 176 46-23m-46 32 46-24m-46 32 46-25M40 189h91" stroke="#bdb9ed" opacity=".8"/>
+      <path d="m37 165 54-32h135q6 2 0 7l-54 32H43q-10 1-10 14t10 15h129l53-28 2 6-53 29H42q-17-1-17-22t12-21" fill="url(#cloth)"/>
+      <path d="M44 166h126l54-29" stroke="#c9c3ff" stroke-width="2"/>
+      <path d="M84 178h23v36l-11-7-12 7Z" fill="#fc885e"/><path d="M85 180h21" stroke="#ffbc7d" stroke-width="3"/>
+    </g>
+    <g transform="rotate(-8 123 143)">
+      <path d="M49 116 99 94h108q15 0 15 22v17q0 11-12 14l-60 26H46q-7-2-3-8l6-8Z" fill="#208c98"/>
+      <path d="M50 123h96l66-22-1 37-63 27H50q6-22 0-42" fill="url(#pages)"/>
+      <path d="M56 143h88m-88 8h62m30-24 1 38" stroke="#cecbef" stroke-width="2"/>
+      <path d="m43 116 53-25h116q8 0 2 8l-61 26H44q-6-4-1-9" fill="#67d1c5"/>
+      <path d="M43 117h107l61-24" stroke="#adfff1" stroke-width="2"/>
+      <path d="m146 120 64-27q12 0 12 22t-9 29l-66 27q4-25-1-51" fill="#43b4b6"/>
+    </g>
+  </g>
+  <g transform="rotate(12 160 96)" filter="url(#shadow)">
+    <path d="m128 119-22 80 23-11 13 20 20-79m-6 1 25 77 12-20 24 9-27-84" fill="url(#ribbon)"/>
+    <path d="m136 132-16 58m67-61 17 58" stroke="#a5a6ff" stroke-width="4"/>
+    <circle cx="160" cy="98" r="58" fill="#de791a"/>
+    <circle cx="160" cy="94" r="58" fill="url(#rim)" stroke="#ffefad" stroke-width="1.6"/>
+    <circle cx="160" cy="94" r="47" fill="url(#medal)" stroke="#fff4a6" stroke-width="2"/>
+    <path d="M120 102a41 41 0 0 1 56-46" stroke="#ffda6d" stroke-width="3"/>
+    <path d="m160 63 11 21 24 4-17 17 4 23-22-11-22 11 4-23-17-17 24-4Z" fill="#d97416"/>
+    <path d="m160 59 11 21 24 4-17 17 4 23-22-11-22 11 4-23-17-17 24-4Z" fill="#fff1a5" stroke="#fff7c7" stroke-width="2"/>
+    <path d="M160 59v35l-35-10 24-4Z" fill="white"/><path d="M160 94l35-10-17 17 4 23Z" fill="#ffd162"/>
+  </g>
+  <use href="#spark" fill="#fff" transform="translate(119 52) scale(1.3)"/><use href="#spark" fill="#ffb536" x="235" y="165"/>
+</svg>

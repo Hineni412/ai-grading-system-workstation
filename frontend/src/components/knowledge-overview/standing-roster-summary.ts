@@ -43,12 +43,11 @@ export function summarizeStandingRoster(students: RosterStudent[], trendStep: nu
     }
   }
 
-  const common = [...byTarget.values()]
+  const allCommon = [...byTarget.values()]
     .filter(target => target.concern >= 2)
     .sort((a, b) => b.concern - a.concern || b.weak - a.weak || b.observed - a.observed || a.node.knowledge_key.localeCompare(b.node.knowledge_key))
-    .slice(0, 3)
 
-  return { total: students.length, coverage, movement, common }
+  return { total: students.length, coverage, movement, common: allCommon.slice(0, 7), allCommon }
 }
 
 export type StandingRosterSummary = ReturnType<typeof summarizeStandingRoster>

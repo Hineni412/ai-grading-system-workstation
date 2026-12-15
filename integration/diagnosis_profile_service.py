@@ -9,7 +9,7 @@ import threading
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -42,6 +42,8 @@ from question_bank.mastery.current import (
 from question_bank.question_types import (
     chapter_target_kind, chapter_target_kinds, is_training_target, is_type_key, target_kind_for_key,
 )
+from question_bank.services.assembly_peer import ItemLoss, compare_exams
+from question_bank.services.stem_printing import clean_stem_text
 
 GENERIC_ERROR_REASONS = {
     "未作答",
@@ -175,9 +177,19 @@ class AssemblyExamBasis:
     roster_counts: Counter[str]
     target_kinds: dict[str, Any]
     exams: list[_AssemblyExam]
+    # Private to the service. Only aggregate counts leave view().
+    losses: dict[tuple[int, str], ItemLoss] = field(default_factory=dict, repr=False)
+    members: dict[str, frozenset[str]] = field(default_factory=dict, repr=False)
+
+    def selected_losses(self, classes):
+        # Older pickled snapshots predate peer evidence.
+        members = getattr(self, "members", {})
+        roster = frozenset().union(*(members.get(c, ()) for c in classes))
+        return {key: loss.selected(roster) for key, loss in getattr(self, "losses", {}).items()}
 
     def view(self, class_ids: Iterable[str]) -> dict[str, Any]:
         classes = sorted(set(class_ids))
+        losses = self.selected_losses(classes)
         exams = []
         for exam in self.exams:
             present = [name for name in classes if exam.participants[name]]
@@ -205,7 +217,10 @@ class AssemblyExamBasis:
                     reasons.update(part.reasons)
                     rates.append({"class_id": name, "student_count": part.count,
                                   "class_rate": round(part.rate_sum / part.count, 4)})
+                loss = losses.get((fields["session_id"], fields["question_id"]), ItemLoss())
                 questions.append({**fields, "student_count": students,
+                    "avoidable_loss_count": len(loss.avoidable),
+                    "low_confidence_count": len(loss.low_confidence),
                     "attempted_loss_student_count": attempted_losses,
                     "full_score": max(part.full_score for _, part in included),
                     "class_rate": round(rate_sum / students, 4), "class_rates": rates,
@@ -302,6 +317,36 @@ class DiagnosisProfileService:
             scope=scope, exam_scope=exam_scope, include_unobserved=False)
         return (published if published is not None
                 else self.build_profiles(scope=scope, exam_scope=exam_scope))
+
+    def with_assembly_draft_steps(self, diagnosis, questions):
+        """Recover omitted step links in older profiles once per session, never from a different version."""
+        sources = diagnosis.get("_exam_source_metadata") or {}
+        missing = defaultdict(set)
+        for rows in questions.values():
+            for q in rows:
+                sid, item = q["session_id"], q["question_id"]
+                source = sources.get(str(sid), {}).get(item)
+                if source and source.get("frozen_step_keys") is None:
+                    missing[sid].add(item)
+        if not missing:
+            return diagnosis
+        updated = dict(sources)
+        for sid, items in missing.items():
+            try:
+                projection = self._tag_projections([sid])[sid]
+            except RubricUnreadableError:
+                continue
+            session = updated[str(sid)] = dict(sources[str(sid)])
+            for item in projection.items:
+                if item.item_ref not in items:
+                    continue
+                source = session[item.item_ref]
+                current = item.source_practice_metadata or {}
+                if (current.get("frozen_step_keys") and source.get("evidence_version_id")
+                        and all(current.get(k) == source.get(k) for k in (
+                            "bank_question_id", "evidence_version_id", "evidence_part_id"))):
+                    session[item.item_ref] = {**source, "frozen_step_keys": current["frozen_step_keys"]}
+        return {**diagnosis, "_exam_source_metadata": updated}
 
     def with_assembly_exam_steps(
         self, diagnosis: DiagnosisSnapshot, source_exam_item: tuple[int, str],
@@ -1593,9 +1638,11 @@ class DiagnosisProfileService:
                 return set(cached)
         students = [{'student_id': str(s['id'])} for s in self.db.students.list_students()
                     if s.get('class_name') in context['class_ids']]
-        result = frozenset(recommendations.current_exam_question_ids({'students': students},
-            graded_activities=self.graded_activities(s['student_id'] for s in students),
-            recent_activity_count=rules.get('recent_activity_count', 3), purpose=rules.get('purpose', 'handout')))
+        student_ids = tuple(s['student_id'] for s in students)
+        recent, _ = recommendations.assembly_recent(
+            student_ids, graded_activities=self.graded_activities(student_ids),
+            recent_activity_count=rules.get('recent_activity_count', 3), purpose=rules.get('purpose', 'handout'))
+        result = frozenset(qid for ids in recent.values() for qid in ids)
         with _ASSEMBLY_RECENT_LOCK:
             _ASSEMBLY_RECENT_CACHE[key] = result
             _ASSEMBLY_RECENT_CACHE.move_to_end(key)
@@ -1641,8 +1688,11 @@ class DiagnosisProfileService:
         from backend.config_generation.contract import iter_effective_rubric_item_refs
         from backend.scan_grading.grading_completeness import combined_scoring_groups
         classes = set(class_ids)
-        students = {str(s["id"]): s["class_name"] for s in self.db.students.list_students()
-                    if s.get("class_name") in classes}
+        # Include every attendee in same-volume exams when estimating ability,
+        # even for a single-class request. Restrict the response separately.
+        reference = {str(s["id"]): s["class_name"] for s in self.db.students.list_students()
+                     if s.get("class_name")}
+        students = {s: name for s, name in reference.items() if name in classes}
         roster_counts = Counter(students.values())
         sessions = [s for s in self.db.sessions.list_grading_sessions()
                     if not s.get("is_deleted") and s.get("curriculum_volume_id") == volume_id]
@@ -1653,7 +1703,7 @@ class DiagnosisProfileService:
                 self.question_bank_db_path, read_connection=self.question_bank_connection,
             ).read_assembly(
                 volume_id, source_revision(self, volume_id, for_display=True),
-                session_ids=[int(s["id"]) for s in sessions], student_ids=students,
+                session_ids=[int(s["id"]) for s in sessions], student_ids=reference,
                 include_sources=True, include_error_details=False,
             )
             if published is None or published[1]:
@@ -1697,7 +1747,7 @@ class DiagnosisProfileService:
             causes = self._error_cause_index(ids)
             cause_availability = self._compute_assembly_cause_availability_index(ids)
         rows = self.db.results.get_active_assessment_rows(
-            student_ids=[int(s) for s in students], session_ids=ids,
+            student_ids=[int(s) for s in reference], session_ids=ids,
             include_diagnostics=False, include_assessment_state=False)
         score_maps = {sid: self.db.results._load_rubric_maps_for_session(sid, rubric=rubrics[sid])["score"]
                       for sid in ids}
@@ -1749,6 +1799,7 @@ class DiagnosisProfileService:
                     ).fetchall()
                     bank_difficulty.update({int(row["id"]): difficulty_level(row["difficulty"]) for row in rows})
         exams = []
+        attempts = {}
         skill_labels: dict[str, dict[str, Any]] = {}
         for session in sorted(sessions, key=lambda s: (str(s.get("created_at") or ""), int(s["id"])), reverse=True):
             sid = int(session["id"])
@@ -1768,7 +1819,7 @@ class DiagnosisProfileService:
                 for member in group["question_ids"]
             }
             for qid, _parent, question, item in refs_by_session[sid]:
-                scored = by_item.get((sid, qid), {})
+                scored = {s: score for s, score in by_item.get((sid, qid), {}).items() if s in students}
                 if qid in combined_members:
                     # 合并给分组成员不展示单独得分率（只用极端学生会高估）；
                     # 成员明细仍计入本场总分。
@@ -1776,12 +1827,23 @@ class DiagnosisProfileService:
                         participants.add(student)
                         totals[student] = totals.get(student, 0.0) + awarded
                     continue
-                if not scored:
-                    continue
                 participants.update(scored)
                 availability = cause_availability.get((sid, qid), {})
                 cause_status = availability.get("status", "missing")
+                form = question.get("question_type") or item.get("question_type")
+                objective = form in {"choice", "multi_choice", "fill_blank", "选择题", "多选题", "填空题"}
                 reasons = availability.get("reasons_by_student", {})
+                answers = attempts[sid, qid] = {}
+                for student, (awarded, maximum) in by_item.get((sid, qid), {}).items():
+                    owner = int(student)
+                    if reasons.get(owner) in {"review", "carry_forward"}:
+                        continue
+                    labels = {record["category"] for record in (causes.get((sid, owner, qid)) or ())
+                              if record.get("category") in _ASSEMBLY_CAUSES} if cause_status == "current" else set()
+                    if "未作答" not in labels and (awarded > 0 or labels or objective):
+                        answers[student] = awarded >= maximum
+                if not scored:
+                    continue
                 by_class: dict[str, list[tuple[str, float, float]]] = defaultdict(list)
                 for student, (awarded, maximum) in scored.items():
                     by_class[students[student]].append((student, awarded, maximum))
@@ -1802,9 +1864,7 @@ class DiagnosisProfileService:
                         if awarded < maximum:
                             lost += 1
                             reason = reasons.get(student_id, "missing")
-                            answered_error = cause_status == "current" and bool(student_causes - {"未作答"})
-                            blank = cause_status == "current" and "未作答" in student_causes
-                            if reason not in {"review", "carry_forward"} and not blank and (awarded > 0 or answered_error):
+                            if student in answers:
                                 attempted_losses += 1
                             if student_causes:
                                 classified += 1
@@ -1823,11 +1883,11 @@ class DiagnosisProfileService:
                             "target_kind": target_kind_for_key(key, resolver, volume_id),
                             "in_volume": volume_sections is None or anchors.get(key, {}).get("section") in volume_sections}
                 fields = {"key": f"{sid}:{qid}", "session_id": sid, "question_id": qid,
-                    "question_type": {"choice": "选择题", "fill_blank": "填空题", "multi_choice": "多选题"}.get(question.get("question_type"), "解答题"),
+                    "question_type": {"choice": "选择题", "fill_blank": "填空题", "multi_choice": "多选题"}.get(form, form if objective else "解答题"),
                     "bank_question_id": projected.bank_question_id if projected else None,
                     "difficulty": bank_difficulty.get(projected.bank_question_id) if projected else None,
                     "skill_keys": keys, "skills": [skill_labels[key] for key in keys],
-                    "question_text": str(question.get("question_text") or item.get("question_text") or "")}
+                    "question_text": clean_stem_text(str(question.get("question_text") or item.get("question_text") or ""))}
                 questions.append((fields, cause_status, class_details))
             # 只存组总分的学生：合并给分计入本场总分与参与人数。
             for student_id, entries in (
@@ -1846,10 +1906,14 @@ class DiagnosisProfileService:
                           "date": str(session.get("created_at") or "")}
                 exams.append(_AssemblyExam(fields, Counter(students[s] for s in participants),
                     [(students[s], score) for s, score in totals.items()], questions))
+        peer_losses = compare_exams(
+            {int(s["id"]): s.get("occurred_at") or s.get("created_at") for s in sessions},
+            by_item, attempts)
+        members = {c: frozenset(s for s, name in students.items() if name == c) for c in classes}
         return AssemblyExamBasis(roster_counts, {
             "target_kind": chapter_target_kind(resolver, volume_id),
             "chapter_target_kinds": chapter_target_kinds(resolver, volume_id),
-        }, exams)
+        }, exams, {key: loss.selected(students.keys()) for key, loss in peer_losses.items()}, members)
 
     def _compute_assembly_cause_availability_index(
         self,

@@ -5,7 +5,7 @@ import type { ReviewItemLike } from '../../api/review'
 import type { EvidenceSource } from '../../composables/use-evidence-viewer'
 import ReviewEvidenceViewer from './ReviewEvidenceViewer.vue'
 
-withDefaults(defineProps<{ item: ReviewItemLike; source?: EvidenceSource; hideCropOutline?: boolean }>(), { source: 'crop' })
+withDefaults(defineProps<{ item: ReviewItemLike; source?: EvidenceSource }>(), { source: 'crop' })
 const emit = defineEmits<{ close: [] }>()
 const open = ref(true)
 </script>
@@ -27,7 +27,6 @@ const open = ref(true)
       :next-item="null"
       :source="source"
       :expandable="false"
-      :hide-crop-outline="hideCropOutline"
     />
   </AppDialog>
 </template>

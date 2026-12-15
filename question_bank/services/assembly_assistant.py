@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from statistics import median
+from statistics import mean, median
 from typing import Any
 
 from question_bank.question_types import (
@@ -15,19 +15,22 @@ from question_bank.question_types import (
 from question_bank.recommendation.personalized import (
     PersonalizedRecommendationConfig,
     PersonalizedRecommendationModule,
+    _allowed_keys_for_config,
+    _candidate_training_keys,
+    _is_written_question,
     _difficulty,
+    _gap_breakdown,
     _exam_ref_key,
-    _group_rank,
-    _is_core,
     _loss_refs,
     _practice_matches,
-    _task_need_ids,
-    _task_priorities,
-    _training_tasks,
-    paper_similarity_allowed,
+    _reference_difficulty,
     resolve_practice_scope,
 )
-from question_bank.services.question_read_service import QuestionBankReadService
+from question_bank.services.assembly_ranking import (
+    filter_reason, fold_similar, rank_candidate, ranking_signals, source_signals,
+)
+from question_bank.services.question_projection import training_gap_candidates
+from question_bank.services.question_read_service import QuestionBankReadService, _read_connection
 from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 
 
@@ -79,7 +82,18 @@ def class_weaknesses(diagnosis: Mapping[str, Any], *, volume_id: str, chapter_id
             continue
         score = sum(float(item.get("score_sum", 0)) for item in evidence)
         full = sum(float(item.get("full_score_sum", 0)) for item in evidence)
+        focused = [e for e in evidence if e.get("tier") in {"weak", "unsteady"}
+                   and e.get("focus_priority") in {"priority", "stretch"}]
+        priority = Counter(e["tier"] for e in focused if e["focus_priority"] == "priority")
+        exam_sessions = {str(ref["session_id"]) for e in evidence for ref in e.get("source_question_refs", ())
+                         if ref.get("session_id") and ref.get("source_kind") not in {"training", "historical_exam"}}
         result.append({
+            "priority_weak": priority["weak"] if focused else None,
+            "priority_unsteady": priority["unsteady"] if focused else None,
+            "reference_difficulty": next((v for e in evidence if (v := _difficulty(e.get("reference_difficulty")))
+                                          is not None and 3 <= v <= 6), None),
+            "exam_session_count": len(exam_sessions) or None,
+            "mean_mastery": mean(float(e["mastery"]) for e in evidence),
             "knowledge_key": key, "knowledge_point": point["knowledge_point"],
             "target_kind": target_kind_for_key(key, resolver, volume_id),
             "mastery": point["mastery"], "weak_student_count": weak, "weak_tier_student_count": clearly_weak, "tier": point.get("tier", "insufficient"),
@@ -118,13 +132,11 @@ def _focus_exam_mastery(module, diagnosis, mastery, source_exam_item):
             enriched = module._enrich_source_ref(ref, metadata, copy_fields=False)
             if not enriched.get("task_evidence_version_matches"):
                 continue
-            difficulty = _difficulty((enriched.get("assessment") or {}).get("part_difficulty"))
+            difficulty = _reference_difficulty(enriched)
             if difficulty is not None:
                 difficulties.add(difficulty)
                 enriched["question_difficulty"] = difficulty
-            if any(task["code"] == "point_task" for task in
-                   _training_tasks({**target, "source_question_refs": [enriched]})):
-                refs.append(enriched)
+            refs.append(enriched)
         if refs:
             focused[owner] = {**target, "source_question_refs": refs}
     return focused, next(iter(difficulties)) if len(difficulties) == 1 else None
@@ -147,8 +159,10 @@ def shortlist_candidates(
     teaching_progress_chapter_id: str = '',
     graded_activities: Sequence[Mapping[str, Any]] | None = None,
     recent_activity_count: int = 3, purpose: str = 'training',
-    published_mastery=None,
+    published_mastery=None, prepared_recent=None, explain_gaps: bool = True,
     source_exam_item: tuple[int, str] | None = None,
+    relative_difficulty: str = "", single_only: bool = False,
+    shenzhen_only: bool = False, entrance_only: bool = False,
 ) -> dict[str, Any]:
     module = recommendations or PersonalizedRecommendationModule(db_path=read_service.db_path,
         data_root=read_service.data_root or read_service.db_path.parent.parent)
@@ -186,99 +200,208 @@ def shortlist_candidates(
     if not selected or not students:
         return output
     config = replace(config, paper_mode='shared', target_keys=tuple(selected))
-    mastery = (module._mastery_snapshot(diagnosis, calculated=published_mastery, target_keys=selected)
-               if published_mastery is not None or source_exam_item is not None else None)
+    mastery = module._mastery_snapshot(diagnosis, calculated=published_mastery, target_keys=selected)
     focused = {}
     source_difficulty = None
     if source_exam_item is not None:
         focused, source_difficulty = _focus_exam_mastery(module, diagnosis, mastery, source_exam_item)
         output["source_match"].update(kind="question" if focused else "target_reference", difficulty=source_difficulty)
-    def evaluate(snapshot, student_ids=None):
-        return module.evaluate_candidates(
-            diagnosis=diagnosis, config=config, excluded=excluded_question_ids,
-            graded_activities=graded_activities, core_only=True, mastery=snapshot,
-            student_ids=student_ids, _borrow_inputs=True,
-        )
-
-    def group_entries(result, *, require_steps=False):
-        groups = defaultdict(list)
-        task_labels = defaultdict(Counter)
-        student_fit_ids = set()
-        for entries in result["pools"].values():
-            for entry in entries:
-                candidate = entry["candidate"]
-                qid = candidate["question_id"]
-                if require_steps:
-                    labels = _matched_exam_tasks(entry)
-                    if not labels:
-                        continue
-                    task_labels[qid].update(set(labels))
+    frozen = ((diagnosis.get("_exam_source_metadata") or {}).get(str(source_exam_item[0]), {})
+              .get(source_exam_item[1], {}) if source_exam_item else {})
+    steps, causes, written = source_signals(focused or mastery, frozen if focused else {})
+    recent, counts = prepared_recent or module.assembly_recent(
+        tuple(str(p["student_id"]) for p in students), diagnosis=diagnosis,
+        graded_activities=graded_activities, recent_activity_count=recent_activity_count, purpose=purpose)
+    excluded = excluded_question_ids.union(*recent.values())
+    direction = relative_difficulty if source_difficulty is not None else ""
+    evaluated = module.evaluate_candidates(
+        diagnosis=diagnosis, config=config, excluded=excluded,
+        recent=recent, core_only=True, mastery=focused or mastery,
+        student_ids=frozenset(owner for owner, _ in focused) if focused else None,
+        _assembly_window=direction, _borrow_inputs=True, _explain_gaps=explain_gaps,
+    )
+    descriptors = {q["question_id"]: q for q in evaluated["candidates"]}
+    groups = defaultdict(list)
+    task_labels = defaultdict(Counter)
+    student_fit_ids = set()
+    rejected = {}
+    for entries in evaluated["pools"].values():
+        for entry in entries:
+            candidate = entry["candidate"]
+            qid = candidate["question_id"]
+            if qid not in student_fit_ids:
                 student_fit_ids.add(qid)
-                if (difficulty_min <= candidate["difficulty"] <= difficulty_max
-                        and (not question_type or candidate["question_type"] == question_type)):
-                    groups[qid].append(entry)
-        return groups, task_labels, student_fit_ids
-
-    focused_students = frozenset(owner for owner, _ in focused) if focused else None
-    evaluated = evaluate(focused or mastery, focused_students)
-    groups, task_labels, student_fit_ids = group_entries(evaluated, require_steps=bool(focused))
-    if focused and not groups:
-        output["source_match"].update(kind="target_reference", fallback_reason="no_matching_candidate")
-        # Reuse candidates already suitable for the selected item's students.
-        groups, task_labels, student_fit_ids = group_entries(evaluated)
-        if not groups:
-            evaluated = evaluate(mastery)
-            groups, task_labels, student_fit_ids = group_entries(evaluated)
+                reason = ("difficulty" if not difficulty_min <= candidate["difficulty"] <= difficulty_max
+                          else "form" if question_type and candidate["question_type"] != question_type
+                          else filter_reason(candidate, relative=direction, source_level=source_difficulty,
+                                             single=single_only, shenzhen=shenzhen_only, entrance=entrance_only))
+                if reason:
+                    rejected[qid] = reason
+            if qid not in rejected:
+                groups[qid].append(entry)
+                if focused and not steps.get(entry["key"]):
+                    task_labels[qid].update(set(_matched_exam_tasks(entry)))
     for key in selected:
         entries = [e for group in groups.values() for e in group if e["key"] == key]
         by_key[key]["candidate_count"] = len({e["candidate"]["question_id"] for e in entries})
         by_key[key]["target_difficulty"] = median(e["target"]["target_difficulty"] for e in entries) if entries else None
-    candidates = []
+    source_id = frozen.get("bank_question_id") if focused else None
+    similarities, frequencies, checked = ranking_signals(module, volume_id, set(groups), source_id)
+    tiers = {str(p["student_id"]): (p.get("exam_standing_tier")
+             or diagnosis.get("_exam_standing_tiers", {}).get(str(p["student_id"]))
+             or ((p.get("standing") or {}).get("semester") or {}).get("tier") or "unknown") for p in students}
+    candidates, ranks = [], {}
     for qid, group in groups.items():
         members = {}
-        for e in sorted(group, key=lambda e: (e["practice_purpose"] != "remediation", e["selection_kind"] == "supplement", e["match_level"], e["key"])):
+        for e in sorted(group, key=lambda e: (e["practice_purpose"] != "remediation", e["match_level"],
+                                              -e["fit_weight"], e["key"])):
             members.setdefault(e["student_id"], e)
-        best = min(members.values(), key=lambda e: (e["practice_purpose"] != "remediation", e["match_level"], e["distance"], -e["preference"]))
-        purposes = {kind: sum(e["practice_purpose"] == kind for e in members.values()) for kind in ("remediation", "consolidation", "new")}
-        candidates.append({"question_id": qid, "target_keys": sorted({e["key"] for e in group}),
-            "practice_kind": "focus" if purposes["remediation"] else "foundation", "match_level": best["match_level"],
-            "match_label": best["match_label"], "selection_kind": best["selection_kind"],
-            "difficulty": best["candidate"]["difficulty"], "difficulty_band": "suitable",
+        entries = list(members.values())
+        # Relative filters also admit a wider differentiated range. Keep it
+        # separate from the usual half-level buffer.
+        best_fit = Counter()
+        for e in group:
+            sid = e["student_id"]
+            best_fit[sid] = max(best_fit[sid], e["fit_weight"])
+        core = sum(weight == 1 for weight in best_fit.values())
+        extended = 0
+        if direction in {"easier", "harder"}:
+            within_buffer = set()
+            for entry in group:
+                plan = entry["target"]["difficulty_plan"]
+                level = descriptors[qid]["difficulty"]
+                if max(plan["minimum"] - level, level - plan["maximum"]) < .5:
+                    within_buffer.add(entry["student_id"])
+            extended = len(members) - len(within_buffer)
+        typical = sorted(entries, key=lambda e: (e["match_level"], e["distance"], e["student_id"]))[len(entries) // 2]
+        purposes = Counter(e["practice_purpose"] for e in entries)
+        item = {"question_id": qid, "target_keys": sorted({e["key"] for e in group}),
+            "practice_kind": "focus" if purposes["remediation"] else "foundation", "match_level": typical["match_level"],
+            "match_label": typical["match_label"], "selection_kind": typical["selection_kind"],
+            "difficulty": descriptors[qid]["difficulty"], "difficulty_band": "suitable",
             "suitable_student_count": len(members), "remediation_student_count": purposes["remediation"],
+            "core_count": core, "buffer_count": len(members) - core - extended, "extended_count": extended,
             "consolidation_student_count": purposes["consolidation"], "new_practice_student_count": purposes["new"],
-            "uncertain_student_count": sum(e["evidence_confidence"] != "repeated" for e in members.values()),
+            "uncertain_student_count": sum(e["evidence_confidence"] != "repeated" for e in entries),
             "task_labels": sorted(task_labels[qid], key=lambda label: (-task_labels[qid][label], label))[:2],
-            "difficulty_basis": best["difficulty_basis"], "similar_question_ids": [],
-            "direct_target_keys": sorted({e["key"] for e in group if e["selection_kind"] == "direct"})})
-    memo: dict = {}
-    priorities = _task_priorities(groups, memo)
-    needs = {qid: set().union(*(_task_need_ids(e, memo) for e in group
-                              if _is_core(e) and e.get("practice_purpose", "remediation") == "remediation"))
-             for qid, group in groups.items()}
-    def rank(item):
-        qid = item["question_id"]
-        order = _group_rank(groups[qid], needs[qid], priorities)
-        if not focused or source_difficulty is None:
-            return order
-        # Among equally useful practice, prefer the selected part's difficulty.
-        return (*order[:3], abs(item["difficulty"] - source_difficulty), *order[3:])
-
-    candidates.sort(key=rank)
-    # Fold only genuine similarity using the same comparator. Written count is
-    # a selected-paper rule, so comparing two candidates never imposes a quota.
-    descriptors = {q["question_id"]: q for q in evaluated["candidates"]}
-    folded = []
-    for item in candidates:
-        representative = next((other for other in folded if not paper_similarity_allowed(descriptors[item["question_id"]], [descriptors[other["question_id"]]])), None)
-        if representative:
-            representative["similar_question_ids"].append(item["question_id"])
-        else:
-            folded.append(item)
+            "difficulty_basis": typical["difficulty_basis"], "similar_question_ids": [],
+            "coverage_by_tier": dict(Counter(tiers.get(sid, "unknown") for sid in members)),
+            "recent_student_count": counts[qid],
+            "differentiated": direction in {"easier", "harder"} and any(e["fit_weight"] < 1 for e in entries),
+            "direct_target_keys": sorted({e["key"] for e in group if e["selection_kind"] == "direct"})}
+        ranks[qid] = rank_candidate(item, members, steps=steps, causes=causes, written=written,
+            focused=bool(focused), similarity=similarities.get(qid, {}), frequency=frequencies.get(qid),
+            checked=qid in checked, resolver=resolver, class_size=len(students))
+        candidates.append(item)
+    folded, variants = fold_similar(candidates, descriptors, ranks)
+    gaps = Counter(rejected.values())
+    if explain_gaps and len(folded) < 5:
+        # Count each rejected original once, even when learners disagree on fit.
+        with _read_connection(module.db_path) as bank:
+            rows = training_gap_candidates(bank, module.db_path, module.data_root, set(selected), config,
+                                           include_other_targets=True)
+        gaps.update(_gap_breakdown(
+            [row for row in rows if row["question_id"] not in student_fit_ids],
+            types=set(selected), selections=[], pool=[], recent=excluded,
+            rejections={pair: reason for reasons in evaluated["gap_rejections"].values()
+                        for pair, reason in reasons.items()}, config=config,
+            allowed=_allowed_keys_for_config(config, resolver), pair_memo={}))
     output["candidate_total"] = len(folded)
     output["selection_summary"] = {**output["selection_summary"], **evaluated.get("selection_summary", {}),
         "student_fit_count": len(student_fit_ids), "form_and_level_count": len(groups),
         "similar_folded_count": len(candidates) - len(folded),
-        "preferred_count": sum((descriptors[item["question_id"]].get("exam_reference") or {}).get("status") == "matched"
-                               for item in folded)}
+        "gap_breakdown": {k: n for k, n in gaps.items() if n},
+        "preferred_count": sum(item["shenzhen"] for item in folded)}
     output["candidates"] = folded if limit is None else folded[:limit]
+    shown_variants = {qid for c in output["candidates"] for qid in c["similar_question_ids"]}
+    output["variants"] = [v for v in variants if v["question_id"] in shown_variants]
     return output
+
+
+def compose_class_paper(module, basket, rules, goals, pools, skipped):
+    """Cover distinct targets first. Only use remaining slots for variants."""
+    selected = list(dict.fromkeys(basket))
+    if not goals or len(selected) >= rules["question_count"]:
+        return []
+    wanted = set(selected).union(*(pools[k] for k in goals))
+    rows, _, _ = module._source_snapshot(question_ids=sorted(wanted), include_relations=False)
+    cache = dict.fromkeys(wanted)
+    cache.update((q["question_id"], q) for q in rows)
+    covered, sections, levels = Counter(), Counter(), Counter()
+    additions = []
+
+    def section_keys(q):
+        return {k for part in q.get("target_facets", ()) for k in part.get("section_keys", ())}
+
+    def record(q):
+        covered.update(_candidate_training_keys(q))
+        sections.update(section_keys(q))
+        levels[round(q["difficulty"] or 0)] += 1
+
+    for qid in selected:
+        if cache[qid]:
+            record(cache[qid])
+
+    def violations(qid):
+        return module.paper_rule_violations([*selected, qid], rules, _candidate_cache=cache)
+
+    def options(key):
+        return [qid for qid in pools[key] if qid not in selected and cache[qid]]
+
+    # Only currently legal alternatives make a written-only target flexible.
+    # Process scarce targets first, so no flexible target can take their slot.
+    def needs_written(key):
+        if not rules["max_written_questions"]:
+            return False
+        choices = options(key)
+        return (any(_is_written_question(cache[qid]) for qid in choices)
+                and not any(not _is_written_question(cache[qid]) and not violations(qid) for qid in choices))
+
+    def choose(key, *, variant):
+        rejected = set()
+
+        def order(qid):
+            candidate = cache[qid]
+            priority, _ = pools[key][qid]
+            if not variant:
+                return priority, qid
+            spread = sum(sections[k] for k in section_keys(candidate))
+            level = round(candidate["difficulty"] or 0)
+            return priority[0], spread, levels[level], priority, qid
+
+        for qid in sorted(options(key), key=order):
+            problems = violations(qid)
+            if problems:
+                rejected.update(v["code"] for v in problems)
+                continue
+            selected.append(qid)
+            record(cache[qid])
+            if key not in _candidate_training_keys(cache[qid]):
+                covered[key] += 1
+            additions.append({"question_id": qid, "source": pools[key][qid][1]})
+            return True
+        if not variant:
+            for code in rejected or {"unavailable"}:
+                skipped[code if code in skipped else "unavailable"] += 1
+        return False
+
+    pending = [k for k in goals if not covered[k]]
+    skipped["skill"] += sum(covered[k] >= rules["max_questions_per_skill"] for k in goals)
+    for key in sorted(pending, key=lambda k: not needs_written(k)):
+        if len(selected) >= rules["question_count"]:
+            break
+        if not covered[key]:
+            choose(key, variant=False)
+    # One extra per weak target per pass. The quota counts the existing basket too.
+    if rules["max_questions_per_skill"] > 1:
+        while len(selected) < rules["question_count"]:
+            before = len(selected)
+            for key in goals:
+                if len(selected) >= rules["question_count"]:
+                    break
+                if 0 < covered[key] < rules["max_questions_per_skill"]:
+                    choose(key, variant=True)
+            if len(selected) == before:
+                break
+    additions.sort(key=lambda a: cache[a["question_id"]]["difficulty"])
+    return additions

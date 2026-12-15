@@ -218,11 +218,11 @@ onMounted(() => {
       <AppButton variant="primary" :disabled="busy || renamingId !== null" @click="goNewSession">
         <template #leading><Plus :size="15" aria-hidden="true" /></template>新建考试
       </AppButton>
+      <FeedbackBanner v-if="refreshError" tone="warning" description="未能更新考试列表，当前显示上次读取的结果。"
+        action-label="重新读取" @action="refreshList" />
+      <FeedbackBanner v-if="deletion.notice.value" role="status" tone="info" :description="deletion.notice.value" />
     </div>
 
-    <FeedbackBanner v-if="refreshError" tone="warning" description="未能更新考试列表，当前显示上次读取的结果。"
-      action-label="重新读取" @action="refreshList" />
-    <FeedbackBanner v-if="deletion.notice.value" role="status" tone="info" :description="deletion.notice.value" />
 
     <div v-if="deletion.pendingCleanups.value.length" class="session-manager__cleanup">
       <span class="session-manager__cleanup-text">
@@ -387,6 +387,7 @@ onMounted(() => {
 
 .session-manager__toolbar {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: center;
   gap: var(--space-2);
@@ -395,7 +396,7 @@ onMounted(() => {
 .session-manager__search {
   position: relative;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
   color: var(--color-text-muted);
 }
 

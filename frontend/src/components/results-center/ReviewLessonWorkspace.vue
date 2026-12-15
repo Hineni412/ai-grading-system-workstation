@@ -178,6 +178,8 @@ async function download() {
         <button v-for="view in LESSON_VIEWS" :key="view" type="button" :disabled="vm.actionBusy"
           :aria-pressed="vm.deck.view === view" @click="vm.setView(view)">{{ viewLabels[view] }}</button>
       </div>
+      <p v-if="vm.saveError || (vm.draft && vm.error)" class="review-lesson__warning app-notice" role="alert">{{ (vm.draft && vm.error) || vm.saveError }}</p>
+      <p v-if="vm.notice" class="review-lesson__notice app-notice" role="status">{{ vm.notice }}</p>
       <span class="review-lesson__spacer" />
       <AppButton v-if="vm.draft" class="review-lesson__undo" size="small" :disabled="vm.actionBusy || !vm.undoLabel"
         :title="vm.undoLabel ? `撤销上次${vm.undoLabel}（大纲内 Ctrl+Z）` : '暂无可撤销的大纲操作'"
@@ -191,8 +193,6 @@ async function download() {
       <AppButton v-if="vm.draft" size="small" :disabled="!vm.arrangedCount || vm.actionBusy" @click="openHandout">教师手持讲评单</AppButton>
       <AppButton v-if="vm.draft" size="small" :disabled="!vm.arrangedCount || vm.actionBusy" :loading="vm.pendingExport" @click="vm.exportLesson"><Download :size="15" />导出 HTML 课件</AppButton>
     </header>
-    <p v-if="vm.saveError || (vm.draft && vm.error)" class="review-lesson__warning app-notice" role="alert">{{ (vm.draft && vm.error) || vm.saveError }}</p>
-    <p v-if="vm.notice" class="review-lesson__notice app-notice" role="status">{{ vm.notice }}</p>
     <StatePanel v-if="vm.loading" kind="loading" :title="vm.syncingScores ? '正在同步成绩' : '正在读取讲评稿'" />
     <StatePanel v-else-if="!vm.draft && vm.error" kind="error" title="讲评暂时无法读取" :description="vm.error" retry-label="重新读取" @retry="vm.load()" />
     <StatePanel v-else-if="!vm.draft" kind="empty" title="起草课堂讲评"

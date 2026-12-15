@@ -1,6 +1,6 @@
 .import-originals { min-width: 0; overflow-wrap: anywhere; }
 .import-originals p { max-width: 75ch; margin: 0; }
-.import-originals .feedback-banner { margin-block: var(--space-2); }
+.import-originals > .feedback-banner { margin-block: var(--space-2); }
 .import-cards-error { color: var(--color-danger); overflow-wrap: anywhere; margin-block: var(--space-2); }
 .import-cards-error summary { cursor: pointer; }
 .import-cards-error-details { max-height: 24vh; overflow: auto; margin-block-start: var(--space-1); padding: var(--space-2) var(--space-3) var(--space-2) var(--space-7); border-radius: var(--radius-control); list-style: disc; }
@@ -61,7 +61,7 @@
 .import-cards-student-list .is-pending, .import-cards-state.is-pending { color: var(--color-warning); }
 .import-cards-pagination { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); margin-block: var(--space-3); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; }
 .import-card-reader { min-width: 0; }
-.import-card-reader-head { display: flex; justify-content: space-between; align-items: start; gap: var(--space-3); margin-block-end: var(--space-3); }
+.import-card-reader-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: var(--space-3); margin-block-end: var(--space-3); }
 .import-card-reader-head > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); }
 .import-card-reader-head h3 { margin: 0; font-size: var(--font-size-h3); }
 .import-card-reader > .app-segmented { flex-wrap: wrap; margin-inline-end: var(--space-3); vertical-align: middle; }

@@ -28,6 +28,7 @@ const props = defineProps<{
   cardRevision: number
 }>()
 const emit = defineEmits<{
+  inspect: [key: string]
   cell: [subset: ExamSubset]
   select: [skill: Skill]
   readCard: [id: number]
@@ -66,6 +67,8 @@ watchPostEffect(() => {
     box.scrollTop = Math.max(0,el.offsetTop - box.clientHeight / 2)
   }
 })
+const cardEvidence = computed(() => props.skill && props.evidence.state === 'ready'
+  ? evidenceFor(props.skill, props.evidence) : undefined)
 const peak = computed(() => Math.max(1, ...props.section.skills.map(s => s.total)))
 const lines = computed(() => props.section.skills.map(row => {
   const counts = stages.flatMap(s => Object.values(row.positions[s]).map(ids => ids.length))
@@ -147,7 +150,11 @@ function shortcut(e: KeyboardEvent) {
               <small v-if="lesson && !line.row.typical.length">暂无题卡</small>
             </button>
             <template v-if="lesson">
-              <span>{{ line.row.unlinked ? '—' : line.row.group_count }}</span><span :class="{flagged:line.flag}" :title="line.hint">{{ line.weak }}</span>
+              <span>{{ line.row.unlinked ? '—' : line.row.group_count }}</span>
+              <button v-if="line.row.key && line.weak !== '—'" type="button" class="ce-weak--action"
+                :class="{flagged:line.flag}" title="查看薄弱学生、卡点与错题"
+                @click="emit('inspect',line.row.key)">{{ line.weak }}</button>
+              <span v-else :title="line.hint">{{ line.weak }}</span>
             </template>
             <template v-else>
               <ChapterExamSegments v-if="!byNumber" :cells="line.cells" :label="examTargetName(line.row)" :maximum="peak"
@@ -174,6 +181,8 @@ function shortcut(e: KeyboardEvent) {
     <section ref="cardEl" class="ce-panel ce-card" tabindex="0" aria-label="典型题卡片" aria-keyshortcuts="A D 1 2 3 Enter R B">
       <div class="ce-head">
         <h2><BookOpenText :size="18" />典型题卡</h2>
+        <button v-if="!lesson && skill?.key && cardEvidence?.evidence_student_count" type="button" class="ce-link ce-weak--action"
+          @click="emit('inspect',skill.key)">薄弱学生与卡点<ChevronRight :size="14" /></button>
         <button v-if="skill" class="ce-link ce-peer" type="button" @click="emit('cell',{section,skill})">同{{ target }} {{ skill.total }} 题 <ChevronRight :size="14" /></button>
         <template v-if="cards.length">
           <AppIconButton :label="'上一'+target" size="compact" :icon="ChevronLeft" :disabled="cards.length===1 && !!card" @click="step(-1)" />
@@ -189,7 +198,9 @@ function shortcut(e: KeyboardEvent) {
           <span v-for="stage in stages" :key="stage">{{ stageNames[stage] }}
             <b :class="stage">{{ skill.stage_groups ? skill.stage_groups[stage]+'/'+section.coverage[stage].of+' 组' : skillIds(skill,stage).length+' 题' }}</b>
           </span>
-          <span>明显薄弱 {{ evidence.state==='ready' ? weakShareText(evidenceFor(skill,evidence)) : '—' }}</span>
+          <button v-if="skill.key && cardEvidence?.evidence_student_count" type="button" class="ce-weak--action"
+            title="查看薄弱学生、卡点与错题" @click="emit('inspect',skill.key)">明显薄弱 {{ weakShareText(cardEvidence) }}</button>
+          <span v-else>明显薄弱 —</span>
         </div>
         <div class="ce-card-name">
           <h3 :title="pick.reason || skill.definition">{{ examTargetName(skill) }}</h3>

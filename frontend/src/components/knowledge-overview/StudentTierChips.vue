@@ -5,12 +5,16 @@ import { useRouter } from 'vue-router'
 import type { TrainingOverviewNode, TrainingOverviewStudent } from '../../api/training'
 import { TIER_LABELS, formatPercent, isFocusStudent, sortStudentChips, studentChipTitle, tierOf, type MasteryTier } from './model'
 import { rateBand } from './metrics'
+import type { MasteryOrigin } from './type-mastery-source'
+const emit = defineEmits<{ openStudent: [] }>()
 const props = defineProps<{
   node: TrainingOverviewNode
   students: TrainingOverviewStudent[]
   weakShares: ReadonlyMap<string, number>
   focusOnly?: boolean
   limit?: number
+  origin?: MasteryOrigin
+  returnTo?: string
 }>()
 const router = useRouter()
 const byId = computed(() => new Map(props.students.map(s => [s.student_id, s])))
@@ -27,8 +31,9 @@ function scoreText(studentId: string) {
   return rate === null || rate === undefined ? '无成绩' : formatPercent(rate)
 }
 function open(studentId: string) {
+  emit('openStudent')
   void router.push({ name: 'student-evidence', params: { studentId },
-    query: { knowledge: props.node.knowledge_key, klabel: props.node.display_name, from: 'overview' } })
+    query: { knowledge: props.node.knowledge_key, klabel: props.node.display_name, from: props.origin ?? 'overview', returnTo: props.returnTo } })
 }
 </script>
 <template>

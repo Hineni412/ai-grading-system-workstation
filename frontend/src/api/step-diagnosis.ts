@@ -58,6 +58,8 @@ export interface KeyStepHotspot {
   repeated_students: KeyStepRepeatedStudent[]
 }
 export interface StepDiagnosisSummary {
+  trace?: StepTrace
+  volume_id?: string | null
   students: number
   confirmed_ai_rows: number
   excluded_teacher_total_only: number
@@ -126,6 +128,49 @@ export function decodeStepDiagnosisSummary(value: unknown): StepDiagnosisSummary
     || !Array.isArray(value.hotspots) || !value.hotspots.every(isKeyStepHotspot)) {
     throw new Error('Invalid step diagnosis summary')
   }
-  return { students: value.students, confirmed_ai_rows: value.confirmed_ai_rows,
+  return { trace: decodeStepTrace(value.trace), volume_id: typeof value.volume_id === 'string' ? value.volume_id : null,
+    students: value.students, confirmed_ai_rows: value.confirmed_ai_rows,
     excluded_teacher_total_only: value.excluded_teacher_total_only, hotspots: value.hotspots }
+}
+
+export type TraceTone = 'hot' | 'warn' | 'ok' | 'check'
+export interface TraceNode extends KeyStep {
+  chapter: string
+  volume: number
+  independent: number
+  process_count?: number
+  observed: number
+  met: number
+  carried: number
+  blank: number
+  uncertain: number
+  parents: string[]
+  repeated_students: KeyStepRepeatedStudent[]
+  mechanisms: Record<string, number>
+  questions: { session_id: number; question_id: string }[]
+}
+export interface StepTrace {
+  nodes: Record<string, TraceNode>
+  paths: Record<string, Record<string, { tone: TraceTone; shared: number }>>
+}
+export function decodeStepTrace(value: unknown): StepTrace | undefined {
+  if (value == null || (isRecord(value) && !Object.keys(value).length)) return
+  if (!isRecord(value) || !isRecord(value.nodes) || !isRecord(value.paths)) throw new Error('Invalid step trace')
+  const nodes = value.nodes
+  for (const [key, node] of Object.entries(nodes)) {
+    if (!key.startsWith('sk_') || !isRecord(node) || key !== node.key || typeof node.name !== 'string'
+      || typeof node.chapter !== 'string' || !isStringArray(node.parents)
+      || ![node.volume, node.observed, node.independent, node.met, node.carried, node.uncertain, node.blank].every(isNonnegativeInteger)
+      || (node.process_count != null && !isNonnegativeInteger(node.process_count))
+      || !Array.isArray(node.repeated_students) || !node.repeated_students.every(isKeyStepRepeatedStudent)
+      || !isRecord(node.mechanisms) || !Object.values(node.mechanisms).every(isNonnegativeInteger)
+      || !Array.isArray(node.questions) || !node.questions.every(q => isRecord(q)
+        && isNonnegativeInteger(q.session_id) && typeof q.question_id === 'string')) throw new Error('Invalid trace node')
+  }
+  for (const [root, path] of Object.entries(value.paths)) {
+    if (!isRecord(path) || !path[root] || !Object.entries(path).every(([key, item]) =>
+      nodes[key] && isRecord(item) && ['hot', 'warn', 'ok', 'check'].includes(String(item.tone))
+      && isNonnegativeInteger(item.shared))) throw new Error('Invalid trace path')
+  }
+  return value as unknown as StepTrace
 }

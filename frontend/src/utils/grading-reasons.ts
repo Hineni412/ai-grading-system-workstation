@@ -37,6 +37,11 @@ export function displayStepEvidence(value: unknown): string {
   return /^卷面依据未达到本步要求\s*(?:[：:]|[。.]?$)/u.test(text) ? '' : text
 }
 
+export function stepExplanation(...values: unknown[]): string {
+  return values.map(displayStepEvidence).find(text => text
+    && !/^(?:(?:本步|该步|本步骤|步骤|答案|结果|目标|要求|评分点|判定点)?未(?:达成|达到要求|完成)|(?:结果|答案)?(?:错误|有误|不正确)|失分|待核对?|按.{0,8}(?:有效)?步骤给分)[。.!！]?$/u.test(text)) ?? ''
+}
+
 export function isRubricOnlyDeduction(value: string | null | undefined): boolean {
   return value?.trimStart().startsWith('未达成的判定点为') ?? false
 }

@@ -7,12 +7,24 @@ import { ChevronDown } from '@lucide/vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
+interface RangePoint {
+  key: string
+  label: string
+  weak: number
+  unsteady: number
+  weakStudentIds: string[]
+}
+
 type Tier = 'weak' | 'unsteady' | 'stable' | 'insufficient'
 const props = withDefaults(defineProps<{ volume: CurriculumVolume | null; diagnosis: TrainingReadDiagnosis; studentIds?: string[]; basisSelected?: boolean;
-  purpose?: 'training' | 'handout' | 'wrong_book'; progressId?: string; learnedKeys?: string[]; targetNames?: string[]; targetLabel?: string; canUndo?: boolean }>(),
+  purpose?: 'training' | 'handout' | 'wrong_book'; progressId?: string; learnedKeys?: string[]; targetNames?: string[]; targetLabel?: string; lockedTargetKey?: string; canUndo?: boolean }>(),
   { studentIds: () => [], basisSelected: false, targetNames: () => [] })
 const rangeKeys = defineModel<string[]>('rangeKeys', { default: () => [] })
-const emit = defineEmits<{ 'clear-target': []; undo: [] }>()
+const emit = defineEmits<{
+  'clear-target': []
+  undo: []
+  'focus-type': [payload: { key: string; sectionKey: string; studentIds: string[] }]
+}>()
 const expanded = ref<string[]>([])
 const labels: Record<Tier, string> = { weak: '明显薄弱', unsteady: '还不稳', stable: '较稳定', insufficient: '证据不足' }
 const tiers: Tier[] = ['weak', 'unsteady', 'stable', 'insufficient']
@@ -34,7 +46,7 @@ const statistics = computed(() => {
     ancestry.set(start, found); return found
   }
   const people = new Map<string, Map<string, Tier>>()
-  const points = new Map<string, Map<string, { key: string; label: string; weak: number; unsteady: number }>>()
+  const points = new Map<string, Map<string, RangePoint>>()
   for (const student of selectedStudents.value) {
     const seen = new Set<string>()
     for (const point of student.weak_points) {
@@ -49,8 +61,12 @@ const statistics = computed(() => {
       const previous = members.get(student.student_id)
       if (!previous || tiers.indexOf(tier) < tiers.indexOf(previous)) members.set(student.student_id, tier)
       people.set(key, members)
-      const sectionPoints = points.get(key) ?? new Map()
-      const counts = sectionPoints.get(point.knowledge_key) ?? { key: point.knowledge_key, label: knowledgeLeafLabel(point.knowledge_point), weak: 0, unsteady: 0 }
+      const sectionPoints = points.get(key) ?? new Map<string, RangePoint>()
+      const counts: RangePoint = sectionPoints.get(point.knowledge_key) ?? {
+        key: point.knowledge_key, label: knowledgeLeafLabel(point.knowledge_point),
+        weak: 0, unsteady: 0, weakStudentIds: [],
+      }
+      if (tier === 'weak') counts.weakStudentIds.push(student.student_id)
       if (tier === 'weak' || tier === 'unsteady') counts[tier] += 1
       sectionPoints.set(point.knowledge_key, counts); points.set(key, sectionPoints)
     }
@@ -80,7 +96,7 @@ function chapterStats(chapter: CurriculumVolume['chapters'][number]) {
 }
 function sectionStats(key: string) {
   return statistics.value.bySection.get(key)
-    ?? { total: 0, counts: { weak: 0, unsteady: 0, stable: 0, insufficient: 0 }, points: [] as { key: string; label: string; weak: number; unsteady: number }[] }
+    ?? { total: 0, counts: { weak: 0, unsteady: 0, stable: 0, insufficient: 0 }, points: [] as RangePoint[] }
 }
 function toggleSection(key: string) {
   const chapter = chapters.value.find(item => item.sections.some(section => section.knowledge_id === key))
@@ -151,7 +167,27 @@ function selectLearned() {
                 <AppIconButton type="button" :label="`${expanded.includes(section.knowledge_id) ? '收起' : '展开'}${section.label}`" :aria-expanded="expanded.includes(section.knowledge_id)" variant="secondary" size="compact" class="range-caret" @click="toggleExpanded(section.knowledge_id)"><ChevronDown :size="14" aria-hidden="true" /></AppIconButton>
               </div>
               <Transition name="fx-disclosure">
-                <div v-if="expanded.includes(section.knowledge_id)" class="range-points"><div v-for="point in sectionStats(section.knowledge_id)?.points ?? []" :key="point.key"><span>{{ point.label }}</span><small>明显薄弱 {{ point.weak }} · 还不稳 {{ point.unsteady }}</small></div><p v-if="!sectionStats(section.knowledge_id)?.points.length">暂无作答观测</p></div>
+                <div v-if="expanded.includes(section.knowledge_id)" class="range-points">
+                  <p v-if="!sectionStats(section.knowledge_id).points.length">暂无作答观测</p>
+                  <p v-else-if="purpose !== 'wrong_book' && sectionStats(section.knowledge_id).points.some(point => point.weak)"
+                    class="range-point-hint">点击有明显薄弱学生的题型，可只练该题型并自动勾选薄弱生</p>
+                  <template v-for="point in sectionStats(section.knowledge_id).points" :key="point.key">
+                    <button v-if="purpose !== 'wrong_book' && point.weak" type="button" class="range-point-row"
+                      :class="{ 'is-locked': lockedTargetKey === point.key }" :aria-pressed="lockedTargetKey === point.key"
+                      @click="emit('focus-type', { key: point.key, sectionKey: section.knowledge_id, studentIds: point.weakStudentIds })">
+                      <span>{{ point.label }}</span>
+                      <small v-if="lockedTargetKey === point.key" class="range-point-lock">已锁定 · {{ point.weak }} 人</small>
+                      <span v-else class="range-point-meta">
+                        <small>明显薄弱 {{ point.weak }}<template v-if="point.unsteady"> · 还不稳 {{ point.unsteady }}</template></small>
+                        <small class="range-point-action">选这 {{ point.weak }} 人单练 →</small>
+                      </span>
+                    </button>
+                    <div v-else class="range-point-row">
+                      <span>{{ point.label }}</span>
+                      <small>明显薄弱 {{ point.weak }}<template v-if="point.unsteady"> · 还不稳 {{ point.unsteady }}</template></small>
+                    </div>
+                  </template>
+                </div>
               </Transition>
             </div>
           </div>
@@ -184,7 +220,25 @@ function selectLearned() {
 .range-count.none{color:var(--color-text-muted)}
 .range-caret[aria-expanded="true"] svg{transform:rotate(180deg)}
 .range-points{margin:0 0 var(--space-2) var(--space-3);padding-left:var(--space-3);border-left:2px solid var(--color-border-subtle)}
-.range-points>div{display:flex;justify-content:space-between;flex-wrap:wrap;gap:var(--space-1);padding:var(--space-1) 0;font-size:var(--font-size-caption)}
+.range-point-row {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: 7px 8px; border: 0; border-left: 3px solid transparent; border-radius: var(--radius-sm);
+  text-align: left; font: inherit; font-size: var(--font-size-dense); background: transparent; color: inherit;
+}
+.range-point-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.range-point-row small { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.range-point-hint { padding: 4px 8px 6px; }
+button.range-point-row { cursor: pointer; }
+.range-point-meta { display: grid; flex: none; text-align: right; }
+.range-point-meta small { grid-area: 1 / 1; }
+.range-point-row .range-point-action { visibility: hidden; }
+.range-point-row:is(:hover, :focus-visible) .range-point-meta small:first-child { visibility: hidden; }
+.range-point-row:is(:hover, :focus-visible) .range-point-action { visibility: visible; }
+button.range-point-row:is(:hover, :focus-visible) { background: var(--color-bg-subtle); }
+button.range-point-row.is-locked {
+  border-left-color: var(--color-accent); background: var(--color-bg-selected); color: var(--color-accent);
+}
+.range-points .range-point-row :is(.range-point-action, .range-point-lock) { color: var(--color-accent); font-weight: 600; }
 .range-points small,.range-points p{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:0}
 .range-unlearned-label{font-size:var(--font-size-caption);font-weight:var(--font-weight-regular);color:var(--color-text-muted)}
 .is-unlearned .range-row-label{color:var(--color-text-secondary)}

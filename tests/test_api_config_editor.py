@@ -212,6 +212,26 @@ def _check_pdf_answer_reuse(db, bank_ids, prepared, *, text_inputs=()):
             assert isinstance(match, DeferredAnalysisFailure), ref
 
 
+def _analysis_inputs(service, session_id, source):
+    """Inspect actual question text and image bytes without exposing them in fee estimates."""
+    from backend.jobs.config_generation import config_analysis_source_questions
+    from question_bank.training_criteria.adapters import model_question_material
+
+    record = service.load_for_generation(session_id=session_id, source_id=source["source_id"],
+                                         source_revision=source["source_revision"])
+    prepared = service.prepare_generation_input(record, [], "batched")
+    inputs, _ = config_analysis_source_questions(prepared.confirmed_blocks, prepared.question_images,
+                                                 curriculum_volume_id="bnu24-math-g8-upper", volume={})
+    return {
+        item.source_question_ref: {
+            **model_question_material(item.question),
+            "question_images": [image.content for image in item.question.images if image.role == "question"],
+            "answer_images": [image.content for image in item.question.images if image.role == "answer"],
+        }
+        for item in inputs
+    }
+
+
 def _check_same_word_pdf_material(client, service, session_id, root):
     import base64
     import re
@@ -308,10 +328,9 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         assert preview.json()["link_plan"] == {
             "question_count": 1, "request_limit": 2, "completion_version": 1, "classification_request_limit": 1,
         }
-        preview = client.post(f"/api/sessions/{session_id}/config/generation-preview?include_material=true",
-                              json={**req, "expected_question_count": 1})
-        assert preview.status_code == 200, preview.text
-        screen = preview.json()["materials"]["Q1"]
+        assert "materials" not in preview.json()
+        legacy = client.post(f"/api/sessions/{session_id}/config/generation-preview?include_material=true", json=req)
+        assert legacy.status_code == 200 and "materials" not in legacy.json()
         uploaded = service.load_for_generation(session_id=session_id, source_id=row["source_id"],
                                                source_revision=row["source_revision"])
         assert row == ConfigSourceResponse.model_validate(uploaded.public_snapshot()).model_dump(mode="json")
@@ -320,12 +339,9 @@ def _check_same_word_pdf_material(client, service, session_id, root):
         sources, _ = config_analysis_source_questions(prepared.confirmed_blocks, prepared.question_images,
                       curriculum_volume_id="bnu24-math-g8-upper", volume={})
         result = actual_input(sources[0].question)
-        from question_bank.training_criteria.adapters import model_question_material
-        actual = model_question_material(sources[0].question)
-        assert (screen["question_text"], screen["answer_text"]) == (actual["question_text"], actual["answer_text"])
-        asset_urls = {a["asset_id"]: a["asset_url"] for a in row["assets"]}
         for role in ("question", "answer"):
-            shown = [client.get(asset_urls[asset_id]).content for asset_id in screen[role+"_assets"]]
+            shown = [client.get(asset["asset_url"]).content for asset in row["assets"]
+                     if asset["question_id"] == "Q1" and asset["asset_kind"] == role]
             assert shown == [image.content for image in sources[0].question.images if image.role == role]
         bank = root / ("test-material-"+kind)
         db = bank / "databases/questions.db"
@@ -603,7 +619,7 @@ def _check_pdf_shared_stem_table():
         assert "(1)" in block["question_text"] and "(2)" in block["question_text"]
 
 
-def _check_whole_paper_receipt_numbering(client, session_id, monkeypatch):
+def _check_whole_paper_receipt_numbering(client, service, session_id, monkeypatch):
     import fitz
 
     with fitz.open() as pdf:
@@ -653,14 +669,10 @@ def _check_whole_paper_receipt_numbering(client, session_id, monkeypatch):
         source = adopted.json()
         assert source["read_method"] == "whole_paper"
         assert [q["question_id"] for q in source["questions"]] == ["Q1", "Q2", "Q3"]
-        material = client.post(base + "/generation-preview?include_material=true", json={
-            "source_id": source["source_id"], "source_revision": source["source_revision"],
-            "expected_question_count": 3,
-        })
-        assert material.status_code == 200, material.text
-        first = material.json()["materials"]["Q1"]["question_text"]
+        material = _analysis_inputs(service, session_id, source)
+        first = material["Q1"]["question_text"]
         assert "（1）" in first and "（2）" in first and "p+q=8" in first and "p-q=2" in first
-        question = material.json()["materials"]["Q2"]["question_text"]
+        question = material["Q2"]["question_text"]
         assert "求出 p" in question and "$|p|$ | 4" in question
         assert calls == [headers["x-source-read-token"]]
 
@@ -739,8 +751,9 @@ def _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path):
     source_id, revision = initial["source_id"], initial["source_revision"]
     stem_url = f"{url}/sources/{source_id}/questions/Q2/assets/question"
     assert client.get(stem_url).status_code == 200
-    preview = {"source_id": source_id, "source_revision": revision, "expected_question_count": 2}
-    assert client.post(f"{url}/generation-preview?include_material=true", json=preview).status_code == 422
+    preview = {"source_id": source_id, "source_revision": revision, "expected_question_count": 2,
+               "curriculum_volume_id": "bnu24-math-g8-upper"}
+    assert client.post(f"{url}/generation-preview", json=preview).status_code == 422
     review_url = f"{url}/sources/{source_id}/questions/Q2/scan-review"
     assert client.put(review_url, json={"source_revision": revision, "draft": "$x+y=4"}).status_code == 422
     saved = client.put(review_url, json={"source_revision": revision, "draft": "Explain the result.\n$x+y=4$"})
@@ -750,15 +763,15 @@ def _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path):
     assert current["questions"][1]["scan_review"]["issues"] == []
     assert client.put(review_url, json={"source_revision": revision, "draft": "$x+y=5$"}).status_code == 409
     assert client.get(f"{url}/sources/active").json()["source_revision"] == current["source_revision"]
-    assert client.post(f"{url}/generation-preview?include_material=true", json=preview).status_code == 409
+    assert client.post(f"{url}/generation-preview", json=preview).status_code == 409
     preview["source_revision"] = current["source_revision"]
-    prepared = client.post(f"{url}/generation-preview?include_material=true", json=preview)
-    assert prepared.status_code == 200, prepared.text
-    material = prepared.json()["materials"]
+    estimate = client.post(f"{url}/generation-preview", json=preview)
+    assert estimate.status_code == 200, estimate.text
+    service = ConfigSourceService(tmp_path / "uploaded")
+    material = _analysis_inputs(service, session_id, preview)
     assert "$x+y=4$" in material["Q2"]["question_text"]
     assert "A | B" in material["Q1"]["question_text"] and "$x+1$ | $y^{2}+1$" in material["Q1"]["question_text"]
-    assert len(material["Q1"]["question_assets"]) == 1 and not material["Q2"]["question_assets"]
-    service = ConfigSourceService(tmp_path / "uploaded")
+    assert len(material["Q1"]["question_images"]) == 1 and not material["Q2"]["question_images"]
     record = service.load_for_generation(session_id=session_id, source_id=source_id, source_revision=preview["source_revision"])
     bank_root = tmp_path / "scan-review-bank"
     bank = bank_root / "databases" / "questions.db"
@@ -777,11 +790,11 @@ def _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path):
                          json={"source_revision": current["source_revision"], "draft": without_figure})
     assert revised.status_code == 200, revised.text
     preview["source_revision"] = revised.json()["source_revision"]
-    prepared = client.post(f"{url}/generation-preview?include_material=true", json=preview)
-    assert prepared.status_code == 200 and prepared.json()["materials"]["Q1"]["question_assets"] == []
+    assert client.post(f"{url}/generation-preview", json=preview).status_code == 200
+    assert not _analysis_inputs(service, session_id, preview)["Q1"]["question_images"]
 
 
-def _check_subpart_material(client, session_id, monkeypatch, tmp_path):
+def _check_subpart_material(client, service, session_id, monkeypatch, tmp_path):
     from io import BytesIO
     import re
     from types import SimpleNamespace
@@ -861,10 +874,9 @@ def _check_subpart_material(client, session_id, monkeypatch, tmp_path):
                 req = {k:row[k] for k in ("source_id", "source_revision")}
                 req["expected_question_count"] = 1
                 intake = {**req, "sync_to_question_bank": True}
-                # The earlier desktop button also supplied the intake flag on a read-only request.
-                preview = client.post(url+"/generation-preview?include_material=true", json=intake if joined else req)
+                with_term = {**intake, "curriculum_volume_id": "bnu24-math-g8-upper"}
+                preview = client.post(url+"/generation-preview", json=with_term)
                 if kind == "pdf" and joined:
-                    with_term = {**intake, "curriculum_volume_id": "bnu24-math-g8-upper"}
                     for blocked in (preview, client.post(url+"/generate-from-source", json=with_term)):
                         assert blocked.status_code == 422, (kind, blocked.text)
                         message = blocked.json()["error"]["message"]
@@ -874,13 +886,12 @@ def _check_subpart_material(client, session_id, monkeypatch, tmp_path):
                 for operation in ("generation-preview", "generate-from-source"):
                     missing_term = client.post(url + "/" + operation, json=intake)
                     assert missing_term.status_code == 422 and "所属教学学期" in missing_term.json()["error"]["message"]
-                material = preview.json()["materials"]["Q1"]
+                material = _analysis_inputs(service, session_id, row)["Q1"]
                 body = material["question_text"]
                 refs = re.findall(r"〔题图(\d+)〕", body)
                 assert refs == ["1", "2"] and body.index("猜想") < body.index("〔题图1〕") < body.index("计算") < body.index("〔题图2〕"), body
-                urls = {a["asset_id"]: a["asset_url"] for a in row["assets"]}
-                for i, asset in enumerate(material["question_assets"]):
-                    data = client.get(urls[asset]).content
+                assert len(material["question_images"]) == len(refs)
+                for i, data in enumerate(material["question_images"]):
                     pixels = list(Image.open(BytesIO(data)).convert("RGB").getdata())
                     assert any(r-b > 80 for r, g, b in pixels) == (i == 0)
                     assert any(b-r > 80 for r, g, b in pixels) == (i == 1)
@@ -892,21 +903,17 @@ def _check_subpart_material(client, session_id, monkeypatch, tmp_path):
         assert paired.status_code == 201, paired.text
         row = paired.json()
         assert any("完整答案图" in warning for warning in row["questions"][0]["parse_warnings"])
-        req = {k: row[k] for k in ("source_id", "source_revision")}
-        prepared = client.post(url+"/generation-preview?include_material=true", json={**req, "expected_question_count": 1})
-        assert prepared.status_code == 200, prepared.text
-        material = prepared.json()["materials"]["Q1"]
-        answer_id, = material["answer_assets"]
+        material = _analysis_inputs(service, session_id, row)["Q1"]
+        answer_image, = material["answer_images"]
         assert "猜想" not in material["answer_text"] and "计算" not in material["answer_text"]
-        answer_url = next(a["asset_url"] for a in row["assets"] if a["asset_id"] == answer_id)
-        pixels = Image.open(BytesIO(client.get(answer_url).content)).convert("RGB").getdata()
+        pixels = Image.open(BytesIO(answer_image)).convert("RGB").getdata()
         assert any(r-b > 80 for r, g, b in pixels) and any(b-r > 80 for r, g, b in pixels)
 
     _check_pdf_answer_marker_after_page_break()
     _check_pdf_calculation_grid(tmp_path)
     _check_pdf_native_equation_system()
     _check_pdf_shared_stem_table()
-    _check_scored_formula_order(client, session_id, monkeypatch)
+    _check_scored_formula_order(client, service, session_id, monkeypatch)
 
 
 def _check_word_floating_ownership(client, session_url, tmp_path, monkeypatch):
@@ -1115,7 +1122,7 @@ def _check_wrapped_and_duplicate_word_drawings(directory, monkeypatch):
     assert len(ids) == len(set(ids))
 
 
-def _check_scored_formula_order(client, session_id, monkeypatch):
+def _check_scored_formula_order(client, service, session_id, monkeypatch):
     from io import BytesIO
     from tempfile import TemporaryDirectory
     from types import SimpleNamespace
@@ -1205,7 +1212,8 @@ def _check_scored_formula_order(client, session_id, monkeypatch):
                 assert uploaded.status_code == 201, uploaded.text
                 request = {k: uploaded.json()[k] for k in ("source_id", "source_revision")}
                 request["expected_question_count"] = 1
-                preview = client.post(url+"/generation-preview?include_material=true", json=request)
+                preview = client.post(url+"/generation-preview",
+                                      json={**request, "curriculum_volume_id": "bnu24-math-g8-upper"})
                 if kind == "pdf" and unclear:
                     intake = {**request, "curriculum_volume_id":"bnu24-math-g8-upper", "sync_to_question_bank":True}
                     for response in (preview, client.post(url+"/generate-from-source", json=intake)):
@@ -1214,7 +1222,7 @@ def _check_scored_formula_order(client, session_id, monkeypatch):
                         assert all(term in message for term in ("第 1 题", "第（3）问", "参考答案", "顺序")), message
                     continue
                 assert preview.status_code == 200, preview.text
-                body = preview.json()["materials"]["Q1"]["answer_text"]
+                body = _analysis_inputs(service, session_id, request)["Q1"]["answer_text"]
                 lines = [re.sub(r"\s+", "", line) for line in body.splitlines()]
                 result = r"\$\\frac\{7\}\{12\}\$" if kind == "pdf" else "7/12"
                 assert any(re.search(r"〔答案图\d+〕="+result+r".*5分", line) for line in lines), body
@@ -1227,10 +1235,10 @@ def _check_scored_formula_order(client, session_id, monkeypatch):
     check_saved_material_order(stored)
     issue, = stored["material_issues"]
     assert all(s in issue for s in ("第 7 题第（3）问", "顺序", "重新上传"))
-    _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch)
+    _check_formula_occurrences_and_conditions(client, service, session_id, url, stem, monkeypatch)
 
 
-def _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch):
+def _check_formula_occurrences_and_conditions(client, service, session_id, url, stem, monkeypatch):
     from io import BytesIO
     from types import SimpleNamespace
     import re
@@ -1337,7 +1345,8 @@ def _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch):
                 assert record.status_code == 201,record.text
                 row = record.json()
                 req = {**{k:row[k] for k in ("source_id","source_revision")},"expected_question_count":1}
-                preview = client.post(url+"/generation-preview?include_material=true",json=req)
+                preview = client.post(url+"/generation-preview",
+                                      json={**req, "curriculum_volume_id": "bnu24-math-g8-upper"})
                 if fault == "group" or (kind == "pdf" and fault == "overlap"):
                     formal = client.post(url+"/generate-from-source",json={**req,"curriculum_volume_id":"bnu24-math-g8-upper","sync_to_question_bank":True})
                     owner, cause = ("第（1）问","已包含") if fault=="overlap" else ("第（2）问","大括号")
@@ -1346,7 +1355,7 @@ def _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch):
                         assert all(t in result.json()["error"]["message"] for t in ("第 1 题",owner,"参考答案",cause)),result.text
                     continue
                 assert preview.status_code == 200,preview.text
-                material = preview.json()["materials"]["Q1"]
+                material = _analysis_inputs(service, session_id, row)["Q1"]
                 text = material["answer_text"]
                 halves, proof = text.split("（2）",1)
                 assert halves.count("〔答案图")==1 and "+" in halves,halves
@@ -1356,9 +1365,8 @@ def _check_formula_occurrences_and_conditions(client, url, stem, monkeypatch):
                 else:
                     assert halves.count(r"\frac{1}{2}")==1,halves
                     group, = re.findall(r"〔答案图(\d+)〕",proof)
-                    urls = {a["asset_id"]:a["asset_url"] for a in row["assets"]}
                     def image(n):
-                        return grayscale(client.get(urls[material["answer_assets"][n-1]]).content)
+                        return grayscale(material["answer_images"][n-1])
                     with fitz.open(stream=key,filetype="pdf") as original:
                         for n, box in [(1,(90,69,100,89)), *((int(group),(69,y-9,87,y+1)) for y in (159,177,195)),
                                        (int(group),(60,149,68,199))]:
@@ -2430,7 +2438,8 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
     # 单文件内的答案也有独立题号，上传与重进时使用同一匹配结果。
     combined_pdf = _pdf_bytes([
         ((72, 72), "1. What is 1+1? A.1 B.2"),
-        ((72, 100), "2. What is 2+2? A.3 B.4"),
+        ((72, 100), "2. （6分）已知 0<p<1，且 q>2。"),
+        ((72, 128), "求解 u+pv=8，qu-v=4"),
         ((72, 190), "参考答案"), ((72, 220), "1. B"),
     ])
     sources_url = f"/api/sessions/{session_id}/config/sources"
@@ -2466,7 +2475,10 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         items = [
             {"number": 1, "question_lines": ["What is 1+1? A.1 B.2"],
              "answer_lines": ["B", r"$1+1=2\ (\text{B})$"], "answer_pages": [1]},
-            {"number": 2, "question_lines": ["What is 2+2? A.3 B.4"], "answer_lines": [], "answer_pages": []},
+            {"number": 2, "question_lines": [
+                "<p>（6分）</p>", r"已知 $0<p<1$，且 $q>2$。<p></p>",
+                r"求解 $\begin{cases}u+pv=8\\", r"qu-v=4\end{cases}$",
+            ], "answer_lines": [], "answer_pages": []},
         ]
         return {"output_text": json.dumps({"paper_title": "TEST", "declared_total": None, "general_notes": [],
             "questions": [dict(item, kind="其他", max_score=None, question_pages=[1], figures=[],
@@ -2504,6 +2516,14 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         assert "image_description" not in read_schema["_Figure"]["properties"]
         reopened = client.get(sources_url + "/active")
         assert reopened.status_code == 200 and reopened.json() == recovered.json()
+        # Reopening the saved receipt must preserve comparisons and the entire system.
+        second = reopened.json()["questions"][1]
+        condition = "已知 $0<p<1$，且 $q>2$。"
+        assert condition in second["question_preview"]
+        blocks = second["rich_content"]["question_blocks"]
+        assert [b["text"] for b in blocks] == [
+            condition, r"求解 $\begin{cases}u+pv=8\\ qu-v=4\end{cases}$",
+        ]
         assert client.post(sources_url, content=combined_pdf, headers=read_headers).json()["source_id"] == recovered.json()["source_id"]
         assert read_calls == [read_headers["x-source-read-token"]]
         from docx.oxml import parse_xml
@@ -2552,18 +2572,15 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
         })
         assert read_word.status_code == 201, read_word.text
         assert read_word.json()["questions"][0]["question_type"] == "pending"
-        request = {k: read_word.json()[k] for k in ("source_id", "source_revision")}
-        word_materials = client.post(f"{session_url}/config/generation-preview?include_material=true",
-                                     json={**request, "expected_question_count": 1})
-        assert word_materials.status_code == 200, word_materials.text
-        material = word_materials.json()["materials"]["Q1"]
+        material = _analysis_inputs(service, session_id, read_word.json())["Q1"]
         assert "A.〔题图1〕" in material["question_text"]
         assert "A〔答案图1〕" in material["answer_text"]
-        urls = {asset["asset_id"]: asset["asset_url"] for asset in read_word.json()["assets"]}
-        assert client.get(urls[material["question_assets"][0]]).content == stem_figure
-        assert client.get(urls[material["answer_assets"][0]]).content == answer_figure
+        assert material["question_images"] == [stem_figure]
+        assert material["answer_images"] == [answer_figure]
+        for asset in read_word.json()["assets"]:
+            assert client.get(asset["asset_url"]).content in material[asset["asset_kind"] + "_images"]
 
-    _check_whole_paper_receipt_numbering(client, session_id, monkeypatch)
+    _check_whole_paper_receipt_numbering(client, service, session_id, monkeypatch)
 
     uploaded = client.post(
         f"/api/sessions/{session_id}/config/sources",
@@ -2705,7 +2722,7 @@ def test_put_saves_once_preserves_source_and_rejects_stale_revision(editor_env, 
 
     examples = Path(__file__).parent / "fixtures" / "pdf_layout"
     _check_same_word_pdf_material(client, service, session_id, tmp_path)
-    _check_subpart_material(client, session_id, monkeypatch, tmp_path)
+    _check_subpart_material(client, service, session_id, monkeypatch, tmp_path)
     _check_scanned_pdf_review(client, session_id, monkeypatch, tmp_path)
     _check_scanned_material(client, service, session_id, tmp_path, monkeypatch)
     # Reprint at a different scale with physical crop marks; changing only TrimBox

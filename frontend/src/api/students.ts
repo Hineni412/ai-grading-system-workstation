@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import type { StepSource } from './step-diagnosis'
+import { decodeStepTrace, type StepSource, type StepTrace } from './step-diagnosis'
 import { decodeJobResponse, type JobResponse } from './jobs'
 import {
   hasExactKeys,
@@ -180,6 +180,8 @@ export interface StuckChains {
 }
 
 export interface StudentKeyStepRepeats {
+  trace?: StepTrace
+  completed?: Record<string, KeyStepRepeatItem[]>
   student: StudentSummary
   repeated: KeyStepRepeat[]
   singles: KeyStepRepeat[]
@@ -240,10 +242,12 @@ function decodeKeyStepRepeats(value: unknown): StudentKeyStepRepeats {
   if (!isRecord(value) || !isStudentSummary(value.student)
     || !Array.isArray(value.repeated) || !value.repeated.every(isKeyStepRepeat)
     || !Array.isArray(value.singles) || !value.singles.every(isKeyStepRepeat)
+    || (value.completed !== undefined && (!isRecord(value.completed) ||
+      !Object.values(value.completed).every(items => Array.isArray(items) && items.every(isKeyStepRepeatItem))))
     || !isStuckChains(value.chains)) {
     throw new Error('Invalid key step repeats')
   }
-  return value as unknown as StudentKeyStepRepeats
+  return { ...value, trace: decodeStepTrace(value.trace) } as unknown as StudentKeyStepRepeats
 }
 
 export function fetchStudentKeyStepRepeats(
